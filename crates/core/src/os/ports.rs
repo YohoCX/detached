@@ -208,9 +208,11 @@ mod mac {
 
     #[cfg(target_os = "macos")]
     pub(super) fn listening() -> crate::error::Result<Vec<Listener>> {
-        let output = std::process::Command::new("/usr/sbin/lsof")
+        let mut cmd = std::process::Command::new("/usr/sbin/lsof");
+        crate::os::group(&mut cmd)
             .args(["-nP", "-iTCP", "-sTCP:LISTEN", "-FpcnT"])
-            .output()?;
+            .stdin(std::process::Stdio::null());
+        let output = crate::proc::probe_output(&mut cmd, std::time::Duration::from_secs(5))?;
         if !output.status.success() {
             // lsof exits 1 with no output when no listening sockets match.
             if output.stdout.is_empty() && output.stderr.is_empty() {

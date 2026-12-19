@@ -161,9 +161,11 @@ pub(crate) fn fail(url: &str, e: &dyn std::fmt::Display) -> Error {
     Error::Other(format!("{url}: {e}"))
 }
 
-pub(crate) fn call(url: &str) -> Result<ureq::http::Response<ureq::Body>> {
+const MAX_MANIFEST: usize = 4 * 1024 * 1024;
+
+fn call_with(url: &str, global: Duration) -> Result<ureq::http::Response<ureq::Body>> {
     let config = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(600)))
+        .timeout_global(Some(global))
         .timeout_per_read(Some(Duration::from_secs(30)));
     ureq::Agent::new_with_config(config.build())
         .get(url)
@@ -171,13 +173,21 @@ pub(crate) fn call(url: &str) -> Result<ureq::http::Response<ureq::Body>> {
         .map_err(|e| fail(url, &e))
 }
 
+pub(crate) fn call(url: &str) -> Result<ureq::http::Response<ureq::Body>> {
+    call_with(url, Duration::from_secs(600))
+}
+
 pub(crate) fn get(url: &str) -> Result<Vec<u8>> {
     let mut data = vec![];
-    call(url)?
+    call_with(url, Duration::from_secs(30))?
         .body_mut()
         .as_reader()
+        .take(MAX_MANIFEST as u64 + 1)
         .read_to_end(&mut data)
         .map_err(|e| fail(url, &e))?;
+    if data.len() > MAX_MANIFEST {
+        return Err(fail(url, &"response exceeded 4 MiB"));
+    }
     Ok(data)
 }
 
@@ -544,5 +554,15 @@ mod tests {
         let mode = fs::metadata(&image).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o755);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn get_refuses_manifests_exceeding_4_mib() {
+        let server = Server::empty();
+        server.put("/ok", vec![b'a'; 1024]);
+        server.put("/big", vec![b'x'; MAX_MANIFEST + 1]);
+        assert_eq!(get(&format!("{}/ok", server.base)).unwrap().len(), 1024);
+        let err = get(&format!("{}/big", server.base)).unwrap_err();
+        assert!(err.to_string().contains("4 MiB"), "{err}");
     }
 }

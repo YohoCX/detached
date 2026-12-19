@@ -3,6 +3,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::http::Api;
+use super::log::{chunk, chunk_reply};
 use super::*;
 use crate::os::now;
 
@@ -659,7 +660,7 @@ impl Forge for GitHub {
             return Ok(chunk(&[], offset, false, limit));
         }
         let log = self.0.log(&format!("{}/actions/jobs/{id}/logs", repo(p)))?;
-        Ok(chunk(&log, offset, true, limit))
+        Ok(chunk_reply(&log, offset, true, limit))
     }
 
     fn workflows(&self, p: &Project) -> Result<Vec<Workflow>> {

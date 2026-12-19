@@ -241,7 +241,15 @@ pub fn content(state: &AppState, repo: &Path, side: &Side, path: &str) -> Result
         return match meta[..] {
             [_, _, stage] if stage != "0" => worktree(&env, repo, path),
             ["160000", sha, _] => Ok(Content::Submodule { commit: sha.into() }),
-            [_, _, _] => blob(state, repo, "HEAD", &format!(":0:{path}")),
+            [_, sha, _] => {
+                if let Ok(size) = out(&env, repo, &["cat-file", "-s", sha], Kind::Read)
+                    && let Ok(size) = size.trim().parse::<u64>()
+                    && size > MAX_SIZE
+                {
+                    return Ok(Content::TooLarge { size });
+                }
+                blob(state, repo, "HEAD", &format!(":0:{path}"))
+            }
             _ => Ok(Content::Missing),
         };
     }
@@ -281,16 +289,20 @@ fn blob(state: &AppState, repo: &Path, target: &str, spec: &str) -> Result<Conte
     let cred = lfs_cred(state, repo, target)?;
     let opts = Opts {
         cred: cred.as_ref(),
+        max_stdout: Some(MAX_SIZE as usize + 1),
         ..Default::default()
     };
-    let o = run(
+    let o = match run(
         &state.env(),
         repo,
         &["cat-file", "--filters", spec],
         Kind::Read,
         opts,
-    )?
-    .ok()?;
+    ) {
+        Ok(o) => o.ok()?,
+        Err(Error::OutputLimit { .. }) => return Ok(Content::TooLarge { size: MAX_SIZE + 1 }),
+        Err(e) => return Err(e),
+    };
     Ok(classify(o.stdout))
 }
 
@@ -349,16 +361,21 @@ pub fn image_bytes(
             let cred = lfs_cred(state, repo, arg(rev)?)?;
             let opts = Opts {
                 cred: cred.as_ref(),
+                max_stdout: Some(MAX_SIZE as usize + 1),
                 ..Default::default()
             };
             let spec = format!("{rev}:{path}");
-            let o = run(
+            let o = match run(
                 &state.env(),
                 repo,
                 &["cat-file", "--filters", &spec],
                 Kind::Read,
                 opts,
-            )?;
+            ) {
+                Ok(o) => o,
+                Err(Error::OutputLimit { .. }) => return Ok(None),
+                Err(e) => return Err(e),
+            };
             if o.code != 0 {
                 return Ok(None);
             }
@@ -1006,5 +1023,32 @@ mod tests {
             .set_len(MAX_SIZE + 1)
             .unwrap();
         assert_eq!(loose_image(&file).unwrap(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn smudged_blob_exceeding_max_size_is_stopped_before_reading_it_whole() {
+        let sb = Sandbox::new();
+        let work = sb.clone_pair("work");
+        let marker = sb.path("smudge-finished");
+        let smudge = format!(
+            "sh -c \"dd if=/dev/zero bs=65536 count=400 2>/dev/null; touch '{}'\"",
+            marker.display()
+        );
+        sb.git(&work, &["config", "filter.huge.smudge", &smudge]);
+        sb.commit(&work, ".gitattributes", "*.big filter=huge\n", "attrs");
+        sb.commit(&work, "ptr.big", "pointer\n", "ptr");
+
+        for side in [Side::Head, Side::Index] {
+            assert_eq!(
+                content(&sb.state, &work, &side, "ptr.big").unwrap(),
+                Content::TooLarge { size: MAX_SIZE + 1 }
+            );
+        }
+        assert_eq!(
+            image_bytes(&sb.state, &work, Some("HEAD"), "ptr.big").unwrap(),
+            None
+        );
+        assert!(!marker.exists());
     }
 }

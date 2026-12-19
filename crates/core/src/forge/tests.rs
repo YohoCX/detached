@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json, to_value};
 
+use super::log::{LOG_CUT_NOTICE, chunk, chunk_reply};
 use super::project::{account, mr_remote};
 use super::*;
 use crate::accounts::parse_remote;
@@ -818,6 +819,117 @@ fn gitlab_job_log_reads_from_offset_and_completes_when_finished() {
     assert_eq!((c.text.as_str(), c.next, c.complete), ("one\n", 4, false));
     let c = job_log(&t.sb.state, &t.repo, &p, 70, c.next).unwrap();
     assert_eq!((c.text.as_str(), c.next, c.complete), ("two\n", 8, true));
+    let traces: Vec<_> = t
+        .fake
+        .reqs()
+        .into_iter()
+        .filter(|r| r.path == trace)
+        .collect();
+    assert_eq!(traces[0].header("range"), None);
+    assert_eq!(traces[1].header("range").as_deref(), Some("bytes=4-"));
+}
+
+#[test]
+fn gitlab_job_log_uses_range_206_and_falls_back_to_200_on_forge_fake() {
+    let fake = detached_forge_fake::Forge::start().unwrap();
+    let seed: detached_forge_fake::Seed = serde_json::from_value(json!({
+        "user": "tester",
+        "projects": [{
+            "forge": "gitlab",
+            "path": "group/app",
+            "defaultBranch": "main",
+            "pipelines": [{
+                "id": 10,
+                "ref": "feature",
+                "sha": "aaa",
+                "status": "running",
+                "jobs": [{
+                    "id": 70,
+                    "name": "test",
+                    "stage": "test",
+                    "status": "running",
+                    "log": "one\n"
+                }]
+            }]
+        }]
+    }))
+    .unwrap();
+    fake.reset(seed);
+
+    let sb = Sandbox::new();
+    crate::accounts::save(
+        &sb.state,
+        AccountInput {
+            id: None,
+            provider: Provider::GitlabSelfHosted,
+            base_url: fake.gitlab(),
+            username: "tester".into(),
+            label: "Fake".into(),
+            token: Some("gitlab-token".into()),
+        },
+    )
+    .unwrap();
+    let repo = sb.path("repo");
+    std::fs::create_dir(&repo).unwrap();
+    sb.git(&repo, &["init", "-q", "-b", "feature"]);
+    sb.commit(&repo, "f", "x\n", "init");
+    let remote = format!("{}/group/app.git", fake.gitlab());
+    sb.git(&repo, &["remote", "add", "origin", &remote]);
+    let project = Project {
+        host: fake.url().trim_start_matches("http://").into(),
+        path: "group/app".into(),
+    };
+
+    let c = job_log(&sb.state, &repo, &project, 70, 0).unwrap();
+    assert_eq!((c.text.as_str(), c.next, c.complete), ("one\n", 4, false));
+
+    // At EOF, the fake returns 416 for Range: bytes=4-.
+    let c = job_log(&sb.state, &repo, &project, 70, 4).unwrap();
+    assert_eq!((c.text.as_str(), c.next, c.complete), ("", 4, false));
+
+    // Growing log answered with 206 Partial Content.
+    fake.append(
+        detached_forge_fake::Kind::Gitlab,
+        "group/app",
+        70,
+        "two\n",
+        None,
+    );
+    let c = job_log(&sb.state, &repo, &project, 70, 4).unwrap();
+    assert_eq!((c.text.as_str(), c.next, c.complete), ("two\n", 8, false));
+
+    // Server ignoring Range answers 200 with full log; client slices from offset.
+    fake.set_ignore_range(true);
+    fake.append(
+        detached_forge_fake::Kind::Gitlab,
+        "group/app",
+        70,
+        "three\n",
+        Some(detached_forge_fake::Status::Success),
+    );
+    let c = job_log(&sb.state, &repo, &project, 70, 8).unwrap();
+    assert_eq!((c.text.as_str(), c.next, c.complete), ("three\n", 14, true));
+}
+
+#[test]
+fn chunk_reply_marks_truncated_log_and_keeps_tail() {
+    let reply = http::LogReply {
+        bytes: b"cut-head\nline 1\nline 2\n".to_vec(),
+        partial: false,
+        truncated: true,
+        read: 100,
+    };
+    let c = chunk_reply(&reply, 0, true, usize::MAX);
+    assert!(c.text.starts_with(LOG_CUT_NOTICE), "{}", c.text);
+    assert!(c.text.ends_with("line 1\nline 2\n"), "{}", c.text);
+    assert!(!c.text.contains("cut-head"), "{}", c.text);
+    assert_eq!((c.next, c.complete, c.more), (100, true, false));
+
+    let inside = chunk_reply(&reply, 93, true, usize::MAX);
+    assert_eq!(
+        (inside.text.as_str(), inside.next, inside.complete),
+        ("line 2\n", 100, true)
+    );
 }
 
 #[test]

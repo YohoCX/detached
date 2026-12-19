@@ -6,6 +6,8 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("{stderr}")]
     Git { code: i32, stderr: String },
+    #[error("git output exceeded {limit} bytes")]
+    OutputLimit { limit: usize },
     #[error("A process named \"{0}\" already exists.")]
     ProcessExists(String),
     #[error("{0}")]

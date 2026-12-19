@@ -6,11 +6,12 @@
 //!   when LFS is in play (`remotes::lfs_cred`), since hooks inherit git's environment;
 //! - writes request graceful shutdown only and retain the repo lock until the writer exits.
 
+use std::collections::VecDeque;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,8 @@ const WRITE_LIMIT: Duration = Duration::from_secs(300);
 const SILENCE: Duration = Duration::from_secs(120);
 pub(crate) const DRAIN: Duration = Duration::from_secs(1);
 const TICK: Duration = Duration::from_millis(50);
+const CHANNEL_CAP: usize = 64;
+const MAX_STDERR: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -57,6 +60,8 @@ pub struct Opts<'a> {
     pub index: Option<&'a Path>,
     /// Written to git's stdin, which is closed after it.
     pub input: Option<Vec<u8>>,
+    /// Stops git with `Error::OutputLimit` once stdout exceeds this many bytes.
+    pub max_stdout: Option<usize>,
 }
 
 pub type LineFn<'a> = &'a (dyn Fn(&[u8]) -> bool + Sync);
@@ -133,11 +138,12 @@ pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Res
     if let (Some(input), Some(mut stdin)) = (opts.input, child.stdin.take()) {
         thread::spawn(move || _ = std::io::Write::write_all(&mut stdin, &input));
     }
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::sync_channel(CHANNEL_CAP);
     drain(child.stdout.take().unwrap(), tx.clone(), Chunk::Out);
     drain(child.stderr.take().unwrap(), tx, Chunk::Err);
 
-    let (mut stdout, mut stderr, mut line) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut stdout, mut stderr, mut line) = (Vec::new(), VecDeque::new(), Vec::new());
+    let mut out_bytes = 0usize;
     let mut stopped = false;
     let mut write_stop = None;
     let mut write_wait_reported = false;
@@ -163,6 +169,15 @@ pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Res
         let draining = exit.is_some() && !write_children.iter().any(|p| p.alive());
         match rx.recv_timeout(TICK) {
             Ok(Chunk::Out(b)) => {
+                out_bytes = out_bytes.saturating_add(b.len());
+                if let Some(limit) = opts.max_stdout
+                    && out_bytes > limit
+                {
+                    os::kill(group, false);
+                    drop(rx);
+                    let _ = child.wait();
+                    return Err(Error::OutputLimit { limit });
+                }
                 stdout.extend(b);
                 if let Some(f) = opts.lines.filter(|_| !stopped) {
                     while let Some(i) = stdout.iter().position(|&c| c == b'\n') {
@@ -189,7 +204,14 @@ pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Res
                         }
                     }
                 }
-                stderr.extend(b);
+                if b.len() >= MAX_STDERR {
+                    stderr.clear();
+                    stderr.extend(b[b.len() - MAX_STDERR..].iter().copied());
+                } else {
+                    let excess = (stderr.len() + b.len()).saturating_sub(MAX_STDERR);
+                    stderr.drain(..excess);
+                    stderr.extend(b);
+                }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) if draining => break,
@@ -222,10 +244,7 @@ pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Res
         }
         let cancelled = opts.cancel.is_some_and(|c| c.load(Ordering::SeqCst));
         if kind == Kind::Write {
-            if cfg!(unix)
-                && write_stop.is_none()
-                && (cancelled || stopped || start.elapsed() >= write_limit)
-            {
+            if write_stop.is_none() && (cancelled || stopped || start.elapsed() >= write_limit) {
                 let reason = if cancelled || stopped {
                     "was cancelled"
                 } else {
@@ -252,6 +271,7 @@ pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Res
             )),
             _ => continue,
         };
+        drop(rx);
         if kind == Kind::Network {
             stop(group, &mut child);
         } else {
@@ -278,16 +298,19 @@ pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Res
     Ok(Output {
         code: exit.map_or(-1, |(c, _)| c),
         stdout,
-        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        stderr: String::from_utf8_lossy(stderr.make_contiguous()).into_owned(),
     })
 }
 
 /// Reads until EOF, after `run` returned too, so a lingering writer never gets EPIPE.
-fn drain(mut r: impl Read + Send + 'static, tx: Sender<Chunk>, wrap: fn(Vec<u8>) -> Chunk) {
+fn drain(mut r: impl Read + Send + 'static, tx: SyncSender<Chunk>, wrap: fn(Vec<u8>) -> Chunk) {
     thread::spawn(move || {
         let mut buf = [0; 8192];
+        let mut open = true;
         while let Ok(n @ 1..) = r.read(&mut buf) {
-            let _ = tx.send(wrap(buf[..n].to_vec()));
+            if open && tx.send(wrap(buf[..n].to_vec())).is_err() {
+                open = false;
+            }
         }
     });
 }
@@ -493,5 +516,59 @@ mod tests {
             .unwrap();
         let lines = lines.into_inner().unwrap();
         assert!(lines.iter().any(|l| l.contains("objects")), "{lines:?}");
+    }
+
+    #[test]
+    fn max_stdout_stops_git_without_reading_a_big_blob() {
+        let sb = Sandbox::new();
+        let work = sb.clone_pair("work");
+        let env = sb.state.env();
+        std::fs::write(work.join("big"), vec![b'a'; 2 * 1024 * 1024]).unwrap();
+        sb.git(&work, &["add", "big"]);
+        sb.git(&work, &["commit", "-qm", "big"]);
+
+        let err = run(
+            &env,
+            &work,
+            &["cat-file", "blob", "HEAD:big"],
+            Kind::Read,
+            Opts {
+                max_stdout: Some(16 * 1024),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, Error::OutputLimit { limit: 16384 }),
+            "{err:?}"
+        );
+
+        let exact = run(
+            &env,
+            &work,
+            &["cat-file", "blob", "HEAD:f"],
+            Kind::Read,
+            Opts {
+                max_stdout: Some(8),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .ok()
+        .unwrap();
+        assert_eq!(exact.stdout, b"initial\n");
+
+        let over = run(
+            &env,
+            &work,
+            &["cat-file", "blob", "HEAD:f"],
+            Kind::Read,
+            Opts {
+                max_stdout: Some(7),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(over, Error::OutputLimit { limit: 7 }), "{over:?}");
     }
 }

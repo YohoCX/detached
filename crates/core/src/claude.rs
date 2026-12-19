@@ -264,13 +264,13 @@ fn wsl(
     if let Some(cwd) = cwd {
         c.args(["--cd", cwd]);
     }
-    let out = crate::os::group(&mut c)
+    crate::os::group(&mut c)
         .args(["-e", "sh", "-c", script, "sh"])
         .args(args)
         .env_clear()
         .envs(env.iter().map(|(k, v)| (k, v)))
-        .stdin(Stdio::null())
-        .output()?;
+        .stdin(Stdio::null());
+    let out = proc::probe_output(&mut c, Duration::from_secs(30))?;
     match out.status.success() {
         true => Ok(out.stdout),
         false => Err(Error::Other(format!(

@@ -239,6 +239,16 @@ pub fn state(env: &Env, tree: &Path) -> Result<String> {
 
 /// git with hooks, global and system config off, for reading a hostile subject.
 fn bare(env: &Env, repo: &Path, args: &[&str], input: Option<Vec<u8>>) -> Result<Vec<u8>> {
+    bare_limited(env, repo, args, input, None)
+}
+
+fn bare_limited(
+    env: &Env,
+    repo: &Path,
+    args: &[&str],
+    input: Option<Vec<u8>>,
+    max_stdout: Option<usize>,
+) -> Result<Vec<u8>> {
     let none = tempfile::tempdir()?;
     let cred = Cred {
         args: vec![
@@ -254,6 +264,7 @@ fn bare(env: &Env, repo: &Path, args: &[&str], input: Option<Vec<u8>>) -> Result
     let opts = Opts {
         cred: Some(&cred),
         input,
+        max_stdout,
         ..Opts::default()
     };
     Ok(runner::run(env, repo, args, Kind::Write, opts)?
@@ -267,6 +278,8 @@ fn null() -> String {
         false => "/dev/null".into(),
     }
 }
+
+const DIFF_LIMIT: usize = 16 * 1024 * 1024;
 
 /// `base`..`head`'s diff of `paths` or of everything, from raw blobs: no textconv, no external
 /// diff, no filter, hooks and the user's config off.
@@ -282,7 +295,13 @@ pub fn diff(env: &Env, repo: &Path, base: &str, head: &str, paths: &[&str]) -> R
         "--",
     ];
     args.extend(paths);
-    Ok(String::from_utf8_lossy(&bare(env, repo, &args, None)?).into_owned())
+    match bare_limited(env, repo, &args, None, Some(DIFF_LIMIT)) {
+        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(Error::OutputLimit { .. }) => Err(Error::Other(
+            "Diff is too large (exceeds 16 MiB); select a narrower path.".into(),
+        )),
+        Err(e) => Err(e),
+    }
 }
 
 /// Resolves the commits named in read results.
