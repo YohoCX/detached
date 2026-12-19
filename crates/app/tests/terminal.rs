@@ -474,7 +474,7 @@ fn line(cx: &mut VisualTestContext, line: &str) -> Vec<Cell> {
     let row = rows(cx).iter().position(|r| r.trim() == line).unwrap();
     let mut cells = Vec::new();
     session(cx, |s| {
-        s.term.lock().screen(|c| {
+        s.term.lock().unwrap().screen(|c| {
             if c.row == row {
                 cells.push(Cell {
                     row: c.row,
@@ -818,6 +818,7 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
             session
                 .term
                 .lock()
+                .unwrap()
                 .screen(|c| cells.push((c.row, c.col, c.text.to_owned(), c.cursor)));
             (
                 (session.grid.cols, session.grid.rows),
@@ -827,9 +828,9 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
         })
     };
     let scrollback = |cx: &mut VisualTestContext, view: &Entity<Session>| {
-        cx.update(|_, cx| view.read(cx).term.lock().scroll(1000));
+        cx.update(|_, cx| view.read(cx).term.lock().unwrap().scroll(1000));
         let history = snapshot(cx, view);
-        cx.update(|_, cx| view.read(cx).term.lock().scroll_to_bottom());
+        cx.update(|_, cx| view.read(cx).term.lock().unwrap().scroll_to_bottom());
         history
     };
     let send = |driver: &mut calls::PtyLink, line: &str| {

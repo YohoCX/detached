@@ -5,13 +5,13 @@ use std::path::PathBuf;
 use crate::common::*;
 use detached_app::chat;
 use detached_app::{files, settings, terminal};
+use detached_core::adapters::Version;
 use detached_core::os::canonical;
 use detached_core::update::testutil::{Server, keys};
 use detached_core::update::{Install, Release};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext};
 use kernel::update::{State, Update};
-use semver::Version;
 use tempfile::TempDir;
 
 const BUTTONS: [&str; 5] = ["check", "download", "cancel", "restart", "releases"];

@@ -453,10 +453,14 @@ pub(crate) fn is_hosted(id: u64, cx: &App) -> bool {
     })
 }
 
-type Palette = std::sync::Arc<parking_lot::Mutex<ghostty::Colors>>;
+type Palette = std::sync::Arc<std::sync::Mutex<ghostty::Colors>>;
+
+fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 fn register_emulator(cx: &mut App) -> Palette {
-    let colors = std::sync::Arc::new(parking_lot::Mutex::new(ghostty::Colors::get(cx)));
+    let colors = std::sync::Arc::new(std::sync::Mutex::new(ghostty::Colors::get(cx)));
     if let Some(ptys) = cx.try_global::<Ptys>().cloned() {
         let active = colors.clone();
         ptys.set_snapshot_version(ghostty::snapshot_version());
@@ -487,7 +491,7 @@ pub fn run_broker(dir: PathBuf) {
             let colors = register_emulator(cx);
             kernel::pty::run_broker(dir, cx, move |data| {
                 if let Ok(palette) = serde_json::from_slice(data) {
-                    *colors.lock() = palette;
+                    *lock(&colors) = palette;
                 }
             });
         });
@@ -496,10 +500,10 @@ pub fn run_broker(dir: PathBuf) {
 pub fn register(cx: &mut App) -> Vec<Registration> {
     let colors = register_emulator(cx);
     #[cfg(target_os = "linux")]
-    broadcast_palette(*colors.lock(), cx);
+    broadcast_palette(*lock(&colors), cx);
     cx.observe_global::<gpui_kit::component::Theme>(move |cx| {
         let theme = ghostty::Colors::get(cx);
-        *colors.lock() = theme;
+        *lock(&colors) = theme;
         #[cfg(target_os = "linux")]
         broadcast_palette(theme, cx);
     })

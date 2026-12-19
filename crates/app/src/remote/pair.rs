@@ -5,8 +5,6 @@ use std::net::SocketAddr;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use detached_core::error::{Error, Result};
 use detached_remote::{
     EndpointAddr, EndpointId, Link, OwnedRelay, PathKind, RelayGrant, RelayUrl, Relays,
@@ -97,7 +95,7 @@ pub struct Invitation {
 impl Invitation {
     pub fn encode(&self) -> Result<String> {
         let json = serde_json::to_vec(self)?;
-        Ok(format!("{INVITE_PREFIX}{}", URL_SAFE_NO_PAD.encode(json)))
+        Ok(format!("{INVITE_PREFIX}{}", b64url_encode(&json)))
     }
 
     pub fn decode(raw: &str) -> Result<Self> {
@@ -108,9 +106,8 @@ impl Invitation {
         let body = compact
             .strip_prefix(INVITE_PREFIX)
             .ok_or_else(|| Error::Other("Invitation code must start with dtch-inv-1:".into()))?;
-        let bytes = URL_SAFE_NO_PAD
-            .decode(body.trim_end_matches('='))
-            .map_err(|_| Error::Other("Invitation code is corrupted.".into()))?;
+        let bytes = b64url_decode(body.trim_end_matches('='))
+            .ok_or_else(|| Error::Other("Invitation code is corrupted.".into()))?;
         let mut inv: Self = serde_json::from_slice(&bytes)
             .map_err(|_| Error::Other("Invitation code could not be decoded.".into()))?;
         inv.host = inv.host.trim().to_owned();
@@ -3073,6 +3070,74 @@ mod qr {
     }
 }
 
+fn b64url_encode(input: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = *chunk.get(1).unwrap_or(&0) as usize;
+        let b2 = *chunk.get(2).unwrap_or(&0) as usize;
+        out.push(ALPHABET[b0 >> 2] as char);
+        out.push(ALPHABET[((b0 & 0x03) << 4) | (b1 >> 4)] as char);
+        if chunk.len() > 1 {
+            out.push(ALPHABET[((b1 & 0x0f) << 2) | (b2 >> 6)] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(ALPHABET[b2 & 0x3f] as char);
+        }
+    }
+    out
+}
+
+fn b64url_decode(input: &str) -> Option<Vec<u8>> {
+    let bytes = input.as_bytes();
+    if bytes.len() % 4 == 1 {
+        return None;
+    }
+    let val = |b: u8| match b {
+        b'A'..=b'Z' => Some(b - b'A'),
+        b'a'..=b'z' => Some(b - b'a' + 26),
+        b'0'..=b'9' => Some(b - b'0' + 52),
+        b'-' => Some(62),
+        b'_' => Some(63),
+        _ => None,
+    };
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3 + 2);
+    let chunks = bytes.chunks_exact(4);
+    let rem = chunks.remainder();
+    for chunk in chunks {
+        let (a, b, c, d) = (
+            val(chunk[0])?,
+            val(chunk[1])?,
+            val(chunk[2])?,
+            val(chunk[3])?,
+        );
+        out.push((a << 2) | (b >> 4));
+        out.push((b << 4) | (c >> 2));
+        out.push((c << 6) | d);
+    }
+    match rem {
+        [] => {}
+        [c0, c1] => {
+            let (a, b) = (val(*c0)?, val(*c1)?);
+            if (b & 0x0f) != 0 {
+                return None;
+            }
+            out.push((a << 2) | (b >> 4));
+        }
+        [c0, c1, c2] => {
+            let (a, b, c) = (val(*c0)?, val(*c1)?, val(*c2)?);
+            if (c & 0x03) != 0 {
+                return None;
+            }
+            out.push((a << 2) | (b >> 4));
+            out.push((b << 4) | (c >> 2));
+        }
+        _ => unreachable!(),
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3104,9 +3169,31 @@ mod tests {
         assert!(Invitation::decode("dtch-inv-1:%%%").is_err());
         let missing_code = format!(
             "{INVITE_PREFIX}{}",
-            URL_SAFE_NO_PAD.encode(r#"{"n":"Home","h":"abc","c":""}"#)
+            b64url_encode(br#"{"n":"Home","h":"abc","c":""}"#)
         );
         assert!(Invitation::decode(&missing_code).is_err());
+    }
+
+    #[test]
+    fn b64url_round_trips_and_rejects_bad_inputs() {
+        for raw in [
+            &b""[..],
+            b"f",
+            b"fo",
+            b"foo",
+            b"foob",
+            b"fooba",
+            b"foobar",
+            &[0xfb, 0xff, 0xfe, 0x00, 0x80],
+        ] {
+            let enc = b64url_encode(raw);
+            assert!(!enc.contains(['+', '/', '=']), "{enc}");
+            assert_eq!(b64url_decode(&enc).as_deref(), Some(raw));
+        }
+        assert_eq!(b64url_encode(&[0xfb, 0xff, 0xfe]), "-__-");
+        for bad in ["A", "AB", "AAB", "Zm9v=", "+/8", "A$"] {
+            assert_eq!(b64url_decode(bad), None, "{bad}");
+        }
     }
 
     #[test]

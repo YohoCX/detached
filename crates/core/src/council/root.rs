@@ -28,10 +28,7 @@ pub fn root(core: &crate::state::AppState) -> PathBuf {
 }
 
 #[cfg(unix)]
-fn uid() -> u32 {
-    // SAFETY: getuid cannot fail.
-    unsafe { libc::getuid() }
-}
+use crate::os::uid;
 
 #[cfg(not(unix))]
 fn uid() -> u32 {

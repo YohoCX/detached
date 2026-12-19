@@ -41,7 +41,11 @@ impl Render for Session {
             line,
         );
         let theme = theme(cx);
-        let (rows, cursor) = rows(&mut self.term.lock(), self.focus.is_focused(window), &theme);
+        let (rows, cursor) = rows(
+            &mut super::lock(&self.term),
+            self.focus.is_focused(window),
+            &theme,
+        );
         let accessible = (window.is_a11y_active() || cx.is_test()).then(|| {
             rows.iter()
                 .map(|pieces| {
@@ -334,7 +338,7 @@ impl Session {
         };
         let xy = (f32::from(pos.x - b.origin.x), f32::from(pos.y - b.origin.y));
         let size = (f32::from(cell.width), f32::from(cell.height));
-        self.term.lock().select(g, at, xy, size);
+        super::lock(&self.term).select(g, at, xy, size);
     }
 
     /// Mouse reports go to apps that asked for them, unless Shift is held to select.
@@ -436,7 +440,7 @@ impl Session {
             };
             self.write(key.repeat(lines.unsigned_abs() as usize).into_bytes(), cx);
         } else {
-            self.term.lock().scroll(lines as isize);
+            super::lock(&self.term).scroll(lines as isize);
             cx.notify();
         }
     }

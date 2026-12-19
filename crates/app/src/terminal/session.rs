@@ -2,7 +2,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use detached_core::os;
@@ -15,7 +15,6 @@ use gpui_kit::{
     AnyWindowHandle, App, AppContext, AsyncApp, Bounds, ClipboardItem, Context, Entity,
     EventEmitter, FocusHandle, Pixels, Subscription, Task, WeakEntity, Window, WindowId,
 };
-use parking_lot::Mutex;
 
 use super::ghostty::{Mode, Term};
 use super::ime::Composition;
@@ -119,7 +118,7 @@ impl Screen {
         if let Some(io) = io {
             let screen = term.clone();
             io.on_output(move |bytes| {
-                if screen.lock().advance(bytes) {
+                if super::lock(&screen).advance(bytes) {
                     let _ = events.unbounded_send(Event::Wakeup);
                 }
             });
@@ -335,7 +334,7 @@ impl Session {
     }
 
     pub fn mode(&self) -> Mode {
-        self.term.lock().mode()
+        super::lock(&self.term).mode()
     }
 
     pub fn write(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) -> bool {
@@ -366,7 +365,7 @@ impl Session {
         if !self.write(bytes, cx) {
             return;
         }
-        let mut term = self.term.lock();
+        let mut term = super::lock(&self.term);
         term.scroll_to_bottom();
         term.clear_selection();
         drop(term);
@@ -408,7 +407,7 @@ impl Session {
 
     /// False when nothing is selected.
     pub fn copy(&self, cx: &mut Context<Self>) -> bool {
-        let text = self.term.lock().selection_to_string();
+        let text = super::lock(&self.term).selection_to_string();
         let copied = text.filter(|t| !t.is_empty());
         copied
             .map(|t| cx.write_to_clipboard(ClipboardItem::new_string(t)))
@@ -442,7 +441,7 @@ impl Session {
         }
         self.grid = grid;
         self.cell = cell;
-        self.term.lock().resize(grid, cell.0, cell.1);
+        super::lock(&self.term).resize(grid, cell.0, cell.1);
         true
     }
 
@@ -550,7 +549,7 @@ async fn follow_host(
                             let mut refusal = None;
                             let mut leader = None;
                             let (mut ready, mut exited) = (false, false);
-                            let mut term = term.lock();
+                            let mut term = super::lock(&term);
                             for event in batch {
                                 match event {
                                     pty::Event::Changed { offset, change } => {

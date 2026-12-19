@@ -11,8 +11,6 @@ doctest = false
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-form_urlencoded = "1.2"
-percent-encoding = "2.3"
 
 [dev-dependencies]
 ureq = "3.5"
