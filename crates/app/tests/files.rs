@@ -2652,12 +2652,12 @@ fn host_edits_survive_a_drop_and_reopen_until_saved_by_the_user(outer: &mut Test
     assert_eq!(std::fs::read_to_string(&loose).unwrap(), "loose before");
 
     cx.update(|w, _| w.remove_window());
-    settle(&cx);
     let draft = scope.draft_key(loose.clone());
-    assert_eq!(
-        draft.load(&sb.state.data_dir).unwrap().text,
-        "Yloose before"
-    );
+    wait_until(&mut cx, |_| {
+        draft
+            .load(&sb.state.data_dir)
+            .is_some_and(|d| d.text == "Yloose before")
+    });
     let w = cx.cx.update(shell::open).unwrap();
     let mut next = VisualTestContext::from_window(w, &cx.cx);
     next.workspace(|w, cx| w.show_tab(doc, true, cx));

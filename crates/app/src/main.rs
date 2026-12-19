@@ -225,6 +225,7 @@ fn main() {
             // or occluded window gets no frames. Linux's event loop drops a quit made before it runs.
             kernel::spawn(cx, async |cx| cx.update(|cx| cx.quit())).detach();
         } else {
+            run_startup_chores(cx);
             kernel::update::start(cx);
             kernel::agents::start(cx);
             kernel::session::probe::start(cx).detach();
@@ -236,6 +237,22 @@ fn main() {
             cx.activate(true);
         }
     });
+}
+
+fn run_startup_chores(cx: &mut App) {
+    let core = kernel::core(cx).clone();
+    kernel::spawn(cx, async move |cx| {
+        let keymap_changed = cx
+            .update(|cx| {
+                let core = core.clone();
+                kernel::blocking::run(cx, move || core.run_startup_chores())
+            })
+            .await;
+        if keymap_changed {
+            cx.update(|cx| keymap::load(core, cx)).await;
+        }
+    })
+    .detach();
 }
 
 fn no_display() -> bool {

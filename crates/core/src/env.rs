@@ -18,6 +18,26 @@ pub struct Env {
 }
 
 impl Env {
+    /// Immediate process environment, without spawning a login shell or `xcrun`.
+    pub fn from_process(git_override: Option<&str>) -> Env {
+        let path = if cfg!(windows) {
+            std::env::var("PATH").unwrap_or_default()
+        } else {
+            fallback_path()
+        };
+        let git = git_override
+            .map(PathBuf::from)
+            .or_else(|| which("git", &path))
+            .unwrap_or_else(|| PathBuf::from(if cfg!(unix) { "/usr/bin/git" } else { "git" }));
+        Env {
+            path,
+            git,
+            vars: vec![],
+            login: Arc::new(Vec::new()),
+            display: None,
+        }
+    }
+
     /// Also says whether PATH came from the login shell rather than the fallback.
     pub fn detect(git_override: Option<&str>) -> (Env, bool) {
         #[cfg(unix)]

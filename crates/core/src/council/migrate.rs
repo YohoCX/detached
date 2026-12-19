@@ -9,6 +9,11 @@ use crate::state::AppState;
 
 /// The settings block `panels` and the chord of `panel.panels` in `keymap.json`.
 pub fn run(core: &AppState) -> Result<()> {
+    run_reporting(core).map(|_| ())
+}
+
+/// Runs migrations and reports whether `keymap.json` was updated.
+pub(crate) fn run_reporting(core: &AppState) -> Result<bool> {
     let settings = core.get_settings();
     if settings.block::<super::marks::Council>("panels").is_some()
         && (!settings.other.contains_key(super::marks::BLOCK)
@@ -23,6 +28,7 @@ pub fn run(core: &AppState) -> Result<()> {
             Ok(())
         })?;
     }
+    let mut keymap_changed = false;
     if let Ok(keymap) = core.read_keymap()
         && let Some(chord) = keymap.overrides.get("panel.panels").cloned()
     {
@@ -31,8 +37,9 @@ pub fn run(core: &AppState) -> Result<()> {
             cur = core.write_keymap_override(&cur, "panel.council", Some(&chord))?;
         }
         core.write_keymap_override(&cur, "panel.panels", None)?;
+        keymap_changed = true;
     }
-    Ok(())
+    Ok(keymap_changed)
 }
 
 /// `<git common dir>/detached/council`, with the repo's `detached/panels` moved in on first use.

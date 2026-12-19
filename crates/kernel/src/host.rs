@@ -538,7 +538,7 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
         }),
         councils,
         council_disk,
-        env: Some(crate::core(cx).env()),
+        env: None,
         core: Some(crate::core(cx).clone()),
         workspace: (!scope.workspace.is_empty()).then(|| scope.workspace.clone()),
         allow_plugins: allow_plugin_skills && allow_plugins,

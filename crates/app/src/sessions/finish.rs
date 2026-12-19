@@ -621,7 +621,7 @@ async fn execute(
             Ok("Stopped".into())
         }
         Job::Archive { session, .. } => {
-            ensure_current_drafts(scope, &session, record, cx)?;
+            ensure_current_drafts(scope, &session, record, cx).await?;
             let archived = cx
                 .update(|_, cx| {
                     Workspace::get(cx)
@@ -638,7 +638,7 @@ async fn execute(
             Ok("Archived".into())
         }
         Job::Tabs { session } => {
-            ensure_current_drafts(scope, &session, record, cx)?;
+            ensure_current_drafts(scope, &session, record, cx).await?;
             cx.update(|window, cx| {
                 let tabs = dock::tabs_in(scope.id(), cx);
                 for tab in tabs {
@@ -653,38 +653,54 @@ async fn execute(
     }
 }
 
-fn ensure_current_drafts(
+async fn ensure_current_drafts(
     scope: &Scope,
     session: &str,
     record: &Record,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
     // Save drafts again if they were edited since the earlier step. Unlisted files need an explicit save.
-    cx.update(|_, cx| {
-        let tabs = dock::tabs_in(scope.id(), cx);
-        for tab in tabs {
-            let tab = tab.read(cx);
-            if tab.session.as_deref() != Some(session) || !tab.unsaved(cx) {
-                continue;
+    let saves = cx
+        .update(|_, cx| {
+            let tabs = dock::tabs_in(scope.id(), cx);
+            let mut saves = Vec::new();
+            for tab in tabs {
+                let tab = tab.read(cx);
+                if tab.session.as_deref() != Some(session) || !tab.unsaved(cx) {
+                    continue;
+                }
+                let key = format!("draft:{session}:{}", tab_id(tab));
+                if !matches!(record.results.get(&key), Some(Outcome::Confirmed(_))) {
+                    return Err(Error::Other(format!(
+                        "{} has new unsaved changes. Save it before resuming.",
+                        tab.title(cx)
+                    )));
+                }
+                let Some(draft) = tab.draft(cx) else {
+                    return Err(Error::Other(format!(
+                        "Save {} before closing it.",
+                        tab.title(cx)
+                    )));
+                };
+                saves.push(draft);
             }
-            let key = format!("draft:{session}:{}", tab_id(tab));
-            if !matches!(record.results.get(&key), Some(Outcome::Confirmed(_))) {
-                return Err(Error::Other(format!(
-                    "{} has new unsaved changes. Save it before resuming.",
-                    tab.title(cx)
-                )));
-            }
-            let Some((key, draft)) = tab.draft(cx) else {
-                return Err(Error::Other(format!(
-                    "Save {} before closing it.",
-                    tab.title(cx)
-                )));
-            };
-            key.save(&kernel::core(cx).data_dir, &draft)?;
-        }
-        Ok(())
-    })
-    .map_err(|_| Error::Cancelled)?
+            Ok(saves)
+        })
+        .map_err(|_| Error::Cancelled)??;
+    if !saves.is_empty() {
+        cx.update(|_, cx| {
+            let data = kernel::core(cx).data_dir.clone();
+            kernel::blocking::run(cx, move || {
+                for (key, draft) in saves {
+                    key.save(&data, &draft)?;
+                }
+                Ok::<_, Error>(())
+            })
+        })
+        .map_err(|_| Error::Cancelled)?
+        .await?;
+    }
+    Ok(())
 }
 
 impl Render for Sheet {

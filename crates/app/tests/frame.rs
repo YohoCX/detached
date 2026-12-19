@@ -934,3 +934,82 @@ fn title_bar_left_rail_footer_and_status_bar_stay_bounded_at_narrow_130_percent(
     assert_eq!(rr12.bounds().size.width, rr1.bounds().size.width);
     assert!(app.find("title.newMission").unwrap().bounds().right() <= px(900.));
 }
+
+#[gpui_kit::test]
+fn first_frame_renders_while_env_detection_is_still_running(cx: &mut TestAppContext) {
+    use std::sync::{Arc, mpsc};
+
+    use detached_app::{actions, shell};
+    use detached_core::settings::Settings;
+    use detached_core::state::AppState;
+    use kernel::ui_state;
+    use kernel::workspace::Workspace;
+
+    let sb = Sandbox::new();
+    let folder = sb.path("repos");
+    std::fs::create_dir(&folder).unwrap();
+    api::add_folder(&sb.state, None, folder.display().to_string()).unwrap();
+    repo(&sb, "api");
+    let dir = sb.state.config_dir.clone();
+    let detected = sb.state.env();
+    let process_env = detached_core::env::Env::from_process(None);
+    let core = Arc::new(AppState::new(
+        dir.clone(),
+        Settings::load(&dir),
+        process_env,
+        sb.state.tokens.clone(),
+    ));
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let limit = detached_core::testutil::scaled(Duration::from_secs(10));
+    let (ui, _) = ui_state::load(&dir);
+    cx.executor().allow_parking();
+    let keys = cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        cx.set_app_identity("com.w-devs.detached", "Detached");
+        actions::init(cx);
+        ui_state::install(ui, cx);
+        kernel::init_with_env(
+            core.clone(),
+            move |_| {
+                let _ = started_tx.send(());
+                let _ = release_rx.recv();
+                detected
+            },
+            cx,
+        );
+        let keys = keymap::load(core.clone(), cx);
+        detached_app::register(cx);
+        keys
+    });
+    cx.foreground_executor().block_test(keys);
+    started_rx.recv_timeout(limit).unwrap();
+
+    let window = cx.update(shell::open).expect("the window opens");
+    let mut cx = VisualTestContext::from_window(window, cx);
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("shell.center").visible());
+        assert!(w.find("title.newMission").visible());
+        assert!(kernel::core(cx).env_pending());
+        assert!(
+            Workspace::get(cx)
+                .repos()
+                .iter()
+                .all(|r| Repo::get(cx, &r.path).is_none_or(|r| r.status.is_none()))
+        );
+    });
+
+    release_tx.send(()).unwrap();
+    wait_until(&mut cx, |cx| {
+        cx.update(|_, cx| {
+            let w = Workspace::get(cx);
+            !kernel::core(cx).env_pending()
+                && w.repos().len() == 1
+                && w.repos()
+                    .iter()
+                    .all(|r| Repo::get(cx, &r.path).is_some_and(|r| r.status.is_some()))
+        })
+    });
+}

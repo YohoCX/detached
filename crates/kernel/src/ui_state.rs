@@ -20,6 +20,7 @@ const DEBOUNCE: Duration = Duration::from_millis(500);
 pub struct UiState {
     file: Option<PathBuf>,
     values: Map<String, Value>,
+    dirty: bool,
     pending: Option<Task<()>>,
     quitting: bool,
     _quit: Option<Subscription>,
@@ -33,13 +34,12 @@ pub fn load(dir: &Path) -> (UiState, Option<FileProblem>) {
         Ok(values) => {
             let mut values = values.unwrap_or_default();
             let renamed = council(&mut values);
-            if archive(&mut values) || renamed {
-                let _ = write(&file, &values);
-            }
+            let dirty = archive(&mut values) || renamed;
             (
                 UiState {
                     file: Some(file),
                     values,
+                    dirty,
                     ..UiState::default()
                 },
                 None,
@@ -59,6 +59,7 @@ pub fn load(dir: &Path) -> (UiState, Option<FileProblem>) {
 }
 
 pub fn install(mut state: UiState, cx: &mut App) {
+    let dirty = std::mem::take(&mut state.dirty);
     state._quit = Some(cx.on_app_quit(|cx| {
         if cx.has_global::<UiState>() {
             cx.global_mut::<UiState>().quitting = true;
@@ -67,6 +68,9 @@ pub fn install(mut state: UiState, cx: &mut App) {
         std::future::ready(())
     }));
     cx.set_global(state);
+    if dirty {
+        schedule_write(cx);
+    }
 }
 
 pub fn init(dir: &Path, cx: &mut App) {
@@ -96,6 +100,11 @@ pub fn set(key: &str, value: impl Serialize, cx: &mut App) {
         return;
     }
     s.values.insert(key.into(), value);
+    schedule_write(cx);
+}
+
+fn schedule_write(cx: &mut App) {
+    let s = cx.default_global::<UiState>();
     if s.file.is_none() {
         return;
     }

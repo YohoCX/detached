@@ -181,8 +181,7 @@ impl Session {
         let core = core(cx).clone();
         let folder = cwd.clone();
         let launch = blocking::run(cx, move || {
-            let (run, exited) =
-                host.local_shell(workspace, folder, None, core.env().display, io)?;
+            let (run, exited) = host.local_shell(workspace, folder, None, core.display(), io)?;
             Ok((run, exited, shell_name()))
         });
         Ok(cx.new(|cx| {

@@ -602,6 +602,7 @@ pub fn boot_app(cx: &mut TestAppContext, sb: &Sandbox) -> VisualTestContext {
                 && w.id() == first.map(|first| first.id.as_str())
                 && w.repos() == repos
                 && loaded
+                && ui::theme::ready(cx)
         })
     });
     cx
@@ -641,7 +642,7 @@ pub fn headless(sb: &Sandbox, ui: impl FnOnce(&mut App)) -> (HeadlessAppContext,
         let w = Workspace::get(cx);
         let loaded =
             (w.repos().iter()).all(|r| Repo::get(cx, &r.path).is_some_and(|r| r.status.is_some()));
-        loaded && w.repos() == repos
+        loaded && w.repos() == repos && ui::theme::ready(cx)
     }) {
         let waited = cx.background_executor().now() - start;
         assert!(waited < Duration::from_secs(30), "the repos did not load");

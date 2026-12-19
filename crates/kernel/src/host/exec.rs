@@ -230,6 +230,7 @@ pub fn run(snap: &Snap, query: &str) -> Result<(Value, Vec<Need>, ReadOffsets), 
         disk_councils: &disk_councils,
         shadowed,
         needs: RefCell::default(),
+        env: OnceCell::new(),
         available: OnceCell::new(),
         mission: OnceCell::new(),
         full_mrs: RefCell::default(),
@@ -269,6 +270,7 @@ struct Ctx<'a> {
     snap: &'a Snap,
     disk_councils: &'a [CouncilSnap],
     needs: RefCell<Vec<Need>>,
+    env: OnceCell<Env>,
     available: OnceCell<Result<Vec<RepoInfo>, String>>,
     mission: OnceCell<Result<Value, String>>,
     full_mrs: RefCell<HashMap<(String, u64), MergeRequest>>,
@@ -1738,11 +1740,16 @@ impl<'a> Ctx<'a> {
         Ok(Out::List(page))
     }
 
-    fn env(&self) -> Result<&'a Env, String> {
-        self.snap
-            .env
-            .as_ref()
-            .ok_or_else(|| "git is not reachable here".into())
+    fn env(&self) -> Result<&Env, String> {
+        if let Some(env) = self.snap.env.as_ref() {
+            return Ok(env);
+        }
+        let core = self
+            .snap
+            .core
+            .as_deref()
+            .ok_or_else(|| "git is not reachable here".to_string())?;
+        Ok(self.env.get_or_init(|| core.env()))
     }
 
     fn path(&self, n: Node<'a>) -> &'a std::path::Path {
@@ -2781,6 +2788,7 @@ mod tests {
             disk_councils: &[],
             shadowed,
             needs: RefCell::default(),
+            env: OnceCell::new(),
             available: OnceCell::new(),
             mission: OnceCell::new(),
             full_mrs: RefCell::default(),

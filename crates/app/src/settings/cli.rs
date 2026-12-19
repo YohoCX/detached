@@ -15,7 +15,8 @@ use ui::page::{card, item, labeled, layout};
 use ui::{self, text, theme};
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
-    let target = app_folder().and_then(|dir| owner::install_path(&dir, &kernel::core(cx).env()));
+    let target =
+        app_folder().and_then(|dir| owner::install_path(&dir, &kernel::core(cx).env_now()));
     let device = os::host_name().map_or_else(
         || "this computer".into(),
         |name| format!("this computer ({name})"),

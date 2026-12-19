@@ -1394,17 +1394,45 @@ impl SessionChat {
                 open_gone_in_archive(repo.clone(), p, id, title, cx);
                 return;
             }
-            if let Some((ws, session)) = owner
-                && let Some(r) = model::archived_at(ws, session, repo, *n, cx)
-            {
-                close_saved(cx);
-                if !r.archived {
-                    kernel::session::archive(r.id.clone(), true, cx).detach();
+            if let Some((ws, session)) = owner {
+                if let Some(r) = model::archived_at_cached(ws, session, repo, *n, cx) {
+                    close_saved(cx);
+                    if !r.archived {
+                        kernel::session::archive(r.id.clone(), true, cx).detach();
+                    }
+                    open_gone_in_archive(r.repo, r.provider, r.id, Some(r.title), cx);
+                    return;
                 }
-                open_gone_in_archive(r.repo, r.provider, r.id, Some(r.title), cx);
+                let lookup = model::archived_at(ws.clone(), session.clone(), repo.clone(), *n, cx);
+                let this = self.clone();
+                let past_only = self.past_only;
+                let has_chat = self.tab.chat.is_some();
+                let (ws, session, repo, n) = (ws.clone(), session.clone(), repo.clone(), *n);
+                kernel::spawn(cx, async move |cx| {
+                    let found = lookup.await;
+                    cx.update(|cx| {
+                        if let Some(r) = found {
+                            if !past_only && !has_chat {
+                                dock::close_chat_later(ws, session, Doc::Chat { repo, n }, cx);
+                            }
+                            if !r.archived {
+                                kernel::session::archive(r.id.clone(), true, cx).detach();
+                            }
+                            open_gone_in_archive(r.repo, r.provider, r.id, Some(r.title), cx);
+                        } else {
+                            this.open_live(cx);
+                        }
+                    });
+                })
+                .detach();
                 return;
             }
         }
+        self.open_live(cx);
+    }
+
+    fn open_live(&self, cx: &mut App) {
+        let Tab { owner, repo, n, .. } = &self.tab;
         if let Some(chat) = &self.tab.chat {
             return show_chat(chat, cx);
         }

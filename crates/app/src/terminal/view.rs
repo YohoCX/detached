@@ -24,6 +24,7 @@ pub const CONTEXT: &str = "Terminal";
 impl Render for Session {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.track_window(window, cx);
+        theme::ensure_nerd_font(cx);
         // TUIs draw Nerd Font icons, which no text font has.
         let font = Font {
             fallbacks: Some(FontFallbacks::from_fonts(vec![
