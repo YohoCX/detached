@@ -1208,6 +1208,26 @@ impl RailEvents {
     }
 }
 
+pub(crate) type EventKey = (Option<serde_json::Value>, Option<serde_json::Value>, usize);
+
+pub(crate) fn event_key(cx: &App) -> EventKey {
+    (
+        ui_state::value(DISMISSED_EVENTS_KEY, cx).cloned(),
+        ui_state::value(READ_EVENTS_KEY, cx).cloned(),
+        cx.try_global::<DismissedRailLogs>()
+            .map_or(0, |g| g.0.len()),
+    )
+}
+
+pub(crate) fn event_key_matches(key: &EventKey, cx: &App) -> bool {
+    ui_state::value(DISMISSED_EVENTS_KEY, cx) == key.0.as_ref()
+        && ui_state::value(READ_EVENTS_KEY, cx) == key.1.as_ref()
+        && cx
+            .try_global::<DismissedRailLogs>()
+            .map_or(0, |g| g.0.len())
+            == key.2
+}
+
 fn stored_ids(key: &str, cx: &App) -> HashSet<String> {
     ui_state::get::<Vec<String>>(key, cx)
         .unwrap_or_default()
@@ -1215,12 +1235,17 @@ fn stored_ids(key: &str, cx: &App) -> HashSet<String> {
         .collect()
 }
 
-fn store_id(key: &str, id: &str, cx: &mut App) {
+fn store_ids(key: &str, new: &[&str], cx: &mut App) {
     let mut ids = ui_state::get::<Vec<String>>(key, cx).unwrap_or_default();
-    if ids.iter().any(|existing| existing == id) {
+    let before = ids.len();
+    for &id in new {
+        if !ids.iter().any(|existing| existing == id) {
+            ids.push(id.to_owned());
+        }
+    }
+    if ids.len() == before {
         return;
     }
-    ids.push(id.to_owned());
     if ids.len() > MAX_STORED_EVENT_IDS {
         let drop = ids.len() - MAX_STORED_EVENT_IDS;
         ids.drain(..drop);
@@ -1247,7 +1272,7 @@ pub(crate) fn mark_event_read(event: &RailEvent, cx: &mut App) {
     match &event.kind {
         RailEventKind::Log(log) => mark_log_read(log.id, cx),
         RailEventKind::CiFailure(_) | RailEventKind::CouncilRun(_) => {
-            store_id(READ_EVENTS_KEY, &event.id, cx);
+            store_ids(READ_EVENTS_KEY, &[&event.id], cx);
         }
     }
 }
@@ -1259,14 +1284,23 @@ pub(crate) fn dismiss_event(event: &RailEvent, cx: &mut App) {
             mark_log_read(log.id, cx);
         }
         RailEventKind::CiFailure(_) | RailEventKind::CouncilRun(_) => {
-            store_id(DISMISSED_EVENTS_KEY, &event.id, cx);
+            store_ids(DISMISSED_EVENTS_KEY, &[&event.id], cx);
         }
     }
 }
 
 pub(crate) fn clear_read_events(events: &[RailEvent], cx: &mut App) {
+    let mut stored = Vec::new();
     for event in events.iter().filter(|e| e.read) {
-        dismiss_event(event, cx);
+        match &event.kind {
+            RailEventKind::Log(_) => dismiss_event(event, cx),
+            RailEventKind::CiFailure(_) | RailEventKind::CouncilRun(_) => {
+                stored.push(event.id.as_str());
+            }
+        }
+    }
+    if !stored.is_empty() {
+        store_ids(DISMISSED_EVENTS_KEY, &stored, cx);
     }
 }
 
@@ -1408,6 +1442,12 @@ pub(crate) fn right_rail_events(cx: &App) -> RailEvents {
             let main_repo = main_of.get(repo.as_str()).copied().unwrap_or(repo.as_str());
             let repo_key = w.path_key(repo);
             let main_key = w.path_key(main_repo);
+            let runs: HashMap<(&str, &str), _> = rd
+                .runs
+                .iter()
+                .rev()
+                .map(|r| ((r.task.as_str(), r.round.as_str()), r))
+                .collect();
             for (task, entry) in &rd.tasks {
                 let Some(track) = entry.track.as_ref() else {
                     continue;
@@ -1427,11 +1467,10 @@ pub(crate) fn right_rail_events(cx: &App) -> RailEvents {
                     else {
                         continue;
                     };
-                    if rd.runs.iter().any(|r| {
-                        r.task == *task
-                            && r.round == *round
-                            && r.findings.iter().any(|f| f.id == id)
-                    }) {
+                    if runs
+                        .get(&(task.as_str(), round.as_str()))
+                        .is_some_and(|r| r.findings.iter().any(|f| f.id == id))
+                    {
                         by_round.entry(round.as_str()).or_default().push(id);
                     }
                 }
@@ -1485,8 +1524,7 @@ pub(crate) fn right_rail_events(cx: &App) -> RailEvents {
                     if dismissed.contains(&id) {
                         continue;
                     }
-                    let Some(run) = rd.runs.iter().find(|r| r.task == *task && r.round == round)
-                    else {
+                    let Some(run) = runs.get(&(task.as_str(), round)) else {
                         continue;
                     };
                     let subject = council_subject(Some(started), repo_name, task);

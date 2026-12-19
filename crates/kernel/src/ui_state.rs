@@ -2,19 +2,27 @@
 //! (`sidebar.`, `size.`, `tree.`, `viewer.`, ...); ranges are the owner's to clamp.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use detached_core::settings::{FileProblem, read_json};
-use gpui::{App, Global};
+use detached_core::store;
+use gpui::{App, Global, Subscription, Task};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::blocking;
 use crate::doc::Doc;
+
+const DEBOUNCE: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub struct UiState {
     file: Option<PathBuf>,
     values: Map<String, Value>,
+    pending: Option<Task<()>>,
+    quitting: bool,
+    _quit: Option<Subscription>,
 }
 
 impl Global for UiState {}
@@ -32,6 +40,7 @@ pub fn load(dir: &Path) -> (UiState, Option<FileProblem>) {
                 UiState {
                     file: Some(file),
                     values,
+                    ..UiState::default()
                 },
                 None,
             )
@@ -49,7 +58,14 @@ pub fn load(dir: &Path) -> (UiState, Option<FileProblem>) {
     }
 }
 
-pub fn install(state: UiState, cx: &mut App) {
+pub fn install(mut state: UiState, cx: &mut App) {
+    state._quit = Some(cx.on_app_quit(|cx| {
+        if cx.has_global::<UiState>() {
+            cx.global_mut::<UiState>().quitting = true;
+            flush(cx);
+        }
+        std::future::ready(())
+    }));
     cx.set_global(state);
 }
 
@@ -70,13 +86,57 @@ pub fn value<'a>(key: &str, cx: &'a App) -> Option<&'a Value> {
     cx.try_global::<UiState>()?.values.get(key)
 }
 
-/// Saves at once; a failed write is ignored, as the web view's storage was.
+/// Stores `value` in memory and writes `ui.json` off the UI thread after a short debounce.
 pub fn set(key: &str, value: impl Serialize, cx: &mut App) {
     let Ok(value) = serde_json::to_value(value) else {
         return;
     };
     let s = cx.default_global::<UiState>();
+    if s.values.get(key) == Some(&value) {
+        return;
+    }
     s.values.insert(key.into(), value);
+    if s.file.is_none() {
+        return;
+    }
+    if s.quitting {
+        s.pending = None;
+        if let Some(file) = &s.file {
+            let _ = write(file, &s.values);
+        }
+        return;
+    }
+    let task = crate::spawn(cx, async move |cx| {
+        cx.background_executor().timer(DEBOUNCE).await;
+        let done = cx.update(|cx| {
+            let s = cx.try_global::<UiState>()?;
+            let file = s.file.clone()?;
+            let values = s.values.clone();
+            Some(blocking::run(cx, move || {
+                let _ = write(&file, &values);
+            }))
+        });
+        if let Some(done) = done {
+            done.await;
+            cx.update(|cx| {
+                if cx.has_global::<UiState>() {
+                    cx.global_mut::<UiState>().pending = None;
+                }
+            });
+        }
+    });
+    cx.default_global::<UiState>().pending = Some(task);
+}
+
+/// Writes any pending UI state to disk synchronously.
+pub fn flush(cx: &mut App) {
+    if !cx.has_global::<UiState>() {
+        return;
+    }
+    let s = cx.global_mut::<UiState>();
+    if s.pending.take().is_none() {
+        return;
+    }
     if let Some(file) = &s.file {
         let _ = write(file, &s.values);
     }
@@ -190,10 +250,9 @@ fn renamed(key: &str) -> Option<String> {
         .find_map(|(old, new)| Some(format!("{new}{}", key.strip_prefix(old)?)))
 }
 
-fn write(file: &Path, values: &Map<String, Value>) -> std::io::Result<()> {
-    let tmp = file.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(values)?)?;
-    std::fs::rename(tmp, file)
+fn write(file: &Path, values: &Map<String, Value>) -> detached_core::error::Result<()> {
+    let bytes = serde_json::to_vec_pretty(values)?;
+    store::atomic(file, &bytes)
 }
 
 #[cfg(test)]
@@ -215,6 +274,7 @@ mod tests {
                 None,
                 "another type reads as unset"
             );
+            flush(cx);
             init(dir.path(), cx);
             assert_eq!(get::<f64>("size.repos", cx), Some(320.0));
             assert_eq!(
@@ -276,6 +336,7 @@ mod tests {
                     .all(|tab| tab.workspace.as_deref() == Some("ws1"))
             );
             forget_archived_tabs("ws1", cx);
+            flush(cx);
             init(dir.path(), cx);
             assert!(archived_tabs(cx).is_empty());
         });
@@ -298,8 +359,76 @@ mod tests {
             assert_eq!(std::fs::read_to_string(backup).unwrap(), bad);
             assert_eq!(get::<bool>("tree.nesting", cx), None);
             set("tree.nesting", false, cx);
+            flush(cx);
             init(dir.path(), cx);
             assert_eq!(get::<bool>("tree.nesting", cx), Some(false));
         });
+    }
+
+    #[gpui::test]
+    fn setting_an_equal_value_skips_disk_write(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ui.json");
+        cx.update(|cx| {
+            init(dir.path(), cx);
+            set("size.repos", 320.0, cx);
+            flush(cx);
+        });
+        std::fs::remove_file(&file).unwrap();
+        cx.update(|cx| {
+            set("size.repos", 320.0, cx);
+            assert!(cx.global::<UiState>().pending.is_none());
+        });
+        cx.executor().advance_clock(DEBOUNCE * 2);
+        cx.run_until_parked();
+        assert!(!file.exists());
+    }
+
+    #[gpui::test]
+    fn burst_sets_debounce_into_one_background_write(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ui.json");
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            init(dir.path(), cx);
+            set("a", 1, cx);
+            set("b", 2, cx);
+            set("a", 3, cx);
+        });
+        cx.executor().advance_clock(Duration::from_millis(250));
+        cx.run_until_parked();
+        assert!(!file.exists());
+
+        cx.update(|cx| set("c", 4, cx));
+        cx.executor().advance_clock(Duration::from_millis(300));
+        cx.run_until_parked();
+        assert!(!file.exists());
+
+        cx.executor().advance_clock(Duration::from_millis(250));
+        crate::wait_until(cx, |cx| cx.global::<UiState>().pending.is_none());
+        let saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved["a"], 3);
+        assert_eq!(saved["b"], 2);
+        assert_eq!(saved["c"], 4);
+    }
+
+    #[gpui::test]
+    fn quit_flushes_pending_and_later_quit_hook_writes(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ui.json");
+        cx.update(|cx| {
+            init(dir.path(), cx);
+            cx.on_app_quit(|cx| {
+                set("dock.layout", "saved-on-quit", cx);
+                async {}
+            })
+            .detach();
+            set("before.quit", 1, cx);
+        });
+        assert!(!file.exists());
+        cx.update(|cx| cx.shutdown());
+        let saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved["before.quit"], 1);
+        assert_eq!(saved["dock.layout"], "saved-on-quit");
     }
 }

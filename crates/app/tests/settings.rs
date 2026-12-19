@@ -55,6 +55,7 @@ fn background_needs_you_alerts_can_be_turned_off(cx: &mut TestAppContext) {
     let app = &mut open_app(cx);
     app.update(|_, cx| settings::open(cx, "appearance"));
     app.click("settings.waitingAlerts");
+    app.update(|_, cx| kernel::ui_state::flush(cx));
     let (saved, problem) = kernel::ui_state::load(&app.sb.state.config_dir);
     assert!(problem.is_none());
     app.update(|_, cx| {
@@ -90,6 +91,7 @@ fn dragging_settings_navigation_keeps_its_width_when_reopened(cx: &mut TestAppCo
     assert_eq!(resized_row.size.width, row.size.width + px(80.));
     cx.press("escape");
     assert!(cx.find("settings.body").is_none());
+    cx.update(|_, cx| kernel::ui_state::flush(cx));
     let (saved, problem) = kernel::ui_state::load(&cx.sb.state.config_dir);
     assert!(problem.is_none());
     cx.update(|_, cx| {

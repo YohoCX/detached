@@ -97,6 +97,7 @@ fn another_theme_is_chosen_and_kept_across_a_restart(cx: &mut TestAppContext) {
     cx.update(|_, cx| theme::choose("Classic", cx));
     wait_until(cx, |cx| accent(cx) != default);
     assert_ne!(fonts(cx).0, "Inter", "Classic keeps the system's");
+    cx.update(|_, cx| kernel::ui_state::flush(cx));
     let ui = std::fs::read_to_string(cx.sb.state.config_dir.join("ui.json")).unwrap();
     assert!(ui.contains(r#""theme.name": "Classic""#), "{ui}");
 }
@@ -129,6 +130,7 @@ fn the_mode_forces_light_or_dark_and_system_follows_the_window(cx: &mut TestAppC
         });
         assert_eq!(ours, kit, "the kit's widgets follow");
     }
+    cx.update(|_, cx| kernel::ui_state::flush(cx));
     let ui = std::fs::read_to_string(cx.sb.state.config_dir.join("ui.json")).unwrap();
     assert!(ui.contains(r#""theme.mode": "system""#), "{ui}");
 }

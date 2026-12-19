@@ -20,7 +20,7 @@ use crate::agents::{self, Agents};
 use crate::calls::{
     Machine, Pipe, Request, Scope, ScopeId, WriteOutcome, closed, decode, encode, pages,
 };
-use crate::chat::{self, Chats};
+use crate::chat;
 use crate::council::fixes;
 use crate::council::live::{self as council, Councils};
 use crate::inbox::{self, Messages};
@@ -1318,7 +1318,7 @@ pub(crate) async fn subscribe(
             let _ = signal.borrow_mut().try_send(());
         });
         let signal = tx.clone();
-        let chats = cx.observe_global::<Chats>(move |_| {
+        let chats = chat::observe_host(cx, move || {
             let _ = signal.borrow_mut().try_send(());
         });
         let signal = tx.clone();

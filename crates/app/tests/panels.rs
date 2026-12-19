@@ -119,6 +119,7 @@ fn the_sidebar_grips_resize_independently_and_restore_their_widths(cx: &mut Test
     app.click("explorer.fold");
     app.click("sessions.fold");
 
+    app.update(|_, cx| ui_state::flush(cx));
     let (saved, problem) = ui_state::load(&app.sb.state.config_dir);
     assert!(problem.is_none());
     let window = app.update(|_, cx| {

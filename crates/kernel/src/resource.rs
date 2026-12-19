@@ -506,6 +506,22 @@ impl<T: Send + 'static> Interest<T> {
         Self::view_with(resource, false, cx)
     }
 
+    pub fn observe_view<V: 'static>(
+        resource: Entity<Resource<T>>,
+        refresh: bool,
+        mut on_change: impl FnMut(&mut V, &mut Context<V>) + 'static,
+        cx: &mut Context<V>,
+    ) -> Self {
+        let redraw = cx.observe(&resource, move |this, _, cx| {
+            on_change(this, cx);
+            cx.notify();
+        });
+        Interest {
+            _redraw: Some(redraw),
+            ..Self::attach(resource, refresh, cx)
+        }
+    }
+
     fn view_with<V: 'static>(
         resource: Entity<Resource<T>>,
         refresh: bool,

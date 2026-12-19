@@ -428,6 +428,7 @@ pub(crate) fn enter_chat_only(window: &mut Window, cx: &mut App) {
             _ => {
                 let v = cx.new(|cx| chat::ChatView::new(chat, window, cx));
                 s.chat_only = Some((key, v.clone()));
+                s.synced_right_open = None;
                 v
             }
         };
@@ -702,11 +703,32 @@ pub struct Shell {
     focus: FocusHandle,
     review_focus: FocusHandle,
     blocked: bool,
+    synced_right_open: Option<bool>,
+    cached_cards: Option<(bool, Vec<data::MissionCard>, Vec<data::MissionCard>, usize)>,
+    cached_events: Option<(data::EventKey, data::RailEvents)>,
     _subscriptions: Vec<Subscription>,
 }
 
+fn session_summary(s: &session::Session) -> (bool, bool, bool, bool) {
+    (
+        s.state == session::State::Running,
+        s.is_working(),
+        s.is_waiting(),
+        s.tasks.is_empty(),
+    )
+}
+
 impl Shell {
+    fn invalidate_all(&mut self) {
+        self.synced_right_open = None;
+        self.cached_cards = None;
+        self.cached_events = None;
+    }
+
     fn set_view(&mut self, view: ShellView, cx: &mut Context<Self>) {
+        if self.view != view {
+            self.synced_right_open = None;
+        }
         self.view = view;
         cx.set_global(ActiveShellView(view));
         self.status.update(cx, |_, cx| cx.notify());
@@ -736,7 +758,12 @@ impl Shell {
         ui::screen::init(cx);
         let scope = Workspace::get(cx).scope().clone();
         let plugin_scope = scope.id().clone();
-        let plugins_interest = Interest::view(kernel::plugins::list(cx, scope.clone()), cx);
+        let plugins_interest = Interest::observe_view(
+            kernel::plugins::list(cx, scope.clone()),
+            true,
+            |this: &mut Self, _| this.synced_right_open = None,
+            cx,
+        );
         let quota = Interest::shared_view(session::limits::get(cx, scope.clone()), cx);
         let tasks = Interest::shared_view(kernel::workset::tasks::get(cx, scope), cx);
         let hosts = crate::remote::Hosts::global(cx);
@@ -766,25 +793,51 @@ impl Shell {
                 dock::set_chat_visibility(visible, cx);
             }),
             // Deferred: dock calls back into the shell, which is mid-update here.
-            cx.observe_in(&workspace, window, |_, _, window, cx| {
+            cx.observe_in(&workspace, window, |this, _, window, cx| {
+                this.invalidate_all();
                 window.defer(cx, dock::ensure_overview);
                 cx.notify();
             }),
-            cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
-            cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify()),
-            cx.observe(&hosts, |_, _, cx| cx.notify()),
-            cx.observe(&kernel::settings::Settings::global(cx), |_, _, cx| {
-                cx.notify()
+            cx.observe(&Activity::global(cx), |this, _, cx| {
+                this.cached_events = None;
+                cx.notify();
+            }),
+            cx.observe(&Waiting::global(cx), |this, _, cx| {
+                this.cached_cards = None;
+                this.cached_events = None;
+                cx.notify();
+            }),
+            cx.observe(&hosts, |this, _, cx| {
+                this.invalidate_all();
+                cx.notify();
+            }),
+            cx.observe(&kernel::settings::Settings::global(cx), |this, _, cx| {
+                this.invalidate_all();
+                cx.notify();
             }),
             cx.observe(&session::resources::Resources::global(cx), |_, _, cx| {
                 cx.notify()
             }),
-            cx.observe(&kernel::inbox::Messages::global(cx), |_, _, cx| cx.notify()),
+            cx.observe(&kernel::inbox::Messages::global(cx), |this, _, cx| {
+                this.synced_right_open = None;
+                this.cached_cards = None;
+                cx.notify();
+            }),
             cx.observe(&overview_state, |_, _, cx| cx.notify()),
-            chat::observe_open(cx),
+            cx.observe_global::<kernel::chat::Chats>(|this, cx| {
+                this.synced_right_open = None;
+                this.cached_cards = None;
+                cx.notify();
+            }),
             proc::observe_runs(cx),
-            live::observe_runs(cx),
-            fixes::observe_runs(cx),
+            live::observe_all(cx, |this, cx| {
+                this.synced_right_open = None;
+                cx.notify();
+            }),
+            fixes::observe_all(cx, |this, cx| {
+                this.synced_right_open = None;
+                cx.notify();
+            }),
             cx.subscribe_in(&workspace, window, |this, w, e: &Event, window, cx| {
                 if let Event::Shown {
                     scope,
@@ -808,6 +861,7 @@ impl Shell {
                         {
                             let v = cx.new(|cx| chat::ChatView::new(chat, window, cx));
                             this.chat_only = Some((key, v));
+                            this.synced_right_open = None;
                         }
                         cx.notify();
                     } else {
@@ -824,15 +878,18 @@ impl Shell {
                 } else if matches!(e, Event::SessionChanged) {
                     this.set_view(ShellView::Session, cx);
                     this.chat_only = None;
+                    this.invalidate_all();
                     window.defer(cx, dock::restore);
                 } else if matches!(e, Event::Switched) {
                     this.chat_only = None;
+                    this.invalidate_all();
                     this.overview_state.update(cx, |s, _| {
                         s.focused_card = None;
                         s.anchored_event = None;
                     });
                     window.defer(cx, dock::restore);
                 } else if matches!(e, Event::Changed(_) | Event::Status(_)) {
+                    this.invalidate_all();
                     cx.notify();
                 }
             }),
@@ -910,11 +967,14 @@ impl Shell {
             focus,
             review_focus,
             blocked: false,
+            synced_right_open: None,
+            cached_cards: None,
+            cached_events: None,
             _subscriptions: subscriptions,
         }
     }
 
-    fn sync_watchers(&mut self, cx: &mut Context<Self>) {
+    fn sync_watchers(&mut self, right_open: bool, cx: &mut Context<Self>) {
         let scope = Workspace::get(cx).scope().clone();
         let places = chat::history_places(scope.id(), cx);
         if self.chat_history.is_empty() || &self.plugins.0 != scope.id() {
@@ -933,7 +993,12 @@ impl Shell {
             self.tasks = Interest::shared_view(kernel::workset::tasks::get(cx, scope.clone()), cx);
             self.plugins = (
                 scope.id().clone(),
-                Interest::view(kernel::plugins::list(cx, scope.clone()), cx),
+                Interest::observe_view(
+                    kernel::plugins::list(cx, scope.clone()),
+                    true,
+                    |this, _| this.synced_right_open = None,
+                    cx,
+                ),
             );
         }
         let plugins = self.plugins.1.read(cx).value.as_deref().unwrap_or_default();
@@ -961,9 +1026,17 @@ impl Shell {
             let base = kernel::workset::compare_base(cx, &member);
             let id = base.entity_id();
             bases.insert(id);
-            self.review_bases
-                .entry(id)
-                .or_insert_with(|| Interest::shared_view(base, cx));
+            self.review_bases.entry(id).or_insert_with(|| {
+                Interest::observe_view(
+                    base,
+                    false,
+                    |this, _| {
+                        this.synced_right_open = None;
+                        this.cached_cards = None;
+                    },
+                    cx,
+                )
+            });
         }
         self.review_bases.retain(|id, _| bases.contains(id));
         let mut previews = HashSet::new();
@@ -978,9 +1051,9 @@ impl Shell {
                 let preview = kernel::workset::acceptance::preview(cx, scope.clone(), &set);
                 let id = preview.entity_id();
                 previews.insert(id);
-                self.review_previews
-                    .entry(id)
-                    .or_insert_with(|| Interest::shared_view(preview, cx));
+                self.review_previews.entry(id).or_insert_with(|| {
+                    Interest::observe_view(preview, false, |this, _| this.cached_cards = None, cx)
+                });
             }
         }
         self.review_previews.retain(|id, _| previews.contains(id));
@@ -988,66 +1061,123 @@ impl Shell {
         self.remote_rounds.retain(|(id, path), _| {
             id == scope.id() && repos.iter().any(|(repo, ..)| repo == path)
         });
-        let with_upstream: HashSet<&str> = repos
-            .iter()
-            .map(|(path, ..)| path.as_str())
-            .filter(|path| {
-                Repo::get(cx, path)
-                    .and_then(Repo::status)
-                    .is_some_and(|st| st.upstream.is_some())
-            })
-            .collect();
-        self.pipelines
-            .retain(|(id, path), _| id == scope.id() && with_upstream.contains(path.as_str()));
-        for (path, ..) in &repos {
-            if with_upstream.contains(path.as_str()) {
-                self.pipelines
+        if right_open {
+            let with_upstream: HashSet<&str> = repos
+                .iter()
+                .map(|(path, ..)| path.as_str())
+                .filter(|path| {
+                    Repo::get(cx, path)
+                        .and_then(Repo::status)
+                        .is_some_and(|st| st.upstream.is_some())
+                })
+                .collect();
+            self.pipelines
+                .retain(|(id, path), _| id == scope.id() && with_upstream.contains(path.as_str()));
+            for (path, ..) in &repos {
+                if with_upstream.contains(path.as_str()) {
+                    self.pipelines
+                        .entry((scope.id().clone(), path.clone()))
+                        .or_insert_with(|| {
+                            Interest::observe_view(
+                                kernel_forge::pipelines(cx, scope.clone(), path, None, false),
+                                false,
+                                |this, _| this.cached_events = None,
+                                cx,
+                            )
+                        });
+                } else if let Some(res) = kernel_forge::loaded_pipelines(cx, path) {
+                    self.watch_on(&res, &mut seen, |this| this.cached_events = None, cx);
+                }
+            }
+        } else {
+            self.pipelines.clear();
+        }
+        if !scope.id().is_local() {
+            for (path, ..) in &repos {
+                self.remote_rounds
                     .entry((scope.id().clone(), path.clone()))
                     .or_insert_with(|| {
-                        Interest::shared_view(
-                            kernel_forge::pipelines(cx, scope.clone(), path, None, false),
+                        Interest::observe_view(
+                            kernel_council::rounds(cx, path),
+                            true,
+                            |this, _| this.cached_events = None,
                             cx,
                         )
                     });
-            } else if let Some(res) = kernel_forge::loaded_pipelines(cx, path) {
-                self.watch(&res, &mut seen, cx);
-            }
-            if !scope.id().is_local() {
-                self.remote_rounds
-                    .entry((scope.id().clone(), path.clone()))
-                    .or_insert_with(|| Interest::view(kernel_council::rounds(cx, path), cx));
             }
         }
 
-        for (_, _, c) in chat::open(cx) {
-            self.watch(&c, &mut seen, cx);
+        if self.view == ShellView::ChatOnly
+            && let Some((_, view)) = &self.chat_only
+        {
+            let id = view.entity_id();
+            seen.insert(id);
+            self.observed.entry(id).or_insert_with(|| {
+                let mut last = view.read(cx).heading(cx);
+                cx.observe(view, move |_, view, cx| {
+                    let next = view.read(cx).heading(cx);
+                    if next != last {
+                        last = next;
+                        cx.notify();
+                    }
+                })
+            });
         }
+        let chat_sessions: HashSet<EntityId> = chat::open(cx)
+            .into_iter()
+            .flat_map(|(.., c)| {
+                c.read(cx)
+                    .sessions
+                    .iter()
+                    .map(Entity::entity_id)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
         for s in session::all(cx).collect::<Vec<_>>() {
-            self.watch(&s, &mut seen, cx);
+            let id = s.entity_id();
+            if chat_sessions.contains(&id) {
+                continue;
+            }
+            seen.insert(id);
+            self.observed.entry(id).or_insert_with(|| {
+                let mut last = session_summary(s.read(cx));
+                cx.observe(&s, move |this, s, cx| {
+                    let next = session_summary(s.read(cx));
+                    if next != last {
+                        last = next;
+                        this.cached_cards = None;
+                        cx.notify();
+                    }
+                })
+            });
         }
         for c in live::all(cx) {
-            self.watch(&c, &mut seen, cx);
+            self.watch_on(&c, &mut seen, |_| {}, cx);
         }
         for f in fixes::all(cx).collect::<Vec<_>>() {
-            self.watch(&f, &mut seen, cx);
+            self.watch_on(&f, &mut seen, |_| {}, cx);
         }
         for r in kernel::remote::Remote::all(cx) {
-            self.watch(&r, &mut seen, cx);
+            self.watch_on(&r, &mut seen, Self::invalidate_all, cx);
         }
         self.observed.retain(|id, _| seen.contains(id));
     }
 
-    fn watch<T: 'static>(
+    fn watch_on<T: 'static>(
         &mut self,
         entity: &Entity<T>,
         seen: &mut HashSet<EntityId>,
+        mut mark: impl FnMut(&mut Self) + 'static,
         cx: &mut Context<Self>,
     ) {
         let id = entity.entity_id();
         seen.insert(id);
-        self.observed
-            .entry(id)
-            .or_insert_with(|| cx.observe(entity, |_, _, cx| cx.notify()));
+        self.observed.entry(id).or_insert_with(|| {
+            cx.observe(entity, move |this, _, cx| {
+                mark(this);
+                cx.notify();
+            })
+        });
     }
 
     fn overview_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1601,35 +1731,69 @@ fn kbd_primary(chord: impl Into<SharedString>, cx: &App) -> gpui_kit::Div {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync_watchers(cx);
         let review = self.view == ShellView::Review;
         if !review && self.review.read(cx).active() {
             self.review.update(cx, |r, cx| r.release(cx));
         }
         let creating = sessions::provision::page(cx).is_some();
         let [list, files, right_col] = self.columns(window, cx, dock::minimum_width(cx));
-        let [list_size, files_size, right_size] = &self.side_sizes;
-        let t = theme(cx);
-        let waiting = Waiting::get(cx).entries().cloned().collect::<Vec<_>>();
-        let attention = sessions::attention::pending(cx);
-        let waiting_count = waiting.len() + attention.len();
-        let (ready_cards, working_cards) = if self.view == ShellView::Overview || list.is_some() {
-            data::mission_cards(cx)
+        let right_open = right_col.is_some();
+        if self.synced_right_open != Some(right_open) {
+            self.synced_right_open = Some(right_open);
+            self.sync_watchers(right_open, cx);
+        }
+        let chat_only = self.view == ShellView::ChatOnly;
+        let need_cards = self.view == ShellView::Overview || list.is_some();
+        if self
+            .cached_cards
+            .as_ref()
+            .is_none_or(|(full, ..)| need_cards && !*full)
+        {
+            let (ready, working, ready_count) = if need_cards {
+                let (r, w) = data::mission_cards(cx);
+                let n = r.len();
+                (r, w, n)
+            } else {
+                (vec![], vec![], data::ready_count(cx))
+            };
+            self.cached_cards = Some((need_cards, ready, working, ready_count));
+        }
+        let active_host = crate::remote::active_host(cx);
+        let link_banner = active_host
+            .as_ref()
+            .and_then(|h| remote_state::link_banner(h, cx));
+        let blocking = active_host
+            .as_ref()
+            .and_then(|h| remote_state::blocking_view(h, cx));
+        let blocked = blocking.is_some();
+        self.blocked = blocked;
+        if !chat_only && !blocked && right_open {
+            if self
+                .cached_events
+                .as_ref()
+                .is_none_or(|(key, _)| !data::event_key_matches(key, cx))
+            {
+                self.cached_events = Some((data::event_key(cx), data::right_rail_events(cx)));
+            }
         } else {
-            (vec![], vec![])
-        };
-        let ready_count = if self.view == ShellView::Overview || list.is_some() {
-            ready_cards.len()
-        } else {
-            data::ready_count(cx)
-        };
-        let turns = if self.view != ShellView::ChatOnly && self.view != ShellView::Review {
+            self.cached_events = None;
+        }
+        let turns = if !chat_only && !review {
             data::live_turns(cx)
         } else {
             vec![]
         };
 
-        let chat_only = self.view == ShellView::ChatOnly;
+        let [list_size, files_size, right_size] = &self.side_sizes;
+        let t = theme(cx);
+        let waiting = Waiting::get(cx).entries().cloned().collect::<Vec<_>>();
+        let attention = sessions::attention::pending(cx);
+        let waiting_count = waiting.len() + attention.len();
+        let (ready_cards, working_cards, ready_count) = match &self.cached_cards {
+            Some((_, ready, working, count)) => (ready.as_slice(), working.as_slice(), *count),
+            None => (&[][..], &[][..], 0),
+        };
+        let live_turns_count = turns.len();
         let slim_zone = (!chat_only && list.is_none()).then(|| {
             div()
                 .flex_none()
@@ -1737,15 +1901,6 @@ impl Render for Shell {
                 })
         });
 
-        let active_host = crate::remote::active_host(cx);
-        let link_banner = active_host
-            .as_ref()
-            .and_then(|h| remote_state::link_banner(h, cx));
-        let blocking = active_host
-            .as_ref()
-            .and_then(|h| remote_state::blocking_view(h, cx));
-        let blocked = blocking.is_some();
-        self.blocked = blocked;
         if review && !blocked && self.focus.is_focused(window) {
             let focus = self.review_focus.clone();
             window.defer(cx, move |window, cx| window.focus(&focus, cx));
@@ -1791,8 +1946,8 @@ impl Render for Shell {
                     overview::render(
                         &waiting,
                         &attention,
-                        (&ready_cards, &working_cards),
-                        turns.len(),
+                        (ready_cards, working_cards),
+                        live_turns_count,
                         center_w >= rail::TWO_COL,
                         &self.overview_state,
                         cx,
@@ -1825,20 +1980,23 @@ impl Render for Shell {
 
         let event_popover_open =
             self.overlay_layer.read(cx).active() == Some(popups::event_popover::ID);
+        let empty_events = data::RailEvents {
+            recent: vec![],
+            older: vec![],
+        };
         let right_zone = (!chat_only && !blocked).then(|| {
-            let events = if right_col.is_some() {
-                data::right_rail_events(cx)
+            let events = if right_open {
+                self.cached_events
+                    .as_ref()
+                    .map_or(&empty_events, |(_, e)| e)
             } else {
-                data::RailEvents {
-                    recent: vec![],
-                    older: vec![],
-                }
+                &empty_events
             };
             let overview = self.overview_state.read(cx);
             let anchored = overview.anchored_event.clone();
             let show_all_events = overview.show_all_events;
             if event_popover_open
-                && (right_col.is_none()
+                && (!right_open
                     || anchored
                         .as_deref()
                         .is_some_and(|id| !events.contains_id(id, show_all_events)))
@@ -1850,7 +2008,7 @@ impl Render for Shell {
                 .when_some(right_col, |pane, w| {
                     pane.ml(space::MD).child(rails::right_rail(
                         &turns,
-                        &events,
+                        events,
                         show_all_events,
                         anchored.as_deref(),
                         w,
@@ -1897,8 +2055,8 @@ impl Render for Shell {
             .font_weight(FontWeight::NORMAL)
             .child(self.title_bar(
                 waiting_count,
-                [files.is_some(), right_col.is_some()],
-                turns.len(),
+                [files.is_some(), right_open],
+                live_turns_count,
                 window,
                 cx,
             ))

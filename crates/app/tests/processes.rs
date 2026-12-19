@@ -166,6 +166,7 @@ fn the_process_list_fits_a_narrow_split_and_keeps_its_saved_width(cx: &mut TestA
     let start = cx.find("processes.start").unwrap();
     assert!(grip.right() < pane.right());
     assert!(start.visible() && start.bounds().left() >= grip.right());
+    cx.update(|_, cx| kernel::ui_state::flush(cx));
     let file = std::fs::read(cx.sb.state.config_dir.join("ui.json")).unwrap();
     let saved: serde_json::Value = serde_json::from_slice(&file).unwrap();
     assert_eq!(saved["size.processes.list"], 400.);

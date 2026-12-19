@@ -22,9 +22,9 @@ use gpui_kit::{
 use serde::{Deserialize, Serialize};
 
 use super::api::{DiffDoc, Location, Side, show_diff};
+use crate::actions;
 use crate::shell::{self, Side as Column};
 use crate::util::{Status, base_name, dir_name, letter, status_of};
-use crate::{actions, chat};
 use kernel::blocking;
 use kernel::calls::ScopeId;
 use kernel::repo::Repo;
@@ -316,6 +316,9 @@ impl TreeRow {
     }
 }
 
+type HiddenMatcher = Rc<dyn Fn(&str) -> bool>;
+type RowsKey = (ExplorerMode, bool, Option<u64>);
+
 pub struct Tree {
     live: bool,
     browse: bool,
@@ -330,6 +333,8 @@ pub struct Tree {
     key: Option<(String, Option<String>)>,
     roots: HashMap<String, Listing>,
     scope: ScopeId,
+    hidden: Option<(ScopeId, Option<u64>, HiddenMatcher)>,
+    rows: Option<(RowsKey, Rc<Vec<TreeRow>>)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -364,8 +369,11 @@ impl Tree {
                 this.sync(window, cx);
                 cx.notify();
             }),
-            cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
-            chat::observe_open(cx),
+            cx.observe(&Settings::global(cx), |this, _, cx| {
+                this.hidden = None;
+                this.rows = None;
+                cx.notify();
+            }),
             cx.subscribe(&field, |this, _, Commit(value), cx| {
                 if let Some(repo) = this.ref_repo(cx) {
                     set_ref(&repo, value, cx);
@@ -394,6 +402,8 @@ impl Tree {
             key: None,
             roots: HashMap::new(),
             scope: workspace.read(cx).scope().id().clone(),
+            hidden: None,
+            rows: None,
             _subscriptions: subscriptions,
         };
         this.sync(window, cx);
@@ -407,6 +417,7 @@ impl Tree {
     }
 
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.rows = None;
         let w = Workspace::get(cx);
         if w.scope().id() != &self.scope {
             self.scope = w.scope().id().clone();
@@ -434,6 +445,7 @@ impl Tree {
     }
 
     fn sync_roots(&mut self, cx: &mut Context<Self>) {
+        self.rows = None;
         let w = Workspace::get(cx);
         let current = w.session_current();
         let roots: Vec<_> = w
@@ -462,7 +474,7 @@ impl Tree {
                     repo,
                     Listing {
                         rev,
-                        files: Interest::view(file, cx),
+                        files: Interest::observe_view(file, true, |this, _| this.rows = None, cx),
                         children: HashMap::new(),
                         prev,
                     },
@@ -471,7 +483,36 @@ impl Tree {
         }
     }
 
-    fn file_rows(&self, repo: &str, listing: &Listing, cx: &App) -> Vec<Row> {
+    fn settings_rev(&self, cx: &App) -> Option<u64> {
+        Settings::entity_in(cx, &self.scope).and_then(|s| s.read(cx).revision())
+    }
+
+    fn hidden_matcher(&mut self, cx: &App) -> HiddenMatcher {
+        let rev = self.settings_rev(cx);
+        if let Some((scope, cached_rev, matcher)) = &self.hidden
+            && *scope == self.scope
+            && *cached_rev == rev
+        {
+            return Rc::clone(matcher);
+        }
+        let matcher: HiddenMatcher = Rc::new(
+            Settings::in_scope(cx, &self.scope)
+                .and_then(|s| s.block::<TreeSettings>("files"))
+                .unwrap_or_default()
+                .matcher(),
+        );
+        self.hidden = Some((self.scope.clone(), rev, Rc::clone(&matcher)));
+        matcher
+    }
+
+    fn file_rows(
+        &self,
+        repo: &str,
+        listing: &Listing,
+        nest: bool,
+        hidden: &dyn Fn(&str) -> bool,
+        cx: &App,
+    ) -> Vec<Row> {
         let Some(listed) = listing.listed(cx) else {
             return vec![];
         };
@@ -494,7 +535,6 @@ impl Tree {
         let Some(root) = &listed.value else {
             return vec![];
         };
-        let nest = ui_state::get("tree.nesting", cx).unwrap_or(true);
         let settings = Settings::in_scope(cx, &self.scope);
         let rules = settings
             .filter(|_| nest)
@@ -514,19 +554,38 @@ impl Tree {
                 Some((path.as_str(), dir))
             })
             .collect();
-        let hidden = settings
-            .and_then(|s| s.block::<TreeSettings>("files"))
-            .unwrap_or_default()
-            .matcher();
-        flatten(root, &expanded, &rules, &loaded, &hidden)
+        flatten(root, &expanded, &rules, &loaded, hidden)
     }
 
-    fn rows(&self, cx: &App) -> Vec<TreeRow> {
+    fn cached_rows(&mut self, cx: &App) -> Rc<Vec<TreeRow>> {
+        let key = (
+            explorer_mode(cx),
+            ui_state::get("tree.nesting", cx).unwrap_or(true),
+            self.settings_rev(cx),
+        );
+        if let Some((cached_key, rows)) = &self.rows
+            && *cached_key == key
+        {
+            return Rc::clone(rows);
+        }
+        let hidden = self.hidden_matcher(cx);
+        let rows = Rc::new(self.build_rows(key.0, key.1, hidden.as_ref(), cx));
+        self.rows = Some((key, Rc::clone(&rows)));
+        rows
+    }
+
+    fn build_rows(
+        &self,
+        mode: ExplorerMode,
+        nest: bool,
+        hidden: &dyn Fn(&str) -> bool,
+        cx: &App,
+    ) -> Vec<TreeRow> {
         let w = Workspace::get(cx);
         let current = w.session_current();
         let mut rows = vec![];
         let mut file_index = 0;
-        let changes = explorer_mode(cx) == ExplorerMode::Changes;
+        let changes = mode == ExplorerMode::Changes;
         let set = w.sessions().iter().find(|s| s.id == w.session_id());
         let mut roots: Vec<_> = w
             .session_repos()
@@ -619,7 +678,7 @@ impl Tree {
                 continue;
             }
             if open && let Some(listing) = self.roots.get(&repo) {
-                for mut row in self.file_rows(&repo, listing, cx) {
+                for mut row in self.file_rows(&repo, listing, nest, hidden, cx) {
                     row.depth += 1;
                     rows.push(TreeRow {
                         repo: repo.clone(),
@@ -667,6 +726,7 @@ impl Tree {
     }
 
     fn expand(&mut self, repo: &str, path: &str, on: bool, cx: &mut Context<Self>) {
+        self.rows = None;
         if repo.is_empty() {
             self.clean_open = on;
             cx.notify();
@@ -754,7 +814,7 @@ impl Tree {
     }
 
     fn key_down(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.rows(cx);
+        let rows = self.cached_rows(cx);
         let selectable: Vec<_> = rows
             .iter()
             .enumerate()
@@ -1520,7 +1580,7 @@ impl Render for Tree {
             .size_full()
             .pb(ui::GAP / 2.)
             .child(self.header(mode, window, cx));
-        let rows = Rc::new(self.rows(cx));
+        let rows = self.cached_rows(cx);
         let selected_reveal = rows
             .iter()
             .find(|r| self.selected(&r.repo, r.path()))
@@ -1529,6 +1589,7 @@ impl Render for Tree {
             Some(path) => super::bind_reveal(&self.focus, super::RevealTarget::Path(path), cx),
             None => super::unbind_reveal(&self.focus, cx),
         }
+        let mut children_changed = false;
         for (repo, listing) in &mut self.roots {
             let visible = rows.iter().filter_map(|entry| match &entry.kind {
                 TreeRowKind::File(row) if entry.repo == *repo && row.lazy && row.open => {
@@ -1537,15 +1598,24 @@ impl Render for Tree {
                 _ => None,
             });
             let paths: HashSet<_> = visible.collect();
+            let before = listing.children.len();
             listing.children.retain(|path, _| paths.contains(path));
+            children_changed |= listing.children.len() != before;
             if listing.rev.is_none() {
                 for path in paths {
-                    listing.children.entry(path.clone()).or_insert_with(|| {
+                    if !listing.children.contains_key(path) {
                         let child = children(cx, repo, path);
-                        Interest::view(child, cx)
-                    });
+                        listing.children.insert(
+                            path.clone(),
+                            Interest::observe_view(child, true, |this, _| this.rows = None, cx),
+                        );
+                        children_changed = true;
+                    }
                 }
             }
+        }
+        if children_changed {
+            self.rows = None;
         }
         let body = if rows.is_empty() {
             let message = "No repositories";
@@ -1837,7 +1907,7 @@ fn flatten(
     expanded: &HashSet<String>,
     rules: &[(&str, Vec<&str>)],
     loaded: &HashMap<&str, Result<&Dir, &str>>,
-    hidden: &impl Fn(&str) -> bool,
+    hidden: &(impl Fn(&str) -> bool + ?Sized),
 ) -> Vec<Row> {
     let mut out = vec![];
     walk(root, 0, expanded, rules, loaded, hidden, &mut out);
@@ -1850,7 +1920,7 @@ fn walk(
     expanded: &HashSet<String>,
     rules: &[(&str, Vec<&str>)],
     loaded: &HashMap<&str, Result<&Dir, &str>>,
-    hidden: &impl Fn(&str) -> bool,
+    hidden: &(impl Fn(&str) -> bool + ?Sized),
     out: &mut Vec<Row>,
 ) {
     let row = |path: &str, status, parent: Option<&str>| Row {

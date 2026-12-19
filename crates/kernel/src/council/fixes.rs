@@ -83,6 +83,13 @@ pub fn observe_runs<V: 'static>(cx: &mut Context<V>) -> Subscription {
     cx.observe_global::<Fixes>(|_, cx| cx.notify())
 }
 
+pub fn observe_all<V: 'static>(
+    cx: &mut Context<V>,
+    mut on_change: impl FnMut(&mut V, &mut Context<V>) + 'static,
+) -> Subscription {
+    cx.observe_global::<Fixes>(move |this, cx| on_change(this, cx))
+}
+
 pub fn find(cx: &App, ids: [&str; 4]) -> Option<Entity<Fix>> {
     find_in(Workspace::get(cx).scope().id(), &FindingRef::from(ids), cx)
 }

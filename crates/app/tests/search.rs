@@ -670,6 +670,7 @@ fn recent_files_persist_and_an_empty_go_to_file_lists_the_current_repos(cx: &mut
     cx.press("enter");
     opened(cx, "export {}");
     let recent = cx.workspace(|w, _| w.scope().id().ui_key("nav.recent", &[]));
+    cx.update(|_, cx| kernel::ui_state::flush(cx));
     let saved = std::fs::read_to_string(cx.sb.state.config_dir.join("ui.json")).unwrap();
     let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
     assert_eq!(saved[recent][0]["path"], "src/index.ts");
