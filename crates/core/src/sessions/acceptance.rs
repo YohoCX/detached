@@ -356,53 +356,52 @@ fn apply_row(
     if repo == checkout {
         return Err(Error::Other("The session has no separate worktree.".into()));
     }
-    git::locked(core, repo, || {
-        git::locked(core, checkout, || {
-            worktree::cancelled(job.cancel)?;
-            let row = row(core, member);
-            let current = row.selection().ok_or_else(|| {
-                Error::Other(row.commit.as_ref().err().cloned().unwrap_or_default())
-            })?;
-            if current.base != expected.base
-                || current.commit != expected.commit
-                || current.target != expected.target
-            {
-                return Err(Error::Other(
-                    "The reviewed checkout or base changed. Review it again.".into(),
-                ));
+    git::locked_pair(core, repo, checkout, || {
+        worktree::cancelled(job.cancel)?;
+        let row = row(core, member);
+        let current = row
+            .selection()
+            .ok_or_else(|| Error::Other(row.commit.as_ref().err().cloned().unwrap_or_default()))?;
+        if current.base != expected.base
+            || current.commit != expected.commit
+            || current.target != expected.target
+        {
+            return Err(Error::Other(
+                "The reviewed checkout or base changed. Review it again.".into(),
+            ));
+        }
+        worktree::cancelled(job.cancel)?;
+        match action {
+            Action::Check if row.can_check() => {
+                drop(sessions);
+                let report = gate::run_for_review(core, checkout, job.cancel)?;
+                Ok(Outcome::Checked {
+                    passed: report.exit_code == Some(0),
+                    summary: report.summary,
+                })
             }
-            worktree::cancelled(job.cancel)?;
-            match action {
-                Action::Check if row.can_check() => {
-                    drop(sessions);
-                    let report = gate::run_for_review(core, checkout, job.cancel)?;
-                    Ok(Outcome::Checked {
-                        passed: report.exit_code == Some(0),
-                        summary: report.summary,
-                    })
+            Action::Merge | Action::Rebase if row.gated() => {
+                let merge = row.merge.map_err(Error::Other)?;
+                if Some(&merge) != expected.merge.as_ref() {
+                    return Err(Error::Other(
+                        "The merge target changed. Review it again.".into(),
+                    ));
                 }
-                Action::Merge | Action::Rebase if row.gated() => {
-                    let merge = row.merge.map_err(Error::Other)?;
-                    if Some(&merge) != expected.merge.as_ref() {
-                        return Err(Error::Other(
-                            "The merge target changed. Review it again.".into(),
-                        ));
-                    }
-                    accept(core, member, expected, action, merge, &job)
-                }
-                Action::Publish { title } if row.can_publish() => {
-                    drop(sessions);
-                    let target = current
-                        .target
-                        .as_deref()
-                        .ok_or_else(|| Error::Other("No MR target.".into()))?;
-                    publish(core, &member.path, &current.commit, target, title, &job)
-                }
-                _ => Err(Error::Other(row.gate.err().unwrap_or_else(|| {
-                    "The gate or checkout readiness changed. Review this repository again.".into()
-                }))),
+                drop(sessions);
+                accept(core, member, expected, action, merge, &job)
             }
-        })
+            Action::Publish { title } if row.can_publish() => {
+                drop(sessions);
+                let target = current
+                    .target
+                    .as_deref()
+                    .ok_or_else(|| Error::Other("No MR target.".into()))?;
+                publish(core, &member.path, &current.commit, target, title, &job)
+            }
+            _ => Err(Error::Other(row.gate.err().unwrap_or_else(|| {
+                "The gate or checkout readiness changed. Review this repository again.".into()
+            }))),
+        }
     })
 }
 

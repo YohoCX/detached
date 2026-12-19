@@ -43,7 +43,7 @@ pub fn values(state: &AppState, profile: &str) -> Result<Vec<(String, String)>> 
 pub fn save(state: &AppState, profile: &str, vars: &[(String, String)]) -> Result<()> {
     check_profile(profile)?;
     check_vars(vars)?;
-    let settings = crate::sessions::lock(state)?;
+    let settings = crate::settings::lock(state)?;
     let path = state.data_dir.join(FILE);
     let lock = state.locks.get(&path);
     let _guard = lock.lock().unwrap();
@@ -325,7 +325,7 @@ pub fn values_for(state: &AppState, profile: &str, path: &Path) -> Result<Vec<(S
 }
 
 pub fn remove(state: &AppState, profile: &str) -> Result<()> {
-    let settings = crate::sessions::lock(state)?;
+    let settings = crate::settings::lock(state)?;
     let path = state.data_dir.join(FILE);
     let lock = state.locks.get(&path);
     let _guard = lock.lock().unwrap();

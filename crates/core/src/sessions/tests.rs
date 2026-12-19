@@ -1780,3 +1780,321 @@ fn released_worktree_path_reused_by_another_session_is_not_archived() {
     sb.state.remove_workspace(ws2).unwrap();
     assert!(!chat_index::index(&sb.state)["s3-live"].archived);
 }
+
+#[test]
+fn provision_releases_sessions_lock_during_long_operations() {
+    use crate::store::{Files, Kind, RepoStore};
+
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+    let repo_str = repo.display().to_string();
+    sb.state
+        .add_folder(Some(ws.clone()), repo_str.clone())
+        .unwrap();
+    let files: Files = [(
+        PathBuf::new(),
+        b"install = \"echo install-marker\"\n".to_vec(),
+    )]
+    .into();
+    RepoStore::open(&sb.state, &repo)
+        .unwrap()
+        .write(&sb.state, Kind::Recipes, worktree::RECIPE, &files)
+        .unwrap();
+    let (_, other) = new_mission(&sb.state, Some(&ws)).unwrap();
+    let req = Request {
+        repo: repo_str.clone(),
+        branch: "feat-lock".into(),
+        base: None,
+    };
+    let set = begin(&sb.state, &ws, "Feature", "feat-lock", &[req]).unwrap();
+    let (stage_tx, stage_rx) = std::sync::mpsc::channel();
+    let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
+    let (stage_tx, resume_rx) = (
+        std::sync::Mutex::new(stage_tx),
+        std::sync::Mutex::new(resume_rx),
+    );
+    let cancel = crate::state::Cancel::default();
+    let provisioned = std::thread::scope(|s| {
+        let worker = s.spawn(|| {
+            let progress = |line: &str| {
+                if matches!(line, "Fetched" | "Worktree added" | "install-marker") {
+                    stage_tx.lock().unwrap().send(line.to_owned()).unwrap();
+                    resume_rx.lock().unwrap().recv().unwrap();
+                }
+            };
+            let job = Job {
+                ws: &ws,
+                id: &set.id,
+                repo: &repo_str,
+                cancel: &cancel,
+                progress: &progress,
+            };
+            provision(&sb.state, job, None).unwrap()
+        });
+        assert_eq!(stage_rx.recv().unwrap(), "Fetched");
+        rename(&sb.state, &ws, &other.id, "Renamed at fetch").unwrap();
+        sb.state.change_text_size(|_| 110).unwrap();
+        resume_tx.send(()).unwrap();
+
+        assert_eq!(stage_rx.recv().unwrap(), "Worktree added");
+        rename(&sb.state, &ws, &other.id, "Renamed at worktree").unwrap();
+        resume_tx.send(()).unwrap();
+
+        assert_eq!(stage_rx.recv().unwrap(), "install-marker");
+        rename(&sb.state, &ws, &other.id, "Renamed at install").unwrap();
+        resume_tx.send(()).unwrap();
+        worker.join().unwrap()
+    });
+    assert_eq!(provisioned.members[0].stage, Stage::Ready);
+    assert_eq!(
+        get(&sb.state, &ws, &other.id).unwrap().name,
+        "Renamed at install"
+    );
+}
+
+#[test]
+fn session_op_lock_serializes_ops_and_blocks_mutations() {
+    use crate::store::{Files, Kind, RepoStore};
+
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+    let repo_str = repo.display().to_string();
+    sb.state
+        .add_folder(Some(ws.clone()), repo_str.clone())
+        .unwrap();
+    let files: Files = [(
+        PathBuf::new(),
+        b"teardown = \"echo teardown-marker\"\n".to_vec(),
+    )]
+    .into();
+    RepoStore::open(&sb.state, &repo)
+        .unwrap()
+        .write(&sb.state, Kind::Recipes, worktree::RECIPE, &files)
+        .unwrap();
+    let (_, other) = new_mission(&sb.state, Some(&ws)).unwrap();
+    let req = Request {
+        repo: repo_str.clone(),
+        branch: "feat-op-lock".into(),
+        base: None,
+    };
+    let set = begin(&sb.state, &ws, "OpLock", "feat-op-lock", &[req]).unwrap();
+    let journal = provision::path(&sb.state, &ws, &set.id).unwrap();
+    let cancel = crate::state::Cancel::default();
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let (second_started_tx, second_started_rx) = std::sync::mpsc::channel();
+    let (second_done_tx, second_done_rx) = std::sync::mpsc::channel();
+    let (entered_tx, release_rx) = (
+        std::sync::Mutex::new(entered_tx),
+        std::sync::Mutex::new(release_rx),
+    );
+    let (first_res, second_res) = std::thread::scope(|s| {
+        let first = s.spawn(|| {
+            let progress = |line: &str| {
+                if line == "Worktree added" {
+                    entered_tx.lock().unwrap().send(()).unwrap();
+                    release_rx.lock().unwrap().recv().unwrap();
+                }
+            };
+            let job = Job {
+                ws: &ws,
+                id: &set.id,
+                repo: &repo_str,
+                cancel: &cancel,
+                progress: &progress,
+            };
+            provision(&sb.state, job, None).unwrap()
+        });
+        entered_rx.recv().unwrap();
+        assert!(sb.state.session_op_busy(&journal, &repo));
+        assert!(drop_member(&sb.state, &ws, &set.id, &repo_str).is_err());
+        assert!(archive(&sb.state, &ws, &set.id).is_err());
+
+        let (state, ws_ref, id_ref, repo_ref, cancel_ref) = (
+            &sb.state,
+            ws.as_str(),
+            set.id.as_str(),
+            repo_str.as_str(),
+            &cancel,
+        );
+        let second = s.spawn(move || {
+            second_started_tx.send(()).unwrap();
+            let res = remove(
+                state,
+                job(ws_ref, id_ref, repo_ref, cancel_ref),
+                true,
+                false,
+            )
+            .unwrap();
+            second_done_tx.send(()).unwrap();
+            res
+        });
+        second_started_rx.recv().unwrap();
+        assert!(second_done_rx.try_recv().is_err());
+        assert!(
+            sb.state
+                .session_op_lock(&journal, &repo)
+                .try_lock()
+                .is_err()
+        );
+
+        release_tx.send(()).unwrap();
+        second_done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("queued remove ran after provision released session_op_lock");
+        (first.join().unwrap(), second.join().unwrap())
+    });
+    assert_eq!(first_res.members[0].stage, Stage::Ready);
+    assert_eq!(second_res.members[0].stage, Stage::Removed);
+    assert!(!Path::new(&first_res.members[0].path).exists());
+
+    let recreated = provision(&sb.state, job(&ws, &set.id, &repo_str, &cancel), None).unwrap();
+    assert_eq!(recreated.members[0].stage, Stage::Ready);
+    archive(&sb.state, &ws, &set.id).unwrap();
+
+    let (td_entered_tx, td_entered_rx) = std::sync::mpsc::channel();
+    let (td_release_tx, td_release_rx) = std::sync::mpsc::channel::<()>();
+    let (td_entered_tx, td_release_rx) = (
+        std::sync::Mutex::new(td_entered_tx),
+        std::sync::Mutex::new(td_release_rx),
+    );
+    let removed = std::thread::scope(|s| {
+        let removing = s.spawn(|| {
+            let progress = |line: &str| {
+                if line == "teardown-marker" {
+                    td_entered_tx.lock().unwrap().send(()).unwrap();
+                    td_release_rx.lock().unwrap().recv().unwrap();
+                }
+            };
+            let job = Job {
+                ws: &ws,
+                id: &set.id,
+                repo: &repo_str,
+                cancel: &cancel,
+                progress: &progress,
+            };
+            remove(&sb.state, job, false, false).unwrap()
+        });
+        td_entered_rx.recv().unwrap();
+        assert!(resume(&sb.state, &ws, &set.id, false).is_err());
+        rename(&sb.state, &ws, &other.id, "Renamed at teardown").unwrap();
+        td_release_tx.send(()).unwrap();
+        removing.join().unwrap()
+    });
+    assert_eq!(removed.members[0].stage, Stage::Removed);
+    assert!(!Path::new(&recreated.members[0].path).exists());
+}
+
+#[test]
+fn pre_add_failure_does_not_hijack_existing_worktree_or_use_diverged_base() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+    let repo_str = repo.display().to_string();
+    sb.state
+        .add_folder(Some(ws.clone()), repo_str.clone())
+        .unwrap();
+    let cancel = crate::state::Cancel::default();
+
+    let req1 = Request {
+        repo: repo_str.clone(),
+        branch: "feat-race".into(),
+        base: None,
+    };
+    let set1 = begin(&sb.state, &ws, "Racer", "feat-race", &[req1]).unwrap();
+    let target = set1.members[0].path.clone();
+    let (paused_tx, paused_rx) = std::sync::mpsc::channel();
+    let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
+    let (paused_tx, resume_rx) = (
+        std::sync::Mutex::new(paused_tx),
+        std::sync::Mutex::new(resume_rx),
+    );
+    let after1 = std::thread::scope(|s| {
+        let worker = s.spawn(|| {
+            let progress = |line: &str| {
+                if line.starts_with("New branch from ") {
+                    paused_tx.lock().unwrap().send(()).unwrap();
+                    resume_rx.lock().unwrap().recv().unwrap();
+                }
+            };
+            let job = Job {
+                ws: &ws,
+                id: &set1.id,
+                repo: &repo_str,
+                cancel: &cancel,
+                progress: &progress,
+            };
+            provision(&sb.state, job, None).unwrap()
+        });
+        paused_rx.recv().unwrap();
+        assert!(!discard_draft(&sb.state, &ws, &set1.id).unwrap());
+        sb.git(&repo, &["worktree", "add", "-qb", "feat-race", &target]);
+        resume_tx.send(()).unwrap();
+        worker.join().unwrap()
+    });
+    assert_eq!(after1.members[0].stage, Stage::Pending);
+    assert_eq!(after1.members[0].state, MemberState::Provisioning);
+    assert!(
+        after1.members[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("already exists")
+    );
+    assert!(list(&sb.state, &ws).unwrap().sets.is_empty());
+
+    let winner = adopt(&sb.state, &ws, "Winner", std::slice::from_ref(&target)).unwrap();
+    let mut stale_adding = after1.members[0].clone();
+    stale_adding.stage = Stage::Adding;
+    stale_adding.base_sha = winner.members[0].base_sha.clone();
+    stale_adding.registration = None;
+    stale_adding.generation = None;
+    assert!(provision::adding_checkout(&sb.state, &stale_adding).is_none());
+
+    let req2 = Request {
+        repo: repo_str.clone(),
+        branch: "feat-moved".into(),
+        base: Some("HEAD".into()),
+    };
+    let set2 = begin(&sb.state, &ws, "Moved", "feat-moved", &[req2]).unwrap();
+    let (paused_tx, paused_rx) = std::sync::mpsc::channel();
+    let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
+    let (paused_tx, resume_rx) = (
+        std::sync::Mutex::new(paused_tx),
+        std::sync::Mutex::new(resume_rx),
+    );
+    let after2 = std::thread::scope(|s| {
+        let worker = s.spawn(|| {
+            let progress = |line: &str| {
+                if line.starts_with("New branch from ") {
+                    paused_tx.lock().unwrap().send(()).unwrap();
+                    resume_rx.lock().unwrap().recv().unwrap();
+                }
+            };
+            let job = Job {
+                ws: &ws,
+                id: &set2.id,
+                repo: &repo_str,
+                cancel: &cancel,
+                progress: &progress,
+            };
+            provision(&sb.state, job, None).unwrap()
+        });
+        paused_rx.recv().unwrap();
+        sb.commit(&repo, "moved.txt", "new\n", "move head");
+        resume_tx.send(()).unwrap();
+        worker.join().unwrap()
+    });
+    assert_eq!(after2.members[0].stage, Stage::Pending);
+    assert!(
+        after2.members[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("changed while creating")
+    );
+    assert!(!Path::new(&after2.members[0].path).exists());
+}

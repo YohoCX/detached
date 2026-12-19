@@ -48,10 +48,8 @@ pub fn set_auto_fetch_seconds(state: &AppState, seconds: u32) -> Result<Settings
     })
 }
 
-fn sync_lock(state: &AppState, repo: &Path) -> Result<Arc<Mutex<()>>> {
-    let dir = crate::git::git_common_dir(&state.env(), repo)?;
-    let dir = crate::os::canonical(&dir)?;
-    Ok(state.sync_locks.get(&dir))
+pub(crate) fn sync_lock(state: &AppState, repo: &Path) -> Result<Arc<Mutex<()>>> {
+    crate::git::common_lock(&state.sync_locks, &state.env(), repo)
 }
 
 /// The current branch's upstream remote; None when detached or not tracking.

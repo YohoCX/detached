@@ -166,6 +166,8 @@ pub fn prune(
     progress: &(dyn Fn(&str) + Sync),
 ) -> Result<()> {
     crate::knowledge::require_writable(state, repo)?;
+    let sync = crate::git::pull::sync_lock(state, repo)?;
+    let _sync = sync.lock().unwrap_or_else(|e| e.into_inner());
     let args = ["fetch", "--prune", "--all"];
     locked(state, repo, || {
         network(state, repo, &args, None, cancel, progress)
@@ -355,5 +357,40 @@ mod tests {
                 .0
                 .contains(&"feature".to_string())
         );
+    }
+
+    #[test]
+    fn prune_holds_sync_lock_while_fetching() {
+        let sb = Sandbox::new();
+        let work = sb.clone_pair("work");
+        let other = sb.clone_pair("other");
+        sb.commit(&other, "g", "1\n", "remote");
+        sb.git(&other, &["push", "-q"]);
+        let (started_tx, started) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel::<()>();
+        let (started_tx, release_rx) = (
+            std::sync::Mutex::new(started_tx),
+            std::sync::Mutex::new(release_rx),
+        );
+        std::thread::scope(|s| {
+            let pruning = s.spawn(|| {
+                let held = |_: &str| {
+                    if started_tx.lock().unwrap().send(()).is_ok() {
+                        release_rx.lock().unwrap().recv().ok();
+                    }
+                };
+                prune(&sb.state, &work, &Cancel::default(), &held).unwrap();
+            });
+            started.recv().unwrap();
+            assert!(!crate::git::pull::auto_fetch(&sb.state, &work, &Cancel::default()).unwrap());
+            assert!(
+                crate::git::pull::sync_lock(&sb.state, &work)
+                    .unwrap()
+                    .try_lock()
+                    .is_err()
+            );
+            drop(release);
+            pruning.join().unwrap();
+        });
     }
 }

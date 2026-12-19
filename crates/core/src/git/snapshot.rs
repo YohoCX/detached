@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::env::Env;
 use crate::error::Result;
 use crate::git::runner::{Kind, Opts, out, run};
-use crate::git::{arg, git_common_dir, git_dir, locked};
+use crate::git::{arg, common_lock, git_common_dir, git_dir, locked};
 use crate::state::AppState;
 
 pub(crate) const REFS: &str = "refs/detached/turns/";
@@ -85,7 +85,7 @@ impl Drop for TempIndex {
 /// Stores the worktree, ignored files left out, and returns its tree.
 pub fn snapshot(state: &AppState, repo: &Path) -> Result<String> {
     crate::knowledge::require_writable(state, repo)?;
-    locked(state, repo, || take(&state.env(), repo))
+    locked(state, repo, || take(state, &state.env(), repo))
 }
 
 /// Stores the worktree if its directory still exists, returning `None` when it is gone.
@@ -136,7 +136,16 @@ pub(crate) fn back_up_dirty(env: &Env, repo: &Path, head: &str, prefix: &str) ->
     Ok(backup)
 }
 
-fn take(env: &Env, repo: &Path) -> Result<String> {
+fn take(state: &AppState, env: &Env, repo: &Path) -> Result<String> {
+    take_with(state, env, repo, || {})
+}
+
+fn take_with(
+    state: &AppState,
+    env: &Env,
+    repo: &Path,
+    on_prune_lock: impl FnOnce(),
+) -> Result<String> {
     let index = TempIndex::new(env, repo, true)?;
     index.run(env, repo, &["add", "-A"])?;
     let tree = index.run(env, repo, &["write-tree"])?.trim().to_string();
@@ -145,6 +154,9 @@ fn take(env: &Env, repo: &Path) -> Result<String> {
         .unwrap_or_default()
         .as_millis();
     let name = format!("{REFS}{millis:013}-{}", &tree[..12]);
+    let lock = common_lock(&state.snapshot_locks, env, repo)?;
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    on_prune_lock();
     out(env, repo, &["update-ref", &name, &tree], Kind::Write)?;
     if may_need_prune(env, repo) {
         let refs = out(
@@ -188,11 +200,13 @@ fn may_need_prune(env: &Env, repo: &Path) -> bool {
 /// Takes a snapshot first, to undo with.
 pub fn plan(state: &AppState, repo: &Path, to: &str, end: &str) -> Result<Restore> {
     crate::knowledge::require_writable(state, repo)?;
-    locked(state, repo, || plan_unlocked(&state.env(), repo, to, end))
+    locked(state, repo, || {
+        plan_unlocked(state, &state.env(), repo, to, end)
+    })
 }
 
-fn plan_unlocked(env: &Env, repo: &Path, to: &str, end: &str) -> Result<Restore> {
-    let undo = take(env, repo)?;
+fn plan_unlocked(state: &AppState, env: &Env, repo: &Path, to: &str, end: &str) -> Result<Restore> {
+    let undo = take(state, env, repo)?;
     let (t, e, now) = (
         entries(env, repo, to)?,
         entries(env, repo, end)?,
@@ -240,11 +254,11 @@ fn plan_unlocked(env: &Env, repo: &Path, to: &str, end: &str) -> Result<Restore>
 /// applied, when the worktree changed since `r` was planned.
 pub fn apply(state: &AppState, repo: &Path, r: &Restore) -> Result<Option<String>> {
     crate::knowledge::require_writable(state, repo)?;
-    locked(state, repo, || apply_unlocked(&state.env(), repo, r))
+    locked(state, repo, || apply_unlocked(state, &state.env(), repo, r))
 }
 
-fn apply_unlocked(env: &Env, repo: &Path, r: &Restore) -> Result<Option<String>> {
-    if take(env, repo)? != r.undo {
+fn apply_unlocked(state: &AppState, env: &Env, repo: &Path, r: &Restore) -> Result<Option<String>> {
+    if take(state, env, repo)? != r.undo {
         return Ok(None);
     }
     let todo = || r.changes.iter().filter(|c| c.skip.is_none());
@@ -269,7 +283,7 @@ fn apply_unlocked(env: &Env, repo: &Path, r: &Restore) -> Result<Option<String>>
             _ => {}
         }
     }
-    take(env, repo).map(Some)
+    take(state, env, repo).map(Some)
 }
 
 /// Path to (mode, object) for every file in `tree`.
@@ -602,5 +616,87 @@ mod tests {
             .extend_from_slice(b"0000000000000000000000000000000000000000 refs/detached/turns/1\n");
         fs::write(&packed, &bytes).unwrap();
         assert!(may_need_prune(&sb.state.env(), &r));
+    }
+
+    #[test]
+    fn snapshot_prune_serializes_across_worktrees_of_one_repo() {
+        let sb = Sandbox::new();
+        let main = repo(&sb);
+        let linked = sb.path("linked");
+        sb.git(
+            &main,
+            &["worktree", "add", "-qb", "topic", linked.to_str().unwrap()],
+        );
+        let env = sb.state.env();
+        assert!(!std::sync::Arc::ptr_eq(
+            &sb.state.locks.get(&main),
+            &sb.state.locks.get(&linked)
+        ));
+        assert!(std::sync::Arc::ptr_eq(
+            &common_lock(&sb.state.snapshot_locks, &env, &main).unwrap(),
+            &common_lock(&sb.state.snapshot_locks, &env, &linked).unwrap()
+        ));
+
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel::<()>();
+        let (state, env_ref, main_ref) = (&sb.state, &env, &main);
+        std::thread::scope(|s| {
+            let taking = s.spawn(move || {
+                take_with(state, env_ref, main_ref, || {
+                    entered_tx.send(()).unwrap();
+                    let _ = release_rx.recv();
+                })
+                .unwrap();
+            });
+            entered.recv().unwrap();
+            assert!(
+                common_lock(&sb.state.snapshot_locks, &env, &linked)
+                    .unwrap()
+                    .try_lock()
+                    .is_err()
+            );
+            drop(release);
+            taking.join().unwrap();
+        });
+
+        let tree = sb.git(&main, &["rev-parse", "HEAD^{tree}"]);
+        let mut batch = String::new();
+        for i in 0..KEEP + 5 {
+            use std::fmt::Write;
+            writeln!(batch, "create {REFS}0000000000000-{i:012} {tree}").unwrap();
+        }
+        run(
+            &env,
+            &main,
+            &["update-ref", "--stdin"],
+            Kind::Write,
+            Opts {
+                input: Some(batch.into_bytes()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .ok()
+        .unwrap();
+        sb.git(&main, &["pack-refs", "--all"]);
+
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|s| {
+            let t = s.spawn(|| {
+                start.wait();
+                snapshot(&sb.state, &linked).unwrap()
+            });
+            start.wait();
+            snapshot(&sb.state, &main).unwrap();
+            t.join().unwrap();
+        });
+        let remaining = out(
+            &env,
+            &main,
+            &["for-each-ref", "--format=%(refname)", REFS],
+            Kind::Read,
+        )
+        .unwrap();
+        assert_eq!(remaining.lines().count(), KEEP);
     }
 }

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, RwLock, TryLockError};
 use std::time::{Instant, SystemTime};
 
 use crate::accounts::store::{SystemStore, TokenStore};
@@ -25,6 +25,8 @@ pub struct AppState {
     pub ops: Ops,
     pub locks: RepoLocks,
     pub(crate) sync_locks: RepoLocks,
+    pub(crate) snapshot_locks: RepoLocks,
+    pub(crate) session_ops: Mutex<HashMap<(PathBuf, PathBuf), Arc<Mutex<()>>>>,
     pub tokens: Arc<dyn TokenStore>,
     #[cfg(target_os = "linux")]
     pub(crate) host_env_key: bool,
@@ -70,6 +72,8 @@ impl AppState {
             ops: Default::default(),
             locks: Default::default(),
             sync_locks: Default::default(),
+            snapshot_locks: Default::default(),
+            session_ops: Default::default(),
             tokens,
             #[cfg(target_os = "linux")]
             host_env_key: false,
@@ -207,6 +211,22 @@ impl AppState {
         let r = f(&cancel);
         self.ops.finish(id);
         r
+    }
+
+    pub(crate) fn session_op_lock(&self, manifest: &Path, repo: &Path) -> Arc<Mutex<()>> {
+        let key = (crate::os::real(manifest), crate::os::real(repo));
+        let mut map = self.session_ops.lock().unwrap();
+        if map.len() > REPO_LOCKS_PRUNE_AT {
+            map.retain(|k, lock| k == &key || Arc::strong_count(lock) > 1);
+        }
+        map.entry(key).or_default().clone()
+    }
+
+    pub(crate) fn session_op_busy(&self, manifest: &Path, repo: &Path) -> bool {
+        let key = (crate::os::real(manifest), crate::os::real(repo));
+        let map = self.session_ops.lock().unwrap();
+        map.get(&key)
+            .is_some_and(|lock| matches!(lock.try_lock(), Err(TryLockError::WouldBlock)))
     }
 }
 

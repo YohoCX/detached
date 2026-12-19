@@ -95,6 +95,8 @@ pub fn fetch_mr(
     progress: &(dyn Fn(&str) + Sync),
 ) -> Result<String> {
     let refs = [arg(head_ref)?, arg(target_branch)?];
+    let sync = crate::git::pull::sync_lock(state, repo)?;
+    let _sync = sync.lock().unwrap_or_else(|e| e.into_inner());
     locked(state, repo, || {
         quiet(state, repo, remote, &refs, true, cancel, progress)?;
         // FETCH_HEAD lists the fetched refs in command-line order.
@@ -254,5 +256,52 @@ mod tests {
         std::fs::create_dir_all(work.join(".git/info")).unwrap();
         std::fs::write(work.join(".git/info/attributes"), "*.psd filter=lfs\n").unwrap();
         assert!(lfs_in_play(&env, &work, "main").unwrap());
+    }
+
+    #[test]
+    fn fetch_mr_holds_sync_lock_while_fetching() {
+        let sb = Sandbox::new();
+        let work = sb.clone_pair("work");
+        let other = sb.clone_pair("other");
+        sb.git(&other, &["switch", "-qc", "mr"]);
+        sb.commit(&other, "mr.txt", "1\n", "mr");
+        let expected = sb.git(&other, &["rev-parse", "HEAD"]);
+        sb.git(&other, &["push", "-q", "origin", "mr"]);
+        let (started_tx, started) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel::<()>();
+        let (started_tx, release_rx) = (
+            std::sync::Mutex::new(started_tx),
+            std::sync::Mutex::new(release_rx),
+        );
+        let fetched = std::thread::scope(|s| {
+            let fetching = s.spawn(|| {
+                let held = |_: &str| {
+                    if started_tx.lock().unwrap().send(()).is_ok() {
+                        release_rx.lock().unwrap().recv().ok();
+                    }
+                };
+                fetch_mr(
+                    &sb.state,
+                    &work,
+                    "origin",
+                    "refs/heads/mr",
+                    "main",
+                    &Cancel::default(),
+                    &held,
+                )
+                .unwrap()
+            });
+            started.recv().unwrap();
+            assert!(!crate::git::pull::auto_fetch(&sb.state, &work, &Cancel::default()).unwrap());
+            assert!(
+                crate::git::pull::sync_lock(&sb.state, &work)
+                    .unwrap()
+                    .try_lock()
+                    .is_err()
+            );
+            drop(release);
+            fetching.join().unwrap()
+        });
+        assert_eq!(fetched, expected);
     }
 }
