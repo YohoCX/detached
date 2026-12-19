@@ -51,13 +51,14 @@ pub fn preview(cx: &mut App, scope: Scope, set: &Workset) -> Entity<Resource<Vec
             [On::Status, On::Head, On::Refs, On::Fetched, On::MrRemote].map(|on| on(p.clone()))
         })
         .collect();
+    let fresh_for = (!scope.id().is_local()).then_some(Duration::from_secs(30));
     let id = set.id.clone();
     resource::named_for_view(
         cx,
         scope,
         preview_key(set),
         Policy {
-            fresh_for: Some(Duration::ZERO),
+            fresh_for,
             poll: None,
         },
         on,
@@ -451,17 +452,44 @@ mod tests {
             let r = interest.read(cx);
             r.value.as_ref()?.first().map(|r| format!("{:?}", r.gate))
         };
-        wait_until(cx, |cx| row(cx).is_some());
+        let settled = |cx: &App| {
+            !invalidate::rescanning(cx)
+                && invalidate::watching(cx)
+                && !invalidate::status_loading(cx, &checkout)
+                && !invalidate::status_loading(cx, repo.to_str().unwrap())
+                && row(cx).is_some()
+        };
+        wait_until(cx, settled);
+        cx.run_until_parked();
+        wait_until(cx, settled);
         assert_eq!(cx.read(gate), Some("Ok(Needed)".into()));
         let first = cx.read(row).unwrap();
 
-        let at = cx.read(|cx| interest.read(cx).at);
+        let loads = cx.read(|cx| interest.read(cx).loads());
         cx.executor().advance_clock(Duration::from_secs(30));
         cx.run_until_parked();
         assert_eq!(
-            cx.read(|cx| interest.read(cx).at),
-            at,
+            cx.read(|cx| interest.read(cx).loads()),
+            loads,
             "no events, no reload"
+        );
+        cx.update(invalidate::activated);
+        wait_until(cx, settled);
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| interest.read(cx).loads()),
+            loads,
+            "activation without changes does not reload"
+        );
+        cx.update(invalidate::deactivated);
+        cx.update(invalidate::activated);
+        wait_until(cx, settled);
+        cx.run_until_parked();
+        wait_until(cx, settled);
+        assert_eq!(
+            cx.read(|cx| interest.read(cx).loads()),
+            loads + 2,
+            "deactivated + activated reloads once per subscribed repo status"
         );
 
         let git = |dir: &std::path::Path, args: &[&str]| {

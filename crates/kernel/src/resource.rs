@@ -326,6 +326,11 @@ impl<T: Send + 'static> Resource<T> {
         self.loading.is_some()
     }
 
+    #[cfg(test)]
+    pub(crate) fn loads(&self) -> u64 {
+        self.loads
+    }
+
     fn held(&self) -> bool {
         Rc::strong_count(&self.held) > 1
     }

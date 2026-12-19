@@ -1477,10 +1477,14 @@ impl Render for Review {
         self.overlaps
             .retain(|id, _| sets.iter().any(|s| s.id == *id));
         for set in &sets {
-            if !self.overlaps.contains_key(&set.id) {
-                let overlaps = kernel::workset::overlaps(cx, &set.id);
+            let resource = kernel::workset::overlaps(cx, &set.id);
+            if self
+                .overlaps
+                .get(&set.id)
+                .is_none_or(|i| i.resource() != &resource)
+            {
                 self.overlaps
-                    .insert(set.id.clone(), Interest::view(overlaps, cx));
+                    .insert(set.id.clone(), Interest::shared_view(resource, cx));
             }
         }
 

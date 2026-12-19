@@ -1,3 +1,4 @@
+use std::collections::{BTreeSet, HashSet};
 use std::time::Duration;
 
 use detached_core::api::SessionBase;
@@ -17,8 +18,6 @@ use crate::workspace::Workspace;
 pub mod acceptance;
 pub mod assembly;
 pub mod tasks;
-
-const OVERLAP_POLL: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MissionStage {
@@ -176,18 +175,91 @@ pub fn mission_view<'a>(cx: &'a App, scope: &ScopeId, session: &str) -> Option<&
         .as_ref()
 }
 
+fn overlap_targets(
+    cx: &App,
+    scope: &ScopeId,
+    session: &str,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let w = Workspace::get(cx);
+    let Some(current) = w
+        .sessions_in(scope)
+        .iter()
+        .find(|set| set.id == session && set.visible())
+    else {
+        return Default::default();
+    };
+    let mut repo_keys = HashSet::new();
+    let mut repos = BTreeSet::new();
+    let mut checkouts = BTreeSet::new();
+    for m in current
+        .members
+        .iter()
+        .filter(|m| m.claims_path() && m.state.usable())
+    {
+        repo_keys.insert(w.path_key_in(scope, &m.repo));
+        repos.insert(m.repo.clone());
+        checkouts.insert(m.path.clone());
+    }
+    if repo_keys.is_empty() {
+        return Default::default();
+    }
+    let mut add_peers = |other_scope: &ScopeId, other: &Workset| {
+        if other.id == session || !other.visible() {
+            return;
+        }
+        for m in other
+            .members
+            .iter()
+            .filter(|m| m.claims_path() && m.state.usable())
+        {
+            if repo_keys.contains(w.path_key_in(other_scope, &m.repo)) {
+                checkouts.insert(m.path.clone());
+            }
+        }
+    };
+    if scope.is_local() {
+        for (other_scope, other) in w.local_sessions() {
+            add_peers(other_scope, other);
+        }
+    } else {
+        for other in w.sessions_in(scope) {
+            add_peers(scope, other);
+        }
+    }
+    (repos, checkouts)
+}
+
 pub fn overlaps(cx: &mut App, session: &str) -> Entity<Resource<Vec<Overlap>>> {
     let scope = Workspace::get(cx).scope().clone();
+    let (repos, checkouts) = overlap_targets(cx, scope.id(), session);
+    let mut key = format!("session-overlaps\0{session}");
+    for path in &checkouts {
+        key.push('\0');
+        key.push_str(path);
+    }
+    if let Some(existing) = resource::find_named(cx, scope.id(), &key) {
+        return existing;
+    }
+    let on = checkouts
+        .into_iter()
+        .flat_map(|p| [On::Status, On::Head, On::Refs, On::Fetched].map(|on| on(p.clone())))
+        .chain(
+            repos
+                .into_iter()
+                .flat_map(|p| [On::Refs, On::Fetched, On::Head].map(|on| on(p.clone()))),
+        )
+        .collect();
+    let fresh_for = (!scope.id().is_local()).then_some(Duration::from_secs(30));
     let session = session.to_owned();
-    resource::named(
+    resource::named_for_view(
         cx,
         scope,
-        format!("session-overlaps:{session}"),
+        key,
         Policy {
-            fresh_for: Some(Duration::ZERO),
-            poll: Some((OVERLAP_POLL, |_| true)),
+            fresh_for,
+            poll: None,
         },
-        vec![],
+        on,
         move |scope, cx| {
             let repos = Workspace::get(cx)
                 .sessions_in(scope.id())
@@ -445,7 +517,7 @@ mod tests {
     use crate::{blocking, invalidate, wait_until};
 
     #[gpui::test]
-    fn a_held_overlap_check_polls_the_other_sessions_worktree(cx: &mut TestAppContext) {
+    fn a_held_overlap_check_reloads_on_peer_changes_and_never_polls(cx: &mut TestAppContext) {
         let sb = Sandbox::new();
         let repo = sb.clone_pair("api");
         let ws = sb.state.save_workspace("Office".into(), None).unwrap();
@@ -460,11 +532,16 @@ mod tests {
             (set, path.join("shared.txt"))
         };
         let (active, file) = make("active");
-        let (_, peer_file) = make("peer");
+        let (peer, peer_file) = make("peer");
+        let main_repo = active.members[0].repo.clone();
+        let active_checkout = active.members[0].path.clone();
+        let peer_checkout = peer.members[0].path.clone();
         fs::write(file, "active edits").unwrap();
         let Sandbox { dir: _dir, state } = sb;
         cx.update(|cx| crate::init(Arc::new(state), cx));
         wait_until(cx, |cx| !invalidate::rescanning(cx));
+        cx.update(invalidate::watch);
+        wait_until(cx, invalidate::watching);
         let interest = cx.update(|cx| {
             Workspace::global(cx).update(cx, |w, cx| w.switch_session(&active.id, cx));
             let resource = overlaps(cx, &active.id);
@@ -473,16 +550,90 @@ mod tests {
         let has = |cx: &App, count| {
             interest
                 .loaded(cx)
+                .filter(|r| !r.loading())
                 .and_then(|r| r.value.as_ref())
                 .is_some_and(|v| v.len() == count)
         };
-        wait_until(cx, |cx| has(cx, 0));
+        let settled = |cx: &App| {
+            !invalidate::rescanning(cx)
+                && invalidate::watching(cx)
+                && !invalidate::status_loading(cx, &main_repo)
+                && !invalidate::status_loading(cx, &active_checkout)
+                && !invalidate::status_loading(cx, &peer_checkout)
+                && has(cx, 0)
+        };
+        cx.run_until_parked();
+        wait_until(cx, settled);
+        cx.run_until_parked();
+        wait_until(cx, settled);
+        let loads = cx.read(|cx| interest.read(cx).loads());
+        cx.executor().advance_clock(Duration::from_secs(30));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| interest.read(cx).loads()),
+            loads,
+            "no events, no reload"
+        );
+        cx.update(invalidate::activated);
+        wait_until(cx, settled);
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| interest.read(cx).loads()),
+            loads,
+            "activation without changes does not reload"
+        );
+        cx.update(invalidate::deactivated);
+        cx.update(invalidate::activated);
+        wait_until(cx, settled);
+        cx.run_until_parked();
+        wait_until(cx, settled);
+        assert_eq!(
+            cx.read(|cx| interest.read(cx).loads()),
+            loads + 2,
+            "deactivated + activated reloads once per watched checkout"
+        );
+
+        cx.update(|cx| {
+            Workspace::global(cx).update(cx, |w, cx| w.switch_session(sessions::MAIN, cx));
+        });
+        cx.run_until_parked();
+        wait_until(cx, settled);
+        let loads = cx.read(|cx| interest.read(cx).loads());
+        cx.update(invalidate::activated);
+        wait_until(cx, settled);
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| interest.read(cx).loads()),
+            loads,
+            "activation on MAIN without deactivation does not reload"
+        );
+        cx.update(invalidate::deactivated);
+        cx.update(invalidate::activated);
+        wait_until(cx, settled);
+        cx.run_until_parked();
+        wait_until(cx, settled);
+        assert_eq!(
+            cx.read(|cx| interest.read(cx).loads()),
+            loads + 2,
+            "deactivated + activated on MAIN reloads held session checkouts"
+        );
+
+        let loads = cx.read(|cx| interest.read(cx).loads());
+        let scope = cx.read(|cx| Workspace::get(cx).local_id().clone());
+        cx.update(|cx| invalidate::fetched(cx, &scope, &main_repo));
+        wait_until(cx, settled);
+        cx.run_until_parked();
+        wait_until(cx, settled);
+        assert_eq!(
+            cx.read(|cx| interest.read(cx).loads()),
+            loads + 1,
+            "main repo fetch reloads overlaps once"
+        );
+
         fs::write(&peer_file, "peer edits").unwrap();
-        cx.executor().advance_clock(OVERLAP_POLL);
-        wait_until(cx, |cx| has(cx, 1));
+        crate::wait_watched(cx, |cx| has(cx, 1));
         fs::remove_file(peer_file).unwrap();
-        cx.executor().advance_clock(OVERLAP_POLL);
-        wait_until(cx, |cx| has(cx, 0));
+        crate::wait_watched(cx, |cx| has(cx, 0));
     }
 
     #[gpui::test]
