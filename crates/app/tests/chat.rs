@@ -689,7 +689,11 @@ fn an_opened_chat_starts_nothing_until_the_first_message(cx: &mut TestAppContext
     assert!(app.find("chat").is_some());
     no_session(&mut app);
 
-    app.update(|w, _| w.remove_window());
+    // A quit flushes ui.json; removing the window does not.
+    app.update(|w, cx| {
+        kernel::ui_state::flush(cx);
+        w.remove_window();
+    });
     settle(&app);
     let mut restarted = TestAppContext::single();
     let cx = &mut boot_app(&mut restarted, &app.sb);

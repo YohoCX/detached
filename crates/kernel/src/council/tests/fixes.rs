@@ -52,9 +52,10 @@ fn fixed(
     let re = p
         .read_with(cx, |p, _| p.state.fixes[id].recheck.clone())
         .unwrap();
-    if let Some(re) = cx.update(|cx| live::find(cx, &repo, &fix_task(p, id, cx), &re)) {
-        ended(&re, cx);
-    }
+    let re = cx
+        .update(|cx| live::find(cx, &repo, &fix_task(p, id, cx), &re))
+        .unwrap();
+    ended(&re, cx);
     assert_eq!(
         fx.read_with(cx, |f, _| f.phase.clone()),
         FixPhase::Ended("Its re-check ended".into())
@@ -291,7 +292,7 @@ fn a_fix_commits_on_its_own_branch_passes_its_recheck_and_stays_fix_ready_until_
         ],
     );
     rounds_when(&f, cx, |r| r.tasks.get("feat").is_some_and(|t| t.due));
-    assert_eq!(cx.update(|cx| live::all(cx).len()), runs);
+    assert_eq!(cx.update(|cx| live::all(cx).len()), runs + 1);
     ended(&start(&f, "gate", cx), cx);
     let k = tracked(&f);
     assert_eq!(k.threads[0].marks[2], Some(Mark::Fixed));
@@ -480,29 +481,19 @@ fn a_recheck_that_raises_the_finding_again_or_blocks_leaves_it_open(cx: &mut Tes
         cx,
     )
     .unwrap();
-    let again_run = wait_on(
+    let again = wait_on(
         cx,
         LONG,
         |cx| {
             let run = p.read(cx).state.fixes.get("f1-1")?.recheck.as_ref()?;
-            (Some(run) != check.recheck.as_ref()).then(|| run.clone())
+            (Some(run) != check.recheck.as_ref())
+                .then(|| live::find(cx, &repo, &fix_task(&p, "f1-1", cx), run))
+                .flatten()
         },
         Option::is_some,
     )
     .unwrap();
-    let again_task = cx.read(|cx| fix_task(&p, "f1-1", cx));
-    let s = if let Some(again) = cx.read(|cx| live::find(cx, &repo, &again_task, &again_run)) {
-        ended(&again, cx)
-    } else {
-        let dir = record_dir(&f, &again_task, &again_run);
-        wait_for(cx, LONG, |_| {
-            record::read(&dir)
-                .ok()
-                .and_then(|e| State::replay(&e).ended)
-                .is_some()
-        });
-        State::replay(&record::read(&dir).unwrap())
-    };
+    let s = ended(&again, cx);
     assert_eq!(
         s.ended,
         Some(End::Done {

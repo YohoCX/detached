@@ -1764,9 +1764,13 @@ fn a_host_council_ticks_without_clients_and_replays_its_record_on_reconnect(
     wait_for(&mut host, LONG, |_| {
         record::read(&disk).is_ok_and(|events| events == expected)
     });
-    assert!(host.read(|cx| live::owners(cx).is_empty()));
     cx.read(|cx| {
-        assert!(mirror(cx).is_none());
+        let again = mirror(cx).unwrap();
+        assert_eq!(again.entity_id(), first.entity_id());
+        let run = again.read(cx);
+        assert_eq!(run.phase, Phase::Ended);
+        assert_eq!(run.events(), expected);
+        assert_eq!(run.tokens(cx), final_state.tokens());
         assert!(live::all(cx).is_empty());
     });
     let history = executor
@@ -1790,14 +1794,12 @@ fn a_host_council_ticks_without_clients_and_replays_its_record_on_reconnect(
     executor
         .block_test(cx.read(|cx| scope.council_action(cx, second.clone(), CouncilAction::Stop)))
         .unwrap();
-    wait_for(cx, LONG, |cx| stopped(cx).is_none());
-    let history = executor
-        .block_test(cx.read(|cx| scope.council_history(cx, second.repo.clone(), false)))
-        .unwrap();
-    assert_eq!(
-        history.records[&(second.task, second.run)].ended,
-        Some(End::Cancelled)
-    );
+    wait_for(cx, LONG, |cx| {
+        stopped(cx).is_some_and(|p| {
+            let p = p.read(cx);
+            p.phase == Phase::Ended && p.state.ended == Some(End::Cancelled)
+        })
+    });
 }
 
 #[gpui::test]
@@ -2166,13 +2168,13 @@ fn ticking_runs_only_while_a_council_is_live(cx: &mut TestAppContext) {
         "ticking resumes 1 s after start"
     );
     second.update(cx, |p, cx| p.cancel(cx));
-    ended(&second, cx);
+    wait_for(cx, LONG, |cx| {
+        matches!(second.read(cx).phase, Phase::Ended | Phase::Failed(_))
+    });
 }
 
 #[gpui::test]
-fn ended_run_leaves_councils_when_hold_drops_and_stays_queryable_from_disk(
-    cx: &mut TestAppContext,
-) {
+fn ended_runs_past_the_cap_leave_councils_and_stay_queryable_from_disk(cx: &mut TestAppContext) {
     use crate::host::Identity;
 
     let f = boot(cx);
@@ -2189,7 +2191,10 @@ fn ended_run_leaves_councils_when_hold_drops_and_stays_queryable_from_disk(
     assert_eq!(cx.read(|cx| live::all(cx).len()), 1);
 
     drop(hold);
+    // The release runs when this update flushes its effects.
     cx.update(|_| {});
+    assert_eq!(cx.read(|cx| live::all(cx).len()), 1);
+    cx.update(|cx| live::prune_to(0, cx));
     assert!(cx.read(|cx| live::all(cx).is_empty()));
 
     let query = |who: Identity, q: &str, cx: &mut TestAppContext| {

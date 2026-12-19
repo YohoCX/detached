@@ -168,34 +168,44 @@ pub fn ticking<V: 'static>(cx: &mut Context<V>) -> Task<()> {
     })
 }
 
-/// Keeps a finished run in `Councils::all` while a view shows it; dropping the last hold removes
-/// an ended or failed run from `Councils::all`.
+/// Keeps a finished run in `Councils::all` while a view shows it.
 pub fn hold(council: &Entity<Council>, cx: &mut App) -> Entity<()> {
     let key = cx.new(|_| ());
     let weak = council.downgrade();
     council.update(cx, |p, _| p.views += 1);
     cx.observe_release(&key, move |_, cx| {
-        if let Some(p) = weak.upgrade()
-            && p.update(cx, |p, _| {
-                p.views = p.views.saturating_sub(1);
-                p.views == 0 && matches!(p.phase, Phase::Ended | Phase::Failed(_))
-            })
-        {
-            retire(p.entity_id(), cx);
+        if let Some(p) = weak.upgrade() {
+            p.update(cx, |p, _| p.views = p.views.saturating_sub(1));
+            prune(cx);
         }
     })
     .detach();
     key
 }
 
-fn retire(id: EntityId, cx: &mut App) {
-    if cx
-        .try_global::<Councils>()
-        .is_some_and(|c| c.all.iter().any(|p| p.entity_id() == id))
-    {
+fn prune(cx: &mut App) {
+    prune_to(20, cx);
+}
+
+/// Ended runs nobody shows beyond the newest `keep` leave memory; their records stay on disk.
+pub(super) fn prune_to(keep: usize, cx: &mut App) {
+    let Some(councils) = cx.try_global::<Councils>() else {
+        return;
+    };
+    let idle: Vec<EntityId> = councils
+        .all
+        .iter()
+        .filter(|p| {
+            let p = p.read(cx);
+            p.views == 0 && matches!(p.phase, Phase::Ended | Phase::Failed(_))
+        })
+        .map(|p| p.entity_id())
+        .collect();
+    if let Some(old) = idle.len().checked_sub(keep).filter(|n| *n > 0) {
+        let old = &idle[..old];
         cx.global_mut::<Councils>()
             .all
-            .retain(|p| p.entity_id() != id);
+            .retain(|p| !old.contains(&p.entity_id()));
     }
 }
 
@@ -1886,11 +1896,7 @@ impl Council {
             .ok();
             // Outside the update: the others' scheduling reads this council.
             cx.update(|cx| {
-                if let Some(p) = this.upgrade()
-                    && p.read(cx).views == 0
-                {
-                    retire(p.entity_id(), cx);
-                }
+                prune(cx);
                 poke(cx, this.entity_id());
             });
         });
