@@ -21,8 +21,9 @@ use detached_core::host::{Act, Judged, Severity};
 use detached_core::run_record::TurnRecord;
 use detached_core::sessions::{MAIN, Workset};
 use detached_core::state::AppState;
-use futures::channel::oneshot;
-use gpui::{App, AppContext, Context, Entity, Global, Subscription, Task, WeakEntity};
+use futures::StreamExt;
+use futures::channel::{mpsc, oneshot};
+use gpui::{App, AppContext, Context, Entity, EntityId, Global, Subscription, Task, WeakEntity};
 
 use crate::blocking;
 use crate::calls::{CouncilRef, ScopeId};
@@ -121,6 +122,79 @@ pub fn all_in(scope: &ScopeId, cx: &App) -> Vec<Entity<Council>> {
 
 pub fn observe_runs<V: 'static>(cx: &mut Context<V>) -> Subscription {
     cx.observe_global::<Councils>(|_, cx| cx.notify())
+}
+
+fn has_active(cx: &App) -> bool {
+    all(cx)
+        .iter()
+        .any(|p| matches!(p.read(cx).phase, Phase::Preparing | Phase::Running))
+}
+
+/// Keeps a view drawn every 1 s while a run is live, notifying once more when the last one ends
+/// and scheduling no timer while idle.
+pub fn ticking<V: 'static>(cx: &mut Context<V>) -> Task<()> {
+    let (tx, mut rx) = mpsc::unbounded();
+    let wake_runs = tx.clone();
+    let on_runs = cx.observe_global::<Councils>(move |_, _| {
+        let _ = wake_runs.unbounded_send(());
+    });
+    let on_workspace = cx.observe(&Workspace::global(cx), move |_, _, _| {
+        let _ = tx.unbounded_send(());
+    });
+    crate::spawn_entity(cx, async move |this, cx| {
+        let _keep = (on_runs, on_workspace);
+        loop {
+            while rx.try_recv().is_ok() {}
+            if !cx.update(|cx| has_active(cx)) {
+                if rx.next().await.is_none() {
+                    return;
+                }
+                continue;
+            }
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let live = cx.update(|cx| has_active(cx));
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+                if !live {
+                    break;
+                }
+            }
+        }
+    })
+}
+
+/// Keeps a finished run in `Councils::all` while a view shows it; dropping the last hold removes
+/// an ended or failed run from `Councils::all`.
+pub fn hold(council: &Entity<Council>, cx: &mut App) -> Entity<()> {
+    let key = cx.new(|_| ());
+    let weak = council.downgrade();
+    council.update(cx, |p, _| p.views += 1);
+    cx.observe_release(&key, move |_, cx| {
+        if let Some(p) = weak.upgrade() {
+            let done = p.update(cx, |p, _| {
+                p.views = p.views.saturating_sub(1);
+                p.views == 0 && matches!(p.phase, Phase::Ended | Phase::Failed(_))
+            });
+            if done {
+                retire(p.entity_id(), cx);
+            }
+        }
+    })
+    .detach();
+    key
+}
+
+fn retire(id: EntityId, cx: &mut App) {
+    if cx
+        .try_global::<Councils>()
+        .is_some_and(|c| c.all.iter().any(|p| p.entity_id() == id))
+    {
+        cx.global_mut::<Councils>()
+            .all
+            .retain(|p| p.entity_id() != id);
+    }
 }
 
 pub fn find(cx: &App, repo: &str, task: &str, run: &str) -> Option<Entity<Council>> {
@@ -228,6 +302,7 @@ pub struct Council {
     events: Vec<Recorded>,
     record: Option<record::Record>,
     mirror_tokens: u64,
+    views: usize,
     _observe: Option<Subscription>,
     pub repo: String,
     pub task: String,
@@ -369,7 +444,7 @@ pub(crate) fn start_in(scope: ScopeId, mut s: Start, cx: &mut App) -> Entity<Cou
         p.task(cx, async move |this, cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
-                if this.update(cx, |p, cx| p.tick(cx)).is_err() {
+                if !this.update(cx, |p, cx| p.tick(cx)).unwrap_or(false) {
                     return;
                 }
             }
@@ -405,6 +480,7 @@ impl Council {
             events: vec![],
             record: None,
             mirror_tokens: 0,
+            views: 0,
             _observe: None,
             offline: None,
             prepared: None,
@@ -1380,7 +1456,10 @@ impl Council {
         }
     }
 
-    fn tick(&mut self, cx: &mut Context<Self>) {
+    fn tick(&mut self, cx: &mut Context<Self>) -> bool {
+        if matches!(self.phase, Phase::Ended | Phase::Failed(_)) {
+            return false;
+        }
         let now = Self::now(cx);
         let limits = limits(cx);
         let (stall, tool) = (
@@ -1444,6 +1523,7 @@ impl Council {
             );
         }
         self.schedule(cx);
+        true
     }
 
     /// Tokens so far, the running sessions' included.
@@ -1798,7 +1878,15 @@ impl Council {
             })
             .ok();
             // Outside the update: the others' scheduling reads this council.
-            cx.update(|cx| poke(cx, this.entity_id()));
+            cx.update(|cx| {
+                if let Some(p) = this.upgrade()
+                    && p.read(cx).views == 0
+                    && p.read(cx).phase == Phase::Ended
+                {
+                    retire(p.entity_id(), cx);
+                }
+                poke(cx, this.entity_id());
+            });
         });
     }
 

@@ -24,34 +24,41 @@ impl DocKind for CouncilDocs {
             unreachable!()
         };
         let (repo, task, round) = (repo.clone(), task.clone(), round.clone());
-        cx.new(|cx| RunView {
-            read_only,
-            scope: Workspace::get(cx).scope().clone(),
-            live: None,
-            _runs: Subscription::join(
-                live::observe_runs(cx),
-                kernel::council::fixes::observe_runs(cx),
-            ),
-            confirm: None,
-            reason: None,
-            fixes: HashMap::new(),
-            timeline_events: false,
-            timeline_toggle: cx.focus_handle().tab_stop(true),
-            findings_focus: cx.focus_handle().tab_stop(true),
-            filter: FindingsFilter::All,
-            flow_focus: HashMap::new(),
-            flow_selection: None,
-            rounds: Interest::view(kernel::council::rounds_view(cx, &repo, read_only), cx),
-            mode: kernel::ui_state::get("council.mode", cx).unwrap_or(2),
-            repo,
-            task,
-            round,
-            diff: None,
-            show_aside: false,
-            selected: None,
-            selected_data: None,
-            range: None,
-            markdown: None,
+        let scope = Workspace::get(cx).scope().clone();
+        cx.new(|cx| {
+            let live = (!read_only)
+                .then(|| live::find_in(scope.id(), cx, &repo, &task, &round))
+                .flatten()
+                .map(|p| RunView::attach_live(p, cx));
+            RunView {
+                read_only,
+                scope,
+                live,
+                _runs: Subscription::join(
+                    live::observe_runs(cx),
+                    kernel::council::fixes::observe_runs(cx),
+                ),
+                confirm: None,
+                reason: None,
+                fixes: HashMap::new(),
+                timeline_events: false,
+                timeline_toggle: cx.focus_handle().tab_stop(true),
+                findings_focus: cx.focus_handle().tab_stop(true),
+                filter: FindingsFilter::All,
+                flow_focus: HashMap::new(),
+                flow_selection: None,
+                rounds: Interest::view(kernel::council::rounds_view(cx, &repo, read_only), cx),
+                mode: kernel::ui_state::get("council.mode", cx).unwrap_or(2),
+                repo,
+                task,
+                round,
+                diff: None,
+                show_aside: false,
+                selected: None,
+                selected_data: None,
+                range: None,
+                markdown: None,
+            }
         })
         .into()
     }
@@ -128,15 +135,18 @@ fn short_location(file: &str, line: u32) -> String {
     }
 }
 
+type LiveRun = (
+    Entity<live::Council>,
+    Subscription,
+    gpui_kit::Task<()>,
+    Entity<()>,
+);
+
 pub(super) struct RunView {
     scope: Scope,
     _runs: Subscription,
     read_only: bool,
-    live: Option<(
-        Entity<kernel::council::live::Council>,
-        Subscription,
-        gpui_kit::Task<()>,
-    )>,
+    live: Option<LiveRun>,
     confirm: Option<String>,
     reason: Option<(String, Entity<InputState>)>,
     fixes: HashMap<String, (Entity<super::fix::FixCard>, Subscription)>,
@@ -160,6 +170,12 @@ pub(super) struct RunView {
 }
 
 impl RunView {
+    fn attach_live(p: Entity<live::Council>, cx: &mut Context<Self>) -> LiveRun {
+        let watch = cx.observe(&p, |_, _, cx| cx.notify());
+        let hold = live::hold(&p, cx);
+        (p, watch, super::live::ticking(cx), hold)
+    }
+
     pub(super) fn flow_focus(&mut self, node: usize, cx: &App) -> gpui_kit::FocusHandle {
         self.flow_focus
             .entry(node)
@@ -1302,10 +1318,7 @@ impl Render for RunView {
         if !self.read_only {
             let run = live::find_in(self.scope.id(), cx, &self.repo, &self.task, &self.round);
             if run.as_ref() != self.live.as_ref().map(|(p, ..)| p) {
-                self.live = run.map(|p| {
-                    let watch = cx.observe(&p, |_, _, cx| cx.notify());
-                    (p, watch, super::live::ticking(cx))
-                });
+                self.live = run.map(|p| Self::attach_live(p, cx));
             }
         }
         self.sync_selection(cx);

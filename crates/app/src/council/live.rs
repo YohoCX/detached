@@ -1241,35 +1241,9 @@ pub fn status(cx: &App) -> Vec<AnyElement> {
         .collect()
 }
 
-fn has_active(cx: &App) -> bool {
-    live::all(cx)
-        .iter()
-        .any(|p| matches!(p.read(cx).phase, Phase::Preparing | Phase::Running))
-}
-
 /// Keeps a view drawn while runs are active, notifying once more when the last one ends.
 pub fn ticking<V: 'static>(cx: &mut Context<V>) -> Task<()> {
-    kernel::spawn_entity(cx, async move |this, cx| {
-        let mut had = cx.update(|cx| has_active(cx));
-        loop {
-            cx.background_executor()
-                .timer(std::time::Duration::from_secs(1))
-                .await;
-            let live = cx.update(|cx| has_active(cx));
-            let notify = live || had;
-            had = live;
-            if this
-                .update(cx, |_, cx| {
-                    if notify {
-                        cx.notify()
-                    }
-                })
-                .is_err()
-            {
-                return;
-            }
-        }
-    })
+    live::ticking(cx)
 }
 
 /// Runs `t` and shows its error in the status message.

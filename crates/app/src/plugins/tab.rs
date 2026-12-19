@@ -351,6 +351,9 @@ impl View {
             return;
         }
         self.visible = visible;
+        if let Some(terminal) = &self.terminal {
+            terminal.update(cx, |s, cx| s.set_visible(visible, cx));
+        }
         self.sync_visibility(cx);
     }
 
@@ -427,6 +430,7 @@ impl View {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        session.update(cx, |s, cx| s.set_visible(self.visible, cx));
         if self.shown(cx) {
             window.focus(&session.read(cx).focus.clone(), cx);
         }

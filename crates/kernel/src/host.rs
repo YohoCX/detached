@@ -24,7 +24,7 @@ use crate::session::{self, Item, State};
 use crate::skills;
 use crate::waiting::Waiting;
 use crate::workspace::Workspace;
-use exec::{CouncilSnap, FindingSnap, Need, ProcSnap, RepoSnap, SessionSnap, Snap};
+use exec::{CouncilDisk, CouncilSnap, FindingSnap, Need, ProcSnap, RepoSnap, SessionSnap, Snap};
 
 mod exec;
 #[cfg(test)]
@@ -536,6 +536,7 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
             g.members.iter().filter(|x| *x != id).cloned().collect()
         }),
         councils: councils(cx, who, visible_repos),
+        council_disk: council_disk(cx, who),
         env: Some(crate::core(cx).env()),
         core: Some(crate::core(cx).clone()),
         workspace: (!scope.workspace.is_empty()).then(|| scope.workspace.clone()),
@@ -586,6 +587,30 @@ fn merge_skills(repos: &[RepoSnap]) -> Option<std::result::Result<Vec<Skill>, St
         }
     }
     Some(Ok(out))
+}
+
+fn council_disk(cx: &App, who: &Identity) -> Option<CouncilDisk> {
+    let owner = *who == Identity::owner();
+    if !owner && (who.council.is_some() || who.subject.is_some() || who.session.is_none()) {
+        return None;
+    }
+    if owner {
+        return Some(CouncilDisk {
+            owner: true,
+            askers: vec![],
+        });
+    }
+    let mut askers = Vec::new();
+    if let Some(id) = &who.session {
+        askers.push(id.clone());
+        if let Some(boss) = crate::inbox::dispatch_info(cx, id).map(|d| d.conductor) {
+            askers.push(boss);
+        }
+    }
+    Some(CouncilDisk {
+        owner: false,
+        askers,
+    })
 }
 
 /// The live councils `who` reads: the owner every one, a participant its own run with its own

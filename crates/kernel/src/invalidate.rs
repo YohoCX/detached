@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::mem;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use detached_core::api;
@@ -499,6 +500,12 @@ pub fn on_activated<V: 'static>(
     cx.observe_global::<Activations>(f)
 }
 
+/// Calls `f` each time the window comes forward, for app-level observers.
+pub fn on_activated_app(cx: &mut App, f: impl Fn(&mut App) + 'static) -> Subscription {
+    cx.default_global::<Activations>();
+    cx.observe_global::<Activations>(f)
+}
+
 /// The window lost focus: what changes until it comes back may escape the watcher, so activation
 /// reloads every status loaded before or meanwhile.
 pub fn deactivated(cx: &mut App) {
@@ -605,6 +612,27 @@ pub(crate) fn held_watches(scope: &ScopeId, cx: &App) -> WatchSet {
         .collect()
 }
 
+type DirCallback = Rc<dyn Fn(&mut App)>;
+
+#[derive(Default)]
+struct DirWatchers(HashMap<EntityId, (String, DirCallback)>);
+
+impl Global for DirWatchers {}
+
+/// Watches `dir` through the shared file watcher; `on_change` runs on the UI thread when it changes.
+pub fn watch_dir(dir: &Path, on_change: impl Fn(&mut App) + 'static, cx: &mut App) -> Entity<()> {
+    let key = cx.new(|_| ());
+    let id = key.entity_id();
+    cx.observe_release(&key, move |_, cx| {
+        cx.default_global::<DirWatchers>().0.remove(&id);
+    })
+    .detach();
+    cx.default_global::<DirWatchers>()
+        .0
+        .insert(id, (dir.to_string_lossy().into_owned(), Rc::new(on_change)));
+    key
+}
+
 #[derive(Clone, Default, PartialEq)]
 struct Watched {
     repos: BTreeMap<String, RepoInfo>,
@@ -678,6 +706,10 @@ impl Watched {
             }
         }
         plan.dirs = crate::plugins::dev_dirs(cx);
+        if let Some(dirs) = cx.try_global::<DirWatchers>() {
+            plan.dirs
+                .extend(dirs.0.values().map(|(dir, _)| dir.clone()));
+        }
         plan
     }
 }
@@ -687,7 +719,7 @@ struct Watch {
     applied: Option<Watched>,
     busy: bool,
     errors: HashSet<String>,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 impl Global for Watch {}
@@ -714,12 +746,14 @@ pub fn watch(cx: &mut App) {
     let interests = cx.observe_global::<Interests>(follow);
     cx.default_global::<crate::plugins::DevDirs>();
     let dev_dirs = cx.observe_global::<crate::plugins::DevDirs>(follow);
+    cx.default_global::<DirWatchers>();
+    let dir_watchers = cx.observe_global::<DirWatchers>(follow);
     cx.set_global(Watch {
         watcher: Arc::new(watcher),
         applied: None,
         busy: false,
         errors: HashSet::new(),
-        _subscriptions: [workspace, projection, interests, dev_dirs],
+        _subscriptions: [workspace, projection, interests, dev_dirs, dir_watchers],
     });
     follow(cx);
     crate::spawn(cx, async move |cx| {
@@ -832,7 +866,26 @@ fn changed(cx: &mut App, b: Batch) {
         }
     }
     if !b.dirs.is_empty() {
-        crate::plugins::dev_changed(cx, b.dirs);
+        let dev_dirs = crate::plugins::dev_dirs(cx);
+        let dev: BTreeSet<String> = b
+            .dirs
+            .iter()
+            .filter(|d| dev_dirs.contains(*d))
+            .cloned()
+            .collect();
+        if !dev.is_empty() {
+            crate::plugins::dev_changed(cx, dev);
+        }
+        let callbacks: Vec<_> = cx
+            .try_global::<DirWatchers>()
+            .into_iter()
+            .flat_map(|w| w.0.values())
+            .filter(|(dir, _)| b.dirs.contains(dir))
+            .map(|(_, f)| f.clone())
+            .collect();
+        for f in callbacks {
+            f(cx);
+        }
     }
 }
 
@@ -1132,5 +1185,39 @@ mod tests {
             assert!(accept_status(cx, &scope, "/b", alias));
             assert!(!accept_status(cx, &scope, "/b", b1));
         });
+    }
+
+    #[gpui::test]
+    fn watch_dir_notifies_on_edits_and_stops_when_released(cx: &mut TestAppContext) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = crate::boot(cx);
+        let watched = dir.path().join("themes");
+        std::fs::create_dir_all(&watched).unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let count = hits.clone();
+        let handle = cx.update(|cx| {
+            let h = watch_dir(
+                &watched,
+                move |_| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                },
+                cx,
+            );
+            watch(cx);
+            h
+        });
+        wait_until(cx, watching);
+        std::fs::write(watched.join("a.json"), "{}").unwrap();
+        crate::wait_watched(cx, |_| hits.load(Ordering::SeqCst) >= 1);
+
+        drop(handle);
+        cx.update(|_| {});
+        wait_until(cx, watching);
+        assert!(!cx.read(|cx| {
+            Watched::new(cx)
+                .dirs
+                .contains(&watched.to_string_lossy().into_owned())
+        }));
     }
 }

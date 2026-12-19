@@ -50,6 +50,7 @@ pub struct Exited;
 pub struct Session {
     pub term: Arc<Mutex<Term>>,
     run: Option<Local>,
+    processes: Option<Arc<os::Session>>,
     input: Option<Input>,
     hosted: Option<Hosted>,
     host_target: Option<(Scope, HostedPty)>,
@@ -68,6 +69,7 @@ pub struct Session {
     pub layout: Option<(Bounds<Pixels>, gpui_kit::Size<Pixels>)>,
     window: Option<AnyWindowHandle>,
     _focus_subscriptions: Option<[Subscription; 3]>,
+    visible: bool,
     focused: bool,
     frame_pending: Option<WindowId>,
     /// A left press started a selection.
@@ -240,13 +242,12 @@ impl Session {
         lifecycle: Task<()>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let memory = run
-            .as_ref()
-            .and_then(Local::processes)
-            .map(|s| memory(s, cx));
+        let processes = run.as_ref().and_then(Local::processes);
+        let memory = processes.clone().map(|s| memory(s, cx));
         Self {
             term: s.term,
             run,
+            processes,
             input: s.input,
             hosted: None,
             host_target: None,
@@ -270,12 +271,44 @@ impl Session {
             layout: None,
             window: None,
             _focus_subscriptions: None,
+            visible: true,
             focused: false,
             frame_pending: None,
             pressed: false,
             scrolled: 0.,
             _tasks: [events(s.rx, cx), lifecycle],
             _memory: memory,
+        }
+    }
+
+    pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.visible != visible {
+            self.visible = visible;
+            self.sync_memory(cx);
+        }
+    }
+
+    pub fn polling_memory(&self) -> bool {
+        self._memory.is_some()
+    }
+
+    fn sync_memory(&mut self, cx: &mut Context<Self>) {
+        if self.visible {
+            if self._memory.is_none()
+                && let Some(p) = self.processes.clone()
+            {
+                self._memory = Some(memory(p, cx));
+            }
+        } else {
+            self._memory = None;
+        }
+    }
+
+    fn set_memory(&mut self, bytes: Option<u64>, cx: &mut Context<Self>) {
+        let mb = bytes.and_then(super::memory_mb);
+        if self.memory != mb {
+            self.memory = mb;
+            cx.notify();
         }
     }
 
@@ -482,6 +515,7 @@ impl Session {
     }
 
     fn exited(&mut self, cx: &mut Context<Self>) {
+        self.processes = None;
         self._memory = None;
         if let Some(hosted) = &mut self.hosted {
             hosted.input = None;
@@ -627,8 +661,9 @@ fn lifecycle(launch: Task<io::Result<Launch>>, cx: &mut Context<Session>) -> Tas
             Ok((run, exited, shell)) => {
                 let attached = this.update(cx, |s, cx| {
                     s.shell = shell;
-                    s._memory = run.processes().map(|p| memory(p, cx));
+                    s.processes = run.processes();
                     s.run = Some(run);
+                    s.sync_memory(cx);
                     cx.notify();
                 });
                 if attached.is_err() {
@@ -679,13 +714,10 @@ fn memory(session: Arc<os::Session>, cx: &mut Context<Session>) -> Task<()> {
         loop {
             let s = session.clone();
             let bytes = cx.update(|cx| blocking::run(cx, move || s.memory())).await;
-            let shown = this.update(cx, |this, cx| {
-                if this.memory != bytes {
-                    this.memory = bytes;
-                    cx.notify();
-                }
-            });
-            if shown.is_err() {
+            if this
+                .update(cx, |this, cx| this.set_memory(bytes, cx))
+                .is_err()
+            {
                 return;
             }
             cx.background_executor().timer(MEMORY_EVERY).await;
@@ -708,4 +740,48 @@ fn shell_name() -> String {
     return program_name(Path::new(&os::login_shell()));
     #[cfg(windows)]
     "powershell".into()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+
+    #[gpui_kit::test]
+    fn set_memory_skips_notify_when_rounded_mb_is_unchanged(cx: &mut TestAppContext) {
+        let notifications = Rc::new(Cell::new(0usize));
+        let count = notifications.clone();
+        let (session, _obs) = cx.update(|cx| {
+            let screen = Screen::new(None).unwrap();
+            let session = cx.new(|cx| {
+                Session::with_screen(screen, PathBuf::new(), None, None, Task::ready(()), cx)
+            });
+            let obs = cx.observe(&session, move |_, _| count.set(count.get() + 1));
+            (session, obs)
+        });
+
+        session.update(cx, |s, cx| s.set_memory(Some(3 << 20), cx));
+        assert_eq!(session.read_with(cx, |s, _| s.memory), Some(3));
+        assert_eq!(notifications.get(), 1);
+
+        session.update(cx, |s, cx| s.set_memory(Some((3 << 20) + (100 << 10)), cx));
+        assert_eq!(session.read_with(cx, |s, _| s.memory), Some(3));
+        assert_eq!(notifications.get(), 1);
+
+        session.update(cx, |s, cx| s.set_memory(Some(4 << 20), cx));
+        assert_eq!(session.read_with(cx, |s, _| s.memory), Some(4));
+        assert_eq!(notifications.get(), 2);
+
+        session.update(cx, |s, cx| s.set_memory(None, cx));
+        assert_eq!(session.read_with(cx, |s, _| s.memory), None);
+        assert_eq!(notifications.get(), 3);
+
+        session.update(cx, |s, cx| s.set_memory(Some(0), cx));
+        assert_eq!(session.read_with(cx, |s, _| s.memory), None);
+        assert_eq!(notifications.get(), 3);
+    }
 }
