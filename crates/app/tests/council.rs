@@ -717,7 +717,10 @@ fn task_history_orders_rounds_expands_fates_and_remembers_expansion(cx: &mut Tes
     app.update(|w, cx| w.within(tab).click("tab.close", cx));
     settle(&app);
     let config = app.sb.state.config_dir.clone();
-    app.update(|_, cx| kernel::ui_state::init(&config, cx));
+    app.update(|_, cx| {
+        kernel::ui_state::flush(cx);
+        kernel::ui_state::init(&config, cx);
+    });
     open_tab(&mut app, "tab.council");
     app.click("council.task.thread-history");
     wait_until(&mut app, |cx| {

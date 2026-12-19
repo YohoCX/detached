@@ -207,6 +207,7 @@ fn the_tree_keeps_its_expansion_and_search_reopens_a_closed_chat_in_its_owner(
     assert!(app.find(row.clone()).is_some());
     app.click(toggle.clone());
     assert!(app.find(row.clone()).is_none());
+    app.update(|_, cx| ui_state::flush(cx));
     let (saved, problem) = ui_state::load(&app.sb.state.config_dir);
     assert!(problem.is_none());
     app.update(|_, cx| ui_state::install(saved, cx));

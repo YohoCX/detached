@@ -265,6 +265,7 @@ fn collapsing_persists_in_ui_json(cx: &mut TestAppContext) {
     cx.click(header.id);
     let saved = cx.update(|_, cx| ui_state::get::<Vec<String>>("sidebar.collapsed", cx));
     assert_eq!(saved, Some(vec![ws.clone()]));
+    cx.update(|_, cx| ui_state::flush(cx));
     let file = std::fs::read_to_string(cx.sb.state.config_dir.join("ui.json")).unwrap();
     assert!(file.contains("sidebar.collapsed"), "{file}");
     cx.click("doc.session-overview");

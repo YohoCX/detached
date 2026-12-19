@@ -1374,6 +1374,7 @@ fn a_terminal_moves_live_and_restarts_in_its_pane_and_worktree(cx: &mut TestAppC
     app.update(|w, _| w.remove_window());
     settle(app);
     let again = app.cx.cx.update(|cx| {
+        ui_state::flush(cx);
         ui_state::init(&config, cx);
         fn legacy_terminal(value: &mut serde_json::Value, id: u64) -> bool {
             match value {

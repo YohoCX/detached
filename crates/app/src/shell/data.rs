@@ -1208,24 +1208,83 @@ impl RailEvents {
     }
 }
 
-fn stored_ids(key: &str, cx: &App) -> HashSet<String> {
-    ui_state::get::<Vec<String>>(key, cx)
-        .unwrap_or_default()
-        .into_iter()
-        .collect()
+#[derive(Default)]
+struct EventIdCache {
+    generation: u64,
+    revision: u64,
+    dismissed_list: Vec<String>,
+    dismissed: HashSet<String>,
+    read_list: Vec<String>,
+    read: HashSet<String>,
 }
 
-fn store_id(key: &str, id: &str, cx: &mut App) {
-    let mut ids = ui_state::get::<Vec<String>>(key, cx).unwrap_or_default();
-    if ids.iter().any(|existing| existing == id) {
-        return;
+impl Global for EventIdCache {}
+
+impl EventIdCache {
+    fn sync(cx: &mut App) {
+        let generation = ui_state::generation(cx);
+        let stale = cx
+            .try_global::<Self>()
+            .is_none_or(|cache| cache.generation != generation);
+        if !stale {
+            return;
+        }
+        let dismissed_list =
+            ui_state::get::<Vec<String>>(DISMISSED_EVENTS_KEY, cx).unwrap_or_default();
+        let dismissed = dismissed_list.iter().cloned().collect();
+        let read_list = ui_state::get::<Vec<String>>(READ_EVENTS_KEY, cx).unwrap_or_default();
+        let read = read_list.iter().cloned().collect();
+        let cache = cx.default_global::<Self>();
+        cache.generation = generation;
+        cache.revision += 1;
+        cache.dismissed_list = dismissed_list;
+        cache.dismissed = dismissed;
+        cache.read_list = read_list;
+        cache.read = read;
     }
-    ids.push(id.to_owned());
-    if ids.len() > MAX_STORED_EVENT_IDS {
-        let drop = ids.len() - MAX_STORED_EVENT_IDS;
-        ids.drain(..drop);
+
+    fn push_ids(dismiss: bool, ids: &[&str], cx: &mut App) {
+        Self::sync(cx);
+        let key = if dismiss {
+            DISMISSED_EVENTS_KEY
+        } else {
+            READ_EVENTS_KEY
+        };
+        let to_save = {
+            let cache = cx.global_mut::<Self>();
+            let (list, set) = if dismiss {
+                (&mut cache.dismissed_list, &mut cache.dismissed)
+            } else {
+                (&mut cache.read_list, &mut cache.read)
+            };
+            let mut changed = false;
+            for &id in ids {
+                if set.insert(id.to_owned()) {
+                    list.push(id.to_owned());
+                    changed = true;
+                }
+            }
+            if !changed {
+                return;
+            }
+            if list.len() > MAX_STORED_EVENT_IDS {
+                let drop = list.len() - MAX_STORED_EVENT_IDS;
+                for old in list.drain(..drop) {
+                    set.remove(&old);
+                }
+            }
+            cache.revision += 1;
+            list.clone()
+        };
+        ui_state::set(key, to_save, cx);
     }
-    ui_state::set(key, ids, cx);
+}
+
+pub(crate) fn event_state_rev(cx: &App) -> (u64, u64) {
+    (
+        ui_state::generation(cx),
+        cx.try_global::<EventIdCache>().map_or(0, |c| c.revision),
+    )
 }
 
 #[derive(Default)]
@@ -1247,7 +1306,7 @@ pub(crate) fn mark_event_read(event: &RailEvent, cx: &mut App) {
     match &event.kind {
         RailEventKind::Log(log) => mark_log_read(log.id, cx),
         RailEventKind::CiFailure(_) | RailEventKind::CouncilRun(_) => {
-            store_id(READ_EVENTS_KEY, &event.id, cx);
+            EventIdCache::push_ids(false, &[&event.id], cx);
         }
     }
 }
@@ -1255,18 +1314,53 @@ pub(crate) fn mark_event_read(event: &RailEvent, cx: &mut App) {
 pub(crate) fn dismiss_event(event: &RailEvent, cx: &mut App) {
     match &event.kind {
         RailEventKind::Log(log) => {
-            cx.default_global::<DismissedRailLogs>().0.insert(log.id);
+            if cx.default_global::<DismissedRailLogs>().0.insert(log.id) {
+                cx.default_global::<EventIdCache>().revision += 1;
+            }
             mark_log_read(log.id, cx);
         }
         RailEventKind::CiFailure(_) | RailEventKind::CouncilRun(_) => {
-            store_id(DISMISSED_EVENTS_KEY, &event.id, cx);
+            EventIdCache::push_ids(true, &[&event.id], cx);
         }
     }
 }
 
 pub(crate) fn clear_read_events(events: &[RailEvent], cx: &mut App) {
+    let mut stored = Vec::new();
+    let mut logs = Vec::new();
     for event in events.iter().filter(|e| e.read) {
-        dismiss_event(event, cx);
+        match &event.kind {
+            RailEventKind::Log(log) => logs.push(log.id),
+            RailEventKind::CiFailure(_) | RailEventKind::CouncilRun(_) => {
+                stored.push(event.id.as_str());
+            }
+        }
+    }
+    if !logs.is_empty() {
+        let mut changed = false;
+        let dismissed = &mut cx.default_global::<DismissedRailLogs>().0;
+        for &id in &logs {
+            changed |= dismissed.insert(id);
+        }
+        if changed {
+            cx.default_global::<EventIdCache>().revision += 1;
+        }
+        Activity::global(cx).update(cx, |a, cx| {
+            let mut any = false;
+            for entry in &mut a.log {
+                if entry.unread && logs.contains(&entry.id) {
+                    entry.unread = false;
+                    a.unread = a.unread.saturating_sub(1);
+                    any = true;
+                }
+            }
+            if any {
+                cx.notify();
+            }
+        });
+    }
+    if !stored.is_empty() {
+        EventIdCache::push_ids(true, &stored, cx);
     }
 }
 
@@ -1335,7 +1429,8 @@ fn rounds<'a>(cx: &'a App, repo: &str) -> Option<&'a kernel::council::Rounds> {
     }
 }
 
-pub(crate) fn right_rail_events(cx: &App) -> RailEvents {
+pub(crate) fn right_rail_events(cx: &mut App) -> RailEvents {
+    EventIdCache::sync(cx);
     let repos = workspace_repos(cx);
     let w = Workspace::get(cx);
     let repo_keys: HashSet<&str> = repos.iter().map(|(r, _, _, _)| w.path_key(r)).collect();
@@ -1356,8 +1451,8 @@ pub(crate) fn right_rail_events(cx: &App) -> RailEvents {
         main_of.entry(r.path.as_str()).or_insert(r.path.as_str());
     }
     let now = util::now();
-    let dismissed = stored_ids(DISMISSED_EVENTS_KEY, cx);
-    let read_ids = stored_ids(READ_EVENTS_KEY, cx);
+    let cache = cx.global::<EventIdCache>();
+    let (dismissed, read_ids) = (&cache.dismissed, &cache.read);
     let mut seen_council: HashSet<(String, String, String)> = HashSet::new();
     let mut attention = Vec::new();
     let mut recent = Vec::new();
@@ -1408,6 +1503,12 @@ pub(crate) fn right_rail_events(cx: &App) -> RailEvents {
             let main_repo = main_of.get(repo.as_str()).copied().unwrap_or(repo.as_str());
             let repo_key = w.path_key(repo);
             let main_key = w.path_key(main_repo);
+            let runs: HashMap<(&str, &str), _> = rd
+                .runs
+                .iter()
+                .rev()
+                .map(|r| ((r.task.as_str(), r.round.as_str()), r))
+                .collect();
             for (task, entry) in &rd.tasks {
                 let Some(track) = entry.track.as_ref() else {
                     continue;
@@ -1427,11 +1528,10 @@ pub(crate) fn right_rail_events(cx: &App) -> RailEvents {
                     else {
                         continue;
                     };
-                    if rd.runs.iter().any(|r| {
-                        r.task == *task
-                            && r.round == *round
-                            && r.findings.iter().any(|f| f.id == id)
-                    }) {
+                    if runs
+                        .get(&(task.as_str(), round.as_str()))
+                        .is_some_and(|r| r.findings.iter().any(|f| f.id == id))
+                    {
                         by_round.entry(round.as_str()).or_default().push(id);
                     }
                 }
@@ -1485,8 +1585,7 @@ pub(crate) fn right_rail_events(cx: &App) -> RailEvents {
                     if dismissed.contains(&id) {
                         continue;
                     }
-                    let Some(run) = rd.runs.iter().find(|r| r.task == *task && r.round == round)
-                    else {
+                    let Some(run) = runs.get(&(task.as_str(), round)) else {
                         continue;
                     };
                     let subject = council_subject(Some(started), repo_name, task);

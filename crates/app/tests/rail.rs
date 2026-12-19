@@ -235,6 +235,7 @@ fn dismiss_removes_event_and_stays_dismissed_after_reload(cx: &mut TestAppContex
 
     // Simulate reload by re-initializing ui_state from disk and refreshing council rounds.
     app.update(|w, cx| {
+        kernel::ui_state::flush(cx);
         kernel::ui_state::init(&config_dir, cx);
         kernel::council::refresh(cx, &repo_path);
         w.refresh();

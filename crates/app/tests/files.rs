@@ -152,6 +152,7 @@ fn unified_is_remembered_and_a_forced_side_by_side_ignores_it(cx: &mut TestAppCo
     assert_eq!(text(app, "new", 10).as_deref(), Some("line 10"));
     let saved = app.update(|_, cx| ui_state::get::<bool>("viewer.sideBySide", cx));
     assert_eq!(saved, Some(false));
+    app.update(|_, cx| ui_state::flush(cx));
     let file = std::fs::read_to_string(app.sb.state.config_dir.join("ui.json")).unwrap();
     assert!(file.contains(r#""viewer.sideBySide": false"#), "{file}");
 

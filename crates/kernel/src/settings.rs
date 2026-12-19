@@ -15,9 +15,8 @@ use crate::workspace::Workspace;
 
 fn extension_changes(before: &settings::Settings, after: &settings::Settings) -> Vec<On> {
     let mut changes = Vec::new();
-    // Updating a plugin from the same folder can change its files without changing its entry.
-    if before.other.contains_key(detached_core::plugins::BLOCK)
-        || after.other.contains_key(detached_core::plugins::BLOCK)
+    if before.other.get(detached_core::plugins::BLOCK)
+        != after.other.get(detached_core::plugins::BLOCK)
     {
         changes.push(On::Plugins);
     }
@@ -507,5 +506,23 @@ mod tests {
             assert_eq!((s.revision, s.loading), (Some(0), false));
             assert_eq!(s.value, settings::Settings::default());
         });
+    }
+
+    #[test]
+    fn extension_changes_emits_plugins_only_when_plugins_block_changes() {
+        let with_plugins = |v: serde_json::Value| {
+            let mut s = settings::Settings::default();
+            s.other.insert(detached_core::plugins::BLOCK.into(), v);
+            s
+        };
+        let a = with_plugins(serde_json::json!({"items": [{"id": "a"}]}));
+        let mut b = a.clone();
+        b.git_path = Some("/usr/bin/git".into());
+        assert!(!extension_changes(&a, &b).contains(&On::Plugins));
+
+        let c = with_plugins(serde_json::json!({"items": [{"id": "a"}, {"id": "b"}]}));
+        assert!(extension_changes(&a, &c).contains(&On::Plugins));
+        assert!(extension_changes(&settings::Settings::default(), &a).contains(&On::Plugins));
+        assert!(extension_changes(&a, &settings::Settings::default()).contains(&On::Plugins));
     }
 }

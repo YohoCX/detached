@@ -841,7 +841,10 @@ fn the_side_panel_resizes_within_its_range_and_keeps_its_width(cx: &mut TestAppC
     assert_eq!(grip(cx).x, start.x - px(580.));
 
     let dir = cx.sb.state.config_dir.clone();
-    cx.update(|_, cx| ui_state::init(&dir, cx));
+    cx.update(|_, cx| {
+        ui_state::flush(cx);
+        ui_state::init(&dir, cx);
+    });
     assert_eq!(stored(cx), Some(1000.));
     toggle_log(cx);
     toggle_log(cx);

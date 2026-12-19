@@ -18,7 +18,8 @@ use detached_core::trust::{self, Project};
 use detached_core::types::RepoInfo;
 use futures::channel::oneshot;
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, Global, Subscription, Task, WeakEntity,
+    App, AppContext, Context, Entity, EntityId, EventEmitter, Global, Subscription, Task,
+    WeakEntity,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1208,6 +1209,21 @@ impl Chat {
         })
     }
 
+    fn summary(&self, cx: &App) -> Summary {
+        Summary {
+            state: self.state(cx),
+            busy: self.busy(cx),
+            is_new: self.is_new(cx),
+            has_archived_redirect: self.archived_redirect.is_some(),
+            provider: self.provider.id,
+            owner: self.owner.clone(),
+            conversation: self.conversation(cx).map(str::to_owned),
+            topic: self.topic(cx).map(str::to_owned),
+            title: self.title(cx).map(str::to_owned),
+            current: self.current().map(Entity::entity_id),
+        }
+    }
+
     /// Ends the live sessions when the chat closes or changes conversations.
     pub fn end(&mut self, cx: &mut Context<Self>) {
         if self.is_mirror() {
@@ -1240,6 +1256,20 @@ pub struct Returned(pub Prompt);
 
 impl EventEmitter<Returned> for Chat {}
 
+#[derive(PartialEq, Eq)]
+struct Summary {
+    state: State,
+    busy: bool,
+    is_new: bool,
+    has_archived_redirect: bool,
+    provider: &'static str,
+    owner: Option<(String, String)>,
+    conversation: Option<String>,
+    topic: Option<String>,
+    title: Option<String>,
+    current: Option<EntityId>,
+}
+
 #[derive(Default)]
 pub struct Chats {
     chats: HashMap<ScopeId, BTreeMap<String, Entity<Chat>>>,
@@ -1247,6 +1277,15 @@ pub struct Chats {
 }
 
 impl Global for Chats {}
+
+#[derive(Default)]
+struct HostChats;
+
+impl Global for HostChats {}
+
+pub(crate) fn observe_host(cx: &mut App, mut wake: impl FnMut() + 'static) -> Subscription {
+    cx.observe_global::<HostChats>(move |_| wake())
+}
 
 pub fn all<'a>(scope: &ScopeId, cx: &'a App) -> impl Iterator<Item = &'a Entity<Chat>> {
     cx.try_global::<Chats>()
@@ -1319,8 +1358,14 @@ pub fn local(
     let owner = (!workspace.is_empty()).then_some((workspace, workset));
     let (provider, choices) = defaults(cx).unwrap_or((&CLAUDE, Choices::default()));
     let chat = cx.new(|_| Chat::new(scope.clone(), repo, n, owner, checkouts, provider, choices));
-    cx.observe(&chat, |_, cx| {
-        cx.global_mut::<Chats>();
+    let mut last = chat.read(cx).summary(cx);
+    cx.observe(&chat, move |chat, cx| {
+        cx.default_global::<HostChats>();
+        let next = chat.read(cx).summary(cx);
+        if next != last {
+            last = next;
+            cx.global_mut::<Chats>();
+        }
     })
     .detach();
     insert(scope, chat.clone(), cx);
@@ -1334,6 +1379,7 @@ fn insert(scope: ScopeId, chat: Entity<Chat>, cx: &mut App) {
         .entry(scope)
         .or_default()
         .insert(id, chat);
+    cx.default_global::<HostChats>();
 }
 
 /// The host's chat index, loaded at start and kept in step with the writes made here.
@@ -1409,6 +1455,7 @@ fn update_index(
                 }
             }
             cx.default_global::<Chats>();
+            cx.default_global::<HostChats>();
         });
     });
     cx.default_global::<Index>().pending = Some(task);
@@ -1622,6 +1669,7 @@ pub fn close(chat: &Entity<Chat>, cx: &mut App) {
     if let Some(chats) = cx.default_global::<Chats>().chats.get_mut(&scope) {
         chats.remove(&id);
     }
+    cx.default_global::<HostChats>();
     chat.update(cx, Chat::end);
 }
 
@@ -1825,7 +1873,9 @@ pub(crate) fn project(
             }
             continue;
         };
-        let chat = by_id(scope, &id, cx).unwrap_or_else(|| {
+        let existed = by_id(scope, &id, cx);
+        let before = existed.as_ref().map(|chat| chat.read(cx).summary(cx));
+        let chat = existed.unwrap_or_else(|| {
             let chat = cx.new(|_| {
                 let mut chat = Chat::new(
                     scope.clone(),
@@ -1873,6 +1923,11 @@ pub(crate) fn project(
             cx.notify();
             Ok::<_, Error>(())
         })?;
+        if let Some(before) = before
+            && chat.read(cx).summary(cx) != before
+        {
+            cx.default_global::<Chats>();
+        }
     }
     Ok(())
 }
@@ -2074,5 +2129,40 @@ mod tests {
         assert_eq!(redirect.id, "scratch-1");
         assert!(!redirect.archived);
         wait_until(cx, |_| chat_index::index(&state)["scratch-1"].archived);
+    }
+
+    #[gpui::test]
+    fn chat_deltas_do_not_wake_chats_global_while_summary_changes_do(cx: &mut TestAppContext) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let _dir = crate::boot(cx);
+        let ui_wakes = Rc::new(Cell::new(0usize));
+        let host_wakes = Rc::new(Cell::new(0usize));
+        let (ui_c, host_c) = (ui_wakes.clone(), host_wakes.clone());
+        let (_ui_sub, _host_sub, chat) = cx.update(|cx| {
+            let ui_sub = cx.observe_global::<Chats>(move |_| ui_c.set(ui_c.get() + 1));
+            let host_sub = observe_host(cx, move || host_c.set(host_c.get() + 1));
+            let chat = local("ws".into(), MAIN.into(), "/repo".into(), 0, vec![], cx);
+            (ui_sub, host_sub, chat)
+        });
+        cx.run_until_parked();
+        assert_eq!(ui_wakes.get(), 1);
+        assert_eq!(host_wakes.get(), 1);
+
+        // Unchanged summary (like a streaming text delta) wakes host projection, not UI Chats.
+        chat.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(ui_wakes.get(), 1);
+        assert_eq!(host_wakes.get(), 2);
+
+        // A summary change (topic/title) wakes both.
+        chat.update(cx, |c, cx| {
+            c.topic = Some("First prompt".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(ui_wakes.get(), 2);
+        assert_eq!(host_wakes.get(), 3);
     }
 }

@@ -2219,6 +2219,7 @@ fn pipelines_projects_column_all_projects_manual_job_filters_and_run(cx: &mut Te
         value(cx, ("run.key", 0usize)).as_deref() == Some("SECRET_KEY")
     });
     assert_eq!(value(cx, ("run.value", 0usize)).as_deref(), Some(""));
+    cx.update(|_, cx| kernel::ui_state::flush(cx));
     let ui_json = std::fs::read_to_string(cx.sb.state.config_dir.join("ui.json")).unwrap();
     assert!(ui_json.contains("SECRET_KEY"), "{ui_json}");
     assert!(!ui_json.contains("topsecret-val"), "{ui_json}");
