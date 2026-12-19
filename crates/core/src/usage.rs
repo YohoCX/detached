@@ -6,7 +6,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, NaiveDate};
 use serde::{Deserialize, Serialize};
@@ -541,10 +541,16 @@ impl Cache {
         }
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                self.entries
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .retain(|path, _| path.parent() != Some(dir));
+                return Ok(());
+            }
             Err(e) => return Err(e.into()),
         };
-        let mut cache = self.entries.lock().unwrap();
+        let mut scanned = Vec::new();
         for entry in entries {
             let Ok(entry) = entry else { continue };
             let path = entry.path();
@@ -556,21 +562,40 @@ impl Cache {
                 continue;
             }
             let Ok(mtime) = meta.modified() else { continue };
-            let len = meta.len();
-            if let Some(hit) = cache.get(&path)
-                && hit.mtime == mtime
-                && hit.len == len
-            {
-                out.push(hit.record.clone());
-                continue;
+            scanned.push((path, mtime, meta.len()));
+        }
+
+        let mut keep = HashSet::with_capacity(scanned.len());
+        let mut misses = Vec::new();
+        {
+            let cache = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            for (path, mtime, len) in scanned {
+                if let Some(hit) = cache.get(&path)
+                    && hit.mtime == mtime
+                    && hit.len == len
+                {
+                    out.push(hit.record.clone());
+                    keep.insert(path);
+                } else {
+                    misses.push((path, mtime, len));
+                }
             }
+        }
+
+        let mut loaded = Vec::with_capacity(misses.len());
+        for (path, mtime, len) in misses {
             let Ok(bytes) = fs::read(&path) else { continue };
             let Ok(record) = serde_json::from_slice::<TurnRecord>(&bytes) else {
                 continue;
             };
             out.push(record.clone());
-            cache.insert(path, CachedTurn { mtime, len, record });
+            keep.insert(path.clone());
+            loaded.push((path, CachedTurn { mtime, len, record }));
         }
+
+        let mut cache = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        cache.retain(|path, _| path.parent() != Some(dir) || keep.contains(path));
+        cache.extend(loaded);
         Ok(())
     }
 }
@@ -1533,5 +1558,57 @@ mod tests {
         assert_eq!(codex.totals.prompt_tokens(), 50_000);
         assert_eq!(codex.totals.cache_unrecorded_turns, 0);
         assert_eq!(codex.totals.input_includes_cache_turns, 1);
+    }
+
+    #[test]
+    fn cache_prunes_deleted_entries_and_recovers_a_poisoned_lock() {
+        let sb = Sandbox::new();
+        let store = Store::open_global(&sb.state).unwrap();
+        let at = 1_765_000_000_000i64;
+        for id in ["fresh", "deleted"] {
+            store
+                .save_turn(&turn(
+                    id,
+                    "claude",
+                    TurnKind::Chat,
+                    Some("claude-opus-5-5"),
+                    at,
+                    Some((100, 50)),
+                    Some(0.1),
+                ))
+                .unwrap();
+        }
+
+        let initial = report_at(&sb.state, Period::All, at).unwrap();
+        assert_eq!(initial.totals.turns, 2);
+        assert_eq!(sb.state.usage.entries.lock().unwrap().len(), 2);
+
+        let dir = sb.state.data_dir.join("runs/turns");
+        let fresh_path = dir.join("run-fresh.json");
+        let deleted_path = dir.join("run-deleted.json");
+        fs::remove_file(&deleted_path).unwrap();
+
+        std::thread::scope(|s| {
+            let _ = s
+                .spawn(|| {
+                    let _guard = sb.state.usage.entries.lock().unwrap();
+                    panic!("poison");
+                })
+                .join();
+        });
+        assert!(sb.state.usage.entries.is_poisoned());
+
+        let after = report_at(&sb.state, Period::All, at).unwrap();
+        assert_eq!(after.totals.turns, 1);
+        assert!(fresh_path.is_file());
+        assert_eq!(
+            sb.state
+                .usage
+                .entries
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .len(),
+            1
+        );
     }
 }

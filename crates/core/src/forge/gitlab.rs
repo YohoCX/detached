@@ -4,6 +4,7 @@ use std::sync::Mutex;
 use serde_json::{Value, json};
 
 use super::http::Api;
+use super::log::chunk_reply;
 use super::*;
 
 pub struct GitLab {
@@ -635,8 +636,10 @@ impl Forge for GitLab {
 
     fn job_log(&self, p: &Project, id: u64, offset: u64, limit: usize) -> Result<JobLogChunk> {
         let st = s(&self.api.get(&format!("{}/jobs/{id}", pr(p)))?["status"]);
-        let log = self.api.log(&format!("{}/jobs/{id}/trace", pr(p)))?;
-        Ok(chunk(
+        let log = self
+            .api
+            .log_range(&format!("{}/jobs/{id}/trace", pr(p)), Some(offset))?;
+        Ok(chunk_reply(
             &log,
             offset,
             !ACTIVE.contains(&st.as_str()) && st != "canceling",

@@ -1584,3 +1584,47 @@ fn issue_comments_and_metadata_record_writes_on_both_forges() {
             .any(|w| w.path.ends_with("/issues/5/comments") && w.body["body"] == "Fixed")
     );
 }
+
+#[test]
+fn gitlab_trace_serves_206_416_and_200_when_range_ignored() {
+    let f = Forge::start().unwrap();
+    f.reset(
+        serde_json::from_value(json!({
+            "user": "tester",
+            "projects": [{
+                "forge": "gitlab",
+                "path": "group/app",
+                "defaultBranch": "main",
+                "pipelines": [{
+                    "id": 200,
+                    "ref": "main",
+                    "sha": "h",
+                    "status": "success",
+                    "jobs": [{ "id": 201, "name": "build", "stage": "build", "status": "success", "log": "hello" }]
+                }]
+            }]
+        }))
+        .unwrap(),
+    );
+    let path = "/gitlab/api/v4/projects/group%2Fapp/jobs/201/trace";
+    let (status, _, body) = get_text(&f, path, &[GL]);
+    assert_eq!((status, body.as_str()), (200, "hello"));
+
+    let (status, headers, body) = get_text(&f, path, &[GL, ("Range", "bytes=2-")]);
+    assert_eq!((status, body.as_str()), (206, "llo"));
+    assert_eq!(
+        headers.get("content-range").and_then(|v| v.to_str().ok()),
+        Some("bytes 2-4/5")
+    );
+
+    let (status, headers, body) = get_text(&f, path, &[GL, ("Range", "bytes=5-")]);
+    assert_eq!((status, body.as_str()), (416, ""));
+    assert_eq!(
+        headers.get("content-range").and_then(|v| v.to_str().ok()),
+        Some("bytes */5")
+    );
+
+    f.set_ignore_range(true);
+    let (status, _, body) = get_text(&f, path, &[GL, ("Range", "bytes=2-")]);
+    assert_eq!((status, body.as_str()), (200, "hello"));
+}

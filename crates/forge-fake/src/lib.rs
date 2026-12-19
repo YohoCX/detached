@@ -150,6 +150,11 @@ impl Forge {
         lock(&self.state).delay = ms;
     }
 
+    /// When true, GitLab `/trace` ignores `Range` headers and replies 200 with the full log.
+    pub fn set_ignore_range(&self, ignore: bool) {
+        lock(&self.state).ignore_range = ignore;
+    }
+
     /// Sets optional MR metadata (labels, conflicts, required approvals) without changing the seed.
     pub fn set_mr_meta(
         &self,
@@ -221,6 +226,8 @@ pub(crate) struct State {
     /// By project index and issue number.
     pub issue_meta: BTreeMap<(usize, u64), mrs::IssueMeta>,
     pub jira: JiraSeed,
+    /// When true, GitLab `/trace` ignores `Range` headers and replies 200.
+    pub ignore_range: bool,
     /// Requests counted and still waiting out `delay` before their answer.
     answering: usize,
 }

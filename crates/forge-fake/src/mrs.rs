@@ -493,7 +493,12 @@ pub(crate) fn gitlab(s: &mut State, req: &Req, p: usize, sub: &str) -> Option<Re
         }
         ("GET", ["jobs", id, "trace"]) => {
             let (k, i) = job(s, p, id)?;
-            Some(text(s.projects[p].pipelines[k].jobs[i].log.clone()))
+            let log = s.projects[p].pipelines[k].jobs[i].log.as_bytes().to_vec();
+            Some(if s.ignore_range {
+                text(log)
+            } else {
+                range_reply(log, req)
+            })
         }
         ("POST", ["jobs", id, verb @ ("retry" | "cancel" | "play")]) => {
             let (k, i) = job(s, p, id)?;
@@ -786,6 +791,42 @@ fn text(log: impl Into<Vec<u8>>) -> Reply {
         text: Some(log.into()),
         ..Reply::json(200, Value::Null)
     }
+}
+
+fn range_reply(body: Vec<u8>, req: &Req) -> Reply {
+    let Some(spec) = req.header("range").and_then(|r| r.strip_prefix("bytes=")) else {
+        return text(body);
+    };
+    let Some((start, end)) = spec.split_once('-') else {
+        return text(body);
+    };
+    let Ok(start) = start.parse::<usize>() else {
+        return text(body);
+    };
+    let total = body.len();
+    if start >= total {
+        let mut r = none(416);
+        r.headers
+            .push(("Content-Range", format!("bytes */{total}")));
+        return r;
+    }
+    let end = end
+        .parse::<usize>()
+        .ok()
+        .map_or(total - 1, |e| e.min(total - 1));
+    if end < start {
+        let mut r = none(416);
+        r.headers
+            .push(("Content-Range", format!("bytes */{total}")));
+        return r;
+    }
+    let mut r = Reply {
+        text: Some(body[start..=end].to_vec()),
+        ..Reply::json(206, Value::Null)
+    };
+    r.headers
+        .push(("Content-Range", format!("bytes {start}-{end}/{total}")));
+    r
 }
 
 fn active(s: Status) -> bool {

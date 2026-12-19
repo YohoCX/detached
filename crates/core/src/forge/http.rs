@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,6 +12,14 @@ use crate::os::now;
 use crate::types::{Account, Provider};
 
 const PAGES: usize = 50;
+const LOG_CAP: usize = 24 * 1024 * 1024;
+
+pub(super) struct LogReply {
+    pub bytes: Vec<u8>,
+    pub partial: bool,
+    pub truncated: bool,
+    pub read: u64,
+}
 
 #[derive(Clone)]
 struct Reply {
@@ -100,6 +109,7 @@ pub(crate) fn agent(log: bool) -> Agent {
         c.timeout_connect(ten)
             .timeout_recv_response(ten)
             .timeout_per_read(Some(Duration::from_secs(120)))
+            .timeout_global(Some(Duration::from_secs(120)))
     } else {
         c.timeout_global(ten)
     };
@@ -120,7 +130,14 @@ impl Api {
         }
     }
 
-    fn call(&self, method: &str, url: &str, body: Option<&Value>, log: bool) -> Result<Arc<Reply>> {
+    fn call_raw(
+        &self,
+        method: &str,
+        url: &str,
+        body: Option<&Value>,
+        log: bool,
+        range: Option<u64>,
+    ) -> Result<(Arc<Reply>, bool, u64)> {
         let (now, cache) = (now(), &self.cache);
         if let Some(&until) = cache.limited.lock().unwrap().get(&self.base)
             && until > now
@@ -143,6 +160,9 @@ impl Api {
         if let Some(etag) = cached.as_ref().and_then(|reply| reply.header("etag")) {
             req = req.header("If-None-Match", etag);
         }
+        if let Some(offset) = range {
+            req = req.header("Range", format!("bytes={offset}-"));
+        }
         let data = match body {
             Some(b) => {
                 req = req.header("Content-Type", "application/json");
@@ -153,14 +173,20 @@ impl Api {
         let req = req.body(data).map_err(|e| Error::Other(e.to_string()))?;
         let fail = |e: ureq::Error| Error::Other(format!("{url}: {e}"));
         let mut resp = agent(log).run(req).map_err(fail)?;
-        let body = match log {
-            true => resp.body_mut().with_config().limit(u64::MAX).read_to_vec(),
-            false => resp.body_mut().read_to_vec(),
+        let status = resp.status().as_u16();
+        let headers = resp.headers().clone();
+        let (body, read, truncated) = if log {
+            read_tail(resp.body_mut().as_reader(), LOG_CAP)
+                .map_err(|e| Error::Other(format!("{url}: {e}")))?
+        } else {
+            let body = resp.body_mut().read_to_vec().map_err(fail)?;
+            let read = body.len() as u64;
+            (body, read, false)
         };
         let r = Reply {
-            status: resp.status().as_u16(),
-            headers: resp.headers().clone(),
-            body: body.map_err(fail)?,
+            status,
+            headers,
+            body,
         };
         let limit = r.status == 429
             || r.status == 403
@@ -180,14 +206,15 @@ impl Api {
             return Err(limited(until));
         }
         match (r.status, cached) {
-            (304, Some(hit)) => Ok(hit),
+            (304, Some(hit)) => Ok((hit, false, 0)),
+            (416, _) if range.is_some() => Ok((Arc::new(r), false, 0)),
             (s, _) if s >= 400 => Err(error(self.github, &r)),
             _ => {
                 let r = Arc::new(r);
                 if let Some(key) = key.filter(|_| r.status < 300) {
                     cache.etags.lock().unwrap().replace(key, &r);
                 }
-                Ok(r)
+                Ok((r, truncated, read))
             }
         }
     }
@@ -200,7 +227,7 @@ impl Api {
     }
 
     fn fetch(&self, method: &str, url: &str, body: Option<&Value>) -> Result<Arc<Reply>> {
-        let r = self.call(method, url, body, false)?;
+        let (r, _, _) = self.call_raw(method, url, body, false, None)?;
         if r.status >= 300 {
             return Err(Error::Other(format!(
                 "{} redirect to {} not followed",
@@ -268,10 +295,30 @@ impl Api {
     }
 
     /// A job log. GitHub redirects to a signed URL, which is fetched once, without the token.
-    pub fn log(&self, path: &str) -> Result<Vec<u8>> {
-        let r = self.call("GET", &self.url(path), None, true)?;
+    pub(super) fn log(&self, path: &str) -> Result<LogReply> {
+        self.log_range(path, None)
+    }
+
+    /// A job log, sending `Range: bytes=<offset>-` when `offset > 0`.
+    pub(super) fn log_range(&self, path: &str, offset: Option<u64>) -> Result<LogReply> {
+        let range = offset.filter(|&o| o > 0);
+        let (r, truncated, read) = self.call_raw("GET", &self.url(path), None, true, range)?;
+        if r.status == 416 && range.is_some() {
+            return Ok(LogReply {
+                bytes: Vec::new(),
+                partial: true,
+                truncated: false,
+                read: 0,
+            });
+        }
         if r.status < 300 {
-            return Ok(Arc::unwrap_or_clone(r).body);
+            let partial = r.status == 206 && range.is_some();
+            return Ok(LogReply {
+                bytes: Arc::unwrap_or_clone(r).body,
+                partial,
+                truncated,
+                read,
+            });
         }
         let to = r.header("location").unwrap_or_default();
         if !self.github || !super::blob_allowed(to) {
@@ -285,9 +332,42 @@ impl Api {
         if !resp.status().is_success() {
             return Err(Error::Other(format!("job log: {}", resp.status())));
         }
-        let body = resp.body_mut().with_config().limit(u64::MAX).read_to_vec();
-        body.map_err(fail)
+        let (bytes, read, truncated) = read_tail(resp.body_mut().as_reader(), LOG_CAP)
+            .map_err(|e| Error::Other(format!("job log: {e}")))?;
+        Ok(LogReply {
+            bytes,
+            partial: false,
+            truncated,
+            read,
+        })
     }
+}
+
+/// Reads `r` to EOF while keeping at most the last `cap` bytes in memory.
+fn read_tail(mut r: impl Read, cap: usize) -> std::io::Result<(Vec<u8>, u64, bool)> {
+    let mut buf = VecDeque::<u8>::new();
+    let mut chunk = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = r.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        if cap == 0 {
+            continue;
+        }
+        let data = &chunk[..n];
+        if n >= cap {
+            buf.clear();
+            buf.extend(&data[n - cap..]);
+        } else {
+            let excess = buf.len().saturating_add(n).saturating_sub(cap);
+            buf.drain(..excess);
+            buf.extend(data);
+        }
+    }
+    Ok((buf.into(), total, total > cap as u64))
 }
 
 fn limited(until: i64) -> Error {
@@ -374,5 +454,35 @@ mod tests {
         cache.replace("a".into(), &reply(ETAG_BYTES + 1));
         assert!(cache.get("a").is_none());
         assert_eq!(cache.bytes, cache.entries[0].bytes);
+    }
+
+    #[test]
+    fn read_tail_keeps_the_tail_and_reports_truncation() {
+        struct Chunked<'a>(&'a [u8], usize);
+        impl Read for Chunked<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.0.len().min(self.1).min(buf.len());
+                buf[..n].copy_from_slice(&self.0[..n]);
+                self.0 = &self.0[n..];
+                Ok(n)
+            }
+        }
+
+        assert_eq!(
+            read_tail(std::io::Cursor::new(b"hello"), 10).unwrap(),
+            (b"hello".to_vec(), 5, false)
+        );
+        assert_eq!(
+            read_tail(std::io::Cursor::new(b"0123456789"), 10).unwrap(),
+            (b"0123456789".to_vec(), 10, false)
+        );
+        assert_eq!(
+            read_tail(std::io::Cursor::new(b"0123456789abcdef"), 10).unwrap(),
+            (b"6789abcdef".to_vec(), 16, true)
+        );
+        assert_eq!(
+            read_tail(Chunked(b"0123456789abcdefghijklmn", 4), 10).unwrap(),
+            (b"efghijklmn".to_vec(), 24, true)
+        );
     }
 }

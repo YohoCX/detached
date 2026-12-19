@@ -1,6 +1,7 @@
 mod github;
 mod gitlab;
 pub(crate) mod http;
+mod log;
 mod project;
 #[cfg(test)]
 mod tests;
@@ -739,29 +740,4 @@ fn each<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> Result<R> + Sync) -> Re
         }
     }
     Ok(out)
-}
-
-/// The log from `offset`. A running log may end inside a UTF-8 sequence, which the next call reads.
-fn chunk(log: &[u8], offset: u64, complete: bool, limit: usize) -> JobLogChunk {
-    let rest = log.get(offset as usize..).unwrap_or_default();
-    let mut n = rest.len().min(limit);
-    let more = n < rest.len();
-    if more {
-        let from = n.saturating_sub(3);
-        if let Some(i) = (from..=n).rev().find(|&i| rest[i] & 0xc0 != 0x80) {
-            n = i;
-        }
-    }
-    if !complete
-        && let Some(last) = rest[..n].utf8_chunks().last()
-        && std::str::from_utf8(last.invalid()).is_err_and(|e| e.error_len().is_none())
-    {
-        n -= last.invalid().len();
-    }
-    JobLogChunk {
-        text: String::from_utf8_lossy(&rest[..n]).into(),
-        next: offset + n as u64,
-        complete: complete && !more,
-        more,
-    }
 }
