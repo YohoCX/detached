@@ -18,10 +18,11 @@ pub mod testutil;
 pub mod worktree;
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use crate::env::Env;
 use crate::error::Result;
-use crate::state::AppState;
+use crate::state::{AppState, RepoLocks};
 
 pub const ALLOW_PROTOCOL: &str = "GIT_ALLOW_PROTOCOL";
 
@@ -37,6 +38,32 @@ pub fn locked<T>(state: &AppState, repo: &Path, f: impl FnOnce() -> Result<T>) -
     let lock = state.locks.get(repo);
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     f()
+}
+
+pub(crate) fn locked_pair<T>(
+    state: &AppState,
+    a: &Path,
+    b: &Path,
+    f: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let ka = crate::os::canonical(a).unwrap_or_else(|_| a.to_path_buf());
+    let kb = crate::os::canonical(b).unwrap_or_else(|_| b.to_path_buf());
+    if ka == kb {
+        return locked(state, a, f);
+    }
+    let (first, second) = if ka < kb { (&ka, &kb) } else { (&kb, &ka) };
+    let first = state.locks.get(first);
+    let second = state.locks.get(second);
+    let _g1 = first.lock().unwrap_or_else(|e| e.into_inner());
+    let _g2 =
+        (!Arc::ptr_eq(&first, &second)).then(|| second.lock().unwrap_or_else(|e| e.into_inner()));
+    f()
+}
+
+pub(crate) fn common_lock(locks: &RepoLocks, env: &Env, repo: &Path) -> Result<Arc<Mutex<()>>> {
+    let dir = git_common_dir(env, repo)?;
+    let dir = crate::os::canonical(&dir)?;
+    Ok(locks.get(&dir))
 }
 
 fn overrides_git_dir(env: &Env) -> bool {

@@ -1,5 +1,6 @@
 //! Managed worktrees: `git worktree add` and `remove` with hooks off, and the repo's recipe.
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::fs;
@@ -211,6 +212,14 @@ pub(crate) fn saved_recipe(
     }
 }
 
+pub(crate) struct Create<'a> {
+    pub repo: &'a Path,
+    pub main: &'a Path,
+    pub folder: &'a Path,
+    pub branch: &'a str,
+    pub base: Option<&'a str>,
+}
+
 /// Checks out `branch` in a new worktree below `main`'s root with hooks off, then copies the
 /// recipe's files from `repo` and runs its install there. A local branch is checked out, else
 /// origin's is tracked, else it starts from the recipe's base. A failed install keeps the worktree.
@@ -226,9 +235,37 @@ pub fn create(
     cancel: &Cancel,
     progress: Progress,
 ) -> Result<PathBuf> {
-    crate::knowledge::require_writable(state, repo)?;
-    crate::knowledge::require_writable(state, main)?;
-    let (path, recipe) = prepare(state, repo, main, folder, branch)?;
+    create_checked(
+        state,
+        Create {
+            repo,
+            main,
+            folder,
+            branch,
+            base,
+        },
+        cancel,
+        progress,
+        &|_| Ok(()),
+    )
+}
+
+pub(crate) fn create_checked(
+    state: &AppState,
+    target: Create<'_>,
+    cancel: &Cancel,
+    progress: Progress,
+    before_add: &dyn Fn(&Path) -> Result<()>,
+) -> Result<PathBuf> {
+    crate::knowledge::require_writable(state, target.repo)?;
+    crate::knowledge::require_writable(state, target.main)?;
+    let (path, recipe) = prepare(
+        state,
+        target.repo,
+        target.main,
+        target.folder,
+        target.branch,
+    )?;
     let steps = Steps {
         cancel,
         progress,
@@ -236,17 +273,28 @@ pub fn create(
     };
     add(
         state,
-        repo,
+        Add {
+            repo: target.repo,
+            path: &path,
+            branch: target.branch,
+            base: target.base,
+            recipe: &recipe,
+            existing: false,
+        },
+        &steps,
+        &|_| before_add(&path),
+        None,
+    )?;
+    finish(
+        state,
+        target.repo,
         &path,
-        branch,
-        base,
         &recipe,
         false,
         &steps,
-        &|_| Ok(()),
-    )?;
-    finish(state, repo, &path, &recipe, false, &steps, &|| Ok(()))
-        .map_err(|e| Error::Other(format!("{} is created, but: {e}", path.display())))?;
+        &|| Ok(()),
+    )
+    .map_err(|e| Error::Other(format!("{} is created, but: {e}", path.display())))?;
     Ok(path)
 }
 
@@ -467,18 +515,82 @@ impl Steps<'_> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn add(
-    state: &AppState,
+#[derive(PartialEq, Eq)]
+struct AddPlan {
+    start: String,
+    new: bool,
+    head: String,
+    report: String,
+}
+
+impl AddPlan {
+    fn args<'a>(&'a self, to: &'a str, branch: &'a str) -> Vec<&'a str> {
+        if self.new {
+            vec!["--no-track", "-b", branch, "--", to, &self.head]
+        } else if self.start != branch {
+            vec!["--track", "-b", branch, "--", to, &self.start]
+        } else {
+            vec!["--", to, branch]
+        }
+    }
+}
+
+fn plan_add(
+    env: &Env,
     repo: &Path,
     path: &Path,
     branch: &str,
     base: Option<&str>,
     recipe: &Recipe,
     existing: bool,
+) -> Result<AddPlan> {
+    check_destination(path)?;
+    let (start, new, decision) = start(env, repo, branch, base, recipe)?;
+    if existing && (new || start != branch) {
+        return Err(Error::Other(format!("The local branch {branch} is gone")));
+    }
+    let head = if new || start != branch {
+        sha(env, repo, &start)?
+    } else {
+        sha(env, repo, &format!("refs/heads/{branch}"))?
+    };
+    let report = if new {
+        format!("{decision} at {}", &head[..7.min(head.len())])
+    } else {
+        decision
+    };
+    Ok(AddPlan {
+        start,
+        new,
+        head,
+        report,
+    })
+}
+
+pub(crate) struct Add<'a> {
+    pub repo: &'a Path,
+    pub path: &'a Path,
+    pub branch: &'a str,
+    pub base: Option<&'a str>,
+    pub recipe: &'a Recipe,
+    pub existing: bool,
+}
+
+pub(crate) fn add(
+    state: &AppState,
+    target: Add<'_>,
     steps: &Steps<'_>,
     before_add: &dyn Fn(&str) -> Result<()>,
+    attempted: Option<&Cell<bool>>,
 ) -> Result<String> {
+    let Add {
+        repo,
+        path,
+        branch,
+        base,
+        recipe,
+        existing,
+    } = target;
     cancelled(steps.cancel)?;
     match pull::fetch(state, repo, steps.cancel, steps.progress) {
         Err(Error::Cancelled) => return Err(Error::Cancelled),
@@ -488,28 +600,18 @@ pub(crate) fn add(
     cancelled(steps.cancel)?;
     let env = state.env();
     let to = path.to_string_lossy();
+    // Persist the Adding stage before taking `locked(repo)` so `.sessions.lock` stays outer.
+    let plan = plan_add(&env, repo, path, branch, base, recipe, existing)?;
+    steps.report(&plan.report)?;
+    before_add(&plan.head)?;
     locked(state, repo, || {
         cancelled(steps.cancel)?;
-        check_destination(path)?;
-        let (start, new, decision) = start(&env, repo, branch, base, recipe)?;
-        if existing && (new || start != branch) {
-            return Err(Error::Other(format!("The local branch {branch} is gone")));
+        let current = plan_add(&env, repo, path, branch, base, recipe, existing)?;
+        if current != plan {
+            return Err(Error::Other(
+                "The target branch or base changed while creating the worktree. Try again.".into(),
+            ));
         }
-        let head = if new || start != branch {
-            sha(&env, repo, &start)?
-        } else {
-            sha(&env, repo, &format!("refs/heads/{branch}"))?
-        };
-        let from = if new {
-            steps.report(&format!("{decision} at {}", &head[..7.min(head.len())]))?;
-            vec!["--no-track", "-b", branch, "--", &to, &head]
-        } else if start != branch {
-            steps.report(&decision)?;
-            vec!["--track", "-b", branch, "--", &to, &start]
-        } else {
-            steps.report(&decision)?;
-            vec!["--", &to, branch]
-        };
         if existing
             && let Some(tree) = linked(&env, repo)?.into_iter().find(|t| {
                 t.prunable.is_some() && t.branch.as_deref() == Some(branch) && t.path == path
@@ -524,13 +626,16 @@ pub(crate) fn add(
             check_destination(path)?;
             hookless(&env, repo, &["worktree", "remove", "--", &to])?;
         }
-        before_add(&head)?;
+        if let Some(flag) = attempted {
+            flag.set(true);
+        }
+        let from = plan.args(&to, branch);
         hookless(
             &env,
             repo,
             &[&["worktree", "add", "-q"][..], &from].concat(),
         )?;
-        Ok(head)
+        Ok(plan.head)
     })
 }
 
@@ -637,6 +742,13 @@ pub fn cancelled(cancel: &Cancel) -> Result<()> {
     Ok(())
 }
 
+pub(crate) struct Remove<'a> {
+    pub force: bool,
+    pub expected: Option<(&'a Path, &'a str)>,
+    pub provider: Option<&'a plugins::Provider>,
+    pub before_remove: Option<&'a dyn Fn() -> Result<()>>,
+}
+
 /// Runs the recipe's teardown in the linked worktree `path`, then removes it with hooks off, and
 /// the empty managed folders; the branch stays. Changes, submodules and teardown failures require
 /// `force`; git-ignored files do not. A lock always stops removal.
@@ -649,20 +761,35 @@ pub fn remove(
     cancel: &Cancel,
     progress: Progress,
 ) -> Result<()> {
-    remove_with_provider(state, repo, path, force, expected, None, cancel, progress)
+    remove_with_provider(
+        state,
+        repo,
+        path,
+        Remove {
+            force,
+            expected,
+            provider: None,
+            before_remove: None,
+        },
+        cancel,
+        progress,
+    )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn remove_with_provider(
     state: &AppState,
     repo: &Path,
     path: &Path,
-    force: bool,
-    expected: Option<(&Path, &str)>,
-    provider: Option<&plugins::Provider>,
+    opts: Remove<'_>,
     cancel: &Cancel,
     progress: Progress,
 ) -> Result<()> {
+    let Remove {
+        force,
+        expected,
+        provider,
+        before_remove,
+    } = opts;
     crate::knowledge::require_writable(state, repo)?;
     crate::knowledge::require_writable(state, path)?;
     cancelled(cancel)?;
@@ -715,6 +842,9 @@ pub(crate) fn remove_with_provider(
         Ok(()) => {}
     }
     cancelled(cancel)?;
+    if let Some(before) = before_remove {
+        before()?;
+    }
     let to = path.to_string_lossy();
     let mut args = vec!["worktree", "remove"];
     args.extend(force.then_some("--force"));

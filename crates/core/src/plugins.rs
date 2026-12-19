@@ -824,7 +824,7 @@ pub(crate) fn install_from(
     let from = from.canonicalize()?;
     let (files, links) = source.read(&from)?;
     let m = manifest(&files, &links)?;
-    let settings = crate::sessions::lock(state)?;
+    let settings = crate::settings::lock(state)?;
     let root = root(state, scope)?;
     let dir = root.join(&m.id);
     let lock = state.locks.get(&dir);
@@ -1021,7 +1021,7 @@ pub(crate) fn replace_from(
         return Err(other(format!("Expected plugin {}", p.manifest.id)));
     }
     {
-        let settings = crate::sessions::lock(state)?;
+        let settings = crate::settings::lock(state)?;
         let lock = state.locks.get(&dir);
         let _guard = lock.lock().unwrap();
         let parent = dir
@@ -1055,7 +1055,7 @@ pub fn accept(state: &AppState, p: &Plugin) -> Result<()> {
     if p.dev || state.plugin_dev.contains(&p.scope, &p.manifest.id) {
         return Ok(());
     }
-    let settings = crate::sessions::lock(state)?;
+    let settings = crate::settings::lock(state)?;
     let dir = home(state, p)?;
     let lock = state.locks.get(&dir);
     let _guard = lock.lock().unwrap();
@@ -1080,7 +1080,7 @@ pub fn set_on(state: &AppState, p: &Plugin, on: bool) -> Result<()> {
         return Err(other("Dev plugin is no longer linked"));
     }
     {
-        let settings = crate::sessions::lock(state)?;
+        let settings = crate::settings::lock(state)?;
         let dir = home(state, p)?;
         let lock = state.locks.get(&dir);
         let _guard = lock.lock().unwrap();
@@ -1125,7 +1125,7 @@ pub fn set_setting(state: &AppState, p: &Plugin, key: &str, value: SettingValue)
         return Err(other("Dev plugin is no longer linked"));
     }
     let id = {
-        let settings = crate::sessions::lock(state)?;
+        let settings = crate::settings::lock(state)?;
         let dir = home(state, p)?;
         let lock = state.locks.get(&dir);
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -1181,7 +1181,7 @@ pub fn remove(state: &AppState, p: &Plugin) -> Result<()> {
         return Err(other("Dev plugin is no longer linked"));
     }
     {
-        let settings = crate::sessions::lock(state)?;
+        let settings = crate::settings::lock(state)?;
         let dir = home(state, p)?;
         let lock = state.locks.get(&dir);
         let _guard = lock.lock().unwrap();
@@ -1879,7 +1879,7 @@ fn entry(state: &AppState, scope: &Scope, id: &str) -> Entry {
 
 /// Edits one entry; a workspace that is gone loses its entries here.
 fn change(
-    settings: &crate::sessions::Lock<'_>,
+    settings: &crate::settings::Lock<'_>,
     scope: &Scope,
     id: &str,
     edit: impl FnOnce(&mut Option<Entry>),

@@ -573,6 +573,16 @@ pub fn install(
     cancel: &Cancel,
     progress: &dyn Fn(Progress),
 ) -> Result<Installed> {
+    install_with(data, entry, cancel, progress, || {})
+}
+
+fn install_with(
+    data: &Path,
+    entry: &Entry,
+    cancel: &Cancel,
+    progress: &dyn Fn(Progress),
+    on_lock: impl FnOnce(),
+) -> Result<Installed> {
     let name = &entry.name;
     if !PROVIDERS.iter().any(|p| p.adapter() == Some(name.as_str())) {
         return Err(Error::Other(format!("{name} is not an agent adapter")));
@@ -585,14 +595,34 @@ pub fn install(
         ))
     })?;
     let dir = folder(data, name);
-    fs::create_dir_all(&dir)?;
     let to = dir.join(entry.version.to_string());
-    let staged = if to.is_dir() {
+    let downloaded = if to.is_dir() {
         None
     } else {
-        let mut file = tempfile::tempfile_in(&dir)?;
+        let mut file = tempfile::tempfile()?;
         download(artifact, &mut file, cancel, progress)?;
         file.rewind()?;
+        Some(file)
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
+    let _lock = lock(data, name)?;
+    on_lock();
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
+    fs::create_dir_all(&dir)?;
+    if !to.is_dir() {
+        let file = match downloaded {
+            Some(file) => file,
+            None => {
+                let mut file = tempfile::tempfile()?;
+                download(artifact, &mut file, cancel, progress)?;
+                file.rewind()?;
+                file
+            }
+        };
         let unpacked = tempfile::Builder::new()
             .prefix(".install")
             .tempdir_in(&dir)?;
@@ -601,13 +631,7 @@ pub fn install(
         if !unpacked.path().join(&exe).is_file() {
             return Err(Error::Other(format!("The archive has no {exe}")));
         }
-        Some(unpacked)
-    };
-    if cancel.load(Ordering::Relaxed) {
-        return Err(Error::Cancelled);
-    }
-    if let Some(staged) = staged {
-        fs::rename(staged.path(), &to)?;
+        fs::rename(unpacked.path(), &to)?;
     }
     let mut kept = installed(data, name);
     if kept.current.as_ref() != Some(&entry.version) {
@@ -620,6 +644,12 @@ pub fn install(
 
 /// Makes the kept version current again, and the current one the kept.
 pub fn rollback(data: &Path, name: &str) -> Result<Installed> {
+    rollback_with(data, name, || {})
+}
+
+fn rollback_with(data: &Path, name: &str, on_lock: impl FnOnce()) -> Result<Installed> {
+    let _lock = lock(data, name)?;
+    on_lock();
     let mut kept = installed(data, name);
     let Some(previous) = kept.previous.take() else {
         return Err(Error::Other(format!(
@@ -629,6 +659,11 @@ pub fn rollback(data: &Path, name: &str) -> Result<Installed> {
     kept.previous = kept.current.replace(previous);
     save(&folder(data, name), &kept)?;
     Ok(kept)
+}
+
+fn lock(data: &Path, name: &str) -> Result<File> {
+    // Sibling of `adapters/<name>/` so `prune` and version listings never see it.
+    crate::store::file_lock(&data.join("adapters").join(format!(".{name}.lock")))
 }
 
 fn save(dir: &Path, kept: &Installed) -> Result<()> {
@@ -1881,5 +1916,127 @@ mod tests {
             .collect();
         run_login_flow(home.path()).unwrap();
         drop(held);
+    }
+
+    #[test]
+    fn concurrent_installs_serialize_unpack_and_prune() {
+        let f = Fixture::new();
+        let d = data();
+        let name = CODEX.adapter().unwrap();
+        let one = f.entry(name, "0.1.0");
+        let two = f.entry(name, "0.2.0");
+        let three = f.entry(name, "0.3.0");
+        let four = f.entry(name, "0.4.0");
+        let five = f.entry(name, "0.5.0");
+        put(d.path(), &one).unwrap();
+        let lock_path = d.path().join("adapters").join(format!(".{name}.lock"));
+        let path = d.path();
+        let wait = std::time::Duration::from_secs(5);
+        let assert_locked = || {
+            let probe = File::options()
+                .read(true)
+                .write(true)
+                .open(&lock_path)
+                .unwrap();
+            assert!(probe.try_lock().is_err());
+        };
+
+        let guard = lock(path, name).unwrap();
+        let (verifying_tx, verifying_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let two_ref = &two;
+        std::thread::scope(|s| {
+            let t = s.spawn(move || {
+                install(path, two_ref, &Cancel::default(), &|p| {
+                    if matches!(p, Progress::Verifying) {
+                        verifying_tx.send(()).unwrap();
+                    }
+                })
+                .unwrap();
+                done_tx.send(()).unwrap();
+            });
+            verifying_rx.recv_timeout(wait).unwrap();
+            assert!(done_rx.try_recv().is_err());
+            drop(guard);
+            done_rx.recv_timeout(wait).unwrap();
+            t.join().unwrap();
+        });
+        assert_eq!(installed(path, name).current, Some(v("0.2.0")));
+        assert!(exe(path, name, &v("0.2.0")).is_file());
+        assert_eq!(left(path, name), ["0.1.0", "0.2.0", "installed.json"]);
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (verifying_tx, verifying_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let (three_ref, four_ref) = (&three, &four);
+        std::thread::scope(|s| {
+            let first = s.spawn(move || {
+                install_with(path, three_ref, &Cancel::default(), &|_| {}, || {
+                    entered_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                })
+                .unwrap();
+            });
+            entered_rx.recv().unwrap();
+            assert_locked();
+            let second = s.spawn(move || {
+                install(path, four_ref, &Cancel::default(), &|p| {
+                    if matches!(p, Progress::Verifying) {
+                        verifying_tx.send(()).unwrap();
+                    }
+                })
+                .unwrap();
+                done_tx.send(()).unwrap();
+            });
+            verifying_rx.recv_timeout(wait).unwrap();
+            assert!(done_rx.try_recv().is_err());
+            release_tx.send(()).unwrap();
+            done_rx.recv_timeout(wait).unwrap();
+            first.join().unwrap();
+            second.join().unwrap();
+        });
+        let kept = installed(path, name);
+        assert_eq!(kept.current, Some(v("0.4.0")));
+        assert_eq!(kept.previous, Some(v("0.3.0")));
+        assert!(exe(path, name, &v("0.3.0")).is_file());
+        assert!(exe(path, name, &v("0.4.0")).is_file());
+        assert_eq!(left(path, name), ["0.3.0", "0.4.0", "installed.json"]);
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (verifying_tx, verifying_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let five_ref = &five;
+        std::thread::scope(|s| {
+            let rb = s.spawn(move || {
+                rollback_with(path, name, || {
+                    entered_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                })
+                .unwrap();
+            });
+            entered_rx.recv().unwrap();
+            assert_locked();
+            let inst = s.spawn(move || {
+                install(path, five_ref, &Cancel::default(), &|p| {
+                    if matches!(p, Progress::Verifying) {
+                        verifying_tx.send(()).unwrap();
+                    }
+                })
+                .unwrap();
+                done_tx.send(()).unwrap();
+            });
+            verifying_rx.recv_timeout(wait).unwrap();
+            assert!(done_rx.try_recv().is_err());
+            release_tx.send(()).unwrap();
+            done_rx.recv_timeout(wait).unwrap();
+            rb.join().unwrap();
+            inst.join().unwrap();
+        });
+        let kept = installed(path, name);
+        assert_eq!(kept.current, Some(v("0.5.0")));
+        assert_eq!(kept.previous, Some(v("0.3.0")));
+        assert_eq!(left(path, name), ["0.3.0", "0.5.0", "installed.json"]);
     }
 }

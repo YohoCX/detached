@@ -772,6 +772,18 @@ pub(crate) fn parent_dir(path: &Path) -> &Path {
         .unwrap_or_else(|| Path::new("."))
 }
 
+pub(crate) fn file_lock(path: &Path) -> Result<std::fs::File> {
+    fs::create_dir_all(parent_dir(path))?;
+    let file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    file.lock()?;
+    Ok(file)
+}
+
 pub fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(parent_dir(path))?;
     std::io::Write::write_all(&mut tmp, bytes)?;

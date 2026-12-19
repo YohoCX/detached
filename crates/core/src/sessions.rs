@@ -150,9 +150,15 @@ fn comparison_base(
     }
 }
 
-fn holds_claim(core: &AppState, member: &Member) -> bool {
+fn has_checkout_claim(core: &AppState, member: &Member) -> bool {
     member.claims_path()
         && (member.stage != Stage::Adding || provision::adding_checkout(core, member).is_some())
+}
+
+fn holds_claim(core: &AppState, manifest: &Path, member: &Member) -> bool {
+    has_checkout_claim(core, member)
+        || (member.stage == Stage::Adding
+            && core.session_op_busy(manifest, Path::new(&member.repo)))
 }
 
 impl Workset {
@@ -435,10 +441,11 @@ fn read_worksets(
     let mut sets = vec![];
     for (dir, mut set) in manifests {
         let here = workspace.is_none_or(|id| dir.file_name().is_some_and(|n| n == id));
+        let manifest_path = dir.join("sessions").join(&set.id).join(MANIFEST);
         let mut migrations = vec![];
         for (i, member) in set.members.iter_mut().enumerate() {
             let path = real(Path::new(&member.path));
-            if !holds_claim(core, member) {
+            if !holds_claim(core, &manifest_path, member) {
                 if member.stage == Stage::Adding {
                     member.stage = Stage::Pending;
                     member.state = MemberState::Provisioning;
@@ -447,6 +454,14 @@ fn read_worksets(
             }
             let first = claimed.insert(path.clone());
             if !here {
+                continue;
+            }
+            if member.stage == Stage::Adding && !present(&path) {
+                member.state = if first {
+                    MemberState::Provisioning
+                } else {
+                    MemberState::Conflict
+                };
                 continue;
             }
             member.state = if !first {
@@ -497,7 +512,7 @@ fn read_worksets(
         }
         if here {
             if migration_lock.is_some() && !migrations.is_empty() {
-                let file = dir.join("sessions").join(&set.id).join(MANIFEST);
+                let file = manifest_path;
                 let persist = || -> Result<()> {
                     if let Some(mut saved) = manifest(&file)? {
                         for (i, registration) in migrations {
@@ -571,7 +586,8 @@ fn member_registration(
         // Older manifests also need the branch they last recorded.
         None => {
             member.branch == tree.branch
-                && (member.stage != Stage::Adding || member.base_sha == tree.head)
+                && (member.stage != Stage::Adding
+                    || (member.base_sha == tree.head && worktree::generation(&current).is_none()))
         }
     };
     matches.then_some(current)
@@ -581,10 +597,15 @@ fn owned(core: &AppState, except: Option<&str>) -> Result<HashMap<PathBuf, Strin
     let mut owned = HashMap::new();
     for dir in workspace_dirs(core)? {
         for dir in directories(&dir.join("sessions"))? {
-            if let Some(set) = manifest(&dir.join(MANIFEST))?
+            let file = dir.join(MANIFEST);
+            if let Some(set) = manifest(&file)?
                 && Some(set.id.as_str()) != except
             {
-                for member in set.members.into_iter().filter(|m| holds_claim(core, m)) {
+                for member in set
+                    .members
+                    .into_iter()
+                    .filter(|m| holds_claim(core, &file, m))
+                {
                     owned.insert(real(Path::new(&member.path)), set.name.clone());
                     if let Some(registration) = member.registration {
                         owned.insert(registration, set.name.clone());
@@ -737,15 +758,14 @@ fn lock_file(core: &AppState) -> Result<File> {
         .open(core.config_dir.join(".sessions.lock"))?)
 }
 
-pub(crate) struct Lock<'a> {
-    pub(crate) core: &'a AppState,
+pub(crate) struct Lock {
     _file: File,
 }
 
-pub(crate) fn lock(core: &AppState) -> Result<Lock<'_>> {
-    let file = lock_file(core)?;
-    file.lock()?;
-    Ok(Lock { core, _file: file })
+pub(crate) fn lock(core: &AppState) -> Result<Lock> {
+    let _file = lock_file(core)?;
+    _file.lock()?;
+    Ok(Lock { _file })
 }
 
 fn name(value: &str) -> Result<String> {

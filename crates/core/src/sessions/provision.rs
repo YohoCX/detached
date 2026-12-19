@@ -1,7 +1,7 @@
 use super::*;
 use crate::host::AssembleAct;
 use crate::state::Cancel;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::Ordering;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,17 +148,20 @@ pub fn assemble(
     cancel: &Cancel,
     progress: &(dyn Fn(&str) + Sync),
 ) -> Result<Workset> {
-    let _guard = lock(core)?;
-    worktree::cancelled(cancel)?;
-    let path = path(core, ws, id)?;
-    let (mut set, plan) = plan_assembly(core, ws, load(&path)?, act)?;
-    if &plan != approved {
-        return Err(Error::Other(
-            "The worktree plan changed. Ask for approval again.".into(),
-        ));
-    }
-    worktree::cancelled(cancel)?;
-    save(&path, &set)?;
+    let (mut set, plan) = {
+        let _guard = lock(core)?;
+        worktree::cancelled(cancel)?;
+        let path = path(core, ws, id)?;
+        let (set, plan) = plan_assembly(core, ws, load(&path)?, act)?;
+        if &plan != approved {
+            return Err(Error::Other(
+                "The worktree plan changed. Ask for approval again.".into(),
+            ));
+        }
+        worktree::cancelled(cancel)?;
+        save(&path, &set)?;
+        (set, plan)
+    };
     for row in &plan.worktrees {
         if cancel.load(Ordering::SeqCst) {
             break;
@@ -171,7 +174,7 @@ pub fn assemble(
             cancel,
             progress,
         };
-        set = provision_locked(core, job, None)?;
+        set = provision(core, job, None)?;
         if set
             .members
             .iter()
@@ -345,7 +348,7 @@ fn save(path: &Path, set: &Workset) -> Result<()> {
 }
 
 pub fn new_mission(core: &AppState, workspace: Option<&str>) -> Result<(String, Workset)> {
-    let guard = lock(core)?;
+    let _guard = lock(core)?;
     let ws = if let Some(ws) = workspace {
         ws.to_owned()
     } else {
@@ -353,7 +356,7 @@ pub fn new_mission(core: &AppState, workspace: Option<&str>) -> Result<(String, 
         if let Some(ws) = saved.iter().find(|ws| ws.active).or(saved.first()) {
             ws.id.clone()
         } else {
-            guard.save_workspace("Default".into(), None)?
+            core.save_workspace("Default".into(), None)?
         }
     };
     let set = Workset {
@@ -417,7 +420,11 @@ pub fn discard_draft(core: &AppState, ws: &str, id: &str) -> Result<bool> {
     let _guard = lock(core)?;
     let manifest = path(core, ws, id)?;
     let set = load(&manifest)?;
-    if !set.draft || set.members.iter().any(|m| holds_claim(core, m)) {
+    if !set.draft
+        || set.members.iter().any(|m| {
+            holds_claim(core, &manifest, m) || core.session_op_busy(&manifest, Path::new(&m.repo))
+        })
+    {
         return Ok(false);
     }
     fs::remove_file(&manifest)?;
@@ -556,102 +563,217 @@ pub struct Job<'a> {
 }
 
 pub fn provision(core: &AppState, job: Job<'_>, override_branch: Option<&str>) -> Result<Workset> {
-    let _guard = lock(core)?;
-    provision_locked(core, job, override_branch)
-}
-
-fn provision_locked(
-    core: &AppState,
-    job: Job<'_>,
-    override_branch: Option<&str>,
-) -> Result<Workset> {
-    let path = path(core, job.ws, job.id)?;
-    let mut set = load(&path)?;
-    let i = position(&set, job.repo)?;
-    crate::knowledge::require_writable(core, Path::new(&set.members[i].repo))?;
-    if set.members[i].stage == Stage::Ready && override_branch.is_none() {
-        let member = &mut set.members[i];
-        repository(core, job.ws, &member.repo)?;
-        if matches!(fs::symlink_metadata(&member.path), Err(e) if e.kind() == ErrorKind::NotFound) {
-            member.stage = Stage::Removed;
-            save(&path, &set)?;
+    let journal = path(core, job.ws, job.id)?;
+    let op_lock = core.session_op_lock(&journal, Path::new(job.repo));
+    let _op = op_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let (member, initial_stage) = {
+        let _guard = lock(core)?;
+        let mut set = load(&journal)?;
+        let i = position(&set, job.repo)?;
+        crate::knowledge::require_writable(core, Path::new(&set.members[i].repo))?;
+        let mut dirty = false;
+        if set.members[i].stage == Stage::Ready && override_branch.is_none() {
+            let member = &mut set.members[i];
+            repository(core, job.ws, &member.repo)?;
+            if matches!(fs::symlink_metadata(&member.path), Err(e) if e.kind() == ErrorKind::NotFound)
+            {
+                member.stage = Stage::Removed;
+                dirty = true;
+            }
         }
-    }
-    let stage = set.members[i].stage;
-    if matches!(stage, Stage::Ready | Stage::Removing) {
-        return Err(Error::Other(
-            "This worktree does not need provisioning".into(),
-        ));
-    }
-    let member = &mut set.members[i];
-    if member.comparison_base.is_none() {
-        member.comparison_base = Some(if member.base_sha.is_empty() {
-            let repo = Path::new(&member.repo);
-            let base = worktree::saved_recipe(core, repo, member.provider.as_ref()).map(|r| r.base);
-            comparison_base(core, repo, member.base.as_deref(), base)
-        } else {
-            member.base_ref()
-        });
-    }
-    if let Some(branch) = override_branch {
-        if stage != Stage::Pending {
+        let stage = set.members[i].stage;
+        if matches!(stage, Stage::Ready | Stage::Removing) {
             return Err(Error::Other(
-                "This repository already has a worktree".into(),
+                "This worktree does not need provisioning".into(),
             ));
         }
-        let repo = repository(core, job.ws, &member.repo)?;
-        member.path = managed_path(core, &repo, branch)?
-            .to_string_lossy()
-            .into_owned();
-        member.branch = Some(branch.into());
-        member.base_sha.clear();
-        member.registration = None;
-        member.generation = None;
-        member.error = None;
-        member.steps.clear();
-        save(&path, &set)?;
-    }
-    let set = RefCell::new(set);
-    let result = provision_one(core, &job, &path, &set, i);
-    let mut set = set.into_inner();
-    let member = &mut set.members[i];
-    if let Err(e) = result {
-        member.error = Some(e.to_string());
-        if member.stage == Stage::Adding
-            && (matches!(e, Error::Git { .. }) || adding_checkout(core, member).is_none())
-        {
-            member.stage = if stage == Stage::Removed {
-                Stage::Removed
+        let member = &mut set.members[i];
+        if member.comparison_base.is_none() {
+            member.comparison_base = Some(if member.base_sha.is_empty() {
+                let repo = Path::new(&member.repo);
+                let base =
+                    worktree::saved_recipe(core, repo, member.provider.as_ref()).map(|r| r.base);
+                comparison_base(core, repo, member.base.as_deref(), base)
             } else {
-                Stage::Pending
-            };
+                member.base_ref()
+            });
+            dirty = true;
         }
-    } else {
-        member.error = None;
-    }
-    member.state = match member.stage {
-        Stage::Ready => MemberState::Ready,
-        Stage::Pending => MemberState::Provisioning,
-        Stage::Removed => MemberState::Removed,
-        Stage::Install => MemberState::InstallFailed,
-        _ => MemberState::CopyFailed,
+        if let Some(branch) = override_branch {
+            if stage != Stage::Pending {
+                return Err(Error::Other(
+                    "This repository already has a worktree".into(),
+                ));
+            }
+            let repo = repository(core, job.ws, &member.repo)?;
+            member.path = managed_path(core, &repo, branch)?
+                .to_string_lossy()
+                .into_owned();
+            member.branch = Some(branch.into());
+            member.base_sha.clear();
+            member.registration = None;
+            member.generation = None;
+            member.error = None;
+            member.steps.clear();
+            dirty = true;
+        }
+        if dirty {
+            save(&journal, &set)?;
+        }
+        (set.members[i].clone(), stage)
     };
-    save(&path, &set)?;
-    if set.members[i].stage == Stage::Ready {
+    let expected = RefCell::new((member.stage, member.generation.clone()));
+    let add_attempted = Cell::new(member.stage == Stage::Adding);
+    let result = provision_one(core, &job, &journal, &member, &expected, &add_attempted);
+    let (set, ready) = {
+        let _guard = lock(core)?;
+        let mut set = load(&journal)?;
+        let (cur_stage, cur_gen) = expected.into_inner();
+        let member = match find_expected(
+            &mut set,
+            job.repo,
+            &member.path,
+            cur_stage,
+            cur_gen.as_deref(),
+        ) {
+            Ok(member) => member,
+            Err(changed) => return Err(result.err().unwrap_or(changed)),
+        };
+        if let Err(e) = result {
+            member.error = Some(e.to_string());
+            if member.stage == Stage::Adding
+                && (!add_attempted.get()
+                    || matches!(e, Error::Git { .. })
+                    || adding_checkout(core, member).is_none())
+            {
+                member.stage = if initial_stage == Stage::Removed {
+                    Stage::Removed
+                } else {
+                    Stage::Pending
+                };
+            }
+        } else {
+            member.error = None;
+        }
+        member.state = match member.stage {
+            Stage::Ready => MemberState::Ready,
+            Stage::Pending => MemberState::Provisioning,
+            Stage::Removed => MemberState::Removed,
+            Stage::Install => MemberState::InstallFailed,
+            _ => MemberState::CopyFailed,
+        };
+        let ready = member.stage == Stage::Ready;
+        save(&journal, &set)?;
+        (set, ready)
+    };
+    if ready {
         (job.progress)("Ready");
     }
     Ok(set)
+}
+
+fn find_expected<'a>(
+    set: &'a mut Workset,
+    repo: &str,
+    path: &str,
+    stage: Stage,
+    generation: Option<&str>,
+) -> Result<&'a mut Member> {
+    let i = position(set, repo)?;
+    let member = &mut set.members[i];
+    if member.path != path
+        || member.stage != stage
+        || generation.is_some_and(|id| member.generation.as_deref() != Some(id))
+    {
+        return Err(Error::Other(
+            "The worktree changed while provisioning. Try again.".into(),
+        ));
+    }
+    Ok(member)
+}
+
+struct ProvisionJournal<'a> {
+    core: &'a AppState,
+    id: &'a str,
+    repo: &'a str,
+    path: &'a Path,
+    member_path: &'a str,
+    expected: &'a RefCell<(Stage, Option<String>)>,
+}
+
+impl ProvisionJournal<'_> {
+    fn advance(
+        &self,
+        stage: Stage,
+        head: Option<String>,
+        registration: Option<PathBuf>,
+    ) -> Result<()> {
+        let _guard = lock(self.core)?;
+        let mut set = load(self.path)?;
+        let (cur_stage, cur_gen) = self.expected.borrow().clone();
+        if stage == Stage::Adding
+            && let Some(owner) = other_owner(self.core, self.id, self.member_path)?
+        {
+            return Err(Error::Other(format!("Worktree path reserved by {owner}")));
+        }
+        let m = find_expected(
+            &mut set,
+            self.repo,
+            self.member_path,
+            cur_stage,
+            cur_gen.as_deref(),
+        )?;
+        m.stage = stage;
+        if let Some(head) = head {
+            m.base_sha = head;
+        }
+        if stage == Stage::Adding {
+            m.registration = None;
+            m.generation = None;
+        }
+        if let Some(registration) = registration {
+            m.bind(registration)?;
+        }
+        let next_gen = m.generation.clone();
+        if stage == Stage::Copy {
+            set.draft = false;
+        }
+        save(self.path, &set)?;
+        *self.expected.borrow_mut() = (stage, next_gen);
+        Ok(())
+    }
+
+    fn record(&self, line: &str) -> Result<()> {
+        let _guard = lock(self.core)?;
+        let mut set = load(self.path)?;
+        let (cur_stage, cur_gen) = self.expected.borrow().clone();
+        let m = find_expected(
+            &mut set,
+            self.repo,
+            self.member_path,
+            cur_stage,
+            cur_gen.as_deref(),
+        )?;
+        if m.steps.last().is_none_or(|last| last != line) {
+            if m.steps.len() == 20 {
+                m.steps.remove(0);
+            }
+            m.steps.push(line.to_owned());
+            save(self.path, &set)?;
+        }
+        Ok(())
+    }
 }
 
 fn provision_one(
     core: &AppState,
     job: &Job<'_>,
     journal: &Path,
-    set: &RefCell<Workset>,
-    i: usize,
+    member: &Member,
+    expected: &RefCell<(Stage, Option<String>)>,
+    add_attempted: &Cell<bool>,
 ) -> Result<()> {
     worktree::cancelled(job.cancel)?;
-    let member = set.borrow().members[i].clone();
     let info = repository(core, job.ws, &member.repo)?;
     let repo = Path::new(&info.path);
     let path = Path::new(&member.path);
@@ -660,48 +782,32 @@ fn provision_one(
         .as_deref()
         .ok_or_else(|| Error::Other("This worktree no longer has a branch".into()))?;
     (job.progress)(&format!("Working on {} · {branch}", info.name));
-    let advance = |stage, head: Option<String>, registration: Option<PathBuf>| {
-        let mut set = set.borrow_mut();
-        set.members[i].stage = stage;
-        if let Some(head) = head {
-            set.members[i].base_sha = head;
-        }
-        if stage == Stage::Adding {
-            set.members[i].registration = None;
-            set.members[i].generation = None;
-        }
-        if let Some(registration) = registration {
-            set.members[i].bind(registration)?;
-        }
-        if stage == Stage::Copy {
-            set.draft = false;
-        }
-        save(journal, &set)
+    let log = ProvisionJournal {
+        core,
+        id: job.id,
+        repo: job.repo,
+        path: journal,
+        member_path: &member.path,
+        expected,
     };
-    if let Some(owner) = other_owner(core, job.id, &member.path)? {
-        return Err(Error::Other(format!("Worktree path reserved by {owner}")));
+    {
+        let _guard = lock(core)?;
+        if let Some(owner) = other_owner(core, job.id, &member.path)? {
+            return Err(Error::Other(format!("Worktree path reserved by {owner}")));
+        }
     }
     let mut stage = member.stage;
     if stage == Stage::Adding {
-        if let Some((tree, registration)) = adding_checkout(core, &member) {
+        if let Some((tree, registration)) = adding_checkout(core, member) {
             stage = Stage::Copy;
-            advance(stage, Some(tree.head), Some(registration))?;
+            log.advance(stage, Some(tree.head), Some(registration))?;
         } else {
             stage = Stage::Pending;
+            add_attempted.set(false);
+            log.advance(stage, None, None)?;
         }
     }
-    let record = |line: &str| {
-        let mut set = set.borrow_mut();
-        let steps = &mut set.members[i].steps;
-        if steps.last().is_none_or(|last| last != line) {
-            if steps.len() == 20 {
-                steps.remove(0);
-            }
-            steps.push(line.to_owned());
-            save(journal, &set)?;
-        }
-        Ok(())
-    };
+    let record = |line: &str| log.record(line);
     let steps = worktree::Steps {
         cancel: job.cancel,
         progress: job.progress,
@@ -721,26 +827,33 @@ fn provision_one(
         worktree::check_managed_destination(core, Path::new(&info.folder), path)?;
         let head = worktree::add(
             core,
-            repo,
-            path,
-            branch,
-            member.base.as_deref(),
-            &recipe,
-            stage == Stage::Removed,
+            worktree::Add {
+                repo,
+                path,
+                branch,
+                base: member.base.as_deref(),
+                recipe: &recipe,
+                existing: stage == Stage::Removed,
+            },
             &steps,
-            &|head| advance(Stage::Adding, Some(head.to_owned()), None),
+            &|head| log.advance(Stage::Adding, Some(head.to_owned()), None),
+            Some(add_attempted),
         )?;
-        let registration = {
-            let set = set.borrow();
-            checkout(core, &set.members[i])
-                .ok_or_else(|| {
-                    Error::Other("The new worktree registration could not be verified".into())
-                })?
-                .1
+        let added = Member {
+            stage: Stage::Adding,
+            base_sha: head.clone(),
+            registration: None,
+            generation: None,
+            ..member.clone()
         };
-        advance(Stage::Copy, Some(head), Some(registration))?;
+        let registration = checkout(core, &added)
+            .ok_or_else(|| {
+                Error::Other("The new worktree registration could not be verified".into())
+            })?
+            .1;
+        log.advance(Stage::Copy, Some(head), Some(registration))?;
     } else {
-        let (tree, _) = checkout(core, &member)
+        let (tree, _) = checkout(core, member)
             .ok_or_else(|| Error::Other("The worktree is missing or has moved".into()))?;
         if tree.locked.is_some() {
             return Err(Error::Other("The worktree is locked".into()));
@@ -753,10 +866,10 @@ fn provision_one(
         &recipe,
         stage == Stage::Install,
         &steps,
-        &|| advance(Stage::Install, None, None),
+        &|| log.advance(Stage::Install, None, None),
     )?;
-    record("Ready")?;
-    advance(Stage::Ready, None, None)
+    log.record("Ready")?;
+    log.advance(Stage::Ready, None, None)
 }
 
 fn other_owner(core: &AppState, id: &str, path: &str) -> Result<Option<String>> {
@@ -776,6 +889,15 @@ pub fn archive(core: &AppState, ws: &str, id: &str) -> Result<Workset> {
         let path = path(core, ws, id)?;
         let mut set = load(&path)?;
         active(&set)?;
+        if set
+            .members
+            .iter()
+            .any(|m| core.session_op_busy(&path, Path::new(&m.repo)))
+        {
+            return Err(Error::Other(
+                "A worktree operation is in progress for this session.".into(),
+            ));
+        }
         let mut folders = Vec::new();
         for member in set.members.iter_mut().filter(|m| m.claims_path()) {
             folders.push(PathBuf::from(&member.path));
@@ -820,10 +942,20 @@ struct FinishPlan {
 
 fn check_finish(core: &AppState, ws: &str, set: &Workset, force: bool) -> Result<FinishPlan> {
     active(set)?;
+    let manifest = path(core, ws, &set.id)?;
+    if set
+        .members
+        .iter()
+        .any(|m| core.session_op_busy(&manifest, Path::new(&m.repo)))
+    {
+        return Err(Error::Other(
+            "A worktree operation is in progress for this session.".into(),
+        ));
+    }
     let mut remove = vec![];
     let mut already_gone = vec![];
     for m in &set.members {
-        if !holds_claim(core, m) {
+        if !has_checkout_claim(core, m) {
             continue;
         }
         if checkout(core, m).is_none() {
@@ -964,47 +1096,90 @@ pub fn remove_checked(
     drop_member: bool,
     expected: Option<&Member>,
 ) -> Result<Workset> {
-    let _guard = lock(core)?;
-    let path = path(core, job.ws, job.id)?;
-    let mut set = load(&path)?;
-    let i = position(&set, job.repo)?;
-    worktree::cancelled(job.cancel)?;
-    let m = &mut set.members[i];
-    if expected.is_some_and(|expected| {
-        expected.path != m.path
-            || expected
-                .generation
-                .as_ref()
-                .is_some_and(|id| m.generation.as_ref() != Some(id))
-    }) {
-        return Err(Error::Other(
-            "The worktree changed. Inspect it again before removing it.".into(),
-        ));
-    }
-    repository(core, job.ws, &m.repo)?;
-    if let Some(owner) = other_owner(core, job.id, &m.path)? {
-        return Err(Error::Other(format!("Worktree path reserved by {owner}")));
-    }
-    if !holds_claim(core, m) {
-        return Err(Error::Other("This member has no worktree to remove".into()));
-    }
-    let (tree, registration, _) = cleanup_member(core, m)?;
-    m.branch = tree.branch;
-    m.bind(registration)?;
-    let stage = m.stage;
-    m.stage = Stage::Removing;
-    save(&path, &set)?;
-    let m = &mut set.members[i];
+    let journal = path(core, job.ws, job.id)?;
+    let op_lock = core.session_op_lock(&journal, Path::new(job.repo));
+    let _op = op_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let (member, stage) = {
+        let _guard = lock(core)?;
+        let mut set = load(&journal)?;
+        let i = position(&set, job.repo)?;
+        worktree::cancelled(job.cancel)?;
+        let m = &mut set.members[i];
+        if expected.is_some_and(|expected| {
+            expected.path != m.path
+                || expected
+                    .generation
+                    .as_ref()
+                    .is_some_and(|id| m.generation.as_ref() != Some(id))
+        }) {
+            return Err(Error::Other(
+                "The worktree changed. Inspect it again before removing it.".into(),
+            ));
+        }
+        repository(core, job.ws, &m.repo)?;
+        if let Some(owner) = other_owner(core, job.id, &m.path)? {
+            return Err(Error::Other(format!("Worktree path reserved by {owner}")));
+        }
+        if !has_checkout_claim(core, m) {
+            return Err(Error::Other("This member has no worktree to remove".into()));
+        }
+        let (tree, registration, _) = cleanup_member(core, m)?;
+        m.branch = tree.branch;
+        m.bind(registration)?;
+        let stage = m.stage;
+        m.stage = Stage::Removing;
+        save(&journal, &set)?;
+        (set.members[i].clone(), stage)
+    };
+    let before_remove = || {
+        let _guard = lock(core)?;
+        let set = load(&journal)?;
+        let i = position(&set, job.repo)?;
+        let m = &set.members[i];
+        if m.path != member.path || m.stage != Stage::Removing || m.generation != member.generation
+        {
+            return Err(Error::Other(
+                "The worktree changed while removing it.".into(),
+            ));
+        }
+        Ok(())
+    };
     let result = worktree::remove_with_provider(
         core,
-        Path::new(&m.repo),
-        Path::new(&m.path),
-        force,
-        m.registration.as_deref().zip(m.generation.as_deref()),
-        m.provider.as_ref(),
+        Path::new(&member.repo),
+        Path::new(&member.path),
+        worktree::Remove {
+            force,
+            expected: member
+                .registration
+                .as_deref()
+                .zip(member.generation.as_deref()),
+            provider: member.provider.as_ref(),
+            before_remove: Some(&before_remove),
+        },
         job.cancel,
         job.progress,
     );
+    let _guard = lock(core)?;
+    let mut set = load(&journal)?;
+    let i = match position(&set, job.repo) {
+        Ok(i) => i,
+        Err(changed) => return Err(result.err().unwrap_or(changed)),
+    };
+    let m = &mut set.members[i];
+    if m.path == member.path
+        && m.stage == Stage::Removed
+        && m.generation == member.generation
+        && result.is_ok()
+        && !drop_member
+    {
+        return Ok(set);
+    }
+    if m.path != member.path || m.stage != Stage::Removing || m.generation != member.generation {
+        return Err(result
+            .err()
+            .unwrap_or_else(|| Error::Other("The worktree changed while removing it.".into())));
+    }
     match result {
         Ok(()) if drop_member => {
             set.members.remove(i);
@@ -1019,7 +1194,7 @@ pub fn remove_checked(
             m.error = Some(e.to_string());
         }
     }
-    save(&path, &set)?;
+    save(&journal, &set)?;
     Ok(set)
 }
 
@@ -1030,6 +1205,11 @@ pub fn drop_member(core: &AppState, ws: &str, id: &str, repo: &str) -> Result<Wo
         let mut set = load(&path)?;
         active(&set)?;
         let i = position(&set, repo)?;
+        if core.session_op_busy(&path, Path::new(&set.members[i].repo)) {
+            return Err(Error::Other(
+                "A worktree operation is in progress for this repository.".into(),
+            ));
+        }
         let removed = set.members.remove(i);
         save(&path, &set)?;
         (set, removed)
@@ -1048,13 +1228,22 @@ pub fn resume(core: &AppState, ws: &str, id: &str, recreate: bool) -> Result<Wor
         if set.archived.is_none() {
             return Err(Error::Other("This session is already open".into()));
         }
+        if set
+            .members
+            .iter()
+            .any(|m| core.session_op_busy(&path, Path::new(&m.repo)))
+        {
+            return Err(Error::Other(
+                "A worktree operation is in progress for this session.".into(),
+            ));
+        }
         let mut missing = false;
         for m in &mut set.members {
             if let Some(owner) = other_owner(core, id, &m.path)? {
                 return Err(Error::Other(format!("Worktree path reserved by {owner}")));
             }
             match checkout(core, m) {
-                Some((tree, registration)) if holds_claim(core, m) => {
+                Some((tree, registration)) if has_checkout_claim(core, m) => {
                     m.branch = tree.branch;
                     m.bind(registration)?;
                     if m.stage == Stage::Removing {

@@ -153,7 +153,12 @@ pub fn delete_record(core: &AppState, ws: &str, id: &str) -> Result<()> {
         let _guard = lock(core)?;
         let manifest = path(core, ws, id)?;
         let set = load(&manifest)?;
-        if set.archived.is_none() || set.members.iter().any(|m| holds_claim(core, m)) {
+        if set.archived.is_none()
+            || set.members.iter().any(|m| {
+                holds_claim(core, &manifest, m)
+                    || core.session_op_busy(&manifest, Path::new(&m.repo))
+            })
+        {
             return Err(Error::Other("The session still holds a worktree".into()));
         }
         if let Some(dir) = manifest.parent() {

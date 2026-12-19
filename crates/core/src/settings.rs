@@ -10,7 +10,6 @@ use serde_json::Value;
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::{discovery, worktree};
-use crate::sessions::Lock;
 use crate::state::AppState;
 use crate::types::{EnvInfo, RepoInfo};
 
@@ -266,7 +265,7 @@ impl AppState {
 
     /// Memory keeps the old settings when the save fails.
     pub(crate) fn update(&self, f: impl FnOnce(&mut Settings) -> Result<()>) -> Result<Settings> {
-        crate::sessions::lock(self)?.update(f)
+        lock(self)?.update(f)
     }
 
     fn update_locked(
@@ -309,7 +308,7 @@ impl AppState {
         name: &str,
         edit: impl FnOnce(&mut T),
     ) -> Result<Settings> {
-        crate::sessions::lock(self)?.change_block(name, edit)
+        lock(self)?.change_block(name, edit)
     }
 
     pub(crate) fn edit_block(
@@ -317,7 +316,7 @@ impl AppState {
         name: &str,
         edit: impl FnOnce(Option<&Value>) -> Result<Value>,
     ) -> Result<Settings> {
-        crate::sessions::lock(self)?.edit_block(name, edit)
+        lock(self)?.edit_block(name, edit)
     }
 
     fn update_field(&self, name: &str, edit: impl FnOnce(&mut Settings)) -> Result<Settings> {
@@ -510,7 +509,7 @@ impl AppState {
 
     /// A new empty workspace, or workspace `from` renamed when given: its id.
     pub fn save_workspace(&self, name: String, from: Option<String>) -> Result<String> {
-        crate::sessions::lock(self)?.save_workspace(name, from)
+        lock(self)?.save_workspace(name, from)
     }
 
     /// Drops workspace `id` from the settings; its folders and repos stay where they are.
@@ -552,7 +551,7 @@ impl AppState {
     pub fn set_git_path(&self, path: Option<String>) -> Result<EnvInfo> {
         let (mut env, _) = Env::detect(path.as_deref());
         Self::update_locked(
-            &crate::sessions::lock(self)?,
+            &lock(self)?,
             |s| {
                 s.recovery.invalid.remove("gitPath");
                 s.git_path = path;
@@ -627,7 +626,7 @@ impl AppState {
         id: &str,
         chord: Option<&str>,
     ) -> Result<Keymap> {
-        let _lock = crate::sessions::lock(self)?;
+        let _lock = lock(self)?;
         let path = self.config_dir.join("keymap.json");
         let mut raw = match std::fs::read_to_string(&path) {
             Ok(raw) => raw,
@@ -662,7 +661,7 @@ impl AppState {
         expected: &Keymap,
         terminal: TerminalKeys,
     ) -> Result<Keymap> {
-        let _lock = crate::sessions::lock(self)?;
+        let _lock = lock(self)?;
         let path = self.config_dir.join("keymap.json");
         let mut raw = match std::fs::read_to_string(&path) {
             Ok(raw) => raw,
@@ -861,6 +860,16 @@ mod keymap_tests {
         assert_eq!(after.terminal.shell, ["session.switch"]);
         assert!(raw.contains("\"future\": {\"a\": 1}"));
     }
+}
+
+pub(crate) struct Lock<'a> {
+    pub(crate) core: &'a AppState,
+    _file: std::fs::File,
+}
+
+pub(crate) fn lock(core: &AppState) -> Result<Lock<'_>> {
+    let _file = crate::store::file_lock(&core.config_dir.join(".settings.lock"))?;
+    Ok(Lock { core, _file })
 }
 
 impl Lock<'_> {
@@ -1253,5 +1262,91 @@ mod tests {
         assert_eq!(s.block::<u32>("agent"), None);
         assert!(state.set_block("gitPath", 1).is_err());
         assert_eq!(state.revision(), 1);
+    }
+
+    #[test]
+    fn settings_writes_do_not_block_on_sessions_lock() {
+        let sb = crate::git::testutil::Sandbox::new();
+        let sessions = crate::sessions::lock(&sb.state).unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let state = &sb.state;
+        std::thread::scope(|s| {
+            let writer = s.spawn(move || {
+                state.change_text_size(|_| 120).unwrap();
+                state
+                    .write_keymap_override(&Keymap::default(), "file.goto", Some("Ctrl+P"))
+                    .unwrap();
+                done_tx.send(()).unwrap();
+            });
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("settings write blocked on .sessions.lock");
+            drop(sessions);
+            writer.join().unwrap();
+        });
+        assert_eq!(Settings::load(&sb.state.config_dir).text_size(), 120);
+        assert_eq!(
+            sb.state
+                .keymap_overrides()
+                .get("file.goto")
+                .map(String::as_str),
+            Some("Ctrl+P")
+        );
+    }
+
+    #[test]
+    fn settings_lock_serializes_concurrent_writes() {
+        let sb = crate::git::testutil::Sandbox::new();
+        let other = AppState::new(
+            sb.state.config_dir.clone(),
+            sb.state.get_settings(),
+            sb.state.env(),
+            sb.state.tokens.clone(),
+        );
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (second_started_tx, second_started_rx) = std::sync::mpsc::channel();
+        let (second_done_tx, second_done_rx) = std::sync::mpsc::channel();
+        let state = &sb.state;
+        let other_ref = &other;
+        std::thread::scope(|s| {
+            let first = s.spawn(move || {
+                state
+                    .update(|settings| {
+                        entered_tx.send(()).unwrap();
+                        release_rx.recv().unwrap();
+                        settings.other.insert("first".into(), serde_json::json!(1));
+                        Ok(())
+                    })
+                    .unwrap();
+            });
+            entered_rx.recv().unwrap();
+            let probe = std::fs::File::options()
+                .read(true)
+                .write(true)
+                .open(sb.state.config_dir.join(".settings.lock"))
+                .unwrap();
+            assert!(probe.try_lock().is_err());
+
+            let second = s.spawn(move || {
+                second_started_tx.send(()).unwrap();
+                other_ref.set_block("second", 2).unwrap();
+                second_done_tx.send(()).unwrap();
+            });
+            second_started_rx.recv().unwrap();
+            assert!(second_done_rx.try_recv().is_err());
+            assert!(probe.try_lock().is_err());
+            drop(probe);
+
+            release_tx.send(()).unwrap();
+            second_done_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("second settings write completed after release");
+            first.join().unwrap();
+            second.join().unwrap();
+        });
+        let saved = Settings::load(&sb.state.config_dir);
+        assert_eq!(saved.block::<u32>("first"), Some(1));
+        assert_eq!(saved.block::<u32>("second"), Some(2));
     }
 }
