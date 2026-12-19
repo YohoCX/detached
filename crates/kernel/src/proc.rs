@@ -1475,7 +1475,7 @@ mod tests {
         let started = cx.update(|cx| start(cx, &repo, "slow", false));
         assert!(cx.read(|cx| get(cx, &repo, "slow").is_some_and(|p| p.read(cx).busy > 0)));
         drop(started);
-        crate::wait_until(cx, &ready);
+        crate::wait_until(cx, ready);
 
         let stopped = cx.update(|cx| stop(cx, &repo, "slow", false));
         crate::wait_until(cx, |cx| {
@@ -1488,7 +1488,7 @@ mod tests {
         assert!(!alive(marker));
 
         done(cx, cx.update(|cx| start(cx, &repo, "slow", false))).unwrap();
-        crate::wait_until(cx, &ready);
+        crate::wait_until(cx, ready);
 
         let weak = cx.read(|cx| get(cx, &repo, "slow").unwrap().downgrade());
         let scope = cx.read(|cx| Workspace::get(cx).local_id().clone());

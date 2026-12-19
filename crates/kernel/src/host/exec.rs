@@ -91,7 +91,7 @@ pub struct FindingSnap {
     pub verdict: Option<String>,
 }
 
-fn load_disk_councils(snap: &Snap, set: &SelectionSet<'_, &str>) -> Vec<CouncilSnap> {
+fn load_disk_councils<'a>(snap: &Snap, set: &SelectionSet<'a, &'a str>) -> Vec<CouncilSnap> {
     let fields: Vec<_> = set
         .items
         .iter()

@@ -628,8 +628,10 @@ pub(crate) fn held_watches(scope: &ScopeId, cx: &App) -> WatchSet {
         .collect()
 }
 
+type OnDir = Rc<dyn Fn(&mut App)>;
+
 #[derive(Default)]
-struct DirWatchers(Vec<(String, Rc<dyn Fn(&mut App)>)>);
+struct DirWatchers(Vec<(String, OnDir)>);
 
 impl Global for DirWatchers {}
 

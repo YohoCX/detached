@@ -49,8 +49,8 @@ fn hex_decode_32(s: &str) -> Option<[u8; 32]> {
         _ => None,
     };
     let mut out = [0; 32];
-    for (slot, pair) in out.iter_mut().zip(bytes.chunks_exact(2)) {
-        *slot = (nibble(pair[0])? << 4) | nibble(pair[1])?;
+    for (slot, [hi, lo]) in out.iter_mut().zip(bytes.as_chunks::<2>().0) {
+        *slot = (nibble(*hi)? << 4) | nibble(*lo)?;
     }
     Some(out)
 }
