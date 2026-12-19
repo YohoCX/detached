@@ -327,7 +327,7 @@ mod tests {
             ItemChange::LastDelta
         );
         // Appending to a non-tail row is structural.
-        text(&mut host[1]).unwrap().push_str("!");
+        text(&mut host[1]).unwrap().push('!');
         assert_eq!(
             before
                 .diff(&host)
