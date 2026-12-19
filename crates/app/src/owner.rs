@@ -8,7 +8,7 @@ pub mod launchd;
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc as reply;
@@ -460,6 +460,38 @@ pub fn socket(cx: &App) -> Option<PathBuf> {
     kernel::pty::Ptys::socket(cx)
 }
 
+pub fn claim_or_handoff(data: &Path, headless: bool, paths: &[PathBuf]) -> Result<Option<Bound>> {
+    let socket = owner::socket(data);
+    let err = match owner::bind(&socket) {
+        Ok(bound) => return Ok(Some(bound)),
+        Err(e) if owner::is_in_use(&e) => e,
+        Err(e) => return Err(e),
+    };
+    if headless {
+        if !paths.is_empty() && owner::open(data, paths.to_vec()).is_ok() {
+            return Ok(None);
+        }
+        return Err(err);
+    }
+    match owner::show(data, current_display()) {
+        Ok(()) => {
+            if !paths.is_empty() {
+                owner::open(data, paths.to_vec())?;
+            }
+            Ok(None)
+        }
+        // A Detached from before 0.8.0 owns the socket and refuses `Show` as a CLI ask.
+        Err(e) if e.to_string() == owner::REFUSED => Err(Error::Other(
+            "An older Detached is running on this data directory; quit it and start again.".into(),
+        )),
+        Err(show_err) => match owner::bind(&socket) {
+            // The previous owner exited between bind and connect.
+            Ok(bound) => Ok(Some(bound)),
+            Err(_) => Err(show_err),
+        },
+    }
+}
+
 fn env(tab: u64, profile: String, cx: &mut App) -> Task<Result<Value>> {
     let ptys = kernel::pty::Ptys::get(cx);
     let Some(cwd) = ptys.cwd(tab) else {
@@ -540,7 +572,6 @@ Working directory: {}",
 mod tests {
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
-    use std::path::Path;
     use std::time::{Duration, Instant};
 
     use detached_core::git::testutil::Sandbox;
@@ -783,5 +814,38 @@ mod tests {
 
         let err = cx.foreground_executor().block_test(transition).unwrap_err();
         assert_eq!(err, kernel::app_closed().to_string());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_graphical_launch_hands_off_and_a_restarted_host_reclaims_the_socket() {
+        use std::os::unix::net::UnixListener;
+        use std::sync::mpsc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let bound = claim_or_handoff(data, true, &[]).unwrap().unwrap();
+        let (send, recv) = mpsc::channel();
+        let server = bound
+            .serve(
+                Arc::default(),
+                Box::new(move |_, ask| {
+                    send.send(ask).unwrap();
+                    Ok(Value::Null)
+                }),
+            )
+            .unwrap();
+        assert!(claim_or_handoff(data, true, &[]).is_err_and(|e| owner::is_in_use(&e)));
+        let paths = [data.join("notes.md")];
+        assert!(claim_or_handoff(data, false, &paths).unwrap().is_none());
+        assert_eq!(recv.try_recv().unwrap(), Ask::Show(current_display()));
+        assert_eq!(recv.try_recv().unwrap(), Ask::Open(paths.to_vec()));
+        drop(server);
+
+        let socket = owner::socket(data);
+        drop(UnixListener::bind(&socket).unwrap());
+        assert!(socket.exists());
+        let restarted = claim_or_handoff(data, true, &[]).unwrap().unwrap();
+        assert_eq!(restarted.path(), socket);
     }
 }

@@ -6,12 +6,14 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[lib]
+doctest = false
+
 [dependencies]
 anyhow = "1"
-detached-server = { path = "../server" }
+detached-server = { path = "../server", default-features = false }
 futures = "0.3"
-getrandom = "0.3"
-iroh = { version = "=1.5.0", features = ["unstable-net-report"] }
+iroh = { version = "=1.5.0", default-features = false, features = ["fast-apple-datapath", "portmapper", "tls-ring", "unstable-net-report"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 serde.workspace = true
@@ -22,7 +24,7 @@ tokio-util = { version = "0.7", features = ["rt"] }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
-iroh = { version = "=1.5.0", features = ["test-utils"] }
+iroh = { version = "=1.5.0", default-features = false, features = ["test-utils"] }
 iroh-relay = { version = "=1.5.0", features = ["test-utils"] }
 serde_json.workspace = true
 tokio = { version = "1", features = ["test-util"] }

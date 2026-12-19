@@ -8,6 +8,7 @@ publish = false
 
 [lib]
 name = "render"
+doctest = false
 
 [dependencies]
 base64 = "0.23"

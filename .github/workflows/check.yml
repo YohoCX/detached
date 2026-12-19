@@ -11,6 +11,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_INCREMENTAL: 0
+
 jobs:
   check:
     strategy:
@@ -111,14 +114,21 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install --no-self-update
-      - run: echo "GHOSTTY_VT_DIR=$RUNNER_TEMP/ghostty-vt" >> "$GITHUB_ENV"
-      # Separate key from check so release artifacts do not evict the debug cache.
+      - id: packager
+        run: |
+          echo "GHOSTTY_VT_DIR=$RUNNER_TEMP/ghostty-vt" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/cargo-packager/bin" >> "$GITHUB_PATH"
+          echo "version=$(sed -n 's/^version=//p' scripts/package.sh | tr -d '\r')" >> "$GITHUB_OUTPUT"
+      # Separate key from check so release artifacts do not evict the debug cache; build.rs and
+      # packager version in the key so a bump saves the rebuilt cache instead of hitting stale.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: package-${{ hashFiles('crates/app/build.rs') }}
+          key: package-${{ hashFiles('crates/app/build.rs') }}-${{ steps.packager.outputs.version }}
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-directories: ${{ runner.temp }}/ghostty-vt
+          cache-directories: |
+            ${{ runner.temp }}/ghostty-vt
+            ${{ runner.temp }}/cargo-packager
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         if: runner.os != 'macOS'
         with:
@@ -130,6 +140,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libzstd-dev rpm
+
+      - name: Install cargo-packager
+        env:
+          VERSION: ${{ steps.packager.outputs.version }}
+        run: |
+          [ "$(cargo packager --version 2>/dev/null)" = "cargo-packager $VERSION" ] ||
+            cargo install cargo-packager --version "$VERSION" --locked --force --root "$RUNNER_TEMP/cargo-packager"
 
       # Keep the installed app’s designated requirement across releases.
       - name: Import signing identity

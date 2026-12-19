@@ -18,14 +18,41 @@ pub const INVITE_SECONDS: u64 = 300;
 const CODE_PREFIX: &str = "dtch-srv-1:";
 
 pub fn enrollment_code(domain: &str, code: &[u8; 32]) -> String {
-    format!("{CODE_PREFIX}{domain}:{}", hex::encode(code))
+    format!("{CODE_PREFIX}{domain}:{}", hex_encode(code))
 }
 
 pub fn parse_enrollment_code(code: &str) -> Option<(&str, [u8; 32])> {
     let (domain, encoded) = code.trim().strip_prefix(CODE_PREFIX)?.split_once(':')?;
-    let mut code = [0; 32];
-    hex::decode_to_slice(encoded, &mut code).ok()?;
+    let code = hex_decode_32(encoded)?;
     (!domain.is_empty()).then_some((domain, code))
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(DIGITS[usize::from(b >> 4)] as char);
+        out.push(DIGITS[usize::from(b & 0x0f)] as char);
+    }
+    out
+}
+
+fn hex_decode_32(s: &str) -> Option<[u8; 32]> {
+    let bytes = s.as_bytes();
+    if bytes.len() != 64 {
+        return None;
+    }
+    let nibble = |b| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    };
+    let mut out = [0; 32];
+    for (slot, pair) in out.iter_mut().zip(bytes.chunks_exact(2)) {
+        *slot = (nibble(pair[0])? << 4) | nibble(pair[1])?;
+    }
+    Some(out)
 }
 
 #[derive(Serialize, Deserialize)]

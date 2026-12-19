@@ -8,9 +8,18 @@ default-run = "detached"
 # The UI tests link as one binary, tests/all.rs: one per file took tens of GB to link.
 autotests = false
 
+[lib]
+doctest = false
+
 [[bin]]
 name = "detached"
 path = "src/main.rs"
+test = false
+
+[[bin]]
+name = "detached-cli"
+path = "src/bin/detached-cli.rs"
+test = false
 
 [dependencies]
 detached-core.workspace = true
@@ -31,10 +40,6 @@ url = "2.5"
 [[test]]
 name = "all"
 path = "tests/all.rs"
-
-[[test]]
-name = "shots"
-harness = false
 
 [[test]]
 name = "drive"

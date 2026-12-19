@@ -1,11 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use detached_app::{actions, files, keymap, owner, shell};
-use detached_core::error::{Error, Result};
-use detached_core::owner as core_owner;
 use detached_core::state::AppState;
 use gpui_kit::{App, QuitMode, WindowingRequest};
 use kernel::host::{self, Identity};
@@ -19,8 +16,9 @@ fn main() {
     detached_core::proc::run_agent_leash();
     #[cfg(target_os = "linux")]
     if std::env::var_os("APPIMAGE").is_some()
-        && std::env::var_os("ARGV0")
-            .is_some_and(|arg| Path::new(&arg).file_name() == Some("detached-cli".as_ref()))
+        && std::env::var_os("ARGV0").is_some_and(|arg| {
+            std::path::Path::new(&arg).file_name() == Some("detached-cli".as_ref())
+        })
     {
         use std::os::unix::process::CommandExt;
 
@@ -72,11 +70,11 @@ fn main() {
             Ok(t) => t,
             Err(e) => fail(e),
         };
-        match claim_or_handoff(&tiers.data, headless, &paths) {
+        match owner::claim_or_handoff(&tiers.data, headless, &paths) {
             Ok(Some(bound)) => Some(bound),
             Ok(None) => return,
             #[cfg(target_os = "linux")]
-            Err(e) if service && core_owner::is_in_use(&e) => {
+            Err(e) if service && detached_core::owner::is_in_use(&e) => {
                 eprintln!("detached: {e}");
                 std::process::exit(owner::service::OWNER_IN_USE);
             }
@@ -251,88 +249,9 @@ fn no_display() -> bool {
     }
 }
 
-fn claim_or_handoff(
-    data: &Path,
-    headless: bool,
-    paths: &[PathBuf],
-) -> Result<Option<core_owner::Bound>> {
-    let socket = core_owner::socket(data);
-    let err = match core_owner::bind(&socket) {
-        Ok(bound) => return Ok(Some(bound)),
-        Err(e) if core_owner::is_in_use(&e) => e,
-        Err(e) => return Err(e),
-    };
-    if headless {
-        if !paths.is_empty() && core_owner::open(data, paths.to_vec()).is_ok() {
-            return Ok(None);
-        }
-        return Err(err);
-    }
-    match core_owner::show(data, owner::current_display()) {
-        Ok(()) => {
-            if !paths.is_empty() {
-                core_owner::open(data, paths.to_vec())?;
-            }
-            Ok(None)
-        }
-        // A Detached from before 0.8.0 owns the socket and refuses `Show` as a CLI ask.
-        Err(e) if e.to_string() == core_owner::REFUSED => Err(Error::Other(
-            "An older Detached is running on this data directory; quit it and start again.".into(),
-        )),
-        Err(show_err) => match core_owner::bind(&socket) {
-            // The previous owner exited between bind and connect.
-            Ok(bound) => Ok(Some(bound)),
-            Err(_) => Err(show_err),
-        },
-    }
-}
-
 fn fail(e: impl std::fmt::Display) -> ! {
     eprintln!("detached: {e}");
     std::process::exit(1);
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_graphical_launch_hands_off_and_a_restarted_host_reclaims_the_socket() {
-        use std::os::unix::net::UnixListener;
-        use std::sync::mpsc;
-
-        let dir = tempfile::tempdir().unwrap();
-        let data = dir.path();
-        let bound = claim_or_handoff(data, true, &[]).unwrap().unwrap();
-        let (send, recv) = mpsc::channel();
-        let server = bound
-            .serve(
-                Arc::default(),
-                Box::new(move |_, ask| {
-                    send.send(ask).unwrap();
-                    Ok(serde_json::Value::Null)
-                }),
-            )
-            .unwrap();
-        assert!(claim_or_handoff(data, true, &[]).is_err_and(|e| core_owner::is_in_use(&e)));
-        let paths = [data.join("notes.md")];
-        assert!(claim_or_handoff(data, false, &paths).unwrap().is_none());
-        assert_eq!(
-            recv.try_recv().unwrap(),
-            core_owner::Ask::Show(owner::current_display())
-        );
-        assert_eq!(
-            recv.try_recv().unwrap(),
-            core_owner::Ask::Open(paths.to_vec())
-        );
-        drop(server);
-
-        let socket = core_owner::socket(data);
-        drop(UnixListener::bind(&socket).unwrap());
-        assert!(socket.exists());
-        let restarted = claim_or_handoff(data, true, &[]).unwrap().unwrap();
-        assert_eq!(restarted.path(), socket);
-    }
 }
 
 /// The menu bar: the app menu, the actions by group with their chords, and the window menu.

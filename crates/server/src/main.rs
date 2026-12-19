@@ -8,7 +8,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use clap::Parser;
 use detached_server::{
     ADMISSION_DOMAIN, ADMISSION_PATH, ALLOWLIST_DOMAIN, ALLOWLIST_PATH, AllowlistRequest,
     ENROLL_DOMAIN, ENROLL_PATH, IDENTITY_PATH, Identity, Signed, enrollment_code,
@@ -40,21 +39,47 @@ use allowlist::{Allowlist, now, private_dir};
 
 const HANDSHAKE: Duration = Duration::from_secs(15);
 
-#[derive(Parser)]
-#[command(version, about = "Run an owner-operated iroh relay")]
-struct Args {
-    #[arg(long)]
-    domain: String,
-    #[arg(long, default_value = "/var/lib/detached-server")]
-    state_directory: PathBuf,
+const USAGE: &str = "Usage: detached-server --domain <DOMAIN> [--state-directory <PATH>]";
+
+fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<(String, PathBuf)>> {
+    let mut domain = None;
+    let mut state_directory = PathBuf::from("/var/lib/detached-server");
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        if let Some(value) = arg.strip_prefix("--domain=") {
+            domain = Some(value.into());
+        } else if let Some(value) = arg.strip_prefix("--state-directory=") {
+            state_directory = PathBuf::from(value);
+        } else {
+            match arg.as_str() {
+                "-h" | "--help" => {
+                    println!("{USAGE}");
+                    return Ok(None);
+                }
+                "-V" | "--version" => {
+                    println!("detached-server {}", env!("CARGO_PKG_VERSION"));
+                    return Ok(None);
+                }
+                "--domain" => domain = Some(iter.next().context("Missing value for --domain")?),
+                "--state-directory" => {
+                    state_directory =
+                        PathBuf::from(iter.next().context("Missing value for --state-directory")?);
+                }
+                _ => anyhow::bail!("Unknown argument: {arg}\n{USAGE}"),
+            }
+        }
+    }
+    let Some(domain) = domain else {
+        anyhow::bail!("Missing --domain\n{USAGE}");
+    };
+    Ok(Some((domain, state_directory)))
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let Args {
-        domain,
-        state_directory,
-    } = Args::parse();
+    let Some((domain, state_directory)) = parse_args(std::env::args().skip(1))? else {
+        return Ok(());
+    };
     let domain = domain.as_str();
     ensure!(
         domain.contains('.')
@@ -548,6 +573,56 @@ mod tests {
         }
         assert_eq!(status(reserve(&guest)).await, StatusCode::TOO_MANY_REQUESTS);
         server.abort();
+    }
+
+    #[test]
+    fn cli_args() {
+        let parse = |items: &[&str]| parse_args(items.iter().map(|s| (*s).to_string()));
+        assert!(parse(&["--version"]).unwrap().is_none());
+        assert!(parse(&["-V"]).unwrap().is_none());
+        assert!(parse(&["--help"]).unwrap().is_none());
+        assert!(parse(&["-h"]).unwrap().is_none());
+        assert_eq!(
+            parse(&["--domain", "relay.test"]).unwrap(),
+            Some((
+                String::from("relay.test"),
+                PathBuf::from("/var/lib/detached-server")
+            ))
+        );
+        assert_eq!(
+            parse(&["--domain=relay.test", "--state-directory=/tmp/r"]).unwrap(),
+            Some((String::from("relay.test"), PathBuf::from("/tmp/r")))
+        );
+        assert_eq!(
+            parse(&["--domain", "relay.test", "--state-directory", "/tmp/r"]).unwrap(),
+            Some((String::from("relay.test"), PathBuf::from("/tmp/r")))
+        );
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--domain"]).is_err());
+        assert!(parse(&["--domain", "a", "--state-directory"]).is_err());
+        assert!(parse(&["--unknown"]).is_err());
+    }
+
+    #[test]
+    fn enrollment_code_hex() {
+        let code: [u8; 32] = std::array::from_fn(|i| (i as u8).wrapping_mul(17));
+        let encoded = enrollment_code("relay.test", &code);
+        assert_eq!(parse_enrollment_code(&encoded), Some(("relay.test", code)));
+        let (prefix, hex) = encoded.rsplit_once(':').unwrap();
+        assert_eq!(
+            parse_enrollment_code(&format!("{prefix}:{}", hex.to_uppercase())),
+            Some(("relay.test", code))
+        );
+        assert_eq!(parse_enrollment_code(&encoded[..encoded.len() - 1]), None);
+        assert_eq!(parse_enrollment_code(&format!("{encoded}00")), None);
+        assert_eq!(
+            parse_enrollment_code(&format!("dtch-srv-1:relay.test:{}", "z".repeat(64))),
+            None
+        );
+        assert_eq!(
+            parse_enrollment_code(&format!("dtch-srv-1::{}", "00".repeat(32))),
+            None
+        );
     }
 
     async fn status(request: reqwest::RequestBuilder) -> StatusCode {
