@@ -450,11 +450,6 @@ pub fn save_text_in(
     save_text(path, text, base)
 }
 
-enum SaveTarget {
-    Atomic(Option<fs::Permissions>),
-    InPlace(std::path::PathBuf),
-}
-
 #[cfg(unix)]
 fn is_hardlinked(meta: &fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
@@ -489,35 +484,25 @@ pub fn save_text(path: &Path, text: &str, base: Option<Option<[u8; 32]>>) -> Res
     static SAVES: Mutex<()> = Mutex::new(());
     let _guard = SAVES.lock().unwrap_or_else(|e| e.into_inner());
     let refuse = |why: &str| Err(Error::Other(format!("not saved: {why}")));
-    let (target, meta) = match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_symlink() => match fs::metadata(path) {
-            Ok(m) if m.is_file() => (SaveTarget::InPlace(crate::os::canonical(path)?), Some(m)),
-            Ok(_) => return refuse("the path is not a regular file"),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return refuse("the path is not a regular file");
-            }
-            Err(e) => return Err(e.into()),
+    // A link is saved through to the file it names, so the link stays.
+    let real = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_symlink() => match crate::os::canonical(path) {
+            Ok(real) => real,
+            Err(_) => return refuse("the path is not a regular file"),
         },
+        _ => path.to_path_buf(),
+    };
+    let meta = match fs::metadata(&real) {
         Ok(meta) if !meta.is_file() => return refuse("the path is not a regular file"),
-        Ok(meta) if is_hardlinked(&meta) => {
-            (SaveTarget::InPlace(crate::os::canonical(path)?), Some(meta))
-        }
-        Ok(meta) => {
-            let perms = meta.permissions();
-            (SaveTarget::Atomic(Some(perms)), Some(meta))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (SaveTarget::Atomic(None), None),
-        Err(e) => return Err(e.into()),
-    };
-    let read_path = match &target {
-        SaveTarget::InPlace(p) => p.as_path(),
-        SaveTarget::Atomic(_) => path,
-    };
-    let old = match meta {
-        Some(meta) if base.is_some() && meta.len() > MAX_SIZE => {
+        Ok(meta) if base.is_some() && meta.len() > MAX_SIZE => {
             return refuse("the file on disk is too large");
         }
-        Some(_) => match String::from_utf8(fs::read(read_path)?) {
+        Ok(meta) => Some(meta),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let old = match &meta {
+        Some(_) => match String::from_utf8(fs::read(&real)?) {
             Ok(old) if !old.as_bytes()[..old.len().min(8192)].contains(&0) => Some(old),
             _ => return refuse("the file on disk is not text"),
         },
@@ -532,9 +517,10 @@ pub fn save_text(path: &Path, text: &str, base: Option<Option<[u8; 32]>>) -> Res
             return Ok(TextWrite::Conflict(old));
         }
     }
-    match target {
-        SaveTarget::InPlace(real) => fs::write(real, &out)?,
-        SaveTarget::Atomic(perms) => write_atomic(path, out.as_bytes(), perms)?,
+    match meta {
+        // Other names of a hardlinked file must see the change.
+        Some(meta) if is_hardlinked(&meta) => fs::write(&real, &out)?,
+        meta => write_atomic(&real, out.as_bytes(), meta.map(|m| m.permissions()))?,
     }
     Ok(TextWrite::Saved(out))
 }
