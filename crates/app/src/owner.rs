@@ -761,7 +761,7 @@ mod tests {
         let rx = Rc::new(RefCell::new(Some(rx)));
         secondary.update(|cx| {
             cx.global_mut::<Owner>().windowing = Windowing {
-                environment: Rc::new(|_| Some(GraphicalEnvironment::default())),
+                environment: Rc::new(|_| Some(into_graphical(DisplayEnv::default()))),
                 request: Rc::new(move |_, cx| {
                     let wait = rx.borrow_mut().take();
                     cx.spawn(async move |_| {
