@@ -83,13 +83,18 @@ bundle's `LSHandlerRank`) make Detached their default app.
   capitals. History belongs in the commit message.
 - This beats matching the surrounding style: in over-commented code, write the new code short and
   trim comments in what you touch.
-- No duplicated code: look for an existing helper before writing one; a second copy of a behavior
-  becomes one shared function in the lowest crate that can own it.
-- One responsibility per module, type and function; dependencies point down the layers (core ←
-  kernel ← ui/render ← app), never sideways between verticals except through their `api.rs`.
-- Size: a new function stays under ~150 lines and a file under ~1,500; touching one past that,
-  split the part you change into its own module first, as a pure move in its own commit.
-- Name things for what they do; no `utils` grab-bags, no flags that switch a function between two jobs.
+- No duplicated code: one home per helper kind (display text `ui::fmt`, notices
+  `kernel::activity`, tooltips `ui::tooltip`, overlays `window`, git `core::git`); a helper moves
+  there at its second user, a one-use helper stays private next to its use.
+- One responsibility per module, type and function. Crates depend down the layers of
+  [the architecture decision](docs/decisions/2026-12-20-architecture.md); inside `crates/app` a module
+  names only modules before it in that decision's order, and verticals reach each other through
+  a kernel entity, a `Doc` or action, a lower vertical's `api.rs`, or a registry.
+- Sizes: a non-test file at most 800 lines, a test file 3,000, a function 120, at most 7 arguments,
+  no new `#[allow]`. Touching code past a limit, split the part you change first.
+- A commit that moves code changes no behavior; a commit that changes behavior moves nothing.
+- Name things for what they do; no `util`/`helpers`/`common` grab-bags in a vertical, no flags that
+  switch a function between two jobs.
 - Every subagent prompt that writes code carries this section.
 
 ## Rust
