@@ -7458,7 +7458,16 @@ fn queue_editor_removed_toast_and_workers_drawer_stay_stable_in_narrow_pane(
     let refs: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
     cx.input("queued with files");
     paste_files(cx, &refs);
-    wait_until(cx, |cx| cx.find("chat.attached.5").is_some());
+    // Enter is refused while any file is still being read.
+    wait_until(cx, |cx| {
+        (0..6).all(|n| {
+            label(
+                cx,
+                gpui_kit::SharedString::from(format!("chat.attached.{n}")),
+            )
+            .is_some_and(|l| !l.contains("reading"))
+        })
+    });
     cx.press("enter");
     wait_until(cx, |cx| cx.find("chat.queue.0").is_some());
     cx.click("chat.queue.0");
