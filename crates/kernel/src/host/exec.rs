@@ -66,12 +66,11 @@ pub struct Snap {
     pub skills: Option<Result<Vec<Skill>, String>>,
 }
 
-pub struct CouncilDisk {
-    pub owner: bool,
-    pub askers: Vec<String>,
+pub enum CouncilDisk {
+    Owner,
+    Askers(Vec<String>),
 }
 
-#[derive(Serialize)]
 pub struct CouncilSnap {
     pub run: String,
     pub repo: String,
@@ -82,7 +81,6 @@ pub struct CouncilSnap {
     pub findings: Vec<FindingSnap>,
 }
 
-#[derive(Serialize)]
 pub struct FindingSnap {
     pub id: String,
     pub severity: String,
@@ -93,43 +91,86 @@ pub struct FindingSnap {
     pub verdict: Option<String>,
 }
 
-fn council_snap(
-    run: String,
-    repo: String,
-    mode: String,
-    state: &detached_core::council::record::State,
-) -> CouncilSnap {
-    let findings = state.findings.iter().map(|f| FindingSnap {
-        id: f.id.clone(),
-        severity: serde_json::to_value(f.finding.severity)
-            .ok()
-            .and_then(|v| v.as_str().map(String::from))
-            .unwrap_or_default(),
-        file: f.finding.file.clone(),
-        line: f.finding.line,
-        title: f.finding.title.clone(),
-        body: f.finding.body.clone(),
-        verdict: f
-            .verdict
-            .as_ref()
-            .map(|_| detached_core::council::record::verdict(f)),
-    });
-    let participants = state.participants.iter().map(|x| {
-        [
-            x.name.clone(),
-            x.role.clone(),
-            x.model.clone(),
-            format!("{:?}", x.status).to_lowercase(),
-        ]
-    });
-    CouncilSnap {
-        run,
-        repo,
-        mode,
-        stage: state.stage.map(|s| format!("{s:?}").to_lowercase()),
-        participants: participants.collect(),
-        findings: findings.collect(),
+fn load_disk_councils(snap: &Snap, set: &SelectionSet<'_, &str>) -> Vec<CouncilSnap> {
+    let fields: Vec<_> = set
+        .items
+        .iter()
+        .filter_map(|s| match s {
+            Selection::Field(f) if f.name == "councils" => Some(f.arguments.as_slice()),
+            _ => None,
+        })
+        .collect();
+    let (Some(disk), Some(core)) = (&snap.council_disk, snap.core.as_deref()) else {
+        return Vec::new();
+    };
+    if fields.is_empty() {
+        return Vec::new();
     }
+    let want_runs: Option<HashSet<&str>> = fields.iter().map(|&a| text(a, "run")).collect();
+    let want_repos: Option<HashSet<&str>> = fields.iter().map(|&a| text(a, "repo")).collect();
+    let mut seen: HashSet<(String, String)> = snap
+        .councils
+        .iter()
+        .map(|p| (p.repo.clone(), p.run.clone()))
+        .collect();
+    let mut seen_dirs = HashSet::new();
+    let mut out = Vec::new();
+    for repo in snap
+        .repos
+        .iter()
+        .map(|r| r.info.path.as_str())
+        .filter(|r| want_repos.as_ref().is_none_or(|w| w.contains(*r)))
+    {
+        let Ok(list) =
+            detached_core::council::run::records_view(core, std::path::Path::new(repo), true)
+        else {
+            continue;
+        };
+        for (_, run, dir) in list {
+            if want_runs
+                .as_ref()
+                .is_some_and(|w| !w.contains(run.as_str()))
+                || !seen_dirs.insert(dir.clone())
+            {
+                continue;
+            }
+            let Ok(events) = detached_core::council::record::read(&dir) else {
+                continue;
+            };
+            let state = detached_core::council::record::State::replay(&events);
+            let run_repo = state
+                .started
+                .as_ref()
+                .map_or(repo, |s| s.subject.repo.as_str());
+            let allowed = match disk {
+                CouncilDisk::Owner => true,
+                CouncilDisk::Askers(askers) => {
+                    snap.repos.iter().any(|r| r.info.path == run_repo)
+                        && state.askers.iter().any(|a| askers.contains(a))
+                }
+            };
+            if state.ended.is_none()
+                || want_repos.as_ref().is_some_and(|w| !w.contains(run_repo))
+                || !allowed
+                || !seen.insert((run_repo.to_owned(), run.clone()))
+            {
+                continue;
+            }
+            let mode = state
+                .started
+                .as_ref()
+                .map(|s| s.mode.clone())
+                .unwrap_or_default();
+            out.push(super::council_snap(
+                run,
+                run_repo.to_owned(),
+                mode,
+                &state,
+                None,
+            ));
+        }
+    }
+    out
 }
 
 pub struct RepoSnap {
@@ -183,8 +224,10 @@ pub fn run(snap: &Snap, query: &str) -> Result<(Value, Vec<Need>, ReadOffsets), 
     let doc = parse_query::<&str>(query).map_err(|e| format!("The query does not parse: {e}"))?;
     let mut shadowed = HashSet::new();
     let set = check(&doc, &mut shadowed)?;
+    let disk_councils = load_disk_councils(snap, set);
     let c = Ctx {
         snap,
+        disk_councils: &disk_councils,
         shadowed,
         needs: RefCell::default(),
         available: OnceCell::new(),
@@ -224,6 +267,7 @@ pub fn run(snap: &Snap, query: &str) -> Result<(Value, Vec<Need>, ReadOffsets), 
 
 struct Ctx<'a> {
     snap: &'a Snap,
+    disk_councils: &'a [CouncilSnap],
     needs: RefCell<Vec<Need>>,
     available: OnceCell<Result<Vec<RepoInfo>, String>>,
     mission: OnceCell<Result<Value, String>>,
@@ -246,6 +290,9 @@ enum Node<'a> {
     Skill(&'a Skill),
     /// A doc's section, or the whole doc.
     Doc(&'a Doc, Option<&'a Section>),
+    Council(&'a CouncilSnap),
+    Participant(&'a [String; 4]),
+    Finding(&'a FindingSnap),
     /// A value with fields of its own: a commit, a match.
     Row(&'a Value),
     Proc(&'a ProcSnap),
@@ -856,123 +903,48 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
     ("Message", "read", |_, n, _| val(n.message().read)),
     ("Message", "report", |_, n, _| val(n.message().report)),
     ("Query", "councils", |c, _, a| {
-        let want_run = text(a, "run");
-        let want_repo = text(a, "repo");
-        let mut seen = HashSet::new();
-        let mut rows = Vec::new();
-        for p in &c.snap.councils {
-            if want_run.is_none_or(|r| p.run == r) && want_repo.is_none_or(|r| p.repo == r) {
-                seen.insert((p.repo.clone(), p.run.clone()));
-                rows.push(serde_json::to_value(p).map_err(|e| e.to_string())?);
-            }
-        }
-        if let (Some(disk), Some(core)) = (&c.snap.council_disk, c.snap.core.as_deref()) {
-            let mut seen_dirs = HashSet::new();
-            for repo in c
-                .snap
-                .repos
+        let of = |p: &&CouncilSnap| {
+            text(a, "run").is_none_or(|r| p.run == r) && text(a, "repo").is_none_or(|r| p.repo == r)
+        };
+        Ok(Out::List(
+            c.snap
+                .councils
                 .iter()
-                .map(|r| r.info.path.as_str())
-                .filter(|r| want_repo.is_none_or(|w| *r == w))
-            {
-                let Ok(list) = detached_core::council::run::records_view(
-                    core,
-                    std::path::Path::new(repo),
-                    true,
-                ) else {
-                    continue;
-                };
-                for (_, run, dir) in list {
-                    if want_run.is_some_and(|w| run != w) || !seen_dirs.insert(dir.clone()) {
-                        continue;
-                    }
-                    let Ok(events) = detached_core::council::record::read(&dir) else {
-                        continue;
-                    };
-                    let state = detached_core::council::record::State::replay(&events);
-                    let run_repo = state
-                        .started
-                        .as_ref()
-                        .map_or(repo, |s| s.subject.repo.as_str());
-                    if state.ended.is_none()
-                        || want_repo.is_some_and(|w| w != run_repo)
-                        || (!disk.owner
-                            && (!c.snap.repos.iter().any(|r| r.info.path == run_repo)
-                                || !state.askers.iter().any(|a| disk.askers.contains(a))))
-                        || !seen.insert((run_repo.to_owned(), run.clone()))
-                    {
-                        continue;
-                    }
-                    let mode = state
-                        .started
-                        .as_ref()
-                        .map(|s| s.mode.clone())
-                        .unwrap_or_default();
-                    let snap = council_snap(run, run_repo.to_owned(), mode, &state);
-                    rows.push(serde_json::to_value(snap).map_err(|e| e.to_string())?);
-                }
-            }
-        }
-        Ok(Out::Rows(rows))
+                .chain(c.disk_councils)
+                .filter(of)
+                .map(Node::Council)
+                .collect(),
+        ))
     }),
-    ("Council", "run", |_, n, _| {
-        Ok(Out::Value(n.row()["run"].clone()))
-    }),
-    ("Council", "repo", |_, n, _| {
-        Ok(Out::Value(n.row()["repo"].clone()))
-    }),
-    ("Council", "mode", |_, n, _| {
-        Ok(Out::Value(n.row()["mode"].clone()))
-    }),
-    ("Council", "stage", |_, n, _| {
-        Ok(Out::Value(n.row()["stage"].clone()))
-    }),
+    ("Council", "run", |_, n, _| val(&n.council().run)),
+    ("Council", "repo", |_, n, _| val(&n.council().repo)),
+    ("Council", "mode", |_, n, _| val(&n.council().mode)),
+    ("Council", "stage", |_, n, _| val(&n.council().stage)),
     ("Council", "participants", |_, n, _| {
-        Ok(Out::Rows(
-            n.row()["participants"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default(),
+        Ok(Out::List(
+            n.council()
+                .participants
+                .iter()
+                .map(Node::Participant)
+                .collect(),
         ))
     }),
     ("Council", "findings", |_, n, _| {
-        Ok(Out::Rows(
-            n.row()["findings"].as_array().cloned().unwrap_or_default(),
+        Ok(Out::List(
+            n.council().findings.iter().map(Node::Finding).collect(),
         ))
     }),
-    ("Participant", "name", |_, n, _| {
-        Ok(Out::Value(n.row()[0].clone()))
-    }),
-    ("Participant", "role", |_, n, _| {
-        Ok(Out::Value(n.row()[1].clone()))
-    }),
-    ("Participant", "model", |_, n, _| {
-        Ok(Out::Value(n.row()[2].clone()))
-    }),
-    ("Participant", "state", |_, n, _| {
-        Ok(Out::Value(n.row()[3].clone()))
-    }),
-    ("Finding", "id", |_, n, _| {
-        Ok(Out::Value(n.row()["id"].clone()))
-    }),
-    ("Finding", "severity", |_, n, _| {
-        Ok(Out::Value(n.row()["severity"].clone()))
-    }),
-    ("Finding", "file", |_, n, _| {
-        Ok(Out::Value(n.row()["file"].clone()))
-    }),
-    ("Finding", "line", |_, n, _| {
-        Ok(Out::Value(n.row()["line"].clone()))
-    }),
-    ("Finding", "title", |_, n, _| {
-        Ok(Out::Value(n.row()["title"].clone()))
-    }),
-    ("Finding", "body", |_, n, _| {
-        Ok(Out::Value(n.row()["body"].clone()))
-    }),
-    ("Finding", "verdict", |_, n, _| {
-        Ok(Out::Value(n.row()["verdict"].clone()))
-    }),
+    ("Participant", "name", |_, n, _| val(&n.participant()[0])),
+    ("Participant", "role", |_, n, _| val(&n.participant()[1])),
+    ("Participant", "model", |_, n, _| val(&n.participant()[2])),
+    ("Participant", "state", |_, n, _| val(&n.participant()[3])),
+    ("Finding", "id", |_, n, _| val(&n.finding().id)),
+    ("Finding", "severity", |_, n, _| val(&n.finding().severity)),
+    ("Finding", "file", |_, n, _| val(&n.finding().file)),
+    ("Finding", "line", |_, n, _| val(n.finding().line)),
+    ("Finding", "title", |_, n, _| val(&n.finding().title)),
+    ("Finding", "body", |_, n, _| val(&n.finding().body)),
+    ("Finding", "verdict", |_, n, _| val(&n.finding().verdict)),
     ("Repo", "diff", |c, n, a| {
         let (base, head) = (text(a, "base").unwrap_or(""), text(a, "head").unwrap_or(""));
         let d = tree::diff(c.env()?, c.path(n), base, head, text(a, "path").as_slice());
@@ -1563,6 +1535,24 @@ impl<'a> Node<'a> {
             unreachable!()
         };
         s
+    }
+    fn council(self) -> &'a CouncilSnap {
+        let Node::Council(p) = self else {
+            unreachable!()
+        };
+        p
+    }
+    fn participant(self) -> &'a [String; 4] {
+        let Node::Participant(p) = self else {
+            unreachable!()
+        };
+        p
+    }
+    fn finding(self) -> &'a FindingSnap {
+        let Node::Finding(f) = self else {
+            unreachable!()
+        };
+        f
     }
     fn message(self) -> &'a Message {
         let Node::Message(m, ..) = self else {
@@ -2788,6 +2778,7 @@ mod tests {
         let set = check(&doc, &mut shadowed).unwrap();
         let c = Ctx {
             snap: &snap,
+            disk_councils: &[],
             shadowed,
             needs: RefCell::default(),
             available: OnceCell::new(),

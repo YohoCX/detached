@@ -1242,9 +1242,7 @@ pub fn status(cx: &App) -> Vec<AnyElement> {
 }
 
 /// Keeps a view drawn while runs are active, notifying once more when the last one ends.
-pub fn ticking<V: 'static>(cx: &mut Context<V>) -> Task<()> {
-    live::ticking(cx)
-}
+pub use live::ticking;
 
 /// Runs `t` and shows its error in the status message.
 pub(super) fn report(t: Task<detached_core::error::Result<()>>, cx: &mut App) {

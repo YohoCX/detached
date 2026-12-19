@@ -2130,57 +2130,40 @@ fn ticking_runs_only_while_a_council_is_live(cx: &mut TestAppContext) {
         (probe, obs)
     });
 
+    let advance = |cx: &mut TestAppContext, d| {
+        cx.executor().advance_clock(d);
+        cx.run_until_parked();
+    };
     cx.run_until_parked();
-    cx.executor().advance_clock(Duration::from_secs(10));
-    cx.run_until_parked();
-    assert_eq!(ticks.get(), 0, "no ticks when no run is live");
-
-    cx.executor().advance_clock(Duration::from_millis(500));
-    cx.run_until_parked();
+    advance(cx, Duration::from_secs(10));
+    advance(cx, Duration::from_millis(500));
     assert_eq!(ticks.get(), 0, "no ticks while idle");
 
     let p = start(&f, "review", cx);
     cx.run_until_parked();
-    cx.executor().advance_clock(Duration::from_millis(500));
-    cx.run_until_parked();
-    assert_eq!(
-        ticks.get(),
-        0,
-        "timer must start when the run starts, not while idle"
-    );
-    cx.executor().advance_clock(Duration::from_millis(500));
-    cx.run_until_parked();
+    advance(cx, Duration::from_millis(500));
+    assert_eq!(ticks.get(), 0, "timer starts when the run starts");
+    advance(cx, Duration::from_millis(500));
     assert_eq!(ticks.get(), 1, "expected tick 1 s after run started");
 
     std::fs::write(f.dir.path().join("claude-config/go"), "").unwrap();
     ended(&p, cx);
-    cx.executor().advance_clock(Duration::from_secs(1));
-    cx.run_until_parked();
+    advance(cx, Duration::from_secs(1));
     let after_end = ticks.get();
-    cx.executor().advance_clock(Duration::from_secs(10));
-    cx.run_until_parked();
+    advance(cx, Duration::from_secs(10));
+    advance(cx, Duration::from_millis(500));
     assert_eq!(ticks.get(), after_end, "ticking must stop once idle");
-
-    cx.executor().advance_clock(Duration::from_millis(500));
-    cx.run_until_parked();
-    assert_eq!(ticks.get(), after_end, "no ticks while idle");
 
     std::fs::remove_file(f.dir.path().join("claude-config/go")).unwrap();
     let second = start(&f, "review", cx);
     cx.run_until_parked();
-    cx.executor().advance_clock(Duration::from_millis(500));
-    cx.run_until_parked();
-    assert_eq!(
-        ticks.get(),
-        after_end,
-        "no pre-armed idle timer should fire 500 ms after restart"
-    );
-    cx.executor().advance_clock(Duration::from_millis(500));
-    cx.run_until_parked();
+    advance(cx, Duration::from_millis(500));
+    assert_eq!(ticks.get(), after_end, "no pre-armed idle timer");
+    advance(cx, Duration::from_millis(500));
     assert_eq!(
         ticks.get(),
         after_end + 1,
-        "ticking must resume 1 s after another run starts"
+        "ticking resumes 1 s after start"
     );
     second.update(cx, |p, cx| p.cancel(cx));
     ended(&second, cx);

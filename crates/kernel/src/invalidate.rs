@@ -612,25 +612,19 @@ pub(crate) fn held_watches(scope: &ScopeId, cx: &App) -> WatchSet {
         .collect()
 }
 
-type DirCallback = Rc<dyn Fn(&mut App)>;
-
 #[derive(Default)]
-struct DirWatchers(HashMap<EntityId, (String, DirCallback)>);
+struct DirWatchers(Vec<(String, Rc<dyn Fn(&mut App)>)>);
 
 impl Global for DirWatchers {}
 
 /// Watches `dir` through the shared file watcher; `on_change` runs on the UI thread when it changes.
-pub fn watch_dir(dir: &Path, on_change: impl Fn(&mut App) + 'static, cx: &mut App) -> Entity<()> {
-    let key = cx.new(|_| ());
-    let id = key.entity_id();
-    cx.observe_release(&key, move |_, cx| {
-        cx.default_global::<DirWatchers>().0.remove(&id);
-    })
-    .detach();
+pub fn watch_dir(dir: &Path, on_change: impl Fn(&mut App) + 'static, cx: &mut App) {
     cx.default_global::<DirWatchers>()
         .0
-        .insert(id, (dir.to_string_lossy().into_owned(), Rc::new(on_change)));
-    key
+        .push((dir.to_string_lossy().into_owned(), Rc::new(on_change)));
+    if cx.has_global::<Watch>() {
+        follow(cx);
+    }
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -707,8 +701,7 @@ impl Watched {
         }
         plan.dirs = crate::plugins::dev_dirs(cx);
         if let Some(dirs) = cx.try_global::<DirWatchers>() {
-            plan.dirs
-                .extend(dirs.0.values().map(|(dir, _)| dir.clone()));
+            plan.dirs.extend(dirs.0.iter().map(|(dir, _)| dir.clone()));
         }
         plan
     }
@@ -719,7 +712,7 @@ struct Watch {
     applied: Option<Watched>,
     busy: bool,
     errors: HashSet<String>,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 4],
 }
 
 impl Global for Watch {}
@@ -746,14 +739,12 @@ pub fn watch(cx: &mut App) {
     let interests = cx.observe_global::<Interests>(follow);
     cx.default_global::<crate::plugins::DevDirs>();
     let dev_dirs = cx.observe_global::<crate::plugins::DevDirs>(follow);
-    cx.default_global::<DirWatchers>();
-    let dir_watchers = cx.observe_global::<DirWatchers>(follow);
     cx.set_global(Watch {
         watcher: Arc::new(watcher),
         applied: None,
         busy: false,
         errors: HashSet::new(),
-        _subscriptions: [workspace, projection, interests, dev_dirs, dir_watchers],
+        _subscriptions: [workspace, projection, interests, dev_dirs],
     });
     follow(cx);
     crate::spawn(cx, async move |cx| {
@@ -866,25 +857,18 @@ fn changed(cx: &mut App, b: Batch) {
         }
     }
     if !b.dirs.is_empty() {
-        let dev_dirs = crate::plugins::dev_dirs(cx);
-        let dev: BTreeSet<String> = b
-            .dirs
-            .iter()
-            .filter(|d| dev_dirs.contains(*d))
-            .cloned()
-            .collect();
-        if !dev.is_empty() {
-            crate::plugins::dev_changed(cx, dev);
-        }
         let callbacks: Vec<_> = cx
             .try_global::<DirWatchers>()
             .into_iter()
-            .flat_map(|w| w.0.values())
+            .flat_map(|w| &w.0)
             .filter(|(dir, _)| b.dirs.contains(dir))
             .map(|(_, f)| f.clone())
             .collect();
         for f in callbacks {
             f(cx);
+        }
+        if !crate::plugins::dev_dirs(cx).is_disjoint(&b.dirs) {
+            crate::plugins::dev_changed(cx, b.dirs);
         }
     }
 }
@@ -1188,7 +1172,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn watch_dir_notifies_on_edits_and_stops_when_released(cx: &mut TestAppContext) {
+    fn watch_dir_notifies_on_edits(cx: &mut TestAppContext) {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let dir = crate::boot(cx);
@@ -1196,28 +1180,16 @@ mod tests {
         std::fs::create_dir_all(&watched).unwrap();
         let hits = Arc::new(AtomicUsize::new(0));
         let count = hits.clone();
-        let handle = cx.update(|cx| {
-            let h = watch_dir(
+        cx.update(|cx| {
+            watch_dir(
                 &watched,
-                move |_| {
-                    count.fetch_add(1, Ordering::SeqCst);
-                },
+                move |_| _ = count.fetch_add(1, Ordering::SeqCst),
                 cx,
             );
             watch(cx);
-            h
         });
         wait_until(cx, watching);
         std::fs::write(watched.join("a.json"), "{}").unwrap();
         crate::wait_watched(cx, |_| hits.load(Ordering::SeqCst) >= 1);
-
-        drop(handle);
-        cx.update(|_| {});
-        wait_until(cx, watching);
-        assert!(!cx.read(|cx| {
-            Watched::new(cx)
-                .dirs
-                .contains(&watched.to_string_lossy().into_owned())
-        }));
     }
 }

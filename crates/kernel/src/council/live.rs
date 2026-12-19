@@ -134,32 +134,28 @@ fn has_active(cx: &App) -> bool {
 /// and scheduling no timer while idle.
 pub fn ticking<V: 'static>(cx: &mut Context<V>) -> Task<()> {
     let (tx, mut rx) = mpsc::unbounded();
-    let wake_runs = tx.clone();
-    let on_runs = cx.observe_global::<Councils>(move |_, _| {
-        let _ = wake_runs.unbounded_send(());
-    });
-    let on_workspace = cx.observe(&Workspace::global(cx), move |_, _, _| {
-        let _ = tx.unbounded_send(());
-    });
+    let wake = tx.clone();
+    let keep = (
+        cx.observe_global::<Councils>(move |_, _| _ = wake.unbounded_send(())),
+        cx.observe(&Workspace::global(cx), move |_, _, _| {
+            _ = tx.unbounded_send(())
+        }),
+    );
     crate::spawn_entity(cx, async move |this, cx| {
-        let _keep = (on_runs, on_workspace);
+        let _keep = keep;
+        let mut had = false;
         loop {
             while rx.try_recv().is_ok() {}
-            if !cx.update(|cx| has_active(cx)) {
+            if !had && !cx.update(|cx| has_active(cx)) {
                 if rx.next().await.is_none() {
                     return;
                 }
                 continue;
             }
-            loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                let live = cx.update(|cx| has_active(cx));
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
-                    return;
-                }
-                if !live {
-                    break;
-                }
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            had = cx.update(|cx| has_active(cx));
+            if this.update(cx, |_, cx| cx.notify()).is_err() {
+                return;
             }
         }
     })
@@ -172,14 +168,13 @@ pub fn hold(council: &Entity<Council>, cx: &mut App) -> Entity<()> {
     let weak = council.downgrade();
     council.update(cx, |p, _| p.views += 1);
     cx.observe_release(&key, move |_, cx| {
-        if let Some(p) = weak.upgrade() {
-            let done = p.update(cx, |p, _| {
+        if let Some(p) = weak.upgrade()
+            && p.update(cx, |p, _| {
                 p.views = p.views.saturating_sub(1);
                 p.views == 0 && matches!(p.phase, Phase::Ended | Phase::Failed(_))
-            });
-            if done {
-                retire(p.entity_id(), cx);
-            }
+            })
+        {
+            retire(p.entity_id(), cx);
         }
     })
     .detach();
@@ -1881,7 +1876,6 @@ impl Council {
             cx.update(|cx| {
                 if let Some(p) = this.upgrade()
                     && p.read(cx).views == 0
-                    && p.read(cx).phase == Phase::Ended
                 {
                     retire(p.entity_id(), cx);
                 }
