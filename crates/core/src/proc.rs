@@ -9,7 +9,7 @@ mod leash;
 pub use leash::run_agent_leash;
 
 use std::ffi::OsString;
-use std::io::{self, Read};
+use std::io::{self, BufRead, Read};
 use std::path::PathBuf;
 use std::process::{ChildStdin, ChildStdout, Command, ExitStatus, Output, Stdio};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
@@ -58,7 +58,39 @@ pub const ALLOWED: &[&str] = &[
 
 /// How long an adapter gets to exit once its stdin closes, before a kill.
 pub const GRACE: Duration = Duration::from_secs(5);
+/// Maximum single stdout line accepted from an agent process.
+pub const MAX_LINE: usize = 32 * 1024 * 1024;
 const TAIL: usize = 4000;
+
+/// Reads one newline-delimited line into `buf`, decoding invalid UTF-8 lossily and stripping
+/// trailing `\r\n` or `\n`. Returns `Ok(None)` at EOF, or `InvalidData` above `MAX_LINE` bytes.
+pub fn read_line(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> io::Result<Option<String>> {
+    buf.clear();
+    let n = reader.take(MAX_LINE as u64 + 1).read_until(b'\n', buf)?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if n > MAX_LINE {
+        buf.clear();
+        buf.shrink_to(0);
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Agent output line exceeded 32 MiB.",
+        ));
+    }
+    if buf.ends_with(b"\n") {
+        buf.pop();
+        if buf.ends_with(b"\r") {
+            buf.pop();
+        }
+    }
+    let line = String::from_utf8_lossy(buf).into_owned();
+    if buf.capacity() > 64 * 1024 {
+        buf.clear();
+        buf.shrink_to(64 * 1024);
+    }
+    Ok(Some(line))
+}
 
 /// `ALLOWED` and `extra`, each only when `get` has it.
 pub fn env(extra: &[&str], get: impl Fn(&str) -> Option<OsString>) -> Vec<(String, OsString)> {
@@ -785,5 +817,29 @@ mod tests {
         assert!(!text.contains('\u{FFFD}'), "corrupted UTF-8 in {text}");
         assert_eq!(text.matches("[redacted]").count(), 2);
         assert!(text.ends_with("tail"));
+    }
+
+    #[test]
+    fn read_line_decodes_bad_utf8_lossily_and_rejects_oversized_lines() {
+        let mut input = io::Cursor::new(b"first\r\nbad \xff byte\nlast".as_slice());
+        let mut buf = Vec::new();
+        assert_eq!(
+            read_line(&mut input, &mut buf).unwrap().as_deref(),
+            Some("first")
+        );
+        assert_eq!(
+            read_line(&mut input, &mut buf).unwrap().as_deref(),
+            Some("bad \u{FFFD} byte")
+        );
+        assert_eq!(
+            read_line(&mut input, &mut buf).unwrap().as_deref(),
+            Some("last")
+        );
+        assert_eq!(read_line(&mut input, &mut buf).unwrap(), None);
+
+        let oversized = vec![b'x'; MAX_LINE + 1];
+        let err = read_line(&mut io::Cursor::new(oversized), &mut buf).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("32 MiB"));
     }
 }

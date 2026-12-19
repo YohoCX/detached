@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -778,6 +778,7 @@ struct State {
     sink: Option<Events>,
     /// Stdout ended before the open was handed over.
     gone: bool,
+    exit_error: Option<String>,
     busy: bool,
     /// Results whose `Ended` has not gone out, in wire order, with any self-started turn after.
     ending: VecDeque<Ending>,
@@ -1068,10 +1069,9 @@ impl Client {
         let id = self.request(body, move |_, r| _ = tx.send(r));
         rx.recv_timeout(timeout).map_err(|_| {
             self.pending.lock().unwrap().remove(&id);
-            Error::Other(format!(
-                "claude did not start: {}",
-                last(&self.proc.stderr())
-            ))
+            let error = self.state.lock().unwrap().exit_error.clone();
+            let why = error.unwrap_or_else(|| last(&self.proc.stderr()));
+            Error::Other(format!("claude did not start: {why}"))
         })
     }
 
@@ -1092,11 +1092,11 @@ impl Client {
     fn open(&self, mut opened: Opened, history: Vec<Update>, mut events: Events) -> Result<()> {
         let mut st = self.state.lock().unwrap();
         if st.gone {
+            let error = st.exit_error.clone();
             drop(st);
-            return Err(Error::Other(format!(
-                "claude exited: {}",
-                last(&self.proc.stderr_after_exit())
-            )));
+            let stderr = self.proc.stderr_after_exit();
+            let why = error.unwrap_or_else(|| last(&stderr));
+            return Err(Error::Other(format!("claude exited: {why}")));
         }
         if let Some(mode) = st.opening_mode.take()
             && let Some(c) = opened.config.iter_mut().find(|c| c.id == "mode")
@@ -1185,21 +1185,35 @@ impl Client {
     fn read(self: Arc<Self>, stdout: std::process::ChildStdout) {
         let mut stdout = BufReader::new(stdout);
         let mut bytes = Vec::new();
+        let mut line_error = None;
         loop {
-            bytes.clear();
-            if !matches!(stdout.read_until(b'\n', &mut bytes), Ok(n) if n > 0) {
-                break;
-            }
-            let line = String::from_utf8_lossy(&bytes);
-            let line = line.trim_end_matches(['\r', '\n']);
-            wire('<', line);
-            match serde_json::from_str::<Value>(line) {
-                Ok(v) => self.on(&v),
-                Err(_) if !line.trim().is_empty() => self.stray.store(true, Ordering::SeqCst),
-                Err(_) => {}
+            match proc::read_line(&mut stdout, &mut bytes) {
+                Ok(Some(line)) => {
+                    wire('<', &line);
+                    match serde_json::from_str::<Value>(&line) {
+                        Ok(v) => self.on(&v),
+                        Err(_) if !line.trim().is_empty() => {
+                            self.stray.store(true, Ordering::SeqCst)
+                        }
+                        Err(_) => {}
+                    }
+                }
+                Ok(None) => break,
+                Err(err) => {
+                    if err.kind() == io::ErrorKind::InvalidData {
+                        line_error = Some(err.to_string());
+                    }
+                    break;
+                }
             }
         }
+        drop(stdout);
         self.ended.store(true, Ordering::SeqCst);
+        if let Some(error) = &line_error {
+            self.state.lock().unwrap().exit_error = Some(error.clone());
+            self.out.lock().unwrap().take();
+            self.proc.kill();
+        }
         self.pending.lock().unwrap().clear();
         let steers = std::mem::take(&mut self.state.lock().unwrap().steers);
         steers
@@ -1218,9 +1232,16 @@ impl Client {
             sink(if self.closing.load(Ordering::SeqCst) {
                 Event::Closed
             } else {
+                let mut stderr = self.proc.stderr_after_exit();
+                if let Some(error) = line_error {
+                    if !stderr.is_empty() {
+                        stderr.push('\n');
+                    }
+                    stderr.push_str(&error);
+                }
                 Event::Exited(Exit {
                     code: status.code(),
-                    stderr: self.proc.stderr_after_exit(),
+                    stderr,
                 })
             });
         }

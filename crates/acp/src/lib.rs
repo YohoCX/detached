@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak, mpsc as std_mpsc};
@@ -29,9 +29,9 @@ use detached_core::error::{Error, Result};
 use detached_core::host::http as mcp;
 use detached_core::proc::{self, GRACE, Proc};
 use detached_core::state::AppState;
-use futures::FutureExt;
 use futures::channel::oneshot;
 use futures::executor::block_on;
+use futures::{FutureExt, SinkExt};
 use serde_json::{Value, json};
 
 mod history;
@@ -716,22 +716,10 @@ impl Demux {
             Event::Output(id, call, data) => {
                 let calls = self.calls.entry(id.clone()).or_default();
                 let was = calls.entry(call.clone()).or_default();
-                let mut all = match was.output.take() {
-                    Some(Value::String(s)) => s,
-                    _ => String::new(),
-                };
-                all.push_str(&data);
-                if all.len() > OUTPUT {
-                    let mut cut = all.len() - OUTPUT;
-                    while !all.is_char_boundary(cut) {
-                        cut += 1;
-                    }
-                    all.drain(..cut);
-                }
-                was.output = Some(Value::String(all.clone()));
+                was.append_output(&data);
                 let t = Tool {
                     id: call,
-                    output: Some(Value::String(all)),
+                    output: was.output.clone(),
                     ..Tool::default()
                 };
                 (id, backend::Event::Update(Update::Tool(Box::new(t))))
@@ -1118,9 +1106,6 @@ impl Drop for Open {
     }
 }
 
-/// The end of a command's output the feed keeps.
-const OUTPUT: usize = 64 * 1024;
-
 /// What `session/new` and `session/load` send besides the session's id.
 #[derive(Clone, Debug, Default)]
 struct Options {
@@ -1241,13 +1226,29 @@ impl Adapter {
                 }
             }
         });
-        let (incoming, read) = futures::channel::mpsc::unbounded();
+        let (mut incoming, read) = futures::channel::mpsc::channel(512);
         let eof = Arc::new(AtomicBool::new(false));
         let ended = eof.clone();
+        let line_error = Arc::new(Mutex::new(None::<String>));
+        let failed = line_error.clone();
         thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                if incoming.unbounded_send(line).is_err() {
-                    break;
+            let mut reader = BufReader::new(stdout);
+            let mut buf = Vec::new();
+            loop {
+                match proc::read_line(&mut reader, &mut buf) {
+                    Ok(Some(line)) => {
+                        if block_on(incoming.send(Ok(line))).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(err) => {
+                        if err.kind() == io::ErrorKind::InvalidData {
+                            *failed.lock().unwrap() = Some(err.to_string());
+                        }
+                        let _ = block_on(incoming.send(Err(err)));
+                        break;
+                    }
                 }
             }
             // Before `incoming` drops: a request the end fails sees it.
@@ -1328,13 +1329,24 @@ impl Adapter {
                         Ok(())
                     });
                 let _ = block_on(connection);
+                let line_error = line_error.lock().unwrap().take();
+                if line_error.is_some() {
+                    proc.kill();
+                }
                 let status = proc.wait(GRACE).or_else(|| {
                     proc.kill();
                     proc.wait(GRACE)
                 });
+                let mut stderr = proc.stderr_after_exit();
+                if let Some(error) = line_error {
+                    if !stderr.is_empty() {
+                        stderr.push('\n');
+                    }
+                    stderr.push_str(&error);
+                }
                 let exit = Exit {
                     code: status.and_then(|s| s.code()),
-                    stderr: proc.stderr_after_exit(),
+                    stderr,
                 };
                 on_exit(Event::Exited(exit, closing.load(Ordering::SeqCst)));
                 drop(exit_guard);

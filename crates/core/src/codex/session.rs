@@ -262,6 +262,7 @@ impl Live {
             match next {
                 Ok(Input::Close) => return Ok(true),
                 Ok(Input::Eof) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(false),
+                Ok(Input::Error(why)) => return Err(Error::Other(why)),
                 Ok(Input::Frame(frame)) => self.frame(&frame)?,
                 Ok(Input::Cancel) => self.cancel()?,
                 Ok(Input::Steer(input, ack)) if self.turn.is_some() => self.steer(input, ack)?,
@@ -710,9 +711,7 @@ impl Live {
             "item/commandExecution/outputDelta" | "item/fileChange/outputDelta" => {
                 let id = text(&p["itemId"]);
                 if let Some(tool) = self.tools.get_mut(id) {
-                    let mut output = tool.output_text();
-                    output.push_str(text(&p["delta"]));
-                    tool.output = Some(Value::String(output));
+                    tool.append_output(text(&p["delta"]));
                     let update = Update::Tool(Box::new(tool.clone()));
                     self.update(update);
                 }
