@@ -40,7 +40,7 @@ pub const BLOCK: &str = "plugins";
 /// The most a plugin's folder holds, and a command prints.
 const MAX: u64 = 8 << 20;
 const TICK: Duration = Duration::from_millis(50);
-pub const CMD_TIMEOUT: Duration = Duration::from_secs(60);
+const CMD_TIMEOUT: Duration = Duration::from_secs(60);
 const WORKTREE_CMD_TIMEOUT: Duration = Duration::from_secs(300);
 pub const MIN_POLL_SECS: u64 = 10;
 pub const MIN_SCHEDULE_SECS: u64 = 60;

@@ -354,8 +354,7 @@ pub fn ensure_binary(
 
 /// Removes cached `data/plugin-bins/*` entries that no installed plugin references.
 pub fn prune_binaries(state: &AppState) -> Result<()> {
-    let bins = state.data_dir.join(BINS_DIR);
-    let entries: Vec<_> = match fs::read_dir(&bins) {
+    let entries: Vec<_> = match fs::read_dir(state.data_dir.join(BINS_DIR)) {
         Ok(entries) => entries.flatten().collect(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.into()),
@@ -363,35 +362,30 @@ pub fn prune_binaries(state: &AppState) -> Result<()> {
     if entries.is_empty() {
         return Ok(());
     }
+    let mut scopes = vec![Scope::Global];
+    scopes.extend(
+        state
+            .get_settings()
+            .workspaces
+            .into_iter()
+            .filter(|w| super::valid(&w.id))
+            .map(|w| Scope::Workspace(w.id)),
+    );
     let mut referenced = HashSet::new();
-    let mut collect = |list: Vec<Plugin>| {
-        for p in list {
-            if let Some(mcp) = p.manifest.mcp {
-                for b in mcp.binary.values() {
-                    referenced.insert(b.sha256.to_ascii_lowercase());
-                }
+    for scope in scopes {
+        for p in super::scan(state, &scope)? {
+            for b in p.manifest.mcp.iter().flat_map(|m| m.binary.values()) {
+                referenced.insert(b.sha256.to_ascii_lowercase());
             }
-        }
-    };
-    collect(super::scan(state, &Scope::Global)?);
-    let workspaces: Vec<String> = state
-        .get_settings()
-        .workspaces
-        .into_iter()
-        .map(|w| w.id)
-        .collect();
-    for ws in workspaces {
-        let scope = Scope::Workspace(ws);
-        if super::live(state, &scope) {
-            collect(super::scan(state, &scope)?);
         }
     }
     for entry in entries {
         let path = entry.path();
-        let Some(name) = entry.file_name().to_str().map(str::to_ascii_lowercase) else {
-            continue;
-        };
-        if referenced.contains(&name) {
+        if entry
+            .file_name()
+            .to_str()
+            .is_none_or(|n| referenced.contains(&n.to_ascii_lowercase()))
+        {
             continue;
         }
         let lock = state.locks.get(&path);
@@ -840,10 +834,6 @@ mod tests {
         let sb = Sandbox::new();
         let ws = sb.state.save_workspace("W".into(), None).unwrap();
         let f = Fixture::new();
-        let global_bin = f.serve_binary("/bin/global", b"global-bin");
-        let ws_bin = f.serve_binary("/bin/ws", b"ws-bin");
-        let stale_bin = f.serve_binary("/bin/stale", b"stale-bin");
-
         let oversized = Binary {
             url: format!("{}/bin/big", f.server.base),
             sha256: "a".repeat(64),
@@ -852,11 +842,19 @@ mod tests {
         let err = ensure_binary(&sb.state, &oversized, &Cancel::default(), None).unwrap_err();
         assert!(err.to_string().contains("wrong size"), "{err}");
 
+        let (global_bin, ws_bin, stale_bin) = (
+            f.serve_binary("/bin/global", b"global-bin"),
+            f.serve_binary("/bin/ws", b"ws-bin"),
+            f.serve_binary("/bin/stale", b"stale-bin"),
+        );
         let global_path = ensure_binary(&sb.state, &global_bin, &Cancel::default(), None).unwrap();
         let ws_path = ensure_binary(&sb.state, &ws_bin, &Cancel::default(), None).unwrap();
         let stale_path = ensure_binary(&sb.state, &stale_bin, &Cancel::default(), None).unwrap();
 
-        let make_plugin = |id: &str, scope: &Scope, bin: &Binary| {
+        for (id, scope, bin) in [
+            ("global-p", Scope::Global, &global_bin),
+            ("ws-p", Scope::Workspace(ws), &ws_bin),
+        ] {
             let src = sb.path(&format!("src/{id}"));
             fs::create_dir_all(&src).unwrap();
             let toml = format!(
@@ -865,13 +863,10 @@ mod tests {
                 bin.url, bin.sha256, bin.size
             );
             fs::write(src.join("plugin.toml"), toml).unwrap();
-            plugins::install(&sb.state, &src, scope).unwrap();
-        };
-        make_plugin("global-p", &Scope::Global, &global_bin);
-        make_plugin("ws-p", &Scope::Workspace(ws), &ws_bin);
+            plugins::install(&sb.state, &src, &scope).unwrap();
+        }
 
         prune_binaries(&sb.state).unwrap();
-
         assert!(global_path.is_file());
         assert!(ws_path.is_file());
         assert!(!stale_path.parent().unwrap().exists());

@@ -39,53 +39,29 @@ const DETAIL_CAP: usize = 240;
 struct CapMap<K, V> {
     map: HashMap<K, V>,
     order: VecDeque<K>,
-    cap: usize,
 }
 
-impl<K: Eq + Hash + Clone, V> CapMap<K, V> {
-    fn new(cap: usize) -> Self {
+impl<K, V> Default for CapMap<K, V> {
+    fn default() -> Self {
         Self {
             map: HashMap::new(),
             order: VecDeque::new(),
-            cap,
         }
     }
+}
 
-    fn get(&self, key: &K) -> Option<&V> {
-        self.map.get(key)
-    }
-
-    fn get_mut(&mut self, key: &K) -> Option<&mut V> {
-        self.map.get_mut(key)
-    }
-
+impl<K: Eq + Hash + Clone, V> CapMap<K, V> {
     fn insert(&mut self, key: K, value: V) -> Option<V> {
         if let Some(slot) = self.map.get_mut(&key) {
             return Some(std::mem::replace(slot, value));
         }
-        if self.map.len() >= self.cap
+        if self.map.len() >= DEDUP_CAP
             && let Some(old) = self.order.pop_front()
         {
             self.map.remove(&old);
         }
         self.order.push_back(key.clone());
         self.map.insert(key, value)
-    }
-
-    fn insert_new(&mut self, key: K) -> bool
-    where
-        V: Default,
-    {
-        if self.map.contains_key(&key) {
-            return false;
-        }
-        self.insert(key, V::default());
-        true
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.map.len()
     }
 }
 
@@ -103,16 +79,7 @@ impl SeenMr {
     }
 }
 
-struct QueuedHook {
-    core: Arc<AppState>,
-    workspace: String,
-    repo: Option<String>,
-    cwd: PathBuf,
-    event: &'static str,
-    plugin: Plugin,
-    hook_id: String,
-    stdin: Vec<u8>,
-}
+type Slot = (Cancel, oneshot::Sender<()>);
 
 struct ActiveHook {
     scope: plugins::Scope,
@@ -121,43 +88,28 @@ struct ActiveHook {
     done: oneshot::Receiver<()>,
 }
 
+#[derive(Default)]
 struct Hooks {
     fired_pipelines: CapMap<(String, String, String, u64), ()>,
     seen_mrs: CapMap<(String, String, u64), SeenMr>,
     mr_primed: CapMap<(String, bool), ()>,
     mr_max_seen: CapMap<(String, String), u64>,
     fired_finishes: CapMap<String, ()>,
-    running: usize,
-    queue: VecDeque<QueuedHook>,
-    active: HashMap<u64, ActiveHook>,
-    next_id: u64,
+    active: Vec<ActiveHook>,
+    queue: VecDeque<(plugins::Scope, String, oneshot::Sender<Slot>)>,
     quitting: bool,
-}
-
-impl Default for Hooks {
-    fn default() -> Self {
-        Self {
-            fired_pipelines: CapMap::new(DEDUP_CAP),
-            seen_mrs: CapMap::new(DEDUP_CAP),
-            mr_primed: CapMap::new(DEDUP_CAP),
-            mr_max_seen: CapMap::new(DEDUP_CAP),
-            fired_finishes: CapMap::new(DEDUP_CAP),
-            running: 0,
-            queue: VecDeque::new(),
-            active: HashMap::new(),
-            next_id: 0,
-            quitting: false,
-        }
-    }
 }
 
 impl Hooks {
     fn bump_mr_max(&mut self, proj: (String, String), number: u64) {
-        if let Some(cur) = self.mr_max_seen.get_mut(&proj) {
-            *cur = (*cur).max(number);
-        } else {
-            self.mr_max_seen.insert(proj, number);
-        }
+        let max = self
+            .mr_max_seen
+            .map
+            .get(&proj)
+            .copied()
+            .unwrap_or(0)
+            .max(number);
+        self.mr_max_seen.insert(proj, max);
     }
 }
 
@@ -322,15 +274,60 @@ fn fire(
         let Some((matches, cwd)) = prepared else {
             return;
         };
-        cx.update(|cx| {
-            enqueue_matches(core, ws_name, repo_owned, cwd, event, matches, payload, cx)
-        });
+        run_matches(cx, core, ws_name, repo_owned, cwd, event, matches, payload).await;
     })
     .detach();
 }
 
+fn acquire_slot(
+    scope: &plugins::Scope,
+    plugin_id: &str,
+    cx: &mut App,
+) -> Option<oneshot::Receiver<Slot>> {
+    if !cx.has_global::<Hooks>() {
+        return None;
+    }
+    let hooks = cx.global_mut::<Hooks>();
+    if hooks.quitting {
+        return None;
+    }
+    let (tx, rx) = oneshot::channel();
+    hooks.queue.push_back((scope.clone(), plugin_id.into(), tx));
+    wake_queued(hooks);
+    Some(rx)
+}
+
+fn wake_queued(hooks: &mut Hooks) {
+    while !hooks.quitting && hooks.active.len() < MAX_CONCURRENT {
+        let Some((scope, plugin_id, tx)) = hooks.queue.pop_front() else {
+            break;
+        };
+        let cancel = Cancel::default();
+        let (done_tx, done) = oneshot::channel();
+        if tx.send((cancel.clone(), done_tx)).is_ok() {
+            hooks.active.push(ActiveHook {
+                scope,
+                plugin_id,
+                cancel,
+                done,
+            });
+        }
+    }
+}
+
+fn release_slot(cancel: &Cancel, cx: &mut App) -> bool {
+    if !cx.has_global::<Hooks>() {
+        return true;
+    }
+    let hooks = cx.global_mut::<Hooks>();
+    hooks.active.retain(|a| !Arc::ptr_eq(&a.cancel, cancel));
+    wake_queued(hooks);
+    hooks.quitting
+}
+
 #[allow(clippy::too_many_arguments)]
-fn enqueue_matches(
+async fn run_matches(
+    cx: &mut gpui::AsyncApp,
     core: Arc<AppState>,
     workspace: String,
     repo: Option<String>,
@@ -338,82 +335,31 @@ fn enqueue_matches(
     event: &'static str,
     matches: Vec<(Plugin, Hook)>,
     payload: Value,
-    cx: &mut App,
 ) {
     let Ok(stdin) = serde_json::to_vec(&payload) else {
         return;
     };
-    if !cx.has_global::<Hooks>() {
-        return;
-    }
-    {
-        let hooks = cx.global_mut::<Hooks>();
-        if hooks.quitting {
+    for (plugin, hook) in matches {
+        let Some(rx) = cx.update(|cx| acquire_slot(&plugin.scope, &plugin.manifest.id, cx)) else {
             return;
-        }
-        for (plugin, hook) in matches {
-            hooks.queue.push_back(QueuedHook {
-                core: core.clone(),
-                workspace: workspace.clone(),
-                repo: repo.clone(),
-                cwd: cwd.clone(),
-                event,
-                plugin,
-                hook_id: hook.id,
-                stdin: stdin.clone(),
-            });
-        }
-    }
-    drain_queue(cx);
-}
-
-fn drain_queue(cx: &mut App) {
-    loop {
-        if !cx.has_global::<Hooks>() {
-            return;
-        }
-        let next = {
-            let hooks = cx.global_mut::<Hooks>();
-            if hooks.quitting || hooks.running >= MAX_CONCURRENT {
+        };
+        let Ok((cancel, done_tx)) = rx.await else {
+            continue;
+        };
+        if cancel.load(Ordering::SeqCst) {
+            drop(done_tx);
+            if cx.update(|cx| release_slot(&cancel, cx)) {
                 return;
             }
-            let Some(job) = hooks.queue.pop_front() else {
-                return;
-            };
-            hooks.running += 1;
-            let id = hooks.next_id;
-            hooks.next_id += 1;
-            let cancel = Cancel::default();
-            let (done_tx, done_rx) = oneshot::channel();
-            hooks.active.insert(
-                id,
-                ActiveHook {
-                    scope: job.plugin.scope.clone(),
-                    plugin_id: job.plugin.manifest.id.clone(),
-                    cancel: cancel.clone(),
-                    done: done_rx,
-                },
-            );
-            (id, cancel, done_tx, job)
-        };
-        spawn_hook(next.0, next.1, next.2, next.3, cx);
-    }
-}
-
-fn spawn_hook(
-    id: u64,
-    cancel: Cancel,
-    done_tx: oneshot::Sender<()>,
-    job: QueuedHook,
-    cx: &mut App,
-) {
-    crate::spawn(cx, async move |cx| {
-        let (core_run, plugin_run, hook_id, cwd_run, stdin_run) = (
-            job.core.clone(),
-            job.plugin.clone(),
-            job.hook_id.clone(),
-            job.cwd.clone(),
-            job.stdin,
+            continue;
+        }
+        let (core_run, plugin_run, hook_id, cwd_run, stdin_run, cancel_run) = (
+            core.clone(),
+            plugin.clone(),
+            hook.id.clone(),
+            cwd.clone(),
+            stdin.clone(),
+            cancel.clone(),
         );
         let (res, duration_ms) = cx
             .update(|cx| {
@@ -426,37 +372,27 @@ fn spawn_hook(
                         &cwd_run,
                         stdin_run,
                         HOOK_TIMEOUT,
-                        &cancel,
+                        &cancel_run,
                     );
                     let _ = done_tx.send(());
                     (res, start.elapsed().as_millis() as u64)
                 })
             })
             .await;
-        let quitting = cx.update(|cx| {
-            let quitting = if cx.has_global::<Hooks>() {
-                let hooks = cx.global_mut::<Hooks>();
-                hooks.running = hooks.running.saturating_sub(1);
-                hooks.active.remove(&id);
-                hooks.quitting
-            } else {
-                true
-            };
-            drain_queue(cx);
-            quitting
-        });
-        if quitting || matches!(res, Err(Error::Cancelled)) {
+        if cx.update(|cx| release_slot(&cancel, cx)) {
             return;
         }
-        let (exit, detail) = cx
-            .update(|cx| handle_output(&job.workspace, job.repo.as_deref(), &job.plugin, res, cx));
+        if matches!(res, Err(Error::Cancelled)) {
+            continue;
+        }
+        let (exit, detail) =
+            cx.update(|cx| handle_output(&workspace, repo.as_deref(), &plugin, res, cx));
         let (core_log, scope_log, id_log, hook_log) = (
-            job.core.clone(),
-            job.plugin.scope.clone(),
-            job.plugin.manifest.id.clone(),
-            job.hook_id.clone(),
+            core.clone(),
+            plugin.scope.clone(),
+            plugin.manifest.id.clone(),
+            hook.id.clone(),
         );
-        let event = job.event;
         let _ = cx
             .update(|cx| {
                 blocking::run(cx, move || {
@@ -475,14 +411,13 @@ fn spawn_hook(
                 })
             })
             .await;
-        cx.update(|cx| match &job.plugin.scope {
+        cx.update(|cx| match &plugin.scope {
             plugins::Scope::Global => invalidate::publish_local(cx, On::PluginLog),
             plugins::Scope::Workspace(ws) => {
                 invalidate::publish(cx, &ScopeId::local(ws.clone()), [On::PluginLog].into())
             }
         });
-    })
-    .detach();
+    }
 }
 
 pub(crate) fn cancel_plugin(scope: &plugins::Scope, plugin_id: &str, cx: &mut App) {
@@ -492,8 +427,8 @@ pub(crate) fn cancel_plugin(scope: &plugins::Scope, plugin_id: &str, cx: &mut Ap
     let hooks = cx.global_mut::<Hooks>();
     hooks
         .queue
-        .retain(|job| &job.plugin.scope != scope || job.plugin.manifest.id != plugin_id);
-    for active in hooks.active.values() {
+        .retain(|(s, id, _)| s != scope || id != plugin_id);
+    for active in &hooks.active {
         if &active.scope == scope && active.plugin_id == plugin_id {
             active.cancel.store(true, Ordering::SeqCst);
         }
@@ -509,8 +444,8 @@ pub(crate) fn cancel_all(cx: &mut App) -> Vec<oneshot::Receiver<()>> {
     hooks.queue.clear();
     hooks
         .active
-        .drain()
-        .map(|(_, active)| {
+        .drain(..)
+        .map(|active| {
             active.cancel.store(true, Ordering::SeqCst);
             active.done
         })
@@ -788,10 +723,11 @@ pub(crate) fn session_finished(
 }
 
 pub(crate) fn finish_completed(workspace: &str, record: &FinishRecord, cx: &mut App) {
-    if !cx
+    if cx
         .default_global::<Hooks>()
         .fired_finishes
-        .insert_new(record.id.clone())
+        .insert(record.id.clone(), ())
+        .is_some()
     {
         return;
     }
@@ -875,7 +811,7 @@ pub(crate) fn mr_merged(workspace: &str, repo: &str, project: &Project, number: 
     let hooks = cx.default_global::<Hooks>();
     hooks.bump_mr_max((project.host.clone(), project.path.clone()), number);
     let key = (project.host.clone(), project.path.clone(), number);
-    let known = match hooks.seen_mrs.get_mut(&key) {
+    let known = match hooks.seen_mrs.map.get_mut(&key) {
         Some(prev) if prev.merged() => return,
         Some(slot) => match std::mem::replace(slot, SeenMr::MergedOnly) {
             SeenMr::Full(mr) => Some(*mr),
@@ -946,8 +882,14 @@ fn observe_mrs(
 ) {
     let hooks = cx.default_global::<Hooks>();
     let can_detect_opened = match filter {
-        Some(MrFilter::Open) => !hooks.mr_primed.insert_new((repo.to_string(), false)),
-        Some(MrFilter::All) => !hooks.mr_primed.insert_new((repo.to_string(), true)),
+        Some(MrFilter::Open) => hooks
+            .mr_primed
+            .insert((repo.to_string(), false), ())
+            .is_some(),
+        Some(MrFilter::All) => hooks
+            .mr_primed
+            .insert((repo.to_string(), true), ())
+            .is_some(),
         _ => false,
     };
     let mut prev_max: HashMap<(String, String), u64> = HashMap::new();
@@ -958,7 +900,7 @@ fn observe_mrs(
         );
         prev_max
             .entry(proj.clone())
-            .or_insert_with(|| hooks.mr_max_seen.get(&proj).copied().unwrap_or(0));
+            .or_insert_with(|| hooks.mr_max_seen.map.get(&proj).copied().unwrap_or(0));
     }
     let mut opened = Vec::new();
     let mut merged = Vec::new();
@@ -1045,7 +987,7 @@ pub(crate) fn observe_pipelines(workspace: &str, repo: &str, list: &[Pipeline], 
                 p.ref_.clone(),
                 p.id,
             );
-            if hooks.fired_pipelines.insert_new(edge) {
+            if hooks.fired_pipelines.insert(edge, ()).is_none() {
                 to_fire.push(p.clone());
             }
         }
@@ -1096,18 +1038,17 @@ fn fire_pipeline_failed(workspace: String, repo: String, pipeline: Pipeline, cx:
                 "failedJobs": failed_jobs,
             }),
         );
-        cx.update(|cx| {
-            enqueue_matches(
-                core,
-                workspace,
-                Some(repo),
-                cwd,
-                "pipeline.failed",
-                matches,
-                Value::Object(map),
-                cx,
-            )
-        });
+        run_matches(
+            cx,
+            core,
+            workspace,
+            Some(repo),
+            cwd,
+            "pipeline.failed",
+            matches,
+            Value::Object(map),
+        )
+        .await;
     })
     .detach();
 }
@@ -1814,31 +1755,29 @@ run = ["fake-hook", "record", {:?}, "plain text line"]
         assert!(!cx.update(|cx| inbox::spend(cx, "sess-cap", Wake::Plugin, Mode::Full)));
     }
 
-    #[gpui::test]
-    fn concurrency_cap_limits_running_hooks_to_four_and_queues_rest(cx: &mut TestAppContext) {
-        let sb = Sandbox::new();
-        setup_fake_hook(&sb);
+    fn install_gate_hook(sb: &Sandbox) -> (PathBuf, PathBuf) {
+        setup_fake_hook(sb);
         let active_dir = sb.path("active");
         fs::create_dir_all(&active_dir).unwrap();
         let release = sb.path("release");
-        let _plugin = install_ready(
-            &sb,
+        install_ready(
+            sb,
             "gate-hook",
             &format!(
-                r#"detached = 2
-id = "gate-hook"
-name = "Gate Hook"
-
-[[hooks]]
-id = "gated"
-on = ["branch.created"]
-run = ["fake-hook", "gate", {:?}, {:?}]
-"#,
+                "detached = 2\nid = \"gate-hook\"\nname = \"Gate Hook\"\n\
+                 [[hooks]]\nid = \"gated\"\non = [\"branch.created\"]\nrun = [\"fake-hook\", \"gate\", {:?}, {:?}]\n",
                 active_dir.display().to_string(),
                 release.display().to_string()
             ),
             &[],
         );
+        (active_dir, release)
+    }
+
+    #[gpui::test]
+    fn concurrency_cap_limits_running_hooks_to_four_and_queues_rest(cx: &mut TestAppContext) {
+        let sb = Sandbox::new();
+        let (active_dir, release) = install_gate_hook(&sb);
         let Sandbox { dir: _dir, state } = sb;
         let state = Arc::new(state);
         cx.update(|cx| crate::init(state.clone(), cx));
@@ -1853,68 +1792,42 @@ run = ["fake-hook", "gate", {:?}, {:?}]
                 .unwrap_or(0)
         };
         wait_until(cx, |cx| {
-            active_count() == MAX_CONCURRENT && cx.global::<Hooks>().queue.len() == 2
-        });
-        cx.read(|cx| {
             let hooks = cx.global::<Hooks>();
-            assert_eq!(hooks.running, MAX_CONCURRENT);
-            assert_eq!(hooks.queue.len(), 2);
+            active_count() == MAX_CONCURRENT
+                && hooks.active.len() == MAX_CONCURRENT
+                && hooks.queue.len() == 2
         });
 
         fs::write(&release, "go").unwrap();
         wait_until(cx, |cx| {
+            let hooks = cx.global::<Hooks>();
             plugins::read_log(&state, &PluginScope::Global, "gate-hook")
                 .unwrap_or_default()
                 .len()
                 == 6
-                && cx.global::<Hooks>().running == 0
-        });
-        cx.read(|cx| {
-            let hooks = cx.global::<Hooks>();
-            assert!(hooks.queue.is_empty());
-            assert!(hooks.active.is_empty());
+                && hooks.active.is_empty()
+                && hooks.queue.is_empty()
         });
     }
 
     #[test]
     fn dedup_cap_map_evicts_oldest_entries() {
-        let mut map: CapMap<usize, ()> = CapMap::new(DEDUP_CAP);
+        let mut map: CapMap<usize, ()> = CapMap::default();
         for i in 0..(DEDUP_CAP + 25) {
-            assert!(map.insert_new(i));
+            assert!(map.insert(i, ()).is_none());
         }
-        assert_eq!(map.len(), DEDUP_CAP);
-        assert!(map.get(&0).is_none());
-        assert!(map.get(&24).is_none());
-        assert!(map.get(&25).is_some());
-        assert!(!map.insert_new(DEDUP_CAP + 24));
-        assert_eq!(map.len(), DEDUP_CAP);
+        assert_eq!(map.map.len(), DEDUP_CAP);
+        assert!(!map.map.contains_key(&0));
+        assert!(!map.map.contains_key(&24));
+        assert!(map.map.contains_key(&25));
+        assert!(map.insert(DEDUP_CAP + 24, ()).is_some());
+        assert_eq!(map.map.len(), DEDUP_CAP);
     }
 
     #[gpui::test]
     fn cancel_all_stops_running_hooks_and_clears_queue(cx: &mut TestAppContext) {
         let sb = Sandbox::new();
-        setup_fake_hook(&sb);
-        let active_dir = sb.path("active");
-        fs::create_dir_all(&active_dir).unwrap();
-        let release = sb.path("release");
-        let _plugin = install_ready(
-            &sb,
-            "gate-hook",
-            &format!(
-                r#"detached = 2
-id = "gate-hook"
-name = "Gate Hook"
-
-[[hooks]]
-id = "gated"
-on = ["branch.created"]
-run = ["fake-hook", "gate", {:?}, {:?}]
-"#,
-                active_dir.display().to_string(),
-                release.display().to_string()
-            ),
-            &[],
-        );
+        let (active_dir, _release) = install_gate_hook(&sb);
         let Sandbox { dir: _dir, state } = sb;
         let state = Arc::new(state);
         cx.update(|cx| crate::init(state.clone(), cx));
@@ -1933,11 +1846,10 @@ run = ["fake-hook", "gate", {:?}, {:?}]
         wait_until(cx, |cx| {
             let hooks = cx.global::<Hooks>();
             marker_pids().len() == MAX_CONCURRENT
-                && hooks.running == MAX_CONCURRENT
+                && hooks.active.len() == MAX_CONCURRENT
                 && hooks.queue.len() == 1
         });
         let pids = marker_pids();
-        assert_eq!(pids.len(), MAX_CONCURRENT);
         assert!(pids.iter().all(|&pid| detached_core::testutil::alive(pid)));
 
         let waits = cx.update(cancel_all);
@@ -1945,15 +1857,12 @@ run = ["fake-hook", "gate", {:?}, {:?}]
         cx.executor().allow_parking();
         cx.foreground_executor()
             .block_test(futures::future::join_all(waits));
-        wait_until(cx, |cx| {
-            cx.global::<Hooks>().running == 0
-                && pids.iter().all(|&pid| !detached_core::testutil::alive(pid))
+        wait_until(cx, |_| {
+            pids.iter().all(|&pid| !detached_core::testutil::alive(pid))
         });
         cx.read(|cx| {
             let hooks = cx.global::<Hooks>();
-            assert!(hooks.quitting);
-            assert!(hooks.queue.is_empty());
-            assert!(hooks.active.is_empty());
+            assert!(hooks.quitting && hooks.queue.is_empty() && hooks.active.is_empty());
         });
         assert_eq!(marker_pids().len(), MAX_CONCURRENT);
         assert!(

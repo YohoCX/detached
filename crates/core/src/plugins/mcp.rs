@@ -974,32 +974,25 @@ fn read_stdout(stdout: std::process::ChildStdout, pending: Waiters, dead: Arc<At
     let mut reason = "MCP server exited unexpectedly";
     loop {
         buf.clear();
-        match (&mut reader)
+        let Ok(n @ 1..) = (&mut reader)
             .take(super::MAX + 1)
             .read_until(b'\n', &mut buf)
+        else {
+            break;
+        };
+        if n as u64 > super::MAX {
+            reason = "MCP server response exceeded 8 MB";
+            break;
+        }
+        if let Ok(msg) = serde_json::from_str::<Value>(String::from_utf8_lossy(&buf).trim())
+            && msg.get("method").is_none()
+            && let Some(id) = msg.get("id").and_then(Value::as_u64)
+            && let Some(tx) = pending.lock().unwrap().remove(&id)
         {
-            Ok(0) | Err(_) => break,
-            Ok(n) if n as u64 > super::MAX => {
-                reason = "MCP server response exceeded 8 MB";
-                break;
-            }
-            Ok(_) => {
-                {
-                    let text = String::from_utf8_lossy(&buf);
-                    let trimmed = text.trim();
-                    if !trimmed.is_empty()
-                        && let Ok(msg) = serde_json::from_str::<Value>(trimmed)
-                        && msg.get("method").is_none()
-                        && let Some(id) = msg.get("id").and_then(Value::as_u64)
-                        && let Some(tx) = pending.lock().unwrap().remove(&id)
-                    {
-                        let _ = tx.send(Ok(msg));
-                    }
-                }
-                if buf.capacity() > 64 * 1024 {
-                    buf = Vec::new();
-                }
-            }
+            let _ = tx.send(Ok(msg));
+        }
+        if buf.capacity() > 64 * 1024 {
+            buf = Vec::new();
         }
     }
     dead.store(true, Ordering::SeqCst);
@@ -1454,48 +1447,25 @@ always_confirm = ["read_item"]
             .set_backoff_base(Duration::from_millis(10));
         let p = setup(&sb, "limits", "[mcp]\nrun = [\"fake-mcp\"]\n");
         let cancel = Cancel::default();
+        let call = |key: &str| call_tool(&sb.state, &p, "read_item", json!({"key": key}), &cancel);
+        let pid = || -> u32 {
+            call("pid").unwrap()["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
 
-        let pid1: u32 = call_tool(&sb.state, &p, "read_item", json!({"key": "pid"}), &cancel)
-            .unwrap()["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .parse()
-            .unwrap();
+        let pid1 = pid();
+        assert_eq!(
+            call("invalid_utf8").unwrap()["content"][0]["text"],
+            "bad:\u{FFFD}ok"
+        );
+        assert_eq!(pid(), pid1);
 
-        let lossy = call_tool(
-            &sb.state,
-            &p,
-            "read_item",
-            json!({"key": "invalid_utf8"}),
-            &cancel,
-        )
-        .unwrap();
-        assert_eq!(lossy["content"][0]["text"], "bad:\u{FFFD}ok");
-        let pid2: u32 = call_tool(&sb.state, &p, "read_item", json!({"key": "pid"}), &cancel)
-            .unwrap()["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .parse()
-            .unwrap();
-        assert_eq!(pid2, pid1);
-
-        let err = call_tool(
-            &sb.state,
-            &p,
-            "read_item",
-            json!({"key": "oversized"}),
-            &cancel,
-        )
-        .unwrap_err()
-        .to_string();
+        let err = call("oversized").unwrap_err().to_string();
         assert!(err.contains("8 MB"), "{err}");
         crate::testutil::eventually("oversized server stopped", || !crate::testutil::alive(pid1));
-        let pid3: u32 = call_tool(&sb.state, &p, "read_item", json!({"key": "pid"}), &cancel)
-            .unwrap()["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .parse()
-            .unwrap();
-        assert_ne!(pid3, pid1);
+        assert_ne!(pid(), pid1);
     }
 }

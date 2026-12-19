@@ -748,33 +748,29 @@ pub(crate) fn init(cx: &mut App) {
     cx.on_app_quit(|cx| {
         let mut waits = stop_all_schedules(cx);
         waits.extend(crate::hooks::cancel_all(cx));
-        let core = crate::core(cx).clone();
-        let plugins_done = if !cx.is_test() {
+        if !cx.is_test() {
+            let core = crate::core(cx).clone();
             let (stopped, done) = oneshot::channel();
-            std::thread::Builder::new()
+            if std::thread::Builder::new()
                 .name("plugin-shutdown".into())
                 .spawn(move || {
                     core.stop_plugins();
                     let _ = stopped.send(());
                 })
-                .ok()
-                .map(|_| done)
-        } else {
-            None
-        };
-        let deadline = (!waits.is_empty() || plugins_done.is_some())
-            .then(|| cx.background_executor().timer(QUIT_TIMEOUT));
+                .is_ok()
+            {
+                waits.push(done);
+            }
+        }
+        let deadline = (!waits.is_empty()).then(|| cx.background_executor().timer(QUIT_TIMEOUT));
         async move {
-            let Some(deadline) = deadline else {
-                return;
-            };
-            let work = async {
-                futures::future::join_all(waits).await;
-                if let Some(done) = plugins_done {
-                    let _ = done.await;
-                }
-            };
-            let _ = futures::future::select(std::pin::pin!(work), std::pin::pin!(deadline)).await;
+            if let Some(deadline) = deadline {
+                let _ = futures::future::select(
+                    std::pin::pin!(futures::future::join_all(waits)),
+                    std::pin::pin!(deadline),
+                )
+                .await;
+            }
         }
     })
     .detach();

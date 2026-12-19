@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::ChildStdin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -21,18 +21,9 @@ const STOP_GRACE: Duration = Duration::from_millis(200);
 type Key = (Scope, String);
 type Pending = Arc<Mutex<Option<HashMap<u64, mpsc::Sender<Result<Value>>>>>>;
 
+#[derive(Default)]
 pub(crate) struct Pool {
     daemons: Mutex<HashMap<Key, Arc<Daemon>>>,
-    timeout: RwLock<Duration>,
-}
-
-impl Default for Pool {
-    fn default() -> Self {
-        Self {
-            daemons: Default::default(),
-            timeout: RwLock::new(CALL_TIMEOUT),
-        }
-    }
 }
 
 impl Pool {
@@ -44,9 +35,21 @@ impl Pool {
         method: &str,
         params: Value,
     ) -> Result<Value> {
+        self.call_timed(state, plugin, cmd, method, params, CALL_TIMEOUT)
+    }
+
+    fn call_timed(
+        &self,
+        state: &AppState,
+        plugin: &Plugin,
+        cmd: Cmd<'_>,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value> {
         let key = (plugin.scope.clone(), plugin.manifest.id.clone());
         let daemon = self.ensure(state, plugin, cmd, &key)?;
-        match daemon.call(method, params, self.timeout()) {
+        match daemon.call(method, params, timeout) {
             Ok(v) => Ok(v),
             Err(e) => {
                 if !daemon.alive() {
@@ -76,15 +79,6 @@ impl Pool {
         for d in all {
             d.stop();
         }
-    }
-
-    fn timeout(&self) -> Duration {
-        *self.timeout.read().unwrap()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_timeout(&self, timeout: Duration) {
-        *self.timeout.write().unwrap() = timeout;
     }
 
     fn ensure(
@@ -238,15 +232,13 @@ impl Daemon {
 
     fn stop(&self) {
         self.dead.store(true, Ordering::SeqCst);
-        let stdin = self.stdin.lock().unwrap().take();
-        drop(stdin);
-        {
-            let proc = self.proc.lock().unwrap();
-            if proc.wait(STOP_GRACE).is_none() {
-                proc.kill();
-                let _ = proc.wait(STOP_GRACE);
-            }
+        let _ = self.stdin.lock().unwrap().take();
+        let proc = self.proc.lock().unwrap();
+        if proc.wait(STOP_GRACE).is_none() {
+            proc.kill();
+            let _ = proc.wait(STOP_GRACE);
         }
+        drop(proc);
         fail_all(&self.pending, "Plugin stopped");
     }
 }
@@ -393,26 +385,29 @@ mod tests {
         let sb = Sandbox::new();
         let plugin = install_fake_tracker(&sb, "hang");
         let pool = Pool::default();
-        pool.set_timeout(Duration::from_millis(200));
+        let pid = || {
+            pool.call(&sb.state, &plugin, Cmd::Tracker, "tracker/pid", json!({}))
+                .unwrap()["pid"]
+                .as_u64()
+                .unwrap() as u32
+        };
 
-        let pid1 = pool
-            .call(&sb.state, &plugin, Cmd::Tracker, "tracker/pid", json!({}))
-            .unwrap()["pid"]
-            .as_u64()
-            .unwrap() as u32;
-
+        let pid1 = pid();
         let err = pool
-            .call(&sb.state, &plugin, Cmd::Tracker, "tracker/hang", json!({}))
+            .call_timed(
+                &sb.state,
+                &plugin,
+                Cmd::Tracker,
+                "tracker/hang",
+                json!({}),
+                Duration::from_millis(200),
+            )
             .unwrap_err();
         assert!(err.to_string().contains("timed out"), "{err}");
         assert!(pool.daemons.lock().unwrap().is_empty());
         crate::testutil::eventually("timed-out tracker killed", || !crate::testutil::alive(pid1));
 
-        let pid2 = pool
-            .call(&sb.state, &plugin, Cmd::Tracker, "tracker/pid", json!({}))
-            .unwrap()["pid"]
-            .as_u64()
-            .unwrap() as u32;
+        let pid2 = pid();
         assert_ne!(pid2, pid1);
 
         pool.stop_all();
