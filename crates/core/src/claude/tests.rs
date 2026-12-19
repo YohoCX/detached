@@ -1,3 +1,4 @@
+use std::io::BufRead;
 use std::sync::mpsc::Receiver;
 #[cfg(unix)]
 use std::time::Instant;
