@@ -1150,15 +1150,12 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn smudged_blob_exceeding_max_size_is_stopped_before_reading_it_whole() {
+    fn smudged_blob_exceeding_max_size_is_refused_without_reading_it_whole() {
         let sb = Sandbox::new();
         let work = sb.clone_pair("work");
-        let marker = sb.path("smudge-finished");
-        let smudge = format!(
-            "sh -c \"dd if=/dev/zero bs=65536 count=400 2>/dev/null; touch '{}'\"",
-            marker.display()
-        );
-        sb.git(&work, &["config", "filter.huge.smudge", &smudge]);
+        // git buffers a filter's whole output itself; the cap keeps us from reading it all.
+        let smudge = "sh -c \"dd if=/dev/zero bs=65536 count=400 2>/dev/null\"";
+        sb.git(&work, &["config", "filter.huge.smudge", smudge]);
         sb.commit(&work, ".gitattributes", "*.big filter=huge\n", "attrs");
         sb.commit(&work, "ptr.big", "pointer\n", "ptr");
 
@@ -1172,6 +1169,5 @@ mod tests {
             image_bytes(&sb.state, &work, Some("HEAD"), "ptr.big").unwrap(),
             None
         );
-        assert!(!marker.exists());
     }
 }
