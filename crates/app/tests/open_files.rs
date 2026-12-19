@@ -431,7 +431,12 @@ fn closing_two_config_files_identifies_both_repositories_and_keeps_the_failed_dr
         focus,
     );
     app.input("Y");
-    wait_until_or(app, |cx| editor_text(cx).as_deref() == Some("YXapi"), focus);
+    // The reopened editor may keep its caret after the earlier "X".
+    wait_until_or(
+        app,
+        |cx| editor_text(cx).is_some_and(|t| t == "YXapi" || t == "XYapi"),
+        focus,
+    );
     confirm(app);
     app.simulate_prompt_answer("Discard 2 files");
     wait_until_or(

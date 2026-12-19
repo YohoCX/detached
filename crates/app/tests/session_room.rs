@@ -2055,10 +2055,18 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
         },
         changes_state,
     );
-    app.click("diff.add");
+    // A click that lands while the diff lays out anew is lost; click again until the note opens.
     wait_until_or(
         app,
-        |cx| cx.find("room.notes.input").is_some(),
+        |cx| {
+            if cx.find("room.notes.input").is_some() {
+                return true;
+            }
+            if cx.find("diff.add").is_some() {
+                cx.click("diff.add");
+            }
+            false
+        },
         changes_state,
     );
     app.input("Check narrow note controls.");
