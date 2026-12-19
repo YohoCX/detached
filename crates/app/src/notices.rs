@@ -13,7 +13,7 @@ use gpui_kit::{
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, SystemNotification, Task, Window, div, prelude::FluentBuilder, relative,
 };
-use kernel::activity::{Activity, Level, Notice, ToastAction, ToastSignal};
+use kernel::activity::{Activity, Level, Notice, NoticeTick, ToastAction, ToastSignal};
 use kernel::blocking;
 
 use crate::{actions, dock, sessions, shell};
@@ -25,18 +25,19 @@ use ui::{self, Icon, Signal, space, text, theme};
 pub struct Notices {
     notified: HashSet<u64>,
     focus: HashMap<u64, (FocusHandle, [Subscription; 2])>,
-    _subscriptions: [Subscription; 2],
+    _activity: Subscription,
 }
 
 impl Notices {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let activity = Activity::global(cx);
         Notices {
             notified: HashSet::new(),
             focus: HashMap::new(),
-            _subscriptions: [
-                cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
-                cx.observe(&Activity::notice_ticks(cx), |_, _, cx| cx.notify()),
-            ],
+            _activity: Subscription::join(
+                cx.observe(&activity, |_, _, cx| cx.notify()),
+                cx.subscribe(&activity, |_, _, _: &NoticeTick, cx| cx.notify()),
+            ),
         }
     }
 

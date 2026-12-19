@@ -174,7 +174,7 @@ impl Workspace {
             self.activate(self.local.clone(), cx);
         } else if self.wanted().as_ref() != Some(&id) {
             self.reveal = None;
-            crate::autofetch::cancel_except(&id, cx);
+            crate::autofetch::cancel(cx);
             self.to = Some(id);
             crate::invalidate::relist(cx);
         }
@@ -785,7 +785,7 @@ impl Workspace {
             if !id.workspace.is_empty() {
                 ui_state::set(CURRENT, &id.workspace, cx);
             }
-            crate::autofetch::cancel_except(&id.workspace, cx);
+            crate::autofetch::cancel(cx);
             self.local = id.clone();
         }
         let source = self
