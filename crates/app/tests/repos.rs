@@ -2767,7 +2767,18 @@ fn add_folder_menu_offers_knowledge_base_and_adds_read_only(cx: &mut TestAppCont
         assert!(o.directories && o.multiple && !o.files);
         Some(vec![kb_one])
     });
-    wait_until(cx, |cx| cx.workspace(|w, _| w.is_read_only(&docs)));
+    // The first folder makes a workspace and switches to it, which resets the dock.
+    let state = cx.update(|_, cx| kernel::core(cx).clone());
+    wait_until(cx, |cx| {
+        let made = api::get_settings(&state)
+            .workspaces
+            .first()
+            .map(|w| w.id.clone());
+        cx.workspace(|w, _| {
+            w.is_read_only(&docs) && Some(&w.scope().id().workspace) == made.as_ref()
+        })
+    });
+    settle(cx);
 
     open_repositories(cx);
     cx.click("sidebar.add");
