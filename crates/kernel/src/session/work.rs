@@ -151,7 +151,7 @@ impl Live {
     pub(super) fn begin(&self, prompt: String, scope: Option<Scope>, cx: &mut App) {
         self.session.update(cx, |s, cx| {
             s.worker_scope = scope;
-            s.items.push(Item::User(prompt.clone()));
+            s.push_item(Item::User(prompt.clone()));
             s.begin(detached_core::backend::Prompt::from(prompt).into(), cx);
         });
         inbox::changed(cx);

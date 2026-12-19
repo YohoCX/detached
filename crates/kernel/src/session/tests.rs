@@ -5673,3 +5673,104 @@ fn antigravity_turn_records_limit_share_and_thought_tokens(cx: &mut TestAppConte
         assert!((run.metrics.limit_share[0].percent - 9.0).abs() < 1e-6);
     });
 }
+
+#[test]
+fn record_distinguishes_text_deltas_from_structural_changes() {
+    let (mut items, mut whole, mut tools) = (Vec::new(), 0, HashMap::new());
+    // First text chunk pushes a new item.
+    assert_eq!(
+        record(&mut items, &mut whole, &mut tools, Update::Text(" ".into())),
+        ItemChange::Structural
+    );
+    // Whitespace-only tail transitioning to visible text is structural.
+    assert_eq!(
+        record(
+            &mut items,
+            &mut whole,
+            &mut tools,
+            Update::Text("hi".into())
+        ),
+        ItemChange::Structural
+    );
+    // Subsequent text deltas append without structural change.
+    assert_eq!(
+        record(
+            &mut items,
+            &mut whole,
+            &mut tools,
+            Update::Text(" there".into())
+        ),
+        ItemChange::LastDelta
+    );
+    assert_eq!(
+        record(
+            &mut items,
+            &mut whole,
+            &mut tools,
+            Update::Text(String::new())
+        ),
+        ItemChange::None
+    );
+    // Break closes the trailing item without mutating rows.
+    assert_eq!(
+        record(&mut items, &mut whole, &mut tools, Update::Break),
+        ItemChange::None
+    );
+    assert_eq!(
+        record(
+            &mut items,
+            &mut whole,
+            &mut tools,
+            Update::Thought("plan".into())
+        ),
+        ItemChange::Structural
+    );
+    assert_eq!(
+        record(
+            &mut items,
+            &mut whole,
+            &mut tools,
+            Update::Thought("ning".into())
+        ),
+        ItemChange::LastDelta
+    );
+    // Tool creation is structural; non-denied updates are not; flipping to denied is.
+    let tool = Tool {
+        id: "t1".into(),
+        status: Some("running".into()),
+        ..Tool::default()
+    };
+    assert_eq!(
+        record(
+            &mut items,
+            &mut whole,
+            &mut tools,
+            Update::Tool(Box::new(tool.clone()))
+        ),
+        ItemChange::Structural
+    );
+    assert_eq!(
+        record(
+            &mut items,
+            &mut whole,
+            &mut tools,
+            Update::Tool(Box::new(Tool {
+                status: Some("completed".into()),
+                ..tool.clone()
+            }))
+        ),
+        ItemChange::None
+    );
+    assert_eq!(
+        record(
+            &mut items,
+            &mut whole,
+            &mut tools,
+            Update::Tool(Box::new(Tool {
+                status: Some("denied".into()),
+                ..tool
+            }))
+        ),
+        ItemChange::Structural
+    );
+}

@@ -54,8 +54,11 @@ pub(crate) fn diagram(
 ) -> AnyElement {
     let source = node.data::<String>().cloned().unwrap_or_default();
     let dark = theme::is_dark(cx);
-    let drawn = this.upgrade().and_then(|m| m.read(cx).diagram(&source));
-    if drawn.as_ref().is_none_or(|d| d.0 != dark) {
+    let (ready, drawn) = this.upgrade().map_or((false, None), |m| {
+        let m = m.read(cx);
+        (m.is_mermaid_ready(&source), m.diagram(&source))
+    });
+    if ready && drawn.as_ref().is_none_or(|d| d.0 != dark) {
         let (this, source) = (this.clone(), source.clone());
         cx.defer(move |cx| {
             this.update(cx, |m, cx| m.draw_mermaid(source, dark, cx))

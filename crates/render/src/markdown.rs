@@ -80,9 +80,23 @@ pub struct MarkdownOptions {
 
 impl MarkdownOptions {
     pub fn prepare(&self, text: &str) -> (String, bool) {
-        let (out, wide, _) = prepare(text, &Prep::from(self));
-        (out, wide)
+        let p = prepare(text, &Prep::from(self), false);
+        (p.pieces.into_iter().next().unwrap_or_default(), p.wide)
     }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Def {
+    Link(String, String, Option<String>),
+    Footnote(String),
+}
+
+struct Prepared {
+    pieces: Vec<String>,
+    wide: bool,
+    links: Vec<String>,
+    defs: Vec<Def>,
+    mermaids: HashSet<String>,
 }
 
 #[derive(Clone)]
@@ -135,8 +149,11 @@ pub struct Markdown {
     want: UnboundedSender<String>,
     /// By source, with whether it was drawn dark.
     diagrams: HashMap<String, (bool, Diagram)>,
+    /// Closed mermaid block sources present in the current document.
+    mermaids: HashSet<String>,
     /// Draws under way, by source and appearance.
     drawing: HashSet<(String, bool)>,
+    defs: Vec<Def>,
     /// A file's side padding, which centers its column.
     pad: Pixels,
     /// A long text's pieces still to show, last first, and the length shown so far.
@@ -146,6 +163,10 @@ pub struct Markdown {
     pending: Option<SharedString>,
     _images: Task<()>,
     image_guards: Vec<Box<dyn Any>>,
+    #[cfg(test)]
+    reparses: usize,
+    #[cfg(test)]
+    mermaid_renders: usize,
 }
 
 impl Markdown {
@@ -176,7 +197,9 @@ impl Markdown {
             images: Arc::default(),
             want,
             diagrams: HashMap::new(),
+            mermaids: HashSet::new(),
             drawing: HashSet::new(),
+            defs: vec![],
             pad: doc::PAD_X,
             rest: vec![],
             fed: 0,
@@ -184,6 +207,10 @@ impl Markdown {
             pending: None,
             _images: images,
             image_guards: vec![],
+            #[cfg(test)]
+            reparses: 0,
+            #[cfg(test)]
+            mermaid_renders: 0,
         };
         md.set_text(text.into(), cx);
         md
@@ -200,19 +227,15 @@ impl Markdown {
         let prep = self.prep.clone();
         if text.len() < PIECE {
             self.preparing = None;
-            let (text, wide, links) = prepare(&text, &prep);
-            return self.show(vec![text], wide, links, cx);
+            return self.show(prepare(&text, &prep, false), cx);
         }
         let first = self.fed == 0;
-        let job = blocking::run(cx, move || {
-            let (text, wide, links) = prepare(&text, &prep);
-            (if first { pieces(text) } else { vec![text] }, wide, links)
-        });
+        let job = blocking::run(cx, move || prepare(&text, &prep, first));
         self.preparing = Some(cx.spawn(async move |this, cx| {
-            let (pieces, wide, links) = job.await;
+            let prepared = job.await;
             this.update(cx, |m, cx| {
                 m.preparing = None;
-                m.show(pieces, wide, links, cx);
+                m.show(prepared, cx);
                 if let Some(text) = m.pending.take() {
                     m.set_text(text, cx);
                 }
@@ -222,20 +245,24 @@ impl Markdown {
     }
 
     // Bound initial layout work (https://github.com/longbridge/gpui-kit/issues/3695).
-    fn show(
-        &mut self,
-        mut pieces: Vec<String>,
-        wide: bool,
-        links: Vec<String>,
-        cx: &mut Context<Self>,
-    ) {
-        let text = pieces.remove(0);
-        // A new reference definition can change blocks before the kit's incremental parse.
-        let reparse = self.mode == MarkdownMode::Chat && self.fed != 0 && text.contains("]:");
-        pieces.reverse();
-        (self.rest, self.fed) = (pieces, text.len());
-        self.wide = wide;
-        self.links = links;
+    fn show(&mut self, prepared: Prepared, cx: &mut Context<Self>) {
+        let mut iter = prepared.pieces.into_iter();
+        let text = iter.next().unwrap_or_default();
+        let mut rest: Vec<String> = iter.collect();
+        // A new or changed reference definition can change blocks before the kit's incremental parse.
+        let reparse =
+            self.mode == MarkdownMode::Chat && self.fed != 0 && prepared.defs != self.defs;
+        #[cfg(test)]
+        if reparse {
+            self.reparses += 1;
+        }
+        rest.reverse();
+        (self.rest, self.fed) = (rest, text.len());
+        self.wide = prepared.wide;
+        self.links = prepared.links;
+        self.defs = prepared.defs;
+        self.mermaids = prepared.mermaids;
+        self.diagrams.retain(|src, _| self.mermaids.contains(src));
         self.state.update(cx, |s, cx| {
             if reparse {
                 s.set_text("", cx);
@@ -302,13 +329,21 @@ impl Markdown {
         .detach();
     }
 
+    pub(crate) fn is_mermaid_ready(&self, source: &str) -> bool {
+        self.mermaids.contains(source)
+    }
+
     pub(crate) fn diagram(&self, source: &str) -> Option<(bool, Diagram)> {
         self.diagrams.get(source).cloned()
     }
 
     pub(crate) fn draw_mermaid(&mut self, source: String, dark: bool, cx: &mut Context<Self>) {
-        if !self.drawing.insert((source.clone(), dark)) {
+        if !self.mermaids.contains(&source) || !self.drawing.insert((source.clone(), dark)) {
             return;
+        }
+        #[cfg(test)]
+        {
+            self.mermaid_renders += 1;
         }
         let src = source.clone();
         let job = blocking::run(cx, move || mermaid::render(&src, dark));
@@ -316,8 +351,10 @@ impl Markdown {
             let diagram = job.await;
             this.update(cx, |m, cx| {
                 m.drawing.remove(&(source.clone(), dark));
-                m.diagrams.insert(source, (dark, diagram));
-                cx.notify();
+                if m.mermaids.contains(&source) {
+                    m.diagrams.insert(source, (dark, diagram));
+                    cx.notify();
+                }
             })
             .ok();
         })
@@ -549,9 +586,15 @@ const HIDDEN: &[&str] = &[
     "audio", "noembed", "noframes", "xmp",
 ];
 
-fn prepare(text: &str, prep: &Prep) -> (String, bool, Vec<String>) {
+fn prepare(text: &str, prep: &Prep, split: bool) -> Prepared {
     let Ok(root) = markdown::to_mdast(text, &ParseOptions::gfm()) else {
-        return (text.into(), false, vec![]);
+        return Prepared {
+            pieces: vec![text.into()],
+            wide: false,
+            links: vec![],
+            defs: vec![],
+            mermaids: HashSet::new(),
+        };
     };
     let mut code = vec![];
     let mut wide = false;
@@ -571,21 +614,32 @@ fn prepare(text: &str, prep: &Prep) -> (String, bool, Vec<String>) {
             at = range.end;
         }
         visible.push_str(&text[at..]);
-        return prepare(&visible, prep);
+        return prepare(&visible, prep, split);
     }
-    let mut defs = HashMap::new();
-    visit(&root, &mut |n| {
-        if let Node::Definition(d) = n {
-            defs.entry(d.identifier.clone()).or_insert(d.url.clone());
+    let mut defs_map = HashMap::new();
+    let mut defs = vec![];
+    visit(&root, &mut |n| match n {
+        Node::Definition(d) => {
+            defs_map
+                .entry(d.identifier.clone())
+                .or_insert(d.url.clone());
+            defs.push(Def::Link(
+                d.identifier.clone(),
+                d.url.clone(),
+                d.title.clone(),
+            ));
         }
+        Node::FootnoteDefinition(f) => defs.push(Def::Footnote(f.identifier.clone())),
+        _ => {}
     });
     let mut edits = vec![];
     let mut links = vec![];
+    let mut mermaids = HashSet::new();
     visit(&root, &mut |n| {
         match n {
             Node::Link(l) => links.push(l.url.clone()),
             Node::LinkReference(r) => {
-                if let Some(url) = defs.get(&r.identifier) {
+                if let Some(url) = defs_map.get(&r.identifier) {
                     links.push(url.clone());
                 }
             }
@@ -604,26 +658,81 @@ fn prepare(text: &str, prep: &Prep) -> (String, bool, Vec<String>) {
             Node::Html(h) if prep.escape_html => {
                 edits.push((span, escape_html(&h.value)));
             }
-            Node::Code(c) => edits.extend(fence(text, span, c.lang.as_deref())),
+            Node::Code(c) => {
+                if c.lang.as_deref() == Some("mermaid") && is_closed_fence(text, span.clone()) {
+                    mermaids.insert(c.value.clone());
+                }
+                edits.extend(fence(text, span, c.lang.as_deref()));
+            }
             Node::Image(i) => edits.extend(image_link(prep, &i.url, &i.alt, span)),
             Node::ImageReference(r) => {
-                let url = defs.get(&r.identifier);
+                let url = defs_map.get(&r.identifier);
                 edits.extend(url.and_then(|url| image_link(prep, url, &r.alt, span)));
             }
             _ => {}
         }
     });
-    edits.sort_by_key(|e: &(Range<usize>, String)| e.0.start);
-    let (mut out, mut at) = (String::with_capacity(text.len()), 0);
-    for (range, with) in edits {
-        if range.start < at {
-            continue;
+    let pieces = if edits.is_empty() {
+        if split && defs.is_empty() {
+            split_root(&root, text)
+        } else {
+            vec![text.to_string()]
         }
-        out.push_str(&text[at..range.start]);
-        out.push_str(&with);
-        at = range.end;
+    } else {
+        edits.sort_by_key(|e: &(Range<usize>, String)| e.0.start);
+        let (mut out, mut at) = (String::with_capacity(text.len()), 0);
+        for (range, with) in edits {
+            if range.start < at {
+                continue;
+            }
+            out.push_str(&text[at..range.start]);
+            out.push_str(&with);
+            at = range.end;
+        }
+        out.push_str(&text[at..]);
+        if split && defs.is_empty() {
+            pieces(out)
+        } else {
+            vec![out]
+        }
+    };
+    Prepared {
+        pieces,
+        wide,
+        links,
+        defs,
+        mermaids,
     }
-    (out + &text[at..], wide, links)
+}
+
+fn is_closed_fence(text: &str, span: Range<usize>) -> bool {
+    let block = &text[span.start..span.end];
+    let trimmed = block.strip_suffix('\n').unwrap_or(block);
+    let trimmed = trimmed.strip_suffix('\r').unwrap_or(trimmed);
+    let Some((first, rest)) = trimmed.split_once('\n') else {
+        return false;
+    };
+    let open = first.trim_start_matches([' ', '\t']);
+    let Some(fence @ (b'`' | b'~')) = open.bytes().next() else {
+        return false;
+    };
+    let open_len = open.bytes().take_while(|&b| b == fence).count();
+    if open_len < 3 {
+        return false;
+    }
+    let line_start = text[..span.start].rfind('\n').map_or(0, |i| i + 1);
+    let in_quote = text[line_start..span.start].contains('>');
+    let last = rest.rsplit_once('\n').map_or(rest, |(_, l)| l);
+    let close = if in_quote {
+        last.trim_start_matches([' ', '\t', '>'])
+    } else {
+        last.trim_start_matches([' ', '\t'])
+    };
+    let close_len = close.bytes().take_while(|&b| b == fence).count();
+    close_len >= open_len
+        && close[close_len..]
+            .bytes()
+            .all(|b| matches!(b, b' ' | b'\t' | b'\r'))
 }
 
 /// `HIDDEN` elements outside code, from their start tag to the end of their end tag.
@@ -663,6 +772,20 @@ fn hidden<'a>(text: &'a str, code: &'a [Range<usize>]) -> impl Iterator<Item = R
 /// About how much text the kit lays out in a frame.
 const PIECE: usize = 4 << 10;
 
+fn split_root(root: &Node, text: &str) -> Vec<String> {
+    let starts = root.children().into_iter().flatten();
+    let starts = starts.filter_map(|n| n.position().map(|p| p.start.offset));
+    let (mut pieces, mut at) = (vec![], 0);
+    for start in starts {
+        if start - at >= PIECE {
+            pieces.push(text[at..start].to_string());
+            at = start;
+        }
+    }
+    pieces.push(text[at..].to_string());
+    pieces
+}
+
 /// `text` cut before top-level blocks into pieces of about `PIECE` bytes, or whole when it has
 /// definitions, as the kit resolves references only within a piece.
 fn pieces(text: String) -> Vec<String> {
@@ -676,17 +799,7 @@ fn pieces(text: String) -> Vec<String> {
     if defs {
         return vec![text];
     }
-    let starts = root.children().into_iter().flatten();
-    let starts = starts.filter_map(|n| n.position().map(|p| p.start.offset));
-    let (mut pieces, mut at) = (vec![], 0);
-    for start in starts {
-        if start - at >= PIECE {
-            pieces.push(text[at..start].to_string());
-            at = start;
-        }
-    }
-    pieces.push(text[at..].to_string());
-    pieces
+    split_root(&root, &text)
 }
 
 fn visit(node: &Node, f: &mut impl FnMut(&Node)) {
@@ -1134,5 +1247,137 @@ mod tests {
                 None
             );
         });
+    }
+
+    #[test]
+    fn closed_mermaid_fence_detection() {
+        let open_cases = [
+            "```mermaid",
+            "```mermaid\n",
+            "```mermaid\ngraph TD; A-->B",
+            "```mermaid\ngraph TD; A-->B\n",
+            "```mermaid\ngraph TD; A-->B\n``",
+            "```mermaid\ngraph TD; A-->B\n~~~",
+            "```mermaid\ngraph TD; A-->B\n```extra",
+            "````mermaid\ngraph TD; A-->B\n```",
+        ];
+        for src in open_cases {
+            assert!(
+                !is_closed_fence(src, 0..src.len()),
+                "expected open: {src:?}"
+            );
+        }
+        let closed_cases = [
+            "```mermaid\ngraph TD; A-->B\n```",
+            "```mermaid\ngraph TD; A-->B\n```\n",
+            "```mermaid\r\ngraph TD; A-->B\r\n```\r\n",
+            "```mermaid\ngraph TD; A-->B\n```  ",
+            "~~~mermaid\ngraph TD; A-->B\n~~~~",
+            "```mermaid\n```",
+        ];
+        for src in closed_cases {
+            assert!(
+                is_closed_fence(src, 0..src.len()),
+                "expected closed: {src:?}"
+            );
+        }
+        let quoted = "> ```mermaid\n> graph TD; A-->B\n> ```";
+        assert!(is_closed_fence(quoted, 2..quoted.len()));
+        let listed = "- ```mermaid\n  graph TD; A-->B\n  ```";
+        assert!(is_closed_fence(listed, 2..listed.len()));
+    }
+
+    #[gpui_kit::test]
+    fn streaming_bracket_colon_in_code_or_prose_does_not_reparse(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let opts = agent_options(true);
+        let md = cx.new(|cx| Markdown::new("Start ", opts.clone(), cx));
+        let state = md.read_with(cx, |m, _| m.state.clone());
+
+        let non_defs = [
+            "Start \n```md\n[code]: https://example.com\n```\n",
+            "Start \n```md\n[code]: https://example.com\n```\nfoo[bar]: baz",
+            "Start \n```md\n[code]: https://example.com\n```\nfoo[bar]: baz\nmore text",
+            "See [Read][guide].\n\n",
+        ];
+        for step in non_defs {
+            md.update(cx, |m, cx| m.set_text(step, cx));
+        }
+        assert_eq!(md.read_with(cx, |m, _| m.reparses), 0);
+
+        let with_def = "See [Read][guide].\n\n[guide]: README.md";
+        md.update(cx, |m, cx| m.set_text(with_def, cx));
+        assert_eq!(md.read_with(cx, |m, _| m.reparses), 1);
+
+        let after_def = format!("{with_def}\n\nMore prose.");
+        let final_text = format!("{after_def} Still streaming.");
+        md.update(cx, |m, cx| m.set_text(after_def, cx));
+        md.update(cx, |m, cx| m.set_text(final_text.clone(), cx));
+        assert_eq!(md.read_with(cx, |m, _| m.reparses), 1);
+
+        cx.run_until_parked();
+        let expected = rendered(&opts.prepare(&final_text).0, cx);
+        assert_eq!(
+            state.read_with(cx, |s, _| s.rendered_text().as_str().to_owned()),
+            expected
+        );
+        assert_eq!(md.read_with(cx, |m, _| m.links().to_vec()), ["README.md"]);
+    }
+
+    #[gpui_kit::test]
+    fn mermaid_renders_only_when_fence_closes_and_prunes_changed_or_removed_blocks(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let opts = agent_options(true);
+        let md = cx.new(|cx| Markdown::new("```mermaid\ngraph TD;", opts, cx));
+        md.update(cx, |m, cx| {
+            assert!(!m.is_mermaid_ready("graph TD;"));
+            m.draw_mermaid("graph TD;".into(), false, cx);
+            m.set_text("```mermaid\ngraph TD;\nA-->B\n``", cx);
+            assert!(!m.is_mermaid_ready("graph TD;\nA-->B\n``"));
+            m.draw_mermaid("graph TD;\nA-->B\n``".into(), false, cx);
+        });
+        assert_eq!(md.read_with(cx, |m, _| m.mermaid_renders), 0);
+        assert!(md.read_with(cx, |m, _| m.diagrams.is_empty()));
+
+        let src = "graph TD;\nA-->B";
+        let closed = format!("```mermaid\n{src}\n```");
+        let mut updates = cx.notifications(&md);
+        md.update(cx, |m, cx| {
+            m.set_text(closed.clone(), cx);
+            assert!(m.is_mermaid_ready(src));
+            m.draw_mermaid(src.into(), false, cx);
+        });
+        while md.read_with(cx, |m, _| m.diagram(src).is_none()) {
+            cx.foreground_executor().block_test(updates.next()).unwrap();
+        }
+        assert_eq!(md.read_with(cx, |m, _| m.mermaid_renders), 1);
+        assert!(md.read_with(cx, |m, _| m.diagram(src).unwrap().1.is_ok()));
+
+        // Trailing text after the closed fence keeps the cached diagram without re-rendering.
+        md.update(cx, |m, cx| m.set_text(format!("{closed}\n\nDone."), cx));
+        assert_eq!(md.read_with(cx, |m, _| m.mermaid_renders), 1);
+        assert_eq!(md.read_with(cx, |m, _| m.diagrams.len()), 1);
+
+        // Changing the mermaid block drops the stale entry from the cache.
+        let src2 = "graph TD;\nA-->C";
+        let changed = format!("```mermaid\n{src2}\n```");
+        md.update(cx, |m, cx| {
+            m.set_text(changed, cx);
+            assert!(m.diagram(src).is_none());
+            assert!(m.diagrams.is_empty());
+            m.draw_mermaid(src2.into(), false, cx);
+        });
+        while md.read_with(cx, |m, _| m.diagram(src2).is_none()) {
+            cx.foreground_executor().block_test(updates.next()).unwrap();
+        }
+        assert_eq!(md.read_with(cx, |m, _| m.mermaid_renders), 2);
+        assert_eq!(md.read_with(cx, |m, _| m.diagrams.len()), 1);
+
+        // Removing the mermaid block drops its cached diagram.
+        md.update(cx, |m, cx| m.set_text("No diagram here.", cx));
+        assert!(md.read_with(cx, |m, _| m.diagrams.is_empty()));
     }
 }
