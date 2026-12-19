@@ -40,6 +40,8 @@ pub const BLOCK: &str = "plugins";
 /// The most a plugin's folder holds, and a command prints.
 const MAX: u64 = 8 << 20;
 const TICK: Duration = Duration::from_millis(50);
+pub const CMD_TIMEOUT: Duration = Duration::from_secs(60);
+const WORKTREE_CMD_TIMEOUT: Duration = Duration::from_secs(300);
 pub const MIN_POLL_SECS: u64 = 10;
 pub const MIN_SCHEDULE_SECS: u64 = 60;
 
@@ -1480,12 +1482,31 @@ pub fn has_enabled(settings: &crate::settings::Settings, ws: Option<&str>) -> bo
             .is_some_and(|m| m.values().any(|e| e.on))
 }
 
+fn cmd_timeout(cmd: Cmd<'_>) -> Duration {
+    match cmd {
+        Cmd::Install | Cmd::Teardown => WORKTREE_CMD_TIMEOUT,
+        _ => CMD_TIMEOUT,
+    }
+}
+
 pub fn execute(
     state: &AppState,
     p: &Plugin,
     cmd: Cmd<'_>,
     cwd: &Path,
     confirmed: Option<(&Path, &[OsString])>,
+    cancel: &Cancel,
+) -> Result<Output> {
+    execute_timed(state, p, cmd, cwd, confirmed, cmd_timeout(cmd), cancel)
+}
+
+fn execute_timed(
+    state: &AppState,
+    p: &Plugin,
+    cmd: Cmd<'_>,
+    cwd: &Path,
+    confirmed: Option<(&Path, &[OsString])>,
+    timeout: Duration,
     cancel: &Cancel,
 ) -> Result<Output> {
     let started = Instant::now();
@@ -1524,7 +1545,7 @@ pub fn execute(
             return Err(e);
         }
     };
-    let result = collect(process, None, None, cancel);
+    let result = collect(process, None, timeout, cancel);
     let ms = started.elapsed().as_millis();
     let r = redactions(&redact);
     match &result {
@@ -1578,7 +1599,7 @@ pub fn execute_hook(
         }
         Proc::spawn(&spec)
     })?;
-    collect(process, Some(stdin), Some(timeout), cancel)
+    collect(process, Some(stdin), timeout, cancel)
 }
 
 pub(super) fn format_argv(program: &Path, args: &[OsString]) -> String {
@@ -1590,13 +1611,13 @@ pub(super) fn format_argv(program: &Path, args: &[OsString]) -> String {
 
 /// Runs `spec` with stdin closed to its exit, or until `cancel`; past `MAX` of stdout it is ended.
 pub fn run(spec: &proc::Spec, cancel: &Cancel) -> Result<Output> {
-    collect(Proc::spawn(spec)?, None, None, cancel)
+    collect(Proc::spawn(spec)?, None, CMD_TIMEOUT, cancel)
 }
 
 fn collect(
     mut p: Proc,
     stdin: Option<Vec<u8>>,
-    timeout: Option<Duration>,
+    timeout: Duration,
     cancel: &Cancel,
 ) -> Result<Output> {
     match (stdin, p.stdin.take()) {
@@ -1614,13 +1635,13 @@ fn collect(
         let read = (&mut stdout).take(MAX + 1).read_to_end(&mut out);
         _ = tx.send(read.map(|_| out));
     });
-    let deadline = timeout.map(|d| Instant::now() + d);
+    let deadline = Instant::now() + timeout;
     let cancelled = || cancel.load(Ordering::SeqCst);
-    let timed_out = || deadline.is_some_and(|d| Instant::now() >= d);
+    let timed_out = || Instant::now() >= deadline;
     let read = loop {
         match rx.recv_timeout(TICK) {
             _ if cancelled() => break Err(Error::Cancelled),
-            _ if timed_out() => break Err(other("Plugin hook timed out")),
+            _ if timed_out() => break Err(other("Plugin command timed out")),
             Ok(read) => break read.map_err(Error::from),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break Err(other("No stdout")),
@@ -1641,7 +1662,7 @@ fn collect(
         }
         if timed_out() {
             p.kill();
-            return Err(other("Plugin hook timed out"));
+            return Err(other("Plugin command timed out"));
         }
         if let Some(status) = p.wait(TICK) {
             break status;
@@ -4455,5 +4476,40 @@ source = ["pg-dev", "env", "--values"]
             msg.contains("a: 8.0 MB") != msg.contains("b: 8.0 MB"),
             "{msg}"
         );
+    }
+
+    #[test]
+    fn execute_kills_command_past_timeout() {
+        let sb = sandbox();
+        let src = folder(
+            &sb,
+            "hang",
+            "[[tabs]]\nid = \"slow\"\ntitle = \"Slow\"\nsource = [\"pg-dev\", \"sleep\"]\n",
+        );
+        let p = ready(&sb, &src);
+        let pid_file = sb.path("bin/sleep.pid");
+        let _ = fs::remove_file(&pid_file);
+        let err = execute_timed(
+            &sb.state,
+            &p,
+            Cmd::Source("slow"),
+            sb.dir.path(),
+            None,
+            crate::testutil::scaled(Duration::from_millis(500)),
+            &Cancel::default(),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("timed out"), "{err}");
+        let pid: u32 = fs::read_to_string(&pid_file)
+            .expect("sleep.pid written before timeout")
+            .trim()
+            .parse()
+            .unwrap();
+        crate::testutil::eventually("timed-out plugin command killed", || {
+            !crate::testutil::alive(pid)
+        });
+        assert_eq!(cmd_timeout(Cmd::Source("slow")), CMD_TIMEOUT);
+        assert_eq!(cmd_timeout(Cmd::Install), WORKTREE_CMD_TIMEOUT);
+        assert_eq!(cmd_timeout(Cmd::Teardown), WORKTREE_CMD_TIMEOUT);
     }
 }

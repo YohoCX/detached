@@ -52,7 +52,7 @@ pub fn read(state: &AppState, scope: &Scope, id: &str) -> Result<String> {
     let lock = state.plugin_logs.get(&path);
     let _guard = lock.lock().unwrap();
     match fs::read(&path) {
-        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+        Ok(bytes) => Ok(String::from_utf8_lossy(trim_ring(&bytes, MAX_BYTES)).into_owned()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         Err(e) => Err(e.into()),
     }
@@ -135,7 +135,8 @@ fn append_ring(path: &Path, data: &[u8], max: usize) -> Result<()> {
         fs::create_dir_all(parent)?;
     }
     let existing = fs::metadata(path).map(|m| m.len() as usize).unwrap_or(0);
-    if existing.saturating_add(data.len()) <= max {
+    // Append in place up to 2x before compacting back to max.
+    if existing.saturating_add(data.len()) <= max.saturating_mul(2) {
         let mut file = OpenOptions::new().create(true).append(true).open(path)?;
         file.write_all(data)?;
         return Ok(());
@@ -193,6 +194,26 @@ mod tests {
         // Every retained line starts cleanly after a newline boundary.
         let first_line = content.lines().next().unwrap();
         assert!(first_line.starts_with("line-"), "first={first_line:?}");
+    }
+
+    #[test]
+    fn ring_appends_past_max_and_rotates_at_2x() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("rot.log");
+        let max = 1024;
+        let line = format!("{}\n", "a".repeat(63));
+
+        for _ in 0..24 {
+            append_ring(&file, line.as_bytes(), max).unwrap();
+        }
+        assert_eq!(fs::metadata(&file).unwrap().len() as usize, 24 * 64);
+
+        for _ in 0..9 {
+            append_ring(&file, line.as_bytes(), max).unwrap();
+        }
+        let len = fs::metadata(&file).unwrap().len() as usize;
+        assert!(len <= max, "len={len}");
+        assert!(len >= max - 64, "len={len}");
     }
 
     #[test]

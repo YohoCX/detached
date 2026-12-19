@@ -116,6 +116,7 @@ impl State {
     fn handle(&mut self, method: &str, params: &Value) -> Result<Value, String> {
         match method {
             "tracker/verify" => Ok(json!({ "ok": true, "user": self.user })),
+            "tracker/pid" => Ok(json!({ "pid": std::process::id() })),
             "tracker/projects" => Ok(json!({
                 "projects": [{
                     "key": self.prefix,
@@ -315,6 +316,11 @@ fn main() {
             continue;
         };
         let method = req["method"].as_str().unwrap_or("");
+        if method == "tracker/hang" {
+            loop {
+                std::thread::park();
+            }
+        }
         let params = req.get("params").cloned().unwrap_or(json!({}));
         let reply = match state.handle(method, &params) {
             Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
