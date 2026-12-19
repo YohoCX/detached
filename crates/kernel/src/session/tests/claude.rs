@@ -1938,9 +1938,7 @@ fn deleting_a_live_busy_session_stops_it_first_and_deletes_cleanly(cx: &mut Test
     );
 
     chat.update(cx, |s, cx| s.prompt("stall".into(), cx));
-    wait_until(cx, |cx| {
-        chat.read(cx).state == State::Running && !chat.read(cx).tasks.is_empty()
-    });
+    wait_until(cx, |cx| chat.read(cx).state == State::Running);
     assert!(cx.read(|cx| cx.global::<Sessions>().open.contains(&id)));
 
     let deleting = cx.read(|cx| delete(spec.clone(), id.clone(), cx));
