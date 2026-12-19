@@ -4,11 +4,13 @@ use std::time::Duration;
 use detached_core::adapters::CLAUDE;
 use detached_core::backend::{Kind, Mode, Setting, Spec, StopReason};
 use detached_core::host::Act;
+use detached_core::inbox::Store;
 use detached_core::testutil::claude;
 use detached_forge_fake::{Kind as Forge, Pipeline as Seeded, Project, Seed, Status};
 use gpui::TestAppContext;
 use serde_json::{Value, json};
 
+use super::store::ACTIVITY_DEBOUNCE;
 use super::*;
 use crate::session::tests::{Fixture, boot_on, turn};
 use crate::session::{Answer, Item};
