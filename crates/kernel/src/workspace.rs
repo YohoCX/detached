@@ -336,6 +336,13 @@ impl Workspace {
             .map_or(&[], |source| &source.sessions)
     }
 
+    pub(crate) fn local_sessions(&self) -> impl Iterator<Item = (&ScopeId, &Workset)> {
+        self.sources
+            .iter()
+            .filter(|(id, _)| id.is_local())
+            .flat_map(|(id, source)| source.sessions.iter().map(move |set| (id, set)))
+    }
+
     pub fn session_id(&self) -> &str {
         &self.source().session
     }

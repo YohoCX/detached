@@ -363,9 +363,14 @@ impl Overview {
                 return div().into_any_element();
             };
             if has_repos {
-                named.overlaps.get_or_insert_with(|| {
-                    Interest::view(workset::overlaps(cx, &named.session), cx)
-                });
+                let resource = workset::overlaps(cx, &named.session);
+                if named
+                    .overlaps
+                    .as_ref()
+                    .is_none_or(|i| i.resource() != &resource)
+                {
+                    named.overlaps = Some(Interest::shared_view(resource, cx));
+                }
             } else {
                 named.overlaps = None;
             }

@@ -1,10 +1,22 @@
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 
 use crate::env::Env;
 use crate::error::Result;
 use crate::git::git_dir;
 use crate::git::runner::{Kind, out};
 use crate::types::{CommitSummary, FileChange, InProgress, RepoStatus};
+
+const CACHE_CAP: usize = 512;
+
+static LAST_COMMITS: LazyLock<Mutex<HashMap<PathBuf, CommitSummary>>> =
+    LazyLock::new(Default::default);
+
+#[cfg(test)]
+thread_local! {
+    static LOG_SPAWNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// The fields `parse_commit` reads.
 const SUMMARY_FORMAT: &str = "--format=%H%x1f%s%x1f%an%x1f%ct";
@@ -29,6 +41,29 @@ pub fn commits(env: &Env, repo: &Path, args: &[&str]) -> Result<Vec<CommitSummar
     Ok(text.lines().filter_map(parse_commit).collect())
 }
 
+fn last_commit(env: &Env, repo: &Path, head: &str) -> Result<Option<CommitSummary>> {
+    if let Some(c) = LAST_COMMITS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(repo)
+        .filter(|c| c.sha == head)
+        .cloned()
+    {
+        return Ok(Some(c));
+    }
+    #[cfg(test)]
+    LOG_SPAWNS.with(|n| n.set(n.get() + 1));
+    let commit = commits(env, repo, &["-1", head])?.pop();
+    if let Some(c) = &commit {
+        let mut cache = LAST_COMMITS.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= CACHE_CAP && !cache.contains_key(repo) {
+            cache.clear();
+        }
+        cache.insert(repo.to_path_buf(), c.clone());
+    }
+    Ok(commit)
+}
+
 pub fn status(env: &Env, repo: &Path) -> Result<RepoStatus> {
     let args = [
         "status",
@@ -39,8 +74,8 @@ pub fn status(env: &Env, repo: &Path) -> Result<RepoStatus> {
         "--untracked-files=all",
     ];
     let mut st = parse_status(&out(env, repo, &args, Kind::Read)?);
-    if st.head.is_some() {
-        st.last_commit = commits(env, repo, &["-1"])?.pop();
+    if let Some(head) = &st.head {
+        st.last_commit = last_commit(env, repo, head)?;
     }
     let dir = git_dir(env, repo)?;
     st.in_progress = [
@@ -236,5 +271,32 @@ mod tests {
         let st = status(&sb.state.env(), &work).unwrap();
         assert_eq!((st.branch, st.upstream), (None, None));
         assert!(st.head.is_some());
+    }
+
+    #[test]
+    fn unchanged_head_reuses_cached_last_commit() {
+        let sb = Sandbox::new();
+        let work = sb.clone_pair("work");
+        let env = sb.state.env();
+
+        LOG_SPAWNS.with(|n| n.set(0));
+        let first = status(&env, &work).unwrap();
+        assert_eq!(LOG_SPAWNS.with(std::cell::Cell::get), 1);
+        assert!(first.last_commit.is_some());
+
+        std::fs::write(work.join("dirty.txt"), "x\n").unwrap();
+        let second = status(&env, &work).unwrap();
+        assert_eq!(LOG_SPAWNS.with(std::cell::Cell::get), 1);
+        assert_eq!(second.last_commit, first.last_commit);
+        assert_eq!(second.changes.len(), 1);
+
+        let head = sb.commit(&work, "next.txt", "y\n", "next commit");
+        let third = status(&env, &work).unwrap();
+        assert_eq!(LOG_SPAWNS.with(std::cell::Cell::get), 2);
+        assert_eq!(third.head.as_deref(), Some(head.as_str()));
+        assert_eq!(
+            third.last_commit.as_ref().map(|c| c.subject.as_str()),
+            Some("next commit")
+        );
     }
 }

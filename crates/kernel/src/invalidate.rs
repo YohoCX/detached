@@ -420,13 +420,29 @@ fn pass(cx: &mut App, all: bool) {
                 let w = workspace.read(cx);
                 let mut scopes = crate::remote::subscribed(cx);
                 scopes.insert(w.local_id().clone());
+                let mut seen = HashSet::new();
                 let mut repos = Vec::new();
+                let mut push = |scope: &ScopeId, path: &str| {
+                    let key: StatusKey = (scope.clone(), w.path_key_in(scope, path).to_owned());
+                    if (all || loaded.and_then(|l| l.get(&key)).is_none_or(|n| *n < away))
+                        && seen.insert(key)
+                    {
+                        repos.push((scope.clone(), path.to_owned()));
+                    }
+                };
                 for scope in scopes {
-                    repos.extend(w.listed_repos_in(&scope).filter_map(|repo| {
-                        let key = (scope.clone(), w.path_key_in(&scope, &repo.path).into());
-                        (all || loaded.and_then(|l| l.get(&key)).is_none_or(|n| *n < away))
-                            .then(|| (scope.clone(), repo.path.clone()))
-                    }));
+                    for repo in w.listed_repos_in(&scope) {
+                        push(&scope, &repo.path);
+                    }
+                }
+                for entry in interests(cx).filter(|entry| entry.scope.is_local()) {
+                    for path in &entry.paths {
+                        if let WatchPath::Repo(path) = path
+                            && Path::new(path).is_absolute()
+                        {
+                            push(&entry.scope, path);
+                        }
+                    }
                 }
                 repos
             });
@@ -480,7 +496,7 @@ pub fn activated(cx: &mut App) {
     pass(cx, false);
     resource::input(cx, Input::Activated);
     if cx.has_global::<Watch>() {
-        cx.global_mut::<Watch>().applied = None;
+        cx.global_mut::<Watch>().rearm = true;
         follow(cx);
     }
 }
@@ -685,6 +701,7 @@ impl Watched {
 struct Watch {
     watcher: Arc<Watcher>,
     applied: Option<Watched>,
+    rearm: bool,
     busy: bool,
     errors: HashSet<String>,
     _subscriptions: [Subscription; 4],
@@ -717,6 +734,7 @@ pub fn watch(cx: &mut App) {
     cx.set_global(Watch {
         watcher: Arc::new(watcher),
         applied: None,
+        rearm: false,
         busy: false,
         errors: HashSet::new(),
         _subscriptions: [workspace, projection, interests, dev_dirs],
@@ -732,8 +750,9 @@ pub fn watch(cx: &mut App) {
 
 /// Whether the watcher watches the workspace as it is now.
 pub fn watching(cx: &App) -> bool {
-    cx.try_global::<Watch>()
-        .is_some_and(|watch| !watch.busy && watch.applied.as_ref() == Some(&Watched::new(cx)))
+    cx.try_global::<Watch>().is_some_and(|watch| {
+        !watch.busy && !watch.rearm && watch.applied.as_ref() == Some(&Watched::new(cx))
+    })
 }
 
 fn follow(cx: &mut App) {
@@ -742,11 +761,12 @@ fn follow(cx: &mut App) {
     if watch.busy {
         return;
     }
-    if watch.applied.as_ref() == Some(&want) {
+    if !watch.rearm && watch.applied.as_ref() == Some(&want) {
         watches_ready(cx);
         return;
     }
     watch.busy = true;
+    watch.rearm = false;
     let watcher = watch.watcher.clone();
     let repos: Vec<_> = want.repos.values().cloned().collect();
     let paths: Vec<_> = want.worktrees.iter().cloned().collect();
@@ -756,10 +776,11 @@ fn follow(cx: &mut App) {
     crate::spawn(cx, async move |cx| {
         set.await;
         cx.update(|cx| {
+            let current = Watched::new(cx);
             let watch = cx.global_mut::<Watch>();
             watch.busy = false;
             let before = watch.applied.replace(want.clone());
-            if watching(cx) {
+            if want == current {
                 for path in &want.worktrees {
                     for target @ (scope, repo) in &want.targets[path] {
                         if before.as_ref().is_none_or(|b| {
@@ -1103,6 +1124,98 @@ mod tests {
         cx.foreground_executor().block_test(load);
         assert_eq!(run(cx, activated), 3, "a load while away counts as old");
         assert_eq!(run(cx, rescan), 4);
+    }
+
+    #[gpui::test]
+    fn activated_with_watcher_reloads_watched_status_once_and_does_not_reemit_file_events(
+        cx: &mut TestAppContext,
+    ) {
+        let sb = detached_core::git::testutil::Sandbox::new();
+        let path = sb.path("ws/a");
+        std::fs::create_dir_all(&path).unwrap();
+        sb.git(&path, &["init", "-q"]);
+        sb.commit(&path, "f", "base\n", "initial");
+        let file = path.join("f").display().to_string();
+        let wt = sb.path("wt").display().to_string();
+        sb.git(&path, &["worktree", "add", "-qb", "topic", &wt]);
+        let detached_core::git::testutil::Sandbox { dir: _dir, state } = sb;
+        state
+            .add_folder(None, path.parent().unwrap().display().to_string())
+            .unwrap();
+        cx.update(|cx| crate::init(Arc::new(state), cx));
+        wait_until(cx, |cx| {
+            !rescanning(cx) && cx.try_global::<Loaded>().is_some()
+        });
+        let (scope, repo) = cx.read(|cx| {
+            let w = Workspace::get(cx);
+            (w.scope().clone(), w.repos()[0].path.clone())
+        });
+        let (_repo_watch, _file_interest, file_res) = cx.update(|cx| {
+            watch(cx);
+            let repo_watch = hold(
+                scope.id().clone(),
+                [WatchPath::Repo(repo.clone()), WatchPath::Repo(wt.clone())].into(),
+                cx,
+            );
+            let r = resource::named(
+                cx,
+                scope,
+                "watch-file-test".into(),
+                crate::resource::Policy {
+                    fresh_for: None,
+                    poll: None,
+                },
+                vec![On::File(file)],
+                |_, _| Task::ready(Ok(())),
+            );
+            let held = crate::resource::Interest::new(r.clone(), cx);
+            (repo_watch, held, r)
+        });
+        wait_until(cx, |cx| {
+            watching(cx)
+                && !rescanning(cx)
+                && !status_loading(cx, &repo)
+                && !status_loading(cx, &wt)
+                && !file_res.read(cx).loading()
+        });
+        cx.run_until_parked();
+        let file_before = cx.read(|cx| file_res.read(cx).loads());
+        let status_loads = std::rc::Rc::new(RefCell::new(Vec::<String>::new()));
+        let seen_status = status_loads.clone();
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&Workspace::global(cx), move |_, e, _| {
+                if let crate::workspace::Event::Status(p) = e {
+                    seen_status.borrow_mut().push(p.clone());
+                }
+            })
+        });
+
+        cx.update(activated);
+        wait_until(cx, |cx| {
+            !rescanning(cx)
+                && watching(cx)
+                && !status_loading(cx, &repo)
+                && !status_loading(cx, &wt)
+        });
+        cx.run_until_parked();
+        assert!(status_loads.borrow().is_empty());
+        assert_eq!(cx.read(|cx| file_res.read(cx).loads()), file_before);
+
+        cx.update(deactivated);
+        cx.update(activated);
+        wait_until(cx, |cx| {
+            !rescanning(cx)
+                && watching(cx)
+                && !status_loading(cx, &repo)
+                && !status_loading(cx, &wt)
+        });
+        cx.run_until_parked();
+        let mut got = status_loads.borrow().clone();
+        got.sort();
+        let mut want = vec![repo, wt];
+        want.sort();
+        assert_eq!(got, want);
+        assert_eq!(cx.read(|cx| file_res.read(cx).loads()), file_before);
     }
 
     #[gpui::test]
