@@ -1,17 +1,16 @@
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use detached_core::error::{Error, Result};
+use detached_core::os;
 use detached_core::owner;
 use detached_core::store::Tiers;
-use plist::Value;
 use tempfile::NamedTempFile;
 
 const LABEL: &str = "com.w-devs.detached.host";
-const TEMPLATE: &[u8] = include_bytes!("../../../../packaging/com.w-devs.detached.host.plist");
 
 fn login_file() -> Result<PathBuf> {
     let home = std::env::home_dir().ok_or_else(|| Error::Other("No home directory.".into()))?;
@@ -24,6 +23,63 @@ pub fn starts_at_login() -> Result<bool> {
     Ok(login_file()?.try_exists()?)
 }
 
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn format_plist(exe: &str, config: &str, data: &str, cache: &str) -> String {
+    let (exe, config, data, cache) = (
+        xml_escape(exe),
+        xml_escape(config),
+        xml_escape(data),
+        xml_escape(cache),
+    );
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\">\n\
+         <dict>\n\
+         \t<key>Label</key>\n\
+         \t<string>{LABEL}</string>\n\
+         \t<key>AssociatedBundleIdentifiers</key>\n\
+         \t<string>com.w-devs.detached</string>\n\
+         \t<key>ProgramArguments</key>\n\
+         \t<array>\n\
+         \t\t<string>{exe}</string>\n\
+         \t\t<string>--host-service</string>\n\
+         \t</array>\n\
+         \t<key>RunAtLoad</key>\n\
+         \t<true/>\n\
+         \t<key>KeepAlive</key>\n\
+         \t<dict>\n\
+         \t\t<key>Crashed</key>\n\
+         \t\t<true/>\n\
+         \t</dict>\n\
+         \t<key>EnvironmentVariables</key>\n\
+         \t<dict>\n\
+         \t\t<key>DETACHED_CONFIG_DIR</key>\n\
+         \t\t<string>{config}</string>\n\
+         \t\t<key>DETACHED_DATA_DIR</key>\n\
+         \t\t<string>{data}</string>\n\
+         \t\t<key>DETACHED_CACHE_DIR</key>\n\
+         \t\t<string>{cache}</string>\n\
+         \t</dict>\n\
+         </dict>\n\
+         </plist>\n"
+    )
+}
+
 fn write_agent(file: &mut NamedTempFile, launcher: &Path, tiers: &Tiers) -> Result<()> {
     // The CLI on PATH can be a symlink into the bundle.
     let exe = launcher.canonicalize()?.with_file_name("detached");
@@ -33,32 +89,19 @@ fn write_agent(file: &mut NamedTempFile, launcher: &Path, tiers: &Tiers) -> Resu
             exe.display()
         )));
     }
-    let mut plist = Value::from_reader_xml(TEMPLATE).map_err(io::Error::other)?;
-    let dict = plist.as_dictionary_mut().expect("launch agent dictionary");
-    let args = dict
-        .get_mut("ProgramArguments")
-        .and_then(Value::as_array_mut)
-        .expect("host arguments");
-    let path = |p: &Path| -> Result<Value> {
+    let path = |p: &Path| -> Result<String> {
         std::path::absolute(p)?
             .to_str()
-            .map(Value::from)
+            .map(str::to_owned)
             .ok_or_else(|| Error::Other("launchd needs a UTF-8 path.".into()))
     };
-    args[0] = path(&exe)?;
-    dict.insert(
-        "EnvironmentVariables".into(),
-        Value::Dictionary(
-            [
-                ("DETACHED_CONFIG_DIR", path(&tiers.config)?),
-                ("DETACHED_DATA_DIR", path(&tiers.data)?),
-                ("DETACHED_CACHE_DIR", path(&tiers.cache)?),
-            ]
-            .into_iter()
-            .collect(),
-        ),
+    let xml = format_plist(
+        &path(&exe)?,
+        &path(&tiers.config)?,
+        &path(&tiers.data)?,
+        &path(&tiers.cache)?,
     );
-    plist.to_writer_xml(file).map_err(io::Error::other)?;
+    file.write_all(xml.as_bytes())?;
     Ok(())
 }
 
@@ -90,7 +133,7 @@ pub fn host(action: &str) -> Result<String> {
     manage(
         action,
         Path::new("/bin/launchctl"),
-        &format!("gui/{}", unsafe { libc::getuid() }),
+        &format!("gui/{}", os::uid()),
         &std::env::current_exe()?,
         &Tiers::detect()?,
     )
@@ -240,29 +283,44 @@ esac
         assert!(!login.exists());
 
         configure_login(&login, true, &exe, &tiers).unwrap();
-        let installed = Value::from_file(&login).unwrap();
+        let installed = fs::read_to_string(&login).unwrap();
         assert_eq!(
             installed,
-            Value::from_file(dir.join("loaded.plist")).unwrap()
+            fs::read_to_string(dir.join("loaded.plist")).unwrap()
         );
-        let job = installed.as_dictionary().unwrap();
-        assert_eq!(job["Label"].as_string(), Some(LABEL));
-        let args = job["ProgramArguments"].as_array().unwrap();
-        assert_eq!(args.len(), 2);
-        assert_eq!(args[0].as_string(), exe.to_str());
-        assert_eq!(args[1].as_string(), Some("--host-service"));
-        assert_eq!(job["RunAtLoad"].as_boolean(), Some(true));
-        assert_eq!(
-            job["KeepAlive"].as_dictionary().unwrap()["Crashed"].as_boolean(),
-            Some(true)
+        assert!(
+            Command::new("/usr/bin/plutil")
+                .args(["-lint", "-s"])
+                .arg(&login)
+                .status()
+                .unwrap()
+                .success()
         );
-        let vars = job["EnvironmentVariables"].as_dictionary().unwrap();
-        assert_eq!(
-            vars["DETACHED_CONFIG_DIR"].as_string(),
-            tiers.config.to_str()
-        );
-        assert_eq!(vars["DETACHED_DATA_DIR"].as_string(), tiers.data.to_str());
-        assert_eq!(vars["DETACHED_CACHE_DIR"].as_string(), tiers.cache.to_str());
+        let real_dir = dir.canonicalize().unwrap();
+        assert!(installed.contains(&format!("<key>Label</key>\n\t<string>{LABEL}</string>")));
+        assert!(installed.contains(
+            "<key>AssociatedBundleIdentifiers</key>\n\t<string>com.w-devs.detached</string>"
+        ));
+        assert!(installed.contains(&format!(
+            "<key>ProgramArguments</key>\n\t<array>\n\t\t<string>{}/Moved &amp; renamed.app/Contents/MacOS/detached</string>\n\t\t<string>--host-service</string>\n\t</array>",
+            real_dir.display()
+        )));
+        assert!(installed.contains("<key>RunAtLoad</key>\n\t<true/>"));
+        assert!(installed.contains(
+            "<key>KeepAlive</key>\n\t<dict>\n\t\t<key>Crashed</key>\n\t\t<true/>\n\t</dict>"
+        ));
+        assert!(installed.contains(&format!(
+            "<key>DETACHED_CONFIG_DIR</key>\n\t\t<string>{}/config &amp; settings</string>",
+            dir.display()
+        )));
+        assert!(installed.contains(&format!(
+            "<key>DETACHED_DATA_DIR</key>\n\t\t<string>{}/data</string>",
+            dir.display()
+        )));
+        assert!(installed.contains(&format!(
+            "<key>DETACHED_CACHE_DIR</key>\n\t\t<string>{}/cache</string>",
+            dir.display()
+        )));
 
         host("stop").unwrap();
         assert!(host("status").unwrap().contains("stopped"));
@@ -271,5 +329,13 @@ esac
             configure_login(&login, false, &exe, &tiers).unwrap();
         }
         assert!(!login.exists());
+    }
+
+    #[test]
+    fn xml_escape_escapes_special_characters() {
+        assert_eq!(
+            xml_escape(r#"a & b < c > d "e" 'f'"#),
+            "a &amp; b &lt; c &gt; d &quot;e&quot; &apos;f&apos;"
+        );
     }
 }

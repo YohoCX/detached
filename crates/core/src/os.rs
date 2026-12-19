@@ -7,10 +7,14 @@ use crate::error::Result;
 
 pub mod ports;
 mod process;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod sigterm;
 mod sleep;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod terminal_session;
 pub use process::{ProcessSampler, ProcessSnapshot, ProcessTree, ProcessUsage};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use sigterm::Sigterm;
 pub use sleep::{IdleSleepInhibitor, KeepAwake};
 
 /// Starts the child in its own process group, so `kill` takes its children too; on Windows also
@@ -249,6 +253,13 @@ pub fn reveal_path(path: &Path) -> Result<()> {
     }
     #[cfg(not(windows))]
     open_path(path.parent().unwrap_or(&path))
+}
+
+/// The current user's numeric id.
+#[cfg(unix)]
+pub fn uid() -> u32 {
+    // SAFETY: getuid cannot fail.
+    unsafe { libc::getuid() }
 }
 
 /// The machine's name: $HOSTNAME, else the system's host name without a `.local` suffix.
@@ -490,6 +501,16 @@ pub(crate) fn session_pids(sid: libc::pid_t) -> Vec<libc::pid_t> {
         .filter_map(|e| e.file_name().to_str()?.parse::<libc::pid_t>().ok());
     pids.filter(|&p| p > 0 && unsafe { libc::getsid(p) } == sid)
         .collect()
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) unsafe fn errno_ptr() -> *mut libc::c_int {
+    unsafe { libc::__errno_location() }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) unsafe fn errno_ptr() -> *mut libc::c_int {
+    unsafe { libc::__error() }
 }
 
 #[cfg(windows)]

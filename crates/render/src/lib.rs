@@ -8,4 +8,5 @@ pub use code::{CodeView, fence_language, language_for};
 pub use markdown::{
     ImageFetch, ImageLoader, ImagePolicy, LinkHandler, LinkMenuHandler, Markdown, MarkdownMode,
     MarkdownOptions, UrlResolver, data_image, has_scheme, is_markdown, is_secure_image, is_web,
+    percent_decode,
 };

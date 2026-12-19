@@ -11,9 +11,9 @@ use detached_core::git::files::{revision_file, slashed, working_file};
 use detached_core::os;
 use detached_core::state::AppState;
 use gpui_kit::{App, Image, Pixels, Point, Task, WeakEntity, Window};
-use percent_encoding::percent_decode_str;
 use render::{
     Markdown, MarkdownMode, MarkdownOptions, data_image, has_scheme, is_secure_image, is_web,
+    percent_decode,
 };
 use url::Url;
 
@@ -361,7 +361,7 @@ fn unsafe_windows_path(path: &Path) -> bool {
 }
 
 fn local_path(url: &str) -> Option<PathBuf> {
-    let bytes: Vec<_> = percent_decode_str(url).collect();
+    let bytes = percent_decode(url);
     if bytes.is_empty() || bytes.contains(&0) {
         return None;
     }
@@ -713,11 +713,11 @@ fn repo_path(url: &str, from: &str) -> Option<String> {
         return None;
     }
     let path = joined.path().strip_prefix('/')?;
-    let path = percent_decode_str(path).decode_utf8().ok()?;
-    let relative = Path::new(path.as_ref())
+    let path = String::from_utf8(percent_decode(path)).ok()?;
+    let relative = Path::new(&path)
         .components()
         .all(|part| matches!(part, Component::Normal(name) if name != ".git"));
-    (!path.is_empty() && !network_path(path.as_bytes()) && relative).then(|| path.into_owned())
+    (!path.is_empty() && !network_path(path.as_bytes()) && relative).then_some(path)
 }
 
 fn loose_path(url: &str, from: &Path) -> Option<PathBuf> {

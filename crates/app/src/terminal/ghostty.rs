@@ -934,18 +934,18 @@ impl Colors {
 
 pub(super) fn host_emulator(
     input: Input,
-    colors: std::sync::Arc<parking_lot::Mutex<Colors>>,
+    colors: std::sync::Arc<std::sync::Mutex<Colors>>,
 ) -> io::Result<pty::Emulator> {
-    let term = std::sync::Arc::new(parking_lot::Mutex::new(Term::new(Some(input), None)?));
+    let term = std::sync::Arc::new(std::sync::Mutex::new(Term::new(Some(input), None)?));
     let snapshots = term.clone();
     Ok(pty::Emulator {
         change: Box::new(move |change| {
-            let colors = *colors.lock();
-            let mut term = term.lock();
+            let colors = *super::lock(&colors);
+            let mut term = super::lock(&term);
             colors.apply(&mut term);
             term.apply(change, false);
         }),
-        snapshot: Some(Box::new(move || snapshots.lock().snapshot())),
+        snapshot: Some(Box::new(move || super::lock(&snapshots).snapshot())),
     })
 }
 

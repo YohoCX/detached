@@ -35,9 +35,9 @@ impl Req {
     }
 
     pub fn param(&self, name: &str) -> Option<String> {
-        form_urlencoded::parse(self.query.as_bytes())
+        parse_query(&self.query)
             .find(|(k, _)| k == name)
-            .map(|(_, v)| v.into_owned())
+            .map(|(_, v)| v)
     }
 }
 
@@ -71,9 +71,57 @@ impl Reply {
 }
 
 pub(crate) fn decode(s: &str) -> String {
-    percent_encoding::percent_decode_str(s)
-        .decode_utf8_lossy()
-        .into_owned()
+    String::from_utf8_lossy(&percent_decode(s.as_bytes())).into_owned()
+}
+
+fn percent_decode(bytes: &[u8]) -> Vec<u8> {
+    let hex = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    };
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn parse_query(query: &str) -> impl Iterator<Item = (String, String)> + '_ {
+    query.split('&').filter(|s| !s.is_empty()).map(|pair| {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        (decode(&k.replace('+', " ")), decode(&v.replace('+', " ")))
+    })
+}
+
+fn encode_form(s: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b' ' => out.push('+'),
+            b'*' | b'-' | b'.' | b'0'..=b'9' | b'A'..=b'Z' | b'_' | b'a'..=b'z' => {
+                out.push(b as char);
+            }
+            _ => {
+                out.push('%');
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 0x0f) as usize] as char);
+            }
+        }
+    }
+    out
 }
 
 /// The page of `items` that `req` asks for (`per_page`, default 20, and `page`), with GitLab's
@@ -96,10 +144,12 @@ pub(crate) fn paged(origin: &str, req: &Req, items: Vec<Value>, wrap: Option<&st
     if !req.path.starts_with("/ghe/") {
         r.headers.push(("X-Next-Page", next.unwrap_or_default()));
     } else if let Some(next) = next {
-        let query = form_urlencoded::Serializer::new(String::new())
-            .extend_pairs(form_urlencoded::parse(req.query.as_bytes()).filter(|(k, _)| k != "page"))
-            .append_pair("page", &next)
-            .finish();
+        let mut pairs: Vec<String> = parse_query(&req.query)
+            .filter(|(k, _)| k != "page")
+            .map(|(k, v)| format!("{}={}", encode_form(&k), encode_form(&v)))
+            .collect();
+        pairs.push(format!("page={next}"));
+        let query = pairs.join("&");
         r.headers.push((
             "Link",
             format!("<{origin}{}?{query}>; rel=\"next\"", req.path),
@@ -159,4 +209,43 @@ pub(crate) fn send(mut conn: &TcpStream, r: Reply) -> io::Result<()> {
     }
     conn.write_all(format!("{head}\r\n").as_bytes())?;
     conn.write_all(&body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_paths_and_form_queries() {
+        assert_eq!(decode("group%2Fapp+1"), "group/app+1");
+        assert_eq!(decode("caf%C3%A9%2%ZZ%%20"), "café%2%ZZ% ");
+
+        let req = Req::new(
+            "GET",
+            "/ghe/api?q=hello+world%2B1&&flag&page=1",
+            vec![],
+            Value::Null,
+        );
+        assert_eq!(req.param("q").as_deref(), Some("hello world+1"));
+        assert_eq!(req.param("flag").as_deref(), Some(""));
+        assert_eq!(req.param("page").as_deref(), Some("1"));
+        assert_eq!(req.param("missing"), None);
+    }
+
+    #[test]
+    fn paged_rebuilds_ghe_link_query_without_old_page() {
+        assert_eq!(encode_form("a b+c/d*-._"), "a+b%2Bc%2Fd*-._");
+        let req = Req::new(
+            "GET",
+            "/ghe/api/items?q=foo+bar&page=1&per_page=1",
+            vec![],
+            Value::Null,
+        );
+        let reply = paged("http://127.0.0.1:9", &req, vec![json!(1), json!(2)], None);
+        let link = reply.headers.iter().find(|(k, _)| *k == "Link").unwrap();
+        assert_eq!(
+            link.1,
+            "<http://127.0.0.1:9/ghe/api/items?q=foo+bar&per_page=1&page=2>; rel=\"next\""
+        );
+    }
 }

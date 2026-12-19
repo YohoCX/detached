@@ -115,7 +115,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> io::Result<ExitStatus> {
         if fd >= 0 {
             let b = 0u8;
             unsafe {
-                let err = errno_ptr();
+                let err = crate::os::errno_ptr();
                 let saved = *err;
                 libc::write(fd, (&raw const b).cast(), 1);
                 *err = saved;
@@ -252,16 +252,6 @@ fn run(mut args: impl Iterator<Item = OsString>) -> io::Result<ExitStatus> {
             }
         }
     }
-}
-
-#[cfg(target_os = "linux")]
-unsafe fn errno_ptr() -> *mut libc::c_int {
-    unsafe { libc::__errno_location() }
-}
-
-#[cfg(target_os = "macos")]
-unsafe fn errno_ptr() -> *mut libc::c_int {
-    unsafe { libc::__error() }
 }
 
 fn reap(agent: i32, status: &mut Option<ExitStatus>) -> io::Result<bool> {

@@ -102,9 +102,7 @@ fn main() {
         _ = detached_core::crash::install(&dir);
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let signals = service.then(|| {
-        async_signal::Signals::new([async_signal::Signal::Term]).unwrap_or_else(|e| fail(e))
-    });
+    let signals = service.then(|| detached_core::os::Sigterm::watch().unwrap_or_else(|e| fail(e)));
     let core = match AppState::boot() {
         Ok(s) => s,
         Err(e) => {
@@ -202,10 +200,18 @@ fn main() {
         }
         owner::sync_display(cx);
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if let Some(mut signals) = signals {
-            use futures::StreamExt;
+        if let Some(signals) = signals {
+            let (tx, rx) = futures::channel::oneshot::channel();
+            std::thread::Builder::new()
+                .name("sigterm".into())
+                .spawn(move || {
+                    if signals.wait().is_ok() {
+                        let _ = tx.send(());
+                    }
+                })
+                .unwrap_or_else(|e| fail(e));
             kernel::spawn(cx, async move |cx| {
-                if signals.next().await.is_some() {
+                if rx.await.is_ok() {
                     cx.update(|cx| cx.quit());
                 }
             })
