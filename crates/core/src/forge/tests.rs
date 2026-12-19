@@ -2067,3 +2067,54 @@ fn issue_comments_and_metadata_work_on_gitlab_and_github() {
     comment_issue(&t.sb.state, &t.repo, 4, "Fixed").unwrap();
     assert_eq!(t.fake.writes()[0].2, json!({"body": "Fixed"}));
 }
+
+#[test]
+fn done_cache_evicts_oldest_entries_past_cap() {
+    let cache = Cache::default();
+    let sample = |number: u64| MergeRequest {
+        provider: Provider::Gitlab,
+        number,
+        title: format!("MR {number}"),
+        description: String::new(),
+        state: MrState::Merged,
+        draft: false,
+        author: "ann".into(),
+        source_project: Project {
+            host: "gitlab.com".into(),
+            path: "g/app".into(),
+        },
+        source_branch: "feat".into(),
+        target_project: Project {
+            host: "gitlab.com".into(),
+            path: "g/app".into(),
+        },
+        target_branch: "main".into(),
+        base_sha: String::new(),
+        start_sha: String::new(),
+        head_sha: String::new(),
+        labels: vec![],
+        reviewers: vec![],
+        approved_by: vec![],
+        approved: false,
+        approvals_required: None,
+        has_conflicts: false,
+        blocking: None,
+        merge_methods: vec![],
+        can_delete_source_branch: false,
+        auto_merge: false,
+        pipeline: None,
+        web_url: String::new(),
+        project_url: String::new(),
+        updated: 0,
+    };
+    let mut done = cache.done.lock().unwrap();
+    for i in 0..(DONE_CAP + 5) {
+        done.insert(format!("k-{i}"), sample(i as u64));
+    }
+    assert_eq!(done.len(), DONE_CAP);
+    assert!(!done.contains_key("k-0"));
+    assert!(!done.contains_key("k-4"));
+    assert!(done.contains_key("k-5"));
+    assert!(done.remove("k-5").is_some());
+    assert!(!done.contains_key("k-5"));
+}

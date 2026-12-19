@@ -1,23 +1,25 @@
 //! Quick open: cached file lists per (repo, rev), ranked with nucleo.
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 
+use crate::capped::CapMap;
 use crate::env::Env;
 use crate::error::Result;
 use crate::git::files;
 use crate::types::FileMatch;
+
+const CAP: usize = 32;
 
 type Key = (String, Option<String>);
 
 /// File lists per (repo, rev), cleared per repo on every status refresh (after each operation and
 /// on focus).
 #[derive(Default)]
-pub struct Cache(Mutex<HashMap<Key, Arc<Vec<String>>>>);
+pub struct Cache(Mutex<CapMap<Key, Arc<Vec<String>>, CAP>>);
 
 impl Cache {
     pub fn paths(&self, env: &Env, repo: &str, rev: Option<&str>) -> Result<Arc<Vec<String>>> {
@@ -146,6 +148,29 @@ mod tests {
         assert!(!has_later());
         cache.invalidate(repo);
         assert!(has_later());
+    }
+
+    #[test]
+    fn cache_evicts_oldest_entries_past_cap() {
+        let cache = Cache::default();
+        {
+            let mut map = cache.0.lock().unwrap();
+            for i in 0..(CAP + 4) {
+                map.insert((format!("repo-{i}"), None), list(&["a.rs"]));
+            }
+            assert_eq!(map.len(), CAP);
+            assert!(!map.contains_key(&("repo-0".to_string(), None)));
+            assert!(!map.contains_key(&("repo-3".to_string(), None)));
+            assert!(map.contains_key(&("repo-4".to_string(), None)));
+        }
+        cache.invalidate("repo-4");
+        assert!(
+            !cache
+                .0
+                .lock()
+                .unwrap()
+                .contains_key(&("repo-4".to_string(), None))
+        );
     }
 
     #[test]

@@ -1,12 +1,12 @@
 //! Event hooks for consented plugins, observing kernel state transitions in desktop and headless modes.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use detached_core::capped::CapMap;
 use detached_core::council::record::{self as council_record, End as CouncilEnd, Gate};
 use detached_core::error::Error;
 use detached_core::host::Judged;
@@ -36,35 +36,6 @@ const LOG_TAIL_BYTES: usize = 4096;
 const MAX_FAILED_JOBS: usize = 10;
 const DETAIL_CAP: usize = 240;
 
-struct CapMap<K, V> {
-    map: HashMap<K, V>,
-    order: VecDeque<K>,
-}
-
-impl<K, V> Default for CapMap<K, V> {
-    fn default() -> Self {
-        Self {
-            map: HashMap::new(),
-            order: VecDeque::new(),
-        }
-    }
-}
-
-impl<K: Eq + Hash + Clone, V> CapMap<K, V> {
-    fn insert(&mut self, key: K, value: V) -> Option<V> {
-        if let Some(slot) = self.map.get_mut(&key) {
-            return Some(std::mem::replace(slot, value));
-        }
-        if self.map.len() >= DEDUP_CAP
-            && let Some(old) = self.order.pop_front()
-        {
-            self.map.remove(&old);
-        }
-        self.order.push_back(key.clone());
-        self.map.insert(key, value)
-    }
-}
-
 enum SeenMr {
     Full(Box<MergeRequest>),
     MergedOnly,
@@ -90,11 +61,11 @@ struct ActiveHook {
 
 #[derive(Default)]
 struct Hooks {
-    fired_pipelines: CapMap<(String, String, String, u64), ()>,
-    seen_mrs: CapMap<(String, String, u64), SeenMr>,
-    mr_primed: CapMap<(String, bool), ()>,
-    mr_max_seen: CapMap<(String, String), u64>,
-    fired_finishes: CapMap<String, ()>,
+    fired_pipelines: CapMap<(String, String, String, u64), (), DEDUP_CAP>,
+    seen_mrs: CapMap<(String, String, u64), SeenMr, DEDUP_CAP>,
+    mr_primed: CapMap<(String, bool), (), DEDUP_CAP>,
+    mr_max_seen: CapMap<(String, String), u64, DEDUP_CAP>,
+    fired_finishes: CapMap<String, (), DEDUP_CAP>,
     active: Vec<ActiveHook>,
     queue: VecDeque<(plugins::Scope, String, oneshot::Sender<Slot>)>,
     quitting: bool,
@@ -104,7 +75,6 @@ impl Hooks {
     fn bump_mr_max(&mut self, proj: (String, String), number: u64) {
         let max = self
             .mr_max_seen
-            .map
             .get(&proj)
             .copied()
             .unwrap_or(0)
@@ -834,7 +804,7 @@ pub(crate) fn mr_merged(workspace: &str, repo: &str, project: &Project, number: 
     let hooks = cx.default_global::<Hooks>();
     hooks.bump_mr_max((project.host.clone(), project.path.clone()), number);
     let key = (project.host.clone(), project.path.clone(), number);
-    let known = match hooks.seen_mrs.map.get_mut(&key) {
+    let known = match hooks.seen_mrs.get_mut(&key) {
         Some(prev) if prev.merged() => return,
         Some(slot) => match std::mem::replace(slot, SeenMr::MergedOnly) {
             SeenMr::Full(mr) => Some(*mr),
@@ -923,7 +893,7 @@ fn observe_mrs(
         );
         prev_max
             .entry(proj.clone())
-            .or_insert_with(|| hooks.mr_max_seen.map.get(&proj).copied().unwrap_or(0));
+            .or_insert_with(|| hooks.mr_max_seen.get(&proj).copied().unwrap_or(0));
     }
     let mut opened = Vec::new();
     let mut merged = Vec::new();
@@ -1913,16 +1883,16 @@ run = ["fake-hook", "record", {:?}, ""]
 
     #[test]
     fn dedup_cap_map_evicts_oldest_entries() {
-        let mut map: CapMap<usize, ()> = CapMap::default();
+        let mut map: CapMap<usize, (), DEDUP_CAP> = CapMap::default();
         for i in 0..(DEDUP_CAP + 25) {
             assert!(map.insert(i, ()).is_none());
         }
-        assert_eq!(map.map.len(), DEDUP_CAP);
-        assert!(!map.map.contains_key(&0));
-        assert!(!map.map.contains_key(&24));
-        assert!(map.map.contains_key(&25));
+        assert_eq!(map.len(), DEDUP_CAP);
+        assert!(!map.contains_key(&0));
+        assert!(!map.contains_key(&24));
+        assert!(map.contains_key(&25));
         assert!(map.insert(DEDUP_CAP + 24, ()).is_some());
-        assert_eq!(map.map.len(), DEDUP_CAP);
+        assert_eq!(map.len(), DEDUP_CAP);
     }
 
     #[gpui::test]

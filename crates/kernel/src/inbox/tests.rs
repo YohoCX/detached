@@ -1295,3 +1295,139 @@ fn a_woken_turn_failed_by_the_api_gives_its_wake_back_and_is_woken_again(cx: &mu
     settled(&[&a, &b], cx);
     assert_eq!((cx.read(|cx| woken(&b, cx)), cx.read(spent)), (2, 1));
 }
+
+#[gpui::test]
+fn mark_read_prunes_oldest_read_messages_past_100_and_never_prunes_unread(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    let read_total = detached_core::inbox::READ_CAP + 15;
+    let seed = cx.update(|cx| {
+        write(
+            cx,
+            move |saved| {
+                let inbox = Arc::make_mut(saved.inboxes.entry("chat-1".into()).or_default());
+                for i in 0..read_total {
+                    inbox.messages.push(Message {
+                        id: format!("r-{i}"),
+                        from: "worker".into(),
+                        text: "ok".into(),
+                        reply_to: None,
+                        read: false,
+                        read_bytes: 0,
+                        report: false,
+                        worker: None,
+                    });
+                }
+                for i in 0..5 {
+                    inbox.messages.push(Message {
+                        id: format!("u-{i}"),
+                        from: "worker".into(),
+                        text: "unread".into(),
+                        reply_to: None,
+                        read: false,
+                        read_bytes: 0,
+                        report: false,
+                        worker: None,
+                    });
+                }
+                Ok(true)
+            },
+            None,
+        )
+    });
+    finish(cx, seed).unwrap();
+
+    let reads: HashMap<String, usize> = (0..read_total).map(|i| (format!("r-{i}"), 2)).collect();
+    let done = cx.update(|cx| mark_read(cx, "chat-1".into(), reads));
+    finish(cx, done).unwrap();
+
+    let kept = inbox_of("chat-1", cx);
+    let read_ids: Vec<&str> = kept
+        .iter()
+        .filter(|m| m.read)
+        .map(|m| m.id.as_str())
+        .collect();
+    let unread_ids: Vec<&str> = kept
+        .iter()
+        .filter(|m| !m.read)
+        .map(|m| m.id.as_str())
+        .collect();
+    assert_eq!(read_ids.len(), detached_core::inbox::READ_CAP);
+    assert_eq!(read_ids.first().copied(), Some("r-15"));
+    assert_eq!(unread_ids, ["u-0", "u-1", "u-2", "u-3", "u-4"]);
+
+    let on_disk = Store::open(&cx.read(|cx| crate::core(cx).clone()))
+        .unwrap()
+        .load()
+        .unwrap();
+    assert_eq!(on_disk.inboxes["chat-1"].messages, kept);
+}
+
+#[gpui::test]
+fn record_activity_debounces_disk_writes_until_timer_fires(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    let started = cx.update(|cx| {
+        dispatch(
+            cx,
+            "w1".into(),
+            Dispatch {
+                conductor: "c1".into(),
+                checkout: "/repo".into(),
+                brief: "task".into(),
+                ..Dispatch::default()
+            },
+        )
+    });
+    finish(cx, started).unwrap();
+
+    let disk_title = |cx: &TestAppContext| {
+        Store::open(&cx.read(|cx| crate::core(cx).clone()))
+            .unwrap()
+            .load()
+            .unwrap()
+            .dispatches["w1"]
+            .activity
+            .as_ref()
+            .map(|a| a.title.clone())
+    };
+
+    let first = cx.update(|cx| record_activity(cx, "w1".into(), "step 1".into()));
+    finish(cx, first).unwrap();
+    assert_eq!(
+        cx.read(|cx| dispatch_info(cx, "w1")
+            .and_then(|d| d.activity)
+            .map(|a| a.title)),
+        Some("step 1".into())
+    );
+    assert_eq!(disk_title(cx), None);
+
+    cx.executor().advance_clock(ACTIVITY_DEBOUNCE / 2);
+    let second = cx.update(|cx| record_activity(cx, "w1".into(), "step 2".into()));
+    finish(cx, second).unwrap();
+    assert_eq!(
+        cx.read(|cx| dispatch_info(cx, "w1")
+            .and_then(|d| d.activity)
+            .map(|a| a.title)),
+        Some("step 2".into())
+    );
+    assert_eq!(disk_title(cx), None);
+
+    cx.executor().advance_clock(ACTIVITY_DEBOUNCE);
+    wait_until(cx, |cx| {
+        Store::open(crate::core(cx))
+            .unwrap()
+            .load()
+            .unwrap()
+            .dispatches["w1"]
+            .activity
+            .as_ref()
+            .is_some_and(|a| a.title == "step 2")
+    });
+
+    // A regular write saves any pending debounced activity immediately.
+    let third = cx.update(|cx| record_activity(cx, "w1".into(), "step 3".into()));
+    finish(cx, third).unwrap();
+    assert_eq!(disk_title(cx), Some("step 2".into()));
+    let regular = cx.update(|cx| action(cx, "c1", MessageAction::Wake(false)));
+    finish(cx, regular).unwrap();
+    assert_eq!(disk_title(cx), Some("step 3".into()));
+}

@@ -942,6 +942,8 @@ impl Run {
                             let launch = self.launch.clone();
                             let report = p.step.report.clone();
                             let dispatch = id.clone();
+                            let plan_id = self.id.clone();
+                            let store = self.store.clone();
                             let (guard, provider) = (guard.clone(), self.spec.provider);
                             blocking::run(cx, move || {
                                 check_recovery_policy(&core)?;
@@ -950,9 +952,21 @@ impl Run {
                                     &launch.owner,
                                     provider,
                                 )?)?;
-                                launch
-                                    .plan
-                                    .recover(&core, &launch.owner, &head, &dispatch, report)
+                                let recovered = launch.plan.recover(
+                                    &core,
+                                    &launch.owner,
+                                    &head,
+                                    &dispatch,
+                                    report,
+                                )?;
+                                if let Recovery::Rerun {
+                                    backup: Some(prefix),
+                                    ..
+                                } = &recovered
+                                {
+                                    let _ = store.record_plan_ref(&plan_id, prefix);
+                                }
+                                Ok::<_, Error>(recovered)
                             })
                         })
                         .await;

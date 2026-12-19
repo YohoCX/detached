@@ -134,7 +134,7 @@ pub fn issue(
     let src = source_key(source.as_ref());
     let res_key = format!("jira.issue\0{src}\0{key}");
     let on = vec![On::Jira, On::Plugins, On::JiraIssue(key.clone())];
-    resource::named(cx, scope, res_key, ISSUE_POLICY, on, move |scope, cx| {
+    resource::named_for_view(cx, scope, res_key, ISSUE_POLICY, on, move |scope, cx| {
         scope.jira_read(
             cx,
             JiraRead::IssueDetail {

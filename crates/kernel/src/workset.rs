@@ -155,7 +155,7 @@ fn mission_key(session: &str) -> String {
 pub fn mission(cx: &mut App, scope: Scope, session: &str) -> Entity<Resource<MissionView>> {
     let key = mission_key(session);
     let session = session.to_owned();
-    resource::named(
+    resource::named_for_view(
         cx,
         scope,
         key,
@@ -279,7 +279,7 @@ pub fn commits_ahead(cx: &mut App, repo: &str, base: &str) -> Entity<Resource<Ve
     let scope = Workspace::get(cx).scope().clone();
     let key = format!("session-commits\0{repo}\0{base}");
     let (repo, base) = (repo.to_owned(), base.to_owned());
-    resource::named(
+    resource::named_for_view(
         cx,
         scope,
         key,
@@ -318,7 +318,7 @@ pub fn compare_base(cx: &mut App, member: &Member) -> Entity<Resource<SessionBas
     let scope = Workspace::get(cx).scope().clone();
     let key = base_key(member);
     let member = member.clone();
-    resource::named(
+    resource::named_for_view(
         cx,
         scope,
         key,

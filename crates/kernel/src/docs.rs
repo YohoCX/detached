@@ -9,7 +9,7 @@ use crate::resource::{self, On, Policy, Resource};
 /// `repo`'s docs, reloaded when its status does.
 pub fn get(cx: &mut App, repo: &str) -> Entity<Resource<Docs>> {
     let repo = repo.to_string();
-    resource::get(cx, format!("docs:{repo}"), || {
+    resource::get_for_view(cx, format!("docs:{repo}"), || {
         let policy = Policy {
             fresh_for: Some(Duration::ZERO),
             poll: None,

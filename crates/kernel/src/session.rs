@@ -4571,7 +4571,7 @@ pub fn past_of(
     cx: &mut App,
 ) -> Entity<Resource<Vec<backend::Past>>> {
     let folder = folder.to_string();
-    resource::get(cx, format!("past:{}:{folder}", provider.id), || {
+    resource::get_for_view(cx, format!("past:{}:{folder}", provider.id), || {
         Resource::new(history_policy(), move |cx| {
             let core = crate::core(cx).clone();
             let spec = Spec::new(provider, &folder, backend::Kind::Chat);
@@ -4602,7 +4602,7 @@ pub fn past_in_workset(
     cx: &mut App,
 ) -> Entity<Resource<Vec<backend::Past>>> {
     let (workspace, session) = (workspace.to_string(), session.to_string());
-    resource::get(
+    resource::get_for_view(
         cx,
         format!("past:{}:{workspace}:{session}", provider.id),
         || {
@@ -4626,7 +4626,7 @@ pub fn archive_past(
     folders: Vec<String>,
     cx: &mut App,
 ) -> Entity<Resource<backend::History>> {
-    resource::get(
+    resource::get_for_view(
         cx,
         format!("archive:{}:{workspace}:{folders:?}", provider.id),
         || {
@@ -4728,13 +4728,19 @@ pub fn delete(spec: Spec, id: String, cx: &App) -> Task<Result<()>> {
             ));
         }
         let index = chat_index::index(&core);
+        let indexed_cwd = index.get(&id).and_then(|e| e.cwd.as_deref());
         let scratch = scratch
-            && index.get(&id).and_then(|e| e.cwd.as_deref()) == Some(spec.repo.as_str())
+            && indexed_cwd == Some(spec.repo.as_str())
             && !index.iter().any(|(other, e)| {
                 other != &id && e.owner.is_some() && e.cwd.as_deref() == Some(spec.repo.as_str())
             });
         backend_for(&core, spec.provider).delete(&core, &spec, &id)?;
         chat_index::deleted(&core, &id, provider)?;
+        let mut repos = vec![Path::new(&spec.repo)];
+        if let Some(cwd) = indexed_cwd {
+            repos.push(Path::new(cwd));
+        }
+        let _ = run_record::delete_chat_turns(&core, &id, &repos);
         if scratch {
             sessions::remove_chat_dir(&core, &spec.repo)?;
         }

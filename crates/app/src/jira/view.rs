@@ -1,8 +1,8 @@
 //! The Issues screen & dock app: search, keyboard-navigable issue list, Kanban board, and detail pane.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
+use detached_core::capped::CapMap;
 use detached_core::jira::DEFAULT_JQL;
 use detached_core::tracker::{Issue, Person, SearchPage, TrackerInfo, TrackerSource};
 use gpui_kit::base::{TestSupportExt, TestTextExt};
@@ -38,6 +38,8 @@ use crate::util::{ago, now};
 type DetailKey = (ScopeId, Option<TrackerSource>, String);
 type AvatarKey = (ScopeId, Option<TrackerSource>, String);
 
+const AVATAR_CAP: usize = 128;
+
 enum AvatarState {
     Loading,
     Ready(Arc<Image>),
@@ -66,7 +68,7 @@ pub struct JiraView {
     pub(super) detail: Option<(DetailKey, Interest<JiraIssueDetail>)>,
     description_md: Option<(String, Entity<Markdown>)>,
     comment_mds: Vec<(String, Entity<Markdown>)>,
-    avatars: HashMap<AvatarKey, AvatarState>,
+    avatars: CapMap<AvatarKey, AvatarState, AVATAR_CAP>,
     pub(super) board: BoardState,
     pub(super) focus: FocusHandle,
     in_overlay: bool,
@@ -127,7 +129,7 @@ impl JiraView {
             detail: None,
             description_md: None,
             comment_mds: Vec::new(),
-            avatars: HashMap::new(),
+            avatars: CapMap::default(),
             board,
             focus,
             in_overlay,
