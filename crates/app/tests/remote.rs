@@ -729,16 +729,19 @@ fn places_shows_down_host_workspaces_dimmed_and_connects_on_select(cx: &mut Test
     let served = Rc::new(RefCell::new(Vec::new()));
     let (tx, mut rx) = mpsc::unbounded();
     let _accept = host.update(|cx| {
+        let online = online.clone();
         let served = served.clone();
         kernel::spawn(cx, async move |cx| {
             while let Some(pipe) = rx.next().await {
-                served
-                    .borrow_mut()
-                    .push(cx.update(|cx| calls::serve_local(cx, pipe)));
+                if online.get() {
+                    served
+                        .borrow_mut()
+                        .push(cx.update(|cx| calls::serve_local(cx, pipe)));
+                }
             }
         })
     });
-    let remote = client.update(|_, cx| {
+    client.update(|_, cx| {
         let online = online.clone();
         let remote = Remote::connect(
             "studio-down".into(),
@@ -753,40 +756,94 @@ fn places_shows_down_host_workspaces_dimmed_and_connects_on_select(cx: &mut Test
             },
             cx,
         );
-        remote::register_host("Studio".into(), remote.clone(), cx);
-        remote
+        remote::register_host("Studio".into(), remote, cx);
     });
-    wait_until(&mut client, |app| {
-        app.update(|_, cx| {
-            remote.read(cx).state() == &LinkState::Online
-                && remote::hosts(cx)
-                    .iter()
-                    .any(|h| h.id == "studio-down" && h.workspaces.len() == 2)
+    // Switching workspaces replaces Studio's registered Remote; poll the active host link.
+    fn studio_state(cx: &mut VisualTestContext) -> Option<LinkState> {
+        cx.update(|_, cx| {
+            remote::hosts(cx)
+                .into_iter()
+                .find(|h| h.id == "studio-down")
+                .map(|h| h.state)
         })
-    });
+    }
+    #[track_caller]
+    fn wait_link(cx: &mut VisualTestContext, expected: LinkState) {
+        wait_until_or(
+            cx,
+            |cx| studio_state(cx) == Some(expected.clone()),
+            |cx| format!("waiting for {expected:?}, link={:?}", studio_state(cx)),
+        );
+    }
+    wait_until_or(
+        &mut client,
+        |app| {
+            app.update(|_, cx| {
+                remote::hosts(cx).iter().any(|h| {
+                    h.id == "studio-down" && h.state == LinkState::Online && h.workspaces.len() == 2
+                })
+            })
+        },
+        |cx| {
+            format!(
+                "waiting for Studio Online with 2 workspaces, link={:?}",
+                studio_state(cx)
+            )
+        },
+    );
 
     // Cross-machine filter finds Studio's Staging workspace directly from Local; "⋯" Rename targets Studio.
     client.press("secondary-o");
     client.input("Staging");
-    wait_until(&mut client, |cx| {
-        cx.find("places.machine.host.studio-down").is_some()
-            && label(cx, ("places.row", 0usize)).as_deref() == Some("Staging")
-    });
+    wait_until_or(
+        &mut client,
+        |cx| {
+            cx.find("places.machine.host.studio-down").is_some()
+                && label(cx, ("places.row", 0usize)).as_deref() == Some("Staging")
+        },
+        |cx| {
+            format!(
+                "waiting for Staging row, row0={:?}, link={:?}",
+                label(cx, ("places.row", 0usize)),
+                studio_state(cx)
+            )
+        },
+    );
     client.click(("places.more", 0usize));
     client.update(|w, cx| assert!(ui::menu::pick("Rename…", w, cx)));
-    wait_until(&mut client, |cx| cx.find("places.rename.input").is_some());
+    wait_until_or(
+        &mut client,
+        |cx| cx.find("places.rename.input").is_some(),
+        |cx| format!("waiting for rename input, link={:?}", studio_state(cx)),
+    );
     assert_eq!(
         client.find("places.rename.input").unwrap().value(),
         Some("Staging")
     );
     client.click("places.rename.cancel");
-    wait_until(&mut client, |cx| {
-        label(cx, ("places.row", 0usize)).as_deref() == Some("Staging")
-    });
+    wait_until_or(
+        &mut client,
+        |cx| label(cx, ("places.row", 0usize)).as_deref() == Some("Staging"),
+        |cx| {
+            format!(
+                "waiting for Staging row after cancel, row0={:?}, link={:?}",
+                label(cx, ("places.row", 0usize)),
+                studio_state(cx)
+            )
+        },
+    );
     client.press("enter");
-    wait_until(&mut client, |cx| {
-        cx.update(|_, cx| Workspace::get(cx).scope().id().workspace == second_ws)
-    });
+    wait_until_or(
+        &mut client,
+        |cx| cx.update(|_, cx| Workspace::get(cx).scope().id().workspace == second_ws),
+        |cx| {
+            format!(
+                "waiting for workspace {second_ws:?}, active={:?}, link={:?}",
+                cx.update(|_, cx| Workspace::get(cx).scope().id().clone()),
+                studio_state(cx)
+            )
+        },
+    );
     assert!(
         client.find("overview.page").is_some(),
         "workspace switch from Places lands on Overview"
@@ -794,18 +851,22 @@ fn places_shows_down_host_workspaces_dimmed_and_connects_on_select(cx: &mut Test
 
     // Switch back to Local, then take Studio down.
     client.update(|_, cx| remote::switch_to_local(cx));
-    wait_until(&mut client, |cx| {
-        cx.update(|_, cx| Workspace::get(cx).scope().id().is_local())
-    });
+    wait_until_or(
+        &mut client,
+        |cx| cx.update(|_, cx| Workspace::get(cx).scope().id().is_local()),
+        |cx| {
+            format!(
+                "waiting for local scope, active={:?}, link={:?}",
+                cx.update(|_, cx| Workspace::get(cx).scope().id().clone()),
+                studio_state(cx)
+            )
+        },
+    );
     online.set(false);
     served.borrow_mut().clear();
-    wait_until(&mut client, |cx| {
-        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Reconnecting)
-    });
+    wait_link(&mut client, LinkState::Reconnecting);
     client.executor().advance_clock(Duration::from_secs(30));
-    wait_until(&mut client, |cx| {
-        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Down)
-    });
+    wait_link(&mut client, LinkState::Down);
 
     // Offline host shows its last known workspaces dimmed; selecting one connects then switches.
     client.press("secondary-o");
@@ -850,9 +911,17 @@ fn places_shows_down_host_workspaces_dimmed_and_connects_on_select(cx: &mut Test
     client.press("enter");
     assert!(client.find("places").is_none());
     online.set(true);
-    wait_until(&mut client, |cx| {
-        cx.update(|_, cx| Workspace::get(cx).scope().id().workspace == second_ws)
-    });
+    wait_until_or(
+        &mut client,
+        |cx| cx.update(|_, cx| Workspace::get(cx).scope().id().workspace == second_ws),
+        |cx| {
+            format!(
+                "waiting for offline switch to {second_ws:?}, active={:?}, link={:?}",
+                cx.update(|_, cx| Workspace::get(cx).scope().id().clone()),
+                studio_state(cx)
+            )
+        },
+    );
     assert!(
         label(&mut client, "workspaces")
             .unwrap_or_default()
@@ -861,37 +930,55 @@ fn places_shows_down_host_workspaces_dimmed_and_connects_on_select(cx: &mut Test
 
     // If reconnecting an offline workspace fails back to Down, a later recovery does not hijack the window.
     client.update(|_, cx| remote::switch_to_local(cx));
-    wait_until(&mut client, |cx| {
-        cx.update(|_, cx| Workspace::get(cx).scope().id().is_local())
-    });
+    wait_until_or(
+        &mut client,
+        |cx| cx.update(|_, cx| Workspace::get(cx).scope().id().is_local()),
+        |cx| {
+            format!(
+                "waiting for local scope, active={:?}, link={:?}",
+                cx.update(|_, cx| Workspace::get(cx).scope().id().clone()),
+                studio_state(cx)
+            )
+        },
+    );
     online.set(false);
     served.borrow_mut().clear();
-    wait_until(&mut client, |cx| {
-        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Reconnecting)
-    });
+    wait_link(&mut client, LinkState::Reconnecting);
     client.executor().advance_clock(Duration::from_secs(30));
-    wait_until(&mut client, |cx| {
-        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Down)
-    });
+    wait_link(&mut client, LinkState::Down);
     client.press("secondary-o");
     client.press("down");
     client.press("down");
     client.press("enter");
     assert!(client.find("places").is_none());
     client.executor().advance_clock(Duration::from_secs(30));
-    wait_until(&mut client, |cx| {
-        cx.update(|_, cx| {
-            kernel::activity::Activity::global(cx)
-                .read(cx)
-                .message
-                .as_ref()
-                .is_some_and(|m| m.error && m.text.contains("Studio"))
-        })
-    });
+    wait_until_or(
+        &mut client,
+        |cx| {
+            cx.update(|_, cx| {
+                kernel::activity::Activity::global(cx)
+                    .read(cx)
+                    .message
+                    .as_ref()
+                    .is_some_and(|m| m.error && m.text.contains("Studio"))
+            })
+        },
+        |cx| {
+            let msg = cx.update(|_, cx| {
+                kernel::activity::Activity::global(cx)
+                    .read(cx)
+                    .message
+                    .as_ref()
+                    .map(|m| (m.error, m.text.clone()))
+            });
+            format!(
+                "waiting for Studio error, message={msg:?}, link={:?}",
+                studio_state(cx)
+            )
+        },
+    );
     online.set(true);
-    wait_until(&mut client, |cx| {
-        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
-    });
+    wait_link(&mut client, LinkState::Online);
     settle(&client);
     assert!(
         client.update(|_, cx| Workspace::get(cx).scope().id().is_local()),
