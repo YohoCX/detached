@@ -24,10 +24,7 @@ pub fn load(dir: &Path) -> Result<Vec<Account>> {
 
 fn store(dir: &Path, accounts: &[Account]) -> Result<()> {
     std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!("{FILE}.tmp"));
-    std::fs::write(&tmp, serde_json::to_vec_pretty(accounts)?)?;
-    std::fs::rename(tmp, dir.join(FILE))?;
-    Ok(())
+    crate::store::atomic(&dir.join(FILE), &serde_json::to_vec_pretty(accounts)?)
 }
 
 fn new_id() -> String {

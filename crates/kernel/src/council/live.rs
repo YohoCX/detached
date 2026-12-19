@@ -1143,6 +1143,11 @@ impl Council {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn clear_record(&mut self) {
+        self.record = None;
+    }
+
     /// Writes where the participant's transcript is.
     fn pointer(&mut self, name: &str, id: &str, cx: &mut Context<Self>) {
         let Some(p) = self.prepared.clone() else {
@@ -1152,7 +1157,7 @@ impl Council {
             p.record.dir.join("transcripts").join(name),
             format!("{id}\n"),
         );
-        blocking::run(cx, move || std::fs::write(file, text)).detach();
+        write_pointer(file, name.to_string(), text, cx);
     }
 
     fn record_turn(&mut self, i: usize, record: Option<TurnRecord>, cx: &mut Context<Self>) {
@@ -2476,4 +2481,24 @@ pub fn ended(end: &End) -> String {
         End::Failed { reason } => format!("failed: {reason}"),
         End::Interrupted => "interrupted".into(),
     }
+}
+
+pub(super) fn write_pointer(file: PathBuf, name: String, text: String, cx: &App) {
+    let write = blocking::run(cx, move || {
+        detached_core::store::atomic(&file, text.as_bytes())
+    });
+    crate::spawn(cx, async move |cx| {
+        if let Err(e) = write.await {
+            cx.update(|cx| {
+                crate::activity::Activity::global(cx).update(cx, |a, cx| {
+                    a.say(
+                        format!("Could not save {name}'s transcript pointer: {e}"),
+                        true,
+                        cx,
+                    )
+                });
+            });
+        }
+    })
+    .detach();
 }

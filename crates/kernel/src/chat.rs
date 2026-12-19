@@ -489,16 +489,29 @@ impl Chat {
         let copies: Vec<_> = (prompt.parts.iter().cloned())
             .zip(prompt.chips.iter().filter_map(|c| c.saved.clone()))
             .collect();
-        blocking::run(cx, move || {
+        let write = blocking::run(cx, move || {
             std::fs::create_dir_all(&dir)?;
             for (part, to) in copies {
                 match part {
-                    Part::Image { data, .. } => std::fs::write(to, data)?,
-                    Part::File { text: Some(t), .. } => std::fs::write(to, t)?,
-                    Part::File { path, .. } => std::fs::copy(path, to).map(drop)?,
+                    Part::Image { data, .. } => detached_core::store::atomic(&to, &data)?,
+                    Part::File { text: Some(t), .. } => {
+                        detached_core::store::atomic(&to, t.as_bytes())?
+                    }
+                    Part::File { path, .. } => {
+                        std::fs::copy(path, to)?;
+                    }
                 }
             }
-            std::io::Result::Ok(())
+            Ok::<_, Error>(())
+        });
+        crate::spawn(cx, async move |cx| {
+            if let Err(e) = write.await {
+                cx.update(|cx| {
+                    Activity::global(cx).update(cx, |a, cx| {
+                        a.say(format!("Could not save chat attachment: {e}"), true, cx)
+                    });
+                });
+            }
         })
         .detach();
     }
@@ -2074,5 +2087,41 @@ mod tests {
         assert_eq!(redirect.id, "scratch-1");
         assert!(!redirect.archived);
         wait_until(cx, |_| chat_index::index(&state)["scratch-1"].archived);
+    }
+
+    #[gpui::test]
+    fn failed_attachment_save_reports_status_error(cx: &mut TestAppContext) {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("api");
+        let missing = sb.path("missing.txt");
+        let state = Arc::new(sb.state);
+        let _dir = sb.dir;
+        cx.update(|cx| crate::init(state, cx));
+
+        let chat = cx.update(|cx| {
+            local(
+                "ws".into(),
+                MAIN.into(),
+                repo.display().to_string(),
+                0,
+                vec![],
+                cx,
+            )
+        });
+        let mut prompt = Prompt {
+            parts: vec![Part::File {
+                path: missing,
+                text: None,
+            }],
+            ..Prompt::default()
+        };
+        chat.read_with(cx, |c, cx| c.keep_attachments(&mut prompt, cx));
+        wait_until(cx, |cx| {
+            Activity::global(cx)
+                .read(cx)
+                .message
+                .as_ref()
+                .is_some_and(|m| m.error && m.text.contains("chat attachment"))
+        });
     }
 }

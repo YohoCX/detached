@@ -531,3 +531,56 @@ fn a_recheck_that_raises_the_finding_again_or_blocks_leaves_it_open(cx: &mut Tes
         git(&f, &["rev-parse", &check.branch])
     );
 }
+
+#[gpui::test]
+fn failed_fix_recording_deletes_the_branch_and_worktree(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    trust(&f);
+    mode(&f, "review", &["find", "verify"], &["f1"]);
+    role(&f, "f1", &format!("fake: {};{}", finding(1, LINE), done()));
+    role(
+        &f,
+        "verifier",
+        &format!("fake: {};{}", verdict("f1-1", "confirmed"), done()),
+    );
+    let p = start(&f, "review", cx);
+    ended(&p, cx);
+    let [repo, task, run] = ids(&p, cx);
+    let scope = cx.read(|cx| Scope::local(Workspace::get(cx).local_id().workspace.clone()));
+    let id = FindingRef::from([&*repo, &task, &run, "f1-1"]);
+    let (pv, brief) = wait(cx.read(|cx| scope.preview_fix(cx, id.clone())), cx).unwrap();
+
+    p.update(cx, |p, _| p.clear_record());
+    let action = FixAction::Start {
+        preview: Box::new(pv),
+        brief,
+    };
+    let err = wait(cx.read(|cx| scope.fix_action(cx, id, action)), cx).unwrap_err();
+    assert!(err.to_string().contains("unavailable"), "{err}");
+    assert!(
+        git(&f, &["branch", "--list", "detached-fix/*"])
+            .trim()
+            .is_empty(),
+        "failed Fix recording must not leave its branch behind"
+    );
+}
+
+#[gpui::test]
+fn failed_transcript_pointer_write_reports_status_error(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    let temp = tempfile::tempdir().unwrap();
+    let ok_path = temp.path().join("f1");
+    cx.update(|cx| live::write_pointer(ok_path.clone(), "f1".into(), "sess-1\n".into(), cx));
+    crate::wait_until(cx, |_| ok_path.exists());
+    assert_eq!(std::fs::read_to_string(&ok_path).unwrap(), "sess-1\n");
+
+    let missing = temp.path().join("missing").join("f1");
+    cx.update(|cx| live::write_pointer(missing, "f1".into(), "sess-1\n".into(), cx));
+    crate::wait_until(cx, |cx| {
+        crate::activity::Activity::global(cx)
+            .read(cx)
+            .message
+            .as_ref()
+            .is_some_and(|m| m.error && m.text.contains("transcript pointer"))
+    });
+}

@@ -766,9 +766,19 @@ pub fn revoke(state: &AppState, path: &str) -> Result<()> {
         .map(drop)
 }
 
-pub(crate) fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+pub(crate) fn parent_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+pub fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut tmp = tempfile::NamedTempFile::new_in(parent_dir(path))?;
     std::io::Write::write_all(&mut tmp, bytes)?;
+    persist_atomic(tmp, path)
+}
+
+pub(crate) fn persist_atomic(mut tmp: tempfile::NamedTempFile, path: &Path) -> Result<()> {
     // On Windows, replacing a file fails transiently while a reader or scanner holds it open.
     for delay in [5, 10, 20, 40, 80, 160, 160, 160] {
         match tmp.persist(path) {

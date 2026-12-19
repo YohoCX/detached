@@ -109,9 +109,9 @@ fn a_fix_branches_from_the_head_into_a_managed_worktree_that_untrusted_runs_cann
     for p in [&m.tree, &env] {
         assert!(denied.iter().any(|d| p.starts_with(d)), "{p:?}");
     }
+    let second = made(&sb, &repo, "f1-1").unwrap();
     assert_eq!(
-        made(&sb, &repo, "f1-1").unwrap().branch,
-        "detached-fix/run1/f1-1-2",
+        second.branch, "detached-fix/run1/f1-1-2",
         "a second Fix gets its own branch"
     );
     discard(&sb.state, [&repo, &m.tree], &Cancel::default(), &|_| {}).unwrap();
@@ -120,6 +120,36 @@ fn a_fix_branches_from_the_head_into_a_managed_worktree_that_untrusted_runs_cann
         sb.git(&repo, &["rev-parse", &format!("refs/heads/{}", m.branch)]),
         head,
         "discard keeps the branch"
+    );
+    abandon(
+        &sb.state,
+        [&repo, &second.tree],
+        &second.branch,
+        &Cancel::default(),
+        &|_| {},
+    )
+    .unwrap();
+    assert!(!second.tree.exists());
+    assert!(
+        sb.git(&repo, &["branch", "--list", &second.branch])
+            .is_empty(),
+        "abandon deletes the branch"
+    );
+    let unregistered = sb.path("unregistered");
+    fs::create_dir_all(&unregistered).unwrap();
+    assert!(
+        abandon(
+            &sb.state,
+            [&repo, &unregistered],
+            &m.branch,
+            &Cancel::default(),
+            &|_| {},
+        )
+        .is_err()
+    );
+    assert!(
+        sb.git(&repo, &["branch", "--list", &m.branch]).is_empty(),
+        "abandon still deletes the branch when discard fails"
     );
 }
 

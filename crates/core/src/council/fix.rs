@@ -150,10 +150,7 @@ pub fn make(
         // `create` keeps a worktree whose install failed: it goes, then the branch, so no Fix
         // the card cannot see is left behind.
         let tree = worktree::root(&core.data_dir, &main, &folder).join(&branch);
-        _ = discard(core, [repo, &tree], &Cancel::default(), &|_| {});
-        _ = locked(core, repo, || {
-            worktree::hookless(&env, repo, &["branch", "-D", &branch])
-        });
+        _ = abandon(core, [repo, &tree], &branch, &Cancel::default(), &|_| {});
     }
     made
 }
@@ -214,6 +211,22 @@ pub fn discard(
         worktree::remove(core, repo, tree, true, None, cancel, progress)?;
     }
     Ok(())
+}
+
+/// Removes an unrecorded Fix's worktree and deletes its branch.
+pub fn abandon(
+    core: &AppState,
+    [repo, tree]: [&Path; 2],
+    branch: &str,
+    cancel: &Cancel,
+    progress: Progress,
+) -> Result<()> {
+    crate::knowledge::require_writable(core, repo)?;
+    let removed = discard(core, [repo, tree], cancel, progress);
+    let deleted = locked(core, repo, || {
+        worktree::hookless(&core.env(), repo, &["branch", "-D", branch])
+    });
+    removed.and(deleted)
 }
 
 pub fn discard_reviewed(

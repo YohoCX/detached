@@ -266,7 +266,7 @@ async fn run_matches(
             plugin.manifest.id.clone(),
             hook.id.clone(),
         );
-        let _ = cx
+        let logged = cx
             .update(|cx| {
                 blocking::run(cx, move || {
                     plugins::log_hook_run(
@@ -284,6 +284,18 @@ async fn run_matches(
                 })
             })
             .await;
+        if let Err(e) = logged {
+            let plugin_id = plugin.manifest.id.clone();
+            cx.update(|cx| {
+                Activity::global(cx).update(cx, |a, cx| {
+                    a.say(
+                        format!("Could not write {plugin_id} hook log: {e}"),
+                        true,
+                        cx,
+                    )
+                });
+            });
+        }
         cx.update(|cx| match &plugin.scope {
             plugins::Scope::Global => invalidate::publish_local(cx, On::PluginLog),
             plugins::Scope::Workspace(ws) => {
@@ -379,8 +391,19 @@ fn route_inbox(
         item.session
     };
     let done = inbox::deliver_plugin(cx, plugin_id, target, item.text);
-    cx.spawn(async move |_| {
-        let _ = done.await;
+    let plugin_id = plugin_id.to_owned();
+    crate::spawn(cx, async move |cx| {
+        if let Err(e) = done.await {
+            cx.update(|cx| {
+                Activity::global(cx).update(cx, |a, cx| {
+                    a.say(
+                        format!("Plugin {plugin_id} inbox delivery failed: {e}"),
+                        true,
+                        cx,
+                    )
+                });
+            });
+        }
     })
     .detach();
     None
@@ -1595,5 +1618,83 @@ run = ["fake-hook", "record", {:?}, "plain text line"]
             assert!(cx.update(|cx| inbox::spend(cx, "sess-cap", Wake::Plugin, Mode::Full)));
         }
         assert!(!cx.update(|cx| inbox::spend(cx, "sess-cap", Wake::Plugin, Mode::Full)));
+    }
+
+    #[gpui::test]
+    fn failed_hook_inbox_delivery_reports_status_error(cx: &mut TestAppContext) {
+        let sb = Sandbox::new();
+        let Sandbox { dir: _dir, state } = sb;
+        let state = Arc::new(state);
+        // Block `messages.json` with a directory so inbox writes fail on every platform.
+        fs::create_dir_all(state.data_dir.join("messages.json")).unwrap();
+        cx.update(|cx| crate::init(state, cx));
+        wait_until(cx, |cx| Activity::global(cx).read(cx).message.is_some());
+
+        cx.update(|cx| {
+            let warn = route_inbox(
+                "",
+                None,
+                "ci-alert",
+                HookInbox {
+                    session: "sess-1".into(),
+                    text: "ping".into(),
+                },
+                cx,
+            );
+            assert!(warn.is_none());
+        });
+        wait_until(cx, |cx| {
+            Activity::global(cx)
+                .read(cx)
+                .message
+                .as_ref()
+                .is_some_and(|m| {
+                    m.error && m.text.contains("Plugin ci-alert inbox delivery failed")
+                })
+        });
+    }
+
+    #[gpui::test]
+    fn failed_hook_log_write_reports_status_error(cx: &mut TestAppContext) {
+        let sb = Sandbox::new();
+        setup_fake_hook(&sb);
+        let events_file = sb.path("log-fail-events.jsonl");
+        let _plugin = install_ready(
+            &sb,
+            "log-fail",
+            &format!(
+                r#"detached = 2
+id = "log-fail"
+name = "Log Fail"
+
+[[hooks]]
+id = "on-branch"
+on = ["branch.created"]
+run = ["fake-hook", "record", {:?}, ""]
+"#,
+                events_file.display().to_string()
+            ),
+            &[],
+        );
+        fs::create_dir_all(
+            sb.state
+                .cache_dir
+                .join("plugins")
+                .join("global")
+                .join("log-fail.log"),
+        )
+        .unwrap();
+        let Sandbox { dir: _dir, state } = sb;
+        cx.update(|cx| crate::init(Arc::new(state), cx));
+
+        cx.update(|cx| branch_created("", "/tmp/repo", "feat/x", "main", cx));
+        wait_until(cx, |cx| {
+            Activity::global(cx)
+                .read(cx)
+                .message
+                .as_ref()
+                .is_some_and(|m| m.error && m.text.contains("Could not write log-fail hook log"))
+        });
+        assert!(events_file.exists());
     }
 }

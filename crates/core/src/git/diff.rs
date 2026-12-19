@@ -450,21 +450,78 @@ pub fn save_text_in(
     save_text(path, text, base)
 }
 
+enum SaveTarget {
+    Atomic(Option<fs::Permissions>),
+    InPlace(std::path::PathBuf),
+}
+
+#[cfg(unix)]
+fn is_hardlinked(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.nlink() > 1
+}
+
+#[cfg(not(unix))]
+fn is_hardlinked(_: &fs::Metadata) -> bool {
+    false
+}
+
+fn write_atomic(path: &Path, bytes: &[u8], perms: Option<fs::Permissions>) -> Result<()> {
+    if perms.as_ref().is_some_and(fs::Permissions::readonly) {
+        return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
+    }
+    let mut tmp = match tempfile::NamedTempFile::new_in(crate::store::parent_dir(path)) {
+        Ok(tmp) => tmp,
+        Err(e) if perms.is_some() && e.kind() == std::io::ErrorKind::PermissionDenied => {
+            fs::write(path, bytes)?;
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    std::io::Write::write_all(&mut tmp, bytes)?;
+    if let Some(perms) = perms {
+        tmp.as_file().set_permissions(perms)?;
+    }
+    crate::store::persist_atomic(tmp, path)
+}
+
 pub fn save_text(path: &Path, text: &str, base: Option<Option<[u8; 32]>>) -> Result<TextWrite> {
     static SAVES: Mutex<()> = Mutex::new(());
     let _guard = SAVES.lock().unwrap_or_else(|e| e.into_inner());
     let refuse = |why: &str| Err(Error::Other(format!("not saved: {why}")));
-    let old = match fs::symlink_metadata(path) {
+    let (target, meta) = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_symlink() => match fs::metadata(path) {
+            Ok(m) if m.is_file() => (SaveTarget::InPlace(crate::os::canonical(path)?), Some(m)),
+            Ok(_) => return refuse("the path is not a regular file"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return refuse("the path is not a regular file");
+            }
+            Err(e) => return Err(e.into()),
+        },
         Ok(meta) if !meta.is_file() => return refuse("the path is not a regular file"),
-        Ok(meta) if base.is_some() && meta.len() > MAX_SIZE => {
+        Ok(meta) if is_hardlinked(&meta) => {
+            (SaveTarget::InPlace(crate::os::canonical(path)?), Some(meta))
+        }
+        Ok(meta) => {
+            let perms = meta.permissions();
+            (SaveTarget::Atomic(Some(perms)), Some(meta))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (SaveTarget::Atomic(None), None),
+        Err(e) => return Err(e.into()),
+    };
+    let read_path = match &target {
+        SaveTarget::InPlace(p) => p.as_path(),
+        SaveTarget::Atomic(_) => path,
+    };
+    let old = match meta {
+        Some(meta) if base.is_some() && meta.len() > MAX_SIZE => {
             return refuse("the file on disk is too large");
         }
-        Ok(_) => match String::from_utf8(fs::read(path)?) {
+        Some(_) => match String::from_utf8(fs::read(read_path)?) {
             Ok(old) if !old.as_bytes()[..old.len().min(8192)].contains(&0) => Some(old),
             _ => return refuse("the file on disk is not text"),
         },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e.into()),
+        None => None,
     };
     let out = format_text(old.as_deref().unwrap_or_default(), text);
     if let Some(base) = base {
@@ -475,7 +532,10 @@ pub fn save_text(path: &Path, text: &str, base: Option<Option<[u8; 32]>>) -> Res
             return Ok(TextWrite::Conflict(old));
         }
     }
-    fs::write(path, &out)?;
+    match target {
+        SaveTarget::InPlace(real) => fs::write(real, &out)?,
+        SaveTarget::Atomic(perms) => write_atomic(path, out.as_bytes(), perms)?,
+    }
     Ok(TextWrite::Saved(out))
 }
 
@@ -977,6 +1037,83 @@ mod tests {
         std::fs::write(&f, [0xff, 0xfe]).unwrap();
         assert!(write_text(&f, "x").is_err());
         assert_eq!(std::fs::read(&f).unwrap(), [0xff, 0xfe]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_text_keeps_permissions_and_hardlinks() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("script.sh");
+        fs::write(&file, "#!/bin/sh\necho old\n").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        let orig_ino = fs::metadata(&file).unwrap().ino();
+
+        let saved = save_text(&file, "#!/bin/sh\necho new", None).unwrap();
+        assert!(matches!(saved, TextWrite::Saved(t) if t == "#!/bin/sh\necho new\n"));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "#!/bin/sh\necho new\n");
+        assert_ne!(fs::metadata(&file).unwrap().ino(), orig_ino);
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+
+        let hard = dir.path().join("hard.sh");
+        fs::hard_link(&file, &hard).unwrap();
+        let ino = fs::metadata(&file).unwrap().ino();
+        save_text(&file, "#!/bin/sh\necho both", None).unwrap();
+        assert_eq!(fs::metadata(&file).unwrap().ino(), ino);
+        assert_eq!(fs::read_to_string(&hard).unwrap(), "#!/bin/sh\necho both\n");
+    }
+
+    #[test]
+    fn save_text_refuses_read_only_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ro.txt");
+        fs::write(&file, "old\n").unwrap();
+        let orig = fs::metadata(&file).unwrap().permissions();
+        let mut ro = orig.clone();
+        ro.set_readonly(true);
+        fs::set_permissions(&file, ro).unwrap();
+
+        let err = save_text(&file, "new", None).unwrap_err();
+        assert!(matches!(
+            err,
+            Error::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied
+        ));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "old\n");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+
+        fs::set_permissions(&file, orig).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_text_keeps_symlink_and_writes_target() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("real.txt");
+        let link = dir.path().join("link.txt");
+        fs::write(&target, "old\n").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o750)).unwrap();
+        symlink(&target, &link).unwrap();
+
+        let saved = save_text(&link, "new", None).unwrap();
+        assert!(matches!(saved, TextWrite::Saved(t) if t == "new\n"));
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read_link(&link).unwrap(), target);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new\n");
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o750
+        );
+
+        let broken = dir.path().join("broken.txt");
+        symlink(dir.path().join("missing.txt"), &broken).unwrap();
+        assert!(save_text(&broken, "new", None).is_err());
+        assert!(fs::symlink_metadata(&broken).unwrap().is_symlink());
     }
 
     #[test]

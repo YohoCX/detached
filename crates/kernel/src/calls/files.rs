@@ -235,6 +235,12 @@ pub(super) fn save(
                     if !files::working_file(root, &path) {
                         return Err(Error::Other("Invalid working-tree file path".into()));
                     }
+                    // Repo tabs display a symlink's target string, not its target file.
+                    if file.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+                        return Err(Error::Other(
+                            "not saved: the path is not a regular file".into(),
+                        ));
+                    }
                     diff::save_text_in(&core, &file, &text, base)
                 })?;
                 (file, Some(repo), result)
@@ -702,5 +708,40 @@ mod tests {
             })
         });
         cx.foreground_executor().block_test(task);
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn repo_save_refuses_symlinks_and_keeps_the_target_untouched(cx: &mut TestAppContext) {
+        use std::os::unix::fs::symlink;
+
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("repo");
+        let outside = sb.path("outside.txt");
+        fs::write(&outside, "original\n").unwrap();
+        let link = repo.join("link.txt");
+        symlink(&outside, &link).unwrap();
+        let Sandbox { dir: _dir, state } = sb;
+        cx.update(|cx| crate::init(Arc::new(state), cx));
+        cx.executor().allow_parking();
+
+        let scope = ScopeId::local("ws".into());
+        let task = cx.update(|cx| {
+            save(
+                FileSource::Repo {
+                    repo: repo.display().to_string(),
+                    rev: None,
+                    path: "link.txt".into(),
+                },
+                "overwritten".into(),
+                None,
+                &scope,
+                cx,
+            )
+        });
+        let err = cx.foreground_executor().block_test(task).err().unwrap();
+        assert!(err.to_string().contains("not a regular file"), "{err}");
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "original\n");
     }
 }

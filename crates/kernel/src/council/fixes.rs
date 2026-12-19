@@ -272,9 +272,10 @@ fn start(
                     let cleanup = cx
                         .update(|cx| {
                             blocking::run(cx, move || {
-                                fix::discard(
+                                fix::abandon(
                                     &core,
                                     [Path::new(&repo), &m.tree],
+                                    &m.branch,
                                     &Cancel::default(),
                                     &|_| {},
                                 )
