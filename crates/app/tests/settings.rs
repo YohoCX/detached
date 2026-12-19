@@ -282,6 +282,12 @@ fn file_nesting_rules_can_be_added_edited_and_removed(cx: &mut TestAppContext) {
                 .is_some_and(|kids| kids == &[".bundle.map", ".min.bundle"])
         })
     });
+    // The write's end clears the form; an Edit before it would be cleared too.
+    let idle = |cx: &mut VisualTestContext| {
+        cx.find("files.nesting.save")
+            .is_some_and(|e| e.disabled() != Some(true))
+    };
+    wait_until(cx, idle);
     cx.click(("files.nesting.edit", 0usize));
     cx.click("files.nesting.children");
     cx.press("secondary-a");
@@ -294,6 +300,7 @@ fn file_nesting_rules_can_be_added_edited_and_removed(cx: &mut TestAppContext) {
                 .is_some_and(|kids| kids == &[".map"])
         })
     });
+    wait_until(cx, idle);
     cx.click(("files.nesting.remove", 0usize));
     wait_until(cx, |cx| cx.settings(|s| s.file_nesting.is_empty()));
 }
