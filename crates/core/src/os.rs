@@ -33,6 +33,9 @@ pub fn group(cmd: &mut Command) -> &mut Command {
 /// Kills the group of `pid` started by `group`. `term` asks politely first, which lets git remove
 /// its lock files; Windows has no such signal for console processes.
 pub fn kill(pid: u32, term: bool) {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return;
+    }
     #[cfg(unix)]
     unsafe {
         libc::killpg(pid as i32, if term { libc::SIGTERM } else { libc::SIGKILL })
@@ -598,5 +601,18 @@ mod win {
         fn drop(&mut self) {
             unsafe { CloseHandle(self.0) };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kill_refuses_zero_and_overflow_pids() {
+        kill(0, true);
+        kill(0, false);
+        kill(u32::MAX, true);
+        kill(u32::MAX, false);
     }
 }

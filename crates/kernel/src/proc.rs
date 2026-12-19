@@ -14,7 +14,7 @@ use detached_core::processes::{self, Agents, Definition, Entry, Output, Run, gat
 use detached_core::state::AppState;
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
-use gpui::{App, AppContext, Context, Entity, Global, Subscription, Task};
+use gpui::{App, AppContext, AsyncApp, Context, Entity, Global, Subscription, Task};
 use serde::{Deserialize, Serialize};
 
 use crate::activity::{Activity, Level};
@@ -97,6 +97,10 @@ impl Proc {
     }
 
     fn on(&mut self, batch: Vec<Output>, cx: &mut Context<Self>) {
+        if batch.is_empty() {
+            return;
+        }
+        let mut status = false;
         for o in batch {
             match o {
                 Output::Line(l) => {
@@ -107,16 +111,23 @@ impl Proc {
                     self.log.push_back(l);
                 }
                 Output::Ready => {
+                    status = true;
                     self.ready = true;
                     self.ready_line = self.log.back().cloned();
                 }
                 Output::Exit(code) => {
+                    status = true;
                     self.state = State::Exited(code);
                     self.run = None;
                 }
             }
         }
-        changed(cx);
+        if status {
+            changed(cx);
+        } else {
+            notify_host(cx);
+            cx.notify();
+        }
     }
 }
 
@@ -125,17 +136,69 @@ struct Procs {
     local: Vec<Entity<Proc>>,
     mirrors: HashMap<ScopeId, Vec<Entity<Proc>>>,
     deleting: HashSet<(String, String)>,
+    closing: bool,
 }
 
 impl Global for Procs {}
 
+#[derive(Default)]
+struct HostProcs;
+
+impl Global for HostProcs {}
+
+fn notify_host(cx: &mut App) {
+    if cx.has_global::<HostProcs>() {
+        cx.global_mut::<HostProcs>();
+    }
+}
+
 fn changed(cx: &mut Context<Proc>) {
     cx.global_mut::<Procs>();
+    notify_host(cx);
     cx.notify();
 }
 
+pub fn init(cx: &mut App) {
+    cx.default_global::<Procs>();
+    cx.on_app_quit(|cx| {
+        let local = {
+            let procs = cx.default_global::<Procs>();
+            procs.closing = true;
+            std::mem::take(&mut procs.local)
+        };
+        let runs: Vec<Run> = local
+            .into_iter()
+            .filter_map(|p| {
+                p.update(cx, |p, _| {
+                    p.stops += 1;
+                    p._drain = None;
+                    p.run.take()
+                })
+            })
+            .collect();
+        let (done, wait) = oneshot::channel();
+        if !runs.is_empty() {
+            let _ = std::thread::Builder::new()
+                .name("process shutdown".into())
+                .spawn(move || {
+                    std::thread::scope(|s| {
+                        for run in runs {
+                            s.spawn(move || run.stop());
+                        }
+                    });
+                    let _ = done.send(());
+                });
+        }
+        async move {
+            let _ = wait.await;
+        }
+    })
+    .detach();
+}
+
 pub(crate) fn observe_host(cx: &mut App, mut wake: impl FnMut() + 'static) -> Subscription {
-    cx.observe_global::<Procs>(move |_| wake())
+    cx.default_global::<HostProcs>();
+    cx.observe_global::<HostProcs>(move |_| wake())
 }
 
 pub fn observe_runs<V: 'static>(cx: &mut Context<V>) -> Subscription {
@@ -249,6 +312,7 @@ fn entity(cx: &mut App, repo: &str, name: &str) -> Entity<Proc> {
     get(cx, repo, name).unwrap_or_else(|| {
         let p = cx.new(|_| Proc::new(repo.into(), name.into()));
         cx.default_global::<Procs>().local.push(p.clone());
+        notify_host(cx);
         p
     })
 }
@@ -306,7 +370,7 @@ pub(crate) fn project(scope: &ScopeId, views: Vec<RunView>, cx: &mut App) {
         .collect();
     let mut runs = Vec::with_capacity(views.len());
     let mut added = false;
-    let mut any_changed = false;
+    let mut any_status = false;
     for view in views {
         let key = (view.repo, view.name);
         let p = previous.remove(&key).unwrap_or_else(|| {
@@ -315,13 +379,12 @@ pub(crate) fn project(scope: &ScopeId, views: Vec<RunView>, cx: &mut App) {
         });
         let run = p.read(cx);
         let log_changed = run.log_revision != view.log_revision;
-        if log_changed
-            || run.state != view.state
+        let status_changed = run.state != view.state
             || run.ready != view.ready
             || run.ready_line != view.ready_line
-            || run.mirrored_running != Some(view.running)
-        {
-            any_changed = true;
+            || run.mirrored_running != Some(view.running);
+        if log_changed || status_changed {
+            any_status |= status_changed;
             p.update(cx, |run, cx| {
                 run.state = view.state;
                 run.ready = view.ready;
@@ -340,10 +403,16 @@ pub(crate) fn project(scope: &ScopeId, views: Vec<RunView>, cx: &mut App) {
         cx.default_global::<Procs>()
             .mirrors
             .insert(scope.clone(), runs);
-        for (repo, name) in previous.into_keys() {
+        for ((repo, name), p) in previous {
+            p.update(cx, |run, cx| {
+                if run.mirrored_running != Some(false) {
+                    run.mirrored_running = Some(false);
+                    cx.notify();
+                }
+            });
             refresh_log(scope, &repo, &name, cx);
         }
-    } else if any_changed {
+    } else if any_status {
         let _ = cx.default_global::<Procs>();
     }
 }
@@ -437,8 +506,8 @@ pub(crate) fn edit(cx: &mut App, scope: &ScopeId, repo: String, edit: Edit) -> T
                 return Task::ready(Err(Error::Other(format!("{name} is being deleted."))));
             }
             let stopped = get(cx, &repo, &name).map(|p| halt(cx, p));
-            let repo = repo.clone();
-            crate::spawn_or(
+            let scope = scope.clone();
+            return detached(
                 cx,
                 || Err(crate::app_closed()),
                 async move |cx| {
@@ -451,10 +520,19 @@ pub(crate) fn edit(cx: &mut App, scope: &ScopeId, repo: String, edit: Edit) -> T
                         })
                     });
                     let result = done.await;
-                    cx.update(|cx| cx.global_mut::<Procs>().deleting.remove(&key));
+                    cx.update(|cx| {
+                        let gone = result.is_ok().then(|| get(cx, &key.0, &key.1)).flatten();
+                        let procs = cx.global_mut::<Procs>();
+                        procs.deleting.remove(&key);
+                        if let Some(p) = gone {
+                            procs.local.retain(|e| e != &p);
+                        }
+                        notify_host(cx);
+                        crate::invalidate::process_definitions_changed(cx, &scope, &key.0);
+                    });
                     result
                 },
-            )
+            );
         }
     };
     let scope = scope.clone();
@@ -507,16 +585,17 @@ fn start_with(
         .unwrap_or_else(|| Workspace::get(cx).local_id().workspace.clone());
     p.update(cx, |p, _| p.workspace = ws);
     let since = p.read(cx).stops;
-    let check = agent.then(|| allowed(cx, repo, name));
+    if !agent {
+        return run(cx, &p, since, false, local_git, repo, name);
+    }
+    let check = allowed(cx, repo, name);
     let (repo, name) = (repo.to_string(), name.to_string());
     crate::spawn_or(
         cx,
         || Err(crate::app_closed()),
         async move |cx| {
-            if let Some(check) = check {
-                check.await?;
-            }
-            cx.update(|cx| run(cx, &p, since, agent, local_git, &repo, &name))
+            check.await?;
+            cx.update(|cx| run(cx, &p, since, true, local_git, &repo, &name))
                 .await
         },
     )
@@ -584,6 +663,20 @@ fn stopped(name: &str) -> Error {
     Error::Other(format!("{name} was stopped meanwhile."))
 }
 
+/// Runs `f` detached so dropping the caller's `Task` cannot skip cleanup.
+fn detached<R: 'static>(
+    cx: &App,
+    or: impl FnOnce() -> R + 'static,
+    f: impl AsyncFnOnce(&mut AsyncApp) -> R + 'static,
+) -> Task<R> {
+    let (tx, rx) = oneshot::channel();
+    crate::spawn(cx, async move |cx| {
+        let _ = tx.send(f(cx).await);
+    })
+    .detach();
+    cx.spawn(async move |_| rx.await.unwrap_or_else(|_| or()))
+}
+
 /// Spawns the run, unless a stop came since `since` or a run is still there or stopping. For an
 /// `agent` the definition it launches must still let agents.
 fn run(
@@ -595,13 +688,13 @@ fn run(
     repo: &str,
     name: &str,
 ) -> Task<Result<()>> {
-    let deleting = cx
-        .global::<Procs>()
-        .deleting
-        .contains(&(repo.into(), name.into()));
+    let procs = cx.global::<Procs>();
     let refused = match p.read(cx) {
+        _ if procs.closing => Some(crate::app_closed()),
         p if p.stops != since => Some(stopped(name)),
-        _ if deleting => Some(Error::Other(format!("{name} is being deleted."))),
+        _ if procs.deleting.contains(&(repo.into(), name.into())) => {
+            Some(Error::Other(format!("{name} is being deleted.")))
+        }
         p if p.busy > 0 || p.running() => {
             Some(Error::Other(format!("{name} is running or stopping.")))
         }
@@ -638,7 +731,7 @@ fn run(
         }
     });
     let p = p.clone();
-    crate::spawn_or(
+    detached(
         cx,
         || Err(crate::app_closed()),
         async move |cx| {
@@ -647,6 +740,11 @@ fn run(
                 changed(cx);
                 p.done();
                 let run = run.inspect_err(|e| p.state = State::Failed(e.to_string()))?;
+                if cx.global::<Procs>().closing {
+                    p.state = State::Stopped;
+                    blocking::submit(Box::new(move || run.stop()));
+                    return Err(crate::app_closed());
+                }
                 (p.state, p.run) = (State::Running, Some(run));
                 p._drain = Some(crate::spawn_entity(cx, async move |p, cx| {
                     while woken.next().await.is_some() {
@@ -675,7 +773,7 @@ fn halt(cx: &mut App, p: Entity<Proc>) -> Task<u64> {
         });
         (p.stops, busy)
     });
-    crate::spawn_or(
+    detached(
         cx,
         move || stops,
         async move |cx| {
@@ -1160,6 +1258,7 @@ mod tests {
         crate::wait_until(cx, |cx| {
             !mirror.read(cx).running() && defs.read(cx).value.as_ref().is_some_and(Vec::is_empty)
         });
+        assert!(host.read(|cx| get(cx, &repo, "web").is_none()));
     }
 
     /// The kernel on a repo with `slow`, which runs `command` and lets agents start it.
@@ -1339,5 +1438,109 @@ mod tests {
         assert_eq!(got[LOG + 1], Output::Exit(Some(0)));
         assert!(q.push(line(0)));
         assert_eq!(q.take(), [line(0)]);
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn quit_stops_running_defined_processes(cx: &mut gpui::TestAppContext) {
+        let marker = &marker("quit-stops-proc");
+        let command = format!("trap '' HUP; echo {marker}; exec sleep 30");
+        let (_dir, repo) = slow(cx, &command);
+        let started = cx.update(|cx| start(cx, &repo, "slow", false));
+        done(cx, started).unwrap();
+        crate::wait_until(cx, |cx| {
+            get(cx, &repo, "slow").is_some_and(|p| p.read(cx).log.iter().any(|l| l == marker))
+        });
+        let pgid = group(cx, &repo).unwrap();
+        assert!(in_group(pgid));
+
+        cx.update(|cx| cx.shutdown());
+        assert!(!in_group(pgid) && !alive(marker));
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn dropped_start_stop_and_delete_tasks_never_wedge(cx: &mut gpui::TestAppContext) {
+        let marker = &marker("dropped-tasks");
+        let command =
+            format!("trap 'sleep 0.3; exit 0' TERM; echo {marker}; while :; do sleep 0.1; done");
+        let (_dir, repo) = slow(cx, &command);
+        let ready = |cx: &App| {
+            get(cx, &repo, "slow").is_some_and(|p| {
+                let p = p.read(cx);
+                p.busy == 0 && p.state == State::Running && p.log.iter().any(|l| l == marker)
+            })
+        };
+
+        let started = cx.update(|cx| start(cx, &repo, "slow", false));
+        assert!(cx.read(|cx| get(cx, &repo, "slow").is_some_and(|p| p.read(cx).busy > 0)));
+        drop(started);
+        crate::wait_until(cx, &ready);
+
+        let stopped = cx.update(|cx| stop(cx, &repo, "slow", false));
+        crate::wait_until(cx, |cx| {
+            get(cx, &repo, "slow").is_some_and(|p| p.read(cx).busy > 0)
+        });
+        drop(stopped);
+        crate::wait_until(cx, |cx| {
+            get(cx, &repo, "slow").is_some_and(|p| p.read(cx).busy == 0 && !p.read(cx).running())
+        });
+        assert!(!alive(marker));
+
+        done(cx, cx.update(|cx| start(cx, &repo, "slow", false))).unwrap();
+        crate::wait_until(cx, &ready);
+
+        let weak = cx.read(|cx| get(cx, &repo, "slow").unwrap().downgrade());
+        let scope = cx.read(|cx| Workspace::get(cx).local_id().clone());
+        let deleted = cx.update(|cx| edit(cx, &scope, repo.clone(), Edit::Delete("slow".into())));
+        let key = (repo.clone(), "slow".to_string());
+        assert!(cx.read(|cx| cx.global::<Procs>().deleting.contains(&key)));
+        drop(deleted);
+        crate::wait_until(cx, |cx| {
+            !cx.global::<Procs>().deleting.contains(&key) && get(cx, &repo, "slow").is_none()
+        });
+        assert!(weak.upgrade().is_none() && !alive(marker));
+        let core = cx.read(|cx| crate::core(cx).clone());
+        assert!(
+            processes::entry(&core, Path::new(&repo), "slow")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn log_lines_notify_proc_without_waking_procs_global(cx: &mut gpui::TestAppContext) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let command = "echo up; while [ ! -f go ]; do sleep 0.05; done; \
+            for i in 1 2 3 4 5; do echo line-$i; done; exec sleep 30";
+        let (dir, repo) = slow(cx, command);
+        done(cx, cx.update(|cx| start(cx, &repo, "slow", false))).unwrap();
+        crate::wait_until(cx, |cx| {
+            get(cx, &repo, "slow").is_some_and(|p| p.read(cx).log.iter().any(|l| l == "up"))
+        });
+
+        let proc = cx.read(|cx| get(cx, &repo, "slow").unwrap());
+        let (global_hits, entity_hits) = (Rc::new(Cell::new(0usize)), Rc::new(Cell::new(0usize)));
+        let (gh, eh) = (global_hits.clone(), entity_hits.clone());
+        let _subs = cx.update(|cx| {
+            (
+                cx.observe_global::<Procs>(move |_| gh.set(gh.get() + 1)),
+                cx.observe(&proc, move |_, _| eh.set(eh.get() + 1)),
+            )
+        });
+        cx.run_until_parked();
+        global_hits.set(0);
+        entity_hits.set(0);
+
+        std::fs::write(dir.path().join("repo/go"), "").unwrap();
+        crate::wait_until(cx, |cx| proc.read(cx).log.iter().any(|l| l == "line-5"));
+        assert!(entity_hits.get() >= 1);
+        assert_eq!(global_hits.get(), 0);
+
+        done(cx, cx.update(|cx| stop(cx, &repo, "slow", false))).unwrap();
+        assert!(global_hits.get() >= 1);
     }
 }

@@ -343,6 +343,11 @@ fn start_run(
         mut child,
     } = pty::spawn(cmd, size)?;
     let pid = child.process_id().unwrap_or(0);
+    #[cfg(unix)]
+    if pid == 0 || pid > i32::MAX as u32 {
+        let _ = child.kill();
+        return Err(Error::Other("No process id.".into()));
+    }
     #[cfg(windows)]
     let job = {
         let handle = child

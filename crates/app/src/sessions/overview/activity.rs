@@ -241,9 +241,7 @@ impl OverviewActivity {
         self.repos.retain(|r, _| in_session(r).is_some());
         for repo in &repos {
             let scope = Workspace::get(cx).scope().id();
-            let processes = proc::runs_in(cx, scope, &repo.path).collect::<Vec<_>>();
-            for p in processes {
-                self.watch(&p, &mut seen, cx);
+            for p in proc::runs_in(cx, scope, &repo.path) {
                 let p = p.read(cx);
                 if p.state == proc::State::Running {
                     let (path, name) = (p.repo.clone(), p.name.clone());

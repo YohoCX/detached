@@ -1025,9 +1025,6 @@ impl Shell {
         for s in session::all(cx).collect::<Vec<_>>() {
             self.watch(&s, &mut seen, cx);
         }
-        for p in proc::all_in(cx, Workspace::get(cx).scope().id()).to_vec() {
-            self.watch(&p, &mut seen, cx);
-        }
         for c in live::all(cx) {
             self.watch(&c, &mut seen, cx);
         }
