@@ -9,6 +9,8 @@ use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
 use std::time::Duration;
 
 use minisign_verify::{PublicKey, Signature};
@@ -179,6 +181,78 @@ pub(crate) fn get(url: &str) -> Result<Vec<u8>> {
         .read_to_end(&mut data)
         .map_err(|e| fail(url, &e))?;
     Ok(data)
+}
+
+/// Streams `url` in chunks off a reader thread so `cancelled` aborts a stalled read without
+/// keeping the caller's file handles open.
+pub(crate) fn stream(
+    url: &str,
+    cancelled: impl Fn() -> bool,
+    mut on_chunk: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<()> {
+    if cancelled() {
+        return Err(Error::Cancelled);
+    }
+    let (tx, rx) = mpsc::sync_channel::<Result<Vec<u8>>>(4);
+    let target = url.to_owned();
+    thread::Builder::new()
+        .name("http-download".into())
+        .spawn(move || {
+            let mut response = match call(&target) {
+                Ok(r) => r,
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    return;
+                }
+            };
+            let mut body = response.body_mut().as_reader();
+            let mut buf = vec![0u8; 1 << 16];
+            loop {
+                match body.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if tx.send(Ok(buf[..n].to_vec())).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Err(fail(&target, &e)));
+                        break;
+                    }
+                }
+            }
+        })?;
+    loop {
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(Ok(chunk)) => on_chunk(&chunk)?,
+            Ok(Err(e)) => return Err(e),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+        }
+    }
+}
+
+pub(crate) struct CancelReader<'a, R> {
+    inner: R,
+    cancel: &'a Cancel,
+}
+
+impl<'a, R> CancelReader<'a, R> {
+    pub(crate) fn new(inner: R, cancel: &'a Cancel) -> Self {
+        Self { inner, cancel }
+    }
+}
+
+impl<R: Read> Read for CancelReader<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("cancelled"));
+        }
+        self.inner.read(buf)
+    }
 }
 
 fn keys(signature: &str, key: &str) -> Result<(PublicKey, Signature)> {

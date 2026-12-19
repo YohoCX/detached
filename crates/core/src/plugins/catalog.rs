@@ -124,7 +124,7 @@ pub struct Staged {
 /// Downloads, verifies and unpacks `(id, version)` from the last verified catalog.
 pub fn stage(data: &Path, id: &str, version: &Version, cancel: &Cancel) -> Result<Staged> {
     let entry = lookup(data, id, version)?;
-    stage_entry(&entry, cancel)
+    stage_entry(data, &entry, cancel)
 }
 
 impl Staged {
@@ -161,7 +161,11 @@ pub fn install(
     version: &Version,
     cancel: &Cancel,
 ) -> Result<Plugin> {
-    stage(&state.data_dir, id, version, cancel)?.install(state, scope)
+    let staged = stage(&state.data_dir, id, version, cancel)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
+    staged.install(state, scope)
 }
 
 /// Downloads, verifies sha256, unpacks into a temp dir and installs `entry` like a folder.
@@ -171,12 +175,20 @@ pub fn install_entry(
     entry: &Entry,
     cancel: &Cancel,
 ) -> Result<Plugin> {
-    stage_entry(entry, cancel)?.install(state, scope)
+    let staged = stage_entry(&state.data_dir, entry, cancel)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
+    staged.install(state, scope)
 }
 
 /// Updates an installed plugin to `version` from the last verified catalog (re-entering consent).
 pub fn update(state: &AppState, plugin: &Plugin, version: &Version, cancel: &Cancel) -> Result<()> {
-    stage(&state.data_dir, &plugin.manifest.id, version, cancel)?.update(state, plugin)
+    let staged = stage(&state.data_dir, &plugin.manifest.id, version, cancel)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
+    staged.update(state, plugin)
 }
 
 /// Downloads, verifies sha256, unpacks into a temp dir and updates `plugin` like a folder.
@@ -192,7 +204,11 @@ pub fn update_entry(
             plugin.manifest.id
         )));
     }
-    stage_entry(entry, cancel)?.update(state, plugin)
+    let staged = stage_entry(&state.data_dir, entry, cancel)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
+    staged.update(state, plugin)
 }
 
 fn lookup(data: &Path, id: &str, version: &Version) -> Result<Entry> {
@@ -204,7 +220,7 @@ fn lookup(data: &Path, id: &str, version: &Version) -> Result<Entry> {
         .ok_or_else(|| Error::Other(format!("{id} {version} is not in the plugins catalog")))
 }
 
-fn stage_entry(entry: &Entry, cancel: &Cancel) -> Result<Staged> {
+fn stage_entry(data: &Path, entry: &Entry, cancel: &Cancel) -> Result<Staged> {
     let app = adapters::app_version();
     if entry.min_app > app {
         return Err(Error::Other(format!(
@@ -213,9 +229,14 @@ fn stage_entry(entry: &Entry, cancel: &Cancel) -> Result<Staged> {
         )));
     }
     super::id(&entry.id)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
+    let stage_root = data.join("plugins");
+    fs::create_dir_all(&stage_root)?;
     let tmp = tempfile::Builder::new()
-        .prefix("detached-plugin-")
-        .tempdir()?;
+        .prefix(".stage-")
+        .tempdir_in(&stage_root)?;
     let mut archive = tempfile::tempfile_in(tmp.path())?;
     download_verified(
         &entry.url,
@@ -230,7 +251,7 @@ fn stage_entry(entry: &Entry, cancel: &Cancel) -> Result<Staged> {
     // macOS's temp dir sits under the /var link, which store's reads refuse.
     let unpacked = crate::os::canonical(tmp.path())?.join("unpacked");
     fs::create_dir(&unpacked)?;
-    unpack_archive(archive, &unpacked, MAX)?;
+    unpack_archive(archive, &unpacked, MAX, cancel)?;
     let folder = if unpacked.join("plugin.toml").is_file() {
         unpacked
     } else if unpacked.join(&entry.id).join("plugin.toml").is_file() {
@@ -246,6 +267,9 @@ fn stage_entry(entry: &Entry, cancel: &Cancel) -> Result<Staged> {
             m.id, entry.id
         )));
     }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
     Ok(Staged {
         _tmp: tmp,
         folder,
@@ -253,34 +277,44 @@ fn stage_entry(entry: &Entry, cancel: &Cancel) -> Result<Staged> {
     })
 }
 
-fn unpack_archive(file: File, to: &Path, max_bytes: u64) -> Result<()> {
-    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
-    let mut total: u64 = 0;
-    for entry in archive.entries()? {
-        let mut entry = entry?;
-        let path = entry.path()?.into_owned();
-        let kind = entry.header().entry_type();
-        let inside = path
-            .components()
-            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-        if !inside || !(kind.is_file() || kind.is_dir()) {
-            return Err(Error::Other(format!(
-                "The archive's {} leaves its folder",
-                path.display()
-            )));
-        }
-        if kind.is_file() {
-            total = total.saturating_add(entry.header().size()?);
-            if total > max_bytes {
+fn unpack_archive(file: File, to: &Path, max_bytes: u64, cancel: &Cancel) -> Result<()> {
+    let run = || -> Result<()> {
+        let reader = update::CancelReader::new(file, cancel);
+        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(reader));
+        let mut total: u64 = 0;
+        for entry in archive.entries()? {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            let mut entry = entry?;
+            let path = entry.path()?.into_owned();
+            let kind = entry.header().entry_type();
+            let inside = path
+                .components()
+                .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+            if !inside || !(kind.is_file() || kind.is_dir()) {
                 return Err(Error::Other(format!(
-                    "The archive unpacks to more than {} MB",
-                    max_bytes >> 20
+                    "The archive's {} leaves its folder",
+                    path.display()
                 )));
             }
+            if kind.is_file() {
+                total = total.saturating_add(entry.header().size()?);
+                if total > max_bytes {
+                    return Err(Error::Other(format!(
+                        "The archive unpacks to more than {} MB",
+                        max_bytes >> 20
+                    )));
+                }
+            }
+            entry.unpack_in(to)?;
         }
-        entry.unpack_in(to)?;
+        Ok(())
+    };
+    match run() {
+        Err(_) if cancel.load(Ordering::Relaxed) => Err(Error::Cancelled),
+        other => other,
     }
-    Ok(())
 }
 
 pub(crate) fn is_valid_sha256(s: &str) -> bool {
@@ -456,27 +490,16 @@ fn download_verified(
     if max_size.is_some_and(|max| expected_size > max) {
         return wrong("size");
     }
-    if cancelled() {
-        return Err(Error::Cancelled);
-    }
-    let mut response = update::call(url)?;
-    let mut body = response.body_mut().as_reader();
-    let (mut hash, mut received, mut chunk) = (Sha256::new(), 0u64, vec![0; 1 << 16]);
-    loop {
-        if cancelled() {
-            return Err(Error::Cancelled);
-        }
-        let n = body.read(&mut chunk).map_err(|e| update::fail(url, &e))?;
-        if n == 0 {
-            break;
-        }
-        received += n as u64;
+    let (mut hash, mut received) = (Sha256::new(), 0u64);
+    update::stream(url, cancelled, |chunk| {
+        received += chunk.len() as u64;
         if received > expected_size {
             return wrong("size");
         }
-        hash.update(&chunk[..n]);
-        file.write_all(&chunk[..n])?;
-    }
+        hash.update(chunk);
+        file.write_all(chunk)?;
+        Ok(())
+    })?;
     if received != expected_size {
         return wrong("size");
     }
@@ -870,5 +893,53 @@ mod tests {
         assert!(global_path.is_file());
         assert!(ws_path.is_file());
         assert!(!stale_path.parent().unwrap().exists());
+    }
+
+    #[test]
+    fn cancel_during_slow_download_and_unpack_cleans_up_staging() {
+        let sb = Sandbox::new();
+        let f = Fixture::new();
+        let toml = sample_toml("slow", "0.1.0");
+        let entry = f.entry(
+            "slow",
+            "Slow",
+            "Slow plugin",
+            "0.1.0",
+            &[("plugin.toml", toml.as_bytes())],
+        );
+        f.publish(1, &[entry]);
+        fetch(&f.url(), &f.key, &sb.state.data_dir).unwrap();
+
+        let (started, release) = f.server.hold_path_notified("/slow-0.1.0.tar.gz");
+        let cancel = Cancel::default();
+        let data = sb.state.data_dir.clone();
+        let flag = cancel.clone();
+        let handle = std::thread::spawn(move || {
+            stage(&data, "slow", &Version::new(0, 1, 0), &flag).map(|_| ())
+        });
+        started.recv().unwrap();
+        cancel.store(true, Ordering::SeqCst);
+        let result = handle.join().unwrap();
+        assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+        drop(release);
+
+        let left: Vec<_> = fs::read_dir(sb.state.data_dir.join("plugins"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left, ["catalog.json"]);
+        assert!(plugins::list(&sb.state, None).unwrap().is_empty());
+
+        let mut archive_file = tempfile::tempfile().unwrap();
+        archive_file
+            .write_all(&archive(&[("plugin.toml", toml.as_bytes())]))
+            .unwrap();
+        archive_file.rewind().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let cancelled = Cancel::new(true.into());
+        let err = unpack_archive(archive_file, out.path(), MAX, &cancelled).unwrap_err();
+        assert!(matches!(err, Error::Cancelled), "{err}");
+        assert_eq!(fs::read_dir(out.path()).unwrap().count(), 0);
     }
 }

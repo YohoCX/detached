@@ -5,7 +5,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::mem::take;
 use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use detached_core::adapters::{self, Provider};
@@ -29,7 +30,7 @@ use detached_core::processes::gate;
 use detached_core::run_record::{self, LimitShare, Metrics, TurnKind, TurnOutcome, TurnRecord};
 use detached_core::sessions;
 use detached_core::skills::Skills;
-use detached_core::state::AppState;
+use detached_core::state::{AppState, Cancel};
 use detached_core::trust;
 use detached_core::types::{FileChange, RepoInfo, Side};
 use futures::StreamExt;
@@ -298,6 +299,7 @@ pub struct Session {
     worker: Option<Worker>,
     worker_scope: Option<run_record::Scope>,
     plugin_filter: Arc<RwLock<PluginFilter>>,
+    plugin_cancel: Arc<Mutex<Cancel>>,
     step_tree: Option<String>,
     /// Input and output tokens of its turns.
     pub tokens: u64,
@@ -467,6 +469,7 @@ struct SessionPlugins {
     core: Arc<AppState>,
     workspace: Option<String>,
     filter: Arc<RwLock<PluginFilter>>,
+    cancel: Arc<Mutex<Cancel>>,
     me: WeakEntity<Session>,
     tx: mpsc::UnboundedSender<Job>,
 }
@@ -490,7 +493,7 @@ impl SessionPlugins {
         for p in &active {
             *counts.entry(p.mcp_prefix()).or_default() += 1;
         }
-        let cancel = detached_core::state::Cancel::default();
+        let cancel = self.cancel.lock().unwrap().clone();
         let mut out = Vec::new();
         for p in &active {
             if counts.get(p.mcp_prefix()).copied().unwrap_or_default() > 1 {
@@ -561,11 +564,14 @@ impl tools::PluginHost for SessionPlugins {
             return Err(format!("Plugin {prefix} is missing"));
         };
         plugin.require_on().map_err(|e| e.to_string())?;
-        let cancel = detached_core::state::Cancel::default();
+        let cancel = self.cancel.lock().unwrap().clone();
+        if cancel.load(Ordering::SeqCst) {
+            return Err(Error::Cancelled.to_string());
+        }
         let info = detached_core::plugins::mcp::tool_info(&self.core, &plugin, tool, &cancel)
             .map_err(|e| e.to_string())?;
         if info.always_confirm || !info.read_only {
-            self.confirm(&plugin, tool, &arguments, info.always_confirm)?;
+            self.confirm(&plugin, tool, &arguments, info.always_confirm, &cancel)?;
         }
         detached_core::plugins::mcp::call_tool(&self.core, &plugin, tool, arguments, &cancel)
             .map_err(|e| e.to_string())
@@ -579,7 +585,11 @@ impl SessionPlugins {
         tool: &str,
         arguments: &serde_json::Value,
         always_confirm: bool,
+        cancel: &Cancel,
     ) -> std::result::Result<(), String> {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(Error::Cancelled.to_string());
+        }
         let plugin_name = if plugin.manifest.name.is_empty() {
             plugin.manifest.id.clone()
         } else {
@@ -615,6 +625,11 @@ impl SessionPlugins {
         self.tx.unbounded_send(job).map_err(|_| gone())?;
         loop {
             match answer.recv_timeout(Duration::from_millis(50)) {
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    if cancel.load(Ordering::SeqCst) =>
+                {
+                    return Err(Error::Cancelled.to_string());
+                }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) if backend::call_ended() => {
                     return Err("The agent exited before the call finished".into());
                 }
@@ -1619,6 +1634,7 @@ impl Session {
             let entity_id = cx.entity_id();
             let held = cx.on_release(move |s: &mut Session, cx| {
                 crate::keep_awake::session_active(cx, entity_id, false);
+                s.cancel_plugins();
                 s.interrupt_run(cx);
                 if !s.replies.is_empty() {
                     waiting::asks_removed(cx, s.replies.keys().map(String::as_str));
@@ -1635,6 +1651,7 @@ impl Session {
             let allow_plugins =
                 spec.kind == backend::Kind::Chat && who.council.is_none() && who.subject.is_none();
             let plugin_filter = Arc::new(RwLock::new(plugin_filter));
+            let plugin_cancel = Arc::new(Mutex::new(Cancel::default()));
             let tx = cx.global::<Sessions>().tx.clone();
             let plugins = allow_plugins.then(|| {
                 let workspace = (!scope.workspace.is_empty()).then(|| scope.workspace.clone());
@@ -1642,6 +1659,7 @@ impl Session {
                     core: crate::core(cx).clone(),
                     workspace,
                     filter: plugin_filter.clone(),
+                    cancel: plugin_cancel.clone(),
                     me: cx.weak_entity(),
                     tx: tx.clone(),
                 }) as Arc<dyn tools::PluginHost>
@@ -1650,6 +1668,7 @@ impl Session {
             let backend = configured(spec.provider, cx);
             let mut s = Self::new(spec, past, who, seat, scope, backend);
             s.plugin_filter = plugin_filter;
+            s.plugin_cancel = plugin_cancel;
             s.worker = worker;
             if matches!(s.worker, Some(Worker::Step(_))) {
                 cx.observe(&crate::settings::Settings::global(cx), |s, _, _| {
@@ -1711,6 +1730,7 @@ impl Session {
             worker: None,
             worker_scope: None,
             plugin_filter: Arc::new(RwLock::new(PluginFilter::default())),
+            plugin_cancel: Arc::new(Mutex::new(Cancel::default())),
             step_tree: None,
             tokens: 0,
             failure: None,
@@ -2524,6 +2544,7 @@ impl Session {
         }
         self.wake_counted = inbox::counts(why, mode);
         (self.state, self.woken, self.cancelled) = (State::Running, true, false);
+        self.reset_plugin_cancel();
         self.hibernation = None;
         self.confirm_wake(mode, true, cx);
     }
@@ -2620,6 +2641,7 @@ impl Session {
 
     fn prepare_prompt(&mut self, prompt: Submission, assembly: bool, cx: &mut Context<Self>) {
         (self.state, self.cancelled, self.done) = (State::Running, false, false);
+        self.reset_plugin_cancel();
         (self.resume_at, self.retry_at) = (None, None);
         self.hibernation = None;
         let core = crate::core(cx).clone();
@@ -2694,6 +2716,7 @@ impl Session {
 
     fn wake_cancelled(&mut self, cx: &mut Context<Self>) {
         self.state = State::Idle;
+        self.reset_plugin_cancel();
         self.wake_due = None;
         self.return_queue();
         self.unwake();
@@ -2794,6 +2817,7 @@ impl Session {
             }
             Err(e) => {
                 self.state = State::Idle;
+                self.reset_plugin_cancel();
                 if !self.woken {
                     self.retract(&submission);
                     if !assembly {
@@ -2934,11 +2958,23 @@ impl Session {
         let (Some(o), State::Running) = (&self.open, &self.state) else {
             return;
         };
+        self.cancel_plugins();
         if self.turn.is_some() {
             o.cancel();
         }
         self.cancelled = true;
         self.drop_replies(cx);
+    }
+
+    fn reset_plugin_cancel(&self) {
+        *self.plugin_cancel.lock().unwrap() = Cancel::default();
+    }
+
+    fn cancel_plugins(&self) {
+        self.plugin_cancel
+            .lock()
+            .unwrap()
+            .store(true, Ordering::SeqCst);
     }
 
     /// Answers the permission request `id`; `Always` also allows its key from now on,
@@ -3269,6 +3305,7 @@ impl Session {
         if let Some(pending) = &mut self.steering {
             pending.return_on_rejection = true;
         }
+        self.cancel_plugins();
         self.drop_replies(cx);
         self.assembly = None;
         drop(self.spec.exit_guard.take());
@@ -3388,6 +3425,7 @@ impl Session {
             {
                 assembly.interrupted = true;
                 self.cancelled = true;
+                self.cancel_plugins();
                 open.cancel();
                 self.drop_replies(cx);
             }
@@ -3614,6 +3652,7 @@ impl Session {
             return;
         }
         (self.state, self.cancelled, self.done) = (State::Running, false, false);
+        self.reset_plugin_cancel();
         (self.resume_at, self.retry_at, self.hibernation) = (None, None, None);
         self.turn = Some(ActiveTurn {
             began: cx.background_executor().now(),
@@ -3814,6 +3853,7 @@ impl Session {
                     None if trust_moved && !s.finishing => s.close(End::Trust, cx),
                     None if s.state == State::Running => {
                         s.state = State::Idle;
+                        s.reset_plugin_cancel();
                         let id = s.id.clone();
                         let transient = transient
                             && !s.cancelled
@@ -4715,6 +4755,24 @@ pub fn retitle(id: String, title: String, cx: &App) -> Task<Result<String>> {
     )
 }
 
+pub(crate) async fn wait_closed(ids: &[String], cx: &mut gpui::AsyncApp) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let deadline = cx.background_executor().now() + Duration::from_secs(10);
+    while cx.update(|cx| {
+        let sessions = cx.global::<Sessions>();
+        ids.iter()
+            .any(|id| sessions.loading.contains(id) || sessions.open.contains(id))
+    }) {
+        if cx.background_executor().now() >= deadline {
+            return Err(Error::Other("The agent is still closing this chat.".into()));
+        }
+        cx.background_executor().timer(FRAME).await;
+    }
+    Ok(())
+}
+
 /// Deletes an owned conversation and records its provider’s deletion.
 pub fn delete(spec: Spec, id: String, cx: &App) -> Task<Result<()>> {
     let core = crate::core(cx).clone();
@@ -4744,18 +4802,15 @@ pub fn delete(spec: Spec, id: String, cx: &App) -> Task<Result<()>> {
         cx,
         || Err(crate::app_closed()),
         async move |cx| {
-            if scratch {
-                let deadline = cx.background_executor().now() + Duration::from_secs(10);
-                while cx.update(|cx| {
-                    let sessions = cx.global::<Sessions>();
-                    sessions.loading.contains(&gone) || sessions.open.contains(&gone)
-                }) {
-                    if cx.background_executor().now() >= deadline {
-                        return Err(Error::Other("The agent is still closing this chat.".into()));
-                    }
-                    cx.background_executor().timer(FRAME).await;
+            cx.update(|cx| {
+                let live: Vec<_> = all(cx)
+                    .filter(|s| s.read(cx).id.as_deref() == Some(gone.as_str()))
+                    .collect();
+                for s in live {
+                    s.update(cx, |s, cx| s.end(cx));
                 }
-            }
+            });
+            wait_closed(std::slice::from_ref(&gone), cx).await?;
             let delete = cx.update(|cx| {
                 if cx.global::<Sessions>().terminal.contains_key(&gone) {
                     return Err(Error::Other(

@@ -29,6 +29,7 @@ pub struct Server {
 
 struct Hold {
     path: String,
+    started: Option<Sender<()>>,
     release: Receiver<()>,
 }
 
@@ -80,6 +81,9 @@ impl Server {
                 stream.write_all(first).ok();
                 stream.flush().ok();
                 if let Some(held) = held {
+                    if let Some(started) = held.started {
+                        let _ = started.send(());
+                    }
                     held.release.recv().ok();
                 }
                 stream.write_all(rest).ok();
@@ -142,8 +146,20 @@ impl Server {
         let (tx, rx) = mpsc::channel();
         *self.hold.lock().unwrap() = Some(Hold {
             path: path.into(),
+            started: None,
             release: rx,
         });
         tx
+    }
+
+    pub fn hold_path_notified(&self, path: &str) -> (Receiver<()>, Sender<()>) {
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        *self.hold.lock().unwrap() = Some(Hold {
+            path: path.into(),
+            started: Some(started_tx),
+            release: release_rx,
+        });
+        (started_rx, release_tx)
     }
 }

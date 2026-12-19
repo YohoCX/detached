@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::env::consts::EXE_SUFFIX;
 use std::fs::{self, File};
-use std::io::{Read, Seek, Write};
+use std::io::{Seek, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::Ordering;
@@ -584,6 +584,9 @@ pub fn install(
             target()
         ))
     })?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
     let dir = folder(data, name);
     fs::create_dir_all(&dir)?;
     let to = dir.join(entry.version.to_string());
@@ -596,7 +599,7 @@ pub fn install(
         let unpacked = tempfile::Builder::new()
             .prefix(".install")
             .tempdir_in(&dir)?;
-        unpack(file, unpacked.path())?;
+        unpack(file, unpacked.path(), cancel)?;
         let exe = format!("{name}{EXE_SUFFIX}");
         if !unpacked.path().join(&exe).is_file() {
             return Err(Error::Other(format!("The archive has no {exe}")));
@@ -658,27 +661,26 @@ fn download(
     progress: &dyn Fn(Progress),
 ) -> Result<()> {
     let url = &artifact.url;
-    let mut response = update::call(url)?;
-    let mut body = response.body_mut().as_reader();
-    let (mut hash, mut received, mut chunk) = (Sha256::new(), 0, vec![0; 1 << 16]);
+    let (mut hash, mut received) = (Sha256::new(), 0u64);
     let wrong = |what: &str| Err(Error::Other(format!("{url}: wrong {what}")));
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-        let n = body.read(&mut chunk).map_err(|e| update::fail(url, &e))?;
-        if n == 0 {
-            break;
-        }
-        received += n as u64;
-        if received > artifact.size {
-            return wrong("size");
-        }
-        hash.update(&chunk[..n]);
-        file.write_all(&chunk[..n])?;
-        progress(Progress::Received(received, Some(artifact.size)));
-    }
+    update::stream(
+        url,
+        || cancel.load(Ordering::Relaxed),
+        |chunk| {
+            received += chunk.len() as u64;
+            if received > artifact.size {
+                return wrong("size");
+            }
+            hash.update(chunk);
+            file.write_all(chunk)?;
+            progress(Progress::Received(received, Some(artifact.size)));
+            Ok(())
+        },
+    )?;
     progress(Progress::Verifying);
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
     if received != artifact.size {
         return wrong("size");
     }
@@ -690,30 +692,40 @@ fn download(
 
 /// Unpacks a `.tar.gz` into `to`, refusing any entry that is not a plain file or folder inside it,
 /// and any provider's CLI, which Detached never ships.
-fn unpack(file: File, to: &Path) -> Result<()> {
-    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
-    for entry in archive.entries()? {
-        let mut entry = entry?;
-        let path = entry.path()?.into_owned();
-        let kind = entry.header().entry_type();
-        let inside =
-            (path.components()).all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-        if !inside || !(kind.is_file() || kind.is_dir()) {
-            return Err(Error::Other(format!(
-                "The archive's {} leaves its folder",
-                path.display()
-            )));
+fn unpack(file: File, to: &Path, cancel: &Cancel) -> Result<()> {
+    let run = || -> Result<()> {
+        let reader = update::CancelReader::new(file, cancel);
+        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(reader));
+        for entry in archive.entries()? {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            let mut entry = entry?;
+            let path = entry.path()?.into_owned();
+            let kind = entry.header().entry_type();
+            let inside =
+                (path.components()).all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+            if !inside || !(kind.is_file() || kind.is_dir()) {
+                return Err(Error::Other(format!(
+                    "The archive's {} leaves its folder",
+                    path.display()
+                )));
+            }
+            let file = path.file_name().unwrap_or_default();
+            if kind.is_file() && PROVIDERS.iter().any(|p| *file == *cli_file(p)) {
+                return Err(Error::Other(format!(
+                    "The archive ships {}",
+                    path.display()
+                )));
+            }
+            entry.unpack_in(to)?;
         }
-        let file = path.file_name().unwrap_or_default();
-        if kind.is_file() && PROVIDERS.iter().any(|p| *file == *cli_file(p)) {
-            return Err(Error::Other(format!(
-                "The archive ships {}",
-                path.display()
-            )));
-        }
-        entry.unpack_in(to)?;
+        Ok(())
+    };
+    match run() {
+        Err(_) if cancel.load(Ordering::Relaxed) => Err(Error::Cancelled),
+        other => other,
     }
-    Ok(())
 }
 
 fn cli_file(p: &Provider) -> String {
@@ -1495,6 +1507,40 @@ mod tests {
         assert_eq!(installed(d.path(), name), kept);
         assert!(!exe(d.path(), name, &v("0.2.0")).exists());
         assert_eq!(left(d.path(), name), ["0.1.0", "installed.json"]);
+    }
+
+    #[test]
+    fn cancelling_a_slow_adapter_download_and_unpack_cleans_up_staging() {
+        let f = Fixture::new();
+        let d = data();
+        let name = CODEX.adapter().unwrap();
+        let entry = f.entry(name, "0.1.0");
+        let (started, release) = f
+            .server
+            .hold_path_notified(&format!("/{name}-0.1.0.tar.gz"));
+        let cancel = Cancel::default();
+        let root = d.path().to_path_buf();
+        let flag = cancel.clone();
+        let handle = std::thread::spawn(move || install(&root, &entry, &flag, &|_| {}));
+        started.recv().unwrap();
+        cancel.store(true, Ordering::SeqCst);
+        let result = handle.join().unwrap();
+        assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+        drop(release);
+        assert!(left(d.path(), name).is_empty());
+
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&testutil::archive(&[testutil::Member::file(
+            &format!("{name}{EXE_SUFFIX}"),
+            b"#!/bin/sh\n",
+        )]))
+        .unwrap();
+        file.rewind().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let cancelled = Cancel::new(true.into());
+        let err = unpack(file, out.path(), &cancelled).unwrap_err();
+        assert!(matches!(err, Error::Cancelled), "{err}");
+        assert_eq!(fs::read_dir(out.path()).unwrap().count(), 0);
     }
 
     #[test]

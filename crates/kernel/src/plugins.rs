@@ -523,97 +523,95 @@ pub(crate) fn change(
             url,
             rev,
             subdir,
-        } => Activity::global(cx).update(cx, |activity, cx| {
-            activity.run_op_in(
-                scope.clone(),
-                "",
+        } => {
+            let ws = workspace.clone();
+            run_staged_op(
+                scope,
                 "Install plugin",
-                move |core, op, _| {
-                    core.op(op, |cancel| {
-                        let install_scope = within_workspace(&workspace, install_scope)?;
-                        let staged =
-                            plugins::fetch_git(core, &url, &rev, subdir.as_deref(), cancel)?;
-                        let mut runs = hosted.0.lock().unwrap();
-                        let reply = (|| {
-                            if cancel.load(Ordering::SeqCst) {
-                                return Err(Error::Cancelled);
-                            }
-                            let plugin = staged.install(core, &install_scope)?;
-                            plugins::set_on(core, &plugin, true)?;
-                            consent_reply(core, &workspace, &plugin)
-                        })();
-                        retain_hosted(core, &ptys, &mut runs);
-                        reply
-                    })
+                hosted,
+                ptys,
+                move |core, cancel| {
+                    let install_scope = within_workspace(&ws, install_scope)?;
+                    let staged = plugins::fetch_git(core, &url, &rev, subdir.as_deref(), cancel)?;
+                    Ok((install_scope, staged))
+                },
+                move |core, (install_scope, staged)| {
+                    let plugin = staged.install(core, &install_scope)?;
+                    plugins::set_on(core, &plugin, true)?;
+                    consent_reply(core, &workspace, &plugin)
                 },
                 cx,
             )
-        }),
+        }
         Edit::UpdateGit {
             target,
             rev,
             commit,
         } => {
             let label = format!("Update {}", target.id);
-            Activity::global(cx).update(cx, |activity, cx| {
-                activity.run_op_in(
-                    scope.clone(),
-                    "",
-                    &label,
-                    move |core, op, _| {
-                        core.op(op, |cancel| {
-                            let plugin = current_plugin(core, &workspace, &target)?;
-                            let staged = plugins::fetch_git_update(
-                                core,
-                                &plugin,
-                                &rev,
-                                Some(&commit),
-                                cancel,
-                            )?;
-                            let mut runs = hosted.0.lock().unwrap();
-                            let reply = (|| {
-                                if cancel.load(Ordering::SeqCst) {
-                                    return Err(Error::Cancelled);
-                                }
-                                let plugin = current_plugin(core, &workspace, &target)?;
-                                let updated = staged.replace(core, &plugin)?;
-                                consent_reply(core, &workspace, &updated)
-                            })();
-                            retain_hosted(core, &ptys, &mut runs);
-                            reply
-                        })
-                    },
-                    cx,
-                )
-            })
+            let (ws, t) = (workspace.clone(), target.clone());
+            run_staged_op(
+                scope,
+                &label,
+                hosted,
+                ptys,
+                move |core, cancel| {
+                    let plugin = current_plugin(core, &ws, &t)?;
+                    plugins::fetch_git_update(core, &plugin, &rev, Some(&commit), cancel)
+                },
+                move |core, staged| {
+                    let plugin = current_plugin(core, &workspace, &target)?;
+                    let updated = staged.replace(core, &plugin)?;
+                    consent_reply(core, &workspace, &updated)
+                },
+                cx,
+            )
+        }
+        Edit::InstallCatalog(install_scope, id, version) => {
+            let ws = workspace.clone();
+            run_staged_op(
+                scope,
+                "Install plugin",
+                hosted,
+                ptys,
+                move |core, cancel| {
+                    let install_scope = within_workspace(&ws, install_scope)?;
+                    let staged = catalog::stage(&core.data_dir, &id, &version, cancel)?;
+                    Ok((install_scope, staged))
+                },
+                move |core, (install_scope, staged)| {
+                    let plugin = staged.install(core, &install_scope)?;
+                    plugins::set_on(core, &plugin, true)?;
+                    consent_reply(core, &workspace, &plugin)
+                },
+                cx,
+            )
+        }
+        Edit::UpdateCatalog(target, version) => {
+            let label = format!("Update {}", target.id);
+            let (ws, t) = (workspace.clone(), target.clone());
+            run_staged_op(
+                scope,
+                &label,
+                hosted,
+                ptys,
+                move |core, cancel| {
+                    current_plugin(core, &ws, &t)?;
+                    catalog::stage(&core.data_dir, &t.id, &version, cancel)
+                },
+                move |core, staged| {
+                    let plugin = current_plugin(core, &workspace, &target)?;
+                    staged.update(core, &plugin)?;
+                    consent_reply(core, &workspace, &plugin)
+                },
+                cx,
+            )
         }
         edit => {
             let core = core.clone();
             blocking::run(cx, move || {
-                // Stage catalog archives outside `hosted` so downloads do not block `open_tui`.
-                let staged = match &edit {
-                    Edit::InstallCatalog(scope, id, version) => {
-                        within_workspace(&workspace, scope.clone())?;
-                        Some(catalog::stage(
-                            &core.data_dir,
-                            id,
-                            version,
-                            &Cancel::default(),
-                        )?)
-                    }
-                    Edit::UpdateCatalog(target, version) => {
-                        current_plugin(&core, &workspace, target)?;
-                        Some(catalog::stage(
-                            &core.data_dir,
-                            &target.id,
-                            version,
-                            &Cancel::default(),
-                        )?)
-                    }
-                    _ => None,
-                };
                 let mut runs = hosted.0.lock().unwrap();
-                let reply = apply_edit(&core, &workspace, edit, staged.as_ref());
+                let reply = apply_edit(&core, &workspace, edit);
                 retain_hosted(&core, &ptys, &mut runs);
                 reply
             })
@@ -639,6 +637,38 @@ pub(crate) fn change(
             reply
         },
     )
+}
+
+fn run_staged_op<S>(
+    scope: &ScopeId,
+    label: &str,
+    hosted: Hosted,
+    ptys: Ptys,
+    stage: impl FnOnce(&AppState, &Cancel) -> Result<S> + Send + 'static,
+    commit: impl FnOnce(&AppState, S) -> Result<Reply> + Send + 'static,
+    cx: &mut App,
+) -> Task<Result<Reply>> {
+    Activity::global(cx).update(cx, |activity, cx| {
+        activity.run_op_in(
+            scope.clone(),
+            "",
+            label,
+            move |core, op, _| {
+                core.op(op, |cancel| {
+                    let staged = stage(core, cancel)?;
+                    let mut runs = hosted.0.lock().unwrap();
+                    let reply = if cancel.load(Ordering::SeqCst) {
+                        Err(Error::Cancelled)
+                    } else {
+                        commit(core, staged)
+                    };
+                    retain_hosted(core, &ptys, &mut runs);
+                    reply
+                })
+            },
+            cx,
+        )
+    })
 }
 
 fn retain_hosted(core: &AppState, ptys: &Ptys, runs: &mut Vec<HostedRun>) {
@@ -1149,12 +1179,7 @@ pub(crate) fn open_tui(tab: TabRef, scope: &ScopeId, cx: &mut App) -> Task<Resul
     })
 }
 
-fn apply_edit(
-    core: &AppState,
-    workspace: &str,
-    edit: Edit,
-    staged: Option<&catalog::Staged>,
-) -> Result<Reply> {
+fn apply_edit(core: &AppState, workspace: &str, edit: Edit) -> Result<Reply> {
     if let Edit::Add(_, folder) | Edit::AddDev(_, folder) | Edit::Update(_, folder) = &edit
         && !folder.is_absolute()
     {
@@ -1175,17 +1200,6 @@ fn apply_edit(
             plugins::update(core, &plugin, &folder)?;
             plugin
         }
-        Edit::InstallCatalog(scope, _, _) => {
-            let scope = within_workspace(workspace, scope)?;
-            let plugin = staged.ok_or_else(invalid)?.install(core, &scope)?;
-            plugins::set_on(core, &plugin, true)?;
-            plugin
-        }
-        Edit::UpdateCatalog(target, _) => {
-            let plugin = current_plugin(core, workspace, &target)?;
-            staged.ok_or_else(invalid)?.update(core, &plugin)?;
-            plugin
-        }
         Edit::Enable(target, on) => {
             let plugin = current_plugin(core, workspace, &target)?;
             plugins::set_on(core, &plugin, on)?;
@@ -1199,7 +1213,10 @@ fn apply_edit(
             plugins::accept(core, &current_plugin(core, workspace, &target)?)?;
             return Ok(Reply::PluginConsent(None));
         }
-        Edit::AddGit { .. } | Edit::UpdateGit { .. } => unreachable!(),
+        Edit::AddGit { .. }
+        | Edit::UpdateGit { .. }
+        | Edit::InstallCatalog(..)
+        | Edit::UpdateCatalog(..) => unreachable!(),
         Edit::SetSetting(target, key, value) => {
             plugins::set_setting(
                 core,
@@ -2354,5 +2371,71 @@ run = ["pg-dev", "sleep"]
             .block_test(cx.update(|cx| scope.plugin_catalog(cx, true)))
             .unwrap();
         assert!(got.is_none());
+    }
+
+    #[gpui::test]
+    fn cancelling_a_catalog_install_op_stops_the_download_and_cleans_up(cx: &mut TestAppContext) {
+        use detached_core::plugins::catalog::testutil::Fixture;
+
+        let _dir = crate::boot(cx);
+        let f = Fixture::new();
+        let (url, key) = (f.url(), f.key.clone());
+        cx.update(|cx| cx.set_global(CatalogSource { url, key }));
+        let scope = Scope::local(String::new());
+        let fg = cx.foreground_executor().clone();
+
+        let toml = "detached = 2\nid = \"slow\"\nname = \"Slow\"\nversion = \"0.1.0\"\n\n[mcp]\nrun = [\"fake-mcp\"]\n";
+        let entry = f.entry(
+            "slow",
+            "Slow",
+            "Slow plugin",
+            "0.1.0",
+            &[("plugin.toml", toml.as_bytes())],
+        );
+        f.publish(1, &[entry]);
+        fg.block_test(cx.update(|cx| scope.plugin_catalog(cx, true)))
+            .unwrap()
+            .unwrap();
+
+        let (started, release) = f.server.hold_path_notified("/slow-0.1.0.tar.gz");
+        let task = cx.update(|cx| {
+            scope.edit_plugin(
+                cx,
+                Edit::InstallCatalog(plugins::Scope::Global, "slow".into(), Version::new(0, 1, 0)),
+            )
+        });
+        let seen = std::cell::Cell::new(false);
+        crate::wait_until(cx, |cx| {
+            if started.try_recv().is_ok() {
+                seen.set(true);
+            }
+            seen.get()
+                && Activity::global(cx)
+                    .read(cx)
+                    .ops
+                    .iter()
+                    .any(|op| op.label == "Install plugin")
+        });
+        let op = cx.read(|cx| {
+            Activity::global(cx)
+                .read(cx)
+                .ops
+                .iter()
+                .find(|op| op.label == "Install plugin")
+                .expect("catalog install op registered")
+                .id
+        });
+        cx.update(|cx| crate::core(cx).ops.cancel(op));
+        let err = fg.block_test(task).unwrap_err();
+        assert!(matches!(err, Error::Cancelled), "{err}");
+        drop(release);
+        let core = cx.read(|cx| crate::core(cx).clone());
+        assert!(plugins::list(&core, None).unwrap().is_empty());
+        let left: Vec<_> = fs::read_dir(core.data_dir.join("plugins"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left, ["catalog.json"]);
     }
 }

@@ -125,6 +125,18 @@ fn main() {
                             while lines.next().is_some() {}
                             return;
                         }
+                        "wait_cancel" => {
+                            eprintln!("fake_mcp waiting");
+                            for line in lines.by_ref().flatten() {
+                                if let Ok(v) = serde_json::from_str::<Value>(line.trim())
+                                    && v["method"].as_str() == Some("notifications/cancelled")
+                                {
+                                    eprintln!("fake_mcp cancelled {}", v["params"]["requestId"]);
+                                    break;
+                                }
+                            }
+                            continue;
+                        }
                         "invalid_utf8" => {
                             let _ = stdout.write_all(b"noise \xff\xfe line\n");
                             let head = format!(

@@ -127,8 +127,10 @@ pub fn delete_preview(core: &AppState, ws: &str, ids: &[String]) -> Result<Vec<P
 
 /// Removes the clean worktrees, then the merged branches whose worktree is gone; returns what is left.
 pub fn delete_checkouts(core: &AppState, ws: &str, id: &str, cancel: &Cancel) -> Result<Plan> {
+    worktree::cancelled(cancel)?;
     let plan = delete_preview(core, ws, &[id.into()])?.remove(0);
     for row in plan.rows.iter().filter(|r| r.tree == Tree::Clean) {
+        worktree::cancelled(cancel)?;
         let job = Job {
             ws,
             id,
@@ -137,13 +139,16 @@ pub fn delete_checkouts(core: &AppState, ws: &str, id: &str, cancel: &Cancel) ->
             progress: &|_| {},
         };
         remove(core, job, false, false)?;
+        worktree::cancelled(cancel)?;
     }
     for row in plan.rows.iter().filter(|r| r.merged) {
+        worktree::cancelled(cancel)?;
         if let (Some(branch), false) = (&row.branch, matches!(row.tree, Tree::Kept(_))) {
             // A branch still checked out refuses, and stays.
             let _ = crate::api::delete_branch(core, &row.repo, branch, false);
         }
     }
+    worktree::cancelled(cancel)?;
     Ok(delete_preview(core, ws, &[id.into()])?.remove(0))
 }
 

@@ -1549,6 +1549,17 @@ fn deleting_a_session_removes_a_worktree_with_only_ignored_files() {
 }
 
 #[test]
+fn deleting_checkouts_honours_cancel_and_leaves_the_worktree() {
+    let (sb, ws, _, path) = setup();
+    let set = adopt(&sb.state, &ws, "Cancelled", &[path.clone()]).unwrap();
+    archive(&sb.state, &ws, &set.id).unwrap();
+    let cancel = crate::state::Cancel::new(true.into());
+    let err = delete_checkouts(&sb.state, &ws, &set.id, &cancel).unwrap_err();
+    assert!(matches!(err, Error::Cancelled), "{err}");
+    assert!(Path::new(&path).exists());
+}
+
+#[test]
 fn bulk_cleanup_picks_sessions_archived_at_least_n_days_ago() {
     let (sb, ws, _, path) = setup();
     let mut set = adopt(&sb.state, &ws, "Renewal", &[path]).unwrap();
