@@ -14,10 +14,9 @@ use kernel::settings::Settings;
 use kernel::sharing::{RepoEdit, Sharing, SharingEdit, TrustEdit, TrustTarget};
 use kernel::workspace::Workspace;
 
-use ui::key_hints::HintClick;
 use ui::page::{
     Tone, button, card, danger, error, item, item_actions, labeled, layout, muted, path, primary,
-    refresh, state, tag, toggle,
+    refresh, state, tag,
 };
 use ui::{self, DrawnMenu, text, theme};
 
@@ -411,19 +410,18 @@ impl Page {
             cx,
         )
         .test_support();
-        let forks = toggle(
+        let forks = ui::page::toggle_when(
             if workspace {
                 id(".forks")
             } else {
                 "sharing.marks.forks".into()
             },
             forks,
+            !self.busy,
             "Include forks",
             window,
             cx,
-        )
-        .when(!self.busy, |toggle| {
-            toggle.on_hint_click(cx.listener(move |this, _, _, cx| {
+            move |this, _, cx| {
                 this.write(
                     "marks",
                     cx,
@@ -432,8 +430,8 @@ impl Page {
                         edit: TrustEdit::Forks(!forks),
                     },
                 );
-            }))
-        });
+            },
+        );
         let mut sub: Vec<AnyElement> = Vec::new();
         if !self.busy && !remotes.is_empty() {
             sub.push(
@@ -938,13 +936,16 @@ impl Render for Page {
             let shared = defaults.get(&kind) == Some(&Scope::Shared);
             let label = format!("Share new {}", kind.title().to_lowercase());
             let id = SharedString::from(format!("sharing.default.{}", kind.dir()));
-            item(kind.title(), None, cx).child(toggle(id, shared, label, window, cx).when(
+            item(kind.title(), None, cx).child(ui::page::toggle_when(
+                id,
+                shared,
                 !self.busy && !repo_read_only,
-                |t| {
-                    t.on_hint_click(cx.listener(move |this, _, _, cx| {
-                        let to = if shared { Scope::Local } else { Scope::Shared };
-                        this.edit_repo("defaults", cx, RepoEdit::Default(kind, to));
-                    }))
+                label,
+                window,
+                cx,
+                move |this, _, cx| {
+                    let to = if shared { Scope::Local } else { Scope::Shared };
+                    this.edit_repo("defaults", cx, RepoEdit::Default(kind, to));
                 },
             ))
         });

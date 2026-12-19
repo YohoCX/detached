@@ -1598,7 +1598,8 @@ impl ChatView {
                     this.send(window, cx);
                     this.focus(window, cx);
                 }));
-            ui::disabled(send, empty || terminal || self.send_paused(cx))
+            let reading = self.attached.iter().any(|a| a.reading);
+            ui::disabled(send, empty || terminal || reading || self.send_paused(cx))
                 .test_support()
                 .into_any_element()
         };
@@ -6616,7 +6617,6 @@ fn picker(
         .aria_label(title)
         .aria_description(SharedString::from(value))
         .tooltip(move |window, cx| tooltip(hover.clone(), window, cx))
-        .test_support()
         .h(size::control())
         .px(size::CONTROL_PAD)
         .whitespace_nowrap()
@@ -6630,7 +6630,7 @@ fn picker(
     match menu {
         Some(menu) => (menu.button(
             SharedString::from(format!("{id}.menu")),
-            trigger,
+            trigger.test_support(),
             window,
             cx,
         ))
@@ -6640,7 +6640,9 @@ fn picker(
             false => m.flex_none(),
         })
         .into_any_element(),
-        None => trigger.into_any_element(),
+        None => ui::disabled(trigger, true)
+            .test_support()
+            .into_any_element(),
     }
 }
 

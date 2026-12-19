@@ -29,7 +29,12 @@ fn rows(cx: &mut VisualTestContext) -> Vec<(String, String)> {
         w.render_frame(cx);
         (0..60)
             .filter_map(|i| w.try_find(row(i)))
-            .map(|e| (e.label().unwrap().into(), e.description().unwrap().into()))
+            .map(|e| {
+                (
+                    e.label().unwrap_or_default().into(),
+                    e.description().unwrap_or_default().into(),
+                )
+            })
             .collect()
     })
 }

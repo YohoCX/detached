@@ -114,7 +114,11 @@ fn top(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> f32 {
 }
 
 /// `id` in `scope`, shown and not disabled by an action in flight.
-fn ready_in(cx: &mut VisualTestContext, scope: impl Into<ElementId>, id: &'static str) -> bool {
+fn ready_in(
+    cx: &mut VisualTestContext,
+    scope: impl Into<ElementId>,
+    id: impl Into<ElementId>,
+) -> bool {
     find_in(cx, scope, id).is_some_and(|e| e.disabled() != Some(true))
 }
 
@@ -562,7 +566,9 @@ fn the_gitlab_list_row_opens_the_mr(cx: &mut TestAppContext) {
     let head_sha = api::get_mr(&core, &repo, 1).unwrap().head_sha;
     api::mr_action(&core, &repo, 1, &MrAction::Approve { head_sha }).unwrap();
     cx.click("mrs.refresh");
-    wait_until(cx, |cx| label(cx, row).unwrap().contains(" tester ✓1 "));
+    wait_until(cx, |cx| {
+        label(cx, row).is_some_and(|l| l.contains(" tester ✓1 "))
+    });
 }
 
 #[gpui_kit::test]
@@ -644,8 +650,10 @@ fn an_ambiguous_host_says_so_and_settings_picks_the_account(cx: &mut TestAppCont
     let option = ElementId::Name("option:Fake GitLab".into());
     wait_until(cx, |cx| cx.find(account.clone()).is_some());
     wait_until(cx, |cx| {
-        cx.click(account.clone());
-        cx.find(option.clone()).is_some()
+        cx.find(account.clone()).is_some() && {
+            cx.click(account.clone());
+            cx.find(option.clone()).is_some()
+        }
     });
     cx.click(option);
     let repo = cx.workspace(|w, _| w.current().unwrap().to_string());
@@ -1714,7 +1722,7 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
 
     cx.update(|window, cx| actions::dispatch(window, cx, "pipeline.run"));
     wait_until(cx, |cx| {
-        value(cx, "run.branch").as_deref() == Some("feature")
+        value(cx, "run.branch").as_deref() == Some("feature") && ready(cx, "run.start")
     });
     cx.click("run.start");
     let project = "/gitlab/api/v4/projects/group/app";
@@ -2064,7 +2072,7 @@ fn pipelines_projects_column_all_projects_manual_job_filters_and_run(cx: &mut Te
     // Commit subject from local git shows in row 100, and manual job button appears without expanding.
     wait_until(cx, |cx| {
         label(cx, ("pipeline", 100u64)).is_some_and(|l| l.contains("feature work"))
-            && find_in(cx, ("pipeline", 100u64), ("pipeline.play", 102u64)).is_some()
+            && ready_in(cx, ("pipeline", 100u64), ("pipeline.play", 102u64))
     });
     assert!(cx.find(("job", 102u64)).is_none(), "not expanded");
     click_in(cx, ("pipeline", 100u64), ("pipeline.play", 102u64));
@@ -2671,6 +2679,7 @@ fn mr_create_targets_focused_view_repo_and_switches_repo_in_form(cx: &mut TestAp
             && value(cx, "mr.title").as_deref() == Some("github topic")
     });
 
+    wait_until(cx, |cx| ready(cx, "mr.submit"));
     cx.click("mr.submit");
     wait_until(cx, |cx| cx.find(mr_tab_id(&github, 2)).is_some());
     assert!(

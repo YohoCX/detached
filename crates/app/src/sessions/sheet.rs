@@ -341,15 +341,21 @@ impl Render for Sheet {
             .justify_end()
             .gap(GAP)
             .child(
-                ui::quiet_button("sessions.cancel", "Cancel", cx)
-                    .test_support()
-                    .on_hint_click(cx.listener(|s, _, window, cx| s.close(window, cx))),
+                ui::disabled(
+                    ui::quiet_button("sessions.cancel", "Cancel", cx)
+                        .on_hint_click(cx.listener(|s, _, window, cx| s.close(window, cx))),
+                    form.saving,
+                )
+                .test_support(),
             )
             .child(
-                ui::primary_button("sessions.submit", label, cx)
-                    .test_support()
-                    .when(disabled, |d| d.opacity(0.5))
-                    .on_hint_click(cx.listener(|s, _, window, cx| s.submit(window, cx))),
+                ui::disabled(
+                    ui::primary_button("sessions.submit", label, cx)
+                        .when(disabled, |d| d.opacity(0.5))
+                        .on_hint_click(cx.listener(|s, _, window, cx| s.submit(window, cx))),
+                    disabled,
+                )
+                .test_support(),
             )
             .into_any_element();
         let dialog = div()

@@ -1757,15 +1757,19 @@ impl Pipelines {
                     .justify_end()
                     .gap(ui::space::SM)
                     .child(
-                        ui::primary_button("run.start", "Run", cx)
-                            .test_support()
-                            .when(!can_submit || has_invalid_key, |b| b.opacity(0.5))
-                            .when(can_submit, |b| {
-                                b.tab_index(0)
-                                    .on_hint_click(cx.listener(|this, _, window, cx| {
-                                        this.start(window, cx);
-                                    }))
-                            }),
+                        ui::disabled(
+                            ui::primary_button("run.start", "Run", cx)
+                                .when(!can_submit || has_invalid_key, |b| b.opacity(0.5))
+                                .when(can_submit, |b| {
+                                    b.tab_index(0).on_hint_click(cx.listener(
+                                        |this, _, window, cx| {
+                                            this.start(window, cx);
+                                        },
+                                    ))
+                                }),
+                            !can_submit,
+                        )
+                        .test_support(),
                     )
                     .child(
                         ui::button("run.cancel", "Cancel", cx)

@@ -1114,11 +1114,12 @@ mod tests {
         assert!(write(cx, control(Op::Stop)).is_err());
         std::fs::write(checkout.join("resume"), "").unwrap();
         crate::wait_until(&mut host, |cx| {
-            let run = get(cx, &repo, "web").unwrap();
-            run.read(cx)
-                .log
-                .back()
-                .is_some_and(|line| line == "resumed")
+            get(cx, &repo, "web").is_some_and(|run| {
+                run.read(cx)
+                    .log
+                    .back()
+                    .is_some_and(|line| line == "resumed")
+            })
         });
         cx.read(|cx| assert_eq!(log.read(cx).value.as_deref().unwrap(), ["up"]));
         cx.executor().advance_clock(Duration::from_secs(1));
@@ -1283,8 +1284,7 @@ mod tests {
         done(cx, started).unwrap();
         // Its trap is set once it printed.
         crate::wait_until(cx, |cx| {
-            let p = get(cx, &repo, "slow").unwrap();
-            p.read(cx).log.iter().any(|l| l == marker)
+            get(cx, &repo, "slow").is_some_and(|p| p.read(cx).log.iter().any(|l| l == marker))
         });
         let stopped = cx.update(|cx| stop(cx, &repo, "slow", false));
         cx.run_until_parked();
@@ -1310,11 +1310,12 @@ mod tests {
         let started = cx.update(|cx| start(cx, &repo, "slow", false));
         done(cx, started).unwrap();
         crate::wait_until(cx, |cx| {
-            let p = get(cx, &repo, "slow").unwrap();
-            p.read(cx).log.iter().any(|l| l == marker)
+            get(cx, &repo, "slow").is_some_and(|p| p.read(cx).log.iter().any(|l| l == marker))
         });
         let restarted = cx.update(|cx| restart(cx, &repo, "slow", true));
-        crate::wait_until(cx, |cx| get(cx, &repo, "slow").unwrap().read(cx).busy > 0);
+        crate::wait_until(cx, |cx| {
+            get(cx, &repo, "slow").is_some_and(|p| p.read(cx).busy > 0)
+        });
         let core = cx.update(|cx| crate::core(cx).clone());
         let mut def = processes::get(&core, Path::new(&repo), "slow").unwrap();
         def.agents = Agents::Read;

@@ -729,7 +729,8 @@ mod tests {
         });
         wait_until(cx, |cx| {
             let a = Agents::global(cx).read(cx);
-            a.row(CODEX.id).unwrap().installed.current.is_some()
+            a.row(CODEX.id)
+                .is_some_and(|r| r.installed.current.is_some())
         });
         let mut fresh = f.entry(adapter, "0.3.0");
         fresh.published = adapters::today();
@@ -764,9 +765,10 @@ mod tests {
         cx.executor().allow_parking();
         cx.foreground_executor().block_test(task);
         let stamp = |cx: &App| {
-            Preset::read(&crate::core(cx).get_settings()).providers[CODEX.id]
-                .cli
-                .clone()
+            Preset::read(&crate::core(cx).get_settings())
+                .providers
+                .get(CODEX.id)
+                .and_then(|p| p.cli.clone())
         };
         assert_eq!(cx.read(stamp).as_deref(), Some("2.1.400:1.0.0"));
         let f = Fixture::new();
@@ -832,9 +834,8 @@ mod tests {
         let release = f.server.hold_path(&format!("/{adapter}-{version}.tar.gz"));
         edit(cx, Edit::Install(CODEX.id.into(), version.clone()));
         wait_until(cx, |cx| {
-            matches!(
-                mirror.read(cx).row(CODEX.id).unwrap().state,
-                State::Downloading { received, .. } if received > 0
+            mirror.read(cx).row(CODEX.id).is_some_and(
+                |r| matches!(r.state, State::Downloading { received, .. } if received > 0),
             )
         });
         cx.read(|cx| {
@@ -843,9 +844,10 @@ mod tests {
         });
         release.send(()).unwrap();
         wait_until(cx, |cx| {
-            let agents = mirror.read(cx);
-            agents.row(CODEX.id).unwrap().installed.current.as_ref() == Some(&version)
-                && !agents.row(CODEX.id).unwrap().busy()
+            mirror
+                .read(cx)
+                .row(CODEX.id)
+                .is_some_and(|r| r.installed.current.as_ref() == Some(&version) && !r.busy())
         });
         let installed = |cx: &App| adapters::installed(&crate::core(cx).data_dir, adapter).current;
         assert_eq!(host.read(installed), Some(version));

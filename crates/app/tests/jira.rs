@@ -361,7 +361,9 @@ fn create_mr_offers_opt_in_jira_transition_and_remembers_per_project(cx: &mut Te
         })
     });
     cx.update(|w, cx| actions::dispatch(w, cx, "mr.create"));
-    wait_until(cx, |cx| cx.find("mr.jiraMove").is_some());
+    wait_until(cx, |cx| {
+        cx.find("mr.jiraMove").is_some() && ready(cx, "mr.submit")
+    });
     cx.click("mr.submit");
     wait_until(cx, |_| {
         forge

@@ -465,8 +465,7 @@ impl Render for SyncButtons {
                 Some(_) => ui::spinner(t.accent).into_any_element(),
                 None => icon.size(control::ICON).into_any_element(),
             };
-            ui::icon_button(id, face, cx)
-                .test_support()
+            let btn = ui::icon_button(id, face, cx)
                 .w(control::height())
                 .role(Role::Button)
                 .aria_label(label)
@@ -475,7 +474,8 @@ impl Render for SyncButtons {
                 .when(idle, |b| {
                     b.on_hint_click(move |_, w, cx| sync_repos(kind, w, cx))
                 })
-                .when(!idle && progress.is_none(), |b| b.opacity(0.5))
+                .when(!idle && progress.is_none(), |b| b.opacity(0.5));
+            ui::disabled(btn, !idle).test_support()
         };
         div()
             .flex()

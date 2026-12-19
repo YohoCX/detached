@@ -112,7 +112,9 @@ fn sharing_defaults_and_item_moves_follow_the_repo_and_its_linked_worktree(
     );
     cx.click("sharing.default.roles");
     wait_until(cx, |_| {
-        store.defaults().unwrap().get(&Kind::Roles) == Some(&Scope::Local)
+        store
+            .defaults()
+            .is_ok_and(|d| d.get(&Kind::Roles) == Some(&Scope::Local))
     });
 }
 
@@ -358,7 +360,9 @@ fn sharing_repo_picker_switches_to_other_repo_and_writes_without_changing_curren
     reveal_setting(cx, "sharing.default.roles");
     cx.click("sharing.default.roles");
     wait_until(cx, |_| {
-        web_store.defaults().unwrap().get(&Kind::Roles) == Some(&Scope::Shared)
+        web_store
+            .defaults()
+            .is_ok_and(|d| d.get(&Kind::Roles) == Some(&Scope::Shared))
     });
     assert_eq!(api_store.defaults().unwrap().get(&Kind::Roles), None);
     assert_eq!(

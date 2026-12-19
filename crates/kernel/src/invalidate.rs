@@ -994,14 +994,14 @@ mod tests {
         wait_until(&mut host, |cx| {
             held_watches(&local, cx) == [repo_watch.clone()].into() && watching(cx)
         });
-        let mirrored_status = |cx: &App| Repo::get(cx, &repo).unwrap().status.clone();
+        let mirrored_status = |cx: &App| Repo::get(cx, &repo).and_then(|r| r.status.clone());
         crate::wait_on(
             &mut second,
             std::time::Duration::from_secs(30),
             |cx| {
                 (
                     mirrored_status(cx),
-                    host.read(|cx| Repo::get_in(cx, &local, &repo).unwrap().status.clone()),
+                    host.read(|cx| Repo::get_in(cx, &local, &repo).and_then(|r| r.status.clone())),
                 )
             },
             |(status, _)| {

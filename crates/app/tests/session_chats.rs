@@ -282,7 +282,11 @@ fn overview_shows_the_latest_chat_message_and_opens_the_chat(cx: &mut TestAppCon
     });
     std::fs::write(cx.sb.path("claude/overview-start"), "").unwrap();
     wait_until(cx, |cx| {
-        cx.update(|_, cx| chat.read(cx).current().unwrap().read(cx).queue.is_empty())
+        cx.update(|_, cx| {
+            chat.read(cx)
+                .current()
+                .is_some_and(|s| s.read(cx).queue.is_empty())
+        })
     });
     cx.update(|w, cx| {
         w.dispatch_keystroke(key.clone(), cx);
@@ -332,7 +336,9 @@ fn overview_shows_empty_chats_and_all_chats_opens_twice(cx: &mut TestAppContext)
     let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
     cx.update(|_, cx| chat::ask(repo.clone(), "saved chat".into(), cx));
     wait_until(cx, |cx| {
-        cx.update(|_, cx| chat::find(&repo, 0, cx).unwrap().read(cx).state(cx) == chat::State::Done)
+        cx.update(|_, cx| {
+            chat::find(&repo, 0, cx).is_some_and(|c| c.read(cx).state(cx) == chat::State::Done)
+        })
     });
     cx.update(|w, cx| {
         dock::close_docs(
@@ -717,7 +723,7 @@ fn session_rows_show_open_chats_and_their_highest_priority_state(cx: &mut TestAp
     };
     let wait_state = |cx: &mut VisualTestContext, n, state| {
         wait_until(cx, |cx| {
-            cx.update(|_, cx| find(n, cx).unwrap().read(cx).state(cx) == state)
+            cx.update(|_, cx| find(n, cx).is_some_and(|c| c.read(cx).state(cx) == state))
         });
     };
     let status = |cx: &mut VisualTestContext, want| {

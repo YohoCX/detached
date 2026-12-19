@@ -1504,10 +1504,18 @@ mod tests {
 
         let installed = plugins::install(&state, &from, &own).unwrap();
         cx.update(|cx| held.refresh(cx));
-        crate::wait_until(cx, |cx| held.read(cx).value.as_ref().unwrap()[0].shadowed);
+        crate::wait_until(cx, |cx| {
+            held.read(cx)
+                .value
+                .as_ref()
+                .and_then(|v| v.first())
+                .is_some_and(|p| p.shadowed)
+        });
         plugins::remove(&state, &installed).unwrap();
         cx.update(|cx| held.refresh(cx));
-        crate::wait_until(cx, |cx| held.read(cx).value.as_ref().unwrap().len() == 1);
+        crate::wait_until(cx, |cx| {
+            held.read(cx).value.as_ref().is_some_and(|v| v.len() == 1)
+        });
         assert!(!cx.read(|cx| held.read(cx).value.as_ref().unwrap()[0].shadowed));
     }
 

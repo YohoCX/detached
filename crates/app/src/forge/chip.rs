@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use detached_core::jira as core_jira;
 use detached_core::tracker::{TrackerSource, Transition};
 use detached_core::types::{CreateMr, MergeRequest, NewMr};
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{Disableable, TestSupportExt};
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -658,8 +658,9 @@ impl MrChip {
                         Checkbox::new("mr.draft")
                             .label("Draft")
                             .checked(f.draft)
+                            .disabled(pending.is_some())
                             .on_hint_change(
-                                true,
+                                pending.is_none(),
                                 cx.listener(|this, draft: &bool, _, cx| {
                                     if let Some(f) = &mut this.form
                                         && f.pending.is_none()
@@ -682,8 +683,9 @@ impl MrChip {
                                     Checkbox::new("mr.jiraMove")
                                         .label(format!("Move {} to", jm.key))
                                         .checked(jm.enabled)
+                                        .disabled(pending.is_some())
                                         .on_hint_change(
-                                            true,
+                                            pending.is_none(),
                                             cx.listener(|this, on: &bool, _, cx| {
                                                 if let Some(f) = &mut this.form
                                                     && f.pending.is_none()
@@ -737,20 +739,23 @@ impl MrChip {
                     .on_hint_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
             )
             .child(
-                ui::primary_button(
-                    "mr.submit",
-                    if pending {
-                        "Creating merge request…"
-                    } else {
-                        "Create"
-                    },
-                    cx,
+                ui::disabled(
+                    ui::primary_button(
+                        "mr.submit",
+                        if pending {
+                            "Creating merge request…"
+                        } else {
+                            "Create"
+                        },
+                        cx,
+                    )
+                    .when(!can, |b| b.opacity(0.5))
+                    .when(can, |b| {
+                        b.on_hint_click(cx.listener(|this, _, w, cx| this.create(w, cx)))
+                    }),
+                    !can,
                 )
-                .test_support()
-                .when(!can, |b| b.opacity(0.5))
-                .when(can, |b| {
-                    b.on_hint_click(cx.listener(|this, _, w, cx| this.create(w, cx)))
-                }),
+                .test_support(),
             )
             .into_any_element()
     }

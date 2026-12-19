@@ -1609,23 +1609,24 @@ impl Render for Page {
                                     "Sent to the shell from a terminal. Click to restore default.",
                                 )
                             };
-                            ui::pressable(SharedString::from(format!("keymap.terminal.{id}")))
-                                .test_support()
-                                .role(Role::Button)
-                                .tab_index(0)
-                                .aria_label(label)
-                                .px(space::SM)
-                                .h(ui::theme::scale(px(18.)))
-                                .rounded(radius::PILL)
-                                .bg(t.hover)
-                                .text_size(text::label())
-                                .text_color(t.muted)
-                                .hover(|s| s.text_color(t.fg))
-                                .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
-                                .on_hint_click(cx.listener(move |page, _, window, cx| {
-                                    page.toggle_terminal(id, window, cx);
-                                }))
-                                .child(label)
+                            let pill =
+                                ui::pressable(SharedString::from(format!("keymap.terminal.{id}")))
+                                    .role(Role::Button)
+                                    .tab_index(0)
+                                    .aria_label(label)
+                                    .px(space::SM)
+                                    .h(ui::theme::scale(px(18.)))
+                                    .rounded(radius::PILL)
+                                    .bg(t.hover)
+                                    .text_size(text::label())
+                                    .text_color(t.muted)
+                                    .hover(|s| s.text_color(t.fg))
+                                    .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                                    .on_hint_click(cx.listener(move |page, _, window, cx| {
+                                        page.toggle_terminal(id, window, cx);
+                                    }))
+                                    .child(label);
+                            ui::disabled(pill, self.saving).test_support()
                         });
                         let head = item(div().min_w_0().truncate().child(a.title), None, cx)
                             .min_h(ui::theme::scale(px(34.)))

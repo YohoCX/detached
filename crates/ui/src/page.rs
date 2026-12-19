@@ -90,7 +90,24 @@ pub fn danger<T: 'static>(
     cx: &Context<T>,
     click: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
 ) -> ObservedElement<super::disabled::Disabled<Stateful<Div>>> {
-    act(super::danger_button(id, label, cx), label, true, cx, click)
+    danger_when(id, label, true, cx, click)
+}
+
+/// A `danger` button that announces disabled and drops clicks while `enabled` is false.
+pub fn danger_when<T: 'static>(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    enabled: bool,
+    cx: &Context<T>,
+    click: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) -> ObservedElement<super::disabled::Disabled<Stateful<Div>>> {
+    act(
+        super::danger_button(id, label, cx),
+        label,
+        enabled,
+        cx,
+        click,
+    )
 }
 
 fn act<T: 'static>(
@@ -506,14 +523,13 @@ impl RenderOnce for Path {
     }
 }
 
-/// An on/off switch whose knob slides when it flips; the caller adds its `on_click`.
-pub fn toggle(
+fn toggle_el(
     id: impl Into<ElementId>,
     on: bool,
     label: impl Into<SharedString>,
     window: &mut Window,
     cx: &mut App,
-) -> ObservedElement<Stateful<Div>> {
+) -> Stateful<Div> {
     let id = id.into();
     // How often it flipped while shown: none on first show, so it does not slide in.
     let flips = window.use_keyed_state(id.clone(), cx, |_, _| (on, 0usize));
@@ -542,7 +558,6 @@ pub fn toggle(
             .into_any_element(),
     };
     super::pressable(id)
-        .test_support()
         .role(Role::Switch)
         .aria_label(label)
         .aria_toggled(on.into())
@@ -553,6 +568,35 @@ pub fn toggle(
         .bg(if on { t.accent } else { t.line })
         .active(|s| s.opacity(0.8))
         .child(knob)
+}
+
+/// An on/off switch whose knob slides when it flips; the caller adds its `on_click`.
+pub fn toggle(
+    id: impl Into<ElementId>,
+    on: bool,
+    label: impl Into<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) -> ObservedElement<Stateful<Div>> {
+    toggle_el(id, on, label, window, cx).test_support()
+}
+
+/// A `toggle` that announces disabled and drops clicks while `enabled` is false.
+pub fn toggle_when<T: 'static>(
+    id: impl Into<ElementId>,
+    on: bool,
+    enabled: bool,
+    label: impl Into<SharedString>,
+    window: &mut Window,
+    cx: &mut Context<T>,
+    click: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) -> ObservedElement<super::disabled::Disabled<Stateful<Div>>> {
+    let el = toggle_el(id, on, label, window, cx).when(enabled, |t| {
+        t.on_hint_click(
+            cx.listener(move |this, _: &ClickEvent, window, cx| click(this, window, cx)),
+        )
+    });
+    super::disabled(el, !enabled).test_support()
 }
 
 pub fn heading(title: &str, cx: &App) -> Div {

@@ -734,17 +734,20 @@ impl AskSheet {
                 )
             })
             .child(
-                ui::quiet_button("ask.sheet.deny", secondary, cx)
-                    .test_support()
-                    .aria_label(secondary)
-                    .h(segment::height())
-                    .gap(space::XS)
-                    .when(online, |b| {
-                        b.on_hint_click(
-                            cx.listener(move |this, _, w, cx| this.act_deny(&deny, w, cx)),
-                        )
-                    })
-                    .when(!self.native, |b| b.child(ui::kbd("D", cx))),
+                ui::disabled(
+                    ui::quiet_button("ask.sheet.deny", secondary, cx)
+                        .aria_label(secondary)
+                        .h(segment::height())
+                        .gap(space::XS)
+                        .when(online, |b| {
+                            b.on_hint_click(
+                                cx.listener(move |this, _, w, cx| this.act_deny(&deny, w, cx)),
+                            )
+                        })
+                        .when(!self.native, |b| b.child(ui::kbd("D", cx))),
+                    !online,
+                )
+                .test_support(),
             )
             .when(always, |d| {
                 d.child(

@@ -132,7 +132,7 @@ fn skills_the_cli_does_not_read_itself_reach_it_as_a_plugin_and_an_untrusted_sha
     );
     let plugins = f.core.cache_dir.join("plugins");
     wait_for(cx, START, |_| {
-        std::fs::read_dir(&plugins).unwrap().next().is_none()
+        std::fs::read_dir(&plugins).is_ok_and(|mut d| d.next().is_none())
     });
 }
 

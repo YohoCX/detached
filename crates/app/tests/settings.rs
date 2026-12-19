@@ -25,10 +25,13 @@ impl Render for Stub {
 fn keep_awake_defaults_to_auto_and_saves_each_mode(cx: &mut TestAppContext) {
     let app = &mut open_app(cx);
     app.update(|_, cx| settings::open(cx, "agents"));
+    let keep_awake = gpui_kit::ElementId::from("agents.keepAwake");
     let picked = |app: &mut VisualTestContext, index: usize| {
         app.update(|w, cx| {
             w.render_frame(cx);
-            w.within("agents.keepAwake").find(index).checked() == Some(true)
+            w.find_all(index)
+                .into_iter()
+                .any(|e| e.path().contains(&keep_awake) && e.checked() == Some(true))
         })
     };
     assert!(picked(app, 0));
@@ -335,15 +338,17 @@ fn sharing_can_pick_a_workspaces_own_remote_and_include_forks(cx: &mut TestAppCo
     cx.click(("menu.item", upstream));
     wait_until(cx, |cx| {
         cx.settings(|s| {
-            s.block::<Council>(marks::BLOCK).unwrap().workspaces[0]
-                .remote
-                .as_deref()
-                == Some("upstream")
+            s.block::<Council>(marks::BLOCK)
+                .and_then(|c| c.workspaces.into_iter().next())
+                .is_some_and(|w| w.remote.as_deref() == Some("upstream"))
         })
     });
     cx.click("sharing.marks.workspace.Default.forks");
     wait_until(cx, |cx| {
-        cx.settings(|s| s.block::<Council>(marks::BLOCK).unwrap().workspaces[0].forks)
+        cx.settings(|s| {
+            s.block::<Council>(marks::BLOCK)
+                .is_some_and(|c| c.workspaces.first().is_some_and(|w| w.forks))
+        })
     });
 }
 
@@ -395,9 +400,7 @@ fn removing_a_council_identity_asks_first(cx: &mut TestAppContext) {
     wait_until(cx, |cx| {
         cx.settings(|s| {
             s.block::<Council>(marks::BLOCK)
-                .unwrap()
-                .identities
-                .is_empty()
+                .is_some_and(|c| c.identities.is_empty())
         })
     });
 }
@@ -893,8 +896,10 @@ fn settings_repo_picker_switches_repository_env_and_follows_focused_view(cx: &mu
     reveal_setting(app, "settings.repo");
     let option = gpui_kit::ElementId::Name("option:Web Account".into());
     wait_until(app, |cx| {
-        cx.click(("settings.account", 0usize));
-        cx.find(option.clone()).is_some()
+        cx.find(("settings.account", 0usize)).is_some() && {
+            cx.click(("settings.account", 0usize));
+            cx.find(option.clone()).is_some()
+        }
     });
     app.click(option);
     let core = app.update(|_, cx| kernel::core(cx).clone());

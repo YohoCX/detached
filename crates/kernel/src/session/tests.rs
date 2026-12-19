@@ -1164,8 +1164,9 @@ fn assembling_chat_continues(mode: Mode, queued: Option<&str>, cx: &mut TestAppC
         });
     }
     wait_until(cx, |cx| {
-        let current = chat.read(cx).current().unwrap();
-        current != &first && current.read(cx).state == State::Idle
+        chat.read(cx)
+            .current()
+            .is_some_and(|current| current != &first && current.read(cx).state == State::Idle)
     });
     chat.read_with(cx, |chat, cx| {
         let reopened = chat.current().unwrap().read(cx);
@@ -1243,8 +1244,9 @@ fn direct_codex_continues_after_assembly_and_runs_commands_with_its_own_scratch(
     let act = json!({"action": "assemble", "args": {"repos": [{"repo": f.repo}]}});
     chat.update(cx, |c, cx| assert!(c.send(format!("act {act}"), cx)));
     wait_until(cx, |cx| {
-        let current = chat.read(cx).current().unwrap();
-        current != &first && current.read(cx).state == State::Idle
+        chat.read(cx)
+            .current()
+            .is_some_and(|current| current != &first && current.read(cx).state == State::Idle)
     });
     let reopened = chat.read_with(cx, |c, _| c.current().unwrap().clone());
     assert_eq!(
@@ -1521,7 +1523,9 @@ fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut Test
         let set = cx.update(|cx| crate::agents::set_council(cx, policy));
         assert!(cx.foreground_executor().block_test(set));
         wait_until(cx, |cx| {
-            Settings::get(cx).block::<Config>(BLOCK).unwrap().council == policy
+            Settings::get(cx)
+                .block::<Config>(BLOCK)
+                .is_some_and(|c| c.council == policy)
         });
     };
     let scope = run_record::Scope {
@@ -1609,10 +1613,10 @@ fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut Test
     });
     let runs = run_record::Store::open(&f.core, Path::new(&member.repo)).unwrap();
     wait_until(cx, |_| {
-        runs.turns()
-            .unwrap()
-            .iter()
-            .any(|run| run.session == id && run.scope == Some(scope))
+        runs.turns().is_ok_and(|t| {
+            t.iter()
+                .any(|run| run.session == id && run.scope == Some(scope))
+        })
     });
 
     let result: Value = serde_json::from_str(&turn(&chat, &act_prompt(&stop), cx)).unwrap();
@@ -1897,8 +1901,9 @@ test "$(cat result.txt)" = good || { echo 'error: result is not good'; exit 7; }
     let (ws, id) = chat.read_with(cx, |s, _| s.who.workset.clone().unwrap());
     let by = format!("loop:{}", first.plan);
     wait_until(cx, |_| {
-        let tasks = sessions::tasks::list(&f.core, &ws, &id).unwrap();
-        tasks.len() == 2 && tasks.iter().all(|t| t.done && t.by.as_deref() == Some(&by))
+        sessions::tasks::list(&f.core, &ws, &id).is_ok_and(|tasks| {
+            tasks.len() == 2 && tasks.iter().all(|t| t.done && t.by.as_deref() == Some(&by))
+        })
     });
 }
 
@@ -2732,7 +2737,12 @@ fn terminal_reserves_a_conversation_through_agent_teardown_and_cli_exit(cx: &mut
         let loaded = Session::open(f.spec(Kind::Chat), Some(id.clone()), cx);
         (ready, loaded)
     });
-    wait_until(cx, |cx| cx.global::<Sessions>().terminal[&id].is_none());
+    wait_until(cx, |cx| {
+        cx.global::<Sessions>()
+            .terminal
+            .get(&id)
+            .is_some_and(Option::is_none)
+    });
     assert_eq!(ready.try_recv().unwrap(), Some(()));
     assert_eq!(state(&loaded, cx), State::Starting);
     cx.update(|cx| release_terminal(&id, cx));
@@ -3889,7 +3899,9 @@ fn a_past_codex_session_takes_the_configured_backend(cx: &mut TestAppContext) {
         f.core.set_block(BLOCK, cfg).unwrap();
         cx.update(crate::settings::refresh);
         wait_until(cx, |cx| {
-            Settings::get(cx).block::<Config>(BLOCK).unwrap().codex_acp == acp
+            Settings::get(cx)
+                .block::<Config>(BLOCK)
+                .is_some_and(|c| c.codex_acp == acp)
         });
         let s = cx.update(|cx| Session::past(f.spec(Kind::Chat), "missing".into(), cx));
         s.read_with(cx, |s, _| s.supports_limits())

@@ -158,7 +158,8 @@ fn the_process_list_fits_a_narrow_split_and_keeps_its_saved_width(cx: &mut TestA
     let narrow = size(px(740.), px(900.));
     cx.simulate_resize(narrow);
     wait_until(cx, |cx| {
-        cx.find("processes").unwrap().bounds().size.width < px(380.)
+        cx.find("processes")
+            .is_some_and(|e| e.bounds().size.width < px(380.))
     });
     let pane = cx.find("processes").unwrap().bounds();
     let grip = cx.find("grip.processes.list").unwrap().bounds();

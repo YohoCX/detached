@@ -780,10 +780,13 @@ fn a_long_dirty_filename_keeps_its_dirty_dot_outside_the_truncated_title(cx: &mu
     open(cx, &root, None, long, Some(1));
     shown(cx, "base");
     cx.input("X");
+    let tab_id = ElementId::from(tab.clone());
     wait_until(cx, |cx| {
         cx.update(|w, cx| {
             w.render_frame(cx);
-            w.within(tab.clone()).try_find("tab.dirty").is_some()
+            w.find_all("tab.dirty")
+                .into_iter()
+                .any(|e| e.path().contains(&tab_id))
         })
     });
     let (tab_bounds, dirty_bounds, close_bounds) = cx.update(|w, cx| {
@@ -2633,7 +2636,7 @@ fn host_edits_survive_a_drop_and_reopen_until_saved_by_the_user(outer: &mut Test
     assert!(cx.find("code.changed").is_none());
     cx.press("secondary-s");
     wait_until(&mut cx, |_| {
-        std::fs::read_to_string(&notes).unwrap() == "Xhost before\n"
+        std::fs::read_to_string(&notes).is_ok_and(|s| s == "Xhost before\n")
     });
 
     let doc = Doc::Loose(loose.display().to_string());
@@ -2667,7 +2670,7 @@ fn host_edits_survive_a_drop_and_reopen_until_saved_by_the_user(outer: &mut Test
     assert_eq!(std::fs::read_to_string(&loose).unwrap(), "loose before");
     next.press("secondary-s");
     wait_until(&mut next, |_| {
-        std::fs::read_to_string(&loose).unwrap() == "Yloose before"
+        std::fs::read_to_string(&loose).is_ok_and(|s| s == "Yloose before")
             && draft.load(&sb.state.data_dir).is_none()
     });
 }

@@ -79,7 +79,7 @@ pub(crate) fn boot(cx: &mut TestAppContext) -> (TempDir, Forge, String, String) 
         repos.len() == 2
             && repos
                 .iter()
-                .all(|r| Repo::get(cx, &r.path).unwrap().status.is_some())
+                .all(|r| Repo::get(cx, &r.path).is_some_and(|r| r.status.is_some()))
     });
     let path = |name: &str| {
         cx.read(|cx| {

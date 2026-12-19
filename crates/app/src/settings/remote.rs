@@ -692,23 +692,24 @@ impl Render for RemotePage {
             None if enabled => (Signal::Ready, "On"),
             None => (Signal::Neutral, "Off"),
         };
-        let remote_switch = ui::page::toggle(
+        let remote_switch = ui::page::toggle_when(
             "settings.remote.toggle",
             enabled,
+            can_write,
             "Remote access",
             window,
             cx,
-        )
-        .on_hint_click(cx.listener(move |this, _, window, cx| {
-            if !this.can_write(cx) {
-                return;
-            }
-            if enabled {
-                this.open_danger(DangerAction::TurnOff, window, cx);
-            } else if this.scope.id().is_local() {
-                this.set_enabled_local(true, cx);
-            }
-        }));
+            move |this, window, cx| {
+                if !this.can_write(cx) {
+                    return;
+                }
+                if enabled {
+                    this.open_danger(DangerAction::TurnOff, window, cx);
+                } else if this.scope.id().is_local() {
+                    this.set_enabled_local(true, cx);
+                }
+            },
+        );
         let mut access_rows: Vec<AnyElement> = vec![
             item(
                 div()
@@ -744,14 +745,15 @@ impl Render for RemotePage {
         if self.scope.id().is_local()
             && let Some(enabled) = self.start_at_login
         {
-            let login_switch = ui::page::toggle(
+            let login_switch = ui::page::toggle_when(
                 "settings.remote.startAtLogin",
                 enabled,
+                !self.busy,
                 "Start at login",
                 window,
                 cx,
-            )
-            .on_hint_click(cx.listener(|this, _, _, cx| this.toggle_start_at_login(cx)));
+                |this, _, cx| this.toggle_start_at_login(cx),
+            );
             access_rows.push(
                 item(
                     "Start at login",
@@ -833,20 +835,24 @@ impl Render for RemotePage {
             )
             .id("settings.remote.identity")
             .test_support()
-            .child(
-                ui::quiet_button("settings.remote.copyKey", copy_label, cx)
-                    .justify_center()
-                    .min_w(ui::theme::remote::copy_key_min())
-                    .test_support()
-                    .role(Role::Button)
-                    .aria_label(copy_label)
-                    .when(copy_key_id.is_none(), |b| b.opacity(0.5))
-                    .on_hint_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(key) = &copy_key_id {
-                            this.copy_host_key(key.clone(), cx);
-                        }
-                    })),
-            );
+            .child({
+                let no_key = copy_key_id.is_none();
+                ui::disabled(
+                    ui::quiet_button("settings.remote.copyKey", copy_label, cx)
+                        .justify_center()
+                        .min_w(ui::theme::remote::copy_key_min())
+                        .role(Role::Button)
+                        .aria_label(copy_label)
+                        .when(no_key, |b| b.opacity(0.5))
+                        .on_hint_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(key) = &copy_key_id {
+                                this.copy_host_key(key.clone(), cx);
+                            }
+                        })),
+                    no_key,
+                )
+                .test_support()
+            });
             let conn_row = div()
                 .id("settings.remote.connection")
                 .test_support()
@@ -972,20 +978,24 @@ impl Render for RemotePage {
                                 .text_color(t.fg)
                                 .child(fp_text),
                         )
-                        .child(
-                            ui::quiet_button("settings.remote.copyKey", copy_label, cx)
-                                .justify_center()
-                                .min_w(ui::theme::remote::copy_key_min())
-                                .test_support()
-                                .role(Role::Button)
-                                .aria_label(copy_label)
-                                .when(copy_key_id.is_none(), |b| b.opacity(0.5))
-                                .on_hint_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(key) = &copy_key_id {
-                                        this.copy_host_key(key.clone(), cx);
-                                    }
-                                })),
-                        ),
+                        .child({
+                            let no_key = copy_key_id.is_none();
+                            ui::disabled(
+                                ui::quiet_button("settings.remote.copyKey", copy_label, cx)
+                                    .justify_center()
+                                    .min_w(ui::theme::remote::copy_key_min())
+                                    .role(Role::Button)
+                                    .aria_label(copy_label)
+                                    .when(no_key, |b| b.opacity(0.5))
+                                    .on_hint_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(key) = &copy_key_id {
+                                            this.copy_host_key(key.clone(), cx);
+                                        }
+                                    })),
+                                no_key,
+                            )
+                            .test_support()
+                        }),
                 )
                 .child(
                     div()
@@ -1188,21 +1198,22 @@ impl Render for RemotePage {
             public: !relays.public,
             owned: relays.owned.clone(),
         };
-        let pub_switch = ui::page::toggle(
+        let pub_switch = ui::page::toggle_when(
             "settings.remote.relay.publicSwitch",
             relays.public,
+            can_write,
             "Public relays (n0)",
             window,
             cx,
-        )
-        .on_hint_click(cx.listener(move |this, _, _, cx| {
-            let msg = if toggled_relays.public {
-                "Public relays (n0) turned on"
-            } else {
-                "Public relays (n0) turned off"
-            };
-            this.save_relays(toggled_relays.clone(), msg.into(), cx);
-        }));
+            move |this, _, cx| {
+                let msg = if toggled_relays.public {
+                    "Public relays (n0) turned on"
+                } else {
+                    "Public relays (n0) turned off"
+                };
+                this.save_relays(toggled_relays.clone(), msg.into(), cx);
+            },
+        );
         relay_rows.push(
             item(
                 div()
@@ -1420,9 +1431,10 @@ impl Render for RemotePage {
                         )
                     });
                 let revoke_btn = if is_self {
-                    ui::page::danger(
+                    ui::page::danger_when(
                         ("settings.remote.device.revoke", i),
                         "Revoke",
+                        can_write,
                         cx,
                         move |this, w, cx| {
                             if this.can_write(cx) {
@@ -1697,9 +1709,10 @@ impl Render for RemotePage {
                     Some(off_detail.into()),
                     cx,
                 )
-                .child(ui::page::danger(
+                .child(ui::page::danger_when(
                     "settings.remote.off",
                     "Turn remote off…",
+                    can_write,
                     cx,
                     |this, w, cx| {
                         if this.can_write(cx) {
@@ -2188,12 +2201,15 @@ impl Render for AddServerSheet {
                     .on_hint_click(|_, w, cx| shell::close_overlay(w, cx)),
             )
             .child(
-                ui::primary_button("remote.addServer.confirm", "Add server", cx)
-                    .test_support()
-                    .role(Role::Button)
-                    .aria_label("Add server")
-                    .when(!can_add, |b| b.opacity(0.5))
-                    .on_hint_click(cx.listener(|this, _, w, cx| this.enroll(w, cx))),
+                ui::disabled(
+                    ui::primary_button("remote.addServer.confirm", "Add server", cx)
+                        .role(Role::Button)
+                        .aria_label("Add server")
+                        .when(!can_add, |b| b.opacity(0.5))
+                        .on_hint_click(cx.listener(|this, _, w, cx| this.enroll(w, cx))),
+                    !can_add,
+                )
+                .test_support(),
             )
             .into_any_element();
         ui::pinned(body, footer, cx)
@@ -2628,12 +2644,15 @@ impl Render for NetCheckSheet {
                     .items_center()
                     .gap(space::SM)
                     .child(
-                        ui::quiet_button("remote.netCheck.rerun", "Run again", cx)
-                            .test_support()
-                            .role(Role::Button)
-                            .aria_label("Run again")
-                            .when(self.progress.is_some(), |b| b.opacity(0.5))
-                            .on_hint_click(cx.listener(|this, _, _, cx| this.run(cx))),
+                        ui::disabled(
+                            ui::quiet_button("remote.netCheck.rerun", "Run again", cx)
+                                .role(Role::Button)
+                                .aria_label("Run again")
+                                .when(self.progress.is_some(), |b| b.opacity(0.5))
+                                .on_hint_click(cx.listener(|this, _, _, cx| this.run(cx))),
+                            self.progress.is_some(),
+                        )
+                        .test_support(),
                     )
                     .when(suggest_relay && self.progress.is_none(), |d| {
                         d.child(

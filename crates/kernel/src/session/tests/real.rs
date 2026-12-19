@@ -597,8 +597,9 @@ fn a_real_claude_continues_after_approved_assembly(cx: &mut TestAppContext) {
         approval => panic!("Unexpected assembly approval: {approval:?}"),
     }
     wait_for(cx, START, |cx| {
-        let current = chat.read(cx).current().unwrap();
-        current != &first && current.read(cx).state == State::Idle
+        chat.read(cx)
+            .current()
+            .is_some_and(|current| current != &first && current.read(cx).state == State::Idle)
     });
     chat.read_with(cx, |c, cx| {
         let current = c.current().unwrap().read(cx);
@@ -770,8 +771,8 @@ fn a_real_claude_reads_a_failed_dev_server_s_error_by_its_level(cx: &mut TestApp
     cx.executor().allow_parking();
     cx.foreground_executor().block_test(started).unwrap();
     wait_until(cx, |cx| {
-        let p = crate::proc::get(cx, &repo, "dev").unwrap();
-        p.read(cx).state == crate::proc::State::Exited(Some(1))
+        crate::proc::get(cx, &repo, "dev")
+            .is_some_and(|p| p.read(cx).state == crate::proc::State::Exited(Some(1)))
     });
     // The last tool result the model got.
     let answer = || {

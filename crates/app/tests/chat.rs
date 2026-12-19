@@ -157,7 +157,9 @@ fn a_host_chat_shows_the_full_permission_card_and_opens_host_files(cx: &mut Test
     app.press("enter");
     wait_for_item(app, "from the remote composer");
     wait_until(app, |app| mirrored_state(app, model::State::Done));
-    wait_until(app, |app| composer(app).value().is_none_or(str::is_empty));
+    wait_until(app, |app| {
+        try_composer(app).is_some_and(|c| c.value().is_none_or(str::is_empty))
+    });
 
     let conductor = host.read(|cx| chat.read(cx).conversation(cx).unwrap().to_owned());
     pick(app, "chat.more", "New group: Group 1");
@@ -361,14 +363,18 @@ fn send_script(cx: &mut VisualTestContext, text: &str) {
     settle(cx);
 }
 
-fn composer(cx: &mut VisualTestContext) -> ElementSnapshot {
+fn try_composer(cx: &mut VisualTestContext) -> Option<ElementSnapshot> {
+    let scope = gpui_kit::ElementId::from("chat.composer");
     cx.update(|w, cx| {
         w.render_frame(cx);
-        w.within("chat.composer")
-            .find_all_by_role(Role::MultilineTextInput)
-            .pop()
-            .unwrap()
+        w.find_all_by_role(Role::MultilineTextInput)
+            .into_iter()
+            .rfind(|e| e.path().contains(&scope))
     })
+}
+
+fn composer(cx: &mut VisualTestContext) -> ElementSnapshot {
+    try_composer(cx).expect("chat.composer")
 }
 
 #[track_caller]
@@ -568,7 +574,9 @@ fn without_a_cli_it_says_how_to_get_one(cx: &mut TestAppContext) {
     let cx = &mut open_bare(cx);
     say(cx, "hello");
     wait_for_item(cx, "has no CLI: see the Agents page");
-    wait_until(cx, |cx| composer(cx).value() == Some("hello"));
+    wait_until(cx, |cx| {
+        try_composer(cx).is_some_and(|c| c.value() == Some("hello"))
+    });
     assert_eq!(label(cx, "doc.chat").as_deref(), Some("New chat"));
     assert!(!items(cx).iter().any(|i| i.starts_with("You:")));
     // One below the floor runs, with a warning that points to the same page.
@@ -914,7 +922,8 @@ fn the_composer_stays_with_its_content_in_empty_and_active_chats(cx: &mut TestAp
     let cx = &mut open(cx);
     cx.simulate_resize(size(px(2000.), px(900.)));
     wait_until(cx, |cx| {
-        cx.find("chat").unwrap().bounds().size.width > px(1400.)
+        cx.find("chat")
+            .is_some_and(|e| e.bounds().size.width > px(1400.))
     });
     let pane = cx.find("chat").unwrap().bounds();
     let new_input = cx.find("chat.composer").unwrap().bounds();
@@ -982,12 +991,13 @@ fn the_composer_stays_with_its_content_in_empty_and_active_chats(cx: &mut TestAp
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "pane.splitRight"));
     cx.simulate_resize(size(px(740.), px(900.)));
     wait_until(cx, |cx| {
-        cx.find("chat").unwrap().bounds().size.width < px(380.)
+        cx.find("chat")
+            .is_some_and(|e| e.bounds().size.width < px(380.))
     });
     let composer = cx.find("chat.composer").unwrap().bounds();
     wait_until(cx, |cx| {
-        let last = cx.find(("chat.item", last_ix)).unwrap().bounds();
-        last.bottom() <= composer.top()
+        cx.find(("chat.item", last_ix))
+            .is_some_and(|e| e.bounds().bottom() <= composer.top())
     });
     check_widths(cx);
     for id in ["chat.mode", "chat.more", "chat.send"] {
@@ -1223,8 +1233,13 @@ fn restart_reopens_an_exited_agent_without_sending_a_prompt(cx: &mut TestAppCont
     let cwd = cx.sb.solo().display().to_string();
     wait_until(cx, |cx| {
         cx.update(|_, cx| {
-            let chat = chat::find(&cwd, 0, cx).unwrap();
-            let s = chat.read(cx).current().unwrap().read(cx);
+            let Some(chat) = chat::find(&cwd, 0, cx) else {
+                return false;
+            };
+            let Some(s) = chat.read(cx).current() else {
+                return false;
+            };
+            let s = s.read(cx);
             s.state == Run::Idle && s.id.as_deref() == Some(conversation.as_str())
         })
     });
@@ -1462,8 +1477,9 @@ fn the_sidebar_opens_another_chat_beside_and_ending_one_stops_its_session(cx: &m
     let solo = cx.sb.solo().display().to_string();
     wait_until(cx, |cx| {
         cx.update(|_, cx| {
-            let chat = chat::find(&solo, 1, cx).unwrap();
-            chat.read(cx).current().unwrap().read(cx).state == Run::Idle
+            chat::find(&solo, 1, cx)
+                .and_then(|chat| chat.read(cx).current().cloned())
+                .is_some_and(|s| s.read(cx).state == Run::Idle)
         })
     });
 }
@@ -2166,7 +2182,9 @@ fn a_failed_resume_keeps_history_visible_through_a_retry(cx: &mut TestAppContext
     wait_for_item(cx, "fixed");
     set_cli(cx, Path::new("/nowhere/claude"));
     say(cx, "session; more");
-    wait_until(cx, |cx| composer(cx).value() == Some("session; more"));
+    wait_until(cx, |cx| {
+        try_composer(cx).is_some_and(|c| c.value() == Some("session; more"))
+    });
     wait_for_item(cx, "has no CLI");
     assert_eq!(items(cx)[..2], ["You: fix it", "fixed"]);
 
@@ -2916,9 +2934,13 @@ fn stopping_a_chat_during_start_puts_its_message_before_new_text(cx: &mut TestAp
     cx.input("morx");
     cx.press("shift-left");
     cx.click("chat.stop");
-    wait_until(cx, |cx| composer(cx).value() == Some("hello\nmorx"));
+    wait_until(cx, |cx| {
+        try_composer(cx).is_some_and(|c| c.value() == Some("hello\nmorx"))
+    });
     cx.input("e");
-    wait_until(cx, |cx| composer(cx).value() == Some("hello\nmore"));
+    wait_until(cx, |cx| {
+        try_composer(cx).is_some_and(|c| c.value() == Some("hello\nmore"))
+    });
     assert_eq!(label(cx, "doc.chat").as_deref(), Some("New chat"));
     assert!(!items(cx).iter().any(|i| i.starts_with("You:")));
 
@@ -3006,7 +3028,9 @@ fn stop_puts_the_queued_messages_back_into_the_input(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     queued_two(cx);
     cx.click("chat.stop");
-    wait_until(cx, |cx| composer(cx).value() == Some("two\n\nthree"));
+    wait_until(cx, |cx| {
+        try_composer(cx).is_some_and(|c| c.value() == Some("two\n\nthree"))
+    });
     idle(cx);
     assert!(cx.find("chat.queue.0").is_none());
     assert!(!items(cx).iter().any(|i| i.contains("said two")));
@@ -3024,7 +3048,9 @@ fn a_failed_start_restores_the_prompt_without_taking_focus(cx: &mut TestAppConte
     assert_eq!(composer(cx).value(), Some(""));
 
     std::fs::write(cx.sb.path("claude/go"), "").unwrap();
-    wait_until(cx, |cx| composer(cx).value() == Some("hello"));
+    wait_until(cx, |cx| {
+        try_composer(cx).is_some_and(|c| c.value() == Some("hello"))
+    });
     assert_eq!(cx.update(|w, cx| w.focused(cx)), Some(focus));
 }
 
@@ -3041,7 +3067,7 @@ fn a_failed_start_keeps_file_completion_on_the_right_word(cx: &mut TestAppContex
     wait_until(cx, ready);
     std::fs::write(cx.sb.path("claude/go"), "").unwrap();
     wait_until(cx, |cx| {
-        composer(cx).value() == Some("hello\n@READ") && ready(cx)
+        try_composer(cx).is_some_and(|c| c.value() == Some("hello\n@READ")) && ready(cx)
     });
     cx.press("tab");
     assert_eq!(composer(cx).value(), Some("hello\n@README.md "));
@@ -3061,7 +3087,9 @@ fn opening_past_conversations_keeps_the_recovered_draft_in_its_chat(cx: &mut Tes
     };
     say(cx, "hello");
     cx.click("chat.stop");
-    wait_until(cx, |cx| composer(cx).value() == Some("hello"));
+    wait_until(cx, |cx| {
+        try_composer(cx).is_some_and(|c| c.value() == Some("hello"))
+    });
     assert_eq!(label(cx, "doc.chat").as_deref(), Some("New chat"));
     assert!(cx.find("chat.provider.pick").is_some());
     std::fs::write(cx.sb.path("claude/go"), "").unwrap();
@@ -3156,7 +3184,9 @@ fn a_claude_the_client_cannot_talk_to_names_the_terminal_and_the_floor(cx: &mut 
     for part in ["terminal tab", "2.1.322", "DISABLE_AUTOUPDATER"] {
         assert!(note.contains(part), "{part:?} in {note}");
     }
-    wait_until(cx, |cx| composer(cx).value() == Some("hello"));
+    wait_until(cx, |cx| {
+        try_composer(cx).is_some_and(|c| c.value() == Some("hello"))
+    });
 }
 
 #[gpui_kit::test]
@@ -4238,7 +4268,9 @@ fn a_codex_start_that_crashes_returns_its_message(cx: &mut TestAppContext) {
             .unwrap();
     });
     say(cx, "hello");
-    wait_until(cx, |cx| composer(cx).value() == Some("hello"));
+    wait_until(cx, |cx| {
+        try_composer(cx).is_some_and(|c| c.value() == Some("hello"))
+    });
     wait_for_item(cx, "died opening its thread");
     assert_eq!(label(cx, "doc.chat").as_deref(), Some("New chat"));
     assert!(!items(cx).iter().any(|i| i.starts_with("You:")));
@@ -4372,7 +4404,8 @@ fn an_empty_command_report_clears_live_and_cached_suggestions(cx: &mut TestAppCo
     });
     wait_until(cx, |cx| {
         cx.update(|_, cx| {
-            let saved: serde_json::Value = kernel::ui_state::get("chat.commands", cx).unwrap();
+            let saved: serde_json::Value =
+                kernel::ui_state::get("chat.commands", cx).unwrap_or_default();
             saved[&key] == json!([])
         })
     });
@@ -6047,8 +6080,10 @@ fn thought_blocks_stream_tail_collapse_after_turn_and_toggle_on_click(cx: &mut T
     cx.click("chat.restart");
     wait_until(cx, |cx| {
         cx.update(|_, cx| {
-            let c = chat::find(&solo, 0, cx).unwrap().read(cx);
-            c.sessions.len() >= 2 && c.current().unwrap().read(cx).state == Run::Idle
+            chat::find(&solo, 0, cx).is_some_and(|c| {
+                let c = c.read(cx);
+                c.sessions.len() >= 2 && c.current().is_some_and(|s| s.read(cx).state == Run::Idle)
+            })
         })
     });
     cx.update(|_, cx| {
@@ -6598,7 +6633,8 @@ fn composer_bar_holds_one_row_with_long_model_narrow_split_and_130_text(cx: &mut
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "pane.splitRight"));
     cx.simulate_resize(size(px(740.), px(900.)));
     wait_until(cx, |cx| {
-        cx.find("chat").unwrap().bounds().size.width < px(380.)
+        cx.find("chat")
+            .is_some_and(|e| e.bounds().size.width < px(380.))
     });
     let composer = cx.find("chat.composer").unwrap().bounds();
     let more = cx.find("chat.more").unwrap().bounds();
@@ -6613,8 +6649,10 @@ fn composer_bar_holds_one_row_with_long_model_narrow_split_and_130_text(cx: &mut
     // Unreadable attachment keeps chips aligned on one row and truncates long errors below.
     cx.simulate_resize(size(px(1050.), px(900.)));
     wait_until(cx, |cx| {
-        let w = cx.find("chat.composer").unwrap().bounds().size.width;
-        w > px(420.) && w < px(540.)
+        cx.find("chat.composer").is_some_and(|e| {
+            let w = e.bounds().size.width;
+            w > px(420.) && w < px(540.)
+        })
     });
     cx.click("chat.composer");
     let dir = tempfile::tempdir().unwrap();
@@ -8596,8 +8634,10 @@ fn transcript_uses_tighter_gaps_and_narrow_inset_below_conversation_width(cx: &m
     // Below CONVERSATION width, horizontal inset drops from INSET (20px) to space::LG (12px).
     cx.simulate_resize(size(px(700.), px(800.)));
     wait_until(cx, |cx| {
-        let panel = cx.find("chat").unwrap().bounds();
-        let composer = cx.find("chat.composer").unwrap().bounds();
+        let (Some(panel), Some(composer)) = (cx.find("chat"), cx.find("chat.composer")) else {
+            return false;
+        };
+        let (panel, composer) = (panel.bounds(), composer.bounds());
         panel.size.width < ui::theme::chat::CONVERSATION
             && (composer.left() - panel.left() - ui::space::LG).abs() <= px(1.)
     });

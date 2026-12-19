@@ -11,7 +11,6 @@ mod sync;
 
 use std::collections::HashMap;
 
-use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, AppContext, Div, Entity, FontWeight, Global, InteractiveElement, ParentElement,
@@ -454,12 +453,11 @@ fn widget(
     label: impl Into<SharedString>,
     open: bool,
     cx: &App,
-) -> ObservedElement<Stateful<Div>> {
+) -> Stateful<Div> {
     let t = theme(cx);
     let label = label.into();
     let tip = SharedString::from(format!("{label} — {title}"));
     ui::pressable_shrink(id)
-        .test_support()
         .gap(ui::space::SM)
         .h(ui::theme::control::height())
         .px(ui::space::MD)

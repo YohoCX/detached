@@ -353,7 +353,7 @@ fn host_plugins_install_read_act_and_open_a_tui_on_the_host(cx: &mut TestAppCont
     );
     app.simulate_prompt_answer("Drop");
     wait_until(app, |app| {
-        fs::read_to_string(&dbs).unwrap() == "[]" && app.find("plugin.row.0").is_none()
+        fs::read_to_string(&dbs).is_ok_and(|s| s == "[]") && app.find("plugin.row.0").is_none()
     });
     assert!(fs::read_to_string(local_db).unwrap().contains("first"));
 
@@ -1998,9 +1998,12 @@ fn chat_composer_toggles_mcp_plugins_for_the_session(cx: &mut TestAppContext) {
     app.press("enter");
     wait_until(&mut app, |cx| {
         cx.update(|_, cx| {
-            let chat = detached_app::chat::find(&repo_path, 0, cx).unwrap();
-            let s = chat.read(cx).current().unwrap().read(cx);
-            !s.busy() && s.items.len() > prev_items
+            detached_app::chat::find(&repo_path, 0, cx)
+                .and_then(|chat| chat.read(cx).current().cloned())
+                .is_some_and(|s| {
+                    let s = s.read(cx);
+                    !s.busy() && s.items.len() > prev_items
+                })
         })
     });
     let tools_on = latest_tools(&mut app).unwrap();

@@ -14,8 +14,7 @@ use kernel::settings::Settings;
 use kernel::sharing::{SharingEdit, TrustEdit, TrustTarget};
 use kernel::workspace::Workspace;
 
-use ui::key_hints::HintClick;
-use ui::page::{Tone, button, card, empty_section, item, layout, muted, path, state, tag, toggle};
+use ui::page::{Tone, button, card, empty_section, item, layout, muted, path, state, tag};
 use ui::{self, Icon, space, theme};
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
@@ -294,20 +293,17 @@ impl Render for Page {
             let forks_name = ws_name.clone();
             default_rows.push(
                 item("Include forks in trusted councils", None, cx)
-                    .child(
-                        toggle(
-                            "settings.workspace.forks",
-                            forks,
-                            "Include forks",
-                            window,
-                            cx,
-                        )
-                        .when(!self.busy, |t| {
-                            t.on_hint_click(cx.listener(move |this, _, _, cx| {
-                                this.edit_trust(forks_name.clone(), TrustEdit::Forks(!forks), cx);
-                            }))
-                        }),
-                    )
+                    .child(ui::page::toggle_when(
+                        "settings.workspace.forks",
+                        forks,
+                        !self.busy,
+                        "Include forks",
+                        window,
+                        cx,
+                        move |this, _, cx| {
+                            this.edit_trust(forks_name.clone(), TrustEdit::Forks(!forks), cx);
+                        },
+                    ))
                     .into_any_element(),
             );
         }

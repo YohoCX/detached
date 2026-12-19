@@ -1209,10 +1209,13 @@ fn narrow_tab_strip_keeps_close_and_more_visible_and_active_or_dirty_keeps_width
         })
     });
     cx.input("X");
+    let tab_id = gpui_kit::ElementId::from(tab_a.clone());
     wait_until(cx, |cx| {
         cx.update(|w, cx| {
             w.render_frame(cx);
-            w.within(tab_a.clone()).try_find("tab.dirty").is_some()
+            w.find_all("tab.dirty")
+                .into_iter()
+                .any(|e| e.path().contains(&tab_id))
         })
     });
     let dirty_a = cx.find(tab_a.clone()).unwrap().bounds();

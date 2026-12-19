@@ -269,9 +269,11 @@ fn overview_previews_live_changes_from_the_sessions_exact_worktrees(cx: &mut Tes
         )
     });
     wait_until(app, |app| {
-        let a = app.find("doc.session-overview").unwrap().bounds();
-        app.find("doc.diff.badge.bin")
-            .is_some_and(|tab| tab.bounds().left() > a.right())
+        app.find("doc.session-overview").is_some_and(|a| {
+            let a = a.bounds();
+            app.find("doc.diff.badge.bin")
+                .is_some_and(|tab| tab.bounds().left() > a.right())
+        })
     });
 }
 
@@ -2312,7 +2314,7 @@ fn a_remote_workset_is_created_selected_renamed_and_archived_on_the_host(cx: &mu
         app.workspace(|w, _| {
             w.sessions()
                 .iter()
-                .any(|s| s.id == id && !s.members[0].state.usable())
+                .any(|s| s.id == id && s.members.first().is_some_and(|m| !m.state.usable()))
         })
     });
     app.click(("sessions.archive.resume", 0usize));

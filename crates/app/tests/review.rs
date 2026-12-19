@@ -971,7 +971,10 @@ fn the_queue_steps_with_j_and_k_and_skip_sends_a_session_to_the_end(cx: &mut Tes
     };
     // Review opens on the first session that turned ready, which varies with load.
     app.click(("review.session", 0usize));
-    wait_until(app, |app| selected(app) == Some(order(app)[0].clone()));
+    wait_until(app, |app| {
+        label(app, ("review.session", 0usize))
+            .is_some_and(|first| selected(app).as_deref() == Some(first.as_str()))
+    });
     let first = order(app);
     app.press("j");
     wait_until(app, |app| selected(app).as_ref() == Some(&first[1]));

@@ -242,7 +242,7 @@ fn a_worker_report_survives_a_failed_write_and_wakes_off_the_cap(cx: &mut TestAp
     assert_eq!(cx.read(|cx| woken(&s, cx)), 0);
     std::fs::write(go, "").unwrap();
     wait_until(cx, |cx| {
-        woken(&s, cx) == 1 && Messages::get(cx).inbox(&y)[0].read
+        woken(&s, cx) == 1 && Messages::get(cx).inbox(&y).first().is_some_and(|m| m.read)
     });
     settled(&[&s], cx);
     assert!(checked.get());
@@ -1263,7 +1263,9 @@ fn a_limited_wake_waits_for_reset_before_retrying_the_unread_report(cx: &mut Tes
         detached_core::council::record::now() >= reset * 1000
     });
     cx.executor().advance_clock(Duration::from_secs(8));
-    wait_until(cx, |cx| Messages::get(cx).inbox(&id)[0].read);
+    wait_until(cx, |cx| {
+        Messages::get(cx).inbox(&id).first().is_some_and(|m| m.read)
+    });
     assert_eq!(cx.read(|cx| woken(&s, cx)), 2);
 }
 
@@ -1287,7 +1289,9 @@ fn a_woken_turn_failed_by_the_api_gives_its_wake_back_and_is_woken_again(cx: &mu
     assert_eq!((cx.read(|cx| woken(&b, cx)), cx.read(spent)), (1, 0));
     assert!(!inbox_of(&y, cx)[0].read);
     cx.executor().advance_clock(Duration::from_secs(30));
-    wait_until(cx, |cx| Messages::get(cx).inbox(&y)[0].read);
+    wait_until(cx, |cx| {
+        Messages::get(cx).inbox(&y).first().is_some_and(|m| m.read)
+    });
     settled(&[&a, &b], cx);
     assert_eq!((cx.read(|cx| woken(&b, cx)), cx.read(spent)), (2, 1));
 }

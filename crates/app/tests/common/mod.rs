@@ -780,7 +780,7 @@ pub fn pick_repo(cx: &mut VisualTestContext, picker: &'static str, label: &str) 
         cx,
         |cx| {
             let open = cx.find(("menu.item", 0usize)).is_some();
-            if !open {
+            if !open && cx.find(picker).is_some() {
                 cx.click(picker);
             }
             open && find(cx).is_some()
@@ -801,6 +801,11 @@ pub fn pick_repo(cx: &mut VisualTestContext, picker: &'static str, label: &str) 
     let item = find(cx).unwrap_or_else(|| panic!("repo picker {picker} missing item {label:?}"));
     cx.click(("menu.item", item));
     settle(cx);
+}
+
+/// `id` is shown and not disabled.
+pub fn ready(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> bool {
+    cx.find(id).is_some_and(|e| e.disabled() != Some(true))
 }
 
 /// Runs the app and lets core's threads work until `done` holds; panics after 30 s of waiting, more

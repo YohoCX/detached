@@ -430,10 +430,7 @@ mod tests {
         .unwrap();
         wait_until(cx, |cx| {
             Settings::entity_in(cx, scope.id())
-                .unwrap()
-                .read(cx)
-                .revision()
-                == Some(before + 1)
+                .is_some_and(|s| s.read(cx).revision() == Some(before + 1))
         });
         let verify = cx.update(|cx| scope.verify_account(cx, account.id.clone()));
         assert!(matches!(
@@ -470,21 +467,17 @@ mod tests {
         let task = host.update(|cx| local.edit_settings(cx, SettingsEdit::AutoFetchSeconds(0)));
         foreground.block_test(task).unwrap();
         wait_until(cx, |cx| {
-            auto_fetch_seconds(Settings::in_scope(cx, scope.id()).unwrap()) == 0
+            Settings::in_scope(cx, scope.id()).is_some_and(|s| auto_fetch_seconds(s) == 0)
         });
         edit(cx, SettingsEdit::RemoveAccount(account.id));
         wait_until(cx, |cx| {
-            let settings = Settings::in_scope(cx, scope.id()).unwrap();
-            settings.repo_accounts.is_empty() && settings.forge_accounts.is_empty()
+            Settings::in_scope(cx, scope.id())
+                .is_some_and(|s| s.repo_accounts.is_empty() && s.forge_accounts.is_empty())
         });
 
         edit(cx, SettingsEdit::GitPath(Some(binary.clone())));
         wait_until(cx, |cx| {
-            Settings::in_scope(cx, scope.id())
-                .unwrap()
-                .git_path
-                .as_ref()
-                == Some(&binary)
+            Settings::in_scope(cx, scope.id()).is_some_and(|s| s.git_path.as_ref() == Some(&binary))
         });
         let page = cx.update(|cx| scope.read_settings(cx, None));
         assert_eq!(

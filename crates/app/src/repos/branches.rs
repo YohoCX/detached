@@ -126,9 +126,10 @@ impl Render for Widget {
         } else {
             format!("{display} {}", counts.join(" "))
         };
-        widget("branches", "Branches", aria, is_open(window, cx), cx)
+        let enabled = current.is_some() && !read_only;
+        let pill = widget("branches", "Branches", aria, is_open(window, cx), cx)
             .max_w(theme::control::branch_max())
-            .map(|b| match current.is_some() && !read_only {
+            .map(|b| match enabled {
                 false => b.opacity(if read_only { 0.85 } else { 0.5 }),
                 true => b.on_hint_click(|_, window, cx| toggle(window, cx)),
             })
@@ -163,7 +164,8 @@ impl Render for Widget {
                     .text_color(t.muted)
                     .child(c)
             }))
-            .when(!read_only, |b| b.child(caret(cx)))
+            .when(!read_only, |b| b.child(caret(cx)));
+        ui::disabled(pill, !enabled).test_support()
     }
 }
 
@@ -1005,16 +1007,19 @@ fn open_new_sheet(
         let empty = f.input.read(cx).value().trim().is_empty();
         let busy = f.state.read(cx).busy;
         let submit_form = footer_form.clone();
-        let create = ui::primary_button("branches.create", "Create", cx)
-            .test_support()
-            .role(Role::Button)
-            .aria_label("Create")
-            .map(|b| match busy || empty {
-                true => b.opacity(0.5),
-                false => b.on_hint_click(move |_, window, cx| {
-                    submit_form.update(cx, |f, cx| f.submit(window, cx));
+        let create = ui::disabled(
+            ui::primary_button("branches.create", "Create", cx)
+                .role(Role::Button)
+                .aria_label("Create")
+                .map(|b| match busy || empty {
+                    true => b.opacity(0.5),
+                    false => b.on_hint_click(move |_, window, cx| {
+                        submit_form.update(cx, |f, cx| f.submit(window, cx));
+                    }),
                 }),
-            });
+            busy || empty,
+        )
+        .test_support();
         let cancel = ui::button("branches.cancel", "Cancel", cx)
             .test_support()
             .role(Role::Button)
@@ -1161,26 +1166,29 @@ fn open_not_merged(
         let n = force_name.clone();
         let st_key = force_state.clone();
         let n_key = force_name.clone();
-        let force = ui::button("branches.force", "Delete anyway", cx)
-            .test_support()
-            .track_focus(&f.confirm)
-            .text_color(t.error)
-            .focus(|s| s.border_color(t.selected_ring))
-            .role(Role::Button)
-            .aria_label("Delete anyway")
-            .map(|b| match busy {
-                true => b.opacity(0.5),
-                false => b
-                    .on_hint_click(move |_, window, cx| {
-                        delete_local(st.clone(), n.clone(), true, window, cx);
-                    })
-                    .on_key_down(move |e, window, cx| {
-                        if e.keystroke.key == "enter" && !e.keystroke.modifiers.modified() {
-                            delete_local(st_key.clone(), n_key.clone(), true, window, cx);
-                            cx.stop_propagation();
-                        }
-                    }),
-            });
+        let force = ui::disabled(
+            ui::button("branches.force", "Delete anyway", cx)
+                .text_color(t.error)
+                .focus(|s| s.border_color(t.selected_ring))
+                .role(Role::Button)
+                .aria_label("Delete anyway")
+                .map(|b| match busy {
+                    true => b.opacity(0.5),
+                    false => b
+                        .on_hint_click(move |_, window, cx| {
+                            delete_local(st.clone(), n.clone(), true, window, cx);
+                        })
+                        .on_key_down(move |e, window, cx| {
+                            if e.keystroke.key == "enter" && !e.keystroke.modifiers.modified() {
+                                delete_local(st_key.clone(), n_key.clone(), true, window, cx);
+                                cx.stop_propagation();
+                            }
+                        }),
+                }),
+            busy,
+        )
+        .test_support()
+        .track_focus(&f.confirm);
         div()
             .px(space::XL)
             .py(space::MD)
@@ -1222,10 +1230,12 @@ fn open_delete_remote(
                 .into_any_element()
         },
     )
+    .watch(&state)
     .focus_with(move |cx| focus_init.read(cx).cancel.clone())
     .footer(move |_, cx| {
         let t = theme(cx);
         let f = footer_focus.read(cx);
+        let busy = state.read(cx).busy;
         let cancel = ui::button("branches.cancel", "Cancel", cx)
             .test_support()
             .track_focus(&f.cancel)
@@ -1245,20 +1255,29 @@ fn open_delete_remote(
         let st_key = state.clone();
         let rb_key = b.clone();
         let full_key = full.clone();
-        let confirm = ui::button("branches.confirm", "Delete on remote", cx)
-            .test_support()
-            .track_focus(&f.confirm)
-            .text_color(t.error)
-            .focus(|s| s.border_color(t.selected_ring))
-            .role(Role::Button)
-            .aria_label("Delete on remote")
-            .on_hint_click(move |_, window, cx| delete_remote(&st, &rb, &full_click, window, cx))
-            .on_key_down(move |e, window, cx| {
-                if e.keystroke.key == "enter" && !e.keystroke.modifiers.modified() {
-                    delete_remote(&st_key, &rb_key, &full_key, window, cx);
-                    cx.stop_propagation();
-                }
-            });
+        let confirm = ui::disabled(
+            ui::button("branches.confirm", "Delete on remote", cx)
+                .text_color(t.error)
+                .focus(|s| s.border_color(t.selected_ring))
+                .role(Role::Button)
+                .aria_label("Delete on remote")
+                .map(|b| match busy {
+                    true => b.opacity(0.5),
+                    false => b
+                        .on_hint_click(move |_, window, cx| {
+                            delete_remote(&st, &rb, &full_click, window, cx)
+                        })
+                        .on_key_down(move |e, window, cx| {
+                            if e.keystroke.key == "enter" && !e.keystroke.modifiers.modified() {
+                                delete_remote(&st_key, &rb_key, &full_key, window, cx);
+                                cx.stop_propagation();
+                            }
+                        }),
+                }),
+            busy,
+        )
+        .test_support()
+        .track_focus(&f.confirm);
         div()
             .px(space::XL)
             .py(space::MD)

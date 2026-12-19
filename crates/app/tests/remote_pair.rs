@@ -243,22 +243,23 @@ fn cancelling_a_pending_pairing_withdraws_it_from_the_issuing_host(cx: &mut Test
     client.input(&make_invite(&host, &host_key, &workspace));
     client.click("remote.connect.continue");
     client.click("remote.connect.knock");
-    let pending = || host.read(|cx| devices::snapshot(cx).unwrap().pending);
+    let pending = || host.read(|cx| devices::snapshot(cx).map(|s| s.pending));
     wait_until(&mut client, |_| {
-        pending().iter().any(|request| request.endpoint == peer)
+        pending().is_some_and(|p| p.iter().any(|request| request.endpoint == peer))
     });
-    let cancelled = pending()[0].id.clone();
+    let cancelled = pending().unwrap()[0].id.clone();
     client.click("remote.connect.cancel");
     wait_until(&mut client, |v| {
-        v.find("remote.connect.knock").is_some() && pending().is_empty()
+        v.find("remote.connect.knock").is_some() && pending().is_some_and(|p| p.is_empty())
     });
     assert!(host.read(|cx| devices::snapshot(cx).unwrap().paired.is_empty()));
 
     client.click("remote.connect.knock");
     wait_until(&mut client, |_| {
-        pending()
-            .iter()
-            .any(|request| request.endpoint == peer && request.id != cancelled)
+        pending().is_some_and(|p| {
+            p.iter()
+                .any(|request| request.endpoint == peer && request.id != cancelled)
+        })
     });
 }
 
@@ -305,7 +306,7 @@ fn re_pair_skips_approval_until_the_device_is_revoked(cx: &mut TestAppContext) {
     let code = issue(&mut home);
     let host_key = Invitation::decode(&code).unwrap().host;
     connect(&mut laptop, &code, "Mac");
-    wait_until(&mut home, |cx| cx.find("remote.confirm.approve").is_some());
+    wait_until(&mut home, |cx| ready(cx, "remote.confirm.approve"));
     home.click("remote.confirm.approve");
     wait_until(&mut laptop, |cx| cx.find("remote.connect.open").is_some());
     laptop.click("remote.connect.open");
@@ -781,7 +782,7 @@ fn deny_on_confirm_sheet_rejects_the_knocking_peer(cx: &mut TestAppContext) {
     });
     let pairing = app.foreground_executor().block_test(knock_task).unwrap();
 
-    wait_until(&mut app, |cx| cx.find("remote.confirm.sheet").is_some());
+    wait_until(&mut app, |cx| ready(cx, "remote.confirm.deny"));
     app.click("remote.confirm.deny");
     wait_until(&mut app, |cx| cx.find("remote.confirm.sheet").is_none());
 

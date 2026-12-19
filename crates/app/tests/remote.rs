@@ -123,7 +123,7 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
         label(&mut home, "remote.invite.fingerprint"),
     );
     client.click("remote.connect.knock");
-    wait_until(&mut home, |cx| cx.find("remote.confirm.approve").is_some());
+    wait_until(&mut home, |cx| ready(cx, "remote.confirm.approve"));
     home.click("remote.confirm.approve");
     wait_until(&mut client, |cx| cx.find("remote.connect.open").is_some());
     client.click("remote.connect.open");

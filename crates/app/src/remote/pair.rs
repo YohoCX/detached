@@ -1917,24 +1917,30 @@ impl Render for ConfirmSheet {
                 .justify_between()
                 .gap(space::MD)
                 .child(
-                    ui::quiet_button("remote.confirm.deny", "Deny", cx)
-                        .test_support()
-                        .role(Role::Button)
-                        .aria_label("Deny")
-                        .when(working, |b| b.opacity(0.5))
-                        .on_hint_click(cx.listener(|this, _, window, cx| {
-                            this.decide(false, window, cx);
-                        })),
+                    ui::disabled(
+                        ui::quiet_button("remote.confirm.deny", "Deny", cx)
+                            .role(Role::Button)
+                            .aria_label("Deny")
+                            .when(working, |b| b.opacity(0.5))
+                            .on_hint_click(cx.listener(|this, _, window, cx| {
+                                this.decide(false, window, cx);
+                            })),
+                        working,
+                    )
+                    .test_support(),
                 )
                 .child(
-                    ui::primary_button("remote.confirm.approve", "Approve device", cx)
-                        .test_support()
-                        .role(Role::Button)
-                        .aria_label("Approve device")
-                        .when(working, |b| b.opacity(0.5))
-                        .on_hint_click(cx.listener(|this, _, window, cx| {
-                            this.decide(true, window, cx);
-                        })),
+                    ui::disabled(
+                        ui::primary_button("remote.confirm.approve", "Approve device", cx)
+                            .role(Role::Button)
+                            .aria_label("Approve device")
+                            .when(working, |b| b.opacity(0.5))
+                            .on_hint_click(cx.listener(|this, _, window, cx| {
+                                this.decide(true, window, cx);
+                            })),
+                        working,
+                    )
+                    .test_support(),
                 )
                 .into_any_element()
         } else {

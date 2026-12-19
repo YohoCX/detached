@@ -259,7 +259,7 @@ mod tests {
         wait_until(cx, |cx| {
             !crate::invalidate::rescanning(cx) && crate::settings::loaded(cx)
         });
-        let failed = |cx: &App| Repo::get(cx, &path).unwrap().auto_fetch_error.is_some();
+        let failed = |cx: &App| Repo::get(cx, &path).is_some_and(|r| r.auto_fetch_error.is_some());
         advance(cx, 600);
         assert!(!cx.read(failed));
         let save = cx.update(|cx| blocking::run(cx, move || set_auto_fetch_seconds(&state, 2)));

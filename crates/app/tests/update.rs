@@ -367,7 +367,9 @@ fn restart_anyway_asks_about_unsaved_edits_after_the_live_warning(cx: &mut TestA
     cx.click("settings.update.restart");
     cx.click("settings.update.anyway");
     cx.simulate_prompt_answer("Save");
-    wait_until(cx, |_| std::fs::read_to_string(&file).unwrap() == "Xorig");
+    wait_until(cx, |_| {
+        std::fs::read_to_string(&file).is_ok_and(|s| s == "Xorig")
+    });
 }
 
 #[gpui_kit::test]

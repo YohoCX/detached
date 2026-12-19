@@ -178,7 +178,9 @@ fn reopening_a_chat_whose_folder_is_gone_opens_read_only_with_one_notice_and_pru
     let ws = app.workspace(|w, _| w.id().unwrap().to_owned());
     wait_until(app, |app| {
         app.update(|_, cx| {
-            chat_index::index(kernel::core(cx))[&id].archived
+            chat_index::index(kernel::core(cx))
+                .get(&id)
+                .is_some_and(|e| e.archived)
                 && kernel::chat::placed(&ws, sessions::MAIN, cx).is_empty()
         })
     });
@@ -331,7 +333,11 @@ fn clicking_unmounted_saved_chat_tab_on_gone_folder_closes_it_and_opens_archive(
     let row = gpui_kit::SharedString::from(format!("sessions.chat.{}.{gone}.0", sessions::MAIN));
     wait_until(app, |app| {
         app.find(row.clone()).is_some()
-            && app.update(|_, cx| chat_index::index(kernel::core(cx))[&id].archived)
+            && app.update(|_, cx| {
+                chat_index::index(kernel::core(cx))
+                    .get(&id)
+                    .is_some_and(|e| e.archived)
+            })
     });
 
     app.click(row.clone());

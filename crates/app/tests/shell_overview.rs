@@ -492,7 +492,9 @@ fn a_failed_chat_can_restart_from_its_missions_attention_card(cx: &mut TestAppCo
     app.click(SharedString::from(format!("{row}.restart")));
     wait_until(app, |app| {
         app.update(|_, cx| {
-            chat.read(cx).current().unwrap().read(cx).state == kernel::session::State::Idle
+            chat.read(cx)
+                .current()
+                .is_some_and(|s| s.read(cx).state == kernel::session::State::Idle)
         })
     });
     assert!(

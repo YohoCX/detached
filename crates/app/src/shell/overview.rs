@@ -684,8 +684,7 @@ fn waiting_card(
                         } else {
                             ui::quiet_button((id, i), label, cx)
                         };
-                        button
-                            .test_support()
+                        let button = button
                             .aria_label(label)
                             .h(segment::height())
                             .when(online, |b| {
@@ -694,7 +693,9 @@ fn waiting_card(
                                     data::answer(&entry, answer, cx);
                                 })
                             })
-                            .when(!online, |b| b.opacity(0.5).cursor_default())
+                            .when(!online, |b| b.opacity(0.5).cursor_default());
+                        ui::disabled(button, !online)
+                            .test_support()
                             .into_any_element()
                     })
                     .collect::<Vec<_>>(),

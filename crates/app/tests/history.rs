@@ -43,22 +43,28 @@ fn subjects(cx: &mut VisualTestContext) -> Vec<String> {
         w.render_frame(cx);
         (0usize..)
             .map_while(|i| w.try_find(("log.row", i)))
-            .map(|e| e.label().unwrap().to_string())
+            .map(|e| e.label().unwrap_or_default().to_string())
             .collect()
     })
 }
 
 /// The labels of the chips on the row with `subject`, the "+N" one's split into its lines.
 fn refs(cx: &mut VisualTestContext, subject: &str) -> BTreeSet<String> {
-    let i = subjects(cx).iter().position(|s| s == subject).unwrap();
+    let Some(i) = subjects(cx).iter().position(|s| s == subject) else {
+        return BTreeSet::new();
+    };
+    let row = gpui_kit::ElementId::from(("log.row", i));
     cx.update(|w, _| {
-        let row = w.within(("log.row", i));
         ["chip.0", "chip.1", "chip.more"]
             .into_iter()
-            .filter_map(|id| row.try_find(id))
+            .flat_map(|id| {
+                w.find_all(id)
+                    .into_iter()
+                    .filter(|e| e.path().contains(&row))
+            })
             .flat_map(|e| {
                 e.label()
-                    .unwrap()
+                    .unwrap_or_default()
                     .lines()
                     .map(String::from)
                     .collect::<Vec<_>>()
@@ -639,7 +645,8 @@ fn side(cx: &mut VisualTestContext) -> String {
     let mut shown = None;
     wait_until(cx, |cx| {
         let range = label(cx, "details.range")
-            .map(|r| format!("{}, {r}", label(cx, "details.subject").unwrap()));
+            .zip(label(cx, "details.subject"))
+            .map(|(r, s)| format!("{s}, {r}"));
         shown = field(cx, "Commit").or(range);
         shown.is_some()
     });

@@ -308,9 +308,11 @@ fn first_setup_enables_remote_covers_relay_choices_pairs_own_server_and_invites(
     assert!(app.find("remote.setup.sheet").is_none());
     #[cfg(target_os = "macos")]
     {
+        wait_until(&mut app, |cx| ready(cx, "settings.remote.startAtLogin"));
         app.click("settings.remote.startAtLogin");
-        wait_until(&mut app, |_| {
+        wait_until(&mut app, |cx| {
             login_calls.lock().unwrap().as_slice() == [true]
+                && ready(cx, "settings.remote.startAtLogin")
         });
         app.click("settings.remote.startAtLogin");
         wait_until(&mut app, |_| {
@@ -675,9 +677,7 @@ fn host_scoped_settings_covers_relays_path_diagnostics_and_devices(cx: &mut Test
     wait_until(&mut app, |_| {
         CoreSettings::load(&host_config)
             .block::<Relays>(RELAY_BLOCK)
-            .unwrap()
-            .owned
-            .is_empty()
+            .is_some_and(|r| r.owned.is_empty())
     });
 
     // Paired devices show This device marker and fingerprints.

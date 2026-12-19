@@ -484,7 +484,7 @@ fn a_recheck_that_raises_the_finding_again_or_blocks_leaves_it_open(cx: &mut Tes
         cx,
         LONG,
         |cx| {
-            let run = p.read(cx).state.fixes["f1-1"].recheck.as_ref()?;
+            let run = p.read(cx).state.fixes.get("f1-1")?.recheck.as_ref()?;
             (Some(run) != check.recheck.as_ref())
                 .then(|| live::find(cx, &repo, &fix_task(&p, "f1-1", cx), run))
                 .flatten()

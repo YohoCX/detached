@@ -2278,6 +2278,7 @@ fn session_room_create_mr_targets_row_repo_without_changing_current(cx: &mut Tes
     app.update(|w, cx| detached_app::forge::create_mr_for(web_target, w, cx));
     wait_until(app, |cx| {
         label(cx, "mr.from").as_deref() == Some("owner/app:topic into owner/app")
+            && ready(cx, "mr.submit")
     });
     assert_eq!(
         app.workspace(|w, _| w.current().map(String::from)),

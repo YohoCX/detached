@@ -1023,12 +1023,17 @@ impl Render for SetupSheet {
                             .child("cancel"),
                     )
                     .child(
-                        ui::primary_button("remote.setup.next", enable_label, cx)
-                            .test_support()
-                            .role(Role::Button)
-                            .aria_label(enable_label)
-                            .when(self.busy, |b| b.opacity(0.5))
-                            .on_hint_click(cx.listener(|this, _, _, cx| this.finish_enable(cx))),
+                        ui::disabled(
+                            ui::primary_button("remote.setup.next", enable_label, cx)
+                                .role(Role::Button)
+                                .aria_label(enable_label)
+                                .when(self.busy, |b| b.opacity(0.5))
+                                .on_hint_click(
+                                    cx.listener(|this, _, _, cx| this.finish_enable(cx)),
+                                ),
+                            self.busy,
+                        )
+                        .test_support(),
                     )
                     .into_any_element();
                 (body, footer)
@@ -1265,14 +1270,17 @@ impl Render for SetupSheet {
                             })),
                     )
                     .child(
-                        ui::primary_button("remote.setup.next", "Continue", cx)
-                            .test_support()
-                            .role(Role::Button)
-                            .aria_label("Continue")
-                            .when(self.busy, |b| b.opacity(0.5))
-                            .on_hint_click(cx.listener(|this, _, _, cx| {
-                                this.save_relays_and_invite(cx);
-                            })),
+                        ui::disabled(
+                            ui::primary_button("remote.setup.next", "Continue", cx)
+                                .role(Role::Button)
+                                .aria_label("Continue")
+                                .when(self.busy, |b| b.opacity(0.5))
+                                .on_hint_click(cx.listener(|this, _, _, cx| {
+                                    this.save_relays_and_invite(cx);
+                                })),
+                            self.busy,
+                        )
+                        .test_support(),
                     )
                     .into_any_element();
                 (body, footer)
@@ -1512,14 +1520,17 @@ impl Render for SetupSheet {
                             })),
                     )
                     .child(
-                        ui::primary_button("remote.setup.pairServer", "Add server", cx)
-                            .test_support()
-                            .role(Role::Button)
-                            .aria_label("Add server")
-                            .when(!can_pair, |b| b.opacity(0.5))
-                            .on_hint_click(cx.listener(|this, _, _, cx| {
-                                this.pair_server(cx);
-                            })),
+                        ui::disabled(
+                            ui::primary_button("remote.setup.pairServer", "Add server", cx)
+                                .role(Role::Button)
+                                .aria_label("Add server")
+                                .when(!can_pair, |b| b.opacity(0.5))
+                                .on_hint_click(cx.listener(|this, _, _, cx| {
+                                    this.pair_server(cx);
+                                })),
+                            !can_pair,
+                        )
+                        .test_support(),
                     )
                     .into_any_element();
                 (body, footer)
@@ -1718,28 +1729,34 @@ impl Render for SetupSheet {
                                     .justify_end()
                                     .gap(space::SM)
                                     .child(
-                                        ui::quiet_button("remote.setup.deny", "Deny", cx)
-                                            .test_support()
-                                            .role(Role::Button)
-                                            .aria_label("Deny")
-                                            .when(*working, |b| b.opacity(0.5))
-                                            .on_hint_click(cx.listener(|this, _, _, cx| {
-                                                this.decide_knock(false, cx);
-                                            })),
+                                        ui::disabled(
+                                            ui::quiet_button("remote.setup.deny", "Deny", cx)
+                                                .role(Role::Button)
+                                                .aria_label("Deny")
+                                                .when(*working, |b| b.opacity(0.5))
+                                                .on_hint_click(cx.listener(|this, _, _, cx| {
+                                                    this.decide_knock(false, cx);
+                                                })),
+                                            *working,
+                                        )
+                                        .test_support(),
                                     )
                                     .child(
-                                        ui::primary_button(
-                                            "remote.setup.approve",
-                                            "Approve device",
-                                            cx,
+                                        ui::disabled(
+                                            ui::primary_button(
+                                                "remote.setup.approve",
+                                                "Approve device",
+                                                cx,
+                                            )
+                                            .role(Role::Button)
+                                            .aria_label("Approve device")
+                                            .when(*working, |b| b.opacity(0.5))
+                                            .on_hint_click(cx.listener(|this, _, _, cx| {
+                                                this.decide_knock(true, cx);
+                                            })),
+                                            *working,
                                         )
-                                        .test_support()
-                                        .role(Role::Button)
-                                        .aria_label("Approve device")
-                                        .when(*working, |b| b.opacity(0.5))
-                                        .on_hint_click(cx.listener(|this, _, _, cx| {
-                                            this.decide_knock(true, cx);
-                                        })),
+                                        .test_support(),
                                     ),
                             )
                             .into_any_element()

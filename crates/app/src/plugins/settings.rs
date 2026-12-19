@@ -28,7 +28,7 @@ use kernel::workspace::Workspace;
 use ui::key_hints::HintClick;
 use ui::page::{
     Opt, Pick, button, card, error, heading, item, item_actions, labeled, layout, muted, primary,
-    select, tag, toggle,
+    select, tag,
 };
 use ui::{radius, space, text, theme};
 
@@ -1458,12 +1458,17 @@ impl Page {
         match def.kind {
             SettingKind::Bool => {
                 let on = plugin.setting_value(def).as_bool().unwrap_or(false);
-                let switch =
-                    toggle(el_id, on, def.title.clone(), window, cx).when(!self.busy, |t| {
-                        t.on_hint_click(cx.listener(move |page, _, _, cx| {
-                            page.save_setting(&key, SettingValue::Bool(!on), cx);
-                        }))
-                    });
+                let switch = ui::page::toggle_when(
+                    el_id,
+                    on,
+                    !self.busy,
+                    def.title.clone(),
+                    window,
+                    cx,
+                    move |page, _, cx| {
+                        page.save_setting(&key, SettingValue::Bool(!on), cx);
+                    },
+                );
                 item(label, None, cx).child(switch).into_any_element()
             }
             SettingKind::String => {

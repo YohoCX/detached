@@ -400,7 +400,7 @@ fn closing_two_config_files_identifies_both_repositories_and_keeps_the_failed_dr
     wait_until_or(
         app,
         |cx| {
-            std::fs::read_to_string(&api).unwrap() == "Xapi"
+            std::fs::read_to_string(&api).is_ok_and(|s| s == "Xapi")
                 && dirty_tabs(cx) == 1
                 && cx.find("code.keep").is_some()
         },

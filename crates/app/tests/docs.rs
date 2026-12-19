@@ -3,7 +3,7 @@ use std::path::Path;
 use crate::common::*;
 use detached_app::chat;
 use gpui_kit::Role;
-use gpui_kit::test::TestWindowExt;
+use gpui_kit::test::{TestQueryExt, TestWindowExt};
 use kernel::doc::{Doc, Location};
 
 fn label(cx: &mut TestApp, id: &str) -> String {
@@ -140,12 +140,13 @@ fn a_repo_with_no_index_offers_a_chat_that_writes_one(cx: &mut gpui_kit::TestApp
             })
     });
     // No claude here: the failed start puts the prompt back in the composer.
+    let composer = gpui_kit::ElementId::from("chat.composer");
     wait_until(cx, |cx| {
         cx.update(|w, cx| {
             w.render_frame(cx);
-            w.within("chat.composer")
-                .find_all_by_role(Role::MultilineTextInput)
-                .pop()
+            w.find_all_by_role(Role::MultilineTextInput)
+                .into_iter()
+                .rfind(|e| e.path().contains(&composer))
                 .and_then(|c| c.value().map(String::from))
         })
         .as_deref()

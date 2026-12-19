@@ -267,7 +267,9 @@ fn repo_switch_and_refresh_load_the_selected_repos_rounds(cx: &mut TestAppContex
     app.workspace(|w, cx| w.set_current(Some(empty), cx));
     open_tab(&mut app, "tab.council");
     wait_until(&mut app, |cx| {
-        let repo = cx.workspace(|w, _| w.current().unwrap().to_string());
+        let Some(repo) = cx.workspace(|w, _| w.current().map(String::from)) else {
+            return false;
+        };
         cx.update(|_, cx| kernel::council::rounds(cx, &repo).read(cx).value.is_some())
     });
     assert!(app.find("council.task.agent-host-plan").is_none());
@@ -1054,7 +1056,9 @@ fn a_live_finding_defers_reopens_and_is_dismissed_and_the_loop_runs_its_next_rou
     };
     open_tab(&mut app, "tab.council");
     app.click("council.new");
-    wait_until(&mut app, |cx| cx.find("council.form.trust").is_some());
+    wait_until(&mut app, |cx| {
+        cx.find("council.form.trust").is_some() && ready(cx, "council.form.start")
+    });
     app.click("council.form.start");
     wait_watched(&mut app, |cx| cx.find("council.ended").is_some());
     wait_until(&mut app, |cx| {
@@ -1300,7 +1304,9 @@ fn a_fix_from_its_card_asks_first_shows_its_commits_merges_and_an_untrusted_subj
     let repo = app.sb.path("repos/reviewed");
     open_tab(&mut app, "tab.council");
     app.click("council.new");
-    wait_until(&mut app, |cx| cx.find("council.form.trust").is_some());
+    wait_until(&mut app, |cx| {
+        cx.find("council.form.trust").is_some() && ready(cx, "council.form.start")
+    });
     app.click("council.form.start");
     wait_watched(&mut app, |cx| {
         assert_eq!(label(cx, "council.failed"), None);
@@ -1453,7 +1459,9 @@ fn a_recheck_that_cannot_start_shows_why_and_offers_re_check(cx: &mut TestAppCon
     let repo = app.sb.path("repos/reviewed");
     open_tab(&mut app, "tab.council");
     app.click("council.new");
-    wait_until(&mut app, |cx| cx.find("council.form.trust").is_some());
+    wait_until(&mut app, |cx| {
+        cx.find("council.form.trust").is_some() && ready(cx, "council.form.start")
+    });
     app.click("council.form.start");
     wait_watched(&mut app, |cx| cx.find("council.ended").is_some());
     wait_until(&mut app, |cx| cx.find("council.finding.f1-1").is_some());
@@ -1493,7 +1501,9 @@ fn a_fix_whose_re_check_fails_merges_only_anyway_after_a_confirm(cx: &mut TestAp
     let repo = app.sb.path("repos/reviewed");
     open_tab(&mut app, "tab.council");
     app.click("council.new");
-    wait_until(&mut app, |cx| cx.find("council.form.trust").is_some());
+    wait_until(&mut app, |cx| {
+        cx.find("council.form.trust").is_some() && ready(cx, "council.form.start")
+    });
     app.click("council.form.start");
     wait_watched(&mut app, |cx| cx.find("council.ended").is_some());
     wait_until(&mut app, |cx| cx.find("council.finding.f1-1").is_some());
@@ -1747,7 +1757,9 @@ fn a_dialectic_and_a_brainstorm_on_a_question_from_the_council_app_show_their_ou
         settle(app);
         app.click("council.form.item");
         app.input("Should x stay one?");
-        wait_until(app, |cx| cx.find("council.form.trust").is_some());
+        wait_until(app, |cx| {
+            cx.find("council.form.trust").is_some() && ready(cx, "council.form.start")
+        });
         app.click("council.form.start");
         wait_watched(app, |cx| cx.find("council.ended").is_some());
         wait_until(app, |cx| cx.find("council.outcome").is_some());
@@ -1916,7 +1928,9 @@ fn fix_diff_button_and_commit_row_open_fix_branch_changes(cx: &mut TestAppContex
     });
     open_tab(&mut app, "tab.council");
     app.click("council.new");
-    wait_until(&mut app, |cx| cx.find("council.form.trust").is_some());
+    wait_until(&mut app, |cx| {
+        cx.find("council.form.trust").is_some() && ready(cx, "council.form.start")
+    });
     app.click("council.form.start");
     wait_watched(&mut app, |cx| cx.find("council.ended").is_some());
     wait_until(&mut app, |cx| cx.find("council.finding.f1-1").is_some());
@@ -2742,7 +2756,9 @@ fn council_live_participants_status_bar_and_stats_toggle_keep_stable_bounds(
     app.simulate_resize(gpui_kit::size(px(900.), px(760.)));
     open_tab(&mut app, "tab.council");
     app.click("council.new");
-    wait_until(&mut app, |cx| cx.find("council.form.trust").is_some());
+    wait_until(&mut app, |cx| {
+        cx.find("council.form.trust").is_some() && ready(cx, "council.form.start")
+    });
     app.click("council.form.start");
     wait_until(&mut app, |cx| cx.find("council.live").is_some());
     wait_watched(&mut app, |cx| cx.find("council.ended").is_some());
@@ -2921,6 +2937,7 @@ fn council_repo_picker_switches_rounds_stats_form_and_status_prefix(cx: &mut Tes
     wait_until(&mut app, |cx| {
         label(cx, "council.form.repo").as_deref() == Some("web")
             && cx.find("council.form.trust").is_some()
+            && ready(cx, "council.form.start")
     });
 
     app.click("council.form.start");
@@ -2959,7 +2976,9 @@ fn council_fix_form_pins_actions_at_720x480_with_large_text(cx: &mut TestAppCont
     let repo = app.sb.path("repos/reviewed");
     open_tab(&mut app, "tab.council");
     app.click("council.new");
-    wait_until(&mut app, |cx| cx.find("council.form.trust").is_some());
+    wait_until(&mut app, |cx| {
+        cx.find("council.form.trust").is_some() && ready(cx, "council.form.start")
+    });
     app.click("council.form.start");
     wait_watched(&mut app, |cx| {
         assert_eq!(label(cx, "council.failed"), None);
@@ -3352,7 +3371,9 @@ fn live_participants_render_as_one_line_rows_hiding_empty_tokens_with_tooltip_de
 
     open_tab(&mut app, "tab.council");
     app.click("council.new");
-    wait_until(&mut app, |cx| cx.find("council.form.trust").is_some());
+    wait_until(&mut app, |cx| {
+        cx.find("council.form.trust").is_some() && ready(cx, "council.form.start")
+    });
     app.click("council.form.start");
     wait_watched(&mut app, |cx| cx.find("council.ended").is_some());
 
@@ -3487,7 +3508,9 @@ fn status_pill_clears_when_the_last_run_ends_between_ticks(cx: &mut TestAppConte
 
     open_tab(&mut app, "tab.council");
     app.click("council.new");
-    wait_until(&mut app, |cx| cx.find("council.form.trust").is_some());
+    wait_until(&mut app, |cx| {
+        cx.find("council.form.trust").is_some() && ready(cx, "council.form.start")
+    });
     app.click("council.form.start");
     open_tab(&mut app, "tab.repos");
     wait_until(&mut app, |cx| cx.find(("status.council", 0usize)).is_some());
@@ -3582,7 +3605,9 @@ fn status_pill_shows_full_verifier_total_paused_and_offline_states(cx: &mut Test
 
     open_tab(&mut app, "tab.council");
     app.click("council.new");
-    wait_until(&mut app, |cx| cx.find("council.form.trust").is_some());
+    wait_until(&mut app, |cx| {
+        cx.find("council.form.trust").is_some() && ready(cx, "council.form.start")
+    });
     app.click("council.form.start");
     wait_until(&mut app, |cx| cx.find("council.live").is_some());
 

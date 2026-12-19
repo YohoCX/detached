@@ -1720,7 +1720,11 @@ mod tests {
         watch(cx);
         std::fs::write(Path::new(&a).join("new"), "x").unwrap();
         wait_watched(cx, |cx| changes(cx, &a) == 1);
-        let head = |cx: &App| Repo::get(cx, &b).unwrap().status().unwrap().head.clone();
+        let head = |cx: &App| {
+            Repo::get(cx, &b)
+                .and_then(|r| r.status())
+                .and_then(|s| s.head.clone())
+        };
         let before = cx.read(head);
         let env = cx.read(|cx| crate::core(cx).env());
         let git = |args: &[&str]| out(&env, Path::new(&b), args, Kind::Write).unwrap();
@@ -1738,11 +1742,13 @@ mod tests {
         let (_dir, a, _) = boot(cx);
         watch(cx);
         cx.update(|cx| Repo::update(cx, &a, |r, cx| r.load_branch_names(cx)));
-        let names = |cx: &App| Repo::get(cx, &a).unwrap().branch_names.clone();
+        let names = |cx: &App| Repo::get(cx, &a).and_then(|r| r.branch_names.clone());
         wait_until(cx, |cx| names(cx).is_some());
         let env = cx.read(|cx| crate::core(cx).env());
         out(&env, Path::new(&a), &["branch", "topic"], Kind::Write).unwrap();
-        wait_watched(cx, |cx| names(cx).unwrap().contains(&"topic".into()));
+        wait_watched(cx, |cx| {
+            names(cx).is_some_and(|n| n.contains(&"topic".into()))
+        });
     }
 
     #[gpui::test]

@@ -14,7 +14,7 @@ use kernel::workspace::Workspace;
 
 use ui::key_hints::HintClick;
 use ui::page::{
-    Tone, button, card, item, item_actions, labeled, layout, muted, refresh, state, tag, toggle,
+    Tone, button, card, item, item_actions, labeled, layout, muted, refresh, state, tag,
 };
 use ui::{self, theme};
 
@@ -218,18 +218,16 @@ impl Render for Page {
                     };
                     let key = s.key();
                     let next = s.disabled;
-                    let switch = toggle(
+                    let switch = ui::page::toggle_when(
                         toggle_id,
                         !s.disabled,
+                        !self.busy,
                         format!("Enable {} skill", s.name),
                         window,
                         cx,
+                        move |this, _, cx| this.toggle_skill(key.clone(), next, cx),
                     );
-                    row = row.child(switch.when(!self.busy, |t| {
-                        t.on_hint_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_skill(key.clone(), next, cx)
-                        }))
-                    }));
+                    row = row.child(switch);
                 }
                 let review = (!s.trusted && s.error.is_none() && s.overridden.is_none())
                     .then(|| {
@@ -319,10 +317,16 @@ impl Render for Page {
                 .children(word.map(|w| state(w, Tone::Muted, cx)));
             if f.source == Source::Agents {
                 let on = f.on;
-                let switch = toggle("skills.agents", on, "Read ~/.agents/skills", window, cx);
-                row = row.child(switch.when(!self.busy, |t| {
-                    t.on_hint_click(cx.listener(move |this, _, _, cx| this.read_agents(!on, cx)))
-                }));
+                let switch = ui::page::toggle_when(
+                    "skills.agents",
+                    on,
+                    !self.busy,
+                    "Read ~/.agents/skills",
+                    window,
+                    cx,
+                    move |this, _, cx| this.read_agents(!on, cx),
+                );
+                row = row.child(switch);
             }
             if word.is_none() || f.source == Source::Agents {
                 active_sources.push(row.into_any_element());

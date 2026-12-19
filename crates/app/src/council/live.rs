@@ -639,32 +639,35 @@ impl Form {
                     .child(estimate),
             )
             .child(
-                ui::primary_button("council.form.start", "Start", cx)
-                    .test_support()
-                    .when(!ready, |b| b.opacity(0.5))
-                    .when(ready, |b| {
-                        b.on_hint_click(cx.listener(|f, _, _, cx| {
-                            let Ok(mut s) = f.start(cx) else { return };
-                            if let Some(Ok(p)) = &f.preview {
-                                s.head = Some(p.subject.head_sha.clone());
-                            }
-                            let started = start(&f.scope, s, cx);
-                            f.busy = true;
-                            f._tasks.push(cx.spawn(async move |this, cx| {
-                                let result = started.await;
-                                this.update(cx, |f, cx| {
-                                    f.busy = false;
-                                    match result {
-                                        Ok(()) => f.done = true,
-                                        Err(e) => f.preview = Some(Err(e.to_string())),
-                                    }
-                                    cx.notify();
-                                })
-                                .ok();
-                            }));
-                            cx.notify();
-                        }))
-                    }),
+                ui::disabled(
+                    ui::primary_button("council.form.start", "Start", cx)
+                        .when(!ready, |b| b.opacity(0.5))
+                        .when(ready, |b| {
+                            b.on_hint_click(cx.listener(|f, _, _, cx| {
+                                let Ok(mut s) = f.start(cx) else { return };
+                                if let Some(Ok(p)) = &f.preview {
+                                    s.head = Some(p.subject.head_sha.clone());
+                                }
+                                let started = start(&f.scope, s, cx);
+                                f.busy = true;
+                                f._tasks.push(cx.spawn(async move |this, cx| {
+                                    let result = started.await;
+                                    this.update(cx, |f, cx| {
+                                        f.busy = false;
+                                        match result {
+                                            Ok(()) => f.done = true,
+                                            Err(e) => f.preview = Some(Err(e.to_string())),
+                                        }
+                                        cx.notify();
+                                    })
+                                    .ok();
+                                }));
+                                cx.notify();
+                            }))
+                        }),
+                    !ready,
+                )
+                .test_support(),
             )
     }
 }

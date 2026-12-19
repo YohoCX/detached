@@ -42,8 +42,15 @@ fn rows(cx: &mut VisualTestContext) -> Vec<Row> {
                 let id = ElementId::from(("sidebar.row", i));
                 let row = w.try_find(id.clone())?;
                 let repo = row.role() == Some(Role::ListItem);
-                let path = repo.then(|| row.description().unwrap().lines().next().unwrap().into());
-                let status = repo.then(|| w.within(id.clone()).find("status"));
+                let path = repo.then(|| {
+                    row.description()
+                        .and_then(|d| d.lines().next())
+                        .unwrap_or_default()
+                        .into()
+                });
+                let status = repo
+                    .then(|| w.within(id.clone()).try_find("status"))
+                    .flatten();
                 let name = w.within(id.clone()).try_find("name");
                 Some(Row {
                     id,
@@ -392,14 +399,22 @@ fn the_hover_x_excludes_a_nested_repo_and_removes_a_solo_folder(cx: &mut TestApp
     // The rows change with the listing, before the workspaces load.
     click_in(cx, &id, "remove");
     wait_until(cx, |cx| {
-        cx.settings(|s| s.workspaces[0].excluded_repos == [lib.as_str()])
+        cx.settings(|s| {
+            s.workspaces
+                .first()
+                .is_some_and(|w| w.excluded_repos == [lib.as_str()])
+        })
     });
     wait_until(cx, |cx| !paths(cx).contains(&lib));
 
     let id = row(cx, &solo).id;
     click_in(cx, &id, "remove");
     wait_until(cx, |cx| {
-        cx.settings(|s| s.workspaces[0].folders == [ws.as_str()])
+        cx.settings(|s| {
+            s.workspaces
+                .first()
+                .is_some_and(|w| w.folders == [ws.as_str()])
+        })
     });
     wait_until(cx, |cx| !paths(cx).contains(&solo));
 
@@ -1503,8 +1518,10 @@ fn click_option(cx: &mut VisualTestContext, select: impl Into<ElementId>, option
         ElementId::Name(format!("option:{option}").into()),
     );
     wait_until(cx, |cx| {
-        cx.click(select.clone());
-        cx.find(option.clone()).is_some()
+        cx.find(select.clone()).is_some() && {
+            cx.click(select.clone());
+            cx.find(option.clone()).is_some()
+        }
     });
     cx.click(option);
 }
@@ -1735,7 +1752,7 @@ fn settings_opened_over_a_popup_takes_the_clicks(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
     let app = path(cx.sb.repo("app"));
     cx.workspace(|w, cx| w.set_current(Some(app), cx));
-    wait_until(cx, |cx| cx.find("branches").is_some());
+    wait_until(cx, |cx| ready(cx, "branches"));
     cx.click("branches");
     wait_until(cx, |cx| cx.find("branches.picker").is_some());
     cx.press("secondary-,");

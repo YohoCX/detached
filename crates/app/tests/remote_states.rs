@@ -264,9 +264,8 @@ fn check_lost_finish_reply(cx: &mut TestAppContext, final_reply: bool) {
     );
     app.click("work.finish.start");
     wait_until(&mut app, |_| {
-        finish::list(&host_core, &ws).unwrap()[0]
-            .completed
-            .is_some()
+        finish::list(&host_core, &ws)
+            .is_ok_and(|r| r.first().is_some_and(|r| r.completed.is_some()))
     });
     let records = finish::list(&host_core, &ws).unwrap();
     assert_eq!(records.len(), 1);
