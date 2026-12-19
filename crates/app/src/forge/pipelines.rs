@@ -1004,7 +1004,7 @@ impl Pipelines {
         );
     }
 
-    /// A small pill; while busy it shows disabled and does nothing.
+    /// A small pill; while busy it shows and announces disabled and does nothing.
     fn act_button<F: Fn(&mut Self, &mut Context<Self>) + 'static>(
         &self,
         id: impl Into<ElementId>,
@@ -1014,8 +1014,7 @@ impl Pipelines {
     ) -> AnyElement {
         let t = theme(cx);
         let label = label.into();
-        ui::pressable(id)
-            .test_support()
+        let pill = ui::pressable(id)
             .role(Role::Button)
             .aria_label(label.clone())
             .h(theme::forge::act_button())
@@ -1031,7 +1030,9 @@ impl Pipelines {
             .when(!self.busy, |b| {
                 b.on_hint_click(cx.listener(move |this, _, _, cx| run(this, cx)))
             })
-            .child(label)
+            .child(label);
+        ui::disabled(pill, self.busy)
+            .test_support()
             .into_any_element()
     }
 

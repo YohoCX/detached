@@ -113,6 +113,11 @@ fn top(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> f32 {
     cx.find(id).unwrap().bounds().origin.y.into()
 }
 
+/// `id` in `scope`, shown and not disabled by an action in flight.
+fn ready_in(cx: &mut VisualTestContext, scope: impl Into<ElementId>, id: &'static str) -> bool {
+    find_in(cx, scope, id).is_some_and(|e| e.disabled() != Some(true))
+}
+
 fn wrote(forge: &Forge, path: &str, body: Option<Value>) -> bool {
     let hit = |w: &detached_forge_fake::Write| {
         w.method == "POST" && w.path == path && body.as_ref().is_none_or(|b| &w.body == b)
@@ -194,7 +199,7 @@ fn gitlab_pipelines_jobs_retry_and_run_with_variables(cx: &mut TestAppContext) {
     wait_until(cx, |_| {
         wrote(&forge, &format!("{api}/jobs/101/retry"), None)
     });
-    wait_until(cx, |cx| find_in(cx, job, "cancel").is_some());
+    wait_until(cx, |cx| ready_in(cx, job, "cancel"));
 
     cx.click("pipelines.run");
     wait_until(cx, |cx| {
@@ -222,7 +227,7 @@ fn gitlab_pipelines_jobs_retry_and_run_with_variables(cx: &mut TestAppContext) {
     wait_until(cx, |_| {
         wrote(&forge, &format!("{api}/pipelines/1001/cancel"), None)
     });
-    wait_until(cx, |cx| find_in(cx, fresh, "retry").is_some());
+    wait_until(cx, |cx| ready_in(cx, fresh, "retry"));
     click_in(cx, fresh, "retry");
     wait_until(cx, |_| {
         wrote(&forge, &format!("{api}/pipelines/1001/retry"), None)
@@ -269,7 +274,7 @@ fn github_runs_jobs_rerun_and_dispatch(cx: &mut TestAppContext) {
     wait_until(cx, |_| {
         wrote(&forge, &format!("{api}/runs/1001/cancel"), None)
     });
-    wait_until(cx, |cx| find_in(cx, fresh, "retry").is_some());
+    wait_until(cx, |cx| ready_in(cx, fresh, "retry"));
     click_in(cx, fresh, "retry");
     wait_until(cx, |_| {
         wrote(&forge, &format!("{api}/runs/1001/rerun"), None)
@@ -409,7 +414,7 @@ fn gitlab_job_log_colours_follows_and_stops(cx: &mut TestAppContext) {
     assert!(cx.find("job.following").is_none());
 
     click_in(cx, job, "retry");
-    wait_until(cx, |cx| find_in(cx, job, "cancel").is_some());
+    wait_until(cx, |cx| ready_in(cx, job, "cancel"));
     let trace = "/gitlab/api/v4/projects/group/app/jobs/101/trace";
     let n = requested(&forge, trace);
     click_in(cx, job, "open");
@@ -1715,7 +1720,7 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
     let project = "/gitlab/api/v4/projects/group/app";
     wait_until(cx, |cx| cx.find("run.branch").is_none());
     assert!(wrote(&forge, &format!("{project}/pipeline"), None));
-    wait_until(cx, |cx| find_in(cx, pipeline, "cancel").is_some());
+    wait_until(cx, |cx| ready_in(cx, pipeline, "cancel"));
     click_in(cx, pipeline, "cancel");
     wait_until(cx, |_| {
         wrote(&forge, &format!("{project}/pipelines/100/cancel"), None)
@@ -1730,7 +1735,7 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
         Some(Status::Failed),
     );
     click_in(cx, pipeline, "toggle");
-    wait_until(cx, |cx| find_in(cx, job, "retry").is_some());
+    wait_until(cx, |cx| ready_in(cx, job, "retry"));
     click_in(cx, job, "retry");
     wait_until(cx, |_| {
         wrote(&forge, &format!("{project}/jobs/101/retry"), None)
