@@ -25,7 +25,7 @@ use ui::{self, Icon, Signal, space, text, theme};
 pub struct Notices {
     notified: HashSet<u64>,
     focus: HashMap<u64, (FocusHandle, [Subscription; 2])>,
-    _activity: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl Notices {
@@ -33,7 +33,10 @@ impl Notices {
         Notices {
             notified: HashSet::new(),
             focus: HashMap::new(),
-            _activity: cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
+            _subscriptions: [
+                cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
+                cx.observe(&Activity::notice_ticks(cx), |_, _, cx| cx.notify()),
+            ],
         }
     }
 
