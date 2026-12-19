@@ -30,13 +30,7 @@ fn main() {
                 .exec(),
         );
     }
-    if let Ok(dir) = detached_core::paths::config_dir() {
-        let default = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            default(info);
-            detached_core::crash::save(&dir, info);
-        }));
-    }
+    install_panic_hook();
     let args: Vec<String> = std::env::args().collect();
     #[cfg(target_os = "linux")]
     if let [_, flag, dir] = args.as_slice()
@@ -237,6 +231,16 @@ fn main() {
             cx.activate(true);
         }
     });
+}
+
+fn install_panic_hook() {
+    if let Ok(dir) = detached_core::paths::config_dir() {
+        let default = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            default(info);
+            detached_core::crash::save(&dir, info);
+        }));
+    }
 }
 
 fn run_startup_chores(cx: &mut App) {

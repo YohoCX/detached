@@ -51,23 +51,7 @@ impl Render for Session {
                 .collect::<Vec<_>>()
                 .join("\n")
         });
-        let host = self.host_target().and_then(|(scope, pty)| {
-            let Machine::Host(id) = &scope.id().machine else {
-                return None;
-            };
-            let name = crate::remote::host_name(id, cx);
-            let link = crate::remote::host_for(scope.id(), cx).map_or_else(
-                || "Disconnected".into(),
-                |host| {
-                    if host.state == LinkState::Online {
-                        host.path_label().unwrap_or_else(|| "Connected".into())
-                    } else {
-                        host.chip_meta()
-                    }
-                },
-            );
-            Some((format!("PTY #{} on {name}", pty.id.as_u64()), link))
-        });
+        let host = self.host_link(cx);
         let cwd = self.cwd.display().to_string();
         let title = format!("Terminal started in {cwd}. Copy folder path.");
         let path = ui::titled(
@@ -315,6 +299,25 @@ impl Element for AccessibleText {
 }
 
 impl Session {
+    fn host_link(&self, cx: &App) -> Option<(String, String)> {
+        let (scope, pty) = self.host_target()?;
+        let Machine::Host(id) = &scope.id().machine else {
+            return None;
+        };
+        let name = crate::remote::host_name(id, cx);
+        let link = crate::remote::host_for(scope.id(), cx).map_or_else(
+            || "Disconnected".into(),
+            |host| {
+                if host.state == LinkState::Online {
+                    host.path_label().unwrap_or_else(|| "Connected".into())
+                } else {
+                    host.chip_meta()
+                }
+            },
+        );
+        Some((format!("PTY #{} on {name}", pty.id.as_u64()), link))
+    }
+
     /// The viewport row and column of the cell under `pos`.
     fn cell_at(&self, pos: Point<Pixels>) -> Option<(usize, usize)> {
         let (b, cell) = self.layout?;
