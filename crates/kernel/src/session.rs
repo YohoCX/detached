@@ -56,8 +56,8 @@ use prompt_rows::PromptRows;
 pub mod resources;
 mod transcript;
 pub mod work;
-use transcript::Transcript;
 pub(crate) use transcript::{ChatDeltas, Transcripts};
+use transcript::{ItemChange, Transcript};
 
 /// The mode that `set` takes back after a model without it.
 pub const AUTO: &str = Mode::Auto.as_str();
@@ -305,6 +305,8 @@ pub struct Session {
     pub failure: Option<Failure>,
     pub state: State,
     pub items: Vec<Item>,
+    structure_rev: u64,
+    last_item_rev: u64,
     /// The agent's id, which a resume takes.
     pub id: Option<String>,
     pub config: Vec<Config>,
@@ -1401,6 +1403,7 @@ impl Session {
                             s.history = items.len();
                             prompt_rows::splice(&mut s.prompt_rows, 0, 0, items.len());
                             s.items.splice(0..0, items);
+                            s.structure_rev += 1;
                             s.reindex_tools(0);
                         }
                         Err(e) => s.fail(e.to_string()),
@@ -1418,9 +1421,31 @@ impl Session {
         items: Transcript,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        items.apply(&mut self.items, &mut self.mirrored_revision)?;
+        let change = items.apply(&mut self.items, &mut self.mirrored_revision)?;
+        self.note_change(change);
         cx.notify();
         Ok(())
+    }
+
+    pub fn structure_rev(&self) -> u64 {
+        self.structure_rev
+    }
+
+    pub fn last_item_rev(&self) -> u64 {
+        self.last_item_rev
+    }
+
+    pub(super) fn push_item(&mut self, item: Item) {
+        self.items.push(item);
+        self.structure_rev += 1;
+    }
+
+    fn note_change(&mut self, change: ItemChange) {
+        match change {
+            ItemChange::None => {}
+            ItemChange::LastDelta => self.last_item_rev += 1,
+            ItemChange::Structural => self.structure_rev += 1,
+        }
     }
 
     pub fn entry_id(&self) -> &str {
@@ -1507,8 +1532,28 @@ impl Session {
         }
         self.whole = self.items.len();
         for update in updates {
-            record(&mut self.items, &mut self.whole, &mut self.tools, update);
+            let change = record(&mut self.items, &mut self.whole, &mut self.tools, update);
+            self.note_change(change);
         }
+        cx.notify();
+    }
+
+    #[cfg(any(test, feature = "testutil"))]
+    pub fn test_session(spec: Spec, cx: &mut App) -> Entity<Session> {
+        cx.new(|cx| {
+            let who = Identity::of(spec.kind, &spec.repo);
+            let workspace = Workspace::get(cx).local_id().clone();
+            let backend = configured(spec.provider, cx);
+            let mut s = Self::new(spec, None, who, None, workspace, backend);
+            s.state = State::Running;
+            s
+        })
+    }
+
+    #[cfg(any(test, feature = "testutil"))]
+    pub fn record_test_update(&mut self, update: Update, cx: &mut Context<Self>) {
+        let change = record(&mut self.items, &mut self.whole, &mut self.tools, update);
+        self.note_change(change);
         cx.notify();
     }
 
@@ -1529,6 +1574,7 @@ impl Session {
         }
         prompt_rows::splice(&mut self.prompt_rows, 0, history, notes.len());
         self.items.splice(0..0, notes);
+        self.structure_rev += 1;
         self.tools.clear();
         self.reindex_tools(0);
     }
@@ -1716,6 +1762,8 @@ impl Session {
             failure: None,
             state: State::Starting,
             items: vec![],
+            structure_rev: 0,
+            last_item_rev: 0,
             id,
             config: vec![],
             usage: None,
@@ -2068,7 +2116,7 @@ impl Session {
         } else if let Some(p) = self.queue.pop_front() {
             self.submit(p, cx);
         } else if assembly.is_some() {
-            self.items.push(Item::User(CONTINUE_ASSEMBLY.into()));
+            self.push_item(Item::User(CONTINUE_ASSEMBLY.into()));
             self.prepare_prompt(Prompt::from(CONTINUE_ASSEMBLY).into(), true, cx);
         } else if resume {
             self.go_on(cx);
@@ -2259,7 +2307,7 @@ impl Session {
 
     /// Starts a turn by itself to go on after a crash or a limit's reset.
     fn go_on(&mut self, cx: &mut Context<Self>) {
-        self.items.push(Item::User(CONTINUE.into()));
+        self.push_item(Item::User(CONTINUE.into()));
         self.begin(Prompt::from(CONTINUE).into(), cx);
     }
 
@@ -2364,6 +2412,7 @@ impl Session {
             self.prompt_rows.insert(at + count - 1, id.clone());
         }
         self.items.splice(at..at, rows);
+        self.structure_rev += 1;
         if at <= self.whole {
             self.whole += count;
         }
@@ -2584,7 +2633,7 @@ impl Session {
             }
             Some(Ok(())) if !self.cancelled && self.option("mode") == Some(mode.as_str()) => {
                 self.wake_retries = 0;
-                self.items.push(Item::Woken);
+                self.push_item(Item::Woken);
                 self.begin(Prompt::from(inbox::WAKE).into(), cx);
             }
             Some(result) => {
@@ -2737,6 +2786,7 @@ impl Session {
             let attached = matches!(self.items.get(i + 1), Some(Item::Attached(_)));
             let count = 1 + usize::from(user && attached);
             self.items.drain(i..i + count);
+            self.structure_rev += 1;
             prompt_rows::splice(&mut self.prompt_rows, i, count, 0);
             self.reindex_tools(i);
         }
@@ -3069,7 +3119,7 @@ impl Session {
         if !self.free() || self.cancelled {
             return self.ask_user(tool, always, reply, cx);
         }
-        self.items.push(Item::Ask {
+        self.push_item(Item::Ask {
             id: backend::random(),
             tool,
             answer: Answer::Auto,
@@ -3093,7 +3143,7 @@ impl Session {
         let id = backend::random();
         self.replies.insert(id.clone(), (reply, None));
         self.index_ask(&id, &tool, false, cx);
-        self.items.push(Item::Ask {
+        self.push_item(Item::Ask {
             id,
             tool,
             answer: Answer::Waiting,
@@ -3411,7 +3461,7 @@ impl Session {
         {
             let note = Item::Note(TRUST_STALE.into());
             if self.state == State::Running && !self.items.contains(&note) {
-                self.items.push(note);
+                self.push_item(note);
                 cx.notify();
             }
             return;
@@ -3449,7 +3499,9 @@ impl Session {
                     }
                 })
                 .detach();
-                self.items.extend(o.note.map(Item::Note));
+                if let Some(note) = o.note {
+                    self.note(note);
+                }
                 if o.unread {
                     self.note(HISTORY_UNAVAILABLE.into());
                 }
@@ -3475,7 +3527,7 @@ impl Session {
                     self.index_ask(&id, &tool, !questions.is_empty(), cx);
                     Answer::Waiting
                 };
-                self.items.push(Item::Ask {
+                self.push_item(Item::Ask {
                     id,
                     tool,
                     answer,
@@ -3527,7 +3579,10 @@ impl Session {
             | Update::Thought(_)
             | Update::Break
             | Update::PastTurn(_)
-            | Update::Tool(_) => record(&mut self.items, &mut self.whole, &mut self.tools, u),
+            | Update::Tool(_) => {
+                let change = record(&mut self.items, &mut self.whole, &mut self.tools, u);
+                self.note_change(change);
+            }
             Update::Usage {
                 used,
                 size,
@@ -3685,7 +3740,7 @@ impl Session {
             self.note(NO_DONE.into());
         }
         if let Some((ms, record)) = run {
-            self.items.push(Item::End {
+            self.push_item(Item::End {
                 stop,
                 ms,
                 config,
@@ -3766,6 +3821,7 @@ impl Session {
                                 back,
                             };
                             s.items.insert(at, changes);
+                            s.structure_rev += 1;
                             s.reindex_tools(at);
                         }
                         Err(e) => s.fail(format!(
@@ -4062,7 +4118,7 @@ impl Session {
 
     pub(crate) fn acted(&mut self, act: Act, cx: &mut Context<Self>) {
         self.done |= matches!(act, Act::Done(_));
-        self.items.push(Item::Act(act));
+        self.push_item(Item::Act(act));
         cx.notify();
     }
 
@@ -4110,11 +4166,11 @@ impl Session {
 
     /// Adds a note to the feed.
     pub fn note(&mut self, text: String) {
-        self.items.push(Item::Note(text));
+        self.push_item(Item::Note(text));
     }
 
     pub fn fail(&mut self, text: String) {
-        self.items.push(Item::Error(text));
+        self.push_item(Item::Error(text));
     }
 
     fn task(
@@ -4252,7 +4308,8 @@ impl Snapshot {
 
     fn apply(self, s: &mut Session) -> Result<()> {
         if let Some(items) = self.items {
-            items.apply(&mut s.items, &mut s.mirrored_revision)?;
+            let change = items.apply(&mut s.items, &mut s.mirrored_revision)?;
+            s.note_change(change);
         }
         s.spec.provider = crate::chat::provider(&self.provider);
         s.spec.repo = self.repo;
@@ -4266,7 +4323,10 @@ impl Snapshot {
         s.who.repos = Some(self.repos);
         s.mirrored_worker = self.worker;
         s.mirrored_metrics = self.metrics;
-        s.mirrored_queue = self.queued;
+        if s.mirrored_queue != self.queued {
+            s.mirrored_queue = self.queued;
+            s.structure_rev += 1;
+        }
         s.prompt_states = self.prompt_states;
         s.prompt_rows = self.prompt_rows;
         s.tokens = self.tokens;
@@ -4308,26 +4368,67 @@ fn record(
     whole: &mut usize,
     tools: &mut HashMap<String, usize>,
     update: Update,
-) {
+) -> ItemChange {
     let open = items.len() > *whole;
     match (update, items.last_mut().filter(|_| open)) {
-        (Update::User(t), Some(Item::User(was)))
-        | (Update::Text(t), Some(Item::Text(was)))
-        | (Update::Thought(t), Some(Item::Thought(was))) => was.push_str(&t),
-        (Update::User(t), _) => items.push(Item::User(t)),
-        (Update::Attached(c), _) => items.push(Item::Attached(c)),
-        (Update::Text(t), _) => items.push(Item::Text(t)),
-        (Update::Thought(t), _) => items.push(Item::Thought(t)),
-        (Update::Break, _) => *whole = items.len(),
-        (Update::PastTurn(config), _) => items.push(Item::PastTurn(config)),
+        (Update::User(t), Some(Item::User(was))) => {
+            was.push_str(&t);
+            ItemChange::Structural
+        }
+        (Update::Text(t), Some(Item::Text(was)))
+        | (Update::Thought(t), Some(Item::Thought(was))) => {
+            if t.is_empty() {
+                return ItemChange::None;
+            }
+            let was_blank = was.trim_start().is_empty();
+            was.push_str(&t);
+            if was_blank && !was.trim_start().is_empty() {
+                ItemChange::Structural
+            } else {
+                ItemChange::LastDelta
+            }
+        }
+        (Update::User(t), _) => {
+            items.push(Item::User(t));
+            ItemChange::Structural
+        }
+        (Update::Attached(c), _) => {
+            items.push(Item::Attached(c));
+            ItemChange::Structural
+        }
+        (Update::Text(t), _) => {
+            items.push(Item::Text(t));
+            ItemChange::Structural
+        }
+        (Update::Thought(t), _) => {
+            items.push(Item::Thought(t));
+            ItemChange::Structural
+        }
+        (Update::Break, _) => {
+            *whole = items.len();
+            ItemChange::None
+        }
+        (Update::PastTurn(config), _) => {
+            items.push(Item::PastTurn(config));
+            ItemChange::Structural
+        }
         (Update::Tool(t), _) => match tools.get(&t.id).and_then(|&i| items.get_mut(i)) {
-            Some(Item::Tool(was)) => was.update(*t),
+            Some(Item::Tool(was)) => {
+                let was_denied = was.status.as_deref() == Some("denied");
+                was.update(*t);
+                if was_denied != (was.status.as_deref() == Some("denied")) {
+                    ItemChange::Structural
+                } else {
+                    ItemChange::None
+                }
+            }
             _ => {
                 tools.insert(t.id.clone(), items.len());
                 items.push(Item::Tool(*t));
+                ItemChange::Structural
             }
         },
-        _ => {}
+        _ => ItemChange::None,
     }
 }
 

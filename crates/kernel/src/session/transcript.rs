@@ -130,8 +130,15 @@ impl Baseline {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ItemChange {
+    None,
+    LastDelta,
+    Structural,
+}
+
 impl Transcript {
-    pub(super) fn apply(self, items: &mut Vec<Item>, revision: &mut u64) -> Result<()> {
+    pub(super) fn apply(self, items: &mut Vec<Item>, revision: &mut u64) -> Result<ItemChange> {
         if let Some(delta) = self.delta {
             let Delta {
                 base,
@@ -158,23 +165,45 @@ impl Transcript {
                 }
                 previous = Some(*index);
             }
+            let mut structural = keep != items.len() || !rows.is_empty();
+            let mut last_delta = false;
+            let last = items.len().checked_sub(1);
             items.truncate(keep);
             for (index, edit) in edits {
                 match edit {
                     Edit::Append { text: more, .. } => {
+                        let stream_tail = Some(index) == last
+                            && matches!(items.get(index), Some(Item::Text(_) | Item::Thought(_)));
                         if let Some(s) = text(&mut items[index]) {
+                            let was_blank = s.trim_start().is_empty();
                             s.push_str(&more);
+                            if stream_tail && (!was_blank || s.trim_start().is_empty()) {
+                                last_delta |= !more.is_empty();
+                            } else {
+                                structural = true;
+                            }
                         }
                     }
-                    Edit::Replace(new) => items[index] = *new,
+                    Edit::Replace(new) => {
+                        items[index] = *new;
+                        structural = true;
+                    }
                 }
             }
             items.extend(rows);
             *revision = self.revision;
+            Ok(if structural {
+                ItemChange::Structural
+            } else if last_delta {
+                ItemChange::LastDelta
+            } else {
+                ItemChange::None
+            })
         } else if self.revision != *revision {
-            return Err(invalid());
+            Err(invalid())
+        } else {
+            Ok(ItemChange::None)
         }
-        Ok(())
     }
 }
 
@@ -239,5 +268,72 @@ mod tests {
             .apply(&mut mirror, &mut revision)
             .unwrap();
         assert_eq!(mirror, host);
+    }
+
+    #[test]
+    fn apply_classifies_tail_text_appends_separately_from_structural_changes() {
+        let mut host = vec![Item::User("hi".into()), Item::Text(" ".into())];
+        let mut before = Baseline::default();
+        let (mut mirror, mut revision) = (Vec::new(), 0);
+        assert_eq!(
+            before
+                .diff(&host)
+                .apply(&mut mirror, &mut revision)
+                .unwrap(),
+            ItemChange::Structural
+        );
+        // No-op diff.
+        assert_eq!(
+            before
+                .diff(&host)
+                .apply(&mut mirror, &mut revision)
+                .unwrap(),
+            ItemChange::None
+        );
+        // Blank tail becoming visible is structural.
+        text(&mut host[1]).unwrap().push_str("hello");
+        assert_eq!(
+            before
+                .diff(&host)
+                .apply(&mut mirror, &mut revision)
+                .unwrap(),
+            ItemChange::Structural
+        );
+        // Subsequent append to the non-blank tail is a delta only.
+        text(&mut host[1]).unwrap().push_str(" world");
+        assert_eq!(
+            before
+                .diff(&host)
+                .apply(&mut mirror, &mut revision)
+                .unwrap(),
+            ItemChange::LastDelta
+        );
+        // Pushing a new row is structural.
+        host.push(Item::Thought("step".into()));
+        assert_eq!(
+            before
+                .diff(&host)
+                .apply(&mut mirror, &mut revision)
+                .unwrap(),
+            ItemChange::Structural
+        );
+        // Appending to the trailing thought is a delta only.
+        text(&mut host[2]).unwrap().push_str(" 2");
+        assert_eq!(
+            before
+                .diff(&host)
+                .apply(&mut mirror, &mut revision)
+                .unwrap(),
+            ItemChange::LastDelta
+        );
+        // Appending to a non-tail row is structural.
+        text(&mut host[1]).unwrap().push_str("!");
+        assert_eq!(
+            before
+                .diff(&host)
+                .apply(&mut mirror, &mut revision)
+                .unwrap(),
+            ItemChange::Structural
+        );
     }
 }

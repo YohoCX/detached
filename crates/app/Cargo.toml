@@ -67,6 +67,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 detached-core = { workspace = true, features = ["testutil", "e2e"] }
 detached-forge-fake = { path = "../forge-fake" }
 gpui-kit = { version = "=0.9.0", features = ["test-support"] }
+kernel = { package = "detached-kernel", path = "../kernel", features = ["testutil"] }
 semver = "1"
 toml = { version = "1.1", default-features = false, features = ["std", "parse", "serde"] }
 
