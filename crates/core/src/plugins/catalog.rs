@@ -226,7 +226,8 @@ fn stage_entry(entry: &Entry, cancel: &Cancel) -> Result<Staged> {
         None,
     )?;
     archive.rewind()?;
-    let unpacked = tmp.path().join("unpacked");
+    // macOS's temp dir sits under the /var link, which store's reads refuse.
+    let unpacked = crate::os::canonical(tmp.path())?.join("unpacked");
     fs::create_dir(&unpacked)?;
     unpack_archive(archive, &unpacked, MAX)?;
     let folder = if unpacked.join("plugin.toml").is_file() {

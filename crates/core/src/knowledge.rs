@@ -92,6 +92,7 @@ fn in_workspace(w: &crate::settings::Workspace, target: &Path, main: Option<&Pat
     matched(target) || main.is_some_and(matched)
 }
 
+/// Read-only in every workspace that holds `path`; a workspace that works in it may write.
 pub fn is_read_only(state: &AppState, path: &Path) -> bool {
     let settings = state.get_settings();
     let Some(map) = settings.block::<Map>(BLOCK) else {
@@ -102,17 +103,20 @@ pub fn is_read_only(state: &AppState, path: &Path) -> bool {
     }
     let target = norm(path);
     let main = repo_main(&target).map(|m| norm(&m));
-    map.iter().any(|(ws, entries)| {
-        settings
-            .workspaces
-            .iter()
-            .find(|w| w.id == *ws)
-            .is_some_and(|w| in_workspace(w, &target, main.as_deref()))
-            && entries.iter().any(|entry| {
-                let entry = norm(Path::new(entry));
-                covers(&entry, &target) || main.as_deref().is_some_and(|m| covers(&entry, m))
+    let mut holders = settings
+        .workspaces
+        .iter()
+        .filter(|w| in_workspace(w, &target, main.as_deref()))
+        .peekable();
+    holders.peek().is_some()
+        && holders.all(|w| {
+            map.get(&w.id).is_some_and(|entries| {
+                entries.iter().any(|entry| {
+                    let entry = norm(Path::new(entry));
+                    covers(&entry, &target) || main.as_deref().is_some_and(|m| covers(&entry, m))
+                })
             })
-    })
+        })
 }
 
 fn update_map(settings: &mut Settings, f: impl FnOnce(&mut Map)) {
@@ -361,14 +365,15 @@ mod tests {
         let work_str = work.display().to_string();
         let (ws, _) = add_folder(&sb.state, None, work_str.clone(), true).unwrap();
         let ws2 = sb.state.save_workspace("Other".into(), None).unwrap();
-        sb.state
-            .add_folder(Some(ws2.clone()), work_str.clone())
-            .unwrap();
+        add_folder(&sb.state, Some(ws2.clone()), work_str.clone(), true).unwrap();
         let cancel = Cancel::default();
         let noop = |_: &str| {};
         let check_ro = |err: crate::error::Error| {
             let msg = err.to_string();
-            assert!(msg.contains("read-only"), "expected read-only error: {msg}");
+            assert!(
+                msg.to_lowercase().contains("read-only"),
+                "expected read-only error: {msg}"
+            );
         };
 
         // Git writes refused.
@@ -566,5 +571,24 @@ mod tests {
         sb.state.remove_workspace(ws2.clone()).unwrap();
         assert!(paths(&sb.state.get_settings(), &ws2).is_empty());
         assert!(!is_read_only(&sb.state, &docs));
+    }
+
+    #[test]
+    fn a_repo_another_workspace_works_in_stays_writable() {
+        let sb = Sandbox::new();
+        let api = sb.path("api");
+        std::fs::create_dir_all(&api).unwrap();
+        sb.git(&api, &["init", "-q", "-b", "main"]);
+        sb.commit(&api, "README.md", "hi\n", "init");
+        let api_str = api.display().to_string();
+        let (kb, _) = add_folder(&sb.state, None, api_str.clone(), true).unwrap();
+        let work = sb.state.save_workspace("Work".into(), None).unwrap();
+        add_folder(&sb.state, Some(work.clone()), api_str, false).unwrap();
+
+        let settings = sb.state.get_settings();
+        assert!(is_read_only_in(&settings, &kb, &api, None));
+        assert!(!is_read_only_in(&settings, &work, &api, None));
+        assert!(!is_read_only(&sb.state, &api));
+        snapshot::snapshot(&sb.state, &api).unwrap();
     }
 }

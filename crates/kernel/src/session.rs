@@ -22,6 +22,7 @@ use detached_core::docs::{Docs, Need};
 use detached_core::error::{Error, Result};
 use detached_core::git::snapshot::Restore;
 use detached_core::host::{self as tools, Act, Call};
+use detached_core::knowledge;
 use detached_core::limits as quota;
 use detached_core::plugins::PluginFilter;
 use detached_core::processes::gate;
@@ -2628,6 +2629,7 @@ impl Session {
             None => self.repos(cx),
         };
         let (accept, room) = (self.accept(), self.room());
+        let ws = self.workspace.workspace.clone();
         let ready = blocking::run(cx, move || {
             let moved = match access(&core, &spec, accept.as_deref(), room.as_ref()) {
                 Ok(found) => found != was,
@@ -2642,9 +2644,11 @@ impl Session {
                 Err(e) => Some((Err(e), r)),
             };
             (!moved).then(|| {
+                let settings = core.get_settings();
                 let trees = repos
                     .into_iter()
                     .filter(|r| Path::new(r).join(".git").exists())
+                    .filter(|r| !knowledge::is_read_only_in(&settings, &ws, Path::new(r), None))
                     .filter_map(snap)
                     .collect();
                 PreparedTurn { trees }
@@ -4401,8 +4405,9 @@ fn access(
     }) = room
     {
         let repos = sessions::chat_repos(core, ws, id)?;
+        let settings = core.get_settings();
         for repo in &repos {
-            if detached_core::knowledge::is_read_only(core, Path::new(&repo.path)) {
+            if knowledge::is_read_only_in(&settings, ws, Path::new(&repo.path), None) {
                 continue;
             }
             add_extra(&repo.path, &mut access);
@@ -4449,11 +4454,11 @@ fn start(
         .map(|r| r.owner.0.clone())
         .or_else(|| sessions::chat_owner(core, &spec.repo).map(|(ws, _)| ws.to_string()))
         .or(workspace)
-        .or_else(|| detached_core::knowledge::workspace_of(core, Path::new(&spec.repo)));
+        .or_else(|| knowledge::workspace_of(core, Path::new(&spec.repo)));
     if spec.kind == backend::Kind::Chat {
-        detached_core::knowledge::require_writable(core, Path::new(&spec.repo))?;
+        knowledge::require_writable(core, Path::new(&spec.repo))?;
         if let Some(ws) = ws.as_deref() {
-            spec.knowledge = detached_core::knowledge::repos(core, ws)
+            spec.knowledge = knowledge::repos(core, ws)
                 .into_iter()
                 .filter(|r| r.path != spec.repo)
                 .map(|r| backend::KnowledgeRoot {
