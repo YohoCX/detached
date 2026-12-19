@@ -637,7 +637,7 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
     };
     let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
     let last = bytes.len() / 4 - 1;
-    for (idx, chunk) in bytes.chunks_exact(4).enumerate() {
+    for (idx, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
         let (a, b) = (val(chunk[0])?, val(chunk[1])?);
         if chunk[2] == b'=' {
             if idx != last || chunk[3] != b'=' || (b & 0x0f) != 0 {

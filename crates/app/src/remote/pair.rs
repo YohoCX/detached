@@ -3103,8 +3103,7 @@ fn b64url_decode(input: &str) -> Option<Vec<u8>> {
         _ => None,
     };
     let mut out = Vec::with_capacity(bytes.len() / 4 * 3 + 2);
-    let chunks = bytes.chunks_exact(4);
-    let rem = chunks.remainder();
+    let (chunks, rem) = bytes.as_chunks::<4>();
     for chunk in chunks {
         let (a, b, c, d) = (
             val(chunk[0])?,

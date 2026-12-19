@@ -1966,8 +1966,6 @@ dependencies = [
 name = "detached-app"
 version = "0.9.5"
 dependencies = [
- "async-signal",
- "base64 0.23.1",
  "block2 0.6.2",
  "cc",
  "detached-core",
@@ -1979,14 +1977,9 @@ dependencies = [
  "embed-resource",
  "futures",
  "gpui-kit",
- "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
- "parking_lot",
- "percent-encoding",
- "plist",
- "semver",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -2046,8 +2039,6 @@ dependencies = [
 name = "detached-forge-fake"
 version = "0.9.5"
 dependencies = [
- "form_urlencoded",
- "percent-encoding",
  "serde",
  "serde_json",
  "ureq",
@@ -2096,14 +2087,12 @@ dependencies = [
 name = "detached-render"
 version = "0.9.5"
 dependencies = [
- "base64 0.23.1",
  "detached-kernel",
  "detached-ui",
  "futures",
  "gpui-kit",
  "markdown",
  "mermaid-rs-renderer",
- "percent-encoding",
  "tree-sitter-containerfile",
  "ureq",
 ]
