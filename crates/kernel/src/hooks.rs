@@ -93,7 +93,7 @@ pub(crate) fn init(cx: &mut App) {
 #[serde(deny_unknown_fields)]
 struct HookOutput {
     notice: Option<HookNotice>,
-    inbox: Option<HookInbox>,
+    inbox: Option<plugins::PluginInbox>,
 }
 
 #[derive(Deserialize)]
@@ -104,13 +104,6 @@ struct HookNotice {
     title: String,
     body: Option<String>,
     url: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct HookInbox {
-    session: String,
-    text: String,
 }
 
 fn repo_name(repo: &str) -> String {
@@ -495,11 +488,11 @@ fn route_notice(n: HookNotice, cx: &mut App) {
     );
 }
 
-fn route_inbox(
+pub(crate) fn route_inbox(
     workspace: &str,
     repo: Option<&str>,
     plugin_id: &str,
-    item: HookInbox,
+    item: plugins::PluginInbox,
     cx: &mut App,
 ) -> Option<String> {
     if item.text.trim().is_empty() {
@@ -1758,7 +1751,7 @@ run = ["fake-hook", "record", {:?}, "plain text line"]
                 "",
                 None,
                 "ci-alert",
-                HookInbox {
+                plugins::PluginInbox {
                     session: "sess-1".into(),
                     text: "ping".into(),
                 },

@@ -170,6 +170,9 @@ fn run_global(plugin_id: &str, action_id: &str, window: &mut Window, cx: &mut Ap
 }
 
 fn show_output(out: ActionResult, cx: &mut App) {
+    if let Some(warn) = out.inbox_warning {
+        kernel::activity::say(format!("{}: {warn}", out.title), true, cx);
+    }
     if let Some(notice) = out.notice {
         let level = match notice.level {
             NoticeLevel::Info => Level::Info,
@@ -196,6 +199,9 @@ fn show_output(out: ActionResult, cx: &mut App) {
             },
             cx,
         );
+        return;
+    }
+    if out.inbox_routed {
         return;
     }
     match out.output {

@@ -141,6 +141,19 @@ pub struct Secret {
     pub default: Option<String>,
 }
 
+impl Secret {
+    pub fn summary(&self) -> String {
+        let mut desc = self.name.clone();
+        if self.required {
+            desc.push_str(" (required)");
+        }
+        if let Some(def) = &self.default {
+            desc.push_str(&format!(" (default: {def})"));
+        }
+        desc
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Hook {
@@ -357,6 +370,19 @@ pub struct PluginNotice {
     pub body: Option<String>,
     #[serde(default)]
     pub url: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginInbox {
+    pub session: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PluginOutput {
+    pub notice: Option<PluginNotice>,
+    pub inbox: Option<PluginInbox>,
 }
 
 impl Manifest {

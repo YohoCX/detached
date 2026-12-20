@@ -4,7 +4,17 @@ use detached_core::git::testutil::Sandbox;
 use gpui::TestAppContext;
 
 use super::*;
+use crate::activity::{Level, ToastAction};
 use crate::resource::Interest;
+
+fn resolve<T: 'static>(cx: &mut TestAppContext, task: Task<Result<T>>) -> Result<T> {
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.spawn(async move |_| *out.borrow_mut() = Some(task.await))
+        .detach();
+    crate::wait_until(cx, |_| slot.borrow().is_some());
+    slot.borrow_mut().take().unwrap()
+}
 
 #[gpui::test]
 fn refresh_loads_workspace_shadowing_after_install_and_removal(cx: &mut TestAppContext) {
@@ -307,14 +317,6 @@ fn git_install_check_and_update_reenters_consent(cx: &mut TestAppContext) {
         crate::settings::loaded(cx) && !crate::invalidate::rescanning(cx)
     });
     let scope = Scope::local(ws);
-    fn resolve<T: 'static>(cx: &mut TestAppContext, task: Task<Result<T>>) -> Result<T> {
-        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
-        let out = slot.clone();
-        cx.spawn(async move |_| *out.borrow_mut() = Some(task.await))
-            .detach();
-        crate::wait_until(cx, |_| slot.borrow().is_some());
-        slot.borrow_mut().take().unwrap()
-    }
 
     let ended = std::rc::Rc::new(std::cell::Cell::new(0usize));
     let ended_sub = ended.clone();
@@ -918,4 +920,118 @@ fn cancelling_a_catalog_install_op_stops_the_download_and_cleans_up(cx: &mut Tes
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(left, ["catalog.json"]);
+}
+
+#[gpui::test]
+fn action_and_schedule_inbox_output_routes_to_inbox(cx: &mut TestAppContext) {
+    use std::env::consts::EXE_SUFFIX;
+
+    use crate::inbox::Messages;
+
+    let sb = Sandbox::new();
+    let bin = sb.path("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::copy(
+        detached_core::testutil::fake_pg(),
+        bin.join(format!("pg-dev{EXE_SUFFIX}")),
+    )
+    .unwrap();
+    let dbs = bin.join("dbs.json");
+    fs::write(
+        &dbs,
+        r#"{"inbox":{"session":"sess-inbox","text":"from action"}}"#,
+    )
+    .unwrap();
+    let old = sb.state.env().path.clone();
+    sb.state.env.write().unwrap().path =
+        std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&old)))
+            .unwrap()
+            .into_string()
+            .unwrap();
+
+    let source = sb.path("inbox-plug");
+    fs::create_dir(&source).unwrap();
+    fs::write(
+        source.join("plugin.toml"),
+        r#"detached = 2
+id = "inbox-plug"
+name = "Inbox Plug"
+
+[[actions]]
+id = "send"
+title = "Send"
+run = ["pg-dev", "list", "--json"]
+
+[[schedules]]
+id = "poll"
+every_secs = 60
+run = ["pg-dev", "list", "--json"]
+"#,
+    )
+    .unwrap();
+
+    let p = plugins::install(&sb.state, &source, &plugins::Scope::Global).unwrap();
+    plugins::accept(&sb.state, &p).unwrap();
+    plugins::set_on(&sb.state, &p, true).unwrap();
+    let plugin = plugins::active(&sb.state, None, "inbox-plug").unwrap();
+    let install: InstallRef = (&plugin).into();
+
+    let Sandbox { dir: _dir, state } = sb;
+    cx.update(|cx| crate::init(Arc::new(state), cx));
+    crate::wait_until(cx, |cx| {
+        crate::settings::loaded(cx)
+            && cx
+                .try_global::<Schedules>()
+                .is_some_and(|s| s.active.len() == 1)
+    });
+    let scope = Scope::local(String::new());
+
+    let target = GlobalActionRef {
+        install,
+        action: "send".into(),
+        repo: None,
+    };
+    let task =
+        cx.update(|cx| scope.run_global_plugin_action(cx, target.clone(), "Send".into(), None));
+    let out = resolve(cx, task).unwrap();
+    assert!(out.inbox_routed);
+    assert!(out.inbox_warning.is_none());
+    crate::wait_until(cx, |cx| !Messages::get(cx).inbox("sess-inbox").is_empty());
+    cx.read(|cx| {
+        let msgs = Messages::get(cx).inbox("sess-inbox");
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].from, "plugin:inbox-plug");
+        assert_eq!(msgs[0].text, "from action");
+    });
+
+    // Missing "current" target surfaces a warning on ActionResult.
+    fs::write(
+        &dbs,
+        r#"{"inbox":{"session":"current","text":"nobody home"}}"#,
+    )
+    .unwrap();
+    let task = cx.update(|cx| scope.run_global_plugin_action(cx, target, "Send".into(), None));
+    let missing = resolve(cx, task).unwrap();
+    assert!(missing.inbox_routed);
+    assert!(
+        missing
+            .inbox_warning
+            .as_deref()
+            .is_some_and(|w| w.contains("no active session")),
+        "{missing:?}"
+    );
+
+    // Schedule stdout inbox routes through route_inbox as well.
+    fs::write(
+        &dbs,
+        r#"{"inbox":{"session":"sess-inbox","text":"from schedule"}}"#,
+    )
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_secs(60));
+    crate::wait_until(cx, |cx| Messages::get(cx).inbox("sess-inbox").len() == 2);
+    cx.read(|cx| {
+        let msgs = Messages::get(cx).inbox("sess-inbox");
+        assert_eq!(msgs[1].from, "plugin:inbox-plug");
+        assert_eq!(msgs[1].text, "from schedule");
+    });
 }

@@ -2413,3 +2413,100 @@ fn a_broken_plugin_with_a_source_keeps_its_update_actions(cx: &mut TestAppContex
     assert!(app.find("plugins.update.by-hand").is_none());
     assert!(app.find("plugins.disable.from-git").is_none());
 }
+
+#[gpui_kit::test]
+fn first_consent_lists_requested_secrets_skills_and_playbooks(cx: &mut TestAppContext) {
+    let mut app = open_app_with(cx, |sb| {
+        repo(sb, "api");
+        let full = sb.path("full-plugin");
+        fs::create_dir_all(full.join("skills/triage")).unwrap();
+        fs::create_dir_all(full.join("playbooks")).unwrap();
+        fs::write(
+            full.join("plugin.toml"),
+            r#"detached = 2
+id = "full-plugin"
+name = "Full Plugin"
+
+[mcp]
+run = ["python3", "{plugin_dir}/srv.py"]
+
+[[secrets]]
+name = "API_TOKEN"
+title = "API token"
+required = true
+
+[[secrets]]
+name = "API_URL"
+title = "API URL"
+default = "https://api.example"
+"#,
+        )
+        .unwrap();
+        fs::write(full.join("srv.py"), "").unwrap();
+        fs::write(
+            full.join("skills/triage/SKILL.md"),
+            "---\nname: triage\ndescription: \"Triage\"\n---\n",
+        )
+        .unwrap();
+        fs::write(full.join("playbooks/incident.md"), "# Incident\n").unwrap();
+
+        let docs_only = sb.path("docs-only");
+        fs::create_dir_all(docs_only.join("skills/guide")).unwrap();
+        fs::create_dir_all(docs_only.join("playbooks")).unwrap();
+        fs::write(
+            docs_only.join("plugin.toml"),
+            "detached = 2\nid = \"docs-only\"\nname = \"Docs Only\"\n",
+        )
+        .unwrap();
+        fs::write(
+            docs_only.join("skills/guide/SKILL.md"),
+            "---\nname: guide\ndescription: \"Guide\"\n---\n",
+        )
+        .unwrap();
+        fs::write(docs_only.join("playbooks/release.md"), "# Release\n").unwrap();
+    });
+
+    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
+    wait_until(&mut app, |cx| cx.find("plugins.add.global").is_some());
+
+    let full = app.sb.path("full-plugin");
+    app.click("plugins.add.global");
+    wait_until(&mut app, |_| cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(move |_| Some(vec![full]));
+    wait_until(&mut app, |_| cx.has_pending_prompt());
+    let (title, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(title, "Allow Full Plugin to run code?");
+    assert!(
+        detail.contains("Secrets:\nAPI_TOKEN (required)\nAPI_URL (default: https://api.example)"),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("Skills:\nskills/triage/SKILL.md"),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("Playbooks:\nplaybooks/incident.md"),
+        "{detail}"
+    );
+    app.simulate_prompt_answer("Cancel");
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.review.full-plugin").is_some()
+    });
+
+    let docs_only = app.sb.path("docs-only");
+    app.click("plugins.add.global");
+    wait_until(&mut app, |_| cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(move |_| Some(vec![docs_only]));
+    wait_until(&mut app, |_| cx.has_pending_prompt());
+    let (title, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(title, "Allow Docs Only's skills and playbooks?");
+    assert!(
+        detail.contains("Skills:\nskills/guide/SKILL.md"),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("Playbooks:\nplaybooks/release.md"),
+        "{detail}"
+    );
+    app.simulate_prompt_answer("Cancel");
+}

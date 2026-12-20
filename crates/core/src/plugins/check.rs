@@ -1,6 +1,8 @@
-//! Headless plugin scaffold, strict manifest validator, and fake-host MCP runner.
+//! Headless plugin scaffold, strict manifest validator, and fake-host runner.
 
+mod runner;
 mod sections;
+mod templates;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -10,6 +12,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+pub use runner::{HookRunReport, HookTestReport, TrackerSmokeReport};
+
 use super::mcp::{self, Server, ToolInfo};
 use super::{MAX, Manifest, bare, expand_plugin_dir, id, inside, manifest, other, program};
 use crate::error::Result;
@@ -17,14 +21,15 @@ use crate::proc;
 use crate::state::Cancel;
 use crate::store::{self, Files, Links};
 
-pub const SUPPORTED_TEMPLATES: &str = "mcp, table";
-pub const SKIPPED_TEMPLATES_NOTE: &str =
-    "templates: mcp, table (hook, skills, tracker are not on this branch yet)";
+pub const SUPPORTED_TEMPLATES: &str = "mcp, table, hook, skills, tracker";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Template {
     Mcp,
     Table,
+    Hook,
+    Skills,
+    Tracker,
 }
 
 impl Template {
@@ -32,9 +37,9 @@ impl Template {
         match name {
             "mcp" => Ok(Self::Mcp),
             "table" => Ok(Self::Table),
-            "hook" | "skills" | "tracker" => Err(other(format!(
-                "Template {name:?} is not available on this branch yet (supported: {SUPPORTED_TEMPLATES})"
-            ))),
+            "hook" => Ok(Self::Hook),
+            "skills" => Ok(Self::Skills),
+            "tracker" => Ok(Self::Tracker),
             _ => Err(other(format!(
                 "Unknown template {name:?} (supported: {SUPPORTED_TEMPLATES})"
             ))),
@@ -53,6 +58,7 @@ pub struct TestOptions {
     pub env: Vec<(String, String)>,
     pub call: Option<(String, Value)>,
     pub hook: Option<String>,
+    pub tracker_smoke: bool,
     pub timeout: Option<Duration>,
 }
 
@@ -75,221 +81,14 @@ pub struct TestReport {
     pub total_latency: Duration,
     pub tools: Vec<ToolInfo>,
     pub call: Option<CallReport>,
+    pub hook: Option<HookTestReport>,
+    pub tracker: Option<TrackerSmokeReport>,
     pub stderr: String,
 }
 
 /// Creates a ready-to-run plugin folder `<parent>/<plugin_id>`.
 pub fn scaffold(parent: &Path, plugin_id: &str, template: Template) -> Result<PathBuf> {
-    id(plugin_id)?;
-    let dir = parent.join(plugin_id);
-    if dir.try_exists()? {
-        return Err(other(format!("{} already exists", dir.display())));
-    }
-    let title = title_from_id(plugin_id);
-    fs::create_dir_all(&dir)?;
-    let write = |name: &str, body: &str| fs::write(dir.join(name), body);
-    let result = match template {
-        Template::Mcp => {
-            let prefix_line = if plugin_id.len() + 2 + "echo".len() > mcp::MAX_EXPOSED_NAME {
-                let short = short_prefix(plugin_id);
-                format!("prefix = \"{short}\"\n")
-            } else {
-                String::new()
-            };
-            let toml = format!(
-                "detached    = 2\n\
-                 id          = \"{plugin_id}\"\n\
-                 name        = \"{title}\"\n\
-                 description = \"MCP tools for {title}.\"\n\
-                 version     = \"0.1.0\"\n\
-                 \n\
-                 [mcp]\n\
-                 run   = [\"python3\", \"{{plugin_dir}}/server.py\"]\n\
-                 {prefix_line}tools = [\"echo\"]\n\
-                 \n\
-                 [[secrets]]\n\
-                 name        = \"API_TOKEN\"\n\
-                 title       = \"API token\"\n\
-                 description = \"Optional token passed to the MCP server.\"\n\
-                 required    = false\n"
-            );
-            write("plugin.toml", &toml)
-                .and_then(|()| write("server.py", &mcp_server_script(plugin_id)))
-                .and_then(|()| write("README.md", &plugin_readme(plugin_id, &title, template)))
-        }
-        Template::Table => {
-            let toml = format!(
-                "detached    = 2\n\
-                 id          = \"{plugin_id}\"\n\
-                 name        = \"{title}\"\n\
-                 description = \"Table tab for {title}.\"\n\
-                 version     = \"0.1.0\"\n\
-                 \n\
-                 [[tabs]]\n\
-                 id      = \"items\"\n\
-                 title   = \"{title}\"\n\
-                 source  = [\"python3\", \"{{plugin_dir}}/items.py\"]\n\
-                 columns = [[\"name\", \"Name\"], [\"status\", \"Status\"]]\n"
-            );
-            write("plugin.toml", &toml)
-                .and_then(|()| write("items.py", TABLE_SCRIPT))
-                .and_then(|()| write("README.md", &plugin_readme(plugin_id, &title, template)))
-        }
-    };
-    if let Err(e) = result {
-        let _ = fs::remove_dir_all(&dir);
-        return Err(e.into());
-    }
-    Ok(dir)
-}
-
-fn title_from_id(plugin_id: &str) -> String {
-    plugin_id
-        .split('-')
-        .filter(|s| !s.is_empty())
-        .map(|part| {
-            let mut chars = part.chars();
-            match chars.next() {
-                Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
-                None => String::new(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn short_prefix(plugin_id: &str) -> String {
-    let cut: String = plugin_id
-        .chars()
-        .take(mcp::MAX_PREFIX)
-        .collect::<String>()
-        .trim_end_matches('-')
-        .to_owned();
-    if cut.is_empty() { "p".into() } else { cut }
-}
-
-fn mcp_server_script(plugin_id: &str) -> String {
-    format!(
-        "#!/usr/bin/env python3\n\
-         import json\n\
-         import os\n\
-         import sys\n\
-         \n\
-         TOOLS = [\n\
-             {{\n\
-                 \"name\": \"echo\",\n\
-                 \"description\": \"Echo text back.\",\n\
-                 \"inputSchema\": {{\n\
-                     \"type\": \"object\",\n\
-                     \"properties\": {{\"text\": {{\"type\": \"string\"}}}},\n\
-                     \"required\": [\"text\"],\n\
-                 }},\n\
-                 \"annotations\": {{\"readOnlyHint\": True}},\n\
-             }}\n\
-         ]\n\
-         \n\
-         \n\
-         def handle(msg):\n\
-             method = msg.get(\"method\", \"\")\n\
-             params = msg.get(\"params\") or {{}}\n\
-             if method == \"initialize\":\n\
-                 return {{\n\
-                     \"protocolVersion\": params.get(\"protocolVersion\", \"2025-06-18\"),\n\
-                     \"capabilities\": {{\"tools\": {{}}}},\n\
-                     \"serverInfo\": {{\"name\": \"{plugin_id}\", \"version\": \"0.1.0\"}},\n\
-                 }}\n\
-             if method == \"ping\":\n\
-                 return {{}}\n\
-             if method == \"tools/list\":\n\
-                 return {{\"tools\": TOOLS}}\n\
-             if method == \"tools/call\":\n\
-                 name = params.get(\"name\")\n\
-                 args = params.get(\"arguments\") or {{}}\n\
-                 if name == \"echo\":\n\
-                     text = str(args.get(\"text\", \"\"))\n\
-                     token = \" (token set)\" if os.environ.get(\"API_TOKEN\") else \"\"\n\
-                     return {{\n\
-                         \"content\": [{{\"type\": \"text\", \"text\": f\"{{text}}{{token}}\"}}],\n\
-                         \"isError\": False,\n\
-                     }}\n\
-                 return {{\n\
-                     \"content\": [{{\"type\": \"text\", \"text\": f\"Unknown tool: {{name}}\"}}],\n\
-                     \"isError\": True,\n\
-                 }}\n\
-             return None\n\
-         \n\
-         \n\
-         def main():\n\
-             for line in sys.stdin:\n\
-                 line = line.strip()\n\
-                 if not line:\n\
-                     continue\n\
-                 try:\n\
-                     msg = json.loads(line)\n\
-                 except json.JSONDecodeError:\n\
-                     continue\n\
-                 if \"id\" not in msg:\n\
-                     continue\n\
-                 result = handle(msg)\n\
-                 if result is None:\n\
-                     reply = {{\n\
-                         \"jsonrpc\": \"2.0\",\n\
-                         \"id\": msg[\"id\"],\n\
-                         \"error\": {{\"code\": -32601, \"message\": f\"No method {{msg.get('method')}}\"}},\n\
-                     }}\n\
-                 else:\n\
-                     reply = {{\"jsonrpc\": \"2.0\", \"id\": msg[\"id\"], \"result\": result}}\n\
-                 sys.stdout.write(json.dumps(reply) + \"\\n\")\n\
-                 sys.stdout.flush()\n\
-         \n\
-         \n\
-         if __name__ == \"__main__\":\n\
-             main()\n"
-    )
-}
-
-const TABLE_SCRIPT: &str = "#!/usr/bin/env python3\n\
-import json\n\
-\n\
-rows = [\n\
-    {\"name\": \"example\", \"status\": \"ready\"},\n\
-]\n\
-print(json.dumps(rows))\n";
-
-fn plugin_readme(plugin_id: &str, title: &str, template: Template) -> String {
-    let extra = match template {
-        Template::Mcp => format!(
-            "Run the MCP server through the headless fake host:\n\n\
-             ```sh\n\
-             detached-cli plugin test ./{plugin_id}\n\
-             detached-cli plugin test ./{plugin_id} --env API_TOKEN=secret --call echo '{{\"text\":\"hi\"}}'\n\
-             ```\n"
-        ),
-        Template::Table => format!(
-            "Test MCP servers (when `[mcp]` is configured) with:\n\n\
-             ```sh\n\
-             detached-cli plugin test ./{plugin_id} [--env K=V] [--call <tool> '<json>']\n\
-             ```\n"
-        ),
-    };
-    format!(
-        "# {title}\n\n\
-         A Detached plugin (`{plugin_id}`).\n\n\
-         ## CLI commands\n\n\
-         Scaffold a new plugin folder (`mcp` or `table`):\n\n\
-         ```sh\n\
-         detached-cli plugin new {plugin_id} --template mcp\n\
-         ```\n\n\
-         Validate `plugin.toml`, paths, pinned `uvx`/`npx` versions, tool names, and skill front matter:\n\n\
-         ```sh\n\
-         detached-cli plugin check ./{plugin_id}\n\
-         ```\n\n\
-         {extra}\n\
-         ## Install in Detached\n\n\
-         1. Open **Settings › Plugins**.\n\
-         2. Click **Add a plugin…** and select this folder.\n\
-         3. Review the command and click **Allow**.\n"
-    )
+    templates::scaffold(parent, plugin_id, template)
 }
 
 /// Strictly validates a plugin folder and returns every problem with its key.
@@ -439,7 +238,14 @@ fn check_unknown_keys(table: &mut toml::Table, problems: &mut Vec<Problem>) {
         "hooks",
         "settings",
     ];
-    const MCP: &[&str] = &["run", "prefix", "tools", "always_confirm", "binary"];
+    const MCP: &[&str] = &[
+        "run",
+        "prefix",
+        "tools",
+        "always_confirm",
+        "exposure",
+        "binary",
+    ];
     const DOCS: &[&str] = &["run"];
     const BINARY: &[&str] = &["url", "sha256", "size"];
     const WORKTREE: &[&str] = &[
@@ -475,14 +281,10 @@ fn check_unknown_keys(table: &mut toml::Table, problems: &mut Vec<Problem>) {
             }
         }
     }
-    if let Some(toml::Value::Table(wt)) = table.get_mut("worktree") {
-        strip_unknown(wt, "worktree", WORKTREE, problems);
-    }
-    if let Some(toml::Value::Table(tracker)) = table.get_mut("tracker") {
-        strip_unknown(tracker, "tracker", TRACKER, problems);
-    }
-    if let Some(toml::Value::Table(docs)) = table.get_mut("docs") {
-        strip_unknown(docs, "docs", DOCS, problems);
+    for (section, allowed) in [("worktree", WORKTREE), ("tracker", TRACKER), ("docs", DOCS)] {
+        if let Some(toml::Value::Table(sub)) = table.get_mut(section) {
+            strip_unknown(sub, section, allowed, problems);
+        }
     }
     if let Some(toml::Value::Array(tabs)) = table.get_mut("tabs") {
         for (i, item) in tabs.iter_mut().enumerate() {
@@ -499,38 +301,18 @@ fn check_unknown_keys(table: &mut toml::Table, problems: &mut Vec<Problem>) {
             }
         }
     }
-    if let Some(toml::Value::Array(actions)) = table.get_mut("actions") {
-        for (i, item) in actions.iter_mut().enumerate() {
-            if let toml::Value::Table(act) = item {
-                strip_unknown(act, &format!("actions[{i}]"), GLOBAL_ACTION, problems);
-            }
-        }
-    }
-    if let Some(toml::Value::Array(schedules)) = table.get_mut("schedules") {
-        for (i, item) in schedules.iter_mut().enumerate() {
-            if let toml::Value::Table(sched) = item {
-                strip_unknown(sched, &format!("schedules[{i}]"), SCHEDULE, problems);
-            }
-        }
-    }
-    if let Some(toml::Value::Array(secrets)) = table.get_mut("secrets") {
-        for (i, item) in secrets.iter_mut().enumerate() {
-            if let toml::Value::Table(sec) = item {
-                strip_unknown(sec, &format!("secrets[{i}]"), SECRET, problems);
-            }
-        }
-    }
-    if let Some(toml::Value::Array(hooks)) = table.get_mut("hooks") {
-        for (i, item) in hooks.iter_mut().enumerate() {
-            if let toml::Value::Table(hook) = item {
-                strip_unknown(hook, &format!("hooks[{i}]"), HOOK, problems);
-            }
-        }
-    }
-    if let Some(toml::Value::Array(settings)) = table.get_mut("settings") {
-        for (i, item) in settings.iter_mut().enumerate() {
-            if let toml::Value::Table(s) = item {
-                strip_unknown(s, &format!("settings[{i}]"), SETTING, problems);
+    for (section, allowed) in [
+        ("actions", GLOBAL_ACTION),
+        ("schedules", SCHEDULE),
+        ("secrets", SECRET),
+        ("hooks", HOOK),
+        ("settings", SETTING),
+    ] {
+        if let Some(toml::Value::Array(items)) = table.get_mut(section) {
+            for (i, item) in items.iter_mut().enumerate() {
+                if let toml::Value::Table(entry) = item {
+                    strip_unknown(entry, &format!("{section}[{i}]"), allowed, problems);
+                }
             }
         }
     }
@@ -798,12 +580,21 @@ fn front_field(lines: &[&str], field: &str) -> Option<String> {
     (!val.is_empty()).then(|| val.to_owned())
 }
 
-/// Starts the plugin's MCP server headlessly, validates protocol responses, and returns latency and redacted stderr.
+/// Starts the plugin's MCP server, hook, or tracker headlessly and validates responses.
 pub fn test_plugin(dir: &Path, opts: &TestOptions, cancel: &Cancel) -> Result<TestReport> {
-    if opts.hook.is_some() {
+    let modes = usize::from(opts.call.is_some())
+        + usize::from(opts.hook.is_some())
+        + usize::from(opts.tracker_smoke);
+    if modes > 1 {
         return Err(other(
-            "Hook testing (--hook) is not available on this branch yet: [[hooks]] is not supported",
+            "--call, --hook, and --tracker-smoke cannot be used together",
         ));
+    }
+    if let Some(event) = &opts.hook {
+        return runner::test_hook(dir, event, opts, cancel);
+    }
+    if opts.tracker_smoke {
+        return runner::test_tracker_smoke(dir, opts, cancel);
     }
     let dir = crate::os::canonical(dir)?;
     let (files, links) = store::read_source(&dir, MAX)?;
@@ -883,16 +674,18 @@ pub fn test_plugin(dir: &Path, opts: &TestOptions, cancel: &Cancel) -> Result<Te
         total_latency,
         tools,
         call,
+        hook: None,
+        tracker: None,
         stderr,
     })
 }
 
-struct TestEnv {
-    vars: Vec<(String, OsString)>,
-    redact: Vec<String>,
+pub(super) struct TestEnv {
+    pub(super) vars: Vec<(String, OsString)>,
+    pub(super) redact: Vec<String>,
 }
 
-fn test_env(manifest: &Manifest, extra: &[(String, String)]) -> Result<TestEnv> {
+pub(super) fn test_env(manifest: &Manifest, extra: &[(String, String)]) -> Result<TestEnv> {
     let norm = |k: &str| {
         if cfg!(windows) {
             k.to_ascii_uppercase()
@@ -1094,12 +887,12 @@ mod tests {
 
     use super::*;
 
-    fn put(path: &Path, text: &str) {
+    pub(super) fn put(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
 
-    fn path_with(bin: &Path) -> String {
+    pub(super) fn path_with(bin: &Path) -> String {
         let mut dirs = vec![bin.to_path_buf()];
         if let Some(existing) = std::env::var_os("PATH") {
             dirs.extend(std::env::split_paths(&existing));
@@ -1122,11 +915,18 @@ mod tests {
     }
 
     #[test]
-    fn scaffold_creates_valid_mcp_and_table_plugins_and_rejects_unimplemented_templates() {
+    fn scaffold_creates_valid_plugins_for_every_template_and_rejects_unknown() {
         let dir = tempfile::tempdir().unwrap();
-        for (id, tpl, script) in [
+        for (id, tpl, expected_file) in [
             ("demo-mcp", Template::Mcp, "server.py"),
             ("demo-table", Template::Table, "items.py"),
+            ("demo-hook", Template::Hook, "hook.py"),
+            (
+                "demo-skills",
+                Template::Skills,
+                "skills/demo-skills/SKILL.md",
+            ),
+            ("demo-tracker", Template::Tracker, "tracker.py"),
             (
                 "very-long-plugin-identifier-for-mcp-test",
                 Template::Mcp,
@@ -1135,20 +935,26 @@ mod tests {
         ] {
             let out = scaffold(dir.path(), id, tpl).unwrap();
             assert!(out.join("plugin.toml").is_file());
-            assert!(out.join(script).is_file());
+            assert!(out.join(expected_file).is_file(), "{id}: {expected_file}");
             assert!(out.join("README.md").is_file());
             let readme = fs::read_to_string(out.join("README.md")).unwrap();
             assert!(readme.contains("detached-cli plugin new"));
             assert!(readme.contains("detached-cli plugin check"));
-            assert!(readme.contains("detached-cli plugin test"));
             let problems = check(&out);
             assert!(problems.is_empty(), "{id}: {problems:?}");
         }
         assert!(scaffold(dir.path(), "demo-mcp", Template::Mcp).is_err());
-        for skipped in ["hook", "skills", "tracker"] {
-            let err = Template::parse(skipped).unwrap_err().to_string();
-            assert!(err.contains("not available on this branch"), "{err}");
+        for (name, want) in [
+            ("mcp", Template::Mcp),
+            ("table", Template::Table),
+            ("hook", Template::Hook),
+            ("skills", Template::Skills),
+            ("tracker", Template::Tracker),
+        ] {
+            assert_eq!(Template::parse(name).unwrap(), want);
         }
+        let err = Template::parse("bogus").unwrap_err().to_string();
+        assert!(err.contains("Unknown template"), "{err}");
     }
 
     #[test]
@@ -1163,12 +969,18 @@ mod tests {
         let good = tempfile::tempdir().unwrap();
         put(
             &good.path().join("plugin.toml"),
-            "detached = 2\nid = \"good\"\nname = \"Good\"\n[mcp]\nrun = [\"python3\", \"{plugin_dir}/srv.py\"]\ntools = [\"ping\"]\n",
+            "detached = 2\nid = \"good\"\nname = \"Good\"\n[mcp]\nrun = [\"python3\", \"{plugin_dir}/srv.py\"]\ntools = [\"ping\"]\nexposure = \"search\"\n",
         );
         put(&good.path().join("srv.py"), "");
         put(
             &good.path().join("skills/find-docs/SKILL.md"),
             "---\nname: find-docs\ndescription: \"Search docs\"\n---\nUse it.\n",
+        );
+        assert!(check(good.path()).is_empty(), "{:?}", check(good.path()));
+
+        put(
+            &good.path().join("plugin.toml"),
+            "detached = 2\nid = \"good\"\nname = \"Good\"\n[mcp]\nrun = [\"python3\", \"{plugin_dir}/srv.py\"]\ntools = [\"ping\"]\nexposure = \"direct\"\n",
         );
         assert!(check(good.path()).is_empty(), "{:?}", check(good.path()));
 
@@ -1380,7 +1192,7 @@ mod tests {
             .into_owned();
         assert_eq!(child_args, vec![expected_arg]);
 
-        // --hook reports cleanly that hooks are not on this branch.
+        // --hook on a plugin without hooks reports cleanly.
         let hook_err = test_plugin(
             &plugin_dir,
             &TestOptions {
@@ -1392,7 +1204,7 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(
-            hook_err.contains("not available on this branch"),
+            hook_err.contains("has no hook listening on pipeline.failed"),
             "{hook_err}"
         );
 

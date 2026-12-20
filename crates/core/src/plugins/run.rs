@@ -143,9 +143,17 @@ pub fn with_spec<T>(
     cwd: &Path,
     start: impl FnOnce(proc::Spec) -> Result<T>,
 ) -> Result<T> {
-    with_spec_inner(state, p, cmd, cwd, &Cancel::default(), None, |spec, _| {
-        start(spec)
-    })
+    with_spec_redacted(state, p, cmd, cwd, |spec, _| start(spec))
+}
+
+pub(super) fn with_spec_redacted<T>(
+    state: &AppState,
+    p: &Plugin,
+    cmd: Cmd<'_>,
+    cwd: &Path,
+    start: impl FnOnce(proc::Spec, Vec<String>) -> Result<T>,
+) -> Result<T> {
+    with_spec_inner(state, p, cmd, cwd, &Cancel::default(), None, start)
 }
 
 pub(super) fn mcp_spec(
@@ -212,11 +220,11 @@ fn with_verified<T>(
     if let Some(dev) = state.plugin_dev.get(&p.scope, &p.manifest.id) {
         let lock = state.locks.get(&dev.dir);
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let (m, _) = load_dev(&dev.dir, &p.manifest.id)?;
+        let loaded = load_dev(&dev.dir, &p.manifest.id)?;
         if !dev.on {
-            return Err(other(format!("{} is off", m.name)));
+            return Err(other(format!("{} is off", loaded.manifest.name)));
         }
-        return f(dev.dir, m, dev.settings);
+        return f(dev.dir, loaded.manifest, dev.settings);
     }
     if p.dev {
         return Err(other(format!("{} is no longer linked", p.manifest.id)));
@@ -224,15 +232,18 @@ fn with_verified<T>(
     let dir = home(state, p)?;
     let lock = state.locks.get(&dir);
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let (m, hash, _) = load(&dir)?;
-    let entry = entry(state, &p.scope, &m.id);
+    let loaded = load(&dir)?;
+    let entry = entry(state, &p.scope, &loaded.manifest.id);
     if !entry.on {
-        return Err(other(format!("{} is off", m.name)));
+        return Err(other(format!("{} is off", loaded.manifest.name)));
     }
-    if entry.hash.as_ref() != Some(&hash) || p.hash != hash {
-        return Err(other(format!("{} changed: review it first", m.name)));
+    if entry.hash.as_ref() != Some(&loaded.hash) || p.hash != loaded.hash {
+        return Err(other(format!(
+            "{} changed: review it first",
+            loaded.manifest.name
+        )));
     }
-    f(dir, m, setting_values(&entry.settings))
+    f(dir, loaded.manifest, setting_values(&entry.settings))
 }
 
 fn with_spec_inner<T>(
@@ -299,7 +310,7 @@ fn with_spec_inner<T>(
         let daemon = matches!(cmd, Cmd::Mcp | Cmd::Docs);
         let mut env = env(state, matches!(cmd, Cmd::Tui(_)), &m.settings, &saved);
         let mut redact = Vec::new();
-        if daemon && !m.secrets.is_empty() {
+        if !m.secrets.is_empty() {
             let stored = crate::secrets::plugin_values(state, &p.scope, &m.id)?;
             redact = crate::processes::redactions(stored.values().map(String::as_str));
             let norm = |k: &str| {
@@ -531,6 +542,15 @@ pub(super) fn format_argv(program: &Path, args: &[OsString]) -> String {
 /// Runs `spec` with stdin closed to its exit, or until `cancel`; past `MAX` of stdout it is ended.
 pub fn run(spec: &proc::Spec, cancel: &Cancel) -> Result<Output> {
     collect(Proc::spawn(spec)?, None, CMD_TIMEOUT, cancel)
+}
+
+pub(super) fn run_with_stdin(
+    spec: &proc::Spec,
+    stdin: Vec<u8>,
+    timeout: Duration,
+    cancel: &Cancel,
+) -> Result<Output> {
+    collect(Proc::spawn(spec)?, Some(stdin), timeout, cancel)
 }
 
 fn collect(
