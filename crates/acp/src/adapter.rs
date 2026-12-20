@@ -8,8 +8,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use agent_client_protocol::schema::ProtocolVersion;
-use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::*;
+use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, Client, Lines, on_receive_notification, on_receive_request};
 use detached_core::adapters::{self, ANTIGRAVITY, Provider};
 use detached_core::backend::{
@@ -23,9 +23,13 @@ use futures::executor::block_on;
 use futures::{FutureExt, SinkExt};
 use serde_json::{Value, json};
 
+use crate::elicitation;
 use crate::session::pin_full;
 use crate::wire::{account, configs, models, outcome, output, stop, tool, tool_name, update, uri};
 use crate::{LIMITS_WAIT, SHORT, START};
+
+type EventSink = Arc<dyn Fn(Event) + Send + Sync>;
+type LineError = Arc<Mutex<Option<String>>>;
 
 /// What `session/new` and `session/load` send besides the session's id.
 #[derive(Clone, Debug, Default)]
@@ -114,7 +118,7 @@ pub(super) struct Adapter {
     #[cfg(test)]
     pub(super) pid: u32,
     pub(super) tree: Option<detached_core::os::ProcessTree>,
-    on_event: Arc<dyn Fn(Event) + Send + Sync>,
+    on_event: EventSink,
     /// Its stdout ended: it answers nothing more.
     eof: Arc<AtomicBool>,
     asked: Arc<AtomicBool>,
@@ -135,54 +139,22 @@ impl Adapter {
         let mut proc = Proc::spawn_agent(spec, exit_guard.clone(), temp)?;
         let pid = proc.pid();
         let tree = proc.process_tree();
-        let (stdin, stdout) = (proc.stdin.take(), proc.stdout.take());
-        let (Some(mut stdin), Some(stdout)) = (stdin, stdout) else {
-            return Err(Error::Other("The adapter has no pipes".into()));
-        };
-        let (out, lines) = std_mpsc::channel::<String>();
-        thread::spawn(move || {
-            for line in lines {
-                if stdin.write_all(line.as_bytes()).is_err() || stdin.write_all(b"\n").is_err() {
-                    return;
-                }
-            }
-        });
-        let (mut incoming, read) = futures::channel::mpsc::channel(512);
-        let eof = Arc::new(AtomicBool::new(false));
-        let ended = eof.clone();
-        let line_error = Arc::new(Mutex::new(None::<String>));
-        let failed = line_error.clone();
-        thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut buf = Vec::new();
-            loop {
-                match proc::read_line(&mut reader, &mut buf) {
-                    Ok(Some(line)) => {
-                        if block_on(incoming.send(Ok(line))).is_err() {
-                            break;
-                        }
-                    }
-                    Ok(None) => break,
-                    Err(err) => {
-                        if err.kind() == io::ErrorKind::InvalidData {
-                            *failed.lock().unwrap() = Some(err.to_string());
-                        }
-                        let _ = block_on(incoming.send(Err(err)));
-                        break;
-                    }
-                }
-            }
-            // Before `incoming` drops: a request the end fails sees it.
-            ended.store(true, Ordering::SeqCst);
-        });
-        let outgoing = futures::sink::unfold(out, async |out, line: String| {
+        let pipes = spawn_pipes(&mut proc)?;
+        let eof = pipes.eof;
+        let line_error = pipes.line_error;
+        let outgoing = futures::sink::unfold(pipes.outgoing, async |out, line: String| {
             out.send(line).map_err(std::io::Error::other)?;
             Ok::<_, std::io::Error>(out)
         });
-        let transport = Lines::new(Box::pin(outgoing), read);
+        let transport = Lines::new(Box::pin(outgoing), pipes.incoming);
 
-        let on_event: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(on_event);
-        let (on_update, on_ask, on_exit) = (on_event.clone(), on_event.clone(), on_event.clone());
+        let on_event: EventSink = Arc::new(on_event);
+        let (on_update, on_ask, on_elicit, on_exit) = (
+            on_event.clone(),
+            on_event.clone(),
+            on_event.clone(),
+            on_event.clone(),
+        );
         let (ready, connected) = std_mpsc::channel();
         let (quit, quitting) = oneshot::channel::<()>();
         let asked = Arc::new(AtomicBool::new(false));
@@ -195,49 +167,20 @@ impl Adapter {
                     .name("detached")
                     .on_receive_notification(
                         async move |n: SessionNotification, _cx| {
-                            let id = n.session_id.to_string();
-                            if let Some((call, call_name)) = tool_name(&n.update) {
-                                on_update(Event::CallName(id.clone(), call, call_name));
-                            }
-                            if let Some((call, data)) = output(&n.update) {
-                                on_update(Event::Output(id.clone(), call, data));
-                            }
-                            if let SessionUpdate::ConfigOptionUpdate(c) = n.update {
-                                let (opts, wire_ids) = configs(provider, c.config_options);
-                                on_update(Event::Config(id, opts, wire_ids));
-                            } else if let Some(u) = update(provider, n.update) {
-                                on_update(Event::Update(id, u));
-                            }
+                            handle_notification(provider, n, &on_update);
                             Ok(())
                         },
                         on_receive_notification!(),
                     )
                     .on_receive_request(
                         async move |r: RequestPermissionRequest, responder, cx| {
-                            let (tx, rx) = oneshot::channel();
-                            let call_name = r.tool_call.fields.name.clone();
-                            let tool =
-                                tool(r.tool_call.tool_call_id.to_string(), r.tool_call.fields);
-                            let ask = Ask {
-                                key: None,
-                                always: None,
-                                tool,
-                                options: r.options.iter().map(|o| o.name.clone()).collect(),
-                                questions: vec![],
-                            };
-                            let reply = Reply::new(move |a| _ = tx.send(a));
-                            on_ask(Event::Ask(
-                                r.session_id.to_string(),
-                                Box::new(ask),
-                                call_name,
-                                reply,
-                            ));
-                            let options = r.options;
-                            cx.spawn(async move {
-                                let answer = rx.await.unwrap_or(Answer::Cancel);
-                                let outcome = outcome(&options, answer);
-                                responder.respond(RequestPermissionResponse::new(outcome))
-                            })
+                            handle_permission(r, responder, &cx, &on_ask)
+                        },
+                        on_receive_request!(),
+                    )
+                    .on_receive_request(
+                        async move |r: CreateElicitationRequest, responder, cx| {
+                            handle_elicitation(provider, r, responder, &cx, &on_elicit)
                         },
                         on_receive_request!(),
                     )
@@ -250,25 +193,7 @@ impl Adapter {
                         Ok(())
                     });
                 let _ = block_on(connection);
-                let line_error = line_error.lock().unwrap().take();
-                if line_error.is_some() {
-                    proc.kill();
-                }
-                let status = proc.wait(GRACE).or_else(|| {
-                    proc.kill();
-                    proc.wait(GRACE)
-                });
-                let mut stderr = proc.stderr_after_exit();
-                if let Some(error) = line_error {
-                    if !stderr.is_empty() {
-                        stderr.push('\n');
-                    }
-                    stderr.push_str(&error);
-                }
-                let exit = Exit {
-                    code: status.and_then(|s| s.code()),
-                    stderr,
-                };
+                let exit = finish_proc(proc, &line_error);
                 on_exit(Event::Exited(exit, closing.load(Ordering::SeqCst)));
                 drop(exit_guard);
             })?;
@@ -302,22 +227,37 @@ impl Adapter {
             quit: Some(quit),
             deadline,
         };
-        let init = adapter.call(InitializeRequest::new(ProtocolVersion::V1), left());
-        let init = init.map_err(|e| fail(e.to_string()))?;
-        adapter.version = init.agent_info.map(|a| a.version).unwrap_or_default();
-        adapter.prompts = init.agent_capabilities.prompt_capabilities;
-        adapter.system_prompt = init
+        adapter
+            .initialize(left())
+            .map_err(|e| fail(e.to_string()))?;
+        Ok(adapter)
+    }
+
+    fn initialize(&mut self, wait: Duration) -> Result<()> {
+        let caps = ClientCapabilities::new()
+            .elicitation(ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()));
+        let init = self.call(
+            InitializeRequest::new(ProtocolVersion::V1).client_capabilities(caps),
+            wait,
+        )?;
+        self.version = init.agent_info.map(|a| a.version).unwrap_or_default();
+        self.prompts = init.agent_capabilities.prompt_capabilities;
+        self.system_prompt = init
             .agent_capabilities
             .session_capabilities
             .system_prompt
             .is_some();
-        adapter.antigravity_system_prompt = init.agent_capabilities.meta.as_ref().and_then(|m| {
+        self.antigravity_system_prompt = init.agent_capabilities.meta.as_ref().and_then(|m| {
             m.get("antigravity")?
                 .get("systemPrompt")?
                 .get("append")?
                 .as_bool()
         }) == Some(true);
-        Ok(adapter)
+        Ok(())
+    }
+
+    pub(super) fn supports_system_prompt(&self) -> bool {
+        self.system_prompt || self.antigravity_system_prompt
     }
 
     pub(super) fn gone(&self) -> bool {
@@ -638,4 +578,148 @@ impl Drop for Adapter {
 fn servers(o: &Options) -> Vec<McpServer> {
     let http = |(name, url): &(String, String)| McpServer::Http(McpServerHttp::new(name, url));
     o.server.iter().map(http).collect()
+}
+
+struct Pipes {
+    outgoing: std_mpsc::Sender<String>,
+    incoming: futures::channel::mpsc::Receiver<io::Result<String>>,
+    eof: Arc<AtomicBool>,
+    line_error: LineError,
+}
+
+fn spawn_pipes(proc: &mut Proc) -> Result<Pipes> {
+    let (stdin, stdout) = (proc.stdin.take(), proc.stdout.take());
+    let (Some(mut stdin), Some(stdout)) = (stdin, stdout) else {
+        return Err(Error::Other("The adapter has no pipes".into()));
+    };
+    let (outgoing, lines) = std_mpsc::channel::<String>();
+    thread::spawn(move || {
+        for line in lines {
+            if stdin.write_all(line.as_bytes()).is_err() || stdin.write_all(b"\n").is_err() {
+                return;
+            }
+        }
+    });
+    let (mut tx, incoming) = futures::channel::mpsc::channel(512);
+    let eof = Arc::new(AtomicBool::new(false));
+    let ended = eof.clone();
+    let line_error: LineError = Arc::new(Mutex::new(None));
+    let failed = line_error.clone();
+    thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut buf = Vec::new();
+        loop {
+            match proc::read_line(&mut reader, &mut buf) {
+                Ok(Some(line)) => {
+                    if block_on(tx.send(Ok(line))).is_err() {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(err) => {
+                    if err.kind() == io::ErrorKind::InvalidData {
+                        *failed.lock().unwrap() = Some(err.to_string());
+                    }
+                    let _ = block_on(tx.send(Err(err)));
+                    break;
+                }
+            }
+        }
+        // Before `tx` drops: a request the end fails sees it.
+        ended.store(true, Ordering::SeqCst);
+    });
+    Ok(Pipes {
+        outgoing,
+        incoming,
+        eof,
+        line_error,
+    })
+}
+
+fn finish_proc(mut proc: Proc, line_error: &LineError) -> Exit {
+    let line_error = line_error.lock().unwrap().take();
+    if line_error.is_some() {
+        proc.kill();
+    }
+    let status = proc.wait(GRACE).or_else(|| {
+        proc.kill();
+        proc.wait(GRACE)
+    });
+    let mut stderr = proc.stderr_after_exit();
+    if let Some(error) = line_error {
+        if !stderr.is_empty() {
+            stderr.push('\n');
+        }
+        stderr.push_str(&error);
+    }
+    Exit {
+        code: status.and_then(|s| s.code()),
+        stderr,
+    }
+}
+
+fn handle_notification(provider: &'static Provider, n: SessionNotification, on_update: &EventSink) {
+    let id = n.session_id.to_string();
+    if let Some((call, call_name)) = tool_name(&n.update) {
+        on_update(Event::CallName(id.clone(), call, call_name));
+    }
+    if let Some((call, data)) = output(&n.update) {
+        on_update(Event::Output(id.clone(), call, data));
+    }
+    if let SessionUpdate::ConfigOptionUpdate(c) = n.update {
+        let (opts, wire_ids) = configs(provider, c.config_options);
+        on_update(Event::Config(id, opts, wire_ids));
+    } else if let Some(u) = update(provider, n.update) {
+        on_update(Event::Update(id, u));
+    }
+}
+
+fn handle_permission(
+    r: RequestPermissionRequest,
+    responder: Responder<RequestPermissionResponse>,
+    cx: &ConnectionTo<Agent>,
+    on_ask: &EventSink,
+) -> agent_client_protocol::Result<()> {
+    let (tx, rx) = oneshot::channel();
+    let call_name = r.tool_call.fields.name.clone();
+    let tool = tool(r.tool_call.tool_call_id.to_string(), r.tool_call.fields);
+    let ask = Ask {
+        key: None,
+        always: None,
+        tool,
+        options: r.options.iter().map(|o| o.name.clone()).collect(),
+        questions: vec![],
+    };
+    let reply = Reply::new(move |a| _ = tx.send(a));
+    on_ask(Event::Ask(
+        r.session_id.to_string(),
+        Box::new(ask),
+        call_name,
+        reply,
+    ));
+    let options = r.options;
+    cx.spawn(async move {
+        let answer = rx.await.unwrap_or(Answer::Cancel);
+        let outcome = outcome(&options, answer);
+        responder.respond(RequestPermissionResponse::new(outcome))
+    })
+}
+
+fn handle_elicitation(
+    provider: &'static Provider,
+    r: CreateElicitationRequest,
+    responder: Responder<CreateElicitationResponse>,
+    cx: &ConnectionTo<Agent>,
+    on_ask: &EventSink,
+) -> agent_client_protocol::Result<()> {
+    let Some((session_id, ask, spec)) = elicitation::parse(provider, r) else {
+        return responder.respond(CreateElicitationResponse::new(ElicitationAction::Decline));
+    };
+    let (tx, rx) = oneshot::channel();
+    let reply = Reply::new(move |a| _ = tx.send(a));
+    on_ask(Event::Ask(session_id, Box::new(ask), None, reply));
+    cx.spawn(async move {
+        let answer = rx.await.unwrap_or(Answer::Cancel);
+        responder.respond(elicitation::respond(&spec, answer))
+    })
 }

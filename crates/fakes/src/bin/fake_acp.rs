@@ -69,6 +69,7 @@ struct Session {
     effort: String,
     antigravity: bool,
     skip_permissions: bool,
+    client_elicitation: bool,
     hold_close: bool,
     /// Commands a cancel leaves running.
     background: Vec<Child>,
@@ -153,6 +154,7 @@ fn main() {
     let next_rid = Arc::new(AtomicU64::new(1001));
     let mut held = None;
     let mut held_config = None;
+    let mut client_elicitation = false;
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let Ok(msg) = serde_json::from_str::<Value>(&line) else {
@@ -172,6 +174,8 @@ fn main() {
                 if std::env::var_os("FAKE_ACP_HANG")
                     .is_some_and(|f| fs::exists(f).unwrap_or(false)) => {}
             "initialize" => {
+                client_elicitation =
+                    params["clientCapabilities"]["elicitation"]["form"].is_object();
                 let mut caps = json!({"loadSession": true,
                     "promptCapabilities": {"image": true, "embeddedContext": true},
                     "sessionCapabilities": {"close": {}, "list": {}}});
@@ -208,6 +212,7 @@ fn main() {
                         effort: "high".into(),
                         antigravity: true,
                         skip_permissions,
+                        client_elicitation,
                         ..Session::default()
                     }
                 } else {
@@ -218,6 +223,7 @@ fn main() {
                         mode: "agent".into(),
                         effort: "medium".into(),
                         antigravity: false,
+                        client_elicitation,
                         ..Session::default()
                     }
                 };
@@ -351,14 +357,20 @@ fn main() {
                     }
                     (Some("mode"), true) if AGY_MODES.contains(&v.as_str()) => s.mode = v,
                     (Some("model"), false) if MODELS.iter().any(|m| m.0 == v) => s.model = v,
-                    (Some("model"), true) if AGY_MODELS.iter().any(|m| m.0 == v) => s.model = v,
+                    (Some("model"), true) if AGY_MODELS.iter().any(|m| m.0 == v) => {
+                        s.model = v;
+                        let allowed = agy_efforts(&s.model);
+                        if !s.effort.is_empty() && !allowed.contains(&s.effort.as_str()) {
+                            s.effort = allowed.last().copied().unwrap_or_default().into();
+                        }
+                    }
                     (Some("reasoning_effort"), false)
                         if !s.effort.is_empty() && EFFORTS.contains(&v.as_str()) =>
                     {
                         s.effort = v
                     }
                     (Some("thought_level"), true)
-                        if !s.effort.is_empty() && AGY_EFFORTS.contains(&v.as_str()) =>
+                        if !s.effort.is_empty() && agy_efforts(&s.model).contains(&v.as_str()) =>
                     {
                         s.effort = v
                     }
@@ -529,6 +541,14 @@ const AGY_MODELS: &[(&str, &str)] = &[
 
 const EFFORTS: &[&str] = &["low", "medium", "high"];
 const AGY_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh"];
+const AGY_FLASH_EFFORTS: &[&str] = &["low", "medium", "high"];
+
+fn agy_efforts(model: &str) -> &'static [&'static str] {
+    match model {
+        "gemini-3.8-flash" => AGY_FLASH_EFFORTS,
+        _ => AGY_EFFORTS,
+    }
+}
 /// The host's line for a woken turn.
 const WAKE: &str = "You have new messages";
 
@@ -572,7 +592,7 @@ fn config(s: &Session) -> Value {
             AGY_MODELS,
             "thought_level",
             Some("thought_level"),
-            AGY_EFFORTS,
+            agy_efforts(&s.model),
         )
     } else {
         (MODES, MODELS, "reasoning_effort", None, EFFORTS)
@@ -659,6 +679,18 @@ impl Turn<'_> {
     fn ask(&self, tool: Value) -> Result<String, Stop> {
         let rx = self.ask_async(tool);
         Ok(Self::outcome(rx.recv().map_err(err)?))
+    }
+
+    fn elicit(&self, params: Value) -> Result<Value, Stop> {
+        let rid = self.next.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = mpsc::channel();
+        self.replies.lock().unwrap().insert(rid, tx);
+        self.rids.lock().unwrap().push(rid);
+        send(
+            self.out,
+            json!({"jsonrpc": "2.0", "id": rid, "method": "elicitation/create", "params": params}),
+        );
+        rx.recv().map_err(err)
     }
 
     fn step(&self, step: &str) -> Result<(), Stop> {
@@ -883,6 +915,73 @@ impl Turn<'_> {
                         "newText": "one\ntwo\nthree\nfour\n"
                     }]
                 }));
+            }
+            "elicit" => {
+                if !self.session(|s| s.client_elicitation) {
+                    return Err(Stop::Error(
+                        "client did not advertise elicitation.form".into(),
+                    ));
+                }
+                let resp = self.elicit(json!({
+                    "mode": "form",
+                    "sessionId": self.sid,
+                    "toolCallId": "t-elicit",
+                    "message": "Clarify setup",
+                    "requestedSchema": {
+                        "type": "object",
+                        "properties": {
+                            "a_db": {
+                                "type": "string",
+                                "title": "Database",
+                                "description": "Which database?",
+                                "oneOf": [
+                                    {"const": "pg", "title": "PostgreSQL", "description": "Relational"},
+                                    {"const": "sqlite", "title": "SQLite", "description": "Embedded"}
+                                ]
+                            },
+                            "b_features": {
+                                "type": "array",
+                                "title": "Features",
+                                "description": "Which features?",
+                                "items": {
+                                    "anyOf": [
+                                        {"const": "metrics", "title": "Metrics"},
+                                        {"const": "tracing", "title": "Tracing"}
+                                    ]
+                                }
+                            }
+                        },
+                        "required": ["a_db", "b_features"]
+                    }
+                }))?;
+                self.say(&format!("elicit {resp}"));
+            }
+            "elicit-types" => {
+                let resp = self.elicit(json!({
+                    "mode": "form",
+                    "sessionId": self.sid,
+                    "message": "Provide parameters",
+                    "requestedSchema": {
+                        "type": "object",
+                        "properties": {
+                            "a_flag": {"type": "boolean", "title": "Strict", "description": "Enable strict mode?"},
+                            "b_count": {"type": "integer", "title": "Retries", "description": "How many retries?"},
+                            "c_rate": {"type": "number", "title": "Rate", "description": "Sample rate?"},
+                            "d_note": {"type": "string", "title": "Note", "description": "Any note?"}
+                        }
+                    }
+                }))?;
+                self.say(&format!("elicit {resp}"));
+            }
+            "elicit-url" => {
+                let resp = self.elicit(json!({
+                    "mode": "url",
+                    "sessionId": self.sid,
+                    "elicitationId": "e-1",
+                    "url": "https://example.com/auth",
+                    "message": "Sign in"
+                }))?;
+                self.say(&format!("elicit {resp}"));
             }
             "ask" => {
                 let mut tool =

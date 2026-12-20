@@ -323,28 +323,11 @@ impl Demux {
                 (id, backend::Event::Update(Update::Config(c)))
             }
             Event::Update(id, u) => (id, backend::Event::Update(u)),
-            Event::Ask(id, mut ask, name, reply) => {
-                let t = &mut ask.tool;
-                if let Some(call) = self.calls.get(&id).and_then(|c| c.get(&t.id)) {
-                    t.title = t.title.take().or(call.title.clone());
-                    t.kind = t.kind.take().or(call.kind.clone());
-                    t.input = t.input.take().or(call.input.clone());
-                }
-                let call_name = name.or_else(|| {
-                    self.names
-                        .get(&id)
-                        .and_then(|m| m.get(&ask.tool.id))
-                        .cloned()
-                });
-                if self
-                    .hosts
-                    .get(&id)
-                    .is_some_and(|h| host(self.provider, &ask, call_name.as_deref(), h))
-                {
-                    return reply.send(Answer::Allow);
-                }
-                (ask.key, ask.always) = always_rule(&ask.tool);
-                (id, backend::Event::Ask(ask, reply))
+            Event::Ask(id, ask, name, reply) => {
+                let Some(e) = self.handle_ask(&id, ask, name, reply) else {
+                    return;
+                };
+                (id, e)
             }
             Event::TurnDone {
                 id,
@@ -352,32 +335,7 @@ impl Demux {
                 turn,
                 config,
             } => {
-                if !self.sinks.contains_key(&id) {
-                    return;
-                }
-                let (tokens, cache_read, cache_write) = match &turn {
-                    Ok(t) => (t.tokens, t.cache_read, t.cache_write),
-                    Err(_) => (None, None, None),
-                };
-                self.got(Event::Update(
-                    id.clone(),
-                    Update::TurnUsage {
-                        tokens,
-                        cache_read,
-                        cache_write,
-                        cost: None,
-                    },
-                ));
-                if let Some(windows) = limits {
-                    self.got(Event::Update(
-                        id.clone(),
-                        Update::Limits {
-                            windows,
-                            before_turn: false,
-                        },
-                    ));
-                }
-                self.got(Event::Ended(id, turn, config));
+                self.handle_turn_done(id, limits, turn, config);
                 return;
             }
             Event::Ended(id, r, config) => {
@@ -416,6 +374,75 @@ impl Demux {
             Some(sink) => sink(e),
             None => self.early.entry(id).or_default().push(e),
         }
+    }
+
+    fn handle_ask(
+        &self,
+        id: &str,
+        mut ask: Box<Ask>,
+        name: Option<String>,
+        reply: backend::Reply,
+    ) -> Option<backend::Event> {
+        if !ask.questions.is_empty() {
+            return Some(backend::Event::Ask(ask, reply));
+        }
+        let t = &mut ask.tool;
+        if let Some(call) = self.calls.get(id).and_then(|c| c.get(&t.id)) {
+            t.title = t.title.take().or(call.title.clone());
+            t.kind = t.kind.take().or(call.kind.clone());
+            t.input = t.input.take().or(call.input.clone());
+        }
+        let call_name = name.or_else(|| {
+            self.names
+                .get(id)
+                .and_then(|m| m.get(&ask.tool.id))
+                .cloned()
+        });
+        if self
+            .hosts
+            .get(id)
+            .is_some_and(|h| host(self.provider, &ask, call_name.as_deref(), h))
+        {
+            reply.send(Answer::Allow);
+            return None;
+        }
+        (ask.key, ask.always) = always_rule(&ask.tool);
+        Some(backend::Event::Ask(ask, reply))
+    }
+
+    fn handle_turn_done(
+        &mut self,
+        id: String,
+        limits: Option<Vec<backend::Limit>>,
+        turn: std::result::Result<Turn, Failure>,
+        config: TurnConfig,
+    ) {
+        if !self.sinks.contains_key(&id) {
+            return;
+        }
+        let (tokens, cache_read, cache_write) = match &turn {
+            Ok(t) => (t.tokens, t.cache_read, t.cache_write),
+            Err(_) => (None, None, None),
+        };
+        self.got(Event::Update(
+            id.clone(),
+            Update::TurnUsage {
+                tokens,
+                cache_read,
+                cache_write,
+                cost: None,
+            },
+        ));
+        if let Some(windows) = limits {
+            self.got(Event::Update(
+                id.clone(),
+                Update::Limits {
+                    windows,
+                    before_turn: false,
+                },
+            ));
+        }
+        self.got(Event::Ended(id, turn, config));
     }
 
     /// Takes in a session whose open was answered, or None for one its adapter died under.
@@ -497,6 +524,8 @@ pub(super) struct Open {
     pub(super) full_by_flag: bool,
     /// Its host tools' path, refused once the session goes.
     pub(super) _route: Option<mcp::Route>,
+    /// Staged non-native skills for Antigravity, removed once the session closes.
+    pub(super) _skills_dir: Option<tempfile::TempDir>,
 }
 
 impl backend::Session for Open {

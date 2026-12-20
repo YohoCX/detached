@@ -1,5 +1,3 @@
-crates/acp/src/adapter.rs start 195
-crates/acp/src/session.rs got 143
 crates/app/src/chat/list.rs line 161
 crates/app/src/chat/mod.rs register 133
 crates/app/src/chat/open/history.rs chats_of 216
