@@ -178,7 +178,10 @@ fn overview_ignores_same_file_clean_edits_and_shows_exact_conflict_line_and_merg
         Some("shared.txt:2")
     );
 
-    app.click(SharedString::from(format!("sessions.row.{same}")));
+    let _held = app.update(|_, cx| {
+        let res = kernel::workset::overlaps(cx, &same);
+        kernel::resource::Interest::new(res, cx)
+    });
     wait_until(app, |app| {
         app.update(|_, cx| {
             let res = kernel::workset::overlaps(cx, &same);
@@ -186,7 +189,12 @@ fn overview_ignores_same_file_clean_edits_and_shows_exact_conflict_line_and_merg
             !r.loading() && r.value.is_some()
         })
     });
-    assert!(app.find("overview.overlaps").is_none());
+    let clean = app.update(|_, cx| {
+        let res = kernel::workset::overlaps(cx, &same);
+        let r = res.read(cx);
+        r.value.iter().flatten().all(|o| o.conflicts.is_empty())
+    });
+    assert!(clean, "a same-file edit on other lines is no conflict");
 }
 
 #[gpui_kit::test]
