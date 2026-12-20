@@ -351,7 +351,7 @@ pub(super) fn output(u: &SessionUpdate) -> Option<(String, String)> {
     let (id, meta) = match u {
         SessionUpdate::ToolCall(t) => (&t.tool_call_id, &t.meta),
         SessionUpdate::ToolCallUpdate(t) => (&t.tool_call_id, &t.meta),
-        _ => None,
+        _ => return None,
     };
     let data = meta.as_ref()?.get("terminal_output_delta")?["data"].as_str()?;
     Some((id.to_string(), data.to_string()))
