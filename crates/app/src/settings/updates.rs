@@ -151,7 +151,7 @@ impl Render for Updates {
                     "Open releases page",
                     true,
                     cx,
-                    |_, _, cx| cx.open_url(RELEASES),
+                    |_, _, cx| crate::util::open_link(RELEASES, cx),
                 ))
             })
             .when(u.install.is_some(), |r| {

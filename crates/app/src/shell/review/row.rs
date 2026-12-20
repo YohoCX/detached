@@ -296,7 +296,7 @@ fn outcomes(current: &Current, row: &Row, i: usize, cx: &App) -> Vec<Div> {
                                 cx,
                             )
                             .test_support()
-                            .on_hint_click(move |_, _, cx| cx.open_url(&url)),
+                            .on_hint_click(move |_, _, cx| crate::util::open_link(&url, cx)),
                         ),
                     );
                 }

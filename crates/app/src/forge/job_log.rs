@@ -371,7 +371,7 @@ impl JobLog {
                                 .test_support()
                                 .role(Role::Button)
                                 .aria_label(label)
-                                .on_hint_click(move |_, _, cx| cx.open_url(&url)),
+                                .on_hint_click(move |_, _, cx| crate::util::open_link(&url, cx)),
                         )
                     }),
             )
@@ -541,7 +541,7 @@ fn span(k: usize, s: &Span, t: &Theme) -> impl IntoElement + use<> {
                 .cursor_pointer()
                 .on_hint_click(move |_, _, cx| {
                     cx.stop_propagation();
-                    cx.open_url(&href);
+                    crate::util::open_link(&href, cx);
                 })
         })
         .child(s.text.clone())

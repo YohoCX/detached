@@ -324,7 +324,7 @@ impl Markdown {
             return;
         }
         if is_web(&url) {
-            cx.open_url(&url);
+            ui::host::open_link(&url, cx);
         } else if let Some(anchor) = url.strip_prefix('#') {
             let decoded = percent_decode(anchor);
             let id = String::from_utf8_lossy(&decoded);
@@ -333,13 +333,11 @@ impl Markdown {
                 let Some((block, range)) = heading(text.source(), &id) else {
                     return;
                 };
-                // Puts the heading at the top, as a browser does; reveal_range alone scrolls
-                // only as far as its line.
-                let top = ListOffset {
+                // Puts the heading at the top; reveal_range alone scrolls only to its line.
+                s.list_state().scroll_to(ListOffset {
                     item_ix: block,
                     offset_in_item: px(0.),
-                };
-                s.list_state().scroll_to(top);
+                });
                 if let Some(range) = text.range_for_source(range) {
                     s.reveal_range(range, cx).ok();
                 }
@@ -347,6 +345,8 @@ impl Markdown {
             });
         } else if let Some(on_link) = self.on_link.clone() {
             on_link(&url, window, cx);
+        } else {
+            ui::host::open_link(&url, cx);
         }
     }
 

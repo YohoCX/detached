@@ -135,7 +135,9 @@ impl SetupSheet {
                     "Open release downloads",
                     cx,
                 )
-                .on_hint_click(|_, _, cx| cx.open_url(detached_core::update::RELEASES)),
+                .on_hint_click(|_, _, cx| {
+                    crate::util::open_link(detached_core::update::RELEASES, cx);
+                }),
             )
             .child(
                 div()

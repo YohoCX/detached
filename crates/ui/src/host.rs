@@ -67,6 +67,7 @@ pub trait Host {
     fn get_state(&self, key: &str, cx: &App) -> Option<Value>;
     fn set_state(&self, key: &str, value: Value, cx: &mut App);
     fn reload_theme(&self, cx: &mut App);
+    fn open_link(&self, url: &str, cx: &mut App);
 }
 
 struct InstalledHost(Rc<dyn Host>);
@@ -110,5 +111,11 @@ pub(crate) fn set_state(key: &str, value: impl Serialize, cx: &mut App) {
 pub(crate) fn reload_theme(cx: &mut App) {
     if let Some(h) = host(cx) {
         h.reload_theme(cx);
+    }
+}
+
+pub fn open_link(url: &str, cx: &mut App) {
+    if let Some(h) = host(cx) {
+        h.open_link(url, cx);
     }
 }

@@ -48,7 +48,7 @@ impl View {
             return false;
         };
         if let Some(url) = row_url(row, field) {
-            cx.open_url(&url);
+            crate::util::open_link(&url, cx);
             return true;
         }
         if notify_missing {

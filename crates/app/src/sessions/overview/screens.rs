@@ -1595,7 +1595,7 @@ impl ProcessesState {
                             .aria_label(format!("Open :{remote_port}"))
                             .h(segment::height())
                             .on_hint_click(move |_, _, cx| {
-                                cx.open_url(&format!("http://localhost:{remote_port}"));
+                                util::open_link(&format!("http://localhost:{remote_port}"), cx);
                             })
                             .into_any_element(),
                         ),
@@ -1613,7 +1613,7 @@ impl ProcessesState {
                                     .aria_label(format!("Open :{local}"))
                                     .h(segment::height())
                                     .on_hint_click(move |_, _, cx| {
-                                        cx.open_url(&format!("http://localhost:{local}"));
+                                        util::open_link(&format!("http://localhost:{local}"), cx);
                                     })
                                     .into_any_element(),
                                 )
@@ -1877,21 +1877,16 @@ pub(crate) fn toggle_processes(window: &mut Window, cx: &mut App) {
                     let Some(port) = port_state.read(cx).port_for(repo, name, cx) else {
                         return;
                     };
+                    let p = port.port;
                     match &Workspace::get(cx).scope().id().machine {
-                        Machine::Local => cx.open_url(&format!("http://localhost:{}", port.port)),
-                        Machine::Host(host_id) => match remote_ports::get(host_id, port.port, cx) {
+                        Machine::Local => util::open_link(&format!("http://localhost:{p}"), cx),
+                        Machine::Host(host_id) => match remote_ports::get(host_id, p, cx) {
                             Some(fwd) if fwd.state == ForwardState::Listening => {
-                                cx.open_url(&format!("http://localhost:{}", fwd.local));
+                                util::open_link(&format!("http://localhost:{}", fwd.local), cx);
                             }
                             Some(fwd) if !matches!(fwd.state, ForwardState::Failed(_)) => {}
                             _ if port.forwardable => {
-                                remote_ports::start(
-                                    host_id.clone(),
-                                    port.port,
-                                    port.port,
-                                    false,
-                                    cx,
-                                );
+                                remote_ports::start(host_id.clone(), p, p, false, cx);
                             }
                             _ => {}
                         },
