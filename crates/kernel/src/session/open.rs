@@ -3,7 +3,7 @@ use std::mem::take;
 use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
 
-use detached_core::backend::{self, Backend, Event, Prompt, Spec, Update};
+use detached_core::backend::{self, Event, Prompt, Spec, Update};
 use detached_core::chat_index;
 use detached_core::error::Result;
 use detached_core::host as tools;
@@ -22,8 +22,8 @@ use super::access::{Access, OpenOpts, Started, Worker, access, start};
 use super::events::{events, record, wake};
 use super::tools::{SessionPlugins, host_tools};
 use super::{
-    CONTINUE_ASSEMBLY, End, Item, Seat, Session, Sessions, State, backend_for, configured,
-    prompt_rows, resources, transcript,
+    CONTINUE_ASSEMBLY, End, Item, Seat, Session, Sessions, State, backend_name_for,
+    configured_name, prompt_rows, resources, transcript,
 };
 use crate::blocking;
 use crate::calls::ScopeId;
@@ -158,7 +158,7 @@ impl Session {
         cx.new(|cx| {
             let who = Identity::of(spec.kind, &spec.repo);
             let workspace = Workspace::get(cx).local_id().clone();
-            let backend = configured(spec.provider, cx);
+            let backend = configured_name(spec.provider, cx);
             let mut s = Self::new(spec, Some(id), who, None, workspace, backend);
             s.state = State::Ended(End::Closed);
             s.task(cx, async move |this, cx| {
@@ -187,7 +187,7 @@ impl Session {
         cx.new(|cx| {
             let who = Identity::of(spec.kind, &spec.repo);
             let workspace = Workspace::get(cx).local_id().clone();
-            let backend = configured(spec.provider, cx);
+            let backend = configured_name(spec.provider, cx);
             let mut s = Self::new(spec, None, who, None, workspace, backend);
             s.state = State::Running;
             s
@@ -320,7 +320,7 @@ impl Session {
                 }) as Arc<dyn tools::PluginHost>
             });
             spec.tools = Some(host_tools(who.clone(), cx.weak_entity(), tx, core, plugins));
-            let backend = configured(spec.provider, cx);
+            let backend = configured_name(spec.provider, cx);
             let mut s = Self::new(spec, past, who, seat, scope, backend);
             s.plugin_filter = plugin_filter;
             s.plugin_cancel = plugin_cancel;
@@ -362,9 +362,10 @@ impl Session {
         who: Identity,
         seat: Option<Seat>,
         workspace: ScopeId,
-        backend: &'static dyn Backend,
+        backend_name: backend::Name,
     ) -> Self {
         let (changed, changes) = mpsc::unbounded();
+        let backend = super::backend(backend_name);
         Self {
             entry_id: backend::random(),
             runtime_generation: None,
@@ -374,9 +375,10 @@ impl Session {
             mirrored_turn_began_ms: None,
             mirrored_metrics: None,
             mirrored_resources: None,
-            mirrored_limits_support: false,
+            mirrored_caps: super::snapshot::MirroredCaps::default(),
             mirrored_recovering: false,
             blocks: backend.caps().blocks,
+            backend_name,
             backend,
             workspace,
             spec,
@@ -424,6 +426,7 @@ impl Session {
             assembly_resume: None,
             gate_op: None,
             turn: None,
+            last_snapshots: vec![],
             last_run: None,
             ending: None,
             finishing: false,
@@ -434,6 +437,7 @@ impl Session {
             woken: false,
             wake_pending: false,
             wake_due: None,
+            trust_wake: false,
             restarts: vec![],
             restart_at: None,
             resume: false,
@@ -471,16 +475,16 @@ impl Session {
             ..self.spec.clone()
         };
         let (tx, changed) = (g.tx.clone(), self.changed.clone());
-        let accept = self.accept();
-        let room = self.room();
+        let (accept, room) = (self.accept(), self.room());
         let workspace = (self.workspace.is_local() && !self.workspace.workspace.is_empty())
             .then(|| self.workspace.workspace.clone());
         let plugin_skills = self.who.allows_plugin_skills() && spec.kind == backend::Kind::Chat;
         blocking::run(cx, move || {
-            let backend = backend_for(&core, spec.provider);
+            let name = backend_name_for(&core, spec.provider);
+            let limits = super::backend(name).caps_for(spec.provider).limits;
             let starting = me.clone();
             let _ = tx.unbounded_send(Box::new(move |cx| {
-                let _ = starting.update(cx, |s, _| s.backend = backend);
+                let _ = starting.update(cx, |s, _| s.set_backend(name));
             }));
             let mut events = events(me.clone(), past.clone(), tx.clone());
             let provider = spec.provider.id;
@@ -493,7 +497,7 @@ impl Session {
             let events = Box::new(move |mut event| {
                 let mut share = None;
                 let saved = match &event {
-                    Event::Opened(opened) if backend.caps_for(spec.provider).limits => {
+                    Event::Opened(opened) if limits => {
                         account.clone_from(&opened.account);
                         Some(quota::select(&state, provider, account.as_ref()))
                     }
@@ -549,7 +553,7 @@ impl Session {
             });
             let started = start(
                 &core,
-                backend,
+                name,
                 spec.clone(),
                 past.as_deref(),
                 events,
@@ -596,8 +600,7 @@ impl Session {
                 return self.close(End::Failed(why), cx);
             }
         };
-        self.backend = s.backend;
-        self.blocks = s.backend.caps().blocks;
+        self.set_backend(s.backend_name);
         self.open = Some(s.session);
         self.spec.trusted = s.access.trusted;
         self.spec.extra_dirs.clone_from(&s.access.dirs);

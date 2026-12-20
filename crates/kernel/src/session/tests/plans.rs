@@ -690,3 +690,42 @@ fn stop_loop_frees_the_checkout_of_a_paused_plan(cx: &mut TestAppContext) {
     wait_until(cx, |cx| chat.read(cx).state == State::Idle);
     assert!(!cx.read(|cx| plan_loop::busy(cx, &checkout)));
 }
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_plan_step_retries_a_transient_api_error_and_passes_on_the_first_attempt(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::run_record::GateResult;
+
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, checkout) = plan_chat(&f, "test -f result.txt", cx);
+    let conductor = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    let plan = json!({"action": "loop", "args": {
+        "repo": checkout, "branch": "loop-tree", "steps": [
+            {
+                "item": "fake: first once api-error 529 API Error: Overloaded\n\
+                         fake-resume: write result.txt done; commit first; report-step Recovered step",
+                "check": "result.txt exists"
+            },
+        ]
+    }});
+    approve_chat_assignments(&chat, std::slice::from_ref(&plan), cx);
+    chat.update(cx, |s, cx| s.prompt(act_prompt(&plan), cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    answer_plan(&chat, Answer::Once, cx);
+    wait_until(cx, |cx| {
+        all(cx).any(|s| {
+            let s = s.read(cx);
+            s.is_worker() && s.retry_at.is_some()
+        })
+    });
+    assert!(!cx.read(|cx| reported(cx, &conductor, "paused")));
+    cx.executor().advance_clock(Duration::from_secs(30));
+    wait_until(cx, |cx| reported(cx, &conductor, "passed step 1 of 1"));
+    let store = run_record::Store::open(&f.core, Path::new(&f.repo)).unwrap();
+    let steps = store.steps().unwrap();
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].gate, Some(GateResult::Passed));
+    assert_eq!(steps[0].step.as_ref().unwrap().attempts, 1);
+}

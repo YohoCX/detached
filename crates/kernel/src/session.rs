@@ -267,7 +267,7 @@ pub struct Session {
     mirrored_turn_began_ms: Option<i64>,
     mirrored_metrics: Option<Metrics>,
     mirrored_resources: Option<resources::Usage>,
-    mirrored_limits_support: bool,
+    mirrored_caps: snapshot::MirroredCaps,
     mirrored_recovering: bool,
     workspace: ScopeId,
     pub spec: Spec,
@@ -337,10 +337,12 @@ pub struct Session {
     access: Access,
     /// The trust paths its backend keeps from loading mid-turn.
     blocks: &'static [&'static str],
+    backend_name: backend::Name,
     backend: &'static dyn Backend,
     /// "Always allow" answers, kept by the host: the asks' keys.
     rules: Vec<String>,
     turn: Option<ActiveTurn>,
+    last_snapshots: Vec<(String, String)>,
     last_run: Option<Arc<TurnRecord>>,
     /// Set while a running turn is cancelled to end the session.
     ending: Option<End>,
@@ -358,6 +360,7 @@ pub struct Session {
     wake_pending: bool,
     /// New messages came while it was busy: it is woken once idle.
     pub(crate) wake_due: Option<Wake>,
+    trust_wake: bool,
     /// Restarts after a crash, carried to the session that goes on.
     restarts: Vec<Instant>,
     /// When the crashed agent restarts in a new session.
@@ -646,12 +649,22 @@ impl Session {
         self.limits.is_some() || self.lacks.contains(&Piece::Limits) || !self.supports_limits()
     }
 
-    pub fn supports_limits(&self) -> bool {
+    pub(super) fn caps(&self) -> snapshot::MirroredCaps {
         if self.is_mirror() {
-            self.mirrored_limits_support
+            self.mirrored_caps
         } else {
-            self.backend.caps_for(self.spec.provider).limits
+            self.backend.caps_for(self.spec.provider).into()
         }
+    }
+
+    pub fn supports_limits(&self) -> bool {
+        self.caps().limits
+    }
+
+    pub(super) fn set_backend(&mut self, name: backend::Name) {
+        self.backend_name = name;
+        self.backend = backend(name);
+        self.blocks = self.backend.caps().blocks;
     }
 
     /// A turn runs, waits for the session to start, or comes after a crash's restart.
@@ -742,16 +755,20 @@ impl Session {
 }
 
 pub(crate) fn backend_for(core: &AppState, provider: &Provider) -> &'static dyn Backend {
+    backend(backend_name_for(core, provider))
+}
+
+fn backend_name_for(core: &AppState, provider: &Provider) -> backend::Name {
     let config: adapters::Config = core
         .get_settings()
         .block(adapters::BLOCK)
         .unwrap_or_default();
-    backend(config.backend(provider))
+    config.backend(provider)
 }
 
-fn configured(provider: &Provider, cx: &App) -> &'static dyn Backend {
+fn configured_name(provider: &Provider, cx: &App) -> backend::Name {
     let config: adapters::Config = Settings::get(cx).block(adapters::BLOCK).unwrap_or_default();
-    backend(config.backend(provider))
+    config.backend(provider)
 }
 
 fn backend(name: backend::Name) -> &'static dyn Backend {

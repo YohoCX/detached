@@ -56,7 +56,7 @@ impl Session {
         matches!(
             self.state,
             State::Ended(End::Hibernated | End::Failed(_) | End::Crashed(_))
-        )
+        ) || (self.state == State::Ended(End::Trust) && self.trust_wake)
     }
 
     /// Goes on from the ended `previous`: a wake it got meanwhile, its restarts and, when it
@@ -234,7 +234,10 @@ impl Session {
                 self.assembly_resume = None;
                 self.resume = false;
                 self.resume_at = None;
-                self.wake_due = None;
+                self.trust_wake = false;
+                if let Some(why) = self.wake_due.take() {
+                    super::turns::log_wake(self.id.as_deref(), why, "dropped", "session closed");
+                }
                 self.return_queue();
                 cx.notify();
             }
@@ -264,9 +267,12 @@ impl Session {
         self.assembly = None;
         drop(self.spec.exit_guard.take());
         self.wake_pending = false;
+        self.trust_wake = false;
         if self.restart_at.is_none() {
             self.assembly_resume = None;
-            self.wake_due = None;
+            if let Some(why) = self.wake_due.take() {
+                super::turns::log_wake(self.id.as_deref(), why, "dropped", "session closed");
+            }
             self.resume_at = None;
             self.retry_at = None;
             self.resume = false;
@@ -415,6 +421,12 @@ impl Session {
                         .iter_mut()
                         .find(|i| matches!(i, Item::Changes { id: at, .. } if at == &id))
                     {
+                        if let Ok(Back::Done { after, .. }) = &done
+                            && let Some((_, snap)) =
+                                s.last_snapshots.iter_mut().find(|(r, _)| r == repo)
+                        {
+                            snap.clone_from(after);
+                        }
                         *back = done.unwrap_or_else(|e| Back::Failed(e.to_string()));
                         crate::invalidate::status_in(cx, &s.workspace, repo).detach();
                     }

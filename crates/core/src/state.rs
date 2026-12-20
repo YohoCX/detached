@@ -209,10 +209,8 @@ impl AppState {
 
     /// Runs `f` as the operation `id`, which `ops.cancel(id)` cancels meanwhile.
     pub fn op<T>(&self, id: u64, f: impl FnOnce(&Cancel) -> T) -> T {
-        let cancel = self.ops.start(id);
-        let r = f(&cancel);
-        self.ops.finish(id);
-        r
+        let guard = self.ops.guard(id);
+        f(guard.cancel())
     }
 
     pub(crate) fn session_op_lock(&self, manifest: &Path, repo: &Path) -> Arc<Mutex<()>> {
@@ -234,6 +232,8 @@ impl AppState {
 
 pub type Cancel = Arc<AtomicBool>;
 
+const OPS_PRUNE_AT: usize = 256;
+
 /// Cancellable operations by op id.
 #[derive(Default)]
 pub struct Ops {
@@ -241,26 +241,71 @@ pub struct Ops {
     flags: Mutex<HashMap<u64, Cancel>>,
 }
 
+/// Removes an op's cancel flag when dropped so early returns and unwinds never leak it.
+pub struct OpGuard<'a> {
+    ops: &'a Ops,
+    id: u64,
+    cancel: Cancel,
+}
+
+impl OpGuard<'_> {
+    pub fn cancel(&self) -> &Cancel {
+        &self.cancel
+    }
+}
+
+impl Drop for OpGuard<'_> {
+    fn drop(&mut self) {
+        self.ops.finish(self.id);
+    }
+}
+
 impl Ops {
     /// A new id, registered now so a cancel before the op starts still counts.
     pub fn id(&self) -> u64 {
         let id = self.last.fetch_add(1, Ordering::Relaxed) + 1;
-        self.flags.lock().unwrap().insert(id, Cancel::default());
+        let mut flags = self.flags.lock().unwrap_or_else(|e| e.into_inner());
+        if flags.len() >= OPS_PRUNE_AT {
+            let keep_from = id.saturating_sub(OPS_PRUNE_AT as u64);
+            flags.retain(|&k, c| k > keep_from || Arc::strong_count(c) > 1);
+        }
+        flags.insert(id, Cancel::default());
         id
     }
 
     pub fn start(&self, id: u64) -> Cancel {
-        self.flags.lock().unwrap().entry(id).or_default().clone()
+        self.flags
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(id)
+            .or_default()
+            .clone()
+    }
+
+    pub fn guard(&self, id: u64) -> OpGuard<'_> {
+        OpGuard {
+            ops: self,
+            id,
+            cancel: self.start(id),
+        }
     }
 
     pub fn cancel(&self, id: u64) {
-        if let Some(c) = self.flags.lock().unwrap().get(&id) {
+        if let Some(c) = self
+            .flags
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&id)
+        {
             c.store(true, Ordering::SeqCst);
         }
     }
 
     pub fn finish(&self, id: u64) {
-        self.flags.lock().unwrap().remove(&id);
+        self.flags
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
     }
 }
 
@@ -527,6 +572,48 @@ mod tests {
             !ops.start(a).load(Ordering::SeqCst),
             "a finished id starts afresh"
         );
+    }
+
+    #[test]
+    fn op_guard_removes_flag_on_drop_and_unwind() {
+        let ops = Ops::default();
+        let id = ops.id();
+        ops.cancel(id);
+        {
+            let guard = ops.guard(id);
+            assert!(guard.cancel().load(Ordering::SeqCst));
+        }
+        assert!(!ops.flags.lock().unwrap().contains_key(&id));
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(
+            dir.path().to_path_buf(),
+            Settings::default(),
+            Env::default(),
+            Arc::new(crate::accounts::store::MemoryStore::default()),
+        );
+        let panicked = state.ops.id();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            state.op(panicked, |_| panic!("boom"));
+        }));
+        assert!(result.is_err());
+        assert!(!state.ops.flags.lock().unwrap().contains_key(&panicked));
+    }
+
+    #[test]
+    fn ops_prunes_abandoned_ids_while_keeping_active_and_recent() {
+        let ops = Ops::default();
+        let active = ops.id();
+        let running = ops.start(active);
+        let mut latest = active;
+        for _ in 0..(OPS_PRUNE_AT + 16) {
+            latest = ops.id();
+        }
+        ops.cancel(latest);
+        assert!(ops.flags.lock().unwrap().len() <= OPS_PRUNE_AT + 1);
+        assert!(ops.flags.lock().unwrap().contains_key(&active));
+        assert!(ops.start(latest).load(Ordering::SeqCst));
+        drop(running);
     }
 
     #[test]

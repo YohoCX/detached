@@ -177,22 +177,18 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
         )));
     }
     let act = Act::Loop(plan.clone());
-    let mission_revision = match super::mission::authorize(s, &act, cx) {
-        Ok(revision) => revision,
-        Err(error) => return Task::ready(Err(error)),
-    };
     let spec = match work::spec(s, &plan.repo, &plan.agent, cx) {
         Ok(spec) => spec,
         Err(error) => return Task::ready(Err(error)),
     };
-    let reservation = super::mission::reserve(cx, owner.clone(), mission_revision, act.clone());
+    let reservation = super::mission::reserve(s, act.clone(), cx);
     crate::spawn_or(
         cx,
         || Err(STOPPED.into()),
         async move |cx| {
-            let receipt = match reservation.await? {
+            let (mission_revision, receipt) = match reservation.await? {
                 super::mission::Launch::Started(result) => return Ok(result),
-                super::mission::Launch::Start(receipt) => receipt,
+                super::mission::Launch::Start { revision, receipt } => (revision, receipt),
             };
             let prepared = cx.update(|cx| {
                 allowed(cx, &me, &plan.repo)?;
@@ -237,11 +233,11 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
                 Ok(Answer::Reject) => return Err("Declined by the user.".into()),
                 _ => return Err("The turn ended before the plan started.".into()),
             }
+            cx.update(|cx| allowed(cx, &me, &plan.repo))?;
+            let changed = "The mission scope changed before the loop opened.";
+            super::mission::confirm(&me, act.clone(), mission_revision, changed, cx).await?;
             let (result, saved) = cx.update(|cx| {
                 allowed(cx, &me, &plan.repo)?;
-                if super::mission::authorize(me.read(cx), &act, cx)? != mission_revision {
-                    return Err("The mission scope changed before the loop opened.".into());
-                }
                 let id = backend::random();
                 let result = launch_result(&id, &plan);
                 let plugins = me.read(cx).worker_plugins(plan.plugins.as_deref());

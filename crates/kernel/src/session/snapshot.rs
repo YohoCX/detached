@@ -17,6 +17,51 @@ use super::{PromptState, Session, State, resources};
 use crate::calls::ScopeId;
 use crate::host::Identity;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SnapshotBackend {
+    Acp,
+    Direct,
+    Codex,
+}
+
+impl From<backend::Name> for SnapshotBackend {
+    fn from(name: backend::Name) -> Self {
+        match name {
+            backend::Name::Acp => Self::Acp,
+            backend::Name::Direct => Self::Direct,
+            backend::Name::Codex => Self::Codex,
+        }
+    }
+}
+
+impl From<SnapshotBackend> for backend::Name {
+    fn from(name: SnapshotBackend) -> Self {
+        match name {
+            SnapshotBackend::Acp => Self::Acp,
+            SnapshotBackend::Direct => Self::Direct,
+            SnapshotBackend::Codex => Self::Codex,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct MirroredCaps {
+    pub(super) limits: bool,
+    pub(super) stop_task: bool,
+    pub(super) steer: bool,
+}
+
+impl From<backend::Caps> for MirroredCaps {
+    fn from(caps: backend::Caps) -> Self {
+        Self {
+            limits: caps.limits,
+            stop_task: caps.stop_task,
+            steer: caps.steer,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Snapshot {
     pub(crate) entry_id: String,
@@ -59,6 +104,10 @@ pub(crate) struct Snapshot {
     last_run: Option<Arc<TurnRecord>>,
     #[serde(default)]
     resources: Option<resources::Usage>,
+    #[serde(default)]
+    backend: Option<SnapshotBackend>,
+    #[serde(default)]
+    caps: Option<MirroredCaps>,
     #[serde(default)]
     limits_support: bool,
     #[serde(default)]
@@ -106,6 +155,8 @@ impl Snapshot {
             history: s.history,
             last_run: s.last_run.clone(),
             resources: s.resources(cx),
+            backend: Some(s.backend_name.into()),
+            caps: Some(s.caps()),
             limits_support: s.supports_limits(),
             recovering: s.recovering(),
             turn_began_ms: s.turn_began_ms(),
@@ -123,10 +174,12 @@ impl Snapshot {
             .cloned()
             .unwrap_or_else(|| {
                 cx.new(|_| {
-                    let spec =
-                        Spec::new(crate::chat::provider(&self.provider), &self.repo, self.kind);
-                    let backend =
-                        super::backend(adapters::Config::default().backend(spec.provider));
+                    let provider = crate::chat::provider(&self.provider);
+                    let spec = Spec::new(provider, &self.repo, self.kind);
+                    let backend = self
+                        .backend
+                        .map(backend::Name::from)
+                        .unwrap_or_else(|| adapters::Config::default().backend(provider));
                     let mut s =
                         Session::new(spec, None, Identity::owner(), None, scope.clone(), backend);
                     s.entry_id.clone_from(&self.entry_id);
@@ -146,7 +199,21 @@ impl Snapshot {
             let change = items.apply(&mut s.items, &mut s.mirrored_revision)?;
             s.note_change(change);
         }
-        s.spec.provider = crate::chat::provider(&self.provider);
+        let provider = crate::chat::provider(&self.provider);
+        s.spec.provider = provider;
+        let backend = self
+            .backend
+            .map(backend::Name::from)
+            .unwrap_or_else(|| adapters::Config::default().backend(provider));
+        s.set_backend(backend);
+        s.mirrored_caps = self.caps.unwrap_or_else(|| {
+            let caps = s.backend.caps_for(provider);
+            MirroredCaps {
+                limits: self.limits_support,
+                stop_task: caps.stop_task,
+                steer: caps.steer,
+            }
+        });
         s.spec.repo = self.repo;
         s.spec.kind = self.kind;
         s.spec.session_chat = self.session_chat;
@@ -183,7 +250,6 @@ impl Snapshot {
         s.history = self.history;
         s.last_run = self.last_run;
         s.mirrored_resources = self.resources;
-        s.mirrored_limits_support = self.limits_support;
         s.mirrored_recovering = self.recovering;
         s.mirrored_turn_began_ms = self.turn_began_ms;
         s.who.session.clone_from(&s.id);

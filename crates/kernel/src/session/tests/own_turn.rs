@@ -147,3 +147,58 @@ fn a_self_started_turn_records_a_mission_brief(cx: &mut TestAppContext) {
     assert!(!text.contains("Open the mission conversation"), "{text}");
     assert_eq!(mission::get(&f.core, &owner).unwrap().stage(), "DRAFT");
 }
+
+#[gpui::test]
+fn a_self_started_turn_lists_its_file_changes_from_the_previous_turn_end(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = open(&f, Kind::Chat, cx);
+    let prompt = "fake: write first.txt one; say first\nfake-own: write second.txt two; say own";
+    chat.update(cx, |s, cx| s.prompt(prompt.into(), cx));
+    wait_until(cx, |cx| {
+        let s = chat.read(cx);
+        s.state == State::Idle && ends(s) == 1
+    });
+    release(&f, "own");
+    wait_until(cx, |cx| {
+        let s = chat.read(cx);
+        s.state == State::Idle && ends(s) == 2
+    });
+    let changes = |s: &Session| -> Vec<(String, String, Vec<String>)> {
+        s.items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Changes {
+                    start, end, files, ..
+                } => Some((
+                    start.clone(),
+                    end.clone(),
+                    files.iter().map(|f| f.path.clone()).collect(),
+                )),
+                _ => None,
+            })
+            .collect()
+    };
+    let listed = chat.read_with(cx, |s, _| changes(s));
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    assert_eq!(listed[0].2, vec!["first.txt"]);
+    assert_eq!(listed[1].0, listed[0].1);
+    assert_eq!(listed[1].2, vec!["second.txt"]);
+
+    let _ = std::fs::remove_file(f.dir.path().join("claude-config/own"));
+    let clean = "fake: say clean\nfake-own: write third.txt three; say own2";
+    chat.update(cx, |s, cx| s.prompt(clean.into(), cx));
+    wait_until(cx, |cx| {
+        let s = chat.read(cx);
+        s.state == State::Idle && ends(s) == 3
+    });
+    assert_eq!(chat.read_with(cx, |s, _| changes(s).len()), 2);
+
+    release(&f, "own");
+    wait_until(cx, |cx| {
+        let s = chat.read(cx);
+        s.state == State::Idle && ends(s) == 4
+    });
+    let listed = chat.read_with(cx, |s, _| changes(s));
+    assert_eq!(listed.len(), 3, "{listed:?}");
+    assert_eq!(listed[2].2, vec!["third.txt"]);
+}

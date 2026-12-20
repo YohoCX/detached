@@ -402,12 +402,25 @@ fn reports_reopen_failed_and_crashed_chats_and_leave_lost_trust_ended(cx: &mut T
     .enumerate()
     {
         let s = current(&chat, cx);
+        if end == End::Trust {
+            let dir = Path::new(&f.repo).join(".claude");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("settings.json"),
+                r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"./x.sh"}]}]}}"#,
+            )
+            .unwrap();
+        }
         s.update(cx, |s, cx| s.close(end.clone(), cx));
         let saved =
             cx.update(|cx| inbox::report(cx, &format!("worker{i}"), &id, "finished".into()));
         cx.foreground_executor().block_test(saved).unwrap();
         if end == End::Trust {
-            cx.run_until_parked();
+            wait_until(cx, |cx| {
+                s.read(cx).items.iter().any(
+                    |i| matches!(i, Item::Note(n) if n.contains("Your next message reopens it")),
+                )
+            });
             assert_eq!(current(&chat, cx), s);
             assert!(!s.read_with(cx, |s, _| s.wake_requested()));
         } else {
@@ -421,6 +434,71 @@ fn reports_reopen_failed_and_crashed_chats_and_leave_lost_trust_ended(cx: &mut T
             });
         }
     }
+}
+
+#[gpui::test]
+fn a_trust_ended_conductor_wakes_for_a_report_once_trust_passes_again(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    send(&chat, "fake: say ready\nfake-wake: say woke", cx);
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Done);
+    let id = current(&chat, cx).read_with(cx, |s, _| s.id.clone().unwrap());
+    let on = cx.update(|cx| inbox::action(cx, &id, inbox::MessageAction::Wake(true)));
+    cx.foreground_executor().block_test(on).unwrap();
+
+    let settings = Path::new(&f.repo).join(".claude/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(
+        &settings,
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"./x.sh"}]}]}}"#,
+    )
+    .unwrap();
+    let ended = current(&chat, cx);
+    ended.update(cx, |s, cx| s.close(End::Trust, cx));
+
+    let blocked = cx.update(|cx| inbox::report(cx, "worker-blocked", &id, "waiting".into()));
+    cx.foreground_executor().block_test(blocked).unwrap();
+    wait_until(cx, |cx| {
+        ended
+            .read(cx)
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::Note(n) if n.contains("Your next message reopens it")))
+    });
+    assert_eq!(current(&chat, cx), ended);
+    assert!(!ended.read_with(cx, |s, _| s.wake_requested()));
+
+    let project = trust::project(&f.core.env(), Path::new(&f.repo)).unwrap();
+    trust::trust(&f.core.config_dir, &f.repo, &project).unwrap();
+    let saved = cx.update(|cx| inbox::report(cx, "worker-trusted", &id, "finished".into()));
+    cx.foreground_executor().block_test(saved).unwrap();
+    wait_until(cx, |cx| {
+        let c = chat.read(cx);
+        c.current().is_some_and(|run| {
+            run != &ended
+                && run.read(cx).items.contains(&Item::Woken)
+                && run.read(cx).state == State::Idle
+        })
+    });
+
+    let reverted = current(&chat, cx);
+    std::fs::write(
+        &settings,
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"./y.sh"}]}]}}"#,
+    )
+    .unwrap();
+    reverted.update(cx, |s, cx| s.close(End::Trust, cx));
+    std::fs::remove_file(&settings).unwrap();
+    let saved = cx.update(|cx| inbox::report(cx, "worker-reverted", &id, "clean".into()));
+    cx.foreground_executor().block_test(saved).unwrap();
+    wait_until(cx, |cx| {
+        let c = chat.read(cx);
+        c.current().is_some_and(|run| {
+            run != &reverted
+                && run.read(cx).items.contains(&Item::Woken)
+                && run.read(cx).state == State::Idle
+        })
+    });
 }
 
 #[gpui::test]
@@ -686,5 +764,43 @@ fn a_seventh_live_worker_is_refused_until_one_finishes(cx: &mut TestAppContext) 
     }
     wait_until(cx, |cx| {
         live(cx) == 0 && conductor.read(cx).state == State::Idle
+    });
+}
+
+#[gpui::test]
+fn a_worker_retries_a_transient_api_error_and_reports(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (conductor, checkout) = conductor(&f, cx);
+    let brief = "fake: first once api-error 529 API Error: Overloaded\n\
+                 fake-resume: say Worker recovered.";
+    let act = work(&checkout, brief);
+    approve_chat_assignments(&conductor, std::slice::from_ref(&act), cx);
+    let result: Value = serde_json::from_str(&turn(&conductor, &act_prompt(&act), cx)).unwrap();
+    let id = result["worker"].as_str().unwrap().to_owned();
+    wait_until(cx, |cx| {
+        all(cx).any(|s| {
+            let s = s.read(cx);
+            s.id.as_deref() == Some(&*id) && s.retry_at.is_some()
+        })
+    });
+    assert!(cx.read(|cx| report(&conductor, cx)).is_none());
+    cx.executor().advance_clock(Duration::from_secs(30));
+    wait_until(cx, |cx| report(&conductor, cx).is_some());
+    cx.read(|cx| {
+        let owner = conductor.read(cx).id.as_ref().unwrap();
+        let message = inbox::Messages::get(cx)
+            .inbox(owner)
+            .iter()
+            .find(|m| m.report && m.from == id)
+            .expect("worker recovery report");
+        assert_eq!(
+            message.worker.as_ref().map(|w| w.outcome),
+            Some(detached_core::inbox::WorkerOutcome::Completed)
+        );
+        assert!(
+            message.text.contains("\nWorker recovered.\n"),
+            "{}",
+            message.text
+        );
     });
 }
