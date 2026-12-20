@@ -1,5 +1,6 @@
 //! The live panes and tab strips in our theme.
 
+mod rename;
 mod tab_bar;
 
 use std::cell::{Cell, RefCell};
@@ -27,6 +28,10 @@ use ui::{self, TAB_TITLE, radius, space, text, theme};
 pub struct Skin {
     area: WeakEntity<DockArea>,
     fit: Rc<Fit>,
+}
+
+pub(super) fn register(cx: &mut App) -> actions::Registration {
+    rename::register(cx)
 }
 
 impl Skin {

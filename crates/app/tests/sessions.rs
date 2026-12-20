@@ -1380,6 +1380,7 @@ fn a_terminal_moves_live_and_restarts_in_its_pane_and_worktree(cx: &mut TestAppC
                 Doc::Terminal {
                     id: 0,
                     cwd: cwd.clone(),
+                    title: None,
                 },
                 true,
                 cx,

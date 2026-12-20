@@ -423,10 +423,13 @@ impl Panel for DocTab {
     fn dump(&self, cx: &App) -> PanelState {
         let saved = Saved {
             doc: match &self.doc {
-                Doc::Terminal { id, cwd } if kernel::pty::Id::from_durable_id(*id).is_none() => {
+                Doc::Terminal { id, cwd, title }
+                    if kernel::pty::Id::from_durable_id(*id).is_none() =>
+                {
                     Doc::Terminal {
                         id: 0,
                         cwd: cwd.clone(),
+                        title: title.clone(),
                     }
                 }
                 doc => doc.clone(),

@@ -196,6 +196,7 @@ pub const ACTIONS: &[Action] = &[
         "Find Previous in Terminal",
         Group::Search,
     ),
+    a("terminal.rename", "Rename Terminal Tab", Group::View),
 ];
 
 pub fn find(id: &str) -> Option<&'static Action> {

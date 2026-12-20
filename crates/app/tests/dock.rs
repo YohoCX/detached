@@ -802,6 +802,7 @@ fn every_registered_kind_has_a_registered_category(cx: &mut TestAppContext) {
         Doc::Terminal {
             id: 1,
             cwd: "/r".into(),
+            title: None,
         },
         Doc::Council {
             repo: "/r".into(),

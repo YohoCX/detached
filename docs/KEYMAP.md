@@ -158,6 +158,7 @@ scrolling or a focus change dismisses the labels.
 | `terminal.find` | Find in the focused terminal | Cmd+F | 0.10.0 | V7 |
 | `terminal.findNext` | Find next (older) match in the focused terminal | Cmd+G | 0.10.0 | V7 |
 | `terminal.findPrev` | Find previous (newer) match in the focused terminal | Cmd+Shift+G | 0.10.0 | V7 |
+| `terminal.rename` | Rename the active terminal tab | — | 0.10.0 | V7 |
 
 Chords are bound in the window's context, so a focused text field or editor keeps its own binding of
 a chord: Cmd+[ and Cmd+] (outdent, indent) in an editable multi-line field, and on macOS Cmd+Shift+F

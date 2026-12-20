@@ -441,7 +441,7 @@ pub(super) fn terminal_below(cwd: String, w: &mut Window, cx: &mut App) {
     if kernel::pty::Ptys::get(cx).broker_available() {
         crate::terminal::open_local_below(cwd, w, cx);
     } else {
-        show_terminal_below(Doc::Terminal { id: 0, cwd }, w, cx);
+        show_terminal_below(Doc::terminal(0, cwd), w, cx);
     }
 }
 

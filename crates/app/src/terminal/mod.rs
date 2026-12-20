@@ -7,6 +7,7 @@ mod ghostty;
 mod ime;
 mod input;
 mod keys;
+mod links;
 mod resize;
 mod session;
 mod shell;
@@ -196,10 +197,7 @@ fn open_hosted_at(
                 Terminals::global(cx).update(cx, |t, cx| t.track(&session, window, cx));
                 if below {
                     dock::show_terminal_below(
-                        Doc::Terminal {
-                            id: document_id(&session, cx),
-                            cwd,
-                        },
+                        Doc::terminal(document_id(&session, cx), cwd),
                         window,
                         cx,
                     );
@@ -402,10 +400,7 @@ fn document_id(session: &Entity<Session>, cx: &App) -> u64 {
 
 fn show_tab(session: &Entity<Session>, cwd: String, window: &mut Window, cx: &mut App) {
     dock::open_doc(
-        Doc::Terminal {
-            id: document_id(session, cx),
-            cwd,
-        },
+        Doc::terminal(document_id(session, cx), cwd),
         true,
         window,
         cx,
@@ -538,7 +533,7 @@ impl DocKind for TerminalDocs {
         "code"
     }
     fn view(&self, doc: &mut Doc, _: bool, window: &mut Window, cx: &mut App) -> AnyView {
-        let Doc::Terminal { id, cwd } = doc else {
+        let Doc::Terminal { id, cwd, .. } = doc else {
             unreachable!()
         };
         let scope = Workspace::get(cx).scope().clone();
@@ -576,7 +571,15 @@ impl DocKind for TerminalDocs {
         format!("doc.terminal.{id}").into()
     }
 
-    fn title(&self, _: &Doc, view: Option<&AnyView>, cx: &App) -> SharedString {
+    fn title(&self, doc: &Doc, view: Option<&AnyView>, cx: &App) -> SharedString {
+        if let Doc::Terminal {
+            title: Some(custom),
+            ..
+        } = doc
+            && !custom.is_empty()
+        {
+            return custom.clone().into();
+        }
         match view.and_then(|v| v.clone().downcast::<Session>().ok()) {
             Some(s) => s.read(cx).title().to_string().into(),
             None => "Terminal".into(),
@@ -584,13 +587,15 @@ impl DocKind for TerminalDocs {
     }
 
     fn tip(&self, doc: &Doc, cx: &App) -> Option<SharedString> {
-        let Doc::Terminal { id, .. } = doc else {
+        let Doc::Terminal { id, title, .. } = doc else {
             return None;
         };
         let session = docked_session(*id, cx)?.read(cx);
-        session
-            .memory
-            .map(|mb| format!("{} · {mb} MB", session.title()).into())
+        let name = title
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| session.title());
+        session.memory.map(|mb| format!("{name} · {mb} MB").into())
     }
 
     fn badge(&self, doc: &Doc, cx: &App) -> Option<AnyElement> {

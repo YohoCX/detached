@@ -1,5 +1,6 @@
 #include <ghostty/vt.h>
 #include <ghostty/vt/snapshot.h>
+#include <stdbool.h>
 #include <stddef.h>
 
 #define L(T) sizeof(T), _Alignof(T)
@@ -73,4 +74,31 @@ GhosttyResult detached_ghostty_restore(const uint8_t *bytes, size_t len,
     if (result == GHOSTTY_SUCCESS) result = ghostty_snapshot_decoder_decode(decoder, terminal);
     ghostty_snapshot_decoder_free(decoder);
     return result;
+}
+
+bool detached_ghostty_row_flags(const GhosttyGridRef *ref, bool *wrapped, bool *hyperlink) {
+    GhosttyRow row = 0;
+    if (ghostty_grid_ref_row(ref, &row) != GHOSTTY_SUCCESS) return false;
+    bool w = false;
+    bool h = false;
+    if (ghostty_row_get(row, GHOSTTY_ROW_DATA_WRAP, &w) != GHOSTTY_SUCCESS) w = false;
+    if (ghostty_row_get(row, GHOSTTY_ROW_DATA_HYPERLINK, &h) != GHOSTTY_SUCCESS) h = false;
+    if (wrapped) *wrapped = w;
+    if (hyperlink) *hyperlink = h;
+    return true;
+}
+
+int detached_ghostty_cell_hyperlink_uri(const GhosttyGridRef *ref, uint8_t *buf, size_t cap,
+                                        size_t *out_len) {
+    GhosttyCell cell = 0;
+    if (ghostty_grid_ref_cell(ref, &cell) != GHOSTTY_SUCCESS) return -1;
+    bool has_link = false;
+    if (ghostty_cell_get(cell, GHOSTTY_CELL_DATA_HAS_HYPERLINK, &has_link) != GHOSTTY_SUCCESS ||
+        !has_link) {
+        return -1;
+    }
+    GhosttyResult r = ghostty_grid_ref_hyperlink_uri(ref, buf, cap, out_len);
+    if (r == GHOSTTY_SUCCESS) return 0;
+    if (r == GHOSTTY_OUT_OF_SPACE) return 1;
+    return -1;
 }

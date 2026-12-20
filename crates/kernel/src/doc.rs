@@ -38,6 +38,25 @@ pub struct DiffDoc {
     pub right: Side,
 }
 
+/// Maximum length of a user-assigned terminal tab title, in Unicode scalar values.
+pub const TERMINAL_TITLE_MAX: usize = 64;
+
+/// Normalizes a custom terminal tab title: replaces controls with spaces, trims, caps at 64 chars.
+/// Returns `None` when empty so the tab falls back to its automatic title.
+pub fn normalize_terminal_title(raw: &str) -> Option<String> {
+    let clean: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let capped: String = trimmed.chars().take(TERMINAL_TITLE_MAX).collect();
+    let capped = capped.trim_end();
+    (!capped.is_empty()).then(|| capped.to_owned())
+}
+
 /// A document in a tab.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Doc {
@@ -111,6 +130,8 @@ pub enum Doc {
     Terminal {
         id: u64,
         cwd: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
     },
 }
 
@@ -181,6 +202,28 @@ impl Doc {
             Doc::Terminal { .. } => "terminal",
         }
     }
+
+    /// Constructs a terminal document with no custom title.
+    pub fn terminal(id: u64, cwd: String) -> Self {
+        Self::Terminal {
+            id,
+            cwd,
+            title: None,
+        }
+    }
+
+    /// Sets or clears (when empty) the manual title on a `Doc::Terminal`.
+    pub fn set_terminal_title(&mut self, raw: &str) -> bool {
+        let Self::Terminal { title, .. } = self else {
+            return false;
+        };
+        let next = normalize_terminal_title(raw);
+        if *title == next {
+            return false;
+        }
+        *title = next;
+        true
+    }
 }
 
 impl From<Location> for Doc {
@@ -240,5 +283,48 @@ mod tests {
             cwd: "/repos/web".into(),
         };
         assert_eq!(doc.repo(), Some("/repos/web"));
+    }
+
+    #[test]
+    fn terminal_title_normalizes_caps_resets_and_deserializes_legacy_json() {
+        let legacy: Doc = serde_json::from_str(r#"{"Terminal":{"id":7,"cwd":"/repo"}}"#).unwrap();
+        assert_eq!(legacy, Doc::terminal(7, "/repo".into()));
+
+        let mut doc = legacy;
+        let long = format!("  {}\n\t ", "a".repeat(80));
+        assert!(doc.set_terminal_title(&long));
+        assert_eq!(
+            doc,
+            Doc::Terminal {
+                id: 7,
+                cwd: "/repo".into(),
+                title: Some("a".repeat(TERMINAL_TITLE_MAX)),
+            }
+        );
+
+        let spaced_at_cap = format!("{}   tail", "b".repeat(TERMINAL_TITLE_MAX - 2));
+        assert!(doc.set_terminal_title(&spaced_at_cap));
+        assert_eq!(
+            doc,
+            Doc::Terminal {
+                id: 7,
+                cwd: "/repo".into(),
+                title: Some("b".repeat(TERMINAL_TITLE_MAX - 2)),
+            }
+        );
+
+        let json = serde_json::to_string(&doc).unwrap();
+        assert_eq!(serde_json::from_str::<Doc>(&json).unwrap(), doc);
+
+        assert!(doc.set_terminal_title("   \t  "));
+        assert_eq!(
+            doc,
+            Doc::Terminal {
+                id: 7,
+                cwd: "/repo".into(),
+                title: None,
+            }
+        );
+        assert!(!doc.set_terminal_title(""));
     }
 }

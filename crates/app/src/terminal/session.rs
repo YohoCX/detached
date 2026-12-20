@@ -85,6 +85,9 @@ pub struct Session {
     pub pressed: bool,
     /// Wheel lines not scrolled yet.
     pub scrolled: f32,
+    pub(super) links: Vec<super::links::TerminalLink>,
+    pub(super) hovered_link: Option<super::links::TerminalLink>,
+    pub(super) pressed_link: Option<super::links::TerminalLink>,
     _tasks: [Task<()>; 2],
     _memory: Option<Task<()>>,
 }
@@ -300,6 +303,9 @@ impl Session {
             frame_pending: None,
             pressed: false,
             scrolled: 0.,
+            links: Vec::new(),
+            hovered_link: None,
+            pressed_link: None,
             _tasks: [events(s.rx, cx), lifecycle],
             _memory: memory,
         }

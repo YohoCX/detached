@@ -1099,14 +1099,7 @@ impl Sheet {
                                         move |window, cx| {
                                             select(&ws, &set.id, cx);
                                             _ = handle.update(cx, |s, cx| s.close(cx));
-                                            dock::show(
-                                                Doc::Terminal {
-                                                    id: 0,
-                                                    cwd: path.clone(),
-                                                },
-                                                window,
-                                                cx,
-                                            )
+                                            dock::show(Doc::terminal(0, path.clone()), window, cx)
                                         }
                                     },
                                     cx,
