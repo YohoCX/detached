@@ -160,6 +160,8 @@ impl Group {
                     // On press: a click that slips past GPUI's 2px drag threshold is never a click.
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| pressed(window, cx))
                     .on_hint_click(move |e, window, cx| {
+                        // A tab click may not move focus, so it ends a rename on another tab here.
+                        super::rename::commit(window, cx);
                         select(window, cx);
                         if let (2, Some(d)) = (e.click_count(), &kept) {
                             if super::rename::is_terminal_tab(d, cx) {

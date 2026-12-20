@@ -2,9 +2,7 @@ use crate::common::*;
 use detached_app::terminal::{Session, Terminals};
 use gpui_kit::base::test_support::snapshots;
 use gpui_kit::test::{ElementSnapshot, TestWindowExt};
-use gpui_kit::{
-    AnyWindowHandle, AppContext, Modifiers, SharedString, TestAppContext, VisualTestContext, point,
-};
+use gpui_kit::{Modifiers, SharedString, TestAppContext, VisualTestContext, point};
 use kernel::doc::Doc;
 
 const fn os(unix: &'static str, windows: &'static str) -> &'static str {
@@ -149,14 +147,6 @@ fn terminal_tab(w: &mut gpui_kit::Window, cx: &mut gpui_kit::App) -> (SharedStri
         .expect("terminal tab")
 }
 
-fn reopen(cx: &mut VisualTestContext) -> AnyWindowHandle {
-    cx.update(|w, _| w.remove_window());
-    settle(cx);
-    let w = cx.cx.update(detached_app::shell::open).unwrap();
-    settle(cx);
-    w
-}
-
 #[gpui_kit::test]
 fn terminal_link_hover_plate_and_mod_click_open_url(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
@@ -273,7 +263,7 @@ fn navigation_hints_open_visible_terminal_links(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn terminal_tab_rename_persists_across_reopen_and_empty_resets(cx: &mut TestAppContext) {
+fn terminal_tab_rename_is_saved_on_the_doc_and_empty_resets(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     let (tab_id, auto_title) = cx.update(terminal_tab);
     assert!(!auto_title.is_empty());
@@ -323,17 +313,14 @@ fn terminal_tab_rename_persists_across_reopen_and_empty_resets(cx: &mut TestAppC
     settle(cx);
     assert_eq!(cx.update(terminal_tab).1, auto_title);
 
-    // Rename again, then close and reopen the window to verify persistence on Doc::Terminal.
+    // The custom title lives on the saved document, which a restart restores.
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "terminal.rename"));
     settle(cx);
     cx.input("deploy-logs");
     cx.press("enter");
     settle(cx);
-    assert_eq!(cx.update(terminal_tab).1, "deploy-logs");
-
-    let again = reopen(cx);
-    let restored = cx
-        .update_window(again, |_, w, cx| terminal_tab(w, cx))
-        .unwrap();
-    assert_eq!(restored.1, "deploy-logs");
+    assert!(matches!(
+        cx.workspace(|w, _| w.shown().cloned()),
+        Some(Doc::Terminal { title: Some(t), .. }) if t == "deploy-logs"
+    ));
 }

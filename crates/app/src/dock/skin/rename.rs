@@ -99,7 +99,7 @@ pub(super) fn start(tab: Entity<DocTab>, window: &mut Window, cx: &mut App) {
     window.refresh();
 }
 
-fn commit(window: &mut Window, cx: &mut App) -> Option<Entity<DocTab>> {
+pub(super) fn commit(window: &mut Window, cx: &mut App) -> Option<Entity<DocTab>> {
     let state = cx.default_global::<ActiveRename>().0.take()?;
     let raw = state.input.read(cx).value().to_string();
     let changed = state.tab.update(cx, |t, cx| {

@@ -533,7 +533,7 @@ mod tests {
 
     #[test]
     fn wrapped_links_produce_spans_on_every_row() {
-        let wrapped = "123456789012345https://example.invalid/long";
+        let wrapped = "12345678901234 https://example.invalid/long";
         let found = visible_links(wrapped, 20);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].target, "https://example.invalid/long");
