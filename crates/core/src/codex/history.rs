@@ -9,7 +9,6 @@ use crate::error::{Error, Result};
 use crate::state::AppState;
 use crate::{chat_index, os, proc};
 use serde_json::Value;
-use walkdir::WalkDir;
 
 pub(super) fn home(core: &AppState) -> Option<PathBuf> {
     let env = core.env();
@@ -44,19 +43,9 @@ fn rollouts(
                 continue;
             }
         }
-        for entry in WalkDir::new(dir).sort_by_file_name() {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) => {
-                    errors.push(error.to_string());
-                    continue;
-                }
-            };
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            let Some(name) = entry.file_name().to_str() else {
-                continue;
+        walk_files(&dir, errors, &mut |path| {
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                return;
             };
             let name = name.strip_suffix(".zst").unwrap_or(name);
             let Some(ids) = name
@@ -64,31 +53,62 @@ fn rollouts(
                 .and_then(|s| s.strip_suffix(".jsonl"))
                 .and_then(|s| s.get(20..))
             else {
-                continue;
+                return;
             };
             let id = ids.split('_').next().unwrap_or_default();
             if id.len() != 36
                 || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
                 || !keep(id)
             {
-                continue;
+                return;
             }
             let newer = |old: &PathBuf| {
                 let plain = |p: &Path| p.extension().is_some_and(|e| e == "jsonl");
-                entry
-                    .metadata()
+                path.metadata()
                     .ok()
                     .and_then(|m| m.modified().ok())
                     .cmp(&old.metadata().ok().and_then(|m| m.modified().ok()))
-                    .then_with(|| plain(entry.path()).cmp(&plain(old)))
+                    .then_with(|| plain(&path).cmp(&plain(old)))
                     .is_gt()
             };
             if all.get(id).is_none_or(newer) {
-                all.insert(id.into(), entry.into_path());
+                all.insert(id.into(), path);
             }
-        }
+        });
     }
     all
+}
+
+fn walk_files(dir: &Path, errors: &mut Vec<String>, visit: &mut impl FnMut(PathBuf)) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            errors.push(format!("{}: {error}", dir.display()));
+            return;
+        }
+    };
+    let mut children = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(entry) => children.push(entry),
+            Err(error) => errors.push(error.to_string()),
+        }
+    }
+    children.sort_by_key(std::fs::DirEntry::file_name);
+    for entry in children {
+        let kind = match entry.file_type() {
+            Ok(kind) => kind,
+            Err(error) => {
+                errors.push(format!("{}: {error}", entry.path().display()));
+                continue;
+            }
+        };
+        if kind.is_dir() {
+            walk_files(&entry.path(), errors, visit);
+        } else if kind.is_file() {
+            visit(entry.path());
+        }
+    }
 }
 
 pub(super) fn archived(core: &AppState, id: &str) -> bool {
@@ -337,4 +357,39 @@ pub(super) fn transcript(core: &AppState, id: &str) -> Result<Vec<Update>> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn walk_files_sorts_recurses_and_skips_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("b");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(dir.path().join("c.txt"), "c").unwrap();
+        std::fs::write(dir.path().join("a.txt"), "a").unwrap();
+        std::fs::write(sub.join("nested.txt"), "n").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path().join("a.txt"), dir.path().join("link-file"))
+                .unwrap();
+            std::os::unix::fs::symlink(dir.path(), sub.join("loop")).unwrap();
+        }
+        let mut seen = Vec::new();
+        let mut errors = Vec::new();
+        walk_files(dir.path(), &mut errors, &mut |p| {
+            seen.push(p.strip_prefix(dir.path()).unwrap().to_path_buf());
+        });
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(
+            seen,
+            vec![
+                PathBuf::from("a.txt"),
+                PathBuf::from("b").join("nested.txt"),
+                PathBuf::from("c.txt"),
+            ]
+        );
+    }
 }

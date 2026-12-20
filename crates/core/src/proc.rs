@@ -163,7 +163,7 @@ pub(crate) fn scoped_gradle(
     core: &crate::state::AppState,
     checkouts: &[&str],
 ) -> Result<Option<PathBuf>> {
-    use sha2::{Digest, Sha256};
+    use crate::hash::Sha256;
 
     let env = core.env();
     let mut roots = std::collections::BTreeSet::new();
@@ -191,7 +191,7 @@ pub(crate) fn scoped_gradle(
         use std::os::unix::fs::DirBuilderExt;
         dirs.mode(0o700);
     }
-    for name in ["gradle-auto".to_owned(), hex::encode(hash.finalize())] {
+    for name in ["gradle-auto".to_owned(), hash.finalize_hex()] {
         scope.push(name);
         match dirs.create(&scope) {
             Err(e)

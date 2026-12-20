@@ -9,11 +9,11 @@ use std::sync::atomic::Ordering;
 
 pub use semver::Version;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use super::{Binary, MAX, Plugin, Scope};
 use crate::adapters;
 use crate::error::{Error, Result};
+use crate::hash::Sha256;
 use crate::state::{AppState, Cancel};
 use crate::update;
 
@@ -463,7 +463,7 @@ pub fn verify_binary(path: &Path, binary: &Binary) -> Result<()> {
         total += n as u64;
         hash.update(&chunk[..n]);
     }
-    if total != binary.size || hex::encode(hash.finalize()) != binary.sha256.to_ascii_lowercase() {
+    if total != binary.size || hash.finalize_hex() != binary.sha256.to_ascii_lowercase() {
         return Err(Error::Other(format!(
             "Plugin binary {} failed sha256 verification",
             path.display()
@@ -503,7 +503,7 @@ fn download_verified(
     if received != expected_size {
         return wrong("size");
     }
-    if hex::encode(hash.finalize()) != expected_sha256.to_ascii_lowercase() {
+    if hash.finalize_hex() != expected_sha256.to_ascii_lowercase() {
         return wrong("sha256");
     }
     file.flush()?;
@@ -513,9 +513,9 @@ fn download_verified(
 #[cfg(any(test, feature = "testutil"))]
 pub mod testutil {
     use flate2::{Compression, write::GzEncoder};
-    use sha2::{Digest, Sha256};
 
     use super::{Binary, Entry};
+    use crate::hash::sha256_hex;
     use crate::update::testutil::{Server, keys};
 
     pub type Signer = Box<dyn Fn(&[u8]) -> String>;
@@ -589,7 +589,7 @@ pub mod testutil {
                 version: version.parse().unwrap(),
                 min_app: "0.0.0".parse().unwrap(),
                 url: format!("{}{path}", self.server.base),
-                sha256: hex::encode(Sha256::digest(&bytes)),
+                sha256: sha256_hex(&bytes),
                 size: bytes.len() as u64,
             };
             self.server.put(&path, bytes);
@@ -600,7 +600,7 @@ pub mod testutil {
             self.server.put(path, bytes);
             Binary {
                 url: format!("{}{path}", self.server.base),
-                sha256: hex::encode(Sha256::digest(bytes)),
+                sha256: sha256_hex(bytes),
                 size: bytes.len() as u64,
             }
         }

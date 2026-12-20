@@ -7,11 +7,11 @@ use std::time::Duration;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use super::{Agents, Definition, Output, entry, get, scripts, start_run};
 use crate::error::{Error, Result};
 use crate::git::worktree::cancelled;
+use crate::hash::{Sha256, sha256, sha256_hex};
 use crate::state::{AppState, Cancel};
 use crate::store;
 
@@ -61,7 +61,7 @@ struct Checked {
 
 fn fingerprint(def: &Definition) -> Result<String> {
     let input = serde_json::to_vec(&(&def.command, &def.folder, &def.profile))?;
-    Ok(hex::encode(Sha256::digest(input)))
+    Ok(sha256_hex(input))
 }
 
 pub fn status(state: &AppState, repo: &Path, branch: &str, head: &str) -> Result<Status> {
@@ -95,9 +95,7 @@ fn clean_head(state: &AppState, repo: &Path) -> Option<(String, String)> {
 }
 
 fn log_dir(state: &AppState, repo: &Path) -> Result<PathBuf> {
-    let key = hex::encode(Sha256::digest(
-        repo.canonicalize()?.as_os_str().as_encoded_bytes(),
-    ));
+    let key = sha256_hex(repo.canonicalize()?.as_os_str().as_encoded_bytes());
     let dir = store::real_root(&state.data_dir)?
         .join("gate-logs")
         .join(key);
@@ -412,14 +410,14 @@ fn summarize(log: impl BufRead, cancel: &Cancel) -> Result<(String, Option<Strin
                 .and_then(|m| m.iter().skip(1).flatten().next())
             {
                 if tests.len() <= MAX_FAILURES {
-                    tests.insert(Sha256::digest(name.as_str()));
+                    tests.insert(sha256(name.as_str()));
                 }
             } else if failures.len() <= MAX_FAILURES
                 && !["test result:", "failures:", "FAIL\t", "="]
                     .iter()
                     .any(|prefix| diagnostic.starts_with(prefix))
             {
-                failures.insert(Sha256::digest(diagnostic));
+                failures.insert(sha256(diagnostic));
             }
         }
         if truncated {
@@ -473,7 +471,7 @@ fn summarize(log: impl BufRead, cancel: &Cancel) -> Result<(String, Option<Strin
         for failure in failures {
             hash.update(failure);
         }
-        hex::encode(hash.finalize())
+        hash.finalize_hex()
     });
     Ok((summary.trim_end().to_string(), failing_set))
 }

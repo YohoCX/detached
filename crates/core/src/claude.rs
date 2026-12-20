@@ -238,7 +238,7 @@ pub(crate) fn home(get: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
         true => ["USERPROFILE", "HOME"],
         false => ["HOME", "USERPROFILE"],
     };
-    get(a).or_else(|| get(b)).or_else(dirs::home_dir)
+    get(a).or_else(|| get(b)).or_else(os::home_dir)
 }
 
 /// The CLI's config dir in its env `get` as this machine reaches it; None for a distro's own.

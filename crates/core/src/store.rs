@@ -4,10 +4,11 @@ use std::path::{Component, Path, PathBuf};
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
 use crate::git::git_common_dir;
+use crate::hash::Sha256;
+use crate::os;
 use crate::paths::{self, IDENTIFIER};
 use crate::state::AppState;
 
@@ -65,13 +66,13 @@ impl Tiers {
 
 fn data_dir() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
-    return dirs::data_dir().map(|p| p.join(IDENTIFIER).join("data"));
+    return os::data_dir().map(|p| p.join(IDENTIFIER).join("data"));
     #[cfg(not(target_os = "macos"))]
-    dirs::data_local_dir().map(|p| p.join(IDENTIFIER))
+    os::data_local_dir().map(|p| p.join(IDENTIFIER))
 }
 
 fn cache_dir() -> Option<PathBuf> {
-    let base = dirs::cache_dir()?.join(IDENTIFIER);
+    let base = os::cache_dir()?.join(IDENTIFIER);
     Some(if cfg!(windows) {
         base.join("cache")
     } else {
@@ -677,7 +678,7 @@ pub(crate) fn hash(files: &Files, links: &Links) -> String {
         hash.update(u64::MAX.to_le_bytes());
         (links.iter()).for_each(|(p, t)| put(&mut hash, p, t.as_os_str().as_encoded_bytes()));
     }
-    hex::encode(hash.finalize())
+    hash.finalize_hex()
 }
 
 /// A link at `at` to `target`; Windows makes none without developer mode, so it refuses.
@@ -945,7 +946,7 @@ mod tests {
     #[test]
     fn os_tiers_use_the_existing_identifier() {
         assert_eq!(IDENTIFIER, "com.w-devs.detached");
-        let cache = dirs::cache_dir().unwrap().join(IDENTIFIER);
+        let cache = os::cache_dir().unwrap().join(IDENTIFIER);
         assert_eq!(
             cache_dir().unwrap(),
             if cfg!(windows) {
@@ -957,12 +958,12 @@ mod tests {
         #[cfg(target_os = "macos")]
         assert_eq!(
             data_dir().unwrap(),
-            dirs::config_dir().unwrap().join(IDENTIFIER).join("data")
+            os::config_dir().unwrap().join(IDENTIFIER).join("data")
         );
         #[cfg(not(target_os = "macos"))]
         assert_eq!(
             data_dir().unwrap(),
-            dirs::data_local_dir().unwrap().join(IDENTIFIER)
+            os::data_local_dir().unwrap().join(IDENTIFIER)
         );
         #[cfg(target_os = "linux")]
         {
@@ -971,7 +972,7 @@ mod tests {
                 crate::paths::in_base(&sb.path("xdg-config")),
                 sb.path("xdg-config").join(IDENTIFIER)
             );
-            assert_eq!(dirs::data_dir(), dirs::data_local_dir());
+            assert_eq!(os::data_dir(), os::data_local_dir());
         }
     }
 

@@ -7,12 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::adapters::Provider;
+use crate::base64 as b64;
 use crate::error::{Error, Result};
 use crate::skills::Skill;
 use crate::state::AppState;
@@ -294,17 +293,15 @@ pub enum Part {
 }
 
 mod image_bytes {
-    use super::{Engine as _, STANDARD};
+    use super::b64;
     use serde::{Deserialize, Deserializer, Serializer, de::Error as _};
 
     pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&STANDARD.encode(bytes))
+        serializer.serialize_str(&b64::encode(bytes))
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
-        STANDARD
-            .decode(String::deserialize(deserializer)?)
-            .map_err(D::Error::custom)
+        b64::decode(String::deserialize(deserializer)?).map_err(D::Error::custom)
     }
 
     #[test]
@@ -346,7 +343,7 @@ pub enum ChipKind {
 }
 
 pub fn base64(data: &[u8]) -> String {
-    STANDARD.encode(data)
+    b64::encode(data)
 }
 
 impl Chip {

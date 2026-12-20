@@ -259,7 +259,7 @@ fn a_distro_s_listing_reads_as_the_folder_does_past_a_nul_in_a_title() {
     let file = file(dir.path(), TITLED).unwrap();
     let side = fs::read(file.with_extension("").join("custom-title.json")).unwrap();
     let b64 = |b: &[u8]| {
-        let b = STANDARD.encode(b).into_bytes();
+        let b = crate::base64::encode(b).into_bytes();
         b.chunks(76).collect::<Vec<_>>().join(&b'\n')
     };
     let mut bytes = b"other\x001700000001\0".to_vec();

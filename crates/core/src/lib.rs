@@ -3,6 +3,7 @@ pub mod adapters;
 pub mod api;
 // A backend's protocol stays in a private module of its crate; only its constructor leaves it.
 pub mod backend;
+pub mod base64;
 pub mod capped;
 pub mod chat_index;
 pub mod chat_settings;
@@ -17,6 +18,7 @@ pub mod error;
 pub mod ext_docs;
 pub mod forge;
 pub mod git;
+pub(crate) mod hash;
 pub mod host;
 pub mod inbox;
 pub mod jira;
