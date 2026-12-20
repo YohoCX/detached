@@ -11,10 +11,10 @@ on:
     branches: ['**', '!win/**']
     paths:
       - crates/acp/**
+      - crates/fakes/**
       - crates/core/src/adapters.rs
       - crates/core/src/adapters/**
       - crates/core/src/backend.rs
-      - crates/core/src/bin/fake_claude.rs
       - crates/core/src/claude*
       - crates/core/src/claude/**
       - crates/core/src/env.rs

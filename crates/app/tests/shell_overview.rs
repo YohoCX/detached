@@ -88,7 +88,7 @@ fn the_rail_loads_saved_limits_without_a_chat_and_hides_an_unsupported_backend(
 #[gpui_kit::test]
 fn the_rail_shows_antigravity_limits_after_agents_scan(cx: &mut TestAppContext) {
     use detached_core::adapters::ANTIGRAVITY;
-    let fake = detached_core::testutil::bin("detached-acp", "fake_acp");
+    let fake = detached_core::testutil::bin("detached-fakes", "fake_acp");
     let app = &mut open_app_with(cx, |sb| {
         let home = sb.path("agy-home");
         std::fs::create_dir_all(&home).unwrap();

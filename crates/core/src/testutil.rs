@@ -146,27 +146,28 @@ pub fn socket_dir() -> tempfile::TempDir {
 /// Builds `fake_pg` once and returns its executable.
 pub fn fake_pg() -> PathBuf {
     static FAKE: OnceLock<PathBuf> = OnceLock::new();
-    FAKE.get_or_init(|| bin("detached-core", "fake_pg")).clone()
+    FAKE.get_or_init(|| bin("detached-fakes", "fake_pg"))
+        .clone()
 }
 
 /// Builds `fake_tracker` once and returns its executable.
 pub fn fake_tracker() -> PathBuf {
     static FAKE: OnceLock<PathBuf> = OnceLock::new();
-    FAKE.get_or_init(|| bin("detached-core", "fake_tracker"))
+    FAKE.get_or_init(|| bin("detached-fakes", "fake_tracker"))
         .clone()
 }
 
 /// Builds `fake_mcp` once and returns its executable.
 pub fn fake_mcp() -> PathBuf {
     static FAKE: OnceLock<PathBuf> = OnceLock::new();
-    FAKE.get_or_init(|| bin("detached-core", "fake_mcp"))
+    FAKE.get_or_init(|| bin("detached-fakes", "fake_mcp"))
         .clone()
 }
 
 /// Builds `fake_hook` once and returns its executable.
 pub fn fake_hook() -> PathBuf {
     static FAKE: OnceLock<PathBuf> = OnceLock::new();
-    FAKE.get_or_init(|| bin("detached-core", "fake_hook"))
+    FAKE.get_or_init(|| bin("detached-fakes", "fake_hook"))
         .clone()
 }
 

@@ -223,7 +223,7 @@ impl SetupSheet {
             #[cfg(target_os = "linux")]
             let login = blocking::run(cx, crate::owner::service::starts_at_login);
             #[cfg(target_os = "macos")]
-            let login = blocking::run(cx, crate::owner::launchd::starts_at_login);
+            let login = blocking::run(cx, detached_core::launchd::starts_at_login);
             kernel::spawn_entity(cx, async move |this, cx| {
                 if let Ok(saved) = login.await {
                     let _ = this.update(cx, |this: &mut SetupSheet, cx| {

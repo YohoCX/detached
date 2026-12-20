@@ -5,7 +5,6 @@ use std::net::SocketAddr;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use detached_core::base64;
 use detached_core::error::{Error, Result};
 use detached_remote::{
     EndpointAddr, EndpointId, Link, OwnedRelay, PathKind, RelayGrant, RelayUrl, Relays,
@@ -29,7 +28,6 @@ use kernel::settings::Settings;
 use kernel::waiting::Waiting;
 use kernel::workspace::Workspace;
 use kernel::{blocking, core};
-use serde::{Deserialize, Serialize};
 
 use super::{
     PathInfo, RELAY_BLOCK, client, client_fingerprint, connect, fingerprint_for, host, host_key,
@@ -45,7 +43,7 @@ use ui::{self, Signal, radius, space, text, theme};
 pub const CONNECT_ID: &str = "remote.connect";
 pub const INVITE_ID: &str = "remote.invite";
 pub const CONFIRM_ID: &str = "remote.confirm";
-pub const INVITE_PREFIX: &str = "dtch-inv-1:";
+pub use detached_core::remote::{INVITE_PREFIX, Invitation};
 
 const SHEET_WIDTH: gpui_kit::Pixels = px(540.);
 const INVITE_LIFETIME: Duration = Duration::from_secs(300);
@@ -73,99 +71,20 @@ fn pipe_opener(cx: &App) -> Option<PipeOpener> {
     cx.try_global::<PairConfig>()?.pipe_opener.clone()
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Invitation {
-    #[serde(rename = "n")]
-    pub name: String,
-    #[serde(rename = "h")]
-    pub host: String,
-    #[serde(rename = "c")]
-    pub code: String,
-    #[serde(rename = "w", default, skip_serializing_if = "String::is_empty")]
-    pub workspace: String,
-    #[serde(rename = "r", default, skip_serializing_if = "Vec::is_empty")]
-    pub relays: Vec<String>,
-    #[serde(rename = "a", default, skip_serializing_if = "Vec::is_empty")]
-    pub addrs: Vec<String>,
-    #[serde(rename = "g", default, skip_serializing_if = "Vec::is_empty")]
-    pub grants: Vec<AdmissionGrant>,
-    #[serde(rename = "e", default, skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<u64>,
-}
-
-impl Invitation {
-    pub fn encode(&self) -> Result<String> {
-        let json = serde_json::to_vec(self)?;
-        Ok(format!(
-            "{INVITE_PREFIX}{}",
-            base64::encode_url_no_pad(&json)
-        ))
+fn endpoint_addr(invitation: &Invitation) -> Option<EndpointAddr> {
+    let id: EndpointId = invitation.host.parse().ok()?;
+    let mut addr = EndpointAddr::new(id);
+    for relay in &invitation.relays {
+        if let Ok(url) = relay.parse::<RelayUrl>() {
+            addr = addr.with_relay_url(url);
+        }
     }
-
-    pub fn decode(raw: &str) -> Result<Self> {
-        let compact: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
-        if compact.is_empty() {
-            return Err(Error::Other("Paste an invitation code to continue.".into()));
+    for ip in &invitation.addrs {
+        if let Ok(sock) = ip.parse::<SocketAddr>() {
+            addr = addr.with_ip_addr(sock);
         }
-        let body = compact
-            .strip_prefix(INVITE_PREFIX)
-            .ok_or_else(|| Error::Other("Invitation code must start with dtch-inv-1:".into()))?;
-        let bytes = base64::decode_url_no_pad(body.trim_end_matches('='))
-            .map_err(|_| Error::Other("Invitation code is corrupted.".into()))?;
-        let mut inv: Self = serde_json::from_slice(&bytes)
-            .map_err(|_| Error::Other("Invitation code could not be decoded.".into()))?;
-        inv.host = inv.host.trim().to_owned();
-        inv.code = inv.code.trim().to_owned();
-        inv.name = inv.name.trim().to_owned();
-        if inv.host.is_empty() || inv.code.is_empty() {
-            return Err(Error::Other(
-                "Invitation code is missing host or pairing token.".into(),
-            ));
-        }
-        if inv.name.is_empty() {
-            inv.name = inv.host.clone();
-        }
-        Ok(inv)
     }
-
-    pub fn fingerprint(&self) -> [String; 4] {
-        fingerprint_for(&self.host)
-    }
-
-    pub fn endpoint_short(&self) -> String {
-        short_id(&self.host)
-    }
-
-    pub fn route_label(&self) -> String {
-        if let Some(url) = self.relays.first() {
-            return url
-                .strip_prefix("https://")
-                .or_else(|| url.strip_prefix("http://"))
-                .unwrap_or(url)
-                .trim_end_matches('/')
-                .to_owned();
-        }
-        if let Some(addr) = self.addrs.first() {
-            return addr.clone();
-        }
-        "Direct / local".into()
-    }
-
-    pub fn endpoint_addr(&self) -> Option<EndpointAddr> {
-        let id: EndpointId = self.host.parse().ok()?;
-        let mut addr = EndpointAddr::new(id);
-        for relay in &self.relays {
-            if let Ok(url) = relay.parse::<RelayUrl>() {
-                addr = addr.with_relay_url(url);
-            }
-        }
-        for ip in &self.addrs {
-            if let Ok(sock) = ip.parse::<SocketAddr>() {
-                addr = addr.with_ip_addr(sock);
-            }
-        }
-        Some(addr)
-    }
+    Some(addr)
 }
 
 #[derive(Clone)]
@@ -497,7 +416,7 @@ impl ConnectSheet {
         cx: &mut Context<Self>,
     ) {
         self._tick_task = None;
-        let Some(addr) = invitation.endpoint_addr() else {
+        let Some(addr) = endpoint_addr(&invitation) else {
             self.fail_knock("Host endpoint address is invalid.", cx);
             return;
         };
@@ -868,7 +787,7 @@ impl Render for ConnectSheet {
                                     .text_color(t.muted)
                                     .child(format!(
                                         "iroh endpoint ed25519 · {}",
-                                        invitation.endpoint_short()
+                                        short_id(&invitation.host)
                                     ))
                                     .when_some(expiry, |d, exp| {
                                         d.child(
@@ -2046,8 +1965,7 @@ async fn open_knock_pipe(
     if let Some(open_fn) = opener {
         return open_fn(invitation);
     }
-    let addr = invitation
-        .endpoint_addr()
+    let addr = endpoint_addr(invitation)
         .ok_or_else(|| Error::Other("Host endpoint ID is invalid.".into()))?;
     let link = cx.update(|cx| client(cx)).await?;
     let mut admitted = false;
@@ -2586,14 +2504,14 @@ mod tests {
         assert_eq!(decoded, inv);
         assert_eq!(decoded.fingerprint(), fingerprint_for(&key.to_string()));
         assert_eq!(decoded.route_label(), "relay.example.dev");
-        assert!(decoded.endpoint_addr().is_some());
+        assert!(endpoint_addr(&decoded).is_some());
 
         assert!(Invitation::decode("").is_err());
         assert!(Invitation::decode("not-an-invite").is_err());
         assert!(Invitation::decode("dtch-inv-1:%%%").is_err());
         let missing_code = format!(
             "{INVITE_PREFIX}{}",
-            base64::encode_url_no_pad(br#"{"n":"Home","h":"abc","c":""}"#)
+            detached_core::base64::encode_url_no_pad(br#"{"n":"Home","h":"abc","c":""}"#)
         );
         assert!(Invitation::decode(&missing_code).is_err());
     }

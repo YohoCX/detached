@@ -3,6 +3,6 @@ use std::sync::OnceLock;
 
 pub fn fake() -> PathBuf {
     static FAKE: OnceLock<PathBuf> = OnceLock::new();
-    FAKE.get_or_init(|| super::bin("detached-core", "fake_codex"))
+    FAKE.get_or_init(|| super::bin("detached-fakes", "fake_codex"))
         .clone()
 }

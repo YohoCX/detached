@@ -16,7 +16,7 @@ fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String>
 }
 
 fn configure_antigravity(sb: &Sandbox) {
-    let fake = detached_core::testutil::bin("detached-acp", "fake_acp");
+    let fake = detached_core::testutil::bin("detached-fakes", "fake_acp");
     let claude_fake = detached_core::testutil::claude::fake()
         .display()
         .to_string();

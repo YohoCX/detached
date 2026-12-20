@@ -9,7 +9,7 @@ use detached_core::state::AppState;
 /// Builds `fake_acp` once and returns its executable.
 pub fn fake() -> PathBuf {
     static FAKE: OnceLock<PathBuf> = OnceLock::new();
-    (FAKE.get_or_init(|| detached_core::testutil::bin("detached-acp", "fake_acp"))).clone()
+    (FAKE.get_or_init(|| detached_core::testutil::bin("detached-fakes", "fake_acp"))).clone()
 }
 
 /// `fake_acp` as Codex's adapter at `version`, the current one; the one before is kept.

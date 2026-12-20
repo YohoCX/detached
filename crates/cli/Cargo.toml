@@ -1,0 +1,19 @@
+[package]
+name = "detached-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "detached-cli"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+detached-core.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+serde.workspace = true

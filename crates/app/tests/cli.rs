@@ -1,5 +1,6 @@
+use std::path::PathBuf;
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::common::*;
 use detached_app::owner;
@@ -9,7 +10,11 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Task, TestAppContext, VisualTestContext};
 use serde_json::json;
 
-const CLI: &str = env!("CARGO_BIN_EXE_detached-cli");
+fn cli() -> PathBuf {
+    static CLI: OnceLock<PathBuf> = OnceLock::new();
+    CLI.get_or_init(|| detached_core::testutil::bin("detached-cli", "detached-cli"))
+        .clone()
+}
 
 /// The app with its socket answering every `q` with `{"stub": 42}`, the queries it got, and a
 /// shell in the Terminal app; the env profile `dev` has `GREETING`.
@@ -108,10 +113,12 @@ fn wait_for_row(cx: &mut VisualTestContext, row: impl Fn(&str) -> bool) {
 
 /// Runs `detached-cli` with `args` in the shell, as typed.
 fn cli_in_tab(cx: &mut VisualTestContext, args: &str) {
+    let cli = cli();
+    let cli = cli.display();
     let line = if cfg!(windows) {
-        format!("& '{CLI}' {args}")
+        format!("& '{cli}' {args}")
     } else {
-        format!("'{CLI}' {args}")
+        format!("'{cli}' {args}")
     };
     cx.input(&line);
     cx.press("enter");
@@ -130,7 +137,7 @@ fn outside(cx: &mut TestApp, mut cmd: Command) -> String {
 
 #[test]
 fn version_runs_without_a_socket() {
-    let out = Command::new(CLI)
+    let out = Command::new(cli())
         .arg("--version")
         .env_remove(SOCKET_VAR)
         .output()
@@ -181,7 +188,7 @@ fn host_tty_recovers_remote_access_without_paired_clients(cx: &mut TestAppContex
         owner::attach(bound, |_, _| Task::ready(Ok(json!(null))), cx).unwrap();
     });
     let run = |args: &[&str]| {
-        let mut command = Command::new(CLI);
+        let mut command = Command::new(cli());
         command.args(args).env_remove(SOCKET_VAR).envs(dirs.clone());
         let run = std::thread::spawn(move || command.output().unwrap());
         wait_for_tty(cx, || run.is_finished());
@@ -212,7 +219,7 @@ fn host_tty_recovers_remote_access_without_paired_clients(cx: &mut TestAppContex
             true,
         ),
     ] {
-        let mut command = CommandBuilder::new(CLI);
+        let mut command = CommandBuilder::new(cli());
         command.arg("pair");
         command.env_remove(SOCKET_VAR);
         for (key, dir) in &dirs {
@@ -295,11 +302,19 @@ fn host_tty_recovers_remote_access_without_paired_clients(cx: &mut TestAppContex
 #[test]
 fn the_appimage_cli_link_runs_the_bundled_cli() {
     let dir = tempfile::tempdir().unwrap();
+    let usr = dir.path().join("usr");
+    std::fs::create_dir(&usr).unwrap();
+    let detached = env!("CARGO_BIN_EXE_detached");
+    let app = usr.join("detached");
+    std::fs::hard_link(detached, &app)
+        .or_else(|_| std::fs::copy(detached, &app).map(|_| ()))
+        .unwrap();
+    std::os::unix::fs::symlink(cli(), usr.join("detached-cli")).unwrap();
     let image = dir.path().join("Detached.AppImage");
     let link = dir.path().join("detached-cli");
     std::fs::write(&image, "").unwrap();
     std::os::unix::fs::symlink(&image, &link).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_detached"))
+    let out = Command::new(&app)
         .arg("--version")
         .env("APPIMAGE", &image)
         .env("ARGV0", &link)
@@ -341,7 +356,7 @@ fn q_answers_in_a_terminal_tab_and_nowhere_else(cx: &mut TestAppContext) {
     cli_in_tab(&mut app, "q '{ schema }'");
     wait_for_row(&mut app, |r| r == "\"stub\": 42");
     assert_eq!(*seen.lock().unwrap(), ["{ schema }"]);
-    let mut q = Command::new(CLI);
+    let mut q = Command::new(cli());
     q.args(["q", "{ schema }"]);
     let said = outside(&mut app, q);
     assert!(said.contains(REFUSED), "{said}");
@@ -355,7 +370,7 @@ fn events_follow_reads_only_from_a_terminal_tab(cx: &mut TestAppContext) {
     use kernel::activity::{Activity, Level};
 
     let (mut app, _) = open(cx);
-    let mut cmd = Command::new(CLI);
+    let mut cmd = Command::new(cli());
     cmd.args(["events", "--follow"]);
     assert!(outside(&mut app, cmd).contains(REFUSED));
     let report = app.sb.root().join("events.jsonl");
@@ -398,13 +413,18 @@ fn q_refuses_a_double_fork_or_setsid_outside_and_setsid_inside_a_tab(cx: &mut Te
         c.args(["-c", &script]);
         c
     };
-    for script in [format!("('{CLI}' q x &)"), format!("{SETSID} '{CLI}' q x")] {
+    let cli_path = cli();
+    let cli_str = cli_path.display();
+    for script in [
+        format!("('{cli_str}' q x &)"),
+        format!("{SETSID} '{cli_str}' q x"),
+    ] {
         let said = outside(&mut app, sh(script.clone()));
         assert!(said.contains(REFUSED), "{script}: {said}");
     }
     cli_in_tab(&mut app, "q x > /dev/null && echo answered-$((6*7))");
     wait_for_row(&mut app, |r| r == "answered-42");
-    app.input(&format!("{SETSID} '{CLI}' q x"));
+    app.input(&format!("{SETSID} '{cli_str}' q x"));
     app.press("enter");
     wait_for_row(&mut app, |r| r.contains("Refused:"));
     assert_eq!(*seen.lock().unwrap(), ["x"]);
@@ -436,14 +456,14 @@ fn env_run_asks_the_owner_once_per_profile_in_each_tab(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 fn env_run_is_refused_outside_a_tab_with_no_prompt(cx: &mut TestAppContext) {
     let (mut app, _) = open(cx);
-    let mut run = Command::new(CLI);
+    let mut run = Command::new(cli());
     run.args(["env", "run", "dev", "--", "true"]);
     let said = outside(&mut app, run);
     assert!(said.contains(REFUSED), "{said}");
     #[cfg(unix)]
     for script in [
-        format!("('{CLI}' env run dev -- true &)"),
-        format!("{SETSID} '{CLI}' env run dev -- true"),
+        format!("('{}' env run dev -- true &)", cli().display()),
+        format!("{SETSID} '{}' env run dev -- true", cli().display()),
     ] {
         let mut sh = Command::new("sh");
         sh.args(["-c", &script]);
@@ -462,7 +482,10 @@ fn env_run_twice_at_once_asks_once(cx: &mut TestAppContext) {
     let [one, two] = said.each_ref().map(|p| p.display().to_string());
     cli_in_tab(
         &mut app,
-        &format!("env run dev -- {GREET} >'{one}' & '{CLI}' env run dev -- {GREET} >'{two}'"),
+        &format!(
+            "env run dev -- {GREET} >'{one}' & '{}' env run dev -- {GREET} >'{two}'",
+            cli().display()
+        ),
     );
     wait_until(&mut app, |cx| cx.has_pending_prompt());
     app.simulate_prompt_answer("Allow this profile");
@@ -525,7 +548,7 @@ fn plugin_new_check_and_test_work_headlessly() {
 
     let tmp = tempfile::tempdir().unwrap();
     for (id, template) in [("demo-mcp", "mcp"), ("demo-table", "table")] {
-        let created = Command::new(CLI)
+        let created = Command::new(cli())
             .args(["plugin", "new", id, "--template", template])
             .current_dir(tmp.path())
             .env_remove(SOCKET_VAR)
@@ -537,7 +560,7 @@ fn plugin_new_check_and_test_work_headlessly() {
             String::from_utf8_lossy(&created.stderr)
         );
         let dir = tmp.path().join(id);
-        let checked = Command::new(CLI)
+        let checked = Command::new(cli())
             .args(["plugin", "check"])
             .arg(&dir)
             .env_remove(SOCKET_VAR)
@@ -555,7 +578,7 @@ fn plugin_new_check_and_test_work_headlessly() {
     let mut text = std::fs::read_to_string(&bad_toml).unwrap();
     text.push_str("unknown_flag = 1\n");
     std::fs::write(&bad_toml, text).unwrap();
-    let failed = Command::new(CLI)
+    let failed = Command::new(cli())
         .args(["plugin", "check"])
         .arg(tmp.path().join("demo-mcp"))
         .env_remove(SOCKET_VAR)
@@ -566,7 +589,7 @@ fn plugin_new_check_and_test_work_headlessly() {
     assert!(stderr.contains("unknown_flag"), "{stderr}");
 
     // Help notes the templates skipped on this branch.
-    let help = Command::new(CLI)
+    let help = Command::new(cli())
         .args(["plugin", "--help"])
         .env_remove(SOCKET_VAR)
         .output()
@@ -576,7 +599,7 @@ fn plugin_new_check_and_test_work_headlessly() {
     assert!(help_out.contains("hook, skills, tracker"), "{help_out}");
 
     // Skipped templates report clearly.
-    let skipped = Command::new(CLI)
+    let skipped = Command::new(cli())
         .args(["plugin", "new", "hook-demo", "--template", "hook"])
         .current_dir(tmp.path())
         .env_remove(SOCKET_VAR)
@@ -607,7 +630,7 @@ fn plugin_new_check_and_test_work_headlessly() {
     )
     .unwrap();
     let secret = "cli-secret-token-9988";
-    let tested = Command::new(CLI)
+    let tested = Command::new(cli())
         .args(["plugin", "test"])
         .arg(&mcp_dir)
         .args(["--env", &format!("PATH={}", bin.display())])

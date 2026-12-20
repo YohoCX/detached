@@ -39,33 +39,9 @@ impl From<Access> for Error {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Knock {
-    pub id: String,
-    pub endpoint: String,
-    pub name: String,
-    pub expires_at: SystemTime,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum InviteStatus {
-    Waiting,
-    Pending(Knock),
-    Repaired(String),
-    Refused(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Devices {
-    pub enabled: bool,
-    pub revision: u64,
-    pub paired: BTreeMap<String, String>,
-    pub pending: Vec<Knock>,
-    #[serde(default)]
-    pub last_seen: BTreeMap<String, i64>,
-    #[serde(default)]
-    pub online: BTreeSet<String>,
-}
+pub use detached_core::remote::{
+    AdmissionGrant, Devices, Invite, InviteRoutes, InviteStatus, Knock, Reply,
+};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Change {
@@ -81,27 +57,6 @@ pub(super) struct Change {
 struct Delivered(HashMap<String, (String, BTreeMap<u64, String>)>);
 
 impl Global for Delivered {}
-
-#[derive(Serialize, Deserialize)]
-pub struct Invite {
-    pub code: String,
-    pub expires_at: SystemTime,
-    pub routes: Option<InviteRoutes>,
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct InviteRoutes {
-    pub relays: Vec<String>,
-    pub addrs: Vec<String>,
-    pub grants: Vec<AdmissionGrant>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AdmissionGrant {
-    pub url: String,
-    pub id: String,
-    pub grant: serde_json::Value,
-}
 
 struct InviteRouting(fn(u64, SystemTime, &App) -> Option<InviteRoutes>);
 
@@ -122,13 +77,6 @@ pub enum Command {
     Approve { knock: String },
     Deny { knock: String },
     Revoke { endpoint: String },
-}
-
-#[derive(Serialize, Deserialize)]
-pub enum Reply {
-    List(Devices),
-    Invite(Invite),
-    Done,
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
