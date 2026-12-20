@@ -1,5 +1,7 @@
 //! The live panes and tab strips in our theme.
 
+mod tab_bar;
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -13,16 +15,14 @@ use gpui_kit::base::dock::{
     TabGroupContext, TabGroupRenderer,
 };
 use gpui_kit::base::{ElementExt, ResizeHandleContext, ResizeHandleState, TestSupportExt};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, BoxShadow, Context, Div, Empty, Entity, FontWeight,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render,
-    Role, SharedString, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
-    prelude::FluentBuilder, px,
+    AnyElement, AnyView, App, Context, Div, Empty, Entity, FontWeight, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render, Role, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder,
+    px,
 };
 use ui::key_hints::HintClick;
-use ui::menu::ContextMenu;
-use ui::{self, DrawnMenu, Icon, TAB_TITLE, radius, space, text, theme, theme::control::CHEVRON};
+use ui::{self, TAB_TITLE, radius, space, text, theme};
 
 pub struct Skin {
     area: WeakEntity<DockArea>,
@@ -299,424 +299,37 @@ impl TabGroupRenderer for Group {
         }
         let active = group.active_ix();
         let count = group.panels().len();
-        let ids: Vec<_> = group.panels().iter().map(|p| p.panel_id(cx)).collect();
-        let can_close: Vec<bool> = (labels.iter().zip(&ids))
-            .map(|(l, id)| match &l.doc {
-                Some(doc) => gpui_kit::base::dock::Panel::closable(doc.read(cx), cx),
-                None => group.is_panel_closable(*id, cx),
-            })
-            .collect();
+        let mut meta = tab_bar::collect_meta(group, &labels, cx);
         let node = group.node();
         let focused = self
             .0
             .upgrade()
             .is_none_or(|a| panes::is_focused(a.read(cx), node, cx));
-        let shown = 0..count;
-        let mut badges: Vec<Option<AnyElement>> = labels
-            .iter()
-            .map(|l| l.doc.as_ref().and_then(|d| d.read(cx).badge(cx)))
-            .collect();
-        let has_icon: Vec<bool> = labels
-            .iter()
-            .map(|l| {
-                l.doc
-                    .as_ref()
-                    .is_some_and(|d| !matches!(d.read(cx).doc, kernel::doc::Doc::NewTab))
-            })
-            .collect();
-        let widths: Vec<f32> = shown
-            .clone()
-            .map(|ix| {
-                let inline_close = can_close[ix] && (active == ix || labels[ix].unsaved);
-                let key = (
-                    ids[ix],
-                    labels[ix].title.clone(),
-                    inline_close,
-                    labels[ix].unsaved,
-                );
-                match self.1.tabs.borrow().get(&key) {
-                    Some(w) => w.as_f32(),
-                    None => estimate(
-                        &labels[ix].title,
-                        inline_close,
-                        labels[ix].unsaved,
-                        has_icon[ix],
-                        badges[ix].is_some(),
-                        window,
-                        cx,
-                    ),
-                }
-            })
-            .collect();
+        let widths = self.tab_widths(&labels, &meta, active, window, cx);
         let at = (active < count).then_some(active);
         let room = self.1.room.borrow().get(&node).copied();
         let more_w = (ui::theme::segment::height() + space::XS).as_f32();
         let kept: Vec<usize> = match room {
             Some(room) => fit(&widths, at, room.as_f32(), more_w),
-            None => (0..shown.len()).collect(),
+            None => (0..count).collect(),
         };
-        let hidden: Vec<usize> = shown.filter(|ix| !kept.contains(ix)).collect();
-        let sole = kept.len() == 1;
+        let hidden: Vec<usize> = (0..count).filter(|ix| !kept.contains(ix)).collect();
+        let strip_ctx = tab_bar::TabStrip {
+            group,
+            labels: &labels,
+            ids: &meta.ids,
+            can_close: &meta.can_close,
+            active,
+            focused,
+            sole: kept.len() == 1,
+        };
         let tabs: Vec<_> = kept
             .into_iter()
-            .map(|ix| {
-                let l = &labels[ix];
-                let (on, id, closable) = (active == ix, ids[ix], can_close[ix]);
-                let preview = l.doc.as_ref().is_some_and(|d| !d.read(cx).keep);
-                let badge = badges[ix].take();
-                let group_ = group.clone();
-                let clicked = group.clone();
-                let select = Rc::new(move |window: &mut Window, cx: &mut App| {
-                    clicked.select_tab(ix, window, cx);
-                    if let Some(a) = super::current_area(cx) {
-                        a.update(cx, |a, cx| super::reveal(a, id, window, cx));
-                    }
-                });
-                let pressed = select.clone();
-                let doc = l.doc.clone();
-                let closed = move |window: &mut Window, cx: &mut App| match &doc {
-                    Some(d) => super::close_doc(d.clone(), window, cx),
-                    None => group_.close(id, window, cx),
-                };
-                let closed = Rc::new(closed);
-                let (title, kept) = (l.title.clone(), l.doc.clone());
-                let inline_close = closable && (on || l.unsaved);
-                let trailing = closable.then(|| {
-                    let closed = closed.clone();
-                    let icon = div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(l.unsaved, |d| {
-                            d.invisible().group_hover("tab", |s| s.visible())
-                        })
-                        .child(Icon::Close.size(CHEVRON));
-                    let btn = ui::icon_button("tab.close", icon, cx)
-                        .test_support()
-                        .relative()
-                        .size(px(16.))
-                        .min_w(px(16.))
-                        .px_0()
-                        .when(!inline_close, |b| b.tab_stop(false))
-                        .when(l.unsaved, |b| {
-                            b.child(
-                                div()
-                                    .id("tab.dirty")
-                                    .test_support()
-                                    .absolute()
-                                    .inset_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .group_hover("tab", |s| s.invisible())
-                                    .child("•"),
-                            )
-                        })
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_hint_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            closed(window, cx)
-                        });
-                    if inline_close {
-                        btn.into_any_element()
-                    } else {
-                        // Overlay on hover so inactive clean tabs do not reserve empty close width.
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .right(space::XS)
-                            .flex()
-                            .items_center()
-                            .pl(space::XXS)
-                            .bg(t.tab_unfocused)
-                            .rounded(radius::KBD)
-                            .invisible()
-                            .group_hover("tab", |s| s.visible())
-                            .child(btn)
-                            .into_any_element()
-                    }
-                });
-                let fit = self.1.clone();
-                let drag_fit = fit.clone();
-                let drag_title = title.clone();
-                let cache_key = (id, title.clone(), inline_close, l.unsaved);
-                let ring = t.selected_ring;
-                let others: Vec<_> = ids
-                    .iter()
-                    .enumerate()
-                    .filter(|&(j, _)| j != ix && can_close[j])
-                    .map(|(_, &pid)| pid)
-                    .collect();
-                let to_right: Vec<_> = ids
-                    .iter()
-                    .enumerate()
-                    .filter(|&(j, _)| j > ix && can_close[j])
-                    .map(|(_, &pid)| pid)
-                    .collect();
-                let all_closable: Vec<_> = ids
-                    .iter()
-                    .enumerate()
-                    .filter(|&(j, _)| can_close[j])
-                    .map(|(_, &pid)| pid)
-                    .collect();
-                let copy_path = l.doc.as_ref().and_then(|d| match &d.read(cx).doc {
-                    kernel::doc::Doc::File(loc) => {
-                        Some(ui::menu::checkout_path(&loc.repo, &loc.path))
-                    }
-                    kernel::doc::Doc::Diff(diff) => {
-                        Some(ui::menu::checkout_path(&diff.repo, &diff.path))
-                    }
-                    kernel::doc::Doc::Loose(path) => Some(path.clone()),
-                    _ => None,
-                });
-                let menu_closed = closed.clone();
-                let menu_select = select.clone();
-                let tab_focus = window
-                    .use_keyed_state(
-                        SharedString::from(format!("tab.focus.{id:?}")),
-                        cx,
-                        |_, cx| cx.focus_handle().tab_index(0).tab_stop(true),
-                    )
-                    .read(cx)
-                    .clone();
-                if let Some(path) = copy_path.as_deref()
-                    && kernel::workspace::Workspace::get(cx)
-                        .scope()
-                        .id()
-                        .is_local()
-                {
-                    crate::files::bind_reveal(
-                        &tab_focus,
-                        crate::files::RevealTarget::Path(std::path::PathBuf::from(path)),
-                        cx,
-                    );
-                } else {
-                    crate::files::unbind_reveal(&tab_focus, cx);
-                }
-                div()
-                    .id(l.id.clone())
-                    .test_support()
-                    .track_focus(&tab_focus)
-                    .role(Role::Tab)
-                    .aria_toggled(on.into())
-                    .aria_selected(on && focused)
-                    .aria_label(l.marked())
-                    .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
-                    .group("tab")
-                    .flex()
-                    .map(|d| match sole {
-                        true => d
-                            .flex_shrink(1.)
-                            .min_w(ui::theme::control::tab_min())
-                            .overflow_hidden(),
-                        false => d.flex_none(),
-                    })
-                    .items_center()
-                    .gap(space::XS)
-                    .pl(ui::theme::segment::PAD)
-                    .pr(if inline_close {
-                        space::XS
-                    } else {
-                        ui::theme::segment::PAD
-                    })
-                    .h(ui::theme::segment::height())
-                    .rounded(radius::KBD)
-                    .text_size(text::small())
-                    .when(preview, |d| d.italic())
-                    .when_some(l.tip.clone(), |d, tip| {
-                        d.aria_description(tip.clone())
-                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    })
-                    .relative()
-                    .font_weight(FontWeight::MEDIUM)
-                    .map(|d| match (on, focused) {
-                        (true, true) => d
-                            .bg(t.segment_bg)
-                            .shadow(vec![
-                                BoxShadow::new(px(0.), px(1.), t.scrim).blur_radius(px(2.)),
-                            ])
-                            .text_color(t.fg),
-                        (true, false) => d
-                            .bg(t.tab_unfocused)
-                            .text_color(t.muted)
-                            .hover(|s| s.text_color(t.fg)),
-                        (false, _) => d
-                            .text_color(t.muted)
-                            .hover(|s| s.bg(t.tab_unfocused).text_color(t.fg))
-                            .active(|s| s.bg(t.tab_active).text_color(t.fg)),
-                    })
-                    // On press: a click that slips past GPUI's 2px drag threshold is never a click.
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| pressed(window, cx))
-                    .on_hint_click(move |e, window, cx| {
-                        select(window, cx);
-                        if let (2, Some(d)) = (e.click_count(), &kept) {
-                            d.update(cx, |d, cx| d.keep(cx));
-                        }
-                    })
-                    .on_context_menu(move |cx| {
-                        let mut menu = ui::Menu::default()
-                            .item_if(closable, "Close", {
-                                let closed = menu_closed.clone();
-                                move |w, cx| closed(w, cx)
-                            })
-                            .item_if(!others.is_empty(), "Close Others", {
-                                let others = others.clone();
-                                move |w, cx| panes::close_panels(others.clone(), w, cx)
-                            })
-                            .item_if(!to_right.is_empty(), "Close Tabs to the Right", {
-                                let to_right = to_right.clone();
-                                move |w, cx| panes::close_panels(to_right.clone(), w, cx)
-                            })
-                            .item_if(!all_closable.is_empty(), "Close All", {
-                                let all_closable = all_closable.clone();
-                                move |w, cx| panes::close_panels(all_closable.clone(), w, cx)
-                            })
-                            .separator()
-                            .item("Split Right", {
-                                let select = menu_select.clone();
-                                move |w, cx| {
-                                    select(w, cx);
-                                    actions::dispatch(w, cx, "pane.splitRight");
-                                }
-                            })
-                            .item("Split Down", {
-                                let select = menu_select.clone();
-                                move |w, cx| {
-                                    select(w, cx);
-                                    actions::dispatch(w, cx, "pane.splitDown");
-                                }
-                            });
-                        if let Some(path) = copy_path.as_deref() {
-                            menu = menu
-                                .separator()
-                                .item("Copy Path", ui::menu::copy_path(path));
-                            if kernel::workspace::Workspace::get(cx)
-                                .scope()
-                                .id()
-                                .is_local()
-                            {
-                                menu = menu.item(
-                                    crate::files::REVEAL_LABEL,
-                                    crate::files::reveal_menu_item(std::path::PathBuf::from(path)),
-                                );
-                            }
-                        }
-                        menu
-                    })
-                    .when(closable, |d| {
-                        d.on_mouse_down(MouseButton::Middle, move |_, window, cx| {
-                            closed(window, cx)
-                        })
-                    })
-                    .on_drag(panes::Drag { id, node }, move |_, _, _, cx| {
-                        drag_fit.drop.set(None);
-                        cx.new(|_| Preview(drag_title.clone()))
-                    })
-                    .drag_over::<panes::Drag>(move |d, _, _, _| d.border_l_1().border_color(ring))
-                    .on_drop(move |drag: &panes::Drag, w, cx| {
-                        panes::drop_tab(drag, node, Some(ix), None, w, cx)
-                    })
-                    .children(badge)
-                    .when_some(l.doc.as_ref(), |d, tab| {
-                        let icon = match &tab.read(cx).doc {
-                            kernel::doc::Doc::Chat { .. } => Icon::Chat,
-                            kernel::doc::Doc::File(_) | kernel::doc::Doc::Loose(_) => Icon::File,
-                            kernel::doc::Doc::ExternalDoc { .. } => Icon::Book,
-                            kernel::doc::Doc::Diff(_) => Icon::Changes,
-                            kernel::doc::Doc::Mr { .. } => Icon::Mr,
-                            kernel::doc::Doc::Log { .. } => Icon::Branch,
-                            kernel::doc::Doc::Terminal { .. }
-                            | kernel::doc::Doc::Process { .. } => Icon::Terminal,
-                            kernel::doc::Doc::NewTab => return d,
-                            _ => Icon::Repo,
-                        };
-                        d.child(icon.size(theme::control::ICON))
-                    })
-                    .child(
-                        div()
-                            .min_w_0()
-                            .max_w(TAB_TITLE)
-                            .truncate()
-                            .child(l.title.clone()),
-                    )
-                    .when(!closable && l.unsaved, |d| {
-                        d.child(div().id("tab.dirty").test_support().flex_none().child("•"))
-                    })
-                    .children(trailing)
-                    .when(!sole, |d| {
-                        d.on_prepaint(move |b, window, _| {
-                            measured(&fit.tabs, cache_key.clone(), b.size.width, window);
-                        })
-                    })
-            })
+            .map(|ix| self.tab_item(ix, &strip_ctx, meta.badges[ix].take(), window, cx))
             .collect();
-        let more = (!hidden.is_empty()).then(|| {
-            let menu = hidden.iter().fold(DrawnMenu::default(), |menu, &ix| {
-                let id = ids[ix];
-                let menu = menu.item(labels[ix].marked(), move |window, cx| {
-                    if let Some(a) = super::current_area(cx) {
-                        a.update(cx, |a, cx| super::reveal(a, id, window, cx));
-                    }
-                });
-                match labels[ix]
-                    .doc
-                    .clone()
-                    .filter(|d| gpui_kit::base::dock::Panel::closable(d.read(cx), cx))
-                {
-                    Some(d) => menu.hint(
-                        ui::icon_button(("tabs.more.close", ix), Icon::Close.size(CHEVRON), cx)
-                            .test_support()
-                            .size(px(16.))
-                            .min_w(px(16.))
-                            .px_0()
-                            .on_hint_click(move |_, window, cx| {
-                                cx.stop_propagation();
-                                super::close_doc(d.clone(), window, cx)
-                            }),
-                    ),
-                    None => menu,
-                }
-            });
-            let n = hidden.len();
-            let trigger = ui::titled(
-                ui::icon_button("tabs.more", Icon::More, cx)
-                    .h(ui::theme::segment::height())
-                    .min_w(ui::theme::segment::height())
-                    .px(space::XS),
-                format!("{n} more tab{}", if n == 1 { "" } else { "s" }),
-            )
-            .test_support();
-            menu.button(("tabs.more", node.as_u64() as usize), trigger, window, cx)
-        });
-        let fit = self.1.clone();
-        let area = div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .gap(space::XS)
-            .overflow_hidden()
-            .children(tabs)
-            .child(
-                div()
-                    .id("tabs.end")
-                    .flex_1()
-                    .min_w_0()
-                    .h(ui::theme::segment::height())
-                    .on_drop(move |drag: &panes::Drag, w, cx| {
-                        panes::drop_tab(drag, node, Some(count), None, w, cx)
-                    }),
-            );
-        let strip = div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .gap(space::XS)
-            .child(area)
-            .children(more.map(|m| m.flex_none()))
-            .on_prepaint(move |b, window, _| measured(&fit.room, node, b.size.width, window));
+        let more = (!hidden.is_empty())
+            .then(|| tab_bar::overflow_menu(&hidden, &labels, &meta.ids, node, window, cx));
+        let strip = self.tab_strip(node, count, tabs, more);
         let (sole_pane, first_pane) = self.0.upgrade().map_or((true, true), |a| {
             let area = a.read(cx);
             (panes::count(area) <= 1, panes::is_first(area, node))

@@ -48,7 +48,6 @@ pub(in crate::shell) struct LeftData<'a> {
 }
 
 pub(in crate::shell) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
-    let t = theme(cx);
     let w = Workspace::get(cx);
     let new = (d.view == ShellView::Session)
         .then(|| sessions::provision::new_page(cx))
@@ -67,12 +66,65 @@ pub(in crate::shell) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
     let selected_chat = (browsing && !w.session_tab_only())
         .then(|| w.shown())
         .flatten();
-    let provisional = new.as_ref().filter(|_| {
-        !w.sessions()
-            .iter()
-            .any(|s| s.visible() && saved == Some(s.id.as_str()))
-    });
+    let provisional = new
+        .as_ref()
+        .filter(|_| {
+            !w.sessions()
+                .iter()
+                .any(|s| s.visible() && saved == Some(s.id.as_str()))
+        })
+        .map(|(name, _)| name.as_str());
 
+    let nav = nav_section(&d, in_overview, repos_active, cx);
+    let mut focused_summary: Option<(String, Vec<String>)> = None;
+    let sessions = sessions_section(
+        selected_session,
+        selected_chat,
+        provisional,
+        &d,
+        &mut focused_summary,
+        cx,
+    );
+    let plugins = plugins_section(d.plugins, cx);
+    let show_machine_filter = in_overview && d.waiting_count > 0 && waiting::has_remote(cx);
+    let middle = div()
+        .id("rail.scroll")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .gap(space::LG)
+        .when(show_machine_filter, |el| {
+            el.child(machine_filter_section(&d, cx))
+        })
+        .child(sessions)
+        .children(plugins);
+    let bottom = bottom_section(archived, focused_summary, &d, cx);
+
+    div()
+        .id("sessions")
+        .test_support()
+        .size_full()
+        .min_h_0()
+        .child(
+            ui::panel(div(), cx)
+                .flex()
+                .flex_col()
+                .size_full()
+                .min_h_0()
+                .overflow_hidden()
+                .p(space::MD)
+                .gap(space::LG)
+                .child(nav)
+                .child(middle)
+                .child(bottom),
+        )
+        .into_any_element()
+}
+
+fn nav_section(d: &LeftData<'_>, in_overview: bool, repos_active: bool, cx: &App) -> AnyElement {
+    let w = Workspace::get(cx);
     let fold = ui::titled_action(
         ui::icon_button("sessions.fold", Icon::PanelLeft.size(rail::ICON), cx),
         "Hide sessions",
@@ -90,7 +142,7 @@ pub(in crate::shell) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         )
     });
 
-    let nav = div()
+    div()
         .flex()
         .flex_col()
         .flex_none()
@@ -136,8 +188,20 @@ pub(in crate::shell) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
                 d.aria_description(tip.clone())
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             }),
-        );
+        )
+        .into_any_element()
+}
 
+fn sessions_section(
+    selected_session: Option<&str>,
+    selected_chat: Option<&Doc>,
+    provisional: Option<&str>,
+    d: &LeftData<'_>,
+    focused_summary: &mut Option<(String, Vec<String>)>,
+    cx: &App,
+) -> AnyElement {
+    let t = theme(cx);
+    let w = Workspace::get(cx);
     let add_session = ui::titled_action(
         ui::icon_button(
             "sessions.new",
@@ -159,14 +223,13 @@ pub(in crate::shell) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .child(add_session);
 
     let expanded = sessions::expanded(cx);
-    let mut focused_summary: Option<(String, Vec<String>)> = None;
     let main_row = session_row(
         None,
         selected_session,
         selected_chat,
         &expanded,
-        &d,
-        &mut focused_summary,
+        d,
+        focused_summary,
         cx,
     );
     let other_rows: Vec<_> = w
@@ -179,8 +242,8 @@ pub(in crate::shell) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
                 selected_session,
                 selected_chat,
                 &expanded,
-                &d,
-                &mut focused_summary,
+                d,
+                focused_summary,
                 cx,
             )
         })
@@ -194,13 +257,13 @@ pub(in crate::shell) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .flex_col()
         .gap(space::XXS)
         .child(main_row)
-        .when_some(provisional, |list, (name, _)| {
+        .when_some(provisional, |list, name| {
             list.child(
                 div()
                     .id("sessions.provisional")
                     .test_support()
                     .role(Role::ListItem)
-                    .aria_label(name.clone())
+                    .aria_label(name.to_owned())
                     .aria_selected(true)
                     .flex()
                     .w_full()
@@ -213,17 +276,27 @@ pub(in crate::shell) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
                     .shadow(vec![ui::marker(cx)])
                     .text_size(text::body())
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(div().flex_1().min_w_0().truncate().child(name.clone())),
+                    .child(div().flex_1().min_w_0().truncate().child(name.to_owned())),
             )
         })
         .children(other_rows);
 
-    let enabled_plugins: Vec<_> = d
-        .plugins
+    div()
+        .flex()
+        .flex_col()
+        .gap(space::XS)
+        .child(sessions_head)
+        .child(sessions_rows)
+        .into_any_element()
+}
+
+fn plugins_section(plugins: &[Plugin], cx: &App) -> Option<AnyElement> {
+    let t = theme(cx);
+    let enabled_plugins: Vec<_> = plugins
         .iter()
         .filter(|p| p.state == PluginState::On && !p.shadowed && !p.manifest.tabs.is_empty())
         .collect();
-    let plugins_section = (!enabled_plugins.is_empty()).then(|| {
+    (!enabled_plugins.is_empty()).then(|| {
         div()
             .id("rail.plugins")
             .test_support()
@@ -256,84 +329,97 @@ pub(in crate::shell) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
                     .child(Icon::Gear.size(control::ICON))
                     .child(div().flex_1().min_w_0().truncate().child("Manage plugins…")),
             )
-    });
+            .into_any_element()
+    })
+}
 
-    let middle = div()
-        .id("rail.scroll")
+fn machine_filter_section(d: &LeftData<'_>, cx: &App) -> AnyElement {
+    let t = theme(cx);
+    let selected = &d.overview.read(cx).machine_filter;
+    div()
         .flex()
         .flex_col()
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .gap(space::LG)
-        .when(
-            in_overview && d.waiting_count > 0 && waiting::has_remote(cx),
-            |d_middle| {
-                let selected = &d.overview.read(cx).machine_filter;
-                d_middle.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(space::XXS)
-                        .child(
-                            div()
-                                .px(space::MD)
-                                .child(section_label("Filter by machine", cx)),
-                        )
-                        .children(
-                            waiting::machine_filters(d.waiting, cx)
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, row)| {
-                                    let count = row.count
-                                        + d.attention
-                                            .iter()
-                                            .filter(|r| {
-                                                row.machine
-                                                    .as_ref()
-                                                    .is_none_or(|m| *m == r.scope.machine)
-                                            })
-                                            .count();
-                                    let active = selected == &row.machine;
-                                    let state = d.overview.clone();
-                                    ui::pressable(("needs.filter", i))
-                                        .test_support()
-                                        .role(Role::Button)
-                                        .aria_label(row.label.clone())
-                                        .aria_selected(active)
-                                        .h(rail::row())
-                                        .px(space::MD)
-                                        .gap(space::SM)
-                                        .rounded(radius::ITEM)
-                                        .text_size(text::small())
-                                        .hover(|s| s.bg(t.hover))
-                                        .when(active, |s| {
-                                            s.bg(t.active_bg).shadow(vec![ui::marker(cx)])
-                                        })
-                                        .children(row.signal.map(|s| ui::signal_dot(s, cx)))
-                                        .child(div().flex_1().min_w_0().truncate().child(row.label))
-                                        .child(div().text_color(t.muted).child(count.to_string()))
-                                        .on_hint_click(move |_, _, cx| {
-                                            state.update(cx, |s, cx| {
-                                                s.machine_filter = row.machine.clone();
-                                                cx.notify();
-                                            });
-                                        })
-                                }),
-                        ),
-                )
-            },
-        )
+        .gap(space::XXS)
         .child(
             div()
-                .flex()
-                .flex_col()
-                .gap(space::XS)
-                .child(sessions_head)
-                .child(sessions_rows),
+                .px(space::MD)
+                .child(section_label("Filter by machine", cx)),
         )
-        .children(plugins_section);
+        .children(
+            waiting::machine_filters(d.waiting, cx)
+                .into_iter()
+                .enumerate()
+                .map(|(i, row)| {
+                    let count = row.count
+                        + d.attention
+                            .iter()
+                            .filter(|r| row.machine.as_ref().is_none_or(|m| *m == r.scope.machine))
+                            .count();
+                    let active = selected == &row.machine;
+                    let state = d.overview.clone();
+                    ui::pressable(("needs.filter", i))
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label(row.label.clone())
+                        .aria_selected(active)
+                        .h(rail::row())
+                        .px(space::MD)
+                        .gap(space::SM)
+                        .rounded(radius::ITEM)
+                        .text_size(text::small())
+                        .hover(|s| s.bg(t.hover))
+                        .when(active, |s| s.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
+                        .children(row.signal.map(|s| ui::signal_dot(s, cx)))
+                        .child(div().flex_1().min_w_0().truncate().child(row.label))
+                        .child(div().text_color(t.muted).child(count.to_string()))
+                        .on_hint_click(move |_, _, cx| {
+                            state.update(cx, |s, cx| {
+                                s.machine_filter = row.machine.clone();
+                                cx.notify();
+                            });
+                        })
+                }),
+        )
+        .into_any_element()
+}
 
+fn quota_section(quota: Option<&Snapshot>, cx: &App) -> Option<AnyElement> {
+    let t = theme(cx);
+    let quota_rows: Vec<_> = quota
+        .into_iter()
+        .flat_map(|snapshot| {
+            QUOTA_PROVIDERS
+                .into_iter()
+                .filter(|provider| {
+                    kernel::session::limits::supported(
+                        provider,
+                        Workspace::get(cx).scope().id(),
+                        cx,
+                    )
+                })
+                .filter_map(|provider| {
+                    util::quota_summary(provider, snapshot.current(provider.id), cx).map(|row| {
+                        row.role(Role::Button)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(t.hover))
+                            .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "panel.usage"))
+                    })
+                })
+        })
+        .collect();
+    (!quota_rows.is_empty()).then(|| {
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::XXS)
+            .children(quota_rows)
+            .into_any_element()
+    })
+}
+
+fn footer_bar(archived: bool, narrow: bool, has_divider: bool, cx: &App) -> AnyElement {
+    let t = theme(cx);
+    let w = Workspace::get(cx);
     let archive_count = dock::archived_tabs(cx).len()
         + w.sessions().iter().filter(|s| s.archived.is_some()).count();
     let archive_label = if archive_count > 0 {
@@ -383,36 +469,34 @@ pub(in crate::shell) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .hover(|s| s.bg(t.hover).text_color(t.fg))
         .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "app.settings"))
         .child("Settings")
-        .when(!d.narrow && !settings_chord.is_empty(), |b| {
+        .when(!narrow && !settings_chord.is_empty(), |b| {
             b.child(ui::kbd(settings_chord, cx))
         })
         .child(ui::anchor("rail.settings"));
 
-    let quota_rows: Vec<_> = d
-        .quota
-        .into_iter()
-        .flat_map(|snapshot| {
-            QUOTA_PROVIDERS
-                .into_iter()
-                .filter(|provider| {
-                    kernel::session::limits::supported(
-                        provider,
-                        Workspace::get(cx).scope().id(),
-                        cx,
-                    )
-                })
-                .filter_map(|provider| {
-                    util::quota_summary(provider, snapshot.current(provider.id), cx).map(|row| {
-                        row.role(Role::Button)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(t.hover))
-                            .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "panel.usage"))
-                    })
-                })
-        })
-        .collect();
-    let quota = (!quota_rows.is_empty())
-        .then(|| div().flex().flex_col().gap(space::XXS).children(quota_rows));
+    div()
+        .flex()
+        .flex_none()
+        .min_w_0()
+        .overflow_hidden()
+        .items_center()
+        .justify_between()
+        .gap(space::XS)
+        .pt(space::SM)
+        .when(has_divider, |f| f.border_t_1().border_color(t.line))
+        .child(archive_btn)
+        .child(settings_btn)
+        .into_any_element()
+}
+
+fn bottom_section(
+    archived: bool,
+    focused_summary: Option<(String, Vec<String>)>,
+    d: &LeftData<'_>,
+    cx: &App,
+) -> AnyElement {
+    let t = theme(cx);
+    let quota = quota_section(d.quota, cx);
     let keyboard_summary = focused_summary.map(|(id, lines)| {
         div()
             .id(SharedString::from(format!("sessions.row.{id}.summary")))
@@ -432,22 +516,14 @@ pub(in crate::shell) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
                     .map(|line| div().w_full().min_w_0().truncate().child(line)),
             )
     });
-    let footer = div()
-        .flex()
-        .flex_none()
-        .min_w_0()
-        .overflow_hidden()
-        .items_center()
-        .justify_between()
-        .gap(space::XS)
-        .pt(space::SM)
-        .when(quota.is_some() || keyboard_summary.is_some(), |f| {
-            f.border_t_1().border_color(t.line)
-        })
-        .child(archive_btn)
-        .child(settings_btn);
+    let footer = footer_bar(
+        archived,
+        d.narrow,
+        quota.is_some() || keyboard_summary.is_some(),
+        cx,
+    );
 
-    let bottom = div()
+    div()
         .id("rail.quota")
         .test_support()
         .relative()
@@ -461,25 +537,6 @@ pub(in crate::shell) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .children(keyboard_summary)
         .children(quota)
         .child(footer)
-        .child(ui::anchor("rail.quota"));
-
-    div()
-        .id("sessions")
-        .test_support()
-        .size_full()
-        .min_h_0()
-        .child(
-            ui::panel(div(), cx)
-                .flex()
-                .flex_col()
-                .size_full()
-                .min_h_0()
-                .overflow_hidden()
-                .p(space::MD)
-                .gap(space::LG)
-                .child(nav)
-                .child(middle)
-                .child(bottom),
-        )
+        .child(ui::anchor("rail.quota"))
         .into_any_element()
 }
