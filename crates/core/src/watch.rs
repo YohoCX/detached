@@ -216,24 +216,20 @@ impl Inner {
     }
 
     fn walk(&self) {
-        let roots: Vec<_> = self
-            .state
-            .lock()
-            .unwrap()
-            .current
-            .iter()
-            .map(|c| c.root.clone())
-            .collect();
+        let state = self.state.lock().unwrap();
+        let roots: Vec<_> = state.current.iter().map(|c| c.root.clone()).collect();
+        // Windows' watched repo folders already cover the worktrees inside them.
+        let covering: Vec<_> = roots.iter().chain(state.git.keys()).cloned().collect();
+        drop(state);
         let mut want = Watches::new();
         if cfg!(target_os = "linux") {
             for root in roots {
                 want.extend(work(&root, &want));
             }
-        } else if cfg!(target_os = "macos") {
-            for root in &roots {
-                let covered = roots.iter().any(|r| root != r && root.starts_with(r));
-                if !covered {
-                    want.insert(root.clone(), RecursiveMode::Recursive);
+        } else {
+            for root in roots {
+                if !covering.iter().any(|r| *r != root && root.starts_with(r)) {
+                    want.insert(root, RecursiveMode::Recursive);
                 }
             }
         }

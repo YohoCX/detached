@@ -5734,15 +5734,17 @@ fn an_agent_s_council_asks_first_and_starts_declines_or_stops_asking(cx: &mut Te
     wait_for_item(cx, r#""run":"dialectic-"#);
     assert!(items(cx)[i].ends_with("started"));
     idle(cx);
-    let setting = |cx: &mut TestApp| cx.settings(|s| s.block::<Config>(BLOCK).unwrap().council);
+    let setting =
+        |cx: &mut VisualTestContext| cx.settings(|s| s.block::<Config>(BLOCK).unwrap().council);
     assert_eq!(setting(cx), CouncilStart::Ask);
 
     // Another question each time: a repeat of a started one reuses its run.
     say(cx, &format!("act {}", COUNCIL.replace("Why?", "Why not?")));
     let i = index_of(cx, "waiting");
     cx.click(("chat.council.always", i));
-    wait_until(cx, council_shown);
-    assert_eq!(setting(cx), CouncilStart::Free);
+    wait_until(cx, |cx| {
+        council_shown(cx) && setting(cx) == CouncilStart::Free
+    });
     back_to_the_chat(cx);
     idle(cx);
     say(cx, &format!("act {}", COUNCIL.replace("Why?", "How?")));
