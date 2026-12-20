@@ -5,13 +5,13 @@ use std::collections::HashSet;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    AnyElement, App, AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, div, prelude::FluentBuilder, relative,
 };
 
 use crate::sessions;
-use crate::shell::data::{self, MissionCard, MissionPeekData};
+use crate::shell::data::{self, MissionCard, MissionPeekData, MissionPeekRepo, MissionPeekTurn};
 use crate::shell::rails::section_label;
 use ui::key_hints::HintClick;
 use ui::overlay::{Kind, Layer, size};
@@ -19,6 +19,8 @@ use ui::theme::{control, mono, room, segment};
 use ui::{self, Icon, radius, space, text, theme};
 
 pub(crate) const ID: &str = "popup.missionPeek";
+
+const REPO_COL_WEIGHTS: [f32; 3] = [1.2, 1.0, 1.8];
 
 pub(crate) struct MissionPeek {
     session_id: String,
@@ -248,112 +250,14 @@ impl MissionPeek {
             })
             .into_any_element()
     }
-}
 
-impl Render for MissionPeek {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
-        let Some((_, _, peek)) = self.snapshot(window, cx) else {
-            return ui::placeholder("No missions available.", cx).into_any_element();
-        };
-
-        let summary_card = ui::card(div(), cx)
-            .flex()
-            .flex_col()
-            .gap(space::SM)
-            .px(space::LG)
-            .py(space::MD)
-            .child(section_label("Session summary", cx))
-            .child(
-                div()
-                    .text_size(text::body())
-                    .text_color(t.fg)
-                    .child(peek.summary),
-            )
-            .child(
-                ui::card_inset(div(), cx)
-                    .id("mission.peek.gate")
-                    .test_support()
-                    .aria_label(peek.gate.clone())
-                    .px(space::MD)
-                    .py(space::SM)
-                    .font_family(mono(cx))
-                    .text_size(text::label())
-                    .text_color(t.fg)
-                    .child(peek.gate),
-            )
-            .child(
-                div()
-                    .text_size(text::label())
-                    .text_color(t.muted)
-                    .child(format!("Council: {}", peek.council)),
-            );
-
-        let turns_section = (!peek.turns.is_empty()).then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(space::SM)
-                .child(section_label("Recent turns", cx))
-                .children(peek.turns.iter().enumerate().map(|(i, turn)| {
-                    ui::card(div(), cx)
-                        .id(("mission.peek.turn", i))
-                        .test_support()
-                        .aria_label(turn.stat.clone())
-                        .flex()
-                        .flex_col()
-                        .gap(space::XS)
-                        .px(space::LG)
-                        .py(space::MD)
-                        .child(
-                            div()
-                                .flex()
-                                .min_w_0()
-                                .items_center()
-                                .justify_between()
-                                .gap(space::MD)
-                                .child(
-                                    div()
-                                        .id(("mission.peek.turn.who", i))
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(text::small())
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(t.fg)
-                                        .tooltip({
-                                            let tip = turn.who.clone();
-                                            move |w, cx| Tooltip::new(tip.clone()).build(w, cx)
-                                        })
-                                        .child(turn.who.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .id(("mission.peek.turn.stat", i))
-                                        .min_w_0()
-                                        .max_w(relative(0.5))
-                                        .truncate()
-                                        .font_family(mono(cx))
-                                        .text_size(text::label())
-                                        .text_color(t.muted)
-                                        .tooltip({
-                                            let tip = turn.stat.clone();
-                                            move |w, cx| Tooltip::new(tip.clone()).build(w, cx)
-                                        })
-                                        .child(turn.stat.clone()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_size(text::small())
-                                .text_color(t.muted)
-                                .child(turn.text.clone()),
-                        )
-                }))
-        });
-
-        let repos_section = (!peek.repos.is_empty()).then(|| {
-            const COL_WEIGHTS: [f32; 3] = [1.2, 1.0, 1.8];
+    fn repos_section(
+        &self,
+        repos: &[MissionPeekRepo],
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        (!repos.is_empty()).then(|| {
+            let t = theme(cx);
             div()
                 .flex()
                 .flex_col()
@@ -375,7 +279,7 @@ impl Render for MissionPeek {
                                 .children(
                                     ["Repository", "Branch", "Status"]
                                         .into_iter()
-                                        .zip(COL_WEIGHTS)
+                                        .zip(REPO_COL_WEIGHTS)
                                         .map(|(h, w)| {
                                             div()
                                                 .flex_1()
@@ -386,137 +290,100 @@ impl Render for MissionPeek {
                                         }),
                                 ),
                         )
-                        .children(peek.repos.iter().enumerate().map(|(i, r)| {
-                            let has_files = !r.files.is_empty();
-                            let expanded = has_files && self.expanded_repos.contains(&r.name);
-                            let files_line = has_files.then(|| {
-                                let shown: Vec<&str> =
-                                    r.files.iter().take(6).map(String::as_str).collect();
-                                let extra = r.files.len().saturating_sub(shown.len());
-                                let mut text = shown.join(" · ");
-                                if extra > 0 {
-                                    text.push_str(&format!(" · +{extra} more"));
-                                }
-                                text
-                            });
-                            let mut tip = format!("{} ({})\n{}", r.name, r.branch, r.status);
-                            if let Some(files) = &files_line {
-                                tip.push_str(&format!("\nFiles: {files}"));
-                            }
-                            let repo_key = r.name.clone();
-                            let row = div()
-                                .id(("mission.peek.repo", i))
-                                .test_support()
-                                .aria_label(format!("{} · {} · {}", r.name, r.branch, r.status))
-                                .aria_description(tip.clone())
-                                .flex()
-                                .items_center()
-                                .gap(space::MD)
-                                .h(room::row())
-                                .border_t_1()
-                                .border_color(t.line)
-                                .when(has_files, |d| {
-                                    d.role(Role::Button)
-                                        .tab_index(0)
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(t.hover))
-                                        .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
-                                        .on_hint_click(cx.listener(move |this, _, _, cx| {
-                                            if !this.expanded_repos.remove(&repo_key) {
-                                                this.expanded_repos.insert(repo_key.clone());
-                                            }
-                                            cx.notify();
-                                        }))
-                                })
-                                .tooltip(ui::tooltip::for_text(tip))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_1()
-                                        .flex_grow(COL_WEIGHTS[0])
-                                        .min_w_0()
-                                        .items_center()
-                                        .gap(space::XS)
-                                        .when(has_files, |d| {
-                                            d.child(
-                                                div().flex_none().text_color(t.muted).child(
-                                                    if expanded {
-                                                        Icon::Down
-                                                    } else {
-                                                        Icon::Chevron
-                                                    }
-                                                    .size(control::CHEVRON),
-                                                ),
-                                            )
-                                        })
-                                        .child(
-                                            div()
-                                                .id(("mission.peek.repo.name", i))
-                                                .min_w_0()
-                                                .truncate()
-                                                .font_family(mono(cx))
-                                                .text_size(text::small())
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(t.fg)
-                                                .child(r.name.clone()),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .id(("mission.peek.repo.branch", i))
-                                        .flex_1()
-                                        .flex_grow(COL_WEIGHTS[1])
-                                        .min_w_0()
-                                        .truncate()
-                                        .font_family(mono(cx))
-                                        .text_size(text::label())
-                                        .text_color(t.muted)
-                                        .child(r.branch.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .flex_grow(COL_WEIGHTS[2])
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(text::small())
-                                        .text_color(t.muted)
-                                        .child(r.status.clone()),
-                                );
-                            div().flex().flex_col().child(row).when(expanded, |d| {
-                                d.when_some(files_line, |d, line| {
-                                    d.child(
-                                        div()
-                                            .id(("mission.peek.repo.files", i))
-                                            .test_support()
-                                            .aria_label(line.clone())
-                                            .pl(space::XL)
-                                            .pb(space::SM)
-                                            .font_family(mono(cx))
-                                            .text_size(text::label())
-                                            .text_color(t.muted)
-                                            .child(line),
-                                    )
-                                })
-                            })
-                        })),
+                        .children(
+                            repos
+                                .iter()
+                                .enumerate()
+                                .map(|(i, r)| self.repo_row(i, r, cx)),
+                        ),
                 )
-        });
+        })
+    }
 
-        let body = div()
-            .id("mission.peek.scroll")
+    fn repo_row(
+        &self,
+        i: usize,
+        r: &MissionPeekRepo,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = theme(cx);
+        let has_files = !r.files.is_empty();
+        let expanded = has_files && self.expanded_repos.contains(&r.name);
+        let files_line = repo_files_summary(&r.files);
+        let mut tip = format!("{} ({})\n{}", r.name, r.branch, r.status);
+        if let Some(files) = &files_line {
+            tip.push_str(&format!("\nFiles: {files}"));
+        }
+        let repo_key = r.name.clone();
+        let row = div()
+            .id(("mission.peek.repo", i))
+            .test_support()
+            .aria_label(format!("{} · {} · {}", r.name, r.branch, r.status))
+            .aria_description(tip.clone())
             .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .p(space::XL)
-            .gap(space::LG)
-            .child(summary_card)
-            .children(turns_section)
-            .children(repos_section);
+            .items_center()
+            .gap(space::MD)
+            .h(room::row())
+            .border_t_1()
+            .border_color(t.line)
+            .when(has_files, |d| {
+                d.role(Role::Button)
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.hover))
+                    .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
+                    .on_hint_click(cx.listener(move |this, _, _, cx| {
+                        if !this.expanded_repos.remove(&repo_key) {
+                            this.expanded_repos.insert(repo_key.clone());
+                        }
+                        cx.notify();
+                    }))
+            })
+            .tooltip(ui::tooltip::for_text(tip))
+            .child(repo_name_cell(i, r.name.clone(), has_files, expanded, cx))
+            .child(
+                div()
+                    .id(("mission.peek.repo.branch", i))
+                    .flex_1()
+                    .flex_grow(REPO_COL_WEIGHTS[1])
+                    .min_w_0()
+                    .truncate()
+                    .font_family(mono(cx))
+                    .text_size(text::label())
+                    .text_color(t.muted)
+                    .child(r.branch.clone()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .flex_grow(REPO_COL_WEIGHTS[2])
+                    .min_w_0()
+                    .truncate()
+                    .text_size(text::small())
+                    .text_color(t.muted)
+                    .child(r.status.clone()),
+            );
+        div().flex().flex_col().child(row).when(expanded, |d| {
+            d.when_some(files_line, |d, line| {
+                d.child(
+                    div()
+                        .id(("mission.peek.repo.files", i))
+                        .test_support()
+                        .aria_label(line.clone())
+                        .pl(space::XL)
+                        .pb(space::SM)
+                        .font_family(mono(cx))
+                        .text_size(text::label())
+                        .text_color(t.muted)
+                        .child(line),
+                )
+            })
+        })
+    }
 
-        let footer = div()
+    fn footer(&self, primary_label: String, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let t = theme(cx);
+        div()
             .flex()
             .flex_none()
             .flex_wrap()
@@ -566,19 +433,190 @@ impl Render for MissionPeek {
                     .child(
                         ui::primary_button(
                             "mission.peek.accept",
-                            SharedString::from(peek.primary_label.clone()),
+                            SharedString::from(primary_label.clone()),
                             cx,
                         )
                         .test_support()
                         .role(Role::Button)
-                        .aria_label(peek.primary_label)
+                        .aria_label(primary_label)
                         .h(segment::height())
                         .px(space::LG)
                         .gap(space::XS)
                         .on_hint_click(cx.listener(|this, _, w, cx| this.accept(w, cx)))
                         .child(kbd_on_primary("A", cx)),
                     ),
-            );
+            )
+    }
+}
+
+fn summary_card(
+    summary: String,
+    gate: String,
+    council: String,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let t = theme(cx);
+    ui::card(div(), cx)
+        .flex()
+        .flex_col()
+        .gap(space::SM)
+        .px(space::LG)
+        .py(space::MD)
+        .child(section_label("Session summary", cx))
+        .child(
+            div()
+                .text_size(text::body())
+                .text_color(t.fg)
+                .child(summary),
+        )
+        .child(
+            ui::card_inset(div(), cx)
+                .id("mission.peek.gate")
+                .test_support()
+                .aria_label(gate.clone())
+                .px(space::MD)
+                .py(space::SM)
+                .font_family(mono(cx))
+                .text_size(text::label())
+                .text_color(t.fg)
+                .child(gate),
+        )
+        .child(
+            div()
+                .text_size(text::label())
+                .text_color(t.muted)
+                .child(format!("Council: {council}")),
+        )
+}
+
+fn turns_section(turns: &[MissionPeekTurn], cx: &App) -> Option<impl IntoElement + use<>> {
+    (!turns.is_empty()).then(|| {
+        let t = theme(cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::SM)
+            .child(section_label("Recent turns", cx))
+            .children(turns.iter().enumerate().map(|(i, turn)| {
+                ui::card(div(), cx)
+                    .id(("mission.peek.turn", i))
+                    .test_support()
+                    .aria_label(turn.stat.clone())
+                    .flex()
+                    .flex_col()
+                    .gap(space::XS)
+                    .px(space::LG)
+                    .py(space::MD)
+                    .child(
+                        div()
+                            .flex()
+                            .min_w_0()
+                            .items_center()
+                            .justify_between()
+                            .gap(space::MD)
+                            .child(
+                                div()
+                                    .id(("mission.peek.turn.who", i))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(text::small())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.fg)
+                                    .tooltip({
+                                        let tip = turn.who.clone();
+                                        move |w, cx| Tooltip::new(tip.clone()).build(w, cx)
+                                    })
+                                    .child(turn.who.clone()),
+                            )
+                            .child(
+                                div()
+                                    .id(("mission.peek.turn.stat", i))
+                                    .min_w_0()
+                                    .max_w(relative(0.5))
+                                    .truncate()
+                                    .font_family(mono(cx))
+                                    .text_size(text::label())
+                                    .text_color(t.muted)
+                                    .tooltip({
+                                        let tip = turn.stat.clone();
+                                        move |w, cx| Tooltip::new(tip.clone()).build(w, cx)
+                                    })
+                                    .child(turn.stat.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(text::small())
+                            .text_color(t.muted)
+                            .child(turn.text.clone()),
+                    )
+            }))
+    })
+}
+
+fn repo_files_summary(files: &[String]) -> Option<String> {
+    if files.is_empty() {
+        return None;
+    }
+    let shown: Vec<&str> = files.iter().take(6).map(String::as_str).collect();
+    let extra = files.len().saturating_sub(shown.len());
+    let mut text = shown.join(" · ");
+    if extra > 0 {
+        text.push_str(&format!(" · +{extra} more"));
+    }
+    Some(text)
+}
+
+fn repo_name_cell(i: usize, name: String, has_files: bool, expanded: bool, cx: &App) -> Div {
+    let t = theme(cx);
+    div()
+        .flex()
+        .flex_1()
+        .flex_grow(REPO_COL_WEIGHTS[0])
+        .min_w_0()
+        .items_center()
+        .gap(space::XS)
+        .when(has_files, |d| {
+            d.child(
+                div().flex_none().text_color(t.muted).child(
+                    if expanded { Icon::Down } else { Icon::Chevron }.size(control::CHEVRON),
+                ),
+            )
+        })
+        .child(
+            div()
+                .id(("mission.peek.repo.name", i))
+                .min_w_0()
+                .truncate()
+                .font_family(mono(cx))
+                .text_size(text::small())
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.fg)
+                .child(name),
+        )
+}
+
+impl Render for MissionPeek {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some((_, _, peek)) = self.snapshot(window, cx) else {
+            return ui::placeholder("No missions available.", cx).into_any_element();
+        };
+
+        let body = div()
+            .id("mission.peek.scroll")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p(space::XL)
+            .gap(space::LG)
+            .child(summary_card(peek.summary, peek.gate, peek.council, cx))
+            .children(turns_section(&peek.turns, cx))
+            .children(self.repos_section(&peek.repos, cx));
+
+        let footer = self.footer(peek.primary_label, cx);
 
         div()
             .id("mission.peek")
