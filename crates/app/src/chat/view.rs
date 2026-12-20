@@ -127,15 +127,7 @@ impl ChatView {
             .detach();
         }
         let Composer { draft, outgoing } = if local {
-            let prompt = super::session::returned(&session, cx).unwrap_or_default();
-            Composer {
-                draft: Draft {
-                    text: prompt.text,
-                    attached: prompt.parts.into_iter().map(Attached::restored).collect(),
-                    ..Draft::default()
-                },
-                outgoing: Vec::new(),
-            }
+            restored(&session, cx)
         } else {
             let chat = session.read(cx);
             let key = (chat.scope().clone(), chat.id().to_owned());
@@ -143,17 +135,7 @@ impl ChatView {
                 .default_global::<HostDrafts>()
                 .0
                 .remove(&key)
-                .unwrap_or_else(|| {
-                    let prompt = super::session::returned(&session, cx).unwrap_or_default();
-                    Composer {
-                        draft: Draft {
-                            text: prompt.text,
-                            attached: prompt.parts.into_iter().map(Attached::restored).collect(),
-                            ..Draft::default()
-                        },
-                        outgoing: Vec::new(),
-                    }
-                });
+                .unwrap_or_else(|| restored(&session, cx));
             cx.on_release(move |view: &mut Self, cx| {
                 let draft = view.take_draft(cx);
                 if !draft.is_empty() || !view.outgoing.is_empty() {
@@ -776,4 +758,17 @@ fn unavailable(cx: &App) -> Div {
         .text_color(theme(cx).muted)
         .p(space::LG)
         .child("Chat unavailable")
+}
+
+/// The composer refilled with the prompt the chat handed back, if any.
+fn restored(session: &Entity<Chat>, cx: &mut App) -> Composer {
+    let prompt = super::session::returned(session, cx).unwrap_or_default();
+    Composer {
+        draft: Draft {
+            text: prompt.text,
+            attached: prompt.parts.into_iter().map(Attached::restored).collect(),
+            ..Draft::default()
+        },
+        outgoing: Vec::new(),
+    }
 }

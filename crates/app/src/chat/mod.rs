@@ -114,41 +114,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         }
     })
     .detach();
-    cx.on_system_notification_response(|r, cx| {
-        if crate::shell::popups::waiting_hud::notification_response(&r.tag, cx) {
-            return;
-        }
-        let Some(target) = r
-            .tag
-            .strip_prefix("chat:")
-            .or_else(|| r.tag.strip_prefix("waiting-chat:"))
-        else {
-            return;
-        };
-        let Ok((host, id)) = serde_json::from_str::<(Option<String>, String)>(target) else {
-            return;
-        };
-        let shown = crate::owner::show(crate::owner::current_display(), cx);
-        kernel::spawn(cx, async move |cx| {
-            let result = shown.await;
-            cx.update(|cx| {
-                if let Err(err) = result {
-                    say(err, cx);
-                    return;
-                }
-                let chat = match host {
-                    Some(host) => model::by_host_id(&host, &id, cx),
-                    None => model::locals(cx)
-                        .find(|chat| chat.read(cx).id() == id)
-                        .cloned(),
-                };
-                if let Some(chat) = chat {
-                    show_chat(&chat, cx);
-                }
-            });
-        })
-        .detach();
-    });
+    cx.on_system_notification_response(notification_response);
     vec![
         actions::register(
             cx,
@@ -186,4 +152,41 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             },
         ),
     ]
+}
+
+/// Shows the chat a clicked system notification names.
+fn notification_response(r: gpui_kit::SystemNotificationResponse, cx: &mut App) {
+    if crate::shell::popups::waiting_hud::notification_response(&r.tag, cx) {
+        return;
+    }
+    let Some(target) = r
+        .tag
+        .strip_prefix("chat:")
+        .or_else(|| r.tag.strip_prefix("waiting-chat:"))
+    else {
+        return;
+    };
+    let Ok((host, id)) = serde_json::from_str::<(Option<String>, String)>(target) else {
+        return;
+    };
+    let shown = crate::owner::show(crate::owner::current_display(), cx);
+    kernel::spawn(cx, async move |cx| {
+        let result = shown.await;
+        cx.update(|cx| {
+            if let Err(err) = result {
+                say(err, cx);
+                return;
+            }
+            let chat = match host {
+                Some(host) => model::by_host_id(&host, &id, cx),
+                None => model::locals(cx)
+                    .find(|chat| chat.read(cx).id() == id)
+                    .cloned(),
+            };
+            if let Some(chat) = chat {
+                show_chat(&chat, cx);
+            }
+        });
+    })
+    .detach();
 }
