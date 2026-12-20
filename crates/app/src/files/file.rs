@@ -436,7 +436,15 @@ impl Render for FileView {
                     )
                     .when(self.is_markdown(), |h| {
                         let this = cx.weak_entity();
-                        h.child(viewer::markdown_toggle(
+                        h.when(editable, |h| {
+                            h.child(super::council::plan_button(
+                                &self.scope,
+                                &l.repo,
+                                &l.path,
+                                cx,
+                            ))
+                        })
+                        .child(viewer::markdown_toggle(
                             self.preview.is_some(),
                             move |on, window, cx| {
                                 this.update(cx, |v, cx| v.toggle(on, window, cx)).ok();

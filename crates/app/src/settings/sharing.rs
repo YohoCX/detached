@@ -322,29 +322,29 @@ impl Page {
 
     fn mark(
         &self,
-        target: (&str, bool),
+        target: (&str, Option<&str>),
         p: &Council,
         remotes: &[String],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let (name, workspace) = target;
-        let label = if workspace {
-            format!("Workspace {name}")
-        } else {
-            "This repo".into()
+        let (key, ws_name) = target;
+        let label = match ws_name {
+            Some(name) => format!("Workspace {name}"),
+            None => "This repo".into(),
         };
-        let marks = if workspace { &p.workspaces } else { &p.repos };
-        let mark = marks.iter().find(|m| m.name == name);
-        let target = if workspace {
-            TrustTarget::Workspace(name.into())
-        } else {
-            TrustTarget::Repo(name.into())
+        let mark = match ws_name {
+            Some(name) => p.workspace_mark(key, name),
+            None => p.repos.iter().find(|m| m.name == key),
         };
-        let id = if workspace {
-            format!("workspace.{name}")
+        let target = if ws_name.is_some() {
+            TrustTarget::Workspace(key.into())
         } else {
-            "repo".into()
+            TrustTarget::Repo(key.into())
+        };
+        let id = match ws_name {
+            Some(name) => format!("workspace.{name}"),
+            None => "repo".into(),
         };
         let id = |suffix: &str| SharedString::from(format!("sharing.marks.{id}{suffix}"));
         let trusted = mark.is_some();
@@ -411,7 +411,7 @@ impl Page {
         )
         .test_support();
         let forks = ui::page::toggle_when(
-            if workspace {
+            if ws_name.is_some() {
                 id(".forks")
             } else {
                 "sharing.marks.forks".into()
@@ -471,11 +471,11 @@ impl Page {
                     .any(|f| std::path::Path::new(repo).starts_with(f))
                     && !w.excluded_repos.contains(repo)
             })
-            .map(|w| w.name.clone())
+            .map(|w| (w.id.clone(), w.name.clone()))
             .collect();
-        let mut rows = vec![self.mark((repo, false), p, remotes, window, cx)];
-        for name in &workspaces {
-            rows.push(self.mark((name, true), p, remotes, window, cx));
+        let mut rows = vec![self.mark((repo, None), p, remotes, window, cx)];
+        for (id, name) in &workspaces {
+            rows.push(self.mark((id, Some(name)), p, remotes, window, cx));
         }
         for b in p.branches.iter().filter(|b| b.repo == *repo) {
             let (repo, branch) = (b.repo.clone(), b.branch.clone());

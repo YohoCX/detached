@@ -13,6 +13,7 @@ use super::record::{Of, Subject};
 use crate::env::Env;
 use crate::error::Result;
 use crate::git::runner::{self, Kind, Opts, out};
+use crate::settings::Workspace;
 use crate::state::AppState;
 
 /// The settings block.
@@ -21,7 +22,7 @@ pub const BLOCK: &str = "council";
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Council {
-    /// Workspaces marked trusted, by name.
+    /// Workspaces marked trusted, by workspace id (migrated from name).
     pub workspaces: Vec<Mark>,
     /// Repos marked trusted, by path.
     pub repos: Vec<Mark>,
@@ -74,13 +75,92 @@ pub struct Branch {
     pub other: BTreeMap<String, Value>,
 }
 
+impl Council {
+    pub fn workspace_mark(&self, id: &str, name: &str) -> Option<&Mark> {
+        self.workspaces
+            .iter()
+            .find(|m| !id.is_empty() && m.name == id)
+            .or_else(|| self.workspaces.iter().find(|m| m.name == name))
+    }
+}
+
+fn migrate_key<'a>(workspaces: &'a [Workspace], key: &str) -> Option<&'a str> {
+    if workspaces.iter().any(|w| !w.id.is_empty() && w.id == key) {
+        return None;
+    }
+    workspaces
+        .iter()
+        .find(|w| !w.id.is_empty() && w.name == key)
+        .map(|w| w.id.as_str())
+}
+
+fn migrate_list(workspaces: &[Workspace], marks: &mut Vec<Mark>) -> bool {
+    let mut changed = false;
+    let mut seen: Vec<String> = marks
+        .iter()
+        .filter(|m| {
+            workspaces
+                .iter()
+                .any(|w| !w.id.is_empty() && w.id == m.name)
+        })
+        .map(|m| m.name.clone())
+        .collect();
+    marks.retain_mut(|m| {
+        let Some(id) = migrate_key(workspaces, &m.name) else {
+            return true;
+        };
+        changed = true;
+        if seen.iter().any(|s| s == id) {
+            return false;
+        }
+        seen.push(id.into());
+        m.name = id.into();
+        true
+    });
+    changed
+}
+
+/// Rewrites legacy workspace-name trust marks to workspace IDs once.
+pub fn migrate_workspaces(core: &AppState) -> Result<bool> {
+    let settings = core.get_settings();
+    let Some(council) = settings.block::<Council>(BLOCK) else {
+        return Ok(false);
+    };
+    if !council
+        .workspaces
+        .iter()
+        .any(|m| migrate_key(&settings.workspaces, &m.name).is_some())
+    {
+        return Ok(false);
+    }
+    let mut changed = false;
+    core.update(|s| {
+        if let Some(mut council) = s.block::<Council>(BLOCK)
+            && migrate_list(&s.workspaces, &mut council.workspaces)
+        {
+            s.other.insert(BLOCK.into(), serde_json::to_value(council)?);
+            changed = true;
+        }
+        Ok(())
+    })?;
+    Ok(changed)
+}
+
 pub fn load(core: &AppState) -> Council {
+    let _ = migrate_workspaces(core);
     core.get_settings().block(BLOCK).unwrap_or_default()
 }
 
 /// Changes the marks and limits in settings.json.
 pub fn change(core: &AppState, f: impl FnOnce(&mut Council)) -> Result<()> {
-    core.change_block(BLOCK, f).map(drop)
+    core.update(|s| {
+        let mut block: Council = s.block(BLOCK).unwrap_or_default();
+        migrate_list(&s.workspaces, &mut block.workspaces);
+        f(&mut block);
+        s.other.insert(BLOCK.into(), serde_json::to_value(block)?);
+        Ok(())
+    })
+    .map(drop)
 }
 
 /// Marks `repo` trusted as a whole unless a repo or workspace mark already covers it, whose remote
@@ -142,9 +222,11 @@ fn whole<'a>(core: &AppState, p: &'a Council, repo: &str) -> Option<(&'a Mark, S
         w.folders.iter().any(|f| path.starts_with(repo_path(f)))
             && !w.excluded_repos.iter().any(|r| repo_path(r) == path)
     });
-    ws.filter_map(|w| p.workspaces.iter().find(|m| m.name == w.name))
-        .map(|m| (m, format!("trusted by workspace {}", m.name)))
-        .next()
+    ws.filter_map(|w| {
+        p.workspace_mark(&w.id, &w.name)
+            .map(|m| (m, format!("trusted by workspace {}", w.name)))
+    })
+    .next()
 }
 
 pub fn classify(core: &AppState, p: &Council, s: &Subject) -> Result<Trust> {
@@ -654,5 +736,51 @@ mod tests {
             !t.trusted(&moved, "feat", false),
             "a head the reflog does not reach"
         );
+    }
+
+    #[test]
+    fn renaming_a_workspace_keeps_its_trust_mark_and_migrates_name_keys() {
+        let t = T::new();
+        let core = &t.sb.state;
+        let id = core.save_workspace("Work".into(), None).unwrap();
+        core.add_folder(Some(id.clone()), t.sb.dir.path().display().to_string())
+            .unwrap();
+        let raw = serde_json::json!({"workspaces": [
+            {"name": "Work", "remote": "origin", "forks": true, "future": 7},
+            {"name": "Gone"}
+        ]});
+        core.set_block(BLOCK, raw).unwrap();
+
+        assert!(migrate_workspaces(core).unwrap());
+        let migrated = load(core);
+        assert_eq!(migrated.workspaces.len(), 2);
+        assert_eq!(migrated.workspaces[0].name, id);
+        assert_eq!(migrated.workspaces[0].remote.as_deref(), Some("origin"));
+        assert!(migrated.workspaces[0].forks);
+        assert_eq!(migrated.workspaces[0].other["future"], 7);
+        assert_eq!(migrated.workspaces[1].name, "Gone");
+
+        let rev = core.revision();
+        assert!(!migrate_workspaces(core).unwrap());
+        assert_eq!(core.revision(), rev);
+
+        core.save_workspace("Client".into(), Some(id.clone()))
+            .unwrap();
+        assert!(covers(core, &t.repo.display().to_string()));
+        let trust = classify(core, &load(core), &t.subject("origin/main", true)).unwrap();
+        assert_eq!(
+            trust,
+            Trust {
+                trusted: true,
+                why: "trusted by workspace Client".into()
+            }
+        );
+
+        let dup = serde_json::json!({"workspaces": [{"name": "Client", "forks": false}, {"name": id, "forks": true}]});
+        core.set_block(BLOCK, dup).unwrap();
+        let deduped = load(core);
+        assert_eq!(deduped.workspaces.len(), 1);
+        assert_eq!(deduped.workspaces[0].name, id);
+        assert!(deduped.workspaces[0].forks);
     }
 }
