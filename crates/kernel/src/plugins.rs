@@ -1425,7 +1425,7 @@ pub(crate) fn run_global(
                         cancel,
                     )?
                     .success()?;
-                    Ok(output::action_output(
+                    Ok::<_, detached_core::error::Error>(output::action_output(
                         action.title.clone(),
                         action.output,
                         &stdout,

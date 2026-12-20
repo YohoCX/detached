@@ -627,7 +627,7 @@ mod tests {
             ),
             (
                 OlderRequest::Palette(vec![1, 2]),
-                |r| matches!(r, Request::Palette(b) if b == [1, 2]),
+                |r| matches!(r, Request::Palette(b) if *b == [1, 2]),
             ),
             (OlderRequest::Watch, |r| matches!(r, Request::Watch)),
             (OlderRequest::Close, |r| matches!(r, Request::Close)),
@@ -686,7 +686,7 @@ mod tests {
                             next: 9,
                             bytes,
                             ..
-                        } if bytes == [3, 4]
+                        } if *bytes == [3, 4]
                     )
                 },
             ),

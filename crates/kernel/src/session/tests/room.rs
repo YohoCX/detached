@@ -890,7 +890,7 @@ fn authorize(
     chat: &Entity<Session>,
     act: Act,
     cx: &mut TestAppContext,
-) -> Result<Option<u64>, String> {
+) -> std::result::Result<Option<u64>, String> {
     cx.executor().allow_parking();
     let task = cx.read(|cx| super::mission::authorize(chat.read(cx), act, cx));
     cx.foreground_executor().block_test(task)

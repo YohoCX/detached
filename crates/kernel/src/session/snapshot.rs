@@ -46,7 +46,7 @@ impl From<SnapshotBackend> for backend::Name {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct MirroredCaps {
+pub(crate) struct MirroredCaps {
     pub(super) limits: bool,
     pub(super) stop_task: bool,
     pub(super) steer: bool,

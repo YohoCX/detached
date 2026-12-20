@@ -178,15 +178,15 @@ fn authorize_blocking(
     Ok(current.revision)
 }
 
-fn authorize_work(
+fn authorize_work<'a>(
     core: &AppState,
     owner: &(String, String),
-    default_repo: Option<&str>,
-    current: &mission::Mission,
-    work: &WorkAct,
+    default_repo: Option<&'a str>,
+    current: &'a mission::Mission,
+    work: &'a WorkAct,
 ) -> Result<bool, String> {
-    let repo_of = |w: &WorkAct| w.repo.as_deref().or(default_repo);
-    let same_bounds = |approved: &WorkAct| {
+    let repo_of = |w: &'a WorkAct| w.repo.as_deref().or(default_repo);
+    let same_bounds = |approved: &'a WorkAct| {
         repo_of(approved) == work.repo.as_deref()
             && approved.scope == work.scope
             && approved.agent == work.agent
