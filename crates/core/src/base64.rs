@@ -4,15 +4,15 @@ const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0
 
 pub fn encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    let mut chunks = bytes.chunks_exact(3);
-    for chunk in &mut chunks {
+    let (chunks, rest) = bytes.as_chunks::<3>();
+    for chunk in chunks {
         let n = u32::from_be_bytes([0, chunk[0], chunk[1], chunk[2]]);
         out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
         out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
         out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
         out.push(TABLE[(n & 0x3f) as usize] as char);
     }
-    match chunks.remainder() {
+    match rest {
         [a] => {
             let n = u32::from(*a);
             out.push(TABLE[(n >> 2) as usize] as char);
@@ -53,8 +53,7 @@ pub fn decode(input: impl AsRef<[u8]>) -> Result<Vec<u8>> {
     }
     let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
     let last = bytes.len() / 4 - 1;
-    for (i, chunk) in bytes.chunks_exact(4).enumerate() {
-        let [c0, c1, c2, c3] = [chunk[0], chunk[1], chunk[2], chunk[3]];
+    for (i, &[c0, c1, c2, c3]) in bytes.as_chunks::<4>().0.iter().enumerate() {
         let a = value(c0).ok_or_else(err)?;
         let b = value(c1).ok_or_else(err)?;
         if i == last && c2 == b'=' && c3 == b'=' {

@@ -399,8 +399,10 @@ mod win_format {
             ));
         }
         let units: Vec<u16> = blob
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_le_bytes(c))
             .collect();
         String::from_utf16(&units)
             .map_err(|_| Error::Other("Credential store: credential is not valid UTF-16".into()))
