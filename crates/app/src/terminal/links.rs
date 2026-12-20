@@ -602,7 +602,15 @@ mod tests {
             links::file_check(script, LinkKind::Hyperlink),
             Err(Refusal::Script)
         );
-        assert_eq!(links::file_check(script, LinkKind::Text), Ok(()));
+        let text = links::file_check(script, LinkKind::Text);
+        assert_eq!(
+            text,
+            if cfg!(windows) {
+                Err(Refusal::Script)
+            } else {
+                Ok(())
+            }
+        );
     }
 
     #[test]

@@ -265,8 +265,14 @@ fn navigation_hints_open_visible_terminal_links(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn terminal_tab_rename_is_saved_on_the_doc_and_empty_resets(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
-    let (tab_id, auto_title) = cx.update(terminal_tab);
-    assert!(!auto_title.is_empty());
+    // The shell may retitle the tab at any time, so the automatic title is checked on the doc.
+    let (tab_id, _) = cx.update(terminal_tab);
+    let untitled = |cx: &mut TestApp| {
+        matches!(
+            cx.workspace(|w, _| w.shown().cloned()),
+            Some(Doc::Terminal { title: None, .. })
+        )
+    };
 
     // Action starts inline rename; Escape cancels without changing the title.
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "terminal.rename"));
@@ -276,7 +282,7 @@ fn terminal_tab_rename_is_saved_on_the_doc_and_empty_resets(cx: &mut TestAppCont
     cx.press("escape");
     settle(cx);
     assert!(cx.find("tab.rename").is_none());
-    assert_eq!(cx.update(terminal_tab).1, auto_title);
+    assert!(untitled(cx));
 
     // Double-click starts inline rename; Enter commits and syncs Workspace::shown.
     cx.update(|w, cx| w.double_click(tab_id.clone(), cx));
@@ -311,7 +317,7 @@ fn terminal_tab_rename_is_saved_on_the_doc_and_empty_resets(cx: &mut TestAppCont
     cx.press("backspace");
     cx.press("enter");
     settle(cx);
-    assert_eq!(cx.update(terminal_tab).1, auto_title);
+    assert!(untitled(cx));
 
     // The custom title lives on the saved document, which a restart restores.
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "terminal.rename"));
