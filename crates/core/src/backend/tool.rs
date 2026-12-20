@@ -65,7 +65,7 @@ impl ToolKind {
 }
 
 pub fn tool_label(kind: &str) -> &str {
-    ToolKind::parse(kind).map_or(kind, ToolKind::label)
+    ToolKind::parse(kind).map_or(kind, |k| k.label())
 }
 
 #[derive(Clone, Debug, PartialEq)]
