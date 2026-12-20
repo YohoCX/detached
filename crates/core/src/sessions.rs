@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::council::{fix, run};
+use crate::council::run;
 use crate::error::{Error, Result};
 use crate::git::worktree;
 use crate::paths::directories;
@@ -401,6 +401,55 @@ fn list_worksets(
     read_worksets(core, Some(workspace), attached, migrate)
 }
 
+fn push_problem(problems: &mut Vec<FileProblem>, file: PathBuf, error: Error) {
+    problems.push(FileProblem {
+        file,
+        error: error.to_string(),
+        backup: None,
+    });
+}
+
+fn collect_manifests(
+    core: &AppState,
+    problems: &mut Vec<FileProblem>,
+) -> Result<Vec<(PathBuf, Workset)>> {
+    let mut manifests = vec![];
+    for dir in workspace_dirs(core)? {
+        let parent = dir.join("sessions");
+        match directories(&parent) {
+            Ok(dirs) => {
+                for path in dirs.into_iter().map(|p| p.join(MANIFEST)) {
+                    match manifest(&path) {
+                        Ok(Some(set)) => manifests.push((dir.clone(), set)),
+                        Ok(None) => {}
+                        Err(error) => push_problem(problems, path, error),
+                    }
+                }
+            }
+            Err(error) => push_problem(problems, parent, error),
+        }
+    }
+    manifests.sort_by(|(x, a), (y, b)| (a.created, &a.id, x).cmp(&(b.created, &b.id, y)));
+    Ok(manifests)
+}
+
+fn persist_migrations(
+    file: &Path,
+    set: &mut Workset,
+    migrations: Vec<(usize, PathBuf)>,
+) -> Result<()> {
+    if let Some(mut saved) = manifest(file)? {
+        for (i, registration) in migrations {
+            saved.members[i].bind(registration)?;
+            set.members[i]
+                .generation
+                .clone_from(&saved.members[i].generation);
+        }
+        crate::store::atomic(file, &serde_json::to_vec_pretty(&saved)?)?;
+    }
+    Ok(())
+}
+
 fn read_worksets(
     core: &AppState,
     workspace: Option<&str>,
@@ -410,31 +459,8 @@ fn read_worksets(
     let migration_lock = migrate
         .then(|| lock_file(core).ok().filter(|file| file.try_lock().is_ok()))
         .flatten();
-    let mut manifests = vec![];
     let mut problems = vec![];
-    let mut problem = |file, error: Error| {
-        problems.push(FileProblem {
-            file,
-            error: error.to_string(),
-            backup: None,
-        })
-    };
-    for dir in workspace_dirs(core)? {
-        let parent = dir.join("sessions");
-        match directories(&parent) {
-            Ok(dirs) => {
-                for path in dirs.into_iter().map(|p| p.join(MANIFEST)) {
-                    match manifest(&path) {
-                        Ok(Some(set)) => manifests.push((dir.clone(), set)),
-                        Ok(None) => {}
-                        Err(error) => problem(path, error),
-                    }
-                }
-            }
-            Err(error) => problem(parent, error),
-        }
-    }
-    manifests.sort_by(|(x, a), (y, b)| (a.created, &a.id, x).cmp(&(b.created, &b.id, y)));
+    let manifests = collect_manifests(core, &mut problems)?;
     let env = core.env();
     let mut repos = HashMap::new();
     let mut claimed = HashSet::new();
@@ -511,23 +537,11 @@ fn read_worksets(
             }
         }
         if here {
-            if migration_lock.is_some() && !migrations.is_empty() {
-                let file = manifest_path;
-                let persist = || -> Result<()> {
-                    if let Some(mut saved) = manifest(&file)? {
-                        for (i, registration) in migrations {
-                            saved.members[i].bind(registration)?;
-                            set.members[i]
-                                .generation
-                                .clone_from(&saved.members[i].generation);
-                        }
-                        crate::store::atomic(&file, &serde_json::to_vec_pretty(&saved)?)?;
-                    }
-                    Ok(())
-                };
-                if let Err(error) = persist() {
-                    problem(file, error);
-                }
+            if migration_lock.is_some()
+                && !migrations.is_empty()
+                && let Err(error) = persist_migrations(&manifest_path, &mut set, migrations)
+            {
+                push_problem(&mut problems, manifest_path, error);
             }
             if set.draft && set.members.iter().any(|m| m.state.usable()) {
                 set.draft = false;
@@ -633,107 +647,6 @@ pub(crate) fn require_free(core: &AppState, path: &Path) -> Result<()> {
         )));
     }
     Ok(())
-}
-
-pub fn candidates(core: &AppState, workspace: &str) -> Result<Vec<Candidate>> {
-    candidates_for(core, workspace, None)
-}
-
-fn candidates_for(
-    core: &AppState,
-    workspace: &str,
-    selected: Option<&HashSet<PathBuf>>,
-) -> Result<Vec<Candidate>> {
-    let env = core.env();
-    let owned = owned(core, None)?;
-    let council_trees = real(&core.data_dir.join("trees"));
-    let repos = core.repos_of(&require_workspace(core, workspace)?);
-    let mut rows = vec![];
-    let mut seen = HashSet::new();
-    for RepoInfo {
-        path,
-        name,
-        folder,
-        read_only,
-        ..
-    } in repos.iter().filter(|r| r.worktree_of.is_none())
-    {
-        let repo = Path::new(path);
-        if !seen.insert(real(repo)) {
-            continue;
-        }
-        let Ok(trees) = worktree::linked(&env, repo) else {
-            continue;
-        };
-        let trees: Vec<_> = trees
-            .into_iter()
-            .filter(|t| selected.is_none_or(|s| s.contains(&real(&t.path))))
-            .collect();
-        if trees.is_empty() {
-            continue;
-        }
-        let common = real(&run::common(core, repo)?);
-        let records = fix::worktrees(&common);
-        let managed = real(&worktree::root(&core.data_dir, repo, Path::new(folder)));
-        for tree in trees {
-            let actual = real(&tree.path);
-            let registration = (tree.prunable.is_none() && present(&actual))
-                .then(|| registration(&env, &common, &actual))
-                .flatten();
-            let valid = registration.is_some();
-            let refusal = if *read_only {
-                Some("Read-only knowledge base repository".into())
-            } else if actual.starts_with(&council_trees) {
-                Some("A Council run's worktree".into())
-            } else if let Err(error) = &records {
-                Some(format!("Could not read Council records: {error}"))
-            } else if records
-                .as_ref()
-                .is_ok_and(|(fixes, _)| fixes.contains(&actual))
-            {
-                Some("A Fix's worktree: it stays its Fix's".into())
-            } else if records
-                .as_ref()
-                .is_ok_and(|(_, kept)| tree.branch.as_ref().is_some_and(|b| kept.contains(b)))
-            {
-                Some("A Council run's worktree".into())
-            } else if let Some(owner) = owned
-                .get(&actual)
-                .or_else(|| registration.as_ref().and_then(|r| owned.get(r)))
-            {
-                Some(format!("Owned by {owner}"))
-            } else if !present(&actual) || tree.prunable.is_some() {
-                Some("Its folder is gone".into())
-            } else if !valid {
-                Some("Its checkout does not match Git's registration".into())
-            } else if tree.locked.is_some() {
-                Some("Locked".into())
-            } else if tree.branch.is_none() {
-                Some("Detached HEAD".into())
-            } else {
-                None
-            };
-            let changes = if selected.is_none() && valid {
-                crate::git::status::status(&env, &tree.path)
-                    .ok()
-                    .map(|s| s.changes.len())
-            } else {
-                None
-            };
-            rows.push(Candidate {
-                repo: path.clone(),
-                name: name.clone(),
-                path: actual.to_string_lossy().into_owned(),
-                branch: tree.branch,
-                refusal,
-                changes,
-                outside_root: !actual.starts_with(&managed),
-                head: tree.head,
-                registration,
-            });
-        }
-    }
-    Ok(rows)
 }
 
 fn require_workspace(core: &AppState, workspace: &str) -> Result<crate::settings::Workspace> {
@@ -866,6 +779,7 @@ fn retitle(
 }
 
 pub mod acceptance;
+mod candidates;
 mod delete;
 pub mod finish;
 pub mod mission;
@@ -873,6 +787,8 @@ mod overlap;
 pub mod plan_loop;
 mod provision;
 pub mod tasks;
+pub use candidates::candidates;
+use candidates::candidates_for;
 pub use delete::{Plan, Row, Tree, delete_checkouts, delete_preview, delete_record, older_than};
 pub use overlap::{Overlap, overlaps};
 pub use provision::*;

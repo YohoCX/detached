@@ -1,5 +1,4 @@
-//! ISO/IEC 18004 QR Code Model 2 (Byte mode, ECC Level L, Versions 1..=25), quad renderer, and
-//! base64url helpers for invitation codes.
+//! ISO/IEC 18004 QR Code Model 2 (Byte mode, ECC Level L, Versions 1..=25) and quad renderer.
 
 use super::*;
 
@@ -504,71 +503,4 @@ fn penalty(dim: usize, m: &[bool]) -> usize {
     let dark = m.iter().filter(|&&v| v).count();
     score += ((dark * 20).abs_diff(total * 10) / total) * 10;
     score
-}
-
-pub(super) fn b64url_encode(input: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as usize;
-        let b1 = *chunk.get(1).unwrap_or(&0) as usize;
-        let b2 = *chunk.get(2).unwrap_or(&0) as usize;
-        out.push(ALPHABET[b0 >> 2] as char);
-        out.push(ALPHABET[((b0 & 0x03) << 4) | (b1 >> 4)] as char);
-        if chunk.len() > 1 {
-            out.push(ALPHABET[((b1 & 0x0f) << 2) | (b2 >> 6)] as char);
-        }
-        if chunk.len() > 2 {
-            out.push(ALPHABET[b2 & 0x3f] as char);
-        }
-    }
-    out
-}
-
-pub(super) fn b64url_decode(input: &str) -> Option<Vec<u8>> {
-    let bytes = input.as_bytes();
-    if bytes.len() % 4 == 1 {
-        return None;
-    }
-    let val = |b: u8| match b {
-        b'A'..=b'Z' => Some(b - b'A'),
-        b'a'..=b'z' => Some(b - b'a' + 26),
-        b'0'..=b'9' => Some(b - b'0' + 52),
-        b'-' => Some(62),
-        b'_' => Some(63),
-        _ => None,
-    };
-    let mut out = Vec::with_capacity(bytes.len() / 4 * 3 + 2);
-    let (chunks, rem) = bytes.as_chunks::<4>();
-    for chunk in chunks {
-        let (a, b, c, d) = (
-            val(chunk[0])?,
-            val(chunk[1])?,
-            val(chunk[2])?,
-            val(chunk[3])?,
-        );
-        out.push((a << 2) | (b >> 4));
-        out.push((b << 4) | (c >> 2));
-        out.push((c << 6) | d);
-    }
-    match rem {
-        [] => {}
-        [c0, c1] => {
-            let (a, b) = (val(*c0)?, val(*c1)?);
-            if (b & 0x0f) != 0 {
-                return None;
-            }
-            out.push((a << 2) | (b >> 4));
-        }
-        [c0, c1, c2] => {
-            let (a, b, c) = (val(*c0)?, val(*c1)?, val(*c2)?);
-            if (c & 0x03) != 0 {
-                return None;
-            }
-            out.push((a << 2) | (b >> 4));
-            out.push((b << 4) | (c >> 2));
-        }
-        _ => unreachable!(),
-    }
-    Some(out)
 }

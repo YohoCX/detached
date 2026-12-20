@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use detached_core::base64;
 use detached_core::error::{Error, Result};
 use detached_remote::{
     EndpointAddr, EndpointId, Link, OwnedRelay, PathKind, RelayGrant, RelayUrl, Relays,
@@ -95,7 +96,10 @@ pub struct Invitation {
 impl Invitation {
     pub fn encode(&self) -> Result<String> {
         let json = serde_json::to_vec(self)?;
-        Ok(format!("{INVITE_PREFIX}{}", qr::b64url_encode(&json)))
+        Ok(format!(
+            "{INVITE_PREFIX}{}",
+            base64::encode_url_no_pad(&json)
+        ))
     }
 
     pub fn decode(raw: &str) -> Result<Self> {
@@ -106,8 +110,8 @@ impl Invitation {
         let body = compact
             .strip_prefix(INVITE_PREFIX)
             .ok_or_else(|| Error::Other("Invitation code must start with dtch-inv-1:".into()))?;
-        let bytes = qr::b64url_decode(body.trim_end_matches('='))
-            .ok_or_else(|| Error::Other("Invitation code is corrupted.".into()))?;
+        let bytes = base64::decode_url_no_pad(body.trim_end_matches('='))
+            .map_err(|_| Error::Other("Invitation code is corrupted.".into()))?;
         let mut inv: Self = serde_json::from_slice(&bytes)
             .map_err(|_| Error::Other("Invitation code could not be decoded.".into()))?;
         inv.host = inv.host.trim().to_owned();
@@ -2589,31 +2593,9 @@ mod tests {
         assert!(Invitation::decode("dtch-inv-1:%%%").is_err());
         let missing_code = format!(
             "{INVITE_PREFIX}{}",
-            qr::b64url_encode(br#"{"n":"Home","h":"abc","c":""}"#)
+            base64::encode_url_no_pad(br#"{"n":"Home","h":"abc","c":""}"#)
         );
         assert!(Invitation::decode(&missing_code).is_err());
-    }
-
-    #[test]
-    fn b64url_round_trips_and_rejects_bad_inputs() {
-        for raw in [
-            &b""[..],
-            b"f",
-            b"fo",
-            b"foo",
-            b"foob",
-            b"fooba",
-            b"foobar",
-            &[0xfb, 0xff, 0xfe, 0x00, 0x80],
-        ] {
-            let enc = qr::b64url_encode(raw);
-            assert!(!enc.contains(['+', '/', '=']), "{enc}");
-            assert_eq!(qr::b64url_decode(&enc).as_deref(), Some(raw));
-        }
-        assert_eq!(qr::b64url_encode(&[0xfb, 0xff, 0xfe]), "-__-");
-        for bad in ["A", "AB", "AAB", "Zm9v=", "+/8", "A$"] {
-            assert_eq!(qr::b64url_decode(bad), None, "{bad}");
-        }
     }
 
     #[test]
