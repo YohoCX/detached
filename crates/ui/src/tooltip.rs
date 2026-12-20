@@ -15,9 +15,7 @@ pub fn text(tip: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> 
 }
 
 /// Returns a `.tooltip(...)` closure for a static text label.
-pub fn for_text(
-    tip: impl Into<SharedString>,
-) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static + use<> {
+pub fn for_text(tip: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
     let tip = tip.into();
     move |window, cx| text(tip.clone(), window, cx)
 }

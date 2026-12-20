@@ -284,7 +284,7 @@ pub fn task<'a>(runs: &'a [Run], name: &str) -> Task<'a> {
     let mut last: Vec<(&Finding, BTreeSet<String>)> = vec![];
     for (i, run) in rounds.iter().enumerate() {
         for f in &run.findings {
-            let title = tokens(&f.title);
+            let title = title_words(&f.title);
             let index = last
                 .iter()
                 .enumerate()

@@ -4,7 +4,7 @@ use detached_core::backend::Question;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, div,
     prelude::FluentBuilder,
 };
 use kernel::calls::Machine;
