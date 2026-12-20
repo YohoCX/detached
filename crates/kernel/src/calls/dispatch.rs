@@ -32,25 +32,7 @@ pub(super) fn dispatch_write(
         Call::SaveFile { source, text, base } => files::save(source, text, Some(base), scope, cx),
         Call::EditFileSettings(edit) => files::edit_settings(edit, cx),
         Call::EditSettings(edit) => settings::edit(edit, cx),
-        Call::EditSkills(edit) => {
-            let core = crate::core(cx).clone();
-            blocking::run(cx, move || {
-                core.change_block(
-                    detached_core::skills::BLOCK,
-                    |c: &mut detached_core::skills::Config| match edit {
-                        crate::skills::Edit::Agents(agents) => c.agents = agents,
-                        crate::skills::Edit::Toggle { key, on } => {
-                            if on {
-                                c.disabled.remove(&key);
-                            } else {
-                                c.disabled.insert(key);
-                            }
-                        }
-                    },
-                )?;
-                Ok(Reply::Written)
-            })
-        }
+        Call::EditSkills(edit) => edit_skills(edit, cx),
         Call::EditPlugin(edit) => crate::plugins::change(edit, scope, remote, cx),
         Call::SavePluginSecrets {
             scope: target,
@@ -221,6 +203,26 @@ pub(super) fn dispatch_write(
         }
         _ => unreachable!("a write call was checked before dispatch"),
     }
+}
+
+fn edit_skills(edit: crate::skills::Edit, cx: &App) -> Task<Result<Reply>> {
+    let core = crate::core(cx).clone();
+    blocking::run(cx, move || {
+        core.change_block(
+            detached_core::skills::BLOCK,
+            |c: &mut detached_core::skills::Config| match edit {
+                crate::skills::Edit::Agents(agents) => c.agents = agents,
+                crate::skills::Edit::Toggle { key, on } => {
+                    if on {
+                        c.disabled.remove(&key);
+                    } else {
+                        c.disabled.insert(key);
+                    }
+                }
+            },
+        )?;
+        Ok(Reply::Written)
+    })
 }
 
 pub(super) fn dispatch(
