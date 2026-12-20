@@ -44,7 +44,10 @@ fn boot(cx: &mut TestAppContext) -> Fixture {
         })
     });
     let cli = detached_core::testutil::claude::fake();
-    let f = boot_on(cx, &cli, &[], &CLAUDE, |_| {});
+    let f = boot_on(cx, &cli, &[], &CLAUDE, |core| {
+        core.change_block(BLOCK, |c: &mut Config| c.codex = false)
+            .unwrap();
+    });
     let repo = Path::new(&f.repo);
     std::fs::remove_dir_all(repo).unwrap();
     detached_core::git::testutil::Sandbox::copy_tree(&tpl.path().join("repo"), repo);
