@@ -1,0 +1,651 @@
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use detached_core::adapters::{HostToolMatch, Provider};
+use detached_core::backend::{
+    self, Answer, Ask, Config, Events, Exit, Failure, Mode, Opened, Prompt, Setting, StopReason,
+    Tool, Turn, TurnConfig, Update,
+};
+use detached_core::error::{Error, Result};
+use detached_core::host::http as mcp;
+use detached_core::proc;
+
+use crate::adapter::{Adapter, Event};
+use crate::wire::always_rule;
+use crate::{ACP_PLAN_ID, Adapters, Key, SHORT};
+
+/// An adapter and its sessions' streams; the last session to go closes it.
+pub(super) struct Live {
+    pub(super) adapter: Adapter,
+    pub(super) demux: Arc<Mutex<Demux>>,
+    entry: Option<(Weak<Adapters>, Key)>,
+    /// How long, in milliseconds, a setting may wait for its answer and a Stop for the turn's end.
+    pub(super) set_ms: AtomicU64,
+    pub(super) stop_ms: AtomicU64,
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        let Some((map, key)) = &self.entry else {
+            return;
+        };
+        let Some(map) = map.upgrade() else {
+            return;
+        };
+        let mut map = map.lock().unwrap();
+        // A start that holds the slot puts its own adapter there.
+        let dead =
+            (map.get(key)).is_some_and(|s| s.try_lock().is_ok_and(|w| w.upgrade().is_none()));
+        if dead {
+            map.remove(key);
+        }
+    }
+}
+
+impl Live {
+    pub(super) fn start(
+        provider: &'static Provider,
+        spec: &proc::Spec,
+        deadline: Option<Instant>,
+        entry: Option<(Weak<Adapters>, Key)>,
+        exit_guard: Option<proc::ExitGuard>,
+        temp: Option<proc::AgentTemp>,
+    ) -> Result<Self> {
+        let demux = Arc::new(Mutex::new(Demux::new(provider)));
+        let to = demux.clone();
+        let adapter = Adapter::start(provider, spec, deadline, exit_guard, temp, move |e| {
+            to.lock().unwrap().got(e);
+        })?;
+        Ok(Self {
+            adapter,
+            demux,
+            entry,
+            set_ms: AtomicU64::new(SHORT.as_millis() as u64),
+            stop_ms: AtomicU64::new(SHORT.as_millis() as u64),
+        })
+    }
+
+    pub(super) fn deliver(&self, id: &str, event: Event) {
+        let mut demux = self.demux.lock().unwrap();
+        if demux.sinks.contains_key(id) {
+            demux.got(event);
+        }
+    }
+
+    /// Ends the session `id`, telling its sink why.
+    pub(super) fn end(&self, id: &str, text: &str) {
+        let mut demux = self.demux.lock().unwrap();
+        demux.configs.remove(id);
+        self.adapter.cancel(id);
+        if let Some(mut sink) = demux.sinks.remove(id) {
+            let text = text.into();
+            sink(backend::Event::Ended(
+                Err(Failure { text, cause: None }),
+                TurnConfig::default(),
+            ));
+            sink(backend::Event::Closed);
+        }
+        self.adapter.close_session(id);
+    }
+
+    /// Runs `f` on the live adapter once `ms` have passed, unless it is gone by then.
+    fn later(self: &Arc<Self>, ms: &AtomicU64, f: impl FnOnce(&Arc<Live>) + Send + 'static) {
+        let (live, wait) = (
+            Arc::downgrade(self),
+            Duration::from_millis(ms.load(Ordering::SeqCst)),
+        );
+        thread::spawn(move || {
+            thread::sleep(wait);
+            if let Some(live) = live.upgrade() {
+                f(&live);
+            }
+        });
+    }
+
+    // Changes ahead of a prompt must settle before its config is captured and it goes out.
+    fn dispatch(self: &Arc<Self>, id: &str, demux: &mut Demux) -> Result<()> {
+        while let Some(state) = demux.configs.get_mut(id).filter(|s| s.setting.is_none()) {
+            match state.queue.pop_front() {
+                Some(Request::Set {
+                    key,
+                    value,
+                    category,
+                    canonical,
+                    ack,
+                }) => {
+                    let live = Arc::downgrade(self);
+                    let session = id.to_string();
+                    let setting = Arc::new(ack.is_some());
+                    let pending = Arc::downgrade(&setting);
+                    let confirmed = ack.is_some();
+                    let ack = Mutex::new(ack);
+                    let settle: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(move |event: Event| {
+                        let Some(live) = live.upgrade() else { return };
+                        let mut demux = live.demux.lock().unwrap();
+                        let Some(state) = demux
+                            .configs
+                            .get_mut(&session)
+                            .filter(|_| pending.strong_count() != 0)
+                        else {
+                            return;
+                        };
+                        state.setting = None;
+                        if let Some(ack) = ack.lock().unwrap().take() {
+                            let result = match &event {
+                                Event::Config(_, options, _)
+                                    if options
+                                        .iter()
+                                        .any(|c| c.id == category && c.value == canonical) =>
+                                {
+                                    Ok(())
+                                }
+                                Event::Update(_, Update::Refused(why)) => Err(why.clone()),
+                                _ => {
+                                    Err(format!("The agent did not set {category} to {canonical}."))
+                                }
+                            };
+                            if matches!(event, Event::Config(..)) {
+                                demux.got(event);
+                            }
+                            ack(result);
+                        } else {
+                            demux.got(event);
+                        }
+                        if let Err(e) = live.dispatch(&session, &mut demux) {
+                            let failure = Failure {
+                                text: e.to_string(),
+                                cause: None,
+                            };
+                            demux.got(Event::Ended(
+                                session.clone(),
+                                Err(failure),
+                                TurnConfig::default(),
+                            ));
+                        }
+                    });
+                    let then = settle.clone();
+                    let sent = self.adapter.set(id, key, value, move |event| then(event));
+                    if let Err(e) = sent {
+                        if !confirmed {
+                            demux.got(Event::Update(id.into(), Update::Refused(e.to_string())));
+                        }
+                    } else {
+                        state.setting = Some(setting);
+                        let session = id.to_string();
+                        self.later(&self.set_ms, move |_| {
+                            let why = "The agent did not answer the setting in time.".into();
+                            settle(Event::Update(session, Update::Refused(why)));
+                        });
+                        break;
+                    }
+                }
+                Some(Request::Prompt(p)) => {
+                    let config = state.snapshot();
+                    (state.running, state.turns) = (true, state.turns + 1);
+                    let model = config.model.clone();
+                    self.adapter.prompt(id, &p, config)?;
+                    if let Some(model) = model {
+                        demux.got(Event::Update(id.into(), Update::ActualModel(model)));
+                    }
+                }
+                None => break,
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct SessionConfig {
+    options: Vec<Config>,
+    wire_ids: HashMap<String, String>,
+    full_by_flag: bool,
+    setting: Option<Arc<bool>>,
+    queue: VecDeque<Request>,
+    /// A prompt is out and its turn has not ended.
+    running: bool,
+    /// Prompts sent: a Stop watches the one it found running.
+    turns: u64,
+}
+
+impl SessionConfig {
+    fn snapshot(&self) -> TurnConfig {
+        let value = |key| {
+            self.options
+                .iter()
+                .find(|c| c.id == key && !c.value.is_empty())
+                .map(|c| c.value.clone())
+        };
+        TurnConfig {
+            model: value("model"),
+            effort: value("effort"),
+        }
+    }
+}
+
+enum Request {
+    Set {
+        key: String,
+        value: String,
+        category: &'static str,
+        canonical: String,
+        ack: Option<backend::SettingAck>,
+    },
+    Prompt(Prompt),
+}
+
+/// The adapter's events, each to its session's stream.
+pub(super) struct Demux {
+    provider: &'static Provider,
+    /// By session id, once its open was answered.
+    pub(super) sinks: HashMap<String, Events>,
+    /// What came for an id before its open was answered: a load's replay.
+    pub(super) early: HashMap<String, Vec<backend::Event>>,
+    /// Opens the adapter died under, which its exit ends.
+    orphans: Vec<Events>,
+    /// Each session's host tools server, whose calls are allowed here.
+    hosts: HashMap<String, String>,
+    /// Each session's tool calls of its turn, by id: Codex asks with the call's id alone, and sends
+    /// a command's output in pieces.
+    calls: HashMap<String, HashMap<String, Tool>>,
+    /// Programmatic tool names by session and call id for providers that omit `name` in asks.
+    names: HashMap<String, HashMap<String, String>>,
+    /// Each session's config options as last reported, which a switch is checked against.
+    configs: HashMap<String, SessionConfig>,
+    /// The adapter's exit, and whether the host asked for it.
+    exit: Option<(Exit, bool)>,
+}
+
+impl Demux {
+    pub(super) fn new(provider: &'static Provider) -> Self {
+        Self {
+            provider,
+            sinks: HashMap::new(),
+            early: HashMap::new(),
+            orphans: vec![],
+            hosts: HashMap::new(),
+            calls: HashMap::new(),
+            names: HashMap::new(),
+            configs: HashMap::new(),
+            exit: None,
+        }
+    }
+
+    pub(super) fn got(&mut self, e: Event) {
+        let (id, e) = match e {
+            Event::CallName(id, call, name) => {
+                self.names.entry(id).or_default().insert(call, name);
+                return;
+            }
+            Event::Update(id, Update::Tool(mut t)) => {
+                if t.id == ACP_PLAN_ID {
+                    let turn = self.configs.get(&id).map_or(0, |s| s.turns);
+                    t.id = format!("{ACP_PLAN_ID}-{turn}");
+                }
+                let calls = self.calls.entry(id.clone()).or_default();
+                let call = calls.entry(t.id.clone()).or_default();
+                call.title = t.title.clone().or(call.title.take());
+                call.kind = t.kind.clone().or(call.kind.take());
+                call.input = t.input.clone().or(call.input.take());
+                (id, backend::Event::Update(Update::Tool(t)))
+            }
+            Event::Output(id, call, data) => {
+                let calls = self.calls.entry(id.clone()).or_default();
+                let was = calls.entry(call.clone()).or_default();
+                was.append_output(&data);
+                let t = Tool {
+                    id: call,
+                    output: was.output.clone(),
+                    ..Tool::default()
+                };
+                (id, backend::Event::Update(Update::Tool(Box::new(t))))
+            }
+            Event::Config(id, mut c, wire_ids) => {
+                if let Some(state) = self.configs.get_mut(&id) {
+                    if state.full_by_flag {
+                        pin_full(&mut c);
+                    }
+                    state.options = c.clone();
+                    state.wire_ids = wire_ids;
+                }
+                (id, backend::Event::Update(Update::Config(c)))
+            }
+            Event::Update(id, Update::Config(mut c)) => {
+                if let Some(state) = self.configs.get_mut(&id) {
+                    if state.full_by_flag {
+                        pin_full(&mut c);
+                    }
+                    state.options = c.clone();
+                }
+                (id, backend::Event::Update(Update::Config(c)))
+            }
+            Event::Update(id, u) => (id, backend::Event::Update(u)),
+            Event::Ask(id, mut ask, name, reply) => {
+                let t = &mut ask.tool;
+                if let Some(call) = self.calls.get(&id).and_then(|c| c.get(&t.id)) {
+                    t.title = t.title.take().or(call.title.clone());
+                    t.kind = t.kind.take().or(call.kind.clone());
+                    t.input = t.input.take().or(call.input.clone());
+                }
+                let call_name = name.or_else(|| {
+                    self.names
+                        .get(&id)
+                        .and_then(|m| m.get(&ask.tool.id))
+                        .cloned()
+                });
+                if self
+                    .hosts
+                    .get(&id)
+                    .is_some_and(|h| host(self.provider, &ask, call_name.as_deref(), h))
+                {
+                    return reply.send(Answer::Allow);
+                }
+                (ask.key, ask.always) = always_rule(&ask.tool);
+                (id, backend::Event::Ask(ask, reply))
+            }
+            Event::TurnDone {
+                id,
+                limits,
+                turn,
+                config,
+            } => {
+                if !self.sinks.contains_key(&id) {
+                    return;
+                }
+                let (tokens, cache_read, cache_write) = match &turn {
+                    Ok(t) => (t.tokens, t.cache_read, t.cache_write),
+                    Err(_) => (None, None, None),
+                };
+                self.got(Event::Update(
+                    id.clone(),
+                    Update::TurnUsage {
+                        tokens,
+                        cache_read,
+                        cache_write,
+                        cost: None,
+                    },
+                ));
+                if let Some(windows) = limits {
+                    self.got(Event::Update(
+                        id.clone(),
+                        Update::Limits {
+                            windows,
+                            before_turn: false,
+                        },
+                    ));
+                }
+                self.got(Event::Ended(id, turn, config));
+                return;
+            }
+            Event::Ended(id, r, config) => {
+                if let Some(state) = self.configs.get_mut(&id) {
+                    state.running = false;
+                }
+                self.calls.remove(&id);
+                self.names.remove(&id);
+                (id, backend::Event::Ended(r, config))
+            }
+            Event::Closed(id) => {
+                self.early.remove(&id);
+                self.hosts.remove(&id);
+                self.calls.remove(&id);
+                self.names.remove(&id);
+                self.configs.remove(&id);
+                if let Some(mut sink) = self.sinks.remove(&id) {
+                    sink(backend::Event::Closed);
+                }
+                return;
+            }
+            Event::Exited(x, asked) => {
+                self.calls.clear();
+                self.names.clear();
+                self.configs.clear();
+                let sinks = self.sinks.drain().map(|(_, s)| s);
+                for mut sink in sinks.chain(self.orphans.drain(..)) {
+                    sink(gone(&x, asked));
+                }
+                self.early.clear();
+                self.exit = Some((x, asked));
+                return;
+            }
+        };
+        match self.sinks.get_mut(&id) {
+            Some(sink) => sink(e),
+            None => self.early.entry(id).or_default().push(e),
+        }
+    }
+
+    /// Takes in a session whose open was answered, or None for one its adapter died under.
+    pub(super) fn open(
+        &mut self,
+        opened: Option<(Opened, HashMap<String, String>)>,
+        host: Option<String>,
+        full_by_flag: bool,
+        mut sink: Events,
+    ) {
+        if let Some((x, asked)) = &self.exit {
+            return sink(gone(x, *asked));
+        }
+        let Some((o, wire_ids)) = opened else {
+            return self.orphans.push(sink);
+        };
+        let id = o.id.clone();
+        if let Some(h) = host {
+            self.hosts.insert(id.clone(), h);
+        }
+        self.configs.insert(
+            id.clone(),
+            SessionConfig {
+                options: o.config.clone(),
+                wire_ids,
+                full_by_flag,
+                ..Default::default()
+            },
+        );
+        sink(backend::Event::Opened(o));
+        self.early
+            .remove(&id)
+            .into_iter()
+            .flatten()
+            .for_each(&mut sink);
+        self.sinks.insert(id, sink);
+    }
+}
+
+pub(super) fn pin_full(options: &mut [Config]) {
+    if let Some(mode) = options.iter_mut().find(|c| c.id == "mode") {
+        mode.value = Mode::Full.as_str().into();
+    }
+}
+
+fn host(provider: &Provider, ask: &Ask, tool_name: Option<&str>, server: &str) -> bool {
+    match provider.host_tool {
+        HostToolMatch::None => false,
+        HostToolMatch::InputServer => ask
+            .tool
+            .input
+            .as_ref()
+            .is_some_and(|i| i["server"] == server),
+        HostToolMatch::NamePrefix => {
+            let prefix = format!("mcp_{server}_");
+            tool_name.is_some_and(|n| n.starts_with(&prefix))
+                || (tool_name == Some("call_mcp_tool")
+                    && ask
+                        .tool
+                        .input
+                        .as_ref()
+                        .is_some_and(|i| i["ServerName"] == server))
+        }
+    }
+}
+
+fn gone(x: &Exit, asked: bool) -> backend::Event {
+    match asked {
+        true => backend::Event::Closed,
+        false => backend::Event::Exited(x.clone()),
+    }
+}
+
+/// A session open on an adapter; dropped, it closes there.
+pub(super) struct Open {
+    pub(super) live: Arc<Live>,
+    pub(super) id: String,
+    pub(super) provider: &'static Provider,
+    pub(super) full_by_flag: bool,
+    /// Its host tools' path, refused once the session goes.
+    pub(super) _route: Option<mcp::Route>,
+}
+
+impl backend::Session for Open {
+    fn process_tree(&self) -> Option<detached_core::os::ProcessTree> {
+        self.live.adapter.tree
+    }
+
+    fn prompt(&self, prompt: &Prompt) -> Result<()> {
+        self.live.adapter.blocks(prompt)?;
+        let mut demux = self.live.demux.lock().unwrap();
+        let state = demux
+            .configs
+            .get_mut(&self.id)
+            .ok_or_else(|| Error::Other("The session is closing".into()))?;
+        state.queue.push_back(Request::Prompt(prompt.clone()));
+        self.live.dispatch(&self.id, &mut demux)
+    }
+
+    fn cancel(&self) {
+        let mut demux = self.live.demux.lock().unwrap();
+        if let Some(state) = demux.configs.get_mut(&self.id)
+            && let Some(at) = state
+                .queue
+                .iter()
+                .position(|r| matches!(r, Request::Prompt(_)))
+        {
+            state.queue.remove(at);
+            let turn = Turn {
+                stop: StopReason::Cancelled,
+                tokens: None,
+                cache_read: None,
+                cache_write: None,
+            };
+            demux.got(Event::Ended(
+                self.id.clone(),
+                Ok(turn),
+                TurnConfig::default(),
+            ));
+            return;
+        }
+        self.live.adapter.cancel(&self.id);
+        if let Some(turn) = demux
+            .configs
+            .get(&self.id)
+            .filter(|s| s.running)
+            .map(|s| s.turns)
+        {
+            let id = self.id.clone();
+            drop(demux);
+            self.live.later(&self.live.stop_ms, move |live| {
+                let stuck = live
+                    .demux
+                    .lock()
+                    .unwrap()
+                    .configs
+                    .get(&id)
+                    .is_some_and(|s| s.running && s.turns == turn);
+                if stuck {
+                    live.end(&id, "The agent did not stop, so the session was ended");
+                }
+            });
+        }
+    }
+
+    /// Checked against the options the session last reported; the agent's answer comes as a
+    /// config update, or as `Refused` when it keeps what it had.
+    fn set_with_ack(&self, setting: Setting, ack: Option<backend::SettingAck>) -> Result<()> {
+        let (k, canonical, wire_value) = match setting {
+            Setting::Model(v) => ("model", v.clone(), v),
+            Setting::Effort(v) => ("effort", v.clone(), v),
+            Setting::Mode(v) => {
+                let canonical = self.provider.canonical_mode(&v);
+                if self.provider.full_flag().is_some() {
+                    if self.full_by_flag {
+                        if canonical == Mode::Full.as_str() {
+                            if let Some(ack) = ack {
+                                ack(Ok(()));
+                            }
+                            return Ok(());
+                        }
+                        return Err(Error::Other(format!(
+                            "{} cannot leave {} after the session started",
+                            self.provider.name,
+                            Mode::Full.label(),
+                        )));
+                    }
+                    if canonical == Mode::Full.as_str() {
+                        return Err(Error::Other(format!(
+                            "{} only supports {} when a session starts",
+                            self.provider.name,
+                            Mode::Full.label(),
+                        )));
+                    }
+                }
+                let wire = self
+                    .provider
+                    .wire_mode(&canonical)
+                    .ok_or_else(|| Error::Other(format!("This agent offers no mode {canonical}")))?
+                    .to_string();
+                ("mode", canonical, wire)
+            }
+        };
+        let mut demux = self.live.demux.lock().unwrap();
+        let state = demux
+            .configs
+            .get_mut(&self.id)
+            .ok_or_else(|| Error::Other("The session is closing".into()))?;
+        if !state
+            .options
+            .iter()
+            .any(|c| c.id == k && c.values.contains(&canonical))
+        {
+            return Err(Error::Other(format!(
+                "This agent offers no {k} {canonical}"
+            )));
+        }
+        let wire_key = state
+            .wire_ids
+            .get(k)
+            .cloned()
+            .unwrap_or_else(|| k.to_string());
+        state.queue.push_back(Request::Set {
+            key: wire_key,
+            value: wire_value,
+            category: k,
+            canonical,
+            ack,
+        });
+        self.live.dispatch(&self.id, &mut demux)
+    }
+
+    fn abandon_setting_ack(&self) {
+        let mut demux = self.live.demux.lock().unwrap();
+        if let Some(state) = demux.configs.get_mut(&self.id) {
+            state
+                .queue
+                .retain(|request| !matches!(request, Request::Set { ack: Some(_), .. }));
+            if state.setting.as_deref() == Some(&true) {
+                state.setting = None;
+            }
+        }
+    }
+
+    fn stop_task(&self, _: &str) {}
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.live.demux.lock().unwrap().configs.remove(&self.id);
+        self.live.adapter.close_session(&self.id);
+    }
+}

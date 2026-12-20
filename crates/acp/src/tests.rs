@@ -3,11 +3,23 @@ use std::process::Command;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use detached_core::backend::Session as _;
+use agent_client_protocol::v1::schema::{
+    ContentBlock, ContentChunk, EmbeddedResource, EmbeddedResourceResource, ImageContent,
+    ListSessionsRequest, PromptCapabilities, ResourceLink, SessionConfigOptionValue, SessionUpdate,
+    SetSessionConfigOptionRequest, TextContent, TextResourceContents,
+};
+use detached_core::backend::{
+    Answer, Cause, Chip, ChipKind, Config, Exit, Failure, Limit, Part, Prompt, Session as _,
+    Setting, StopReason, Tool, Turn, TurnConfig,
+};
 use detached_core::git::testutil::Sandbox;
 use detached_core::host::Call;
 use detached_core::testutil::alive;
+use serde_json::Value;
 
+use super::adapter::Adapter;
+use super::session::Demux;
+use super::wire::{always_rule, update, uri};
 use super::*;
 
 fn wait() -> Duration {
