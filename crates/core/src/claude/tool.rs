@@ -56,7 +56,7 @@ pub(crate) fn kind(raw: &str) -> Option<ToolKind> {
 }
 
 pub(crate) fn label(raw: &str) -> &str {
-    kind(raw).map_or(raw, ToolKind::label)
+    kind(raw).map_or(raw, |k| k.label())
 }
 
 pub(crate) fn command(tool: &Tool) -> Option<CommandInput> {

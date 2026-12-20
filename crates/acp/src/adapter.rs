@@ -636,7 +636,7 @@ fn spawn_pipes(proc: &mut Proc) -> Result<Pipes> {
     })
 }
 
-fn finish_proc(mut proc: Proc, line_error: &LineError) -> Exit {
+fn finish_proc(proc: Proc, line_error: &LineError) -> Exit {
     let line_error = line_error.lock().unwrap().take();
     if line_error.is_some() {
         proc.kill();

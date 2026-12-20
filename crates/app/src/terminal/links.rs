@@ -5,7 +5,7 @@ use detached_core::links::LinkKind;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Size, Styled, div, prelude::FluentBuilder,
+    Size, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
 use ui::key_hints::HintClick;
 use ui::{radius, space, text, theme};

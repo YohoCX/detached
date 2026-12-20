@@ -3,7 +3,7 @@ use detached_app::terminal::{Session, Terminals};
 use gpui_kit::base::test_support::snapshots;
 use gpui_kit::test::{ElementSnapshot, TestWindowExt};
 use gpui_kit::{
-    AnyWindowHandle, Modifiers, SharedString, TestAppContext, VisualTestContext, point,
+    AnyWindowHandle, AppContext, Modifiers, SharedString, TestAppContext, VisualTestContext, point,
 };
 use kernel::doc::Doc;
 

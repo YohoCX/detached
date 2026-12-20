@@ -44,7 +44,7 @@ impl RepoScope {
 }
 
 /// Replaces a view's repo scope when changed, then refreshes and notifies the view.
-pub fn apply_repo_scope<T>(
+pub fn apply_repo_scope<T: 'static>(
     view: &mut T,
     scope: RepoScope,
     slot: fn(&mut T) -> &mut RepoScope,

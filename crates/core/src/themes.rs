@@ -81,7 +81,7 @@ mod tests {
         assert_eq!(st.len(), 1);
         assert_eq!(st[0].0, seeded);
 
-        let files = read_files(&st, &[plugin.clone()]);
+        let files = read_files(&st, std::slice::from_ref(&plugin));
         assert_eq!(files.len(), 2);
         assert!(!files[0].own);
         assert_eq!(files[0].path, plugin);

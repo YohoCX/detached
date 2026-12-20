@@ -130,7 +130,7 @@ fn cancel(window: &mut Window, cx: &mut App) {
 fn restore_focus(tab: &Entity<DocTab>, window: &mut Window, cx: &mut App) {
     let focus = tab.read(cx).focus_handle(cx);
     window.focus(&focus, cx);
-    tab.read(cx).take_focus(window, cx);
+    tab.update(cx, |t, cx| t.take_focus(window, cx));
 }
 
 pub(super) fn active_input(doc: Option<&Entity<DocTab>>, cx: &App) -> Option<Entity<InputState>> {

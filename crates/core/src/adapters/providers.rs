@@ -392,6 +392,10 @@ pub(crate) fn parse_tool_kind(raw: &str) -> Option<backend::ToolKind> {
     PROVIDERS.into_iter().find_map(|p| p.parse_tool_kind(raw))
 }
 
+pub const fn default_provider() -> &'static Provider {
+    &CLAUDE
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,8 +441,4 @@ mod tests {
         }
         assert!(!anchors.is_empty());
     }
-}
-
-pub const fn default_provider() -> &'static Provider {
-    &CLAUDE
 }
