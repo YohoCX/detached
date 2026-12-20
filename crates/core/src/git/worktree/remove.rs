@@ -263,10 +263,7 @@ pub(crate) fn cleanup_with_provider(
         r.teardown
     });
     let ignored = ignored_paths(&env, path)?;
-    let ignored_repos = (ignored.iter())
-        .filter(|entry| path.join(entry).join(".git").exists())
-        .cloned()
-        .collect();
+    let ignored_repos = find_ignored_repos(path, &ignored);
     Ok(Cleanup {
         changes: changes.len(),
         untracked: untracked.len(),
@@ -301,12 +298,55 @@ fn ignored_paths(env: &Env, path: &Path) -> Result<Vec<String>> {
     Ok(ignored.split_terminator('\0').map(String::from).collect())
 }
 
+fn find_ignored_repos(root: &Path, ignored: &[String]) -> Vec<String> {
+    let mut stack: Vec<PathBuf> = ignored
+        .iter()
+        .map(|entry| entry.trim_end_matches('/'))
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| root.join(entry))
+        .filter(|dir| fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()))
+        .collect();
+    let mut repos = Vec::new();
+    while let Some(dir) = stack.pop() {
+        if dir
+            .file_name()
+            .and_then(OsStr::to_str)
+            .is_some_and(|n| matches!(n, "node_modules" | "target" | ".git"))
+        {
+            continue;
+        }
+        if fs::symlink_metadata(dir.join(".git")).is_ok() {
+            if let Ok(rel) = dir.strip_prefix(root) {
+                let mut s = crate::git::files::slashed(&rel.to_string_lossy());
+                if !s.ends_with('/') {
+                    s.push('/');
+                }
+                repos.push(s);
+            }
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                stack.push(entry.path());
+            }
+        }
+    }
+    repos.sort();
+    repos.dedup();
+    repos
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
     use std::path::Path;
 
     use super::super::tests::{new, rm, sandbox, set_recipe};
+    use super::cleanup;
+    use crate::error::Error;
 
     #[test]
     fn a_locked_or_submodule_worktree_is_refused_before_its_teardown() {
@@ -341,5 +381,38 @@ mod tests {
         rm(&sb, &repo, &path, true).unwrap();
         assert!(!path.exists());
         assert_eq!(sb.git(&repo, &["branch", "--list", "feat"]), "feat");
+    }
+
+    #[test]
+    fn nested_ignored_repo_at_depth_three_blocks_worktree_removal() {
+        let (sb, repo) = sandbox();
+        sb.commit(&repo, ".gitignore", "ignored/\n", "ignore");
+        let path = new(&sb, &repo, "feat").unwrap();
+
+        let nested = path.join("ignored").join("a").join("b").join("subrepo");
+        fs::create_dir_all(&nested).unwrap();
+        sb.git(&nested, &["init", "-q"]);
+        fs::create_dir_all(
+            path.join("ignored")
+                .join("node_modules")
+                .join("pkg")
+                .join(".git"),
+        )
+        .unwrap();
+        fs::create_dir_all(path.join("ignored").join("target").join("dep").join(".git")).unwrap();
+
+        let preview = cleanup(&sb.state, &repo, &path).unwrap();
+        assert_eq!(preview.ignored_repos, ["ignored/a/b/subrepo/"]);
+        assert!(!preview.clean());
+
+        let err = rm(&sb, &repo, &path, false).unwrap_err();
+        assert!(matches!(err, Error::DirtyWorktree(_)), "{err:?}");
+        assert!(err.to_string().contains("ignored repositories"), "{err}");
+        assert!(nested.join(".git").exists());
+
+        fs::remove_dir_all(&nested).unwrap();
+        let after = cleanup(&sb.state, &repo, &path).unwrap();
+        assert!(after.ignored_repos.is_empty(), "{:?}", after.ignored_repos);
+        assert!(after.clean());
     }
 }
