@@ -597,7 +597,7 @@ impl Render for FixCard {
                 d.child(
                     div()
                         .text_color(t.success)
-                        .child(ui::Icon::Check.size(px(14.))),
+                        .child(ui::Icon::Check.size(ui::theme::control::ICON)),
                 )
             })
             .child("Fix on")

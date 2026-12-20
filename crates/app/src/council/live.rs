@@ -290,12 +290,12 @@ impl Form {
         let kinds: Vec<(usize, &str)> = SUBJECTS.iter().map(|s| s.0).enumerate().collect();
         let me = cx.entity().downgrade();
         let form = cx.entity();
-        let repo_picker = ui::repo_picker(
+        let repo_picker = crate::repos::repo_picker(
             "council.form.repo",
-            &ui::RepoScope::Pinned(self.repo.clone()),
+            &crate::repos::RepoScope::Pinned(self.repo.clone()),
             false,
             move |next, window, cx| {
-                if let ui::RepoScope::Pinned(repo) = next {
+                if let crate::repos::RepoScope::Pinned(repo) = next {
                     form.update(cx, |f, cx| f.switch_repo(repo, window, cx));
                 }
             },

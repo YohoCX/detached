@@ -412,7 +412,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
                     )
                 })
                 .filter_map(|provider| {
-                    ui::quota_summary(provider, snapshot.current(provider.id), cx).map(|row| {
+                    util::quota_summary(provider, snapshot.current(provider.id), cx).map(|row| {
                         row.role(Role::Button)
                             .cursor_pointer()
                             .hover(|s| s.bg(t.hover))
@@ -1200,7 +1200,7 @@ fn turn_tooltip(turn: &LiveTurn) -> SharedString {
         lines.push(turn.meta.clone());
     }
     if let Some(usage) = turn.resources {
-        lines.push(ui::agent_resources_label(usage));
+        lines.push(util::format_usage(&usage));
     }
     lines.join("\n").into()
 }

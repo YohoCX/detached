@@ -384,6 +384,7 @@ fn the_explorer_header_fits_one_row_at_its_default_width(cx: &mut TestAppContext
 #[gpui_kit::test]
 fn repo_picker_follows_current_until_pinned_and_reports_active_repo(cx: &mut TestAppContext) {
     use detached_app::dock::AppSpec;
+    use detached_app::repos::{self, RepoScope};
     use gpui_kit::base::TestSupportExt;
     use gpui_kit::{
         AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render,
@@ -391,7 +392,6 @@ fn repo_picker_follows_current_until_pinned_and_reports_active_repo(cx: &mut Tes
     };
     use kernel::doc::Doc;
     use kernel::workspace::Workspace;
-    use ui::{self, RepoScope};
 
     struct Probe {
         scope: RepoScope,
@@ -418,7 +418,7 @@ fn repo_picker_follows_current_until_pinned_and_reports_active_repo(cx: &mut Tes
                 Vec::new()
             };
             let entity = cx.entity();
-            let picker = ui::repo_picker(
+            let picker = repos::repo_picker(
                 "probe.repo",
                 &self.scope,
                 true,

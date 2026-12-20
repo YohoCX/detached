@@ -7,6 +7,8 @@ use gpui_kit::{App, Task};
 
 pub use detached_core::types::CheckoutTarget;
 
+pub use super::picker::{RepoScope, repo_picker};
+
 use super::State;
 use kernel::activity::{Activity, Level, Notice};
 use kernel::calls::{BranchEdit, BranchResult, Scope, ScopeId};

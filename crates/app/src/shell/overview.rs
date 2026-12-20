@@ -783,7 +783,7 @@ pub(super) fn question_choices(
             question.options.iter().enumerate().map(|(i, option)| {
                 let on = picked == Some(option.label.as_str());
                 let (label, select) = (option.label.clone(), select.clone());
-                ui::option_chip((id, i), option, on, false, None, cx)
+                crate::util::option_chip((id, i), option, on, false, None, cx)
                     .test_support()
                     .on_hint_click(move |_, _, cx| {
                         cx.stop_propagation();

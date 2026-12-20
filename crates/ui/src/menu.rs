@@ -4,15 +4,14 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use super::host;
+use super::space;
 use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::{
     AnyWindowHandle, App, Bounds, ClipboardItem, Element, Global, KeyDownEvent, Modifiers,
     ParentElement, Pixels, Point, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     UniformListScrollHandle, Window, canvas,
 };
-use kernel::activity::Activity;
-
-use super::space;
 
 pub fn is_trigger(event: &KeyDownEvent) -> bool {
     let key = &event.keystroke;
@@ -97,7 +96,7 @@ pub fn copy_path(path: &str) -> impl Fn(&mut Window, &mut App) + 'static {
     move |_, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
         let said = format!("Copied {path}");
-        Activity::global(cx).update(cx, |a, cx| a.say(said, false, cx));
+        host::notice(said, false, cx);
     }
 }
 

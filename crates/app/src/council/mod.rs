@@ -354,7 +354,7 @@ pub fn toggle_screen(window: &mut Window, cx: &mut App) {
 
 struct List {
     scope: Option<ScopeId>,
-    repo_scope: ui::RepoScope,
+    repo_scope: crate::repos::RepoScope,
     repo: Option<String>,
     rounds: Option<Interest<Rounds>>,
     form: Option<(Entity<live::Form>, Subscription)>,
@@ -365,7 +365,7 @@ impl List {
     fn new(cx: &mut Context<Self>) -> Self {
         let mut list = Self {
             scope: None,
-            repo_scope: ui::RepoScope::Follow,
+            repo_scope: crate::repos::RepoScope::Follow,
             repo: None,
             rounds: None,
             form: None,
@@ -378,7 +378,7 @@ impl List {
         list
     }
 
-    fn set_repo_scope(&mut self, scope: ui::RepoScope, cx: &mut Context<Self>) {
+    fn set_repo_scope(&mut self, scope: crate::repos::RepoScope, cx: &mut Context<Self>) {
         if self.repo_scope != scope {
             self.repo_scope = scope;
             self.follow(cx);
@@ -390,7 +390,7 @@ impl List {
         let workspace = Workspace::get(cx);
         let scope = workspace.scope().id().clone();
         if self.scope.as_ref() != Some(&scope) {
-            self.repo_scope = ui::RepoScope::Follow;
+            self.repo_scope = crate::repos::RepoScope::Follow;
         }
         let repo = self.repo_scope.resolve(workspace).map(String::from);
         if self.scope.as_ref() == Some(&scope) && self.repo == repo {
@@ -553,7 +553,7 @@ impl Render for List {
                 }));
             }
         }
-        let picker = ui::repo_picker(
+        let picker = crate::repos::repo_picker(
             "council.repo",
             &self.repo_scope,
             false,

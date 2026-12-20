@@ -256,7 +256,7 @@ impl AskSheet {
                     let id = id.to_owned();
                     let key = (!self.native && active_q == Some(i) && o < 9)
                         .then(|| SharedString::from((o + 1).to_string()));
-                    ui::option_chip(
+                    crate::util::option_chip(
                         SharedString::from(format!("ask.sheet.option.{i}.{o}")),
                         option,
                         on,

@@ -179,7 +179,7 @@ struct Form {
 
 struct Processes {
     fixed: Option<String>,
-    repo_scope: ui::RepoScope,
+    repo_scope: crate::repos::RepoScope,
     scope: Scope,
     repo: Option<String>,
     defs: Option<Interest<Vec<Entry>>>,
@@ -204,7 +204,7 @@ impl Processes {
     fn new(_: &mut Window, fixed: Option<String>, cx: &mut Context<Self>) -> Self {
         let mut this = Processes {
             fixed,
-            repo_scope: ui::RepoScope::Follow,
+            repo_scope: crate::repos::RepoScope::Follow,
             scope: Workspace::get(cx).scope().clone(),
             repo: None,
             defs: None,
@@ -228,7 +228,7 @@ impl Processes {
         this
     }
 
-    fn set_repo_scope(&mut self, scope: ui::RepoScope, cx: &mut Context<Self>) {
+    fn set_repo_scope(&mut self, scope: crate::repos::RepoScope, cx: &mut Context<Self>) {
         if self.fixed.is_none() && self.repo_scope != scope {
             self.repo_scope = scope;
             self.follow(cx);
@@ -244,7 +244,7 @@ impl Processes {
         };
         let switched = self.scope.id() != scope.id();
         if switched && self.fixed.is_none() {
-            self.repo_scope = ui::RepoScope::Follow;
+            self.repo_scope = crate::repos::RepoScope::Follow;
         }
         let repo = self
             .fixed
@@ -1089,7 +1089,7 @@ impl Render for Processes {
             .is_none()
             .then(|| {
                 let entity = cx.entity();
-                ui::repo_picker(
+                crate::repos::repo_picker(
                     "processes.repo",
                     &self.repo_scope,
                     false,

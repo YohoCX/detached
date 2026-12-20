@@ -1,8 +1,12 @@
 use std::ops::Range;
 
-pub use detached_core::os::now;
-use detached_core::types::FileChange;
 use gpui_kit::{ListAlignment, ListState, px};
+
+pub fn now() -> i64 {
+    std::time::UNIX_EPOCH
+        .elapsed()
+        .map_or(0, |d| d.as_secs() as i64)
+}
 
 pub fn base_name(p: &str) -> &str {
     p.rsplit_once('/').map_or(p, |(_, b)| b)
@@ -22,17 +26,17 @@ pub enum Status {
     Modified,
 }
 
-pub fn status_of(c: &FileChange) -> Status {
-    let either = |x| c.index == x || c.worktree == x;
-    if c.conflicted {
+pub fn status_of(index: char, worktree: char, conflicted: bool) -> Status {
+    let either = |x| index == x || worktree == x;
+    if conflicted {
         Status::Conflict
-    } else if c.index == '?' {
+    } else if index == '?' {
         Status::Untracked
     } else if either('A') {
         Status::Added
     } else if either('D') {
         Status::Deleted
-    } else if matches!(c.index, 'R' | 'C') {
+    } else if matches!(index, 'R' | 'C') {
         Status::Renamed
     } else {
         Status::Modified
@@ -190,20 +194,10 @@ pub mod fuzzy {
 mod tests {
     use super::*;
 
-    fn change(index: char, worktree: char) -> FileChange {
-        FileChange {
-            path: "p".into(),
-            orig_path: None,
-            index,
-            worktree,
-            conflicted: false,
-        }
-    }
-
     #[test]
     fn names_the_status() {
         let s: Vec<_> = [('A', 'M'), ('.', 'D'), ('R', '.'), ('M', 'M')]
-            .map(|(i, w)| status_of(&change(i, w)))
+            .map(|(i, w)| status_of(i, w, false))
             .into();
         assert_eq!(
             s,
@@ -214,12 +208,8 @@ mod tests {
                 Status::Modified
             ]
         );
-        assert_eq!(status_of(&change('?', '?')), Status::Untracked);
-        let conflict = FileChange {
-            conflicted: true,
-            ..change('U', 'U')
-        };
-        assert_eq!(letter(status_of(&conflict)), "C");
+        assert_eq!(status_of('?', '?', false), Status::Untracked);
+        assert_eq!(letter(status_of('U', 'U', true)), "C");
         assert_eq!(letter(Status::Untracked), "U");
     }
 

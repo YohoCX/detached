@@ -18,17 +18,17 @@ use gpui_kit::{
 };
 
 use super::{action_notice, color, glyph, name, note, now, took, tooltip};
+use crate::repos::{self, RepoScope};
 use crate::util;
 use kernel::calls::{ForgeEdit, ForgeRead, ForgeView, PipelineHosts, PipelineRunOptions, Scope};
 use kernel::doc::{DocRef, Location};
-use kernel::forge;
-use kernel::nav;
 use kernel::repo::Repo;
 use kernel::resource::{Interest, Resource};
 use kernel::ui_state;
 use kernel::workspace::Workspace;
+use kernel::{forge, nav};
 use ui::key_hints::HintClick;
-use ui::{self, DrawnMenu, Edge, Icon, Menu, RepoScope, radius, text, theme};
+use ui::{self, DrawnMenu, Edge, Icon, Menu, radius, text, theme};
 
 mod rows;
 
@@ -1351,7 +1351,7 @@ impl Pipelines {
             && self.fixed.is_none())
         .then(|| {
             let this = this.clone();
-            ui::repo_picker(
+            repos::repo_picker(
                 "pipelines.repo",
                 &self.repo_scope,
                 true,

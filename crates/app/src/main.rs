@@ -171,11 +171,11 @@ fn main() {
         }
         let keys = keymap::load(core, cx);
         kernel::invalidate::watch(cx);
+        detached_app::register(cx);
         if headless {
-            ui::theme::init(&kernel::core(cx).config_dir.clone(), cx);
+            detached_app::appearance::init(cx);
             ui::theme::sync_headless(cx);
         }
-        detached_app::register(cx);
         if !smoke {
             detached_app::remote::install(service, cx);
             shell::start_waiting_alerts(cx);

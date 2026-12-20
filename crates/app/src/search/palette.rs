@@ -32,7 +32,7 @@ gpui_kit::actions!(
 use super::{Mode, Search, close, open, open_tabs};
 use crate::actions::{self, Action, Group, Registration};
 use crate::dock::{self, RecentTab};
-use crate::repos::{self, CheckoutTarget};
+use crate::repos::{self, CheckoutTarget, RepoScope};
 use crate::util::fuzzy;
 use crate::{files, keymap};
 use kernel::activity::Activity;
@@ -42,7 +42,7 @@ use kernel::nav;
 use kernel::waiting::{Entry, Waiting};
 use kernel::workspace::{Event, Workspace};
 use ui::key_hints::HintClick;
-use ui::{self, Icon, RepoScope, radius, space, text, theme};
+use ui::{self, Icon, radius, space, text, theme};
 
 #[derive(Clone)]
 enum Item {
@@ -1242,7 +1242,7 @@ impl Palette {
                 .flex()
                 .flex_none()
                 .text_color(t.muted)
-                .child(i.size(px(14.)))
+                .child(i.size(theme::control::ICON))
         };
         let small = div()
             .id(("palette.row.detail", i))
@@ -1714,7 +1714,7 @@ impl Render for Palette {
         let picker = (mode == Mode::File)
             .then(|| {
                 let entity = cx.entity();
-                ui::repo_picker(
+                repos::repo_picker(
                     "palette.repo",
                     &repo_scope,
                     true,
@@ -1892,7 +1892,7 @@ impl Render for Palette {
             .pt(space::LG)
             .pb(space::XXL)
             .text_color(t.muted)
-            .child(Icon::Search.size(px(14.)))
+            .child(Icon::Search.size(theme::control::ICON))
             .child(empty);
         let key_ctx = if mode == Mode::Session && !scoped {
             "Palette SessionPalette"

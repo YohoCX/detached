@@ -23,7 +23,7 @@ use crate::shell;
 use ui::key_hints::HintClick;
 use ui::overlay::{self, Layer};
 use ui::screen::{self, Row, Screen};
-use ui::{self, GAP, Icon, Signal, radius, space, text, theme};
+use ui::{self, GAP, Icon, Signal, radius, space, text, theme, theme::control::SMALL_ICON};
 
 pub const SCREEN_ID: &str = "docs.screen";
 
@@ -388,7 +388,7 @@ fn preview_index(
 
 struct DocsApp {
     scope: Option<ScopeId>,
-    repo_scope: ui::RepoScope,
+    repo_scope: crate::repos::RepoScope,
     repo: Option<String>,
     docs: Option<Interest<Docs>>,
     /// The docs whose sections show.
@@ -400,7 +400,7 @@ impl DocsApp {
     fn new(cx: &mut Context<Self>) -> Self {
         let mut app = DocsApp {
             scope: None,
-            repo_scope: ui::RepoScope::Follow,
+            repo_scope: crate::repos::RepoScope::Follow,
             repo: None,
             docs: None,
             open: HashSet::new(),
@@ -413,7 +413,7 @@ impl DocsApp {
         app
     }
 
-    fn set_repo_scope(&mut self, scope: ui::RepoScope, cx: &mut Context<Self>) {
+    fn set_repo_scope(&mut self, scope: crate::repos::RepoScope, cx: &mut Context<Self>) {
         if self.repo_scope != scope {
             self.repo_scope = scope;
             self.follow(cx);
@@ -425,7 +425,7 @@ impl DocsApp {
         let workspace = Workspace::get(cx);
         let scope = workspace.scope().id().clone();
         if self.scope.as_ref() != Some(&scope) {
-            self.repo_scope = ui::RepoScope::Follow;
+            self.repo_scope = crate::repos::RepoScope::Follow;
         }
         let repo = self.repo_scope.resolve(workspace).map(String::from);
         if self.scope.as_ref() != Some(&scope) || self.repo != repo {
@@ -488,7 +488,7 @@ impl DocsApp {
                         .w(px(18.))
                         .text_color(t.muted)
                         .when(!leaf, |s| {
-                            s.child(if open { Icon::Down } else { Icon::Chevron }.size(px(12.)))
+                            s.child(if open { Icon::Down } else { Icon::Chevron }.size(SMALL_ICON))
                         }),
                 )
                 .child(
@@ -756,7 +756,7 @@ impl Render for DocsApp {
             }
             _ => message = Some("Select a repository".into()),
         }
-        let picker = ui::repo_picker(
+        let picker = crate::repos::repo_picker(
             "docs.repo",
             &self.repo_scope,
             false,

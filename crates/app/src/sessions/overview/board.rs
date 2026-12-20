@@ -1231,7 +1231,7 @@ fn conductor_tooltip_data(
         .or_else(|| chat.past.as_ref().map(|(p, ..)| p.name.to_owned()));
     let resources = session
         .and_then(|s| s.resources(cx))
-        .map(|u| ui::format_usage(&u));
+        .map(|u| util::format_usage(&u));
     let tokens_cost = session.and_then(|s| format_tokens_cost(s.tokens, s.cost));
     let started_at = session
         .and_then(|s| s.turn_began_ms())
@@ -1412,7 +1412,7 @@ fn build_rail_worker(scope: &ScopeId, card: &Card, name: String, now: i64, cx: &
             let pm = session.map(session_provider_model);
             let res = session
                 .and_then(|s| s.resources(cx))
-                .map(|u| ui::format_usage(&u));
+                .map(|u| util::format_usage(&u));
             let cost = session.and_then(|s| s.cost);
             (pm, res, cost)
         }
@@ -1495,7 +1495,7 @@ fn council_resources(run: &council::Council, cx: &App) -> Option<String> {
         },
         shared,
     };
-    Some(ui::format_usage(&usage))
+    Some(util::format_usage(&usage))
 }
 
 pub(super) fn workers_section(

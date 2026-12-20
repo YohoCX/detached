@@ -357,7 +357,7 @@ impl Events {
                     .whitespace_nowrap()
                     .text_size(text::small())
                     .child("Clear")
-                    .child(Icon::Down.size(px(10.))),
+                    .child(Icon::Down.size(theme::control::CHEVRON)),
                 label,
             )
             .test_support();
@@ -470,7 +470,7 @@ impl Events {
                 div()
                     .pt(space::XXS)
                     .text_color(color)
-                    .child(icon.size(px(12.))),
+                    .child(icon.size(theme::control::SMALL_ICON)),
             )
             .child(
                 div()
@@ -482,10 +482,15 @@ impl Events {
                     .child(text),
             )
             .child(
-                ui::hover_button(("events.copy", i), Icon::Copy.size(px(12.)), "Copy", cx)
-                    .on_hint_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))
-                    }),
+                ui::hover_button(
+                    ("events.copy", i),
+                    Icon::Copy.size(theme::control::SMALL_ICON),
+                    "Copy",
+                    cx,
+                )
+                .on_hint_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))
+                }),
             )
             .child(
                 div()

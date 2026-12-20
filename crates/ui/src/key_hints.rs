@@ -226,9 +226,7 @@ impl Labels {
             .collect();
         self.focus = window.focused(cx);
         if self.is_open() {
-            kernel::activity::Activity::global(cx).update(cx, |activity, cx| {
-                activity.set_notice_hint_mode(true, cx);
-            });
+            super::host::set_notice_hint_mode(true, cx);
         }
     }
 
@@ -236,9 +234,7 @@ impl Labels {
         let was_open = self.is_open();
         *self = Self::default();
         if was_open {
-            kernel::activity::Activity::global(cx).update(cx, |activity, cx| {
-                activity.set_notice_hint_mode(false, cx);
-            });
+            super::host::set_notice_hint_mode(false, cx);
         }
         was_open
     }
