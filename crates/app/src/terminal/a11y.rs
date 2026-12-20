@@ -293,14 +293,14 @@ mod tests {
     fn selection_range_counts_utf16_units_and_maps_char_indices() {
         let text = AxText::new("history\nbug 🙂 test\nend".into());
         let range = selection_range(&text, "test\nend", "test").unwrap();
-        assert_eq!(range, Range16::new(utf16_len("history\nbug 🙂 "), 4));
+        // "history\nbug 🙂 " is 14 Unicode chars and 15 UTF-16 code units.
+        assert_eq!(range, Range16::new(15, 4));
         let snap = AxSnapshot {
             text,
             selection: Some(range),
         };
         assert_eq!(snap.selected_range(), range);
-        // "history\nbug 🙂 " has 15 Unicode chars (emoji is 1 char, 2 UTF-16 units).
-        assert_eq!(snap.selected_char_range(), (15, 19));
+        assert_eq!(snap.selected_char_range(), (14, 18));
         assert_eq!(selection_range(&snap.text, "other", "other"), None);
     }
 

@@ -159,11 +159,34 @@ fn osc133_and_osc7_track_running_cwd_and_snapshot_restore() {
     );
     assert_eq!(viewer.shell_running(), Some(false));
 
-    // RIS clears prompt state while leaving the last accepted cwd intact.
+    // A viewer restoring before `Event::Ready` delivers the hostname picks up cwd once set.
+    let mut deferred = Term::new(None, None).unwrap();
+    deferred
+        .restore(&snapshot, pty::INITIAL_SIZE.into())
+        .unwrap();
+    assert_eq!(deferred.cwd(), None);
+    deferred.set_hostname("dev-box".into());
+    assert_eq!(
+        deferred.cwd().map(PathBuf::as_path),
+        Some(Path::new("/tmp/my dir"))
+    );
+
+    // RIS clears prompt state while leaving the last accepted cwd intact, including in snapshots.
     host.advance(b"\x1bc");
     assert_eq!(host.shell_running(), None);
     assert_eq!(
         host.cwd().map(PathBuf::as_path),
+        Some(Path::new("/tmp/my dir"))
+    );
+    let after_ris = host.snapshot().unwrap();
+    let mut ris_viewer = Term::new(None, None).unwrap();
+    ris_viewer.set_hostname("dev-box".into());
+    ris_viewer
+        .restore(&after_ris, pty::INITIAL_SIZE.into())
+        .unwrap();
+    assert_eq!(ris_viewer.shell_running(), None);
+    assert_eq!(
+        ris_viewer.cwd().map(PathBuf::as_path),
         Some(Path::new("/tmp/my dir"))
     );
 }
