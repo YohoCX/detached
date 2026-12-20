@@ -19,7 +19,6 @@ crates/app/src/council/live.rs participants 127
 crates/app/src/council/live.rs record_actions 122
 crates/app/src/council/mod.rs render 238
 crates/app/src/council/round.rs band 200
-crates/app/src/council/round.rs findings 492
 crates/app/src/council/round.rs render 197
 crates/app/src/council/stats.rs table 186
 crates/app/src/council/task.rs render 262
@@ -51,7 +50,6 @@ crates/app/src/jira/board.rs render_board 130
 crates/app/src/jira/board.rs render_card 225
 crates/app/src/jira/board.rs render_filter_row 172
 crates/app/src/jira/chip.rs issue_chip 146
-crates/app/src/jira/view.rs render_detail 425
 crates/app/src/jira/view.rs render_header 131
 crates/app/src/jira/view.rs render_list 218
 crates/app/src/keymap.rs bind_config 124
@@ -61,7 +59,6 @@ crates/app/src/notices.rs toast 192
 crates/app/src/plugins/log_tab.rs render 142
 crates/app/src/plugins/settings.rs apply 157
 crates/app/src/plugins/settings.rs catalog_card 122
-crates/app/src/plugins/settings.rs section 425
 crates/app/src/plugins/settings.rs sync_controls 147
 crates/app/src/plugins/settings.rs update_panel 131
 crates/app/src/plugins/tab.rs render 240
@@ -80,15 +77,11 @@ crates/app/src/repos/mod.rs register_actions 145
 crates/app/src/repos/pages.rs accounts_view 131
 crates/app/src/repos/pages.rs jira_accounts_view 170
 crates/app/src/repos/places.rs open_target 121
-crates/app/src/repos/places/entries.rs build_entries 440
-crates/app/src/repos/places/popover.rs render 405
 crates/app/src/repos/sidebar.rs repo 148
 crates/app/src/search/find.rs render 227
 crates/app/src/search/find.rs row 135
 crates/app/src/search/palette/history.rs history_dialog 139
 crates/app/src/search/palette/items.rs rows 205
-crates/app/src/search/palette/render.rs render 377
-crates/app/src/search/palette/row.rs row 366
 crates/app/src/sessions/finish.rs execute 126
 crates/app/src/sessions/finish.rs preview 128
 crates/app/src/sessions/finish.rs render 228
@@ -140,19 +133,12 @@ crates/app/src/shell/overview.rs waiting_card 211
 crates/app/src/shell/popups/ask_sheet.rs render 275
 crates/app/src/shell/popups/ask_sheet.rs render_card 198
 crates/app/src/shell/popups/event_popover.rs render_ci 186
-crates/app/src/shell/popups/mission_peek.rs render 341
-crates/app/src/shell/popups/quick_look.rs render 309
 crates/app/src/shell/rails.rs slim_left 192
 crates/app/src/shell/rails/right.rs event_row 175
 crates/app/src/shell/rails/right.rs right_rail 234
 crates/app/src/shell/remote_state.rs down_view 136
 crates/app/src/shell/remote_state.rs link_banner 127
 crates/app/src/shell/review.rs confirmation 124
-crates/app/src/shell/review.rs details 351
-crates/app/src/shell/review.rs render 372
-crates/app/src/shell/review.rs row 293
-crates/app/src/shell/title_bar.rs title_bar 325
-crates/app/src/shell/view.rs render 362
 crates/app/src/shell/view.rs sync_watchers 188
 crates/app/src/status_bar.rs render 262
 crates/app/src/terminal/session.rs follow_host 129
@@ -167,7 +153,6 @@ crates/core/src/claude.rs start_in 162
 crates/core/src/codex.rs start 177
 crates/core/src/council.rs import 139
 crates/core/src/council/graphs.rs read_graphs 137
-crates/core/src/council/record.rs apply 292
 crates/core/src/council/run.rs prepare 181
 crates/core/src/forge/github.rs act 151
 crates/core/src/forge/gitlab.rs act 135
@@ -176,7 +161,6 @@ crates/core/src/git/runner.rs run 206
 crates/core/src/host/schema.rs tools 425
 crates/core/src/inbox.rs report 123
 crates/core/src/plugins/check.rs check 126
-crates/core/src/plugins/check.rs validate_manifest 434
 crates/core/src/plugins/mcp.rs ensure_server 196
 crates/core/src/plugins/run.rs with_spec_inner 165
 crates/core/src/plugins/validate.rs manifest 267
@@ -189,7 +173,6 @@ crates/core/src/skills.rs load_in 129
 crates/core/src/store.rs walk_all 126
 crates/core/src/usage.rs report_at 170
 crates/kernel/src/calls/chat.rs open 198
-crates/kernel/src/calls/dispatch.rs dispatch 287
 crates/kernel/src/calls/dispatch.rs dispatch_write 182
 crates/kernel/src/calls/serve.rs serve_request 181
 crates/kernel/src/council.rs history 126
@@ -200,7 +183,6 @@ crates/kernel/src/council/live/participant.rs watch 128
 crates/kernel/src/council/live/stages.rs advance 123
 crates/kernel/src/council/live/summary.rs summary 122
 crates/kernel/src/finish.rs finish_session 149
-crates/kernel/src/forge.rs prepare_act 294
 crates/kernel/src/host.rs snapshot 180
 crates/kernel/src/invalidate.rs pass 131
 crates/kernel/src/plugins.rs change 150
@@ -221,4 +203,3 @@ crates/kernel/src/workset/acceptance.rs start 128
 crates/ui/src/grip.rs render 181
 crates/ui/src/overlay.rs render 274
 crates/ui/src/popup.rs button 230
-crates/ui/src/screen/render.rs render 636
