@@ -12,13 +12,13 @@ dock search 5
 dock sessions 5
 dock shell 19
 dock terminal 7
-docs chat 2
+docs chat 1
 docs shell 1
-files chat 3
+files chat 1
 files history 3
 files remote 1
 files sessions 5
-files shell 10
+files shell 7
 forge shell 9
 history shell 4
 jira chat 3
@@ -50,7 +50,7 @@ search chat 5
 search sessions 6
 search shell 4
 search waiting 5
-sessions shell 32
+sessions shell 29
 settings remote 5
 settings repos 3
 settings sessions 1
