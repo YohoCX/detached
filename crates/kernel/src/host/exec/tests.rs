@@ -197,7 +197,7 @@ fn aliases_stop_the_build_once_past_the_limit() {
         .collect();
     let query = format!("{{ workspace {{ repos {{ {aliases} }} }} }}");
     assert!(run(&snap, &query).unwrap_err().contains("256 KB"));
-    let doc = parse_query::<&str>(&query).unwrap();
+    let doc = parse_query(&query).unwrap();
     let mut shadowed = HashSet::new();
     let set = check(&doc, &mut shadowed).unwrap();
     let c = Ctx {

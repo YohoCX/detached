@@ -27,6 +27,7 @@ use crate::workspace::Workspace;
 use exec::{CouncilDisk, CouncilSnap, FindingSnap, Need, ProcSnap, RepoSnap, SessionSnap, Snap};
 
 mod exec;
+mod gql;
 #[cfg(test)]
 pub(crate) mod tests;
 
