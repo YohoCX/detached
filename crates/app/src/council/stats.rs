@@ -189,9 +189,7 @@ impl StatsView {
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .tooltip(move |window, cx| {
-                                            Tooltip::new(key_tip.clone()).build(window, cx)
-                                        })
+                                        .tooltip(ui::tooltip::for_text(key_tip))
                                         .child(key.clone()),
                                 )
                                 .child(

@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, HashSet};
 use detached_core::capped::CapMap;
 use detached_core::tracker::{StatusCategory, TrackerSource, extract_keys};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, Context, Div, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
@@ -272,7 +271,7 @@ pub(crate) fn issue_chip(
         .border_color(ink.opacity(0.4))
         .text_size(text::label())
         .hover(|s| s.bg(t.hover))
-        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+        .tooltip(ui::tooltip::for_text(tip))
         .child(
             div()
                 .flex_none()
@@ -324,7 +323,7 @@ pub(crate) fn branch_link_chip(
             .border_color(t.line)
             .text_size(text::label())
             .text_color(t.muted)
-            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+            .tooltip(ui::tooltip::for_text(tip))
             .child(ui::Icon::Branch.size(ui::theme::control::SMALL_ICON))
             .child(
                 div()
@@ -366,7 +365,7 @@ pub(crate) fn mr_link_chip(
                 .text_size(text::label())
                 .text_color(t.accent)
                 .hover(|s| s.bg(t.hover))
-                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                .tooltip(ui::tooltip::for_text(tip))
                 .on_click(move |_, w, cx| {
                     ui::overlay::close(w, cx);
                     crate::forge::show_mr(cx, w, repo.clone(), number);

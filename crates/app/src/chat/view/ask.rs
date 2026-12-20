@@ -6,7 +6,6 @@ mod review;
 use detached_core::backend::{Question, Tool};
 use detached_core::sessions::mission::Brief;
 use gpui_kit::base::{ObservedElement, TestSupportExt};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Role,
     SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
@@ -294,7 +293,7 @@ impl ChatView {
             .text_color(t.muted)
             .cursor_pointer()
             .hover(|s| s.bg(t.hover).text_color(t.fg))
-            .tooltip(move |window, cx| Tooltip::new(tip_for_tt.clone()).build(window, cx))
+            .tooltip(ui::tooltip::for_text(tip_for_tt))
             .on_hint_click(move |_, _, cx| {
                 me.update(cx, |this, cx| {
                     if !this.open_resolved_asks.remove(&ask_id) {
@@ -447,7 +446,7 @@ impl ChatView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .tooltip(move |window, cx| Tooltip::new(tt.clone()).build(window, cx))
+                    .tooltip(ui::tooltip::for_text(tt))
                     .child(meta.title.clone()),
             )
             .children(progress)
@@ -570,7 +569,7 @@ fn ask_place_row(
         .text_size(text::small())
         .font_weight(FontWeight::NORMAL)
         .text_color(t.muted)
-        .tooltip(move |window, cx| Tooltip::new(place_tip.clone()).build(window, cx))
+        .tooltip(ui::tooltip::for_text(place_tip))
         .child(place.to_owned())
 }
 

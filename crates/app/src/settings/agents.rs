@@ -5,7 +5,6 @@ use detached_core::adapters::{self, Cli, Config, CouncilStart, LoginStatus, PROV
 use detached_core::os::KeepAwake;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
@@ -20,6 +19,44 @@ use crate::terminal;
 use ui::key_hints::HintClick;
 use ui::page::{Tone, button, card, item, labeled, layout, path, primary, toggle};
 use ui::{self, text, theme};
+
+pub(super) fn register_tours(
+    cx: &mut App,
+    prepare_quota: crate::tour::Prepare,
+    prepare_enable: crate::tour::Prepare,
+) {
+    for provider in PROVIDERS {
+        let (Some(tour), Some(target)) = (provider.usage_tour, provider.name_anchor) else {
+            continue;
+        };
+        crate::tour::register_guide(
+            cx,
+            crate::tour::Guide {
+                id: tour.id,
+                since: tour.since,
+                welcome: false,
+                order: 60,
+                title: tour.title,
+                steps: vec![
+                    crate::tour::Step {
+                        target: "rail.quota",
+                        title: tour.title,
+                        body: tour.quota_body,
+                        chord: None,
+                        prepare: Some(prepare_quota),
+                    },
+                    crate::tour::Step {
+                        target,
+                        title: tour.enable_title,
+                        body: tour.enable_body,
+                        chord: None,
+                        prepare: Some(prepare_enable),
+                    },
+                ],
+            },
+        );
+    }
+}
 
 pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
     provider_page(Workspace::get(cx).scope().clone(), None, window, cx)
@@ -255,10 +292,7 @@ impl Page {
             .min_h(theme::settings::ROW_MIN_H)
             .px(ui::space::LG)
             .py(ui::space::SM)
-            .when(!on, |d| {
-                let tip: SharedString = cli.clone().into();
-                d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            })
+            .when(!on, |d| d.tooltip(ui::tooltip::for_text(cli.clone())))
             .child(
                 labeled(el("name"), p.name)
                     .font_weight(FontWeight::SEMIBOLD)

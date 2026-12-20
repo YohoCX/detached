@@ -14,7 +14,6 @@ pub(crate) use task::round_doc;
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, ClickEvent, Context, Entity, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,
@@ -386,11 +385,7 @@ impl List {
     }
 
     fn set_repo_scope(&mut self, scope: crate::repos::RepoScope, cx: &mut Context<Self>) {
-        if self.repo_scope != scope {
-            self.repo_scope = scope;
-            self.follow(cx);
-            cx.notify();
-        }
+        crate::repos::apply_repo_scope(self, scope, |v| &mut v.repo_scope, Self::follow, cx);
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
@@ -527,7 +522,7 @@ impl Render for List {
                     .child(
                         ui::dot(color)
                             .id("state")
-                            .tooltip(move |window, cx| Tooltip::new(state).build(window, cx)),
+                            .tooltip(ui::tooltip::for_text(state)),
                     )
                     .child(
                         div()

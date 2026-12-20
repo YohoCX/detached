@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use detached_core::settings::Keymap;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
     Keystroke, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
@@ -396,7 +395,7 @@ impl Render for Page {
                                     .text_size(text::label())
                                     .text_color(t.muted)
                                     .hover(|s| s.text_color(t.fg))
-                                    .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                                    .tooltip(ui::tooltip::for_text(tip))
                                     .on_hint_click(cx.listener(move |page, _, window, cx| {
                                         page.toggle_terminal(id, window, cx);
                                     }))

@@ -8,7 +8,6 @@ use gpui_kit::component::IndexPath;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::select::{SelectEvent, SelectState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, Global, InteractiveElement,
     IntoElement, ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription,
@@ -592,7 +591,7 @@ impl MrChip {
                             .min_w_0()
                             .truncate()
                             .font_family(theme::mono(cx))
-                            .tooltip(move |w, cx| Tooltip::new(from_tip.clone()).build(w, cx))
+                            .tooltip(ui::tooltip::for_text(from_tip))
                             .child(from),
                     )
                     .child(div().flex_none().child("into"))
@@ -602,7 +601,7 @@ impl MrChip {
                             .min_w_0()
                             .truncate()
                             .font_family(theme::mono(cx))
-                            .tooltip(move |w, cx| Tooltip::new(into_tip.clone()).build(w, cx))
+                            .tooltip(ui::tooltip::for_text(into_tip))
                             .child(into),
                     ),
             )
@@ -821,7 +820,7 @@ impl Render for MrChip {
             .rounded(ui::radius::WIDGET)
             .whitespace_nowrap()
             .hover(|s| s.bg(t.hover))
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tooltip(ui::tooltip::for_text(tip))
             .on_hint_click(move |_, w, cx| show_mr(cx, w, repo.clone(), number))
             .child(
                 div()

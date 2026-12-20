@@ -2,7 +2,6 @@ use detached_core::council::marks::{self, Council};
 use detached_core::store::{self, Item, ItemPreview, Kind, Scope};
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Div, Entity, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, Role, SharedString, Stateful, StatefulInteractiveElement,
@@ -840,7 +839,7 @@ impl Render for Page {
             let tip = SharedString::from(entry.path.display().to_string());
             let mut line = item(name, Some(entry.kind.title().into()), cx)
                 .id(SharedString::from(id.clone()))
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
+                .tooltip(ui::tooltip::for_text(tip));
             let move_btn = (!repo_read_only && matches!(entry.scope, Scope::Local | Scope::Shared))
                 .then(|| {
                     let it = entry.clone();
@@ -864,7 +863,7 @@ impl Render for Page {
                 line = line.child(
                     state("needs acceptance", Tone::Warn, cx)
                         .id(SharedString::from(format!("{id}.hash")))
-                        .tooltip(move |window, cx| Tooltip::new(hash.clone()).build(window, cx)),
+                        .tooltip(ui::tooltip::for_text(hash)),
                 );
                 let mut actions = vec![
                     primary(

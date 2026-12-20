@@ -34,9 +34,10 @@ pub use probe::{
     LoginStatus, antigravity_usage, cli_version, cli_version_until, installer, login, login_probe,
     login_status, parse_antigravity_limits,
 };
+pub(crate) use providers::parse_tool_kind;
 pub use providers::{
     ANTIGRAVITY, CLAUDE, CODEX, DeletePolicy, FullMode, HostToolMatch, Launch, ModeSpec, PROVIDERS,
-    Provider, QUOTA_PROVIDERS, RepoTrust, default_provider,
+    Provider, QUOTA_PROVIDERS, RepoTrust, UsageTour, default_provider,
 };
 
 /// The asset of the rolling `adapters` release that adapters.yml publishes.

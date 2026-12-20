@@ -21,13 +21,12 @@ pub enum ToolKind {
 
 impl ToolKind {
     pub fn parse(raw: &str) -> Option<Self> {
-        if let Some(kind) = crate::claude::tool::kind(raw) {
-            return Some(kind);
-        }
         match raw {
             "execute" => Some(Self::Execute),
             "read" => Some(Self::Read),
             "edit" => Some(Self::Edit),
+            "write" => Some(Self::Write),
+            "notebook_edit" => Some(Self::NotebookEdit),
             "delete" => Some(Self::Delete),
             "move" => Some(Self::Move),
             "search" => Some(Self::Search),
@@ -109,11 +108,14 @@ pub struct FileEdit {
 
 impl Tool {
     pub fn tool_kind(&self) -> Option<ToolKind> {
-        self.kind.as_deref().and_then(ToolKind::parse)
+        self.kind
+            .as_deref()
+            .and_then(|raw| ToolKind::parse(raw).or_else(|| crate::adapters::parse_tool_kind(raw)))
     }
 
     pub fn label(&self) -> &str {
-        self.kind.as_deref().map_or("", tool_label)
+        self.tool_kind()
+            .map_or_else(|| self.kind.as_deref().unwrap_or(""), ToolKind::label)
     }
 
     pub fn is_command(&self) -> bool {
@@ -371,5 +373,27 @@ mod tests {
             ..Tool::default()
         };
         assert_eq!(fallback.file_path(), Some(("/abs/file.rs", false)));
+    }
+
+    #[test]
+    fn tool_kind_parse_speaks_canonical_names_and_providers_own_wire_ids() {
+        assert_eq!(ToolKind::parse("execute"), Some(ToolKind::Execute));
+        assert_eq!(ToolKind::parse("write"), Some(ToolKind::Write));
+        assert_eq!(
+            ToolKind::parse("notebook_edit"),
+            Some(ToolKind::NotebookEdit)
+        );
+        assert_eq!(ToolKind::parse("Bash"), None);
+        assert_eq!(tool_label("execute"), "Run");
+        assert_eq!(tool_label("Bash"), "Bash");
+        assert_eq!(
+            crate::adapters::CLAUDE.parse_tool_kind("Bash"),
+            Some(ToolKind::Execute)
+        );
+        let bash = Tool {
+            kind: Some("Bash".into()),
+            ..Tool::default()
+        };
+        assert_eq!(bash.label(), "Run");
     }
 }

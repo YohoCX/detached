@@ -2,7 +2,6 @@ use std::collections::{HashMap, HashSet};
 
 use detached_core::types::{Pipeline, PipelineStatus};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     Context, InteractiveElement, IntoElement, ParentElement, Render, Role,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
@@ -173,7 +172,7 @@ impl Render for PipelineBadge {
             .rounded(radius::WIDGET)
             .whitespace_nowrap()
             .hover(|s| s.bg(t.hover))
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tooltip(ui::tooltip::for_text(tip))
             .on_hint_click(move |_, window, cx| {
                 if let Some(view) = dock::open_view::<Pipelines>("pipelines", window, cx) {
                     let repo = target.clone();

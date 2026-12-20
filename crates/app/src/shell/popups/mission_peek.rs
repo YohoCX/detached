@@ -3,7 +3,6 @@
 use std::collections::HashSet;
 
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
@@ -523,10 +522,7 @@ fn turns_section(turns: &[MissionPeekTurn], cx: &App) -> Option<impl IntoElement
                                     .text_size(text::small())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(t.fg)
-                                    .tooltip({
-                                        let tip = turn.who.clone();
-                                        move |w, cx| Tooltip::new(tip.clone()).build(w, cx)
-                                    })
+                                    .tooltip(ui::tooltip::for_text(turn.who.clone()))
                                     .child(turn.who.clone()),
                             )
                             .child(
@@ -538,10 +534,7 @@ fn turns_section(turns: &[MissionPeekTurn], cx: &App) -> Option<impl IntoElement
                                     .font_family(mono(cx))
                                     .text_size(text::label())
                                     .text_color(t.muted)
-                                    .tooltip({
-                                        let tip = turn.stat.clone();
-                                        move |w, cx| Tooltip::new(tip.clone()).build(w, cx)
-                                    })
+                                    .tooltip(ui::tooltip::for_text(turn.stat.clone()))
                                     .child(turn.stat.clone()),
                             ),
                     )

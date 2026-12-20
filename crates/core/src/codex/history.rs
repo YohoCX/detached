@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use crate::backend::{History, Part, Past, Tool, Update};
 use crate::error::{Error, Result};
 use crate::state::AppState;
-use crate::{chat_index, os, proc};
+use crate::{chat_index, jsonl, os, proc};
 use serde_json::Value;
 
 pub(super) fn home(core: &AppState) -> Option<PathBuf> {
@@ -130,39 +130,6 @@ fn open(path: &Path) -> Result<Box<dyn BufRead>> {
     Ok(Box::new(BufReader::new(file)))
 }
 
-const MAX_RECORD: u64 = 8 * 1024 * 1024;
-
-fn records(mut reader: impl BufRead) -> impl Iterator<Item = Result<Value>> {
-    let mut line = Vec::new();
-    let mut done = false;
-    std::iter::from_fn(move || {
-        while !done {
-            line.clear();
-            match reader
-                .by_ref()
-                .take(MAX_RECORD + 1)
-                .read_until(b'\n', &mut line)
-            {
-                Ok(0) => done = true,
-                Ok(n) if n as u64 > MAX_RECORD => {
-                    done = true;
-                    return Some(Err(Error::Other("Rollout record exceeds 8 MiB.".into())));
-                }
-                Ok(_) => {
-                    if let Ok(row) = serde_json::from_slice(&line) {
-                        return Some(Ok(row));
-                    }
-                }
-                Err(error) => {
-                    done = true;
-                    return Some(Err(error.into()));
-                }
-            }
-        }
-        None
-    })
-}
-
 fn real(path: &Path) -> PathBuf {
     os::real(path)
 }
@@ -194,7 +161,7 @@ pub(super) fn past(
     let index = home.join("session_index.jsonl");
     match File::open(&index) {
         Ok(file) => {
-            for row in records(BufReader::new(file)) {
+            for row in jsonl::records(BufReader::new(file)) {
                 match row {
                     Ok(row) => {
                         if let (Some(id), Some(title)) =
@@ -234,7 +201,7 @@ fn metadata(
     mut title: Option<String>,
     strict_title: bool,
 ) -> Result<Option<Past>> {
-    let mut rows = records(open(path)?);
+    let mut rows = jsonl::records(open(path)?);
     let Some(meta) = rows.next().transpose()? else {
         return Ok(None);
     };
@@ -302,7 +269,7 @@ pub(super) fn transcript(core: &AppState, id: &str) -> Result<Vec<Update>> {
     .ok_or_else(missing)?;
     let mut out = vec![];
     let mut turns = vec![];
-    for row in records(open(&path)?) {
+    for row in jsonl::records(open(&path)?) {
         let row = row?;
         let p = &row["payload"];
         if let Some(message) = user(&row) {

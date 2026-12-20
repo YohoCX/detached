@@ -4,7 +4,6 @@ use std::time::Duration;
 use detached_core::backend::Question;
 use gpui_kit::base::{SelectableText, TestSupportExt};
 use gpui_kit::component::input::{Enter, InputEvent, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Pixels, Render, SharedString,
@@ -938,7 +937,7 @@ impl Render for AskSheet {
                             .flex_col()
                             .gap(space::XS)
                             .p(padding)
-                            .tooltip(move |window, cx| Tooltip::new(cwd.clone()).build(window, cx))
+                            .tooltip(ui::tooltip::for_text(cwd))
                             .child(section_label("Checkout", cx))
                             .child(
                                 div()

@@ -6,7 +6,6 @@ use detached_core::docs::Need;
 use detached_core::git::snapshot::Skip;
 use detached_core::types::Side;
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, FocusHandle, InteractiveElement, IntoElement, MouseButton, ParentElement,
     Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
@@ -151,7 +150,7 @@ impl ChatView {
                 .max_w_full()
                 .truncate()
                 .font_family(theme::mono(cx))
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .tooltip(ui::tooltip::for_text(tip))
                 .when(local, |d| {
                     d.cursor_pointer()
                         .hover(|s| s.text_color(t.fg))
@@ -280,7 +279,7 @@ impl ChatView {
                                 })
                         })
                         .aria_label(path_tip.clone())
-                        .tooltip(move |window, cx| Tooltip::new(path_tip.clone()).build(window, cx))
+                        .tooltip(ui::tooltip::for_text(path_tip))
                         .h(size::status())
                         .gap(space::SM)
                         .on_hint_click(move |_, w, cx| open_doc(w, cx))

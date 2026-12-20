@@ -10,7 +10,6 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::select::SelectState;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, FontWeight, Global,
     InteractiveElement, IntoElement, ParentElement, PromptLevel, Render, SharedString,
@@ -699,10 +698,7 @@ impl Processes {
                             .max_w(theme::processes::name_max())
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .tooltip({
-                                let tip = e.name.clone();
-                                move |w, cx| Tooltip::new(tip.clone()).build(w, cx)
-                            })
+                            .tooltip(ui::tooltip::for_text(e.name.clone()))
                             .test_support()
                             .aria_label(e.name.clone())
                             .child(e.name.clone()),
@@ -723,10 +719,7 @@ impl Processes {
                             .min_w_0()
                             .max_w(theme::processes::name_max())
                             .truncate()
-                            .tooltip({
-                                let tip = said.clone();
-                                move |w, cx| Tooltip::new(tip.clone()).build(w, cx)
-                            })
+                            .tooltip(ui::tooltip::for_text(said.clone()))
                             .test_support()
                             .aria_label(said.clone())
                             .child(said),
@@ -857,7 +850,6 @@ impl Processes {
                 &candidate.folder
             };
             let label = format!("{} · {folder}", candidate.command);
-            let tip = label.clone();
             let candidate = candidate.clone();
             row()
                 .min_w_0()
@@ -868,7 +860,7 @@ impl Processes {
                         .min_w_0()
                         .truncate()
                         .font_family(theme::mono(cx))
-                        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                        .tooltip(ui::tooltip::for_text(label.clone()))
                         .test_support()
                         .aria_label(label.clone())
                         .child(label),
@@ -1164,7 +1156,6 @@ impl Render for Processes {
             })
             .when_some(load_error, |d, why| {
                 let msg = format!("Could not load processes: {why}");
-                let tip = msg.clone();
                 d.child(
                     row()
                         .min_w_0()
@@ -1177,7 +1168,7 @@ impl Render for Processes {
                                 .min_w_0()
                                 .truncate()
                                 .text_color(theme(cx).error)
-                                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                                .tooltip(ui::tooltip::for_text(msg.clone()))
                                 .test_support()
                                 .aria_label(msg.clone())
                                 .child(msg),

@@ -20,7 +20,6 @@ use detached_core::sessions::{MAIN, MemberState, Overlap, Workset};
 use detached_core::types::{FileChange, RepoStatus};
 use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, FocusHandle, FontWeight,
     Global, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
@@ -700,7 +699,7 @@ fn file_row(repo: &str, change: &FileChange, cx: &App) -> impl IntoElement + use
     .rounded(radius::BADGE)
     .hover(|d| d.bg(t.hover))
     .focus_visible(|d| d.bg(t.hover).shadow(vec![ui::marker(cx)]))
-    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+    .tooltip(ui::tooltip::for_text(tip))
     .child(ui::status(st, cx))
     .child(ui::change_label(
         &change.path,

@@ -6,7 +6,6 @@ use std::rc::Rc;
 
 use detached_core::types::{CompareBase, FileChange};
 use gpui_kit::base::{ElementExt, TestSupportExt};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight, Global,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role, ScrollStrategy,
@@ -554,7 +553,7 @@ impl Changes {
             .when(!inline_base, |d| d.child(div().flex_1()))
             .child(
                 ui::icon_button("changes.refresh", Icon::Refresh, cx)
-                    .tooltip(|window, cx| Tooltip::new("Refresh").build(window, cx))
+                    .tooltip(ui::tooltip::for_text("Refresh"))
                     .on_hint_click(refresh)
                     .test_support(),
             );
@@ -609,7 +608,7 @@ impl Changes {
                     .whitespace_nowrap()
                     .text_size(text::small())
                     .text_color(t.muted)
-                    .tooltip(move |window, cx| Tooltip::new(ab_tip.clone()).build(window, cx))
+                    .tooltip(ui::tooltip::for_text(ab_tip))
                     .child(ab)
                     .into_any_element(),
             );
@@ -674,7 +673,7 @@ impl Changes {
             .text_color(t.muted)
             .cursor_pointer()
             .hover(|s| s.text_color(t.fg))
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tooltip(ui::tooltip::for_text(tip))
             .on_hint_click(toggle)
             .child(if open { Icon::Down } else { Icon::Chevron }.size(theme::control::SMALL_ICON))
             .child(
@@ -735,7 +734,7 @@ impl Changes {
             .pl(space::LG)
             .pr(space::MD)
             .whitespace_nowrap()
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tooltip(ui::tooltip::for_text(tip))
             .on_aux_click(move |e, w, cx| {
                 if e.is_secondary() {
                     super::change_menu(menu_doc.clone(), st, cx).show(e.position(), w, cx);

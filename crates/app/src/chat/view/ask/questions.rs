@@ -1,7 +1,6 @@
 use detached_core::backend::Question;
 use gpui_kit::base::{Button, ObservedElement, TestSupportExt};
 use gpui_kit::component::input::{Enter, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, ClickEvent, Div, Entity, InteractiveElement, ParentElement, Role, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, transparent_black,
@@ -323,7 +322,7 @@ impl ChatView {
                     .truncate()
                     .text_size(text::small())
                     .text_color(color)
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .tooltip(ui::tooltip::for_text(tip))
                     .child(text)
             })
     }

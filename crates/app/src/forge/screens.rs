@@ -20,6 +20,7 @@ use ui::screen::{self, Row, Screen};
 use ui::{self, Signal, space, text, theme, theme::mono};
 
 use super::mr::{bare_title, location, number};
+use super::pipelines::StatusFilter;
 use super::{color, glyph, name, now, took};
 use crate::util::ago;
 use crate::{actions, dock};
@@ -352,23 +353,6 @@ pub(super) fn toggle_mrs(window: &mut Window, cx: &mut App) {
     );
 }
 
-#[derive(Clone, Copy)]
-enum PipeFilter {
-    All,
-    Running,
-    Failed,
-}
-
-impl PipeFilter {
-    fn matches(self, status: &PipelineStatus) -> bool {
-        match self {
-            Self::All => true,
-            Self::Running => matches!(status, PipelineStatus::Running | PipelineStatus::Pending),
-            Self::Failed => matches!(status, PipelineStatus::Failed),
-        }
-    }
-}
-
 struct PipelinesScreenState {
     scope: ScopeId,
     repos: Vec<String>,
@@ -431,7 +415,7 @@ impl PipelinesScreenState {
         self.jobs.insert(key, Interest::shared_view(res, cx));
     }
 
-    fn items(&self, filter: PipeFilter, cx: &App) -> Vec<(String, Pipeline)> {
+    fn items(&self, filter: StatusFilter, cx: &App) -> Vec<(String, Pipeline)> {
         let mut out = Vec::new();
         for repo in &self.repos {
             if let Some(list) = self.lists.get(repo).and_then(|i| i.read(cx).value.as_ref()) {
@@ -539,7 +523,7 @@ fn pipeline_jobs_screen(
     .watch(&state)
 }
 
-fn pipeline_rows(state: Entity<PipelinesScreenState>, filter: PipeFilter, cx: &App) -> Vec<Row> {
+fn pipeline_rows(state: Entity<PipelinesScreenState>, filter: StatusFilter, cx: &App) -> Vec<Row> {
     let w = Workspace::get(cx);
     let multi = state.read(cx).repos.len() > 1;
     let now = now();
@@ -625,13 +609,13 @@ pub(super) fn toggle_pipelines(window: &mut Window, cx: &mut App) {
                 .empty("No pipelines.")
                 .open_label("Open")
                 .section("All", move |cx| {
-                    pipeline_rows(all_state.clone(), PipeFilter::All, cx)
+                    pipeline_rows(all_state.clone(), StatusFilter::All, cx)
                 })
                 .section("Running", move |cx| {
-                    pipeline_rows(run_state.clone(), PipeFilter::Running, cx)
+                    pipeline_rows(run_state.clone(), StatusFilter::Running, cx)
                 })
                 .section("Failed", move |cx| {
-                    pipeline_rows(fail_state.clone(), PipeFilter::Failed, cx)
+                    pipeline_rows(fail_state.clone(), StatusFilter::Failed, cx)
                 })
                 .detail(move |row, _, cx| {
                     let Some((repo, p)) = detail_state.read(cx).find(&row.id, cx) else {

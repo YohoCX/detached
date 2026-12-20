@@ -7,7 +7,6 @@ use detached_core::git::error_summary;
 use detached_core::types::{PullResult, RepoStatus};
 use futures::{FutureExt, StreamExt, stream};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, Role,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
@@ -473,7 +472,7 @@ impl Render for SyncButtons {
                 .role(Role::Button)
                 .aria_label(label)
                 .aria_description(title.clone())
-                .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+                .tooltip(ui::tooltip::for_text(title))
                 .when(idle, |b| {
                     b.on_hint_click(move |_, w, cx| sync_repos(kind, w, cx))
                 })

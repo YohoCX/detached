@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -8,41 +8,7 @@ use detached_core::adapters::ANTIGRAVITY;
 use detached_core::backend::{History, Past, Tool, Update};
 use detached_core::error::{Error, Result};
 use detached_core::state::AppState;
-use detached_core::{chat_index, os, proc};
-use serde_json::Value;
-
-const MAX_RECORD: u64 = 8 * 1024 * 1024;
-
-fn records(mut reader: impl BufRead) -> impl Iterator<Item = Result<Value>> {
-    let mut line = Vec::new();
-    let mut done = false;
-    std::iter::from_fn(move || {
-        while !done {
-            line.clear();
-            match reader
-                .by_ref()
-                .take(MAX_RECORD + 1)
-                .read_until(b'\n', &mut line)
-            {
-                Ok(0) => done = true,
-                Ok(n) if n as u64 > MAX_RECORD => {
-                    done = true;
-                    return Some(Err(Error::Other("Rollout record exceeds 8 MiB.".into())));
-                }
-                Ok(_) => {
-                    if let Ok(row) = serde_json::from_slice(&line) {
-                        return Some(Ok(row));
-                    }
-                }
-                Err(error) => {
-                    done = true;
-                    return Some(Err(error.into()));
-                }
-            }
-        }
-        None
-    })
-}
+use detached_core::{chat_index, jsonl, os, proc};
 
 fn real(path: &Path) -> PathBuf {
     os::real(path)
@@ -126,7 +92,7 @@ pub(super) fn past(
         let mut title = None;
         match File::open(&path) {
             Ok(reader) => {
-                for row in records(BufReader::new(reader)) {
+                for row in jsonl::records(BufReader::new(reader)) {
                     let Ok(row) = row else { break };
                     if row["type"] == "USER_INPUT"
                         && let Some(content) = row["content"].as_str()
@@ -175,7 +141,7 @@ pub(super) fn transcript(core: &AppState, id: &str) -> Result<Vec<Update>> {
     let mut out = vec![];
     let mut seq = 0usize;
     let mut batch = None;
-    for row in records(BufReader::new(File::open(&path)?)) {
+    for row in jsonl::records(BufReader::new(File::open(&path)?)) {
         let row = row?;
         if row["type"] != "GENERIC" {
             batch = None;

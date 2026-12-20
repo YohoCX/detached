@@ -22,6 +22,7 @@ pub(crate) mod hash;
 pub mod host;
 pub mod inbox;
 pub mod jira;
+pub mod jsonl;
 pub mod knowledge;
 #[cfg(target_os = "macos")]
 pub mod launchd;
@@ -49,6 +50,7 @@ pub mod state;
 pub mod store;
 #[cfg(any(test, feature = "testutil"))]
 pub mod testutil;
+pub mod themes;
 pub mod tracker;
 pub mod trust;
 pub mod types;

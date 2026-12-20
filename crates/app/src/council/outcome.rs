@@ -6,7 +6,6 @@ use detached_core::council::Run;
 use detached_core::council::debate;
 use detached_core::council::record::{Of, State};
 use gpui_kit::base::{SelectableText, TestSupportExt};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, ClipboardItem, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
@@ -273,7 +272,7 @@ fn edits(path: &str, run: &Run, full: bool, cx: &App) -> AnyElement {
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .tooltip(move |window, cx| Tooltip::new(path_tip.clone()).build(window, cx))
+                .tooltip(ui::tooltip::for_text(path_tip))
                 .child(format!("Edits to {path} ({})", all.len())),
         )
         .when(count == 0, |d| {

@@ -9,10 +9,9 @@ use detached_core::usage::{
 };
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::component::input::{Enter as InputEnter, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight, Hsla,
-    InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render, Role, SharedString,
+    InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render, Role,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
     relative,
 };
@@ -657,12 +656,12 @@ impl UsageView {
                     } else {
                         format!("{p} · {w}: {:.1}%", share.latest())
                     };
-                    let tip = SharedString::from(limit_share_tooltip(&share));
+                    let tip = limit_share_tooltip(&share);
                     div()
                         .id(("usage.limit", i))
                         .test_support()
                         .aria_label(label.clone())
-                        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                        .tooltip(ui::tooltip::for_text(tip))
                         .px(space::SM)
                         .py(space::XXS)
                         .rounded(radius::BADGE)
@@ -925,12 +924,11 @@ fn day_bar(
             }
         }
     }
-    let tip = SharedString::from(tip);
     div()
         .id(("usage.day", index))
         .test_support()
         .aria_label(format!("{} {}", day.day, fmt_tokens(total)))
-        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+        .tooltip(ui::tooltip::for_text(tip))
         .flex_1()
         .min_w(tok::BAR_MIN_W)
         .max_w(tok::BAR_MAX_W)
@@ -1011,10 +1009,7 @@ fn table_row(
     let num_tip = |cell_id: (&'static str, usize), s: String, tip: Option<String>| {
         let base = num(s, tok::col_num()).id(cell_id);
         match tip {
-            Some(text) => {
-                let tip = SharedString::from(text);
-                base.tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
-            }
+            Some(text) => base.tooltip(ui::tooltip::for_text(text)),
             None => base,
         }
     };

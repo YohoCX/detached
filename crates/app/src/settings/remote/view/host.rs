@@ -1,6 +1,5 @@
 use detached_remote::PathKind;
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
@@ -99,7 +98,7 @@ impl RemotePage {
                         .id("settings.remote.hostFingerprint")
                         .test_support()
                         .aria_label(summary.fp_text.clone())
-                        .tooltip(move |window, cx| Tooltip::new(fp_tip.clone()).build(window, cx))
+                        .tooltip(ui::tooltip::for_text(fp_tip))
                         .min_w_0()
                         .truncate()
                         .font_family(mono(cx))
@@ -245,9 +244,7 @@ impl RemotePage {
                             .id("settings.remote.hostFingerprint")
                             .test_support()
                             .aria_label(fp_text.clone())
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(fp_tip.clone()).build(window, cx)
-                            })
+                            .tooltip(ui::tooltip::for_text(fp_tip))
                             .flex_1()
                             .min_w_0()
                             .truncate()

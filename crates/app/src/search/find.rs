@@ -8,7 +8,6 @@ use std::time::Duration;
 use detached_core::types::FindQuery;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, BoxShadow, Context, Entity, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, Role,
@@ -374,7 +373,7 @@ impl Find {
                             })
                             .child(div().flex_none().child(hits)),
                     )
-                    .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
+                    .tooltip(ui::tooltip::for_text(path))
                     .into_any_element();
             }
             Row::Hit(f, h) => (f, h),
@@ -580,7 +579,7 @@ impl Render for Find {
                     true => b.bg(t.selected).text_color(t.fg).shadow(vec![ring.clone()]),
                     false => b.text_color(t.muted).hover(|s| s.bg(t.hover)),
                 })
-                .tooltip(move |window, cx| Tooltip::new(title).build(window, cx))
+                .tooltip(ui::tooltip::for_text(title))
                 .on_hint_click(cx.listener(move |this, _, _, cx| {
                     this.toggles[k] ^= true;
                     this.changed(cx);

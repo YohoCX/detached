@@ -9,7 +9,6 @@ use detached_core::types::{
 use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::Sizable;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, Context, ElementId, Entity, FontWeight,
     InteractiveElement, IntoElement, ListState, MouseDownEvent, ParentElement, Pixels, Point,
@@ -35,14 +34,14 @@ mod rows;
 const PREFETCH_JOBS: usize = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum StatusFilter {
+pub(super) enum StatusFilter {
     All,
     Running,
     Failed,
 }
 
 impl StatusFilter {
-    fn matches(self, status: &PipelineStatus) -> bool {
+    pub(super) fn matches(self, status: &PipelineStatus) -> bool {
         match self {
             Self::All => true,
             Self::Running => matches!(status, PipelineStatus::Running | PipelineStatus::Pending),
@@ -1300,7 +1299,7 @@ impl Pipelines {
             .font_weight(FontWeight::MEDIUM)
             .text_color(if picked.is_some() { t.fg } else { t.muted })
             .hover(|s| s.bg(t.hover).text_color(t.fg))
-            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+            .tooltip(ui::tooltip::for_text(tip))
             .child(
                 div()
                     .min_w_0()
@@ -1437,9 +1436,7 @@ impl Pipelines {
                     .min_w_0()
                     .truncate()
                     .text_color(t.error)
-                    .when(!note.is_empty(), |d| {
-                        d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    })
+                    .when(!note.is_empty(), |d| d.tooltip(ui::tooltip::for_text(tip)))
                     .child(note),
             )
             .when(self.mr.is_none() && !self.read_only, |d| {
@@ -1448,7 +1445,7 @@ impl Pipelines {
             .child(
                 ui::icon_button("pipelines.refresh", Icon::Refresh, cx)
                     .test_support()
-                    .tooltip(|window, cx| Tooltip::new("Refresh").build(window, cx))
+                    .tooltip(ui::tooltip::for_text("Refresh"))
                     .on_hint_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             )
     }
@@ -1605,7 +1602,7 @@ impl Pipelines {
                     cx,
                 )
                 .test_support()
-                .tooltip(|w, cx| Tooltip::new("Choose branch").build(w, cx))
+                .tooltip(ui::tooltip::for_text("Choose branch"))
                 .on_hint_click(cx.listener(|this, e: &ClickEvent, window, cx| {
                     if let Some(f) = &mut this.run {
                         let down = match e {
@@ -1719,7 +1716,7 @@ impl Pipelines {
                         cx,
                     )
                     .test_support()
-                    .tooltip(|window, cx| Tooltip::new("Remove").build(window, cx))
+                    .tooltip(ui::tooltip::for_text("Remove"))
                     .on_hint_click(cx.listener(move |this, _, _, cx| {
                         if let Some(f) = &mut this.run {
                             f.vars.remove(i);
@@ -2352,6 +2349,6 @@ pub(super) fn status(s: &PipelineStatus, cx: &App) -> impl IntoElement + use<> {
         .id("status")
         .flex_none()
         .text_color(color(s, cx))
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .tooltip(ui::tooltip::for_text(tip))
         .child(glyph(s))
 }

@@ -9,7 +9,7 @@ use detached_core::state::AppState;
 use gpui::{App, Entity, Task};
 use serde::{Deserialize, Serialize};
 
-use super::{Call, Reply, Scope, ScopeId, WriteOutcome, invalid};
+use super::{Call, Reply, Scope, ScopeId, WriteOutcome, invalid, written};
 use crate::chat::{self, Chat};
 use crate::inbox::{self, MessageAction};
 use crate::session::{self, Answer, Item, PromptState, RestoreAction, Submission};
@@ -320,13 +320,6 @@ impl Scope {
                 _ => Err(invalid()),
             },
         )
-    }
-}
-
-fn written(reply: Reply) -> Result<()> {
-    match reply {
-        Reply::Written => Ok(()),
-        _ => Err(invalid()),
     }
 }
 

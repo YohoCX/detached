@@ -198,13 +198,13 @@ fn text_size_persists_and_shortcuts_work_in_an_input(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn opening_the_themes_folder_seeds_a_copy_to_edit(_cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    theme::seed(dir.path()).unwrap();
+    detached_app::appearance::seed(dir.path()).unwrap();
     let text = std::fs::read_to_string(dir.path().join("my-theme.json")).unwrap();
     let seeded: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(seeded["name"], "My theme");
     assert_eq!(seeded["extends"], "Stillness");
     std::fs::write(dir.path().join("my-theme.json"), "{}").unwrap();
-    theme::seed(dir.path()).unwrap();
+    detached_app::appearance::seed(dir.path()).unwrap();
     assert_eq!(
         std::fs::read_to_string(dir.path().join("my-theme.json")).unwrap(),
         "{}"

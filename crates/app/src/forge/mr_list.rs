@@ -7,7 +7,6 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::searchable_list::SearchableVec;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{IndexPath, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, ElementId, Entity, FocusHandle, FontWeight, Hsla,
@@ -286,7 +285,7 @@ impl MrList {
             .child(
                 ui::icon_button("mrs.refresh", Icon::Refresh, cx)
                     .test_support()
-                    .tooltip(|window, cx| Tooltip::new("Refresh").build(window, cx))
+                    .tooltip(ui::tooltip::for_text("Refresh"))
                     .on_hint_click(cx.listener(|this, _, _, cx| {
                         for mrs in this.mrs.values() {
                             mrs.refresh(cx);
@@ -402,7 +401,7 @@ impl MrList {
                     .text_size(text::label())
                     .text_color(t.success)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .tooltip(move |window, cx| Tooltip::new(approved.clone()).build(window, cx))
+                    .tooltip(ui::tooltip::for_text(approved))
                     .child(a)
             }))
             .when_some(when, |d, when| {
@@ -768,7 +767,7 @@ impl Render for MrList {
                 .text_size(text::label())
                 .text_color(t.error)
                 .truncate()
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .tooltip(ui::tooltip::for_text(tip))
                 .child(e)
         });
         div()

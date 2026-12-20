@@ -1,6 +1,5 @@
 use detached_core::sessions::MAIN;
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div,
@@ -136,7 +135,7 @@ pub(super) fn failed_row(entity: &Entity<chat::Chat>, cx: &App) -> AnyElement {
         .id(SharedString::from(id.clone()))
         .test_support()
         .aria_label(title.clone())
-        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+        .tooltip(ui::tooltip::for_text(tip))
         .flex()
         .min_w_0()
         .overflow_hidden()

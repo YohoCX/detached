@@ -5,7 +5,6 @@ use std::rc::Rc;
 
 use detached_core::backend::{Chip, Tool};
 use gpui_kit::base::{ObservedElement, TestSupportExt, TestTextExt};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, Div, EntityId, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Pixels, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
@@ -174,7 +173,7 @@ impl ChatView {
                     .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::MEDIUM)
-                    .tooltip(move |window, cx| Tooltip::new(name_tip.clone()).build(window, cx))
+                    .tooltip(ui::tooltip::for_text(name_tip))
                     .child(name),
             )
             .child(
@@ -577,7 +576,7 @@ fn attachment_link(
             .min_w_0()
             .max_w_full()
             .truncate()
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tooltip(ui::tooltip::for_text(tip))
             .child(name)
             .into_any_element();
     };
@@ -606,7 +605,7 @@ fn attachment_link(
         .cursor_pointer()
         .text_color(t.accent)
         .hover(|s| s.underline())
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .tooltip(ui::tooltip::for_text(tip))
         .child(div().min_w_0().truncate().child(name))
         .on_hint_click(move |_, window, cx| open_quick_look(looks.to_vec(), k, None, window, cx))
         .on_context_menu(move |_| {

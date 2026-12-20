@@ -7,7 +7,6 @@ use detached_core::error::Result;
 use detached_core::types::{self, FileChange, Hunk, MergeRequest, MrAction, MrState, Side};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Hsla, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
@@ -693,7 +692,7 @@ impl MrPage {
                         .min_w_0()
                         .truncate()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
+                        .tooltip(ui::tooltip::for_text(tip)),
                 )
                 .when(m.draft, |d| {
                     d.child(pill("mr.draft_pill", "Draft", "Draft", t.muted, t.line))
@@ -712,7 +711,7 @@ impl MrPage {
                             .rounded(radius::ICON_BUTTON)
                             .text_size(text::small())
                             .hover(|d| d.bg(t.hover))
-                            .tooltip(|window, cx| Tooltip::new("Pipelines").build(window, cx))
+                            .tooltip(ui::tooltip::for_text("Pipelines"))
                             .on_hint_click(move |_, window, cx| {
                                 page.update(cx, |p, cx| p.set_tab(Tab::Pipelines, window, cx))
                                     .ok();
@@ -743,7 +742,7 @@ impl MrPage {
                     .child(
                         ui::icon_button("mr.refresh", Icon::Refresh, cx)
                             .test_support()
-                            .tooltip(|window, cx| Tooltip::new("Refresh").build(window, cx))
+                            .tooltip(ui::tooltip::for_text("Refresh"))
                             .on_hint_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     ),
             );
@@ -795,7 +794,7 @@ impl MrPage {
                 .rounded(radius::KBD)
                 .bg(t.selected_inactive)
                 .font_family(theme::mono(cx))
-                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                .tooltip(ui::tooltip::for_text(tip))
                 .child(b)
         };
         let author = m.author.clone();
@@ -824,7 +823,7 @@ impl MrPage {
                             .max_w(theme::forge::author_max())
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .tooltip(move |w, cx| Tooltip::new(author_tip.clone()).build(w, cx))
+                            .tooltip(ui::tooltip::for_text(author_tip))
                             .child(author),
                     )
                     .child(div().flex_none().text_color(t.muted).child("·"))
@@ -838,9 +837,7 @@ impl MrPage {
                                     .id("mr.updated")
                                     .flex_none()
                                     .text_color(t.muted)
-                                    .tooltip(move |w, cx| {
-                                        Tooltip::new(updated_tip.clone()).build(w, cx)
-                                    })
+                                    .tooltip(ui::tooltip::for_text(updated_tip))
                                     .child(updated),
                             )
                     }),
@@ -876,7 +873,7 @@ impl MrPage {
                 .bg(t.hover)
                 .text_size(text::label())
                 .font_weight(FontWeight::SEMIBOLD)
-                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                .tooltip(ui::tooltip::for_text(tip))
                 .child(l.clone())
         };
         let facts = [
@@ -1165,7 +1162,7 @@ impl MrPage {
                 .child(
                     muted(ago(c.time, now()), cx)
                         .id("ago")
-                        .tooltip(move |window, cx| Tooltip::new(at.clone()).build(window, cx)),
+                        .tooltip(ui::tooltip::for_text(at)),
                 )
         });
         let rows: Vec<_> = rows.collect();
@@ -1223,7 +1220,7 @@ impl MrPage {
                     .h(ui::theme::control::height())
                     .mx(ui::space::SM)
                     .whitespace_nowrap()
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .tooltip(ui::tooltip::for_text(tip))
                     .on_hint_click(cx.listener(move |this, _, _, cx| this.pick(picked.clone(), cx)))
                     .child(ui::status(status_of(f), cx))
                     .child(
@@ -1254,9 +1251,7 @@ impl MrPage {
                                 .text_color(t.accent)
                                 .text_size(text::label())
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(tip.clone()).build(window, cx)
-                                })
+                                .tooltip(ui::tooltip::for_text(tip))
                                 .child(n.to_string()),
                         )
                     })
@@ -1367,12 +1362,12 @@ impl Render for MrPage {
                     labeled("mr.failure", f)
                         .min_w_0()
                         .truncate()
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
+                        .tooltip(ui::tooltip::for_text(tip)),
                 )
                 .child(
                     ui::icon_button("mr.dismiss", Icon::Close.size(SMALL_ICON), cx)
                         .test_support()
-                        .tooltip(|window, cx| Tooltip::new("Dismiss").build(window, cx))
+                        .tooltip(ui::tooltip::for_text("Dismiss"))
                         .on_hint_click(cx.listener(|this, _, _, cx| {
                             this.failure = None;
                             cx.notify();

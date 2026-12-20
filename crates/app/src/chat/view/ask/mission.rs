@@ -1,6 +1,5 @@
 use detached_core::sessions::mission::Brief;
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, Div, FontWeight, InteractiveElement, ParentElement, Pixels, SharedString,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
@@ -156,10 +155,8 @@ fn mission_item_group(
                             .test_support()
                             .aria_label(SharedString::from(item.label.clone()))
                             .when_some(tip, |d, tip| {
-                                let tt = tip.clone();
-                                d.aria_description(SharedString::from(tip)).tooltip(
-                                    move |window, cx| Tooltip::new(tt.clone()).build(window, cx),
-                                )
+                                d.aria_description(SharedString::from(tip.clone()))
+                                    .tooltip(ui::tooltip::for_text(tip))
                             })
                             .min_w_0()
                             .truncate()

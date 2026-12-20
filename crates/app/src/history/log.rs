@@ -11,7 +11,6 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{IndexPath, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
@@ -851,7 +850,7 @@ impl Log {
                 .font_weight(FontWeight::SEMIBOLD)
                 .line_height(theme::scale(px(16.)))
                 .truncate()
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .tooltip(ui::tooltip::for_text(tip))
                 .child(label)
         };
         let start = range.start;
@@ -966,7 +965,7 @@ impl Log {
                             .flex_none()
                             .text_size(text::small())
                             .text_color(t.muted)
-                            .tooltip(move |window, cx| Tooltip::new(at.clone()).build(window, cx))
+                            .tooltip(ui::tooltip::for_text(at))
                             .child(ago(r.time, now)),
                     )
                     .on_hint_click(cx.listener({
@@ -1104,7 +1103,7 @@ impl Render for Log {
                         .min_w_0()
                         .truncate()
                         .text_color(t.warning)
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .tooltip(ui::tooltip::for_text(tip))
                         .child(notice),
                 )
             })

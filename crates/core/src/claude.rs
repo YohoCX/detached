@@ -954,7 +954,7 @@ impl backend::Session for Live {
                 ("effort", e, body)
             }
             Setting::Mode(m) => {
-                let full = backend::Mode::parse(&m) == Some(backend::Mode::Full);
+                let full = adapters::CLAUDE.parse_mode(&m) == Some(backend::Mode::Full);
                 let Some(wire) = adapters::CLAUDE
                     .wire_mode(&m)
                     .filter(|_| !full || self.0.full)
@@ -1713,7 +1713,7 @@ fn always_rule(name: &str, input: &Value) -> (Option<String>, Option<String>) {
             Some(canonical(json!([name, input]))),
             Some(format!(
                 "this exact {} call with the same input in this session",
-                backend::tool_label(name)
+                tool::label(name)
             )),
         ),
     }

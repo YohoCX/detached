@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use detached_core::api;
 use detached_core::backend::{
-    self, Cause, Event, Events, Exit, Failure, Mode, StopReason, Turn, TurnConfig, Update,
+    self, Cause, Event, Events, Exit, Failure, StopReason, Turn, TurnConfig, Update,
 };
 use detached_core::chat_settings::Preset;
 use detached_core::council::record as council_record;
@@ -179,8 +179,11 @@ impl Session {
         };
         let now = self.option("mode");
         if let Some(now) = now.filter(|m| Some(*m) != mode.as_deref() && *m != want) {
-            let asked = Mode::parse(&self.spec.mode).map_or(&*self.spec.mode, |m| m.label());
-            let actual = Mode::parse(now).map_or(now, |m| m.label());
+            let p = self.spec.provider;
+            let asked = p
+                .parse_mode(&self.spec.mode)
+                .map_or(&*self.spec.mode, |m| m.label());
+            let actual = p.parse_mode(now).map_or(now, |m| m.label());
             let note = format!("Asked for {asked}, the session runs in {actual}.");
             if matches!(self.worker, Some(Worker::Step(_))) && self.state == State::Running {
                 self.wind_up(End::Failed(note), cx);

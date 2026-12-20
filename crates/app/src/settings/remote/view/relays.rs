@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 
 use detached_remote::{OwnedRelay, PathKind, RelayUrl, Relays};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, div,
@@ -201,7 +200,7 @@ fn owned_relay_row(
             .id(("settings.remote.relay.owned", i))
             .test_support()
             .aria_label(format!("{host} · {detail}"))
-            .tooltip(move |window, cx| Tooltip::new(host_tip.clone()).build(window, cx))
+            .tooltip(ui::tooltip::for_text(host_tip))
             .flex()
             .min_w_0()
             .items_center()

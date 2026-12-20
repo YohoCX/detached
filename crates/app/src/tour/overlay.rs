@@ -144,15 +144,19 @@ impl TourOverlay {
     }
 
     fn enter_step(&mut self, index: usize, dir: i8, window: &mut Window, cx: &mut Context<Self>) {
-        let prepare = {
+        let (target, prepare) = {
             let Some(active) = &mut self.active else {
                 return;
             };
             active.index = index;
             active.dir = dir;
             active.pending = 3;
-            active.steps.get(index).and_then(|s| s.prepare)
+            active
+                .steps
+                .get(index)
+                .map_or((None, None), |s| (Some(s.target), s.prepare))
         };
+        cx.set_global(super::ActiveTarget(target));
         shell::clear_side_previews(window, cx);
         if let Some(prepare) = prepare {
             prepare(window, cx);
@@ -212,6 +216,7 @@ impl TourOverlay {
         let Some(active) = self.active.take() else {
             return;
         };
+        cx.set_global(super::ActiveTarget(None));
         record_finished(&active.guide_ids, active.store_version.as_deref(), cx);
         settings::close(cx);
         shell::close_overlay(window, cx);

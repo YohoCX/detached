@@ -1,9 +1,6 @@
 use super::*;
 use detached_core::council::{Event, Run};
-use gpui_kit::{
-    AnyElement, AvailableSpace, FocusHandle, Role, TextRun, canvas, component::tooltip::Tooltip,
-    font, px, size,
-};
+use gpui_kit::{AnyElement, AvailableSpace, FocusHandle, Role, TextRun, canvas, font, px, size};
 use theme::graph::{TIMELINE_NAME, TIMELINE_TICK, row, timeline_line, timeline_mark};
 
 pub struct Stage {
@@ -270,7 +267,7 @@ fn chart(run: &Run, data: Layout, cx: &Context<round::RunView>) -> AnyElement {
                 .truncate()
                 .text_size(text::body())
                 .child(stage.name.clone())
-                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                .tooltip(ui::tooltip::for_text(tip))
                 .into_any_element(),
         );
     }
@@ -298,7 +295,7 @@ fn chart(run: &Run, data: Layout, cx: &Context<round::RunView>) -> AnyElement {
                         .text_color(theme(cx).muted)
                         .child(lane_data.model.clone()),
                 )
-                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                .tooltip(ui::tooltip::for_text(tip))
                 .into_any_element(),
         );
         let mut events: Vec<_> = run
@@ -359,7 +356,7 @@ fn chart(run: &Run, data: Layout, cx: &Context<round::RunView>) -> AnyElement {
                         } else {
                             String::new()
                         }))
-                        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                        .tooltip(ui::tooltip::for_text(tip))
                         .into_any_element(),
                 );
             }
@@ -386,7 +383,7 @@ fn chart(run: &Run, data: Layout, cx: &Context<round::RunView>) -> AnyElement {
                     .w(theme::graph::RAIL)
                     .h(row() / 2. - theme::graph::RAIL)
                     .bg(theme(cx).fg.opacity(0.12))
-                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                    .tooltip(ui::tooltip::for_text(tip))
                     .into_any_element(),
             );
         }
@@ -415,7 +412,7 @@ fn chart(run: &Run, data: Layout, cx: &Context<round::RunView>) -> AnyElement {
                     } else {
                         "◆".into()
                     })
-                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                    .tooltip(ui::tooltip::for_text(tip))
                     .into_any_element(),
             );
         }

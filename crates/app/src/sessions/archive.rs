@@ -8,7 +8,6 @@ use detached_core::git::worktree::Cleanup;
 use detached_core::sessions::{MAIN, MemberState, Plan, Tree, Workset, older_than};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
@@ -824,7 +823,7 @@ fn chat_rows(chats: &[&Past], index: &mut usize, cx: &App) -> impl IntoElement {
                         .truncate()
                         .text_size(text::small())
                         .text_color(theme(cx).muted)
-                        .tooltip(move |w, cx| Tooltip::new(meta_tip.clone()).build(w, cx))
+                        .tooltip(ui::tooltip::for_text(meta_tip))
                         .child(meta),
                 ),
         );

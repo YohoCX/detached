@@ -6,7 +6,6 @@ use detached_core::adapters::QUOTA_PROVIDERS;
 use detached_core::limits::Snapshot;
 use detached_core::plugins::{Plugin, State as PluginState};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, div,
@@ -186,7 +185,7 @@ fn nav_section(d: &LeftData<'_>, in_overview: bool, repos_active: bool, cx: &App
             .when_some(repos_detail, |d, tip| {
                 let tip = SharedString::from(tip);
                 d.aria_description(tip.clone())
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .tooltip(ui::tooltip::for_text(tip))
             }),
         )
         .into_any_element()
@@ -435,7 +434,7 @@ fn footer_bar(archived: bool, narrow: bool, has_divider: bool, cx: &App) -> AnyE
         .aria_description(format!("{archive_count} archived"))
         .aria_selected(archived)
         .aria_toggled(archived.into())
-        .tooltip(move |window, cx| Tooltip::new(archive_tip.clone()).build(window, cx))
+        .tooltip(ui::tooltip::for_text(archive_tip))
         .h(segment::height())
         .px(space::MD)
         .rounded(radius::ITEM)

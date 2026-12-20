@@ -4,7 +4,6 @@ use detached_core::adapters::Provider;
 use detached_core::backend::Past;
 use detached_core::sessions::{MAIN, Stage, Workset};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
@@ -250,7 +249,7 @@ impl Archive {
                     .test_support()
                     .aria_label(set.name.clone())
                     .aria_expanded(expanded)
-                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                    .tooltip(ui::tooltip::for_text(tip))
                     .on_hint_click(cx.listener(move |s, _, _, cx| {
                         if !s.expanded.remove(&id) {
                             s.expanded.insert(id.clone());

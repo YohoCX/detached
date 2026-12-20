@@ -3,7 +3,6 @@ use std::time::Duration;
 
 use detached_core::types::{Job, JobLogChunk, PipelineStatus, Project, Step};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ListHorizontalSizingBehavior,
     ParentElement, Pixels, Render, Role, StatefulInteractiveElement, Styled, Task,
@@ -314,7 +313,7 @@ impl JobLog {
                             .min_w_0()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .tooltip(move |w, cx| Tooltip::new(name_tip.clone()).build(w, cx))
+                            .tooltip(ui::tooltip::for_text(name_tip))
                             .child(name),
                     )
                     .child(
@@ -322,7 +321,7 @@ impl JobLog {
                             .min_w_0()
                             .truncate()
                             .text_color(t.muted)
-                            .tooltip(move |w, cx| Tooltip::new(at_tip.clone()).build(w, cx)),
+                            .tooltip(ui::tooltip::for_text(at_tip)),
                     ),
             )
             .child(

@@ -2,7 +2,7 @@
 
 use gpui_kit::base::TestTextExt;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::{AnyView, App, SharedString, Window};
+use gpui_kit::{AnyView, App, IntoElement, SharedString, Window};
 
 pub(crate) fn text_box(tip: impl Into<SharedString>) -> Tooltip {
     let tip = tip.into();
@@ -18,4 +18,13 @@ pub fn text(tip: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> 
 pub fn for_text(tip: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
     let tip = tip.into();
     move |window, cx| text(tip.clone(), window, cx)
+}
+
+/// Builds a custom-element tooltip.
+pub fn element<E: IntoElement + 'static>(
+    window: &mut Window,
+    cx: &mut App,
+    build: impl Fn(&mut Window, &mut App) -> E + 'static,
+) -> AnyView {
+    Tooltip::element(build).build(window, cx)
 }

@@ -68,6 +68,14 @@ struct Registry {
 
 impl Global for Registry {}
 
+pub(super) struct ActiveTarget(pub(super) Option<&'static str>);
+
+impl Global for ActiveTarget {}
+
+pub(crate) fn active_target(cx: &App) -> Option<&'static str> {
+    cx.try_global::<ActiveTarget>().and_then(|t| t.0)
+}
+
 /// Registers a feature's guide; called by each feature from its own `register(cx)`.
 pub fn register_guide(cx: &mut App, guide: Guide) {
     let guides = &mut cx.default_global::<Registry>().guides;

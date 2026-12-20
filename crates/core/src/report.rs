@@ -1,14 +1,15 @@
 //! Read-only transfer of a selected HTML report and its referenced local illustrations.
 
 use std::collections::BTreeSet;
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::SystemTime;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use tempfile::{TempDir, TempPath};
 
 use crate::{
     error::{Error, Result},
@@ -248,4 +249,139 @@ pub fn chunk(
     let mut buffer = vec![0; size];
     file.read_exact(&mut buffer)?;
     Ok(buffer)
+}
+
+/// Temporary staging directory for a report bundle being written locally.
+pub struct Stage(TempDir);
+
+impl Stage {
+    pub fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+pub fn stage_in(folder: &Path) -> Result<Stage> {
+    tempfile::Builder::new()
+        .prefix(".detached-report-")
+        .tempdir_in(folder)
+        .map(Stage)
+        .map_err(Into::into)
+}
+
+pub fn create_staged_part(path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    OpenOptions::new().write(true).create_new(true).open(path)?;
+    Ok(())
+}
+
+pub fn append_staged_part(path: &Path, chunk: &[u8]) -> Result<()> {
+    OpenOptions::new()
+        .append(true)
+        .open(path)?
+        .write_all(chunk)?;
+    Ok(())
+}
+
+pub fn publish(stage: Stage, folder: &Path, manifest: &Manifest) -> Result<PathBuf> {
+    let name = Path::new(&manifest.name);
+    let stem = name
+        .file_stem()
+        .and_then(|part| part.to_str())
+        .unwrap_or("Report");
+    let ext = name
+        .extension()
+        .and_then(|part| part.to_str())
+        .unwrap_or("html");
+    let single = manifest.parts.len() == 1;
+    let mut file = if single {
+        Some(TempPath::try_from_path(stage.path().join(name))?)
+    } else {
+        None
+    };
+    for version in 1..=1000 {
+        let candidate = if version == 1 {
+            stem.to_string()
+        } else {
+            format!("{stem} ({version})")
+        };
+        if let Some(staged) = file.take() {
+            let target = folder.join(format!("{candidate}.{ext}"));
+            match staged.persist_noclobber(&target) {
+                Ok(()) => return Ok(target),
+                Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    file = Some(e.path)
+                }
+                Err(e) => return Err(e.error.into()),
+            }
+        } else {
+            let reservation = folder.join(candidate);
+            match fs::create_dir(&reservation) {
+                Ok(()) => {
+                    let target = reservation.join("Report");
+                    if let Err(error) = fs::rename(stage.path(), &target) {
+                        let _ = fs::remove_dir(&reservation);
+                        return Err(error.into());
+                    }
+                    return Ok(target.join(name));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    Err(Error::Other(
+        "Too many copies use this name. Pick another folder.".into(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake_part(path: &str, length: u64) -> Part {
+        Part {
+            path: path.into(),
+            length,
+            modified: SystemTime::UNIX_EPOCH,
+        }
+    }
+
+    #[test]
+    fn stages_and_publishes_single_and_multipart_reports_without_clobbering() {
+        let dir = tempfile::tempdir().unwrap();
+        let single_manifest = Manifest {
+            name: "summary.html".into(),
+            parts: vec![fake_part("summary.html", 5)],
+        };
+        for expected_name in ["summary.html", "summary (2).html"] {
+            let stage = stage_in(dir.path()).unwrap();
+            let path = stage.path().join("summary.html");
+            create_staged_part(&path).unwrap();
+            append_staged_part(&path, b"hello").unwrap();
+            let published = publish(stage, dir.path(), &single_manifest).unwrap();
+            assert_eq!(published, dir.path().join(expected_name));
+            assert_eq!(fs::read(&published).unwrap(), b"hello");
+        }
+
+        let multi_manifest = Manifest {
+            name: "bundle.html".into(),
+            parts: vec![fake_part("bundle.html", 4), fake_part("img/chart.png", 3)],
+        };
+        let stage = stage_in(dir.path()).unwrap();
+        let html = stage.path().join("bundle.html");
+        let img = stage.path().join("img/chart.png");
+        create_staged_part(&html).unwrap();
+        append_staged_part(&html, b"html").unwrap();
+        create_staged_part(&img).unwrap();
+        append_staged_part(&img, b"png").unwrap();
+        let published = publish(stage, dir.path(), &multi_manifest).unwrap();
+        assert_eq!(published, dir.path().join("bundle/Report/bundle.html"));
+        assert_eq!(fs::read(&published).unwrap(), b"html");
+        assert_eq!(
+            fs::read(dir.path().join("bundle/Report/img/chart.png")).unwrap(),
+            b"png"
+        );
+    }
 }

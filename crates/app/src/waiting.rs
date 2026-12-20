@@ -1,5 +1,4 @@
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, ElementId, Entity, EntityId, FontWeight, InteractiveElement, IntoElement,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
@@ -80,13 +79,12 @@ pub(crate) fn machine_signal(scope: Option<&ScopeId>, cx: &App) -> Option<Signal
 pub(crate) fn machine_pill(id: impl Into<ElementId>, entry: &Entry, cx: &App) -> AnyElement {
     let t = theme(cx);
     let name: SharedString = machine_name(entry.scope.as_ref(), cx).into();
-    let tip = name.clone();
     let signal = machine_signal(entry.scope.as_ref(), cx);
     div()
         .id(id)
         .test_support()
         .aria_label(name.clone())
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .tooltip(ui::tooltip::for_text(name.clone()))
         .flex()
         .flex_none()
         .min_w_0()
