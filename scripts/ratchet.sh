@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Fails when any structure baseline's total debt grows against the merge-base with origin/main.
+# Fails when any structure baseline's total debt grows against the merge-base with origin/main
+# (or RATCHET_BASE).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-base=$(git merge-base HEAD origin/main 2>/dev/null) || exit 0
+base=$(git merge-base HEAD "${RATCHET_BASE:-origin/main}" 2>/dev/null) || exit 0
 [ -n "$base" ] || exit 0
 
 debt_of() {
