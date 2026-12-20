@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::adapters::{CLAUDE, PROVIDERS, Provider};
+use crate::adapters::{CLAUDE, CODEX, Config as AdapterConfig, PROVIDERS, Provider};
 use crate::error::{Error, Result};
 use crate::state::AppState;
 use crate::store::{Files, Kind, RepoStore};
@@ -331,6 +331,34 @@ pub fn mode(core: &AppState, repo: &Path, name: &str) -> Result<Mode> {
 
 pub fn role(core: &AppState, repo: &Path, name: &str) -> Result<Role> {
     parse_role(name, &file(core, repo, Kind::Roles, name)?)
+}
+
+pub const UNACCEPTED_STANDIN: &str =
+    "Its agent settings are not accepted: Claude stands in where Codex would load them.";
+
+pub const VERIFIER_OPTIONS: [(bool, &str); 2] =
+    [(false, "Claude verifies"), (true, "Codex verifies")];
+
+pub fn default_secondary(providers: &AdapterConfig) -> bool {
+    providers.shows(&CODEX) && !providers.shows(&CLAUDE)
+}
+
+pub fn use_secondary(providers: &AdapterConfig, secondary: bool, verifies: bool) -> bool {
+    providers.shows(&CODEX) && (secondary && verifies || !providers.shows(&CLAUDE))
+}
+
+pub fn can_switch_verifier(providers: &AdapterConfig) -> bool {
+    providers.shows(&CLAUDE) && providers.shows(&CODEX)
+}
+
+pub fn who_summary(providers: &AdapterConfig, secondary: bool, verifies: bool) -> &'static str {
+    match (providers.shows(&CLAUDE), providers.shows(&CODEX), verifies) {
+        (true, true, true) if secondary => "Claude finds, Codex verifies",
+        (false, true, true) => "Codex finds and verifies",
+        (_, _, true) => "Claude finds and verifies",
+        (false, true, false) => "Codex takes part",
+        _ => "Claude takes part",
+    }
 }
 
 #[cfg(test)]

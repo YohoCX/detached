@@ -536,6 +536,45 @@ fn offline_pauses_without_spending_an_attempt_and_goes_on_when_the_probe_passes(
 }
 
 #[gpui::test]
+fn offline_probe_targets_the_failing_participants_provider(cx: &mut TestAppContext) {
+    use std::sync::{Arc, Mutex};
+
+    let f = boot(cx);
+    codex(&f);
+    trust(&f);
+    mode(&f, "review", &["find", "verify"], &["f1"]);
+    role(&f, "f1", &format!("fake: {};{}", finding(1, LINE), done()));
+    role(&f, "verifier", "acp: say no-done");
+
+    let probed: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+    let seen = probed.clone();
+    cx.update(|cx| {
+        live::set_reach_for(cx, move |provider| {
+            seen.lock().unwrap().push(provider.id);
+            provider.id != CODEX.id
+        });
+    });
+
+    let p = run(&f, "review", None, true, cx);
+    wait_for(cx, LONG, |cx| p.read(cx).offline.is_some());
+    assert_eq!(*probed.lock().unwrap(), vec![CODEX.id]);
+
+    let seen = probed.clone();
+    cx.update(|cx| {
+        live::set_reach_for(cx, move |provider| {
+            seen.lock().unwrap().push(provider.id);
+            true
+        });
+    });
+    cx.executor().advance_clock(Duration::from_secs(35));
+    wait_for(cx, LONG, |cx| p.read(cx).offline.is_none());
+    let _ = ended(&p, cx);
+    let seen = probed.lock().unwrap().clone();
+    assert!(seen.len() >= 2, "{seen:?}");
+    assert!(seen.iter().all(|&id| id == CODEX.id), "{seen:?}");
+}
+
+#[gpui::test]
 fn a_stalled_participant_retries_and_a_sleep_gap_does_not_stall_it(cx: &mut TestAppContext) {
     let f = boot(cx);
     trust(&f);

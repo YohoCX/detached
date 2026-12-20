@@ -200,10 +200,7 @@ impl ChatView {
         let t = theme(cx);
         let chat = self.session.read(cx);
         let p = chat.review.as_ref()?;
-        let until = match chat.provider.repo_trust {
-            RepoTrust::IsolateUntrusted => "Until you trust them, sessions here load only your own settings, so the repo's CLAUDE.md and .claude are skipped too.".to_string(),
-            RepoTrust::RequireTrust => format!("{} loads them itself, so it runs here only once you trust them.", chat.provider.name),
-        };
+        let until = chat.provider.untrusted_policy();
         let scope_note = "Trusting covers these files as they are; a change asks again. It also trusts future versions of the scripts they run.";
         let full_policy = format!("{until} {scope_note}");
         let brief_policy = match chat.provider.repo_trust {

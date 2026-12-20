@@ -5,9 +5,9 @@
 use std::path::Path;
 use std::time::Duration;
 
-use detached_core::adapters::{self, CLAUDE, CODEX, Config, CouncilStart};
+use detached_core::adapters::{self, Config, CouncilStart};
 use detached_core::backend::{self, Tool};
-use detached_core::council::mode::Depth;
+use detached_core::council::mode::{self, Depth};
 use detached_core::council::record::{End, Gate, Of, State, Status as RecStatus, Subject};
 use detached_core::council::run::{self, Ask, Over, Start};
 use detached_core::council::track;
@@ -211,10 +211,7 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
         (scope, r.path, r.name, s.turn_at())
     };
     let core = crate::core(cx).clone();
-    let codex = {
-        let c = config(cx);
-        c.shows(&CODEX) && !c.shows(&CLAUDE)
-    };
+    let codex = mode::default_secondary(&config(cx));
     let at_repo = repo.clone();
     let made = blocking::run(cx, move || {
         let s = run::start_of(&core, &act, &at_repo)?;

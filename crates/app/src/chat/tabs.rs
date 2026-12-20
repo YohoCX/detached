@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use detached_core::adapters::CLAUDE;
+use detached_core::adapters;
 use detached_core::sessions::{self, MAIN, Workset};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
@@ -519,7 +519,9 @@ impl DocKind for ChatDocs {
         let chat = find(repo, *n, cx);
         let name = chat
             .as_ref()
-            .map_or(CLAUDE.name, |s| s.read(cx).provider.name);
+            .map_or(adapters::default_provider().name, |s| {
+                s.read(cx).provider.name
+            });
         let place = chat
             .as_ref()
             .map_or_else(|| label(repo, cx), |s| chat_place(s.read(cx), cx));

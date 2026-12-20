@@ -19,6 +19,7 @@ use crate::{os, proc};
 mod history;
 pub(crate) mod isolation;
 mod session;
+pub(crate) mod tool;
 mod transport;
 mod wire;
 

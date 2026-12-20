@@ -156,7 +156,7 @@ impl Render for Page {
                     }
                     (_, _, _, false, Source::Project) => Some((
                         "not trusted",
-                        "the repo's Claude settings are not trusted".into(),
+                        "the repo's agent settings are not trusted".into(),
                         Tone::Warn,
                     )),
                     (_, _, _, false, _) => Some((

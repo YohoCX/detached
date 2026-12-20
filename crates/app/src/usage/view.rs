@@ -1170,12 +1170,10 @@ fn cache_tooltip(t: &Totals, cache: u64) -> Option<String> {
 
 fn provider_color(id: &str, fallback_index: usize, cx: &App) -> Hsla {
     let t = theme(cx);
-    let slot = match id {
-        "claude" => 0,
-        "codex" => 1,
-        "antigravity" => 2,
-        _ => (fallback_index + 3) % t.lanes.len(),
-    };
+    let slot = PROVIDERS
+        .iter()
+        .position(|p| p.id == id)
+        .unwrap_or(fallback_index + PROVIDERS.len());
     t.lanes[slot % t.lanes.len()]
 }
 

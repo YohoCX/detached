@@ -24,7 +24,7 @@ pub(super) use review::Choice;
 
 use super::ChatView;
 use super::format::{
-    self, DiffLine, MissionItem, ask_diff_in, ask_input, assembly_lines, capitalize, council_lines,
+    DiffLine, MissionItem, ask_diff_in, ask_input, assembly_lines, capitalize, council_lines,
     diff_text, fold_diff, fold_input, kind, mission_layout, render_diff, resolved_ask_summary,
     tool_title_in,
 };
@@ -166,7 +166,7 @@ impl ChatView {
         };
         let open = answer == Answer::Waiting;
         let resolved_open = !open && self.open_resolved_asks.contains(id);
-        let ask_file = self.file_of(&kind(tool), &format::title(tool), tool, cx);
+        let ask_file = self.file_of(tool, cx);
         let local = self.session.read(cx).scope().is_local();
         let ask_focus = ask_file
             .as_ref()

@@ -141,7 +141,7 @@ fn a_remote_install_and_its_progress_belong_to_the_host(cx: &mut TestAppContext)
         let task = cx.update(|cx| scope.edit_agents(cx, edit));
         foreground.block_test(task).unwrap();
     };
-    edit(cx, Edit::CodexAdapter(true));
+    edit(cx, Edit::AltAdapter(CODEX.id.into(), true));
     wait_until(cx, |cx| {
         Settings::in_scope(cx, scope.id())
             .and_then(|s| s.block::<Config>(BLOCK))

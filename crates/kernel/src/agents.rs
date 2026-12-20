@@ -456,7 +456,7 @@ pub enum Edit {
     Rollback(String),
     Cli(String, String),
     Enabled(String, bool),
-    CodexAdapter(bool),
+    AltAdapter(String, bool),
     Council(CouncilStart),
     KeepAwake(detached_core::os::KeepAwake),
 }
@@ -507,8 +507,9 @@ pub(crate) fn edit(edit: Edit, cx: &mut App) -> Task<Result<Reply>> {
                     let provider = provider(&id)?;
                     return Ok(agents.save(cx, move |config| config.set_enabled(provider, on)));
                 }
-                Edit::CodexAdapter(on) => {
-                    return Ok(agents.save(cx, move |config| config.codex_acp = on));
+                Edit::AltAdapter(id, on) => {
+                    let provider = provider(&id)?;
+                    return Ok(agents.save(cx, move |config| config.set_alt_adapter(provider, on)));
                 }
                 Edit::Council(start) => {
                     return Ok(save_council(cx, start));

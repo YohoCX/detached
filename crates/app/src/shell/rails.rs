@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use detached_core::adapters::{ANTIGRAVITY, CLAUDE, CODEX};
+use detached_core::adapters::QUOTA_PROVIDERS;
 use detached_core::limits::Snapshot;
 use detached_core::plugins::{Plugin, State as PluginState};
 use detached_core::sessions::{MAIN, MemberState, Stage, Workset};
@@ -402,7 +402,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .quota
         .into_iter()
         .flat_map(|snapshot| {
-            [&CLAUDE, &ANTIGRAVITY, &CODEX]
+            QUOTA_PROVIDERS
                 .into_iter()
                 .filter(|provider| {
                     kernel::session::limits::supported(

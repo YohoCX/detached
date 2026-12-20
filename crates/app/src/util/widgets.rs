@@ -50,10 +50,6 @@ pub fn quota_summary(
     limits: &[Limit],
     cx: &App,
 ) -> Option<ObservedElement<Stateful<Div>>> {
-    let name = provider
-        .name
-        .strip_suffix(" Agent")
-        .unwrap_or(provider.name);
     let windows: Vec<_> = limits.iter().map(quota_window).collect();
-    ui::quota_summary(provider.id, name, &windows, cx)
+    ui::quota_summary(provider.id, provider.short_name, &windows, cx)
 }

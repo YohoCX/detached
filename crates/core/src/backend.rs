@@ -16,6 +16,12 @@ use crate::error::{Error, Result};
 use crate::skills::Skill;
 use crate::state::AppState;
 
+mod tool;
+pub(crate) use tool::command_object;
+pub use tool::{
+    CommandInput, EditBody, EditHunk, FileEdit, ToolKind, format_model_id, model_label, tool_label,
+};
+
 /// A provider's selectable backend.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Name {
@@ -81,23 +87,6 @@ pub fn effort_label(effort: &str) -> String {
                 first.to_uppercase().to_string() + chars.as_str()
             })
         }
-    }
-}
-
-pub fn tool_label(kind: &str) -> &str {
-    match kind {
-        "execute" | "Bash" => "Run",
-        "read" | "Read" => "Read",
-        "edit" | "Edit" | "MultiEdit" => "Edit",
-        "Write" => "Write",
-        "delete" => "Delete",
-        "move" => "Move",
-        "search" | "Grep" | "Glob" | "WebSearch" => "Search",
-        "fetch" | "WebFetch" => "Fetch",
-        "think" => "Think",
-        "plan" => "Plan",
-        "other" => "Tool",
-        other => other,
     }
 }
 
@@ -1217,6 +1206,15 @@ mod tests {
         "settingSources",
         "_meta",
         "configOptions",
+        "api.anthropic.com",
+        "MultiEdit",
+        "old_string",
+        "notebook_path",
+        "codex-acp",
+        "CLAUDE.md",
+        "TargetFile",
+        "AbsolutePath",
+        "NotebookEdit",
     ];
 
     fn crates() -> PathBuf {

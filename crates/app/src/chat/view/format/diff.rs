@@ -1,4 +1,4 @@
-use detached_core::backend::Tool;
+use detached_core::backend::{EditBody, Tool};
 use gpui_kit::{App, Div, ParentElement, Styled, div};
 use ui::{space, theme};
 
@@ -18,72 +18,49 @@ pub(super) fn ask_diff(tool: &Tool) -> Option<Vec<(DiffLine, String)>> {
 }
 
 pub(crate) fn ask_diff_in(tool: &Tool, checkout: Option<&str>) -> Option<Vec<(DiffLine, String)>> {
-    let input = tool.input.as_ref().filter(|v| !v.is_null())?;
-    let kind = tool.kind.as_deref()?;
-    if !matches!(kind, "Edit" | "MultiEdit" | "Write" | "edit") {
+    let edits = tool.edits();
+    if edits.is_empty() {
         return None;
     }
-    let path = input["file_path"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .or_else(|| tool.title.as_deref().filter(|s| !s.is_empty()))
-        .map(|p| crate::util::short_path(p, checkout));
-    let path = path.as_deref();
     let mut out = Vec::new();
-    match kind {
-        "Write" => {
-            let content = input["content"].as_str()?;
-            if let Some(p) = path {
-                out.push((DiffLine::Header, format!("+++ {p}")));
-            }
-            for line in content.lines() {
-                out.push((DiffLine::Added, line.to_string()));
-            }
-        }
-        "MultiEdit" => {
-            let edits = input["edits"].as_array().filter(|a| !a.is_empty())?;
-            if let Some(p) = path {
-                out.push((DiffLine::Header, format!("--- {p}")));
-            }
-            for (idx, edit) in edits.iter().enumerate() {
-                if idx > 0 {
-                    out.push((DiffLine::Header, "@@".into()));
-                }
-                let old = edit["old_string"].as_str().unwrap_or_default();
-                let new = edit["new_string"].as_str().unwrap_or_default();
-                diff_hunk(old, new, &mut out);
-            }
-        }
-        _ => {
-            if let (Some(old), Some(new)) =
-                (input["old_string"].as_str(), input["new_string"].as_str())
-            {
+    for edit in edits {
+        let path = edit
+            .path
+            .as_deref()
+            .map(|p| crate::util::short_path(p, checkout));
+        match edit.body {
+            EditBody::Write(content) => {
                 if let Some(p) = path {
-                    let note = if input["replace_all"].as_bool() == Some(true) {
+                    out.push((DiffLine::Header, format!("+++ {p}")));
+                }
+                for line in content.lines() {
+                    out.push((DiffLine::Added, line.to_string()));
+                }
+            }
+            EditBody::Replace { hunks, replace_all } => {
+                if let Some(p) = path {
+                    let note = if replace_all {
                         format!("--- {p} (replace all)")
                     } else {
                         format!("--- {p}")
                     };
                     out.push((DiffLine::Header, note));
                 }
-                diff_hunk(old, new, &mut out);
-            } else if let Some(changes) = input["changes"].as_array().or_else(|| input.as_array()) {
-                for change in changes {
-                    let Some(patch) = change["diff"].as_str().filter(|s| !s.is_empty()) else {
-                        continue;
-                    };
-                    if let Some(p) = change["path"].as_str().filter(|s| !s.is_empty())
-                        && !patch.starts_with("--- ")
-                        && !patch.starts_with("+++ ")
-                    {
-                        let p = crate::util::short_path(p, checkout);
-                        out.push((DiffLine::Header, format!("--- {p}")));
+                for (idx, hunk) in hunks.iter().enumerate() {
+                    if idx > 0 {
+                        out.push((DiffLine::Header, "@@".into()));
                     }
-                    parse_unified_diff(patch, &mut out);
+                    diff_hunk(&hunk.old, &hunk.new, &mut out);
                 }
-            } else {
-                let patch = input["patch"].as_str().or_else(|| input["diff"].as_str())?;
-                parse_unified_diff(patch, &mut out);
+            }
+            EditBody::Patch(patch) => {
+                if let Some(p) = path
+                    && !patch.starts_with("--- ")
+                    && !patch.starts_with("+++ ")
+                {
+                    out.push((DiffLine::Header, format!("--- {p}")));
+                }
+                parse_unified_diff(&patch, &mut out);
             }
         }
     }

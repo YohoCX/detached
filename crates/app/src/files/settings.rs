@@ -362,7 +362,7 @@ impl Render for Page {
             .map(IntoElement::into_any_element)
             .chain([add.into_any_element()]);
         let rows = rows.chain(self.error(HIDDEN, "files.hidden.error", cx));
-        let about = "A name or a glob, such as .claude or *.log.";
+        let about = "A name or a glob, such as .env or *.log.";
         layout(
             "settings.files",
             "Files",

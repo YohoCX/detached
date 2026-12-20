@@ -3326,7 +3326,7 @@ fn out_of_extra_usage_names_the_pool_and_the_fallback(cx: &mut TestAppContext) {
     s.read_with(cx, |s, _| {
         assert_eq!(s.state, State::Idle);
         assert!(
-            s.items.contains(&Item::Note(OUT_OF_EXTRA_USAGE.into())),
+            s.items.contains(&Item::Note(CLAUDE.out_of_extra_usage())),
             "{:?}",
             s.items
         );
