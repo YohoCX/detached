@@ -188,7 +188,7 @@ impl Session {
     }
 
     pub(crate) fn can_stop_tasks(&self) -> bool {
-        self.backend.caps().stop_task
+        self.caps().stop_task
     }
 
     pub fn stop_task(&self, id: &str) {

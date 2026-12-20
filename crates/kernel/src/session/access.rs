@@ -3,7 +3,7 @@ use std::mem::take;
 use std::path::Path;
 use std::time::Instant;
 
-use detached_core::backend::{self, Backend, Events, Spec};
+use detached_core::backend::{self, Events, Spec};
 use detached_core::error::{Error, Result};
 use detached_core::knowledge;
 use detached_core::plugins::PluginFilter;
@@ -19,7 +19,7 @@ use crate::blocking;
 use crate::workspace::Workspace;
 
 pub(super) struct Started {
-    pub(super) backend: &'static dyn Backend,
+    pub(super) backend_name: backend::Name,
     pub(super) session: Box<dyn backend::Session>,
     pub(super) access: Access,
     pub(super) watch: Vec<trust::Watch>,
@@ -54,6 +54,11 @@ impl Access {
             && self.trees.len() == found.trees.len()
             && (self.trees.iter().zip(&found.trees))
                 .all(|(a, b)| a.path == b.path && (a.key == b.key || b.trusted))
+    }
+
+    pub(super) fn trust_passes(&self, found: &Self, has_accept: bool) -> bool {
+        (!has_accept || found.trusted) && found.trees.iter().all(|t| t.trusted)
+            || self.settled(found)
     }
 
     pub(super) fn assembly_change(&self, found: &Self, paths: &[String], complete: bool) -> bool {
@@ -309,8 +314,9 @@ pub(super) fn access(
     }
     let add_extra = |path: &str, access: &mut Access| {
         if let Ok(project) = trust::project(&env, Path::new(path)) {
-            let trusted = trust::trusted(&core.config_dir, path, &project);
-            if access.trusted && project.refuses(spec.provider.trust).is_none() && trusted {
+            let trusted = project.refuses(spec.provider.trust).is_none()
+                && trust::trusted(&core.config_dir, path, &project);
+            if access.trusted && trusted {
                 access.dirs.push(path.to_owned());
             }
             access.trees.push(Tree {
@@ -348,13 +354,14 @@ pub(super) fn access(
 
 pub(super) fn start(
     core: &AppState,
-    backend: &'static dyn Backend,
+    backend_name: backend::Name,
     mut spec: Spec,
     past: Option<&str>,
     events: Events,
     accept: Option<String>,
     (room, workspace, plugin_skills): (Option<Room>, Option<String>, bool),
 ) -> Result<Started> {
+    let backend = super::backend(backend_name);
     if spec.session_chat {
         sessions::prepare_chat(core, &spec.repo)?;
     }
@@ -407,7 +414,7 @@ pub(super) fn start(
         None => backend.open(core, &spec, events)?,
     };
     Ok(Started {
-        backend,
+        backend_name,
         session,
         access,
         watch: vec![],

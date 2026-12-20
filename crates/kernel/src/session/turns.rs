@@ -27,6 +27,22 @@ const TRUST_WAKE: &str = "New messages wait: this chat stopped because its setti
 const WAKE_RETRY: Duration = Duration::from_secs(30);
 const WAKE_RETRIES: u8 = 3;
 
+fn wake_label(why: Wake) -> &'static str {
+    match why {
+        Wake::Retry => "retry",
+        Wake::Message => "message",
+        Wake::Plugin => "plugin",
+        Wake::Watch => "watch",
+        Wake::Report => "report",
+    }
+}
+
+pub(super) fn log_wake(id: Option<&str>, why: Wake, outcome: &str, reason: &str) {
+    let id = id.unwrap_or("<none>");
+    let why = wake_label(why);
+    eprintln!("session wake {outcome} ({id}, {why}): {reason}");
+}
+
 impl Session {
     /// Starts a turn: the trust check and the worktrees' snapshots first, then the prompt. While the
     /// session starts, the prompt waits for it.
@@ -201,27 +217,35 @@ impl Session {
 
     /// New messages: an idle session takes a woken turn in `wake_mode`, a busy one once idle.
     pub(crate) fn wake(&mut self, why: Wake, cx: &mut Context<Self>) {
-        if self.is_mirror() || self.worker.is_some() {
+        if self.is_mirror() {
+            log_wake(self.id.as_deref(), why, "dropped", "mirror session");
+            return;
+        }
+        if self.worker.is_some() {
+            log_wake(self.id.as_deref(), why, "dropped", "worker session");
             return;
         }
         if self.wakeable_end() {
             self.wake_due = self.wake_due.max(Some(why));
+            log_wake(self.id.as_deref(), why, "deferred", "waiting to reopen");
             return cx.notify();
         }
-        if self.state != State::Idle
-            || self.pending_prompts().next().is_some()
-            || self.resume_at.is_some()
-            || self.retry_at.is_some()
-        {
-            if self.state == State::Ended(End::Trust) {
-                self.note(TRUST_WAKE.into());
-            } else if !matches!(self.state, State::Ended(_)) {
+        if self.state == State::Ended(End::Trust) {
+            self.wake_on_trust(why, cx);
+            return;
+        }
+        if let Some(reason) = self.wake_defer_reason() {
+            if matches!(self.state, State::Ended(_)) {
+                log_wake(self.id.as_deref(), why, "dropped", reason);
+            } else {
                 self.wake_due = self.wake_due.max(Some(why));
+                log_wake(self.id.as_deref(), why, "deferred", reason);
             }
             return;
         }
         let Some(id) = self.id.clone().filter(|_| self.open.is_some()) else {
             self.wake_due = self.wake_due.max(Some(why));
+            log_wake(self.id.as_deref(), why, "deferred", "no open backend");
             return;
         };
         let why = self.wake_due.take().map_or(why, |due| due.max(why));
@@ -229,16 +253,19 @@ impl Session {
         let why = match why {
             Wake::Retry if inbox::pending_report(cx, id) => Wake::Message,
             Wake::Retry => {
+                log_wake(Some(id), why, "dropped", "no pending report for retry");
                 self.unwake();
                 return cx.notify();
             }
             why => why,
         };
         if !inbox::unread(cx, id) {
+            log_wake(Some(id), why, "dropped", "nothing unread");
             return self.unwake();
         }
         let mode = self.wake_mode();
         if !inbox::spend(cx, id, why, mode) {
+            log_wake(Some(id), why, "dropped", "wake budget held");
             self.note(inbox::HELD.into());
             self.unwake();
             return cx.notify();
@@ -248,6 +275,60 @@ impl Session {
         self.reset_plugin_cancel();
         self.hibernation = None;
         self.confirm_wake(mode, true, cx);
+    }
+
+    fn wake_defer_reason(&self) -> Option<&'static str> {
+        match self.state {
+            State::Ended(_) => Some("session ended"),
+            State::Starting => Some("session starting"),
+            State::Running => Some("turn running"),
+            State::Idle if self.pending_prompts().next().is_some() => Some("queued prompts"),
+            State::Idle if self.resume_at.is_some() => Some("waiting for limit reset"),
+            State::Idle if self.retry_at.is_some() => Some("waiting for transient retry"),
+            State::Idle => None,
+        }
+    }
+
+    fn wake_on_trust(&mut self, why: Wake, cx: &mut Context<Self>) {
+        log_wake(
+            self.id.as_deref(),
+            why,
+            "deferred",
+            "ended on trust; rechecking trust",
+        );
+        let core = crate::core(cx).clone();
+        let (spec, was) = (self.spec.clone(), self.access.clone());
+        let (accept, room) = (self.accept(), self.room());
+        let check = blocking::run(cx, move || {
+            access(&core, &spec, accept.as_deref(), room.as_ref())
+                .is_ok_and(|found| was.trust_passes(&found, accept.is_some()))
+        });
+        self.task(cx, async move |this, cx| {
+            let passed = check.await;
+            this.update(cx, |s, cx| {
+                if s.state != State::Ended(End::Trust) {
+                    return;
+                }
+                if passed {
+                    s.trust_wake = true;
+                    s.wake_due = s.wake_due.max(Some(why));
+                    log_wake(
+                        s.id.as_deref(),
+                        why,
+                        "deferred",
+                        "trust passed; waiting to reopen",
+                    );
+                } else {
+                    log_wake(s.id.as_deref(), why, "dropped", "trust still fails");
+                    let note = Item::Note(TRUST_WAKE.into());
+                    if s.items.last() != Some(&note) {
+                        s.note(TRUST_WAKE.into());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        });
     }
 
     fn confirm_wake(&mut self, mode: Mode, can_retry: bool, cx: &mut Context<Self>) {
@@ -433,6 +514,12 @@ impl Session {
             .filter(|id| retry && inbox::pending_report(cx, id))
         {
             self.wake_retries += 1;
+            log_wake(
+                Some(&id),
+                Wake::Report,
+                "deferred",
+                "wake cancelled; retrying in 30s",
+            );
             self.wake_retry = Some(crate::spawn_entity(cx, async move |this, cx| {
                 cx.background_executor().timer(WAKE_RETRY).await;
                 this.update(cx, |s, cx| {
@@ -443,6 +530,15 @@ impl Session {
                 })
                 .ok();
             }));
+        } else {
+            let reason = if self.cancelled {
+                "wake cancelled by stop"
+            } else if self.wake_retries >= WAKE_RETRIES {
+                "wake retries exhausted"
+            } else {
+                "wake cancelled without pending report"
+            };
+            log_wake(self.id.as_deref(), Wake::Retry, "dropped", reason);
         }
         self.arm_hibernation(cx);
         cx.notify();
@@ -593,7 +689,7 @@ impl Session {
             self.state == State::Running
                 && self.mirrored_queue.is_empty()
                 && !self.is_waiting()
-                && self.backend.caps().steer
+                && self.caps().steer
         } else {
             self.step_active()
                 && self.steering.is_none()
@@ -655,7 +751,10 @@ impl Session {
         if self.is_mirror() {
             return;
         }
-        (self.wake_due, self.restart_at, self.resume_at) = (None, None, None);
+        if let Some(why) = self.wake_due.take() {
+            log_wake(self.id.as_deref(), why, "dropped", "session cancelled");
+        }
+        (self.restart_at, self.resume_at) = (None, None);
         (self.retry_at, self.retries) = (None, 0);
         self.resume = false;
         self.assembly_resume = None;

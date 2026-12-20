@@ -886,6 +886,16 @@ fn a_worker_takes_the_conductor_s_mode_and_the_asked_provider_model_and_effort(
     });
 }
 
+fn authorize(
+    chat: &Entity<Session>,
+    act: Act,
+    cx: &mut TestAppContext,
+) -> Result<Option<u64>, String> {
+    cx.executor().allow_parking();
+    let task = cx.read(|cx| super::mission::authorize(chat.read(cx), act, cx));
+    cx.foreground_executor().block_test(task)
+}
+
 #[gpui::test]
 fn a_mission_requires_the_owners_approval_for_its_recorded_assignments(cx: &mut TestAppContext) {
     use detached_core::sessions::mission::{self, Proposal};
@@ -900,13 +910,11 @@ fn a_mission_requires_the_owners_approval_for_its_recorded_assignments(cx: &mut 
     let acts = [work.clone(), loop_act];
     for value in &acts {
         let act = serde_json::from_value(value.clone()).unwrap();
-        cx.read(|cx| {
-            let error = super::mission::authorize(chat.read(cx), &act, cx).unwrap_err();
-            assert!(
-                error.contains("Fill in goal, limits, acceptance, verification"),
-                "{error}"
-            );
-        });
+        let error = authorize(&chat, act, cx).unwrap_err();
+        assert!(
+            error.contains("Fill in goal, limits, acceptance, verification"),
+            "{error}"
+        );
     }
     let propose = |brief| {
         act_prompt(
@@ -943,12 +951,7 @@ fn a_mission_requires_the_owners_approval_for_its_recorded_assignments(cx: &mut 
     assert_eq!(mission::get(&f.core, &owner).unwrap().stage(), "AGREED");
     for value in &acts {
         let act = serde_json::from_value(value.clone()).unwrap();
-        cx.read(|cx| {
-            assert_eq!(
-                super::mission::authorize(chat.read(cx), &act, cx),
-                Ok(Some(1))
-            )
-        });
+        assert_eq!(authorize(&chat, act, cx), Ok(Some(1)));
     }
     let result: Value = serde_json::from_str(&turn(&chat, &act_prompt(&work), cx)).unwrap();
     assert!(result["worker"].as_str().is_some());
@@ -958,10 +961,8 @@ fn a_mission_requires_the_owners_approval_for_its_recorded_assignments(cx: &mut 
     expect_decision(cx, Answer::Rejected);
     assert_eq!(mission::get(&f.core, &owner).unwrap().stage(), "DRAFT");
     let act = serde_json::from_value(work).unwrap();
-    cx.read(|cx| {
-        let error = super::mission::authorize(chat.read(cx), &act, cx).unwrap_err();
-        assert!(error.contains("approval of this brief"), "{error}");
-    });
+    let error = authorize(&chat, act, cx).unwrap_err();
+    assert!(error.contains("approval of this brief"), "{error}");
 }
 
 #[gpui::test]
@@ -1998,4 +1999,116 @@ fn finish_session_blocks_on_own_background_task_even_when_unprojected(cx: &mut T
             .is_none()
     );
     assert!(sessions::get(&f.core, &ws, &id).unwrap().archived.is_none());
+}
+
+#[gpui::test]
+fn a_followup_to_an_approved_worker_within_the_same_bounds_needs_no_new_approval(
+    cx: &mut TestAppContext,
+) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, checkout) = resilience::conductor(&f, cx);
+    let scope = json!({
+        "items": 2,
+        "files": 3,
+        "repos": 1,
+        "owner_decisions": 0,
+        "fits_context": true
+    });
+    let work_json = |brief: &str, repo: &str, scope: Value, agent: Value, plugins: Value| {
+        json!({
+            "action": "work",
+            "args": {
+                "repo": repo,
+                "brief": brief,
+                "scope": scope,
+                "agent": agent,
+                "plugins": plugins,
+            }
+        })
+    };
+    let agent = json!({"effort": "low"});
+    let plugins = json!(["docs"]);
+    let first = work_json(
+        "fake: say First pass.",
+        &checkout,
+        scope.clone(),
+        agent.clone(),
+        plugins.clone(),
+    );
+    approve_chat_assignments(&chat, std::slice::from_ref(&first), cx);
+
+    let followup = work_json(
+        "fake: say Fix-up pass.",
+        &checkout,
+        scope.clone(),
+        agent.clone(),
+        plugins.clone(),
+    );
+    let followup_act: Act = serde_json::from_value(followup.clone()).unwrap();
+    let err = authorize(&chat, followup_act.clone(), cx).unwrap_err();
+    assert!(
+        err.contains("differs from the owner's approved scope"),
+        "{err}"
+    );
+
+    let first_out: Value = serde_json::from_str(&turn(&chat, &act_prompt(&first), cx)).unwrap();
+    let first_worker = first_out["worker"].as_str().unwrap().to_owned();
+    let conductor_id = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    wait_until(cx, |cx| {
+        inbox::Messages::get(cx)
+            .inbox(&conductor_id)
+            .iter()
+            .any(|m| m.report && m.from == first_worker)
+            && chat.read(cx).state == State::Idle
+    });
+
+    assert_eq!(authorize(&chat, followup_act, cx), Ok(Some(1)));
+    let second_out: Value = serde_json::from_str(&turn(&chat, &act_prompt(&followup), cx)).unwrap();
+    let second_worker = second_out["worker"].as_str().unwrap().to_owned();
+    assert_ne!(second_worker, first_worker);
+
+    let different = [
+        work_json(
+            "fake: say Other repo.",
+            &f.repo,
+            scope.clone(),
+            agent.clone(),
+            plugins.clone(),
+        ),
+        work_json(
+            "fake: say Other scope.",
+            &checkout,
+            json!({
+                "items": 9,
+                "files": 3,
+                "repos": 1,
+                "owner_decisions": 0,
+                "fits_context": true
+            }),
+            agent.clone(),
+            plugins.clone(),
+        ),
+        work_json(
+            "fake: say Other agent.",
+            &checkout,
+            scope.clone(),
+            json!({"effort": "high"}),
+            plugins.clone(),
+        ),
+        work_json(
+            "fake: say Other plugins.",
+            &checkout,
+            scope,
+            agent,
+            json!(["other"]),
+        ),
+    ];
+    for value in different {
+        let act: Act = serde_json::from_value(value).unwrap();
+        let err = authorize(&chat, act, cx).unwrap_err();
+        assert!(
+            err.contains("differs from the owner's approved scope"),
+            "{err}"
+        );
+    }
 }

@@ -224,11 +224,6 @@ pub(super) fn start(
         Err(e) => return Task::ready(Err(e)),
     };
     act.repo = Some(repo.clone());
-    let operation = Act::Work(act.clone());
-    let mission_revision = match super::mission::authorize(s, &operation, cx) {
-        Ok(revision) => revision,
-        Err(error) => return Task::ready(Err(error)),
-    };
     let asked = match spec(s, &repo, &act.agent, cx) {
         Ok(spec) => spec,
         Err(e) => return Task::ready(Err(e)),
@@ -247,14 +242,14 @@ pub(super) fn start(
             let resolved = Model::find(&s.models, id).and_then(|m| m.resolved.as_deref());
             Some(resolved.unwrap_or(id).into())
         });
-    let reservation = super::mission::reserve(cx, owner.clone(), mission_revision, operation);
+    let reservation = super::mission::reserve(s, Act::Work(act.clone()), cx);
     crate::spawn_or(
         cx,
         || Err("The session closed.".into()),
         async move |cx| {
-            let receipt = match reservation.await? {
+            let (mission_revision, receipt) = match reservation.await? {
                 super::mission::Launch::Started(result) => return Ok(result),
-                super::mission::Launch::Start(receipt) => receipt,
+                super::mission::Launch::Start { revision, receipt } => (revision, receipt),
             };
             cx.update(|cx| check_worker_cap(cx))?;
             let checkout = cx.update(|cx| {
@@ -325,15 +320,18 @@ pub(super) fn start(
                 })
                 .await;
             let workspace = owner.0.clone();
+            cx.update(|cx| {
+                policy(&me, cx)?;
+                check_plan(cx, &repo)?;
+                check_worker_cap(cx)
+            })?;
+            let changed = "The mission scope changed before the worker opened.";
+            super::mission::confirm(&me, Act::Work(act.clone()), mission_revision, changed, cx)
+                .await?;
             let mut worker = cx.update(|cx| {
                 policy(&me, cx)?;
                 check_plan(cx, &repo)?;
                 check_worker_cap(cx)?;
-                if super::mission::authorize(me.read(cx), &Act::Work(act.clone()), cx)?
-                    != mission_revision
-                {
-                    return Err("The mission scope changed before the worker opened.".into());
-                }
                 let spec = spec(me.read(cx), &repo, &act.agent, cx)?;
                 let plugins = me.read(cx).worker_plugins(act.plugins.as_deref());
                 Ok::<_, String>(Live::open(
@@ -366,18 +364,18 @@ pub(super) fn start(
                 Ok::<_, String>((inbox::dispatch(cx, id.clone(), dispatch.clone()), dispatch))
             })?;
             joined.await.map_err(|e| e.to_string())?;
+            let changed = "The mission scope changed before the worker started.";
+            let confirmed =
+                super::mission::confirm(&me, Act::Work(act.clone()), mission_revision, changed, cx)
+                    .await;
             cx.update(|cx| {
-            let ready = policy(&me, cx).and_then(|_| {
-                if super::mission::authorize(me.read(cx), &Act::Work(act.clone()), cx)?
-                    != mission_revision
-                {
-                    return Err("The mission scope changed before the worker started.".into());
-                }
-                match worker.session.read(cx).state {
-                    State::Idle => Ok(()),
-                    _ => Err("The worker closed before it received its brief.".into()),
-                }
-            });
+                let ready = policy(&me, cx).and_then(|_| {
+                    confirmed?;
+                    match worker.session.read(cx).state {
+                        State::Idle => Ok(()),
+                        _ => Err("The worker closed before it received its brief.".into()),
+                    }
+                });
             if let Err(e) = ready {
                 inbox::forget(cx, id).detach();
                 return Err(e);

@@ -9,10 +9,10 @@ use detached_core::backend::{
 };
 use detached_core::chat_settings::Preset;
 use detached_core::council::record as council_record;
-use detached_core::docs::Docs;
+use detached_core::docs::{Docs, Need};
 use detached_core::error::Error;
 use detached_core::run_record::{self, Metrics, TurnKind, TurnOutcome, TurnRecord};
-use detached_core::types::Side;
+use detached_core::types::{FileChange, Side};
 use futures::channel::mpsc;
 use gpui::{App, Context, WeakEntity};
 
@@ -88,6 +88,9 @@ fn crashed(x: &Exit) -> String {
     let last = x.stderr.trim().lines().last().unwrap_or_default();
     format!("The agent exited with {code}. {last}")
 }
+
+type TurnDiff = (String, String, Vec<FileChange>, Vec<Need>);
+type RepoChanges = (std::result::Result<Option<TurnDiff>, Error>, String);
 
 impl Session {
     pub(super) fn on(&mut self, e: Event, cx: &mut Context<Self>) {
@@ -286,7 +289,7 @@ impl Session {
         }
     }
 
-    /// A turn the agent began itself runs like one the owner prompted, minus the snapshots.
+    /// A turn the agent began itself diffs against the previous turn's end snapshots.
     fn self_started(&mut self, cx: &mut Context<Self>) {
         if self.state != State::Idle || self.worker.is_some() || self.is_mirror() {
             return;
@@ -297,7 +300,7 @@ impl Session {
         self.turn = Some(ActiveTurn {
             began: cx.background_executor().now(),
             began_ms: council_record::now(),
-            starts: vec![],
+            starts: self.last_snapshots.clone(),
             metrics: Metrics::default(),
             model_choice: self.option("model").map(String::from),
             reported: None,
@@ -408,56 +411,7 @@ impl Session {
                 None => None,
             };
             this.update(cx, |s, cx| {
-                let mut vanished = false;
-                for (changes, repo) in all {
-                    if matches!(changes, Ok(None)) {
-                        vanished = true;
-                        continue;
-                    }
-                    crate::invalidate::status_in(cx, &s.workspace, &repo).detach();
-                    if s.who.can.contains(&"report_step") && repo == s.spec.repo {
-                        s.step_tree = changes
-                            .as_ref()
-                            .ok()
-                            .and_then(|c| c.as_ref().map(|(_, end, _, _)| end.clone()));
-                    }
-                    match changes {
-                        Ok(Some((start, end, files, needs))) if !files.is_empty() => {
-                            let at = s.items.iter().rposition(|i| matches!(i, Item::End { .. }));
-                            let at = at.unwrap_or(s.items.len());
-                            prompt_rows::splice(
-                                &mut s.prompt_rows,
-                                at,
-                                0,
-                                1 + usize::from(!needs.is_empty()),
-                            );
-                            if !needs.is_empty() {
-                                let repo = repo.clone();
-                                s.items.insert(at, Item::Docs { repo, needs });
-                            }
-                            let back = Back::Idle;
-                            let changes = Item::Changes {
-                                id: backend::random(),
-                                repo,
-                                start,
-                                end,
-                                files,
-                                back,
-                            };
-                            s.items.insert(at, changes);
-                            s.structure_rev += 1;
-                            s.reindex_tools(at);
-                        }
-                        Err(e) => s.fail(format!(
-                            "No snapshot of {} after the turn: {e}",
-                            name(&repo)
-                        )),
-                        _ => {}
-                    }
-                }
-                if vanished {
-                    crate::invalidate::rescan(cx);
-                }
+                s.apply_turn_changes(all, cx);
                 let trust_moved = match &found {
                     Ok(found) => !was.settled(found),
                     Err(_) => named,
@@ -502,6 +456,69 @@ impl Session {
             })
             .ok();
         });
+    }
+
+    fn apply_turn_changes(&mut self, all: Vec<RepoChanges>, cx: &mut Context<Self>) {
+        let had_all = !all.is_empty();
+        let mut vanished = false;
+        let mut ends = Vec::with_capacity(all.len());
+        for (changes, repo) in all {
+            if matches!(changes, Ok(None)) {
+                vanished = true;
+                continue;
+            }
+            crate::invalidate::status_in(cx, &self.workspace, &repo).detach();
+            if let Ok(Some((_, end, _, _))) = &changes {
+                ends.push((repo.clone(), end.clone()));
+                if self.who.can.contains(&"report_step") && repo == self.spec.repo {
+                    self.step_tree = Some(end.clone());
+                }
+            } else if self.who.can.contains(&"report_step") && repo == self.spec.repo {
+                self.step_tree = None;
+            }
+            match changes {
+                Ok(Some((start, end, files, needs))) if !files.is_empty() => {
+                    let at = self
+                        .items
+                        .iter()
+                        .rposition(|i| matches!(i, Item::End { .. }));
+                    let at = at.unwrap_or(self.items.len());
+                    prompt_rows::splice(
+                        &mut self.prompt_rows,
+                        at,
+                        0,
+                        1 + usize::from(!needs.is_empty()),
+                    );
+                    if !needs.is_empty() {
+                        let repo = repo.clone();
+                        self.items.insert(at, Item::Docs { repo, needs });
+                    }
+                    let back = Back::Idle;
+                    let changes = Item::Changes {
+                        id: backend::random(),
+                        repo,
+                        start,
+                        end,
+                        files,
+                        back,
+                    };
+                    self.items.insert(at, changes);
+                    self.structure_rev += 1;
+                    self.reindex_tools(at);
+                }
+                Err(e) => self.fail(format!(
+                    "No snapshot of {} after the turn: {e}",
+                    name(&repo)
+                )),
+                _ => {}
+            }
+        }
+        if had_all {
+            self.last_snapshots = ends;
+        }
+        if vanished {
+            crate::invalidate::rescan(cx);
+        }
     }
 
     fn finish_running_turn(

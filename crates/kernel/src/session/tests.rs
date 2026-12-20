@@ -921,7 +921,7 @@ fn a_start_that_ends_during_replay_keeps_only_its_diagnostics(cx: &mut TestAppCo
                 who,
                 None,
                 ScopeId::local(String::new()),
-                backend::direct(),
+                backend::Name::Direct,
             )
         });
         s.update(cx, |s, cx| {
@@ -951,7 +951,7 @@ fn hibernation_requires_thirty_quiet_minutes_off_screen(cx: &mut TestAppContext)
                 who,
                 None,
                 ScopeId::local(String::new()),
-                backend::direct(),
+                backend::Name::Direct,
             );
             s.state = State::Idle;
             s
@@ -1028,7 +1028,7 @@ fn a_queued_prompt_comes_back_with_its_attachments(cx: &mut TestAppContext) {
                 who,
                 None,
                 ScopeId::local(String::new()),
-                backend::direct(),
+                backend::Name::Direct,
             )
         });
         s.update(cx, |s, cx| {

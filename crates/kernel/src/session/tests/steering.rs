@@ -374,3 +374,47 @@ fn switching_antigravity_to_full_mid_session_is_refused_with_a_note(cx: &mut Tes
         );
     });
 }
+
+#[gpui::test]
+fn a_remote_mirror_uses_the_hosts_backend_and_caps_from_the_snapshot(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    let remote = ScopeId {
+        machine: crate::calls::Machine::Host("host".into()),
+        workspace: "ws".into(),
+    };
+    let host_session = cx.new(|_| {
+        let mut s = Session::new(
+            Spec::new(&CODEX, ".", Kind::Chat),
+            Some("conv-1".into()),
+            Identity::owner(),
+            None,
+            ScopeId::local("ws".into()),
+            backend::Name::Acp,
+        );
+        s.state = State::Running;
+        s
+    });
+    let snap = cx.read(|cx| Snapshot::capture(host_session.read(cx), None, cx));
+    let wire = serde_json::to_vec(&snap).unwrap();
+    let decoded: Snapshot = serde_json::from_slice(&wire).unwrap();
+    let mirror = cx.update(|cx| decoded.project(&remote, None, cx)).unwrap();
+    mirror.read_with(cx, |s, _| {
+        assert!(s.is_mirror());
+        assert_eq!(s.backend_name, backend::Name::Acp);
+        assert_eq!(s.send_mode(), SendMode::Queue);
+        assert!(!s.can_stop_tasks());
+        assert!(!s.supports_limits());
+    });
+
+    host_session.update(cx, |s, _| s.set_backend(backend::Name::Direct));
+    let snap = cx.read(|cx| Snapshot::capture(host_session.read(cx), None, cx));
+    let mirror = cx
+        .update(|cx| snap.project(&remote, Some(&mirror), cx))
+        .unwrap();
+    mirror.read_with(cx, |s, _| {
+        assert_eq!(s.backend_name, backend::Name::Direct);
+        assert_eq!(s.send_mode(), SendMode::Steer);
+        assert!(s.can_stop_tasks());
+        assert!(s.supports_limits());
+    });
+}
