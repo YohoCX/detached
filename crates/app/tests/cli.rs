@@ -473,20 +473,30 @@ fn env_run_is_refused_outside_a_tab_with_no_prompt(cx: &mut TestAppContext) {
     assert!(!app.has_pending_prompt());
 }
 
-#[cfg(unix)]
 #[gpui_kit::test]
 fn env_run_twice_at_once_asks_once(cx: &mut TestAppContext) {
     let (mut app, _) = open(cx);
     // Each run's own file: the two answers come at once, and the tab may show their lines torn.
     let said = ["one", "two"].map(|f| app.sb.path(f));
     let [one, two] = said.each_ref().map(|p| p.display().to_string());
-    cli_in_tab(
-        &mut app,
-        &format!(
-            "env run dev -- {GREET} >'{one}' & '{}' env run dev -- {GREET} >'{two}'",
-            cli().display()
-        ),
-    );
+    if cfg!(windows) {
+        let cli = cli();
+        let cli = cli.display();
+        app.input(&format!(
+            "$c = '{cli}'; $a = 'env run dev -- {GREET}'; \
+             Start-Process -NoNewWindow -FilePath $c -ArgumentList $a -RedirectStandardOutput '{one}'; \
+             Start-Process -NoNewWindow -FilePath $c -ArgumentList $a -RedirectStandardOutput '{two}'"
+        ));
+        app.press("enter");
+    } else {
+        cli_in_tab(
+            &mut app,
+            &format!(
+                "env run dev -- {GREET} >'{one}' & '{}' env run dev -- {GREET} >'{two}'",
+                cli().display()
+            ),
+        );
+    }
     wait_until(&mut app, |cx| cx.has_pending_prompt());
     app.simulate_prompt_answer("Allow this profile");
     let greeted = |p| std::fs::read_to_string(p).is_ok_and(|s| s.trim() == "got-hello");

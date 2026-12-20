@@ -185,7 +185,8 @@ impl Link {
             send.write_all(&port.to_be_bytes()).await?;
             read_status(&mut recv).await
         };
-        if let Err(err) = timeout(self.header_timeout(), header)
+        // Wait past the host's loopback dial timeout so slow refusals arrive as status 1.
+        if let Err(err) = timeout(self.header_timeout().saturating_mul(2), header)
             .await
             .context("Port tunnel header timed out")
             .and_then(|res| res)
@@ -323,11 +324,18 @@ async fn dial_loopback(port: u16) -> std::io::Result<TcpStream> {
             "Invalid port 0",
         ));
     }
-    match TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await {
-        Ok(stream) => Ok(stream),
-        Err(v4_err) => TcpStream::connect((Ipv6Addr::LOCALHOST, port))
-            .await
-            .map_err(|_| v4_err),
+    let v4 = TcpStream::connect((Ipv4Addr::LOCALHOST, port));
+    let v6 = TcpStream::connect((Ipv6Addr::LOCALHOST, port));
+    tokio::pin!(v4, v6);
+    tokio::select! {
+        res = &mut v4 => match res {
+            Ok(stream) => Ok(stream),
+            Err(v4_err) => v6.await.map_err(|_| v4_err),
+        },
+        res = &mut v6 => match res {
+            Ok(stream) => Ok(stream),
+            Err(_) => v4.await,
+        },
     }
 }
 
