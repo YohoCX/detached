@@ -2490,7 +2490,11 @@ default = "https://api.example"
     );
     app.simulate_prompt_answer("Cancel");
     wait_until(&mut app, |cx| {
-        cx.find("plugins.review.full-plugin").is_some()
+        cx.find("plugins.review.full-plugin")
+            .is_some_and(|b| b.disabled().is_none())
+            && cx
+                .find("plugins.add.global")
+                .is_some_and(|b| b.disabled().is_none())
     });
 
     let docs_only = app.sb.path("docs-only");
@@ -2509,4 +2513,8 @@ default = "https://api.example"
         "{detail}"
     );
     app.simulate_prompt_answer("Cancel");
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.review.docs-only")
+            .is_some_and(|b| b.disabled().is_none())
+    });
 }
