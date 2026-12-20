@@ -13,11 +13,11 @@ Features after milestone 1, newest first.
 
 | Item | Notes |
 | --- | --- |
-| Mid-turn steering and background task stop | `agy acp` lacks mid-turn steering (`Caps.steer`) and background task listing/termination (`Caps.stop_task`); prompts queue until the turn ends. |
-| Structured user questions (`AskUserQuestion`) and finer Always rules | ACP `session/request_permission` carries tool approval options only (`Ask.questions` stays empty) and `Always` matches the exact call input rather than command prefixes. |
+| Mid-turn steering and background task stop | ACP v1 has no inject or per-task stop request (`session/inject` is an open ACP RFD), so prompts queue until the turn ends; revisit when agy ships one. |
+| Finer Always rules for Antigravity | Questions now arrive through ACP elicitation forms; `Always` still matches the exact tool call, as ACP `session/request_permission` carries no rule shape. |
 | Per-model effort lists and context breakdown | ACP `configOptions` reports one session-level `thought_level` rather than per-model effort options, and `UsageUpdate` carries no category breakdown (`parts`). |
 | External CLI history, model metadata and remote delete | `crates/acp/src/history.rs` lists only Detached-owned chats (no `agy conversations list`), leaves `Past.model` empty, and `agy acp` has no `session/delete` (`DeletePolicy::KeepExternal`). |
-| Detached skills store forwarding | Pass Local/Shared store skills (`spec.skills`) to Antigravity sessions, matching the gap shared with Codex. |
+| Disabling agy's own skills | Detached's skills reach Antigravity sessions, but ACP has no skills override, so skills in `~/.agents/skills` stay on when disabled in Detached. |
 | Untrusted Council isolation and default verifier/Fixes | Isolate untrusted Antigravity Council participants (separate home/`--settings` sandbox) and allow Antigravity as an automatic cross-provider verifier and Fixer. |
 
 ## Plugin system v2
