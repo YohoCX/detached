@@ -15,10 +15,8 @@ allow_attr crates/kernel/src/hooks.rs 2
 allow_attr crates/ui/src/lib.rs 1
 command_new crates/app/src/main.rs 2
 command_new crates/app/src/owner/service.rs 2
-fs_io crates/app/src/files/report.rs 5
 fs_io crates/app/src/remote.rs 2
 fs_io crates/app/src/usage/view.rs 1
-fs_io crates/ui/src/theme.rs 4
 px_literal crates/app/src/appearance.rs 2
 px_literal crates/app/src/chat/list.rs 1
 px_literal crates/app/src/chat/view.rs 1
@@ -78,6 +76,4 @@ test_sleep crates/fakes/src/bin/fake_acp.rs 1
 test_sleep crates/fakes/src/bin/fake_claude.rs 3
 test_sleep crates/fakes/src/bin/fake_hook.rs 1
 test_sleep crates/forge-fake/src/lib.rs 3
-tooltip_elem crates/app/src/sessions/overview/board.rs 1
-tooltip_elem crates/app/src/sessions/overview/status.rs 2
 tooltip_elem crates/ui/src/quota_meter.rs 1
