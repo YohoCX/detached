@@ -187,8 +187,7 @@ impl Thread {
                     cx.notify();
                 })
                 .ok();
-            kernel::activity::Activity::global(cx)
-                .update(cx, |a, cx| a.say("Discussion draft saved", false, cx));
+            kernel::activity::say("Discussion draft saved", false, cx);
             cx.notify();
         } else {
             self.cancel(window, cx);

@@ -1,7 +1,6 @@
 //! A removable chip: an attachment or a long paste held beside the composer's text.
 
 use gpui_kit::base::{TestSupportExt, TestTextExt};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, Div, ElementId, InteractiveElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
@@ -60,11 +59,8 @@ pub fn chip(
                         .child(label.clone().test_text(label)),
                 )
                 .when_some(tip, |b, tip| {
-                    b.aria_description(tip.clone()).tooltip(move |window, cx| {
-                        let tip = tip.clone();
-                        Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
-                            .build(window, cx)
-                    })
+                    b.aria_description(tip.clone())
+                        .tooltip(super::tooltip::for_text(tip))
                 })
                 .on_hint_click(move |_, window, cx| open(window, cx)),
         )

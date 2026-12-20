@@ -14,9 +14,8 @@ use std::collections::{HashMap, HashSet};
 use detached_core::limits::Snapshot;
 use detached_core::plugins::Plugin;
 use detached_core::types::Pipeline;
-use gpui_kit::base::{Root, TestSupportExt, TestTextExt};
+use gpui_kit::base::{Root, TestSupportExt};
 use gpui_kit::component::TitleBar;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyView, AnyWindowHandle, App, AppContext, Context, Entity, EntityId, FocusHandle, FontWeight,
     Global, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Role,
@@ -412,9 +411,7 @@ pub(crate) fn is_chat_only(window: &Window, cx: &App) -> bool {
 pub(crate) fn enter_chat_only(window: &mut Window, cx: &mut App) {
     sessions::provision::dismiss_new(cx);
     let Some((repo, n, chat)) = chat::ensure_session_chat(cx) else {
-        Activity::global(cx).update(cx, |a, cx| {
-            a.say("Select a repository to chat about", false, cx)
-        });
+        kernel::activity::say("Select a repository to chat about", false, cx);
         return;
     };
     let Some(shell) = shell(window, cx) else {
@@ -1647,7 +1644,7 @@ fn breadcrumb(cx: &App) -> impl IntoElement + use<> {
                     .map(|m| m.base_sha.as_str())
                     .collect();
                 match bases.into_iter().collect::<Vec<_>>()[..] {
-                    [base] => Some(base[..base.len().min(7)].to_owned()),
+                    [base] => Some(ui::fmt::short_sha(base, 7).to_owned()),
                     _ => None,
                 }
             });
@@ -1676,12 +1673,7 @@ fn breadcrumb(cx: &App) -> impl IntoElement + use<> {
         .id("title.session")
         .test_support()
         .aria_label(SharedString::from(label))
-        .when_some(tip, |d, tip| {
-            d.tooltip(move |window, cx| {
-                let tip = tip.clone();
-                Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(window, cx)
-            })
-        })
+        .when_some(tip, |d, tip| d.tooltip(ui::tooltip::for_text(tip)))
         .flex()
         .min_w_0()
         .items_center()

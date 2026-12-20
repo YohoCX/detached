@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use gpui_kit::base::{TestSupportExt, TestTextExt};
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
@@ -428,11 +428,7 @@ impl Render for MissionPeek {
                                             cx.notify();
                                         }))
                                 })
-                                .tooltip(move |w, cx| {
-                                    let tip = SharedString::from(tip.clone());
-                                    Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
-                                        .build(w, cx)
-                                })
+                                .tooltip(ui::tooltip::for_text(tip))
                                 .child(
                                     div()
                                         .flex()

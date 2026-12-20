@@ -6,6 +6,7 @@ pub mod anchors;
 mod chat_title;
 pub mod chip;
 pub mod disabled;
+pub mod fmt;
 pub mod graph;
 pub mod grip;
 mod host;
@@ -22,6 +23,7 @@ pub mod segmented;
 pub mod step;
 pub mod suggest;
 pub mod theme;
+pub mod tooltip;
 pub mod tree;
 pub mod util;
 
@@ -530,10 +532,7 @@ pub fn pill_capped(
     let tip = label.clone();
     pill_box(pressable_shrink(id))
         .max_w(max_w)
-        .tooltip(move |window, cx| {
-            let tip = tip.clone();
-            Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(window, cx)
-        })
+        .tooltip(tooltip::for_text(tip))
         .child(
             div()
                 .min_w_0()
@@ -550,10 +549,7 @@ pub fn titled(b: Stateful<Div>, title: impl Into<SharedString>) -> Stateful<Div>
     let title = title.into();
     b.role(Role::Button)
         .aria_label(title.clone())
-        .tooltip(move |window, cx| {
-            let title = title.clone();
-            Tooltip::element(move |_, _| title.clone().test_text(title.clone())).build(window, cx)
-        })
+        .tooltip(tooltip::for_text(title))
 }
 
 pub fn titled_action(
@@ -565,8 +561,7 @@ pub fn titled_action(
     b.role(Role::Button)
         .aria_label(title.clone())
         .tooltip(move |window, cx| {
-            let tip = SharedString::from(key_tip_in(&title, action, window, cx));
-            Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(window, cx)
+            tooltip::text(key_tip_in(&title, action, window, cx), window, cx)
         })
 }
 

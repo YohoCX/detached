@@ -320,10 +320,8 @@ fn preview_index(
             && kernel::chat::default_provider_in(scope, cx).map(|p| p.id) == Some(provider.id);
         shell::close_overlay(w, cx);
         if !can_send {
-            return crate::chat::say(
-                "The provider or workspace changed. Open Create index again.",
-                cx,
-            );
+            let msg = "The provider or workspace changed. Open Create index again.";
+            return kernel::activity::say(msg, true, cx);
         }
         crate::chat::ask(repo.to_owned(), kernel::docs::WRITE_INDEX.into(), cx);
     };
@@ -590,7 +588,7 @@ impl DocsApp {
                     .children(cites)
             });
             let stale = d.newer.iter().map(|c| {
-                let sha = &c.sha[..c.sha.len().min(8)];
+                let sha = ui::fmt::short_sha(&c.sha, 8);
                 div()
                     .truncate()
                     .text_size(text::small())

@@ -20,7 +20,7 @@ use url::Url;
 use super::api::{Links, Location, open};
 use super::content::{file_input, repo_inputs};
 use super::open::{OpenFrom, open_in};
-use kernel::activity::{Activity, Level, Notice};
+use kernel::activity::{Level, Notice};
 use kernel::blocking;
 use kernel::calls::Scope;
 use kernel::resource::{self, Interest, Policy};
@@ -689,17 +689,15 @@ pub(crate) fn reveal_agent_link(url: &str, folder: &Path, cx: &mut App) -> Task<
 }
 
 pub(super) fn link_error(error: Error, cx: &mut App) {
-    Activity::global(cx).update(cx, |a, cx| {
-        a.notify(
-            Notice {
-                level: Level::Error,
-                title: "Could not open file link".into(),
-                body: Some(error.to_string()),
-                ..Notice::default()
-            },
-            cx,
-        );
-    });
+    kernel::activity::notify(
+        Notice {
+            level: Level::Error,
+            title: "Could not open file link".into(),
+            body: Some(error.to_string()),
+            ..Notice::default()
+        },
+        cx,
+    );
 }
 
 fn repo_path(url: &str, from: &str) -> Option<String> {

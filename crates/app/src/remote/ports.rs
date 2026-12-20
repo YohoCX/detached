@@ -16,7 +16,7 @@ use gpui_kit::{
     FontWeight, Global, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
 };
-use kernel::activity::{Activity, Level, Notice, ToastAction, ToastSignal};
+use kernel::activity::{Level, Notice, ToastAction, ToastSignal};
 use kernel::calls::{Machine, Scope, ScopeId};
 use kernel::ports::{self as kports, Owner, Port};
 use kernel::proc;
@@ -321,27 +321,25 @@ impl Forwards {
                     return;
                 }
                 let host = host_name(&host_id, cx).to_owned();
-                Activity::global(cx).update(cx, |activity, cx| {
-                    activity.notify(
-                        Notice {
-                            level: Level::Info,
-                            signal: Some(ToastSignal::Ready),
-                            title: format!("{name} is listening on :{port}"),
-                            body: Some(format!("On {host}")),
-                            action: Some((
-                                "Forward and open".into(),
-                                ToastAction::ForwardPort {
-                                    host: host_id,
-                                    port,
-                                    open: true,
-                                },
-                            )),
-                            duration_ms: Some(10_000),
-                            ..Default::default()
-                        },
-                        cx,
-                    );
-                });
+                kernel::activity::notify(
+                    Notice {
+                        level: Level::Info,
+                        signal: Some(ToastSignal::Ready),
+                        title: format!("{name} is listening on :{port}"),
+                        body: Some(format!("On {host}")),
+                        action: Some((
+                            "Forward and open".into(),
+                            ToastAction::ForwardPort {
+                                host: host_id,
+                                port,
+                                open: true,
+                            },
+                        )),
+                        duration_ms: Some(10_000),
+                        ..Default::default()
+                    },
+                    cx,
+                );
             })
             .ok();
         })
@@ -377,13 +375,11 @@ impl Forwards {
             .filter(|((id, r), _)| id == &host_id && *r != remote)
             .count();
         if count_for_host >= MAX_FORWARDS_PER_HOST {
-            Activity::global(cx).update(cx, |a, cx| {
-                a.say(
-                    format!("At most {MAX_FORWARDS_PER_HOST} forwards per host."),
-                    true,
-                    cx,
-                );
-            });
+            kernel::activity::say(
+                format!("At most {MAX_FORWARDS_PER_HOST} forwards per host."),
+                true,
+                cx,
+            );
             return;
         }
 
@@ -394,9 +390,7 @@ impl Forwards {
             (None, opener(host_id.clone(), remote, requested, cx))
         } else {
             let Some(addr) = host_addr(&host_id, cx) else {
-                Activity::global(cx).update(cx, |a, cx| {
-                    a.say("Host connection address is unavailable.", true, cx);
-                });
+                kernel::activity::say("Host connection address is unavailable.", true, cx);
                 return;
             };
             let slot = Arc::new(SyncMutex::new(addr));
@@ -441,15 +435,13 @@ impl Forwards {
                         let bound = forward.local;
                         let fell_back = requested != 0 && bound != requested;
                         if fell_back {
-                            Activity::global(cx).update(cx, |a, cx| {
-                                a.say(
-                                    format!(
-                                        "Port {requested} was in use; forwarding :{remote} on localhost:{bound}"
-                                    ),
-                                    false,
-                                    cx,
-                                );
-                            });
+                            kernel::activity::say(
+                                format!(
+                                    "Port {requested} was in use; forwarding :{remote} on localhost:{bound}"
+                                ),
+                                false,
+                                cx,
+                            );
                         }
                         let mut active_rx = forward.active.clone();
                         let mut error_rx = forward.last_error.clone();
@@ -514,8 +506,7 @@ impl Forwards {
                                                         entry.local
                                                     )
                                                 };
-                                                Activity::global(cx)
-                                                    .update(cx, |a, cx| a.say(text, true, cx));
+                                                kernel::activity::say(text, true, cx);
                                             }
                                             cx.notify();
                                         });
@@ -540,9 +531,11 @@ impl Forwards {
                         let msg = err.to_string();
                         entry.state = ForwardState::Failed(msg.clone());
                         entry.last_error = Some(msg.clone());
-                        Activity::global(cx).update(cx, |a, cx| {
-                            a.say(format!("Could not forward :{remote}: {msg}"), true, cx);
-                        });
+                        kernel::activity::say(
+                            format!("Could not forward :{remote}: {msg}"),
+                            true,
+                            cx,
+                        );
                     }
                 }
                 cx.notify();
@@ -1301,7 +1294,7 @@ fn local_url(port: u16, info: Option<&Port>) -> String {
 
 fn copy_url(url: String, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-    Activity::global(cx).update(cx, |a, cx| a.say(format!("Copied {url}"), false, cx));
+    kernel::activity::say(format!("Copied {url}"), false, cx);
 }
 
 fn build_screen(machine: Machine, cx: &mut App) -> Screen {
@@ -1392,9 +1385,8 @@ fn build_screen(machine: Machine, cx: &mut App) -> Screen {
                 {
                     copy_url(format!("http://localhost:{}", f.local), cx);
                 } else {
-                    Activity::global(cx).update(cx, |a, cx| {
-                        a.say(format!("Forward :{port} first to copy its URL."), false, cx);
-                    });
+                    let msg = format!("Forward :{port} first to copy its URL.");
+                    kernel::activity::say(msg, false, cx);
                 }
             }
         }
@@ -1454,15 +1446,11 @@ fn open_edit_local_port(
     let submit = move |window: &mut Window, cx: &mut App| {
         let raw = submit_input.read(cx).value().trim().to_owned();
         let Ok(local) = raw.parse::<u16>() else {
-            Activity::global(cx).update(cx, |a, cx| {
-                a.say("Enter a port number between 1 and 65535.", true, cx);
-            });
+            kernel::activity::say("Enter a port number between 1 and 65535.", true, cx);
             return;
         };
         if local == 0 {
-            Activity::global(cx).update(cx, |a, cx| {
-                a.say("Enter a port number between 1 and 65535.", true, cx);
-            });
+            kernel::activity::say("Enter a port number between 1 and 65535.", true, cx);
             return;
         }
         start(submit_host.clone(), remote, local, false, cx);

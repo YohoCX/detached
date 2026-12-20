@@ -20,7 +20,7 @@ use ui::screen::{self, Row, Screen};
 use ui::{self, Signal, space, text, theme, theme::mono};
 
 use super::mr::{bare_title, location, number};
-use super::{color, glyph, name, now, took, tooltip};
+use super::{color, glyph, name, now, took};
 use crate::util::ago;
 use crate::{actions, dock};
 
@@ -641,7 +641,7 @@ pub(super) fn toggle_pipelines(window: &mut Window, cx: &mut App) {
                     let stages = detail_state.read(cx).stages(&repo, p.id, cx);
                     let t = theme(cx);
                     let w = Workspace::get(cx);
-                    let sha = p.sha.get(..8).unwrap_or(&p.sha).to_string();
+                    let sha = ui::fmt::short_sha(&p.sha, 8).to_string();
                     div()
                         .flex()
                         .flex_col()
@@ -706,7 +706,7 @@ pub(super) fn toggle_pipelines(window: &mut Window, cx: &mut App) {
                                                 .min_w_0()
                                                 .gap(space::SM)
                                                 .text_size(text::small())
-                                                .tooltip(move |w, cx| tooltip(tip.clone(), w, cx))
+                                                .tooltip(ui::tooltip::for_text(tip))
                                                 .child(ui::signal_dot(
                                                     pipeline_signal(Some(&job.status)),
                                                     cx,

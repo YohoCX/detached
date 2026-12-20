@@ -12,7 +12,7 @@ use kernel::session::Session;
 use kernel::workspace::Workspace;
 
 use super::{
-    command, end, foreground_worker, open_chat, open_gone_in_archive, say, session_in, show_chat,
+    command, end, foreground_worker, open_chat, open_gone_in_archive, session_in, show_chat,
     show_owned,
 };
 use crate::chat::tabs::{Tab, chat_place, next_owned_number, place_in};
@@ -300,7 +300,11 @@ impl SessionChat {
             );
         }
         if !provider_config(cx).shows(p) {
-            return say(format!("{} is disabled in Settings › Agents", p.name), cx);
+            return kernel::activity::say(
+                format!("{} is disabled in Settings › Agents", p.name),
+                true,
+                cx,
+            );
         }
         let n = next_owned_number(scope.id(), &owner.1, repo, cx);
         let chat = session_in(owner.clone(), repo, n, cx);
@@ -393,7 +397,7 @@ pub(crate) fn rename(scope: Scope, id: String, title: &str, window: &mut Window,
             crate::shell::close_overlay(window, cx);
             kernel::spawn(cx, async move |cx| {
                 if let Err(e) = done.await {
-                    cx.update(|cx| say(e, cx));
+                    cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
                 }
             })
             .detach();
@@ -430,7 +434,7 @@ fn edit_history(
         let result = done.await;
         _ = cx.update(|window, cx| {
             if let Err(error) = result {
-                return say(error, cx);
+                return kernel::activity::say(error.to_string(), true, cx);
             }
             if let Some(Tab {
                 owner: Some((ws, session)),

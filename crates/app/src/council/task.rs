@@ -190,7 +190,7 @@ impl TaskView {
         let estimate = rounds
             .estimate("gate")
             .map_or("estimate unknown".into(), |e| {
-                format!("about {} tokens", super::live::tokens(e))
+                format!("about {} tokens", ui::fmt::tokens(e))
             });
         div()
             .flex()

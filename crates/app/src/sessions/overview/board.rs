@@ -11,7 +11,6 @@ use gpui_kit::{
     KeyDownEvent, ParentElement, PromptLevel, Role, SharedString, StatefulInteractiveElement,
     Styled, Subscription, Task, Window, div, prelude::FluentBuilder, relative,
 };
-use kernel::activity::Activity;
 use kernel::calls::{ChatAction, CouncilAction, ScopeId};
 use kernel::council::live as council;
 use kernel::doc::Doc;
@@ -612,7 +611,7 @@ fn answer_selected(
     if let Some(key) = key {
         ask_sheet::open(Some(key), window, cx);
     } else {
-        Activity::global(cx).update(cx, |a, cx| a.say("Nothing waiting on this card", false, cx));
+        kernel::activity::say("Nothing waiting on this card", false, cx);
     }
 }
 
@@ -781,8 +780,9 @@ fn confirm_stop_session(
         if matches!(answer.await, Ok(1)) {
             let _ = cx.update(|_, cx| {
                 if kernel::inbox::stop_preview(cx, session.read(cx)) != affected {
-                    chat::say(
+                    kernel::activity::say(
                         "The group changed. Open Stop to review its current workers and steps.",
+                        true,
                         cx,
                     );
                     return;
@@ -805,7 +805,7 @@ fn confirm_stop_session(
 fn report_stop(done: Task<detached_core::error::Result<()>>, cx: &App) {
     kernel::spawn(cx, async move |cx| {
         if let Err(error) = done.await {
-            cx.update(|cx| chat::say(error, cx));
+            cx.update(|cx| kernel::activity::say(error.to_string(), true, cx));
         }
     })
     .detach();
@@ -1638,7 +1638,7 @@ pub(super) fn session_provider_model(session: &Session) -> String {
 }
 
 pub(super) fn format_tokens_cost(tokens: u64, cost: Option<f64>) -> Option<String> {
-    let tk = (tokens > 0).then(|| format_tokens(tokens));
+    let tk = (tokens > 0).then(|| format!("{} tokens", ui::fmt::tokens(tokens)));
     let usd = cost.filter(|c| *c > 0.0).map(|c| {
         if c < 0.01 {
             format!("${c:.4}")
@@ -2155,7 +2155,7 @@ fn card_parts(
         meta_parts.push(age.clone());
     }
     if card.tokens > 0 {
-        meta_parts.push(format_tokens(card.tokens));
+        meta_parts.push(format!("{} tokens", ui::fmt::tokens(card.tokens)));
     }
     if let Some(cid) = &card.conductor {
         meta_parts.push(format!("Conductor: {}", chat::name_of(cid, cx)));
@@ -2287,10 +2287,7 @@ fn render_card(
         .aria_label(card.title.clone())
         .aria_description(parts.detail)
         .aria_selected(is_selected)
-        .tooltip(move |w, cx| {
-            let tip = tip.clone();
-            Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(w, cx)
-        })
+        .tooltip(ui::tooltip::for_text(tip))
         .flex()
         .flex_none()
         .w_full()
@@ -2360,16 +2357,6 @@ fn render_card(
         )
     };
     el.into_any_element()
-}
-
-fn format_tokens(n: u64) -> String {
-    if n >= 1_000_000 {
-        format!("{:.1}M tk", n as f64 / 1_000_000.0)
-    } else if n >= 1_000 {
-        format!("{}k tk", n / 1_000)
-    } else {
-        format!("{n} tk")
-    }
 }
 
 pub(super) fn conductor_for_chat(chat: &chat::Chat, cx: &App) -> Option<String> {

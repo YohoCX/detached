@@ -39,7 +39,7 @@ use futures::future::{Either, select};
 use gpui::{App, AppContext, Context, Entity, Global, Task, WeakEntity};
 use serde::{Deserialize, Serialize};
 
-use crate::activity::{Activity, Notice, ToastSignal};
+use crate::activity::{Notice, ToastSignal};
 use crate::blocking::{self, FRAME};
 use crate::calls::ScopeId;
 use crate::host::Identity;
@@ -938,15 +938,15 @@ fn host_tools(
                     if Workspace::get(cx).id() != Some(ws.as_str()) {
                         let text = "Waiting for the owner to finish this session when its workspace is open.";
                         me.update(cx, |s, _| s.note(text.into())).ok();
-                        Activity::global(cx).update(cx, |a, cx| {
-                            let notice = Notice {
+                        crate::activity::notify(
+                            Notice {
                                 signal: Some(ToastSignal::Wait),
                                 title: "A session wants to finish".into(),
                                 body: Some(text.into()),
                                 ..Notice::default()
-                            };
-                            a.notify(notice, cx);
-                        });
+                            },
+                            cx,
+                        );
                     }
                     let answer = crate::finish::propose(cx, me, ws, id, act);
                     cx.spawn(async move |_| {
@@ -1922,13 +1922,11 @@ impl Session {
                 if let Some(saved) = saved {
                     let _ = quota_tx.unbounded_send(Box::new(move |cx| match saved {
                         Ok(()) => crate::invalidate::limits_changed(cx),
-                        Err(error) => Activity::global(cx).update(cx, |a, cx| {
-                            a.say(
-                                format!("Could not save {provider} limits: {error}"),
-                                true,
-                                cx,
-                            )
-                        }),
+                        Err(error) => crate::activity::say(
+                            format!("Could not save {provider} limits: {error}"),
+                            true,
+                            cx,
+                        ),
                     }));
                 }
                 if let Some(share) = share {
@@ -3545,9 +3543,11 @@ impl Session {
                 crate::spawn(cx, async move |cx| {
                     if let Err(e) = saved.await {
                         cx.update(|cx| {
-                            Activity::global(cx).update(cx, |a, cx| {
-                                a.say(format!("Could not cache {id} capabilities: {e}"), true, cx)
-                            });
+                            crate::activity::say(
+                                format!("Could not cache {id} capabilities: {e}"),
+                                true,
+                                cx,
+                            );
                         });
                     }
                 })
@@ -4078,9 +4078,7 @@ impl Session {
         crate::spawn(cx, async move |cx| {
             if let Err(e) = saved.await {
                 cx.update(|cx| {
-                    Activity::global(cx).update(cx, |a, cx| {
-                        a.say(format!("Could not save the turn record: {e}"), true, cx);
-                    });
+                    crate::activity::say(format!("Could not save the turn record: {e}"), true, cx);
                 });
             }
         })

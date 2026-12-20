@@ -17,7 +17,6 @@ use futures::channel::{mpsc, oneshot};
 use futures::future::{Either, select};
 use futures::lock::Mutex;
 use gpui_kit::{App, AppContext, Context, Entity, Global, Subscription, Task, Window};
-use kernel::activity::Activity;
 use kernel::calls::{self, Machine, Pipe, ScopeId};
 use kernel::remote::devices::Access;
 use kernel::remote::{HostInfo, LinkState, NetEndpoint, Remote, Version, devices};
@@ -318,9 +317,7 @@ impl Hosts {
         kernel::spawn(cx, async move |cx| {
             if let Err(error) = save.await {
                 cx.update(|cx| {
-                    Activity::global(cx).update(cx, |a, cx| {
-                        a.say(format!("Could not save paired hosts: {error}"), true, cx);
-                    });
+                    kernel::activity::say(format!("Could not save paired hosts: {error}"), true, cx)
                 });
             }
         })
@@ -1550,9 +1547,7 @@ fn other(error: impl std::fmt::Display) -> Error {
 }
 
 fn report(error: &Error, cx: &mut App) {
-    Activity::global(cx).update(cx, |activity, cx| {
-        activity.say(format!("Remote transport: {error}"), true, cx);
-    });
+    kernel::activity::say(format!("Remote transport: {error}"), true, cx);
 }
 
 fn host_key(data: &std::path::Path) -> Result<SecretKey> {

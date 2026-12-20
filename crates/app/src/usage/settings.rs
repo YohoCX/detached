@@ -10,7 +10,6 @@ use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
 };
-use kernel::activity::Activity;
 use kernel::blocking;
 use kernel::settings::Settings;
 use ui::page::{
@@ -316,7 +315,7 @@ impl Page {
                     }
                     Err(e) => {
                         this.error = Some(e.to_string());
-                        Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx));
+                        kernel::activity::say(e.to_string(), true, cx);
                     }
                 }
                 cx.notify();

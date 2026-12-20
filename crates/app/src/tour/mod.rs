@@ -4,7 +4,6 @@ mod overlay;
 mod page;
 
 use gpui_kit::{App, Global, Window};
-use kernel::activity::Activity;
 use kernel::ui_state;
 
 use crate::actions::{self, Group, Registration};
@@ -241,9 +240,7 @@ pub fn start_whats_new(window: &mut Window, cx: &mut App) {
         list = whats_new_guides(cx, None);
     }
     if list.is_empty() {
-        Activity::global(cx).update(cx, |a, cx| {
-            a.say("No What's new guides for this version.", false, cx);
-        });
+        kernel::activity::say("No What's new guides for this version.", false, cx);
         return;
     }
     let version = target_version(&list);

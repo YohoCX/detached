@@ -18,7 +18,6 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div, fill, point,
     prelude::FluentBuilder, px, size,
 };
-use kernel::activity::Activity;
 use kernel::calls::{Pipe, ScopeId, WriteOutcome};
 use kernel::remote::devices::{
     self, AdmissionGrant, Command, Invite, InviteRoutes, InviteStatus, Knock, Reply,
@@ -128,7 +127,7 @@ pub fn open_connect(window: &mut Window, cx: &mut App) {
     .trigger_key("secondary-shift-c")
     .watch(&view)
     .header(move |_, cx| header_view.read(cx).render_header(cx));
-    show_single(layer, window, cx);
+    crate::window::show_overlay(layer, window, cx);
 }
 
 pub fn open_invite(window: &mut Window, cx: &mut App) {
@@ -161,7 +160,7 @@ pub fn open_invite_for(target: InviteTarget, window: &mut Window, cx: &mut App) 
     .fixed()
     .watch(&view)
     .header(move |_, cx| header_view.read(cx).render_header(cx));
-    show_single(layer, window, cx);
+    crate::window::show_overlay(layer, window, cx);
 }
 
 pub fn open_confirm(target: InviteTarget, knock: Knock, window: &mut Window, cx: &mut App) {
@@ -179,15 +178,7 @@ pub fn open_confirm(target: InviteTarget, knock: Knock, window: &mut Window, cx:
     .primary(move |w, cx| primary_view.update(cx, |this, cx| this.decide(true, w, cx)))
     .watch(&view)
     .header(move |_, cx| header_view.read(cx).render_header(cx));
-    show_single(layer, window, cx);
-}
-
-pub(crate) fn show_single(layer: Layer, window: &mut Window, cx: &mut App) {
-    if shell::overlay_active(window, cx).is_some() {
-        shell::replace_overlay(layer, window, cx);
-    } else {
-        shell::open_overlay(layer, window, cx);
-    }
+    crate::window::show_overlay(layer, window, cx);
 }
 
 enum ConnectStep {
@@ -1761,7 +1752,7 @@ impl ConfirmSheet {
                     } else {
                         format!("Denied {device_name}")
                     };
-                    Activity::global(cx).update(cx, |a, cx| a.say(msg, false, cx));
+                    kernel::activity::say(msg, false, cx);
                     shell::close_overlay(window, cx);
                 }
                 Err(err) => {
@@ -2333,13 +2324,13 @@ fn synced_summary(scope: &ScopeId, cx: &App) -> String {
         .count();
     let mut parts = Vec::new();
     if repos > 0 {
-        parts.push(count_word(repos, "repository", "repositories"));
+        parts.push(ui::fmt::count(repos, "repository", "repositories"));
     }
     if sessions > 0 {
-        parts.push(count_word(sessions, "session", "sessions"));
+        parts.push(ui::fmt::count(sessions, "session", "sessions"));
     }
     if asks > 0 {
-        parts.push(count_word(asks, "waiting ask", "waiting asks"));
+        parts.push(ui::fmt::count(asks, "waiting ask", "waiting asks"));
     }
     if parts.is_empty() {
         "Synced host workspace.".into()
@@ -2368,10 +2359,6 @@ fn path_summary(host_id: &str, cx: &App) -> (String, String) {
         Some(_) => ("Path: Direct UDP".into(), "encrypted E2E".into()),
         None => ("Path: Live link".into(), "encrypted E2E".into()),
     }
-}
-
-fn count_word(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 pub(crate) fn deadline_from(expires_at: SystemTime, cx: &App) -> Instant {

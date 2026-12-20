@@ -15,7 +15,7 @@ use gpui_kit::{
     IntoElement, MouseButton, ParentElement, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
-use kernel::activity::{Activity, Level, Notice};
+use kernel::activity::{Level, Notice};
 use kernel::calls::{JiraBoards, JiraEdit, JiraRead, JiraView as KernelJiraView};
 use kernel::forge as kernel_forge;
 use kernel::jira as kernel_jira;
@@ -612,20 +612,18 @@ impl JiraView {
                     let matched = matching_transitions(&target_col, &transitions);
                     match matched.as_slice() {
                         [] => {
-                            Activity::global(cx).update(cx, |a, cx| {
-                                a.notify(
-                                    Notice {
-                                        level: Level::Warn,
-                                        title: format!("Cannot move {key} to {}", target_col.name),
-                                        body: Some(format!(
-                                            "No available transition to {}.",
-                                            target_col.name
-                                        )),
-                                        ..Notice::default()
-                                    },
-                                    cx,
-                                );
-                            });
+                            kernel::activity::notify(
+                                Notice {
+                                    level: Level::Warn,
+                                    title: format!("Cannot move {key} to {}", target_col.name),
+                                    body: Some(format!(
+                                        "No available transition to {}.",
+                                        target_col.name
+                                    )),
+                                    ..Notice::default()
+                                },
+                                cx,
+                            );
                         }
                         [only] => {
                             this.apply_board_transition(key, (*only).clone(), cx);
@@ -641,17 +639,15 @@ impl JiraView {
                     }
                 }
                 Err(e) => {
-                    Activity::global(cx).update(cx, |a, cx| {
-                        a.notify(
-                            Notice {
-                                level: Level::Error,
-                                title: format!("Could not move {key}"),
-                                body: Some(e.to_string()),
-                                ..Notice::default()
-                            },
-                            cx,
-                        );
-                    });
+                    kernel::activity::notify(
+                        Notice {
+                            level: Level::Error,
+                            title: format!("Could not move {key}"),
+                            body: Some(e.to_string()),
+                            ..Notice::default()
+                        },
+                        cx,
+                    );
                 }
             })
             .ok();
@@ -716,26 +712,22 @@ impl JiraView {
                         {
                             opt.applied = true;
                         }
-                        Activity::global(cx).update(cx, |a, cx| {
-                            a.say(format!("Moved {key} to {tname}"), false, cx)
-                        });
+                        kernel::activity::say(format!("Moved {key} to {tname}"), false, cx);
                         cx.notify();
                     }
                     Err(e) => {
                         if this.board.optimistic.get(&key).is_some_and(same_opt) {
                             this.board.optimistic.remove(&key);
                         }
-                        Activity::global(cx).update(cx, |a, cx| {
-                            a.notify(
-                                Notice {
-                                    level: Level::Error,
-                                    title: format!("Could not move {key}"),
-                                    body: Some(e.to_string()),
-                                    ..Notice::default()
-                                },
-                                cx,
-                            );
-                        });
+                        kernel::activity::notify(
+                            Notice {
+                                level: Level::Error,
+                                title: format!("Could not move {key}"),
+                                body: Some(e.to_string()),
+                                ..Notice::default()
+                            },
+                            cx,
+                        );
                         cx.notify();
                     }
                 }

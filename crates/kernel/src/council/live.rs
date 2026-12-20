@@ -2585,13 +2585,11 @@ pub(super) fn write_pointer(file: PathBuf, name: String, text: String, cx: &App)
     crate::spawn(cx, async move |cx| {
         if let Err(e) = write.await {
             cx.update(|cx| {
-                crate::activity::Activity::global(cx).update(cx, |a, cx| {
-                    a.say(
-                        format!("Could not save {name}'s transcript pointer: {e}"),
-                        true,
-                        cx,
-                    )
-                });
+                crate::activity::say(
+                    format!("Could not save {name}'s transcript pointer: {e}"),
+                    true,
+                    cx,
+                );
             });
         }
     })

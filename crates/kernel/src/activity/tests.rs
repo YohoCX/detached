@@ -1,0 +1,429 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::atomic::Ordering;
+
+use gpui::TestAppContext;
+
+use super::*;
+
+fn boot(cx: &mut TestAppContext) -> (tempfile::TempDir, Entity<Activity>) {
+    let dir = crate::boot(cx);
+    (dir, cx.update(|cx| Activity::global(cx)))
+}
+
+fn record(n: usize, activity: &Entity<Activity>, cx: &mut TestAppContext) {
+    activity.update(cx, |a, cx| {
+        (0..n).for_each(|i| a.record(Level::Warn, i.to_string(), cx))
+    });
+}
+
+#[gpui::test]
+fn global_say_and_notify_helpers_update_activity(cx: &mut TestAppContext) {
+    let (_dir, activity) = boot(cx);
+    cx.update(|cx| {
+        say("Copied sha", false, cx);
+        say("Save failed", true, cx);
+        let id = notify(
+            Notice {
+                level: Level::Warn,
+                title: "Heads up".into(),
+                ..Notice::default()
+            },
+            cx,
+        );
+        assert_eq!(id, 1);
+    });
+    activity.read_with(cx, |a, _| {
+        assert_eq!(
+            a.message.as_ref(),
+            Some(&Message {
+                text: "Save failed".into(),
+                error: true
+            })
+        );
+        assert_eq!(a.notices.len(), 1);
+        assert_eq!(a.notices[0].title, "Heads up");
+        assert_eq!(a.log.len(), 2);
+    });
+}
+
+#[gpui::test]
+fn an_op_is_recorded_while_it_runs_and_removed_when_it_ends(cx: &mut TestAppContext) {
+    let (_dir, activity) = boot(cx);
+    let ended = Rc::new(RefCell::new(vec![]));
+    let seen = ended.clone();
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&activity, move |_, e: &OpEnded, _| {
+            seen.borrow_mut().push(e.repo.clone())
+        })
+    });
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let task = activity.update(cx, |a, cx| {
+        a.run_op(
+            "/r",
+            "Fetch",
+            move |_, id, _| {
+                wait.recv().unwrap();
+                id
+            },
+            cx,
+        )
+    });
+    let op = activity.read_with(cx, |a, _| a.ops.clone());
+    assert_eq!((op.len(), op[0].repo.as_str()), (1, "/r"));
+    go.send(()).unwrap();
+    cx.executor().allow_parking();
+    assert_eq!(cx.foreground_executor().block_test(task), op[0].id);
+    assert!(activity.read_with(cx, |a, _| a.ops.is_empty()));
+    assert_eq!(*ended.borrow(), ["/r"]);
+}
+
+#[gpui::test]
+fn a_cancel_reaches_the_running_op_and_it_stops(cx: &mut TestAppContext) {
+    let (_dir, activity) = boot(cx);
+    let task = activity.update(cx, |a, cx| {
+        a.run_op(
+            "/r",
+            "Fetch",
+            |core, id, _| {
+                core.op(id, |cancel| {
+                    while !cancel.load(Ordering::SeqCst) {
+                        std::thread::yield_now();
+                    }
+                    "cancelled"
+                })
+            },
+            cx,
+        )
+    });
+    let id = activity.read_with(cx, |a, _| a.ops[0].id);
+    cx.update(|cx| Activity::cancel_op(id, cx));
+    cx.executor().allow_parking();
+    assert_eq!(cx.foreground_executor().block_test(task), "cancelled");
+    assert!(activity.read_with(cx, |a, _| a.ops.is_empty()));
+}
+
+#[gpui::test]
+fn info_notices_go_after_6_s_and_others_stay(cx: &mut TestAppContext) {
+    let (_dir, activity) = boot(cx);
+    let (a_hits, t_hits) = (Rc::new(Cell::new(0usize)), Rc::new(Cell::new(0usize)));
+    let (a_seen, t_seen) = (a_hits.clone(), t_hits.clone());
+    let _subs = cx.update(|cx| {
+        (
+            cx.observe(&activity, move |_, _| a_seen.set(a_seen.get() + 1)),
+            cx.subscribe(&activity, move |_, _: &NoticeTick, _| {
+                t_seen.set(t_seen.get() + 1)
+            }),
+        )
+    });
+    let notice = |level| Notice {
+        level,
+        title: "t".into(),
+        ..Notice::default()
+    };
+    let (info, warn) = activity.update(cx, |a, cx| {
+        (
+            a.notify(notice(Level::Info), cx),
+            a.notify(notice(Level::Warn), cx),
+        )
+    });
+    assert_ne!(info, warn);
+    cx.run_until_parked();
+    a_hits.set(0);
+    t_hits.set(0);
+    cx.executor().advance_clock(Duration::from_secs(5));
+    assert_eq!((a_hits.get(), t_hits.get()), (0, 20));
+    assert_eq!(activity.read_with(cx, |a, _| a.notices.len()), 2);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    assert_eq!((a_hits.get(), t_hits.get()), (1, 23));
+    let ids = activity.read_with(cx, |a, _| {
+        a.notices.iter().map(|n| n.id).collect::<Vec<_>>()
+    });
+    assert_eq!(ids, [warn]);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn event_pages_reset_expired_and_foreign_cursors(cx: &mut TestAppContext) {
+    use detached_core::owner::{EVENTS_PER_PAGE, EventCursor};
+    let (_dir, activity) = boot(cx);
+    record(LOG + 2, &activity, cx);
+    activity.read_with(cx, |a, _| {
+        let expired = EventCursor {
+            epoch: "host".into(),
+            seq: 1,
+        };
+        let page = a.events("host", Some(expired));
+        assert!(page.reset);
+        assert_eq!(page.entries.len(), EVENTS_PER_PAGE);
+        assert_eq!(page.entries[0].seq, 3);
+        let next = a.events("host", Some(page.cursor.clone()));
+        assert!(!next.reset);
+        assert_eq!(next.entries[0].seq, page.cursor.seq + 1);
+        let other = a.events("next host", Some(page.cursor));
+        assert!(other.reset);
+        assert_eq!(other.entries[0].seq, 3);
+    });
+}
+
+#[gpui::test]
+fn a_report_keeps_diagnostics_in_one_event_and_shows_the_summary(cx: &mut TestAppContext) {
+    let (_dir, activity) = boot(cx);
+    let title = "Fetch failed";
+    let details = "fatal: '/tmp/remote.git' does not appear to be a git repository";
+    activity.update(cx, |a, cx| {
+        a.report(
+            Notice {
+                level: Level::Error,
+                title: title.into(),
+                ..Notice::default()
+            },
+            Some(details.into()),
+            cx,
+        );
+    });
+    activity.read_with(cx, |a, _| {
+        assert_eq!(a.notices[0].title, title);
+        assert!(a.notices[0].body.is_none());
+        assert_eq!(
+            a.message.as_ref(),
+            Some(&Message {
+                text: title.into(),
+                error: true
+            })
+        );
+        assert_eq!(a.log.len(), 1);
+        assert_eq!(a.log[0].level, Level::Error);
+        assert_eq!(a.log[0].text, format!("{title}\n{details}"));
+    });
+}
+
+#[gpui::test]
+fn toast_hover_pauses_auto_dismiss_and_failures_stay(cx: &mut TestAppContext) {
+    let (_dir, activity) = boot(cx);
+    let (ready, fail) = activity.update(cx, |a, cx| {
+        let ready = a.notify(
+            Notice {
+                level: Level::Info,
+                signal: Some(ToastSignal::Ready),
+                title: "Ready".into(),
+                duration_ms: Some(4_000),
+                ..Notice::default()
+            },
+            cx,
+        );
+        let fail = a.notify(
+            Notice {
+                level: Level::Error,
+                signal: Some(ToastSignal::Fail),
+                title: "CI failed".into(),
+                duration_ms: Some(2_000),
+                ..Notice::default()
+            },
+            cx,
+        );
+        (ready, fail)
+    });
+    assert_eq!(activity.read_with(cx, |a, _| a.remaining(fail)), None);
+    cx.executor().advance_clock(Duration::from_secs(2));
+    assert_eq!(
+        activity.read_with(cx, |a, _| a.remaining(ready)),
+        Some((2_000, 4_000))
+    );
+    activity.update(cx, |a, cx| a.set_paused(ready, true, cx));
+    cx.executor().advance_clock(Duration::from_secs(5));
+    assert_eq!(
+        activity.read_with(cx, |a, _| a.remaining(ready)),
+        Some((2_000, 4_000))
+    );
+    activity.update(cx, |a, cx| a.set_paused(ready, false, cx));
+    cx.executor().advance_clock(Duration::from_secs(2));
+    let ids: Vec<_> = activity.read_with(cx, |a, _| a.notices.iter().map(|n| n.id).collect());
+    assert_eq!(ids, [fail]);
+}
+
+#[gpui::test]
+fn the_log_keeps_500_and_drops_the_oldest(cx: &mut TestAppContext) {
+    let (_dir, activity) = boot(cx);
+    record(LOG + 1, &activity, cx);
+    activity.update(cx, |a, cx| {
+        assert_eq!(a.log.len(), LOG);
+        assert_eq!(a.unread, LOG);
+        assert_eq!(a.log[0].text, "1");
+        assert_eq!(a.log[LOG - 1].text, LOG.to_string());
+
+        let last = a.log[LOG - 1].id;
+        a.read_log(cx);
+        a.record(Level::Error, "new", cx);
+        assert_eq!(a.unread, 1);
+        a.clear_log_through(None, last, cx);
+        assert_eq!(a.log.len(), 1);
+        assert_eq!(a.log[0].text, "new");
+        assert_eq!(a.unread, 1);
+    });
+}
+
+#[gpui::test]
+fn a_filtered_clear_preserves_read_state_and_later_entries(cx: &mut TestAppContext) {
+    let (_dir, activity) = boot(cx);
+    let last = activity.update(cx, |a, cx| {
+        a.say("read error", true, cx);
+        a.read_log(cx);
+        a.notify(
+            Notice {
+                level: Level::Warn,
+                title: "warning".into(),
+                duration_ms: Some(250),
+                ..Notice::default()
+            },
+            cx,
+        );
+        a.record(Level::Error, "unread error", cx);
+        a.log.last().unwrap().id
+    });
+    cx.executor().advance_clock(Duration::from_secs(1));
+    activity.update(cx, |a, cx| {
+        assert!(a.notices.is_empty());
+        assert_eq!(a.log.len(), 3, "the warning outlives its toast");
+        a.record(Level::Warn, "warning", cx);
+        a.read_log_through(Some(Level::Warn), last, cx);
+        a.clear_log_through(Some(Level::Warn), last, cx);
+        assert_eq!(a.unread, 2);
+        assert_eq!(
+            a.log
+                .iter()
+                .map(|e| (e.text.as_str(), e.unread))
+                .collect::<Vec<_>>(),
+            [
+                ("read error", false),
+                ("unread error", true),
+                ("warning", true)
+            ]
+        );
+        assert!(a.log[2].id > last);
+
+        a.read_log_through(Some(Level::Warn), a.log[2].id, cx);
+        assert_eq!(a.unread, 1);
+        assert!(a.log[1].unread);
+        assert!(!a.log[2].unread);
+        a.clear_log(cx);
+        assert_eq!(a.message.as_ref().unwrap().text, "read error");
+        a.record(Level::Warn, "warning", cx);
+        a.clear_log_through(None, last, cx);
+        assert_eq!((a.log.len(), a.unread), (1, 1));
+    });
+}
+
+#[gpui::test]
+fn unread_counts_and_clears(cx: &mut TestAppContext) {
+    let (_dir, activity) = boot(cx);
+    record(2, &activity, cx);
+    activity.update(cx, |a, cx| a.say("failed", true, cx));
+    assert_eq!(activity.read_with(cx, |a, _| a.unread), 3);
+    activity.update(cx, |a, cx| a.read_log(cx));
+    assert_eq!(
+        activity.read_with(cx, |a, _| (a.unread, a.log.len())),
+        (0, 3)
+    );
+    record(1, &activity, cx);
+    assert_eq!(activity.read_with(cx, |a, _| a.unread), 1);
+    activity.update(cx, |a, cx| a.clear_log(cx));
+    assert_eq!(
+        activity.read_with(cx, |a, _| (a.unread, a.log.len())),
+        (0, 0)
+    );
+}
+
+#[gpui::test]
+fn actionable_info_notice_is_logged_while_plain_info_is_not(cx: &mut TestAppContext) {
+    let (_dir, activity) = boot(cx);
+    activity.update(cx, |a, cx| {
+        a.notify(
+            Notice {
+                level: Level::Info,
+                title: "Plain info".into(),
+                ..Notice::default()
+            },
+            cx,
+        );
+        a.notify(
+            Notice {
+                level: Level::Info,
+                title: "Export ready".into(),
+                body: Some("Saved to disk".into()),
+                action: Some(("Open".into(), ToastAction::Command("panel.events".into()))),
+                ..Notice::default()
+            },
+            cx,
+        );
+    });
+    activity.read_with(cx, |a, _| {
+        assert_eq!(a.log.len(), 1);
+        assert_eq!(a.log[0].level, Level::Info);
+        assert_eq!(a.log[0].text, "Export ready\nSaved to disk");
+    });
+}
+
+#[gpui::test]
+fn dropping_an_op_ends_it_and_cancels_the_work(cx: &mut TestAppContext) {
+    let (_dir, activity) = boot(cx);
+    let ended = Rc::new(RefCell::new(vec![]));
+    let seen = ended.clone();
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&activity, move |_, e: &OpEnded, _| {
+            seen.borrow_mut().push(e.repo.clone())
+        })
+    });
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let task = activity.update(cx, |a, cx| {
+        a.run_op(
+            "/r",
+            "Fetch",
+            move |core, id, _| {
+                core.op(id, |c| {
+                    while !c.load(Ordering::SeqCst) {
+                        std::thread::yield_now();
+                    }
+                });
+                let _ = done_tx.send(());
+            },
+            cx,
+        )
+    });
+    assert_eq!(activity.read_with(cx, |a, _| a.ops.len()), 1);
+    drop(task);
+    cx.run_until_parked();
+    done_rx
+        .recv_timeout(detached_core::testutil::scaled(Duration::from_secs(5)))
+        .unwrap();
+    // Dropping an unpolled Task inside an Activity update must not re-enter App.
+    activity.update(cx, |a, cx| drop(a.run_op("/u", "Fetch", |_, _, _| {}, cx)));
+    cx.run_until_parked();
+    assert!(activity.read_with(cx, |a, _| a.ops.is_empty() && a.op_scopes.is_empty()));
+    assert_eq!(*ended.borrow(), ["/r", "/u"]);
+}
+
+#[gpui::test]
+fn notices_cap_at_50_dropping_the_oldest(cx: &mut TestAppContext) {
+    let (_dir, activity) = boot(cx);
+    let note = |level, title| Notice {
+        level,
+        title,
+        ..Notice::default()
+    };
+    let first = activity.update(cx, |a, cx| {
+        let first = a.notify(note(Level::Info, "n0".into()), cx);
+        a.set_paused(first, true, cx);
+        for i in 1..(NOTICES + 5) {
+            a.notify(note(Level::Error, format!("n{i}")), cx);
+        }
+        first
+    });
+    activity.read_with(cx, |a, _| {
+        assert_eq!(a.notices.len(), NOTICES);
+        assert_eq!(a.notices[0].title, "n5");
+        assert_eq!(a.notices[NOTICES - 1].title, "n54");
+        assert!(a.remaining(first).is_none() && !a.paused.contains(&first));
+        assert_eq!(a.log.len(), NOTICES + 4);
+    });
+}

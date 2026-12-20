@@ -497,9 +497,7 @@ impl RunView {
                             .test_support()
                             .on_hint_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                                kernel::activity::Activity::global(cx).update(cx, |a, cx| {
-                                    a.say("Copied a docs/TECHDEBT.md row", false, cx);
-                                });
+                                kernel::activity::say("Copied a docs/TECHDEBT.md row", false, cx);
                             }),
                     );
                 }
@@ -1156,7 +1154,7 @@ impl RunView {
         };
         let duration = (ms > 0).then(|| format!("{}m {:02}s", ms / 60_000, ms / 1000 % 60));
         let tokens = live.map_or(run.tokens, |p| p.tokens(cx));
-        let at = subject.map(|s| format!("at {}", &s.head_sha[..s.head_sha.len().min(8)]));
+        let at = subject.map(|s| format!("at {}", ui::fmt::short_sha(&s.head_sha, 8)));
         let all = run.participants.len();
         let reported = run.participants.iter().filter(|p| !p.degraded).count();
         let facts: Vec<String> = [
@@ -1164,7 +1162,7 @@ impl RunView {
             at,
             (!run.profile.is_empty()).then(|| run.profile.clone()),
             duration,
-            Some(format!("{} tokens", super::live::tokens(tokens))),
+            Some(format!("{} tokens", ui::fmt::tokens(tokens))),
         ]
         .into_iter()
         .flatten()

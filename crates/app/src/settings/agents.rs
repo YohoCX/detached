@@ -11,7 +11,6 @@ use gpui_kit::{
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, div, prelude::FluentBuilder,
 };
-use kernel::activity::Activity;
 use kernel::agents::{Agents, Edit, Row, State};
 use kernel::calls::{Machine, Scope};
 use kernel::settings::Settings;
@@ -77,9 +76,7 @@ fn send(scope: &Scope, edit: Edit, cx: &App) {
     let done = scope.edit_agents(cx, edit);
     kernel::spawn(cx, async move |cx| {
         if let Err(e) = done.await {
-            cx.update(|cx| {
-                Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx));
-            });
+            cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
         }
     })
     .detach();
@@ -91,9 +88,7 @@ impl Page {
             return;
         }
         if !self.scope.is_connected() {
-            Activity::global(cx).update(cx, |a, cx| {
-                a.say("Host workspace is disconnected", true, cx);
-            });
+            kernel::activity::say("Host workspace is disconnected", true, cx);
             return;
         }
         if self.scope.id().is_local() {

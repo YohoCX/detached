@@ -51,7 +51,6 @@ pub fn start(cx: &mut gpui_kit::App) {
     use std::time::Duration;
 
     use detached_core::{accounts::store::keyring_status, secrets::prepare_host_key};
-    use kernel::activity::Activity;
     use kernel::{blocking, core};
 
     struct Installer;
@@ -97,9 +96,7 @@ pub fn start(cx: &mut gpui_kit::App) {
                 if *status != KeyringStatus::Available || key_error.is_some() {
                     let notice = key_error.as_deref().unwrap_or(message);
                     eprintln!("detached: {notice}");
-                    cx.update(|cx| {
-                        Activity::global(cx).update(cx, |a, cx| a.say(notice, true, cx));
-                    });
+                    cx.update(|cx| kernel::activity::say(notice, true, cx));
                 }
                 previous = Some(current);
             }

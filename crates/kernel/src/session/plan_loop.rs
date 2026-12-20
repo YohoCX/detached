@@ -21,7 +21,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{End, Item, Session, Sessions, State, Worker, all, limits, work};
-use crate::activity::Activity;
 use crate::calls::ScopeId;
 use crate::resource::On;
 use crate::workset::tasks;
@@ -1608,7 +1607,7 @@ fn reset_deadline(cx: &AsyncApp, at: u64) -> Option<Instant> {
 }
 
 fn notice(cx: &mut App, text: String) {
-    Activity::global(cx).update(cx, |a, cx| a.say(text, true, cx));
+    crate::activity::say(text, true, cx);
 }
 
 #[cfg(test)]

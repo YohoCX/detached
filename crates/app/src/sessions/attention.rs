@@ -235,7 +235,7 @@ pub(crate) fn plan_row(scope: &ScopeId, plan: &StepView, cx: &App) -> AnyElement
         } else if let Some(row) = &saved {
             row.open(cx);
         } else {
-            chat::say("The conductor conversation is unavailable", cx);
+            kernel::activity::say("The conductor conversation is unavailable", true, cx);
         }
     });
     let online = conductor.filter(|c| chat::connected(c.read(cx), cx));

@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::calls::Scope;
-use crate::{wait_for, wait_until};
+use crate::{activity::Activity, wait_for, wait_until};
 
 mod claude;
 mod own_turn;

@@ -7,9 +7,8 @@ use std::path::Path;
 use detached_core::adapters::{DeletePolicy, Provider};
 use detached_core::backend::{Kind, Past, Spec};
 use detached_core::sessions::MAIN;
-use gpui_kit::base::{TestSupportExt, TestTextExt};
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, ElementId, Entity, FocusHandle,
     FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ListState, ParentElement,
@@ -19,7 +18,6 @@ use gpui_kit::{
 
 use super::{State, label};
 use crate::util::{age, clip, in_folder, now};
-use kernel::activity::Activity;
 use kernel::calls::{ChatAction, ChatQuery, HistoryEdit, ScopeId};
 use kernel::doc::Doc;
 use kernel::repo::Repo;
@@ -427,7 +425,7 @@ impl ChatList {
             let done = done.await;
             this.update(cx, |l, cx| {
                 if let Err(e) = done {
-                    Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx));
+                    kernel::activity::say(e.to_string(), true, cx);
                 }
                 for (_, p) in l.past.iter().filter(|((c, _), _)| *c == cwd) {
                     p.refresh(cx);
@@ -853,7 +851,7 @@ impl ChatList {
                 row(("chats.open", ix).into(), title.clone(), cx)
                     .gap(space::SM)
                     .aria_description(desc)
-                    .tooltip(move |window, cx| tip_element(tip.clone(), window, cx))
+                    .tooltip(ui::tooltip::for_text(tip))
                     .child(ui::dot(ink))
                     .child(row_title(("chats.open.title", ix), title, cx).flex_1())
                     .child(side(mark, end.into_iter().collect(), ground))
@@ -885,7 +883,7 @@ impl ChatList {
                 row(("chats.past", ix).into(), title.clone(), cx)
                     .gap(space::SM)
                     .aria_description(desc)
-                    .tooltip(move |window, cx| tip_element(tip.clone(), window, cx))
+                    .tooltip(ui::tooltip::for_text(tip))
                     .child(row_title(("chats.past.title", ix), &title, cx).flex_1())
                     .child(side(age_mark(ago.as_deref(), cx), buttons, ground))
                     .into_any_element()
@@ -1065,10 +1063,6 @@ impl ChatList {
             .child(buttons)
             .into_any_element()
     }
-}
-
-fn tip_element(tip: SharedString, window: &mut Window, cx: &mut App) -> gpui_kit::AnyView {
-    Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(window, cx)
 }
 
 fn ago(at: Option<u64>) -> Option<String> {

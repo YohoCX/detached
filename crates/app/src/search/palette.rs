@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use gpui_kit::base::{TestSupportExt, TestTextExt};
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
@@ -35,7 +35,6 @@ use crate::dock::{self, RecentTab};
 use crate::repos::{self, CheckoutTarget, RepoScope};
 use crate::util::fuzzy;
 use crate::{files, keymap};
-use kernel::activity::Activity;
 use kernel::calls::ScopeId;
 use kernel::doc::{Doc, Location};
 use kernel::nav;
@@ -428,7 +427,7 @@ impl Palette {
                     return;
                 }
                 let found = found.unwrap_or_else(|error| {
-                    Activity::global(cx).update(cx, |a, cx| a.say(error.to_string(), true, cx));
+                    kernel::activity::say(error.to_string(), true, cx);
                     vec![]
                 });
                 this.files = found
@@ -1061,7 +1060,7 @@ impl Palette {
                             Ok(_) => "The recent file is outside the current session.".into(),
                             Err(error) => error.to_string(),
                         };
-                        Activity::global(cx).update(cx, |a, cx| a.say(error, true, cx));
+                        kernel::activity::say(error, true, cx);
                     });
                 })
                 .detach();
@@ -1427,28 +1426,25 @@ impl Palette {
                 .children(jump),
             Item::Checkout { path, .. } => {
                 let full = SharedString::from(path.clone());
-                base.tooltip(move |w, cx| {
-                    let full = full.clone();
-                    Tooltip::element(move |_, _| full.clone().test_text(full.clone())).build(w, cx)
-                })
-                .child(icon(Icon::Tree))
-                .child(
-                    name(&label, &row.indices)
-                        .max_w(gpui_kit::relative(0.55))
-                        .min_w_0()
-                        .truncate(),
-                )
-                .child(
-                    div()
-                        .id(("palette.row.detail", i))
-                        .test_support()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(text::small())
-                        .text_color(t.muted)
-                        .child(detail),
-                )
+                base.tooltip(ui::tooltip::for_text(full))
+                    .child(icon(Icon::Tree))
+                    .child(
+                        name(&label, &row.indices)
+                            .max_w(gpui_kit::relative(0.55))
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .child(
+                        div()
+                            .id(("palette.row.detail", i))
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(text::small())
+                            .text_color(t.muted)
+                            .child(detail),
+                    )
             }
             Item::ExternalDoc(hit) => {
                 let attach_hit = hit.clone();
@@ -1766,11 +1762,7 @@ impl Render for Palette {
                         .aria_label(source.clone())
                         .text_color(t.muted)
                         .text_size(text::small())
-                        .tooltip(move |w, cx| {
-                            let tip = tip.clone();
-                            Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
-                                .build(w, cx)
-                        })
+                        .tooltip(ui::tooltip::for_text(tip))
                         .child(source),
                 )
             })

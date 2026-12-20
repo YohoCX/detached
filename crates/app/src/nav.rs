@@ -40,11 +40,9 @@ fn travel(forward: bool, w: &mut Window, cx: &mut App) {
         }
     }
     let direction = if forward { "forward" } else { "back" };
-    kernel::activity::Activity::global(cx).update(cx, |a, cx| {
-        a.say(
-            format!("No available position to go {direction} to in this session"),
-            false,
-            cx,
-        );
-    });
+    kernel::activity::say(
+        format!("No available position to go {direction} to in this session"),
+        false,
+        cx,
+    );
 }

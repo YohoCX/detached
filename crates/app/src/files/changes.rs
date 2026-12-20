@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use detached_core::types::{CompareBase, FileChange};
-use gpui_kit::base::{ElementExt, TestSupportExt, TestTextExt};
+use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight, Global,
@@ -626,11 +626,7 @@ impl Changes {
                         .whitespace_nowrap()
                         .text_size(text::small())
                         .text_color(t.muted)
-                        .tooltip(move |window, cx| {
-                            let tip = count_tip.clone();
-                            Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
-                                .build(window, cx)
-                        })
+                        .tooltip(ui::tooltip::for_text(count_tip))
                         .test_support()
                         .child(count)
                         .into_any_element(),

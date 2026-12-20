@@ -51,11 +51,7 @@ pub fn open(scope: Scope, path: PathBuf, window: &mut Window, cx: &mut App) {
     )
     .fixed()
     .watch(&view);
-    if crate::shell::overlay_active(window, cx).is_some() {
-        crate::shell::replace_overlay(layer, window, cx);
-    } else {
-        crate::shell::open_overlay(layer, window, cx);
-    }
+    crate::window::show_overlay(layer, window, cx);
 }
 
 enum State {

@@ -17,7 +17,6 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window, div,
     prelude::FluentBuilder, px,
 };
-use kernel::activity::Activity;
 use kernel::calls::{Scope, ScopeId};
 use kernel::proc::{self as procs, Edit, Proc, State};
 use kernel::resource::Interest;
@@ -156,9 +155,7 @@ pub(crate) fn control(scope: &Scope, repo: String, name: String, op: Op, cx: &Ap
     let done = scope.edit_process(cx, repo, Edit::Control { name, op });
     kernel::spawn(cx, async move |cx| {
         if let Err(error) = done.await {
-            cx.update(|cx| {
-                Activity::global(cx).update(cx, |a, cx| a.say(error.to_string(), true, cx));
-            });
+            cx.update(|cx| kernel::activity::say(error.to_string(), true, cx));
         }
     })
     .detach();
@@ -318,7 +315,7 @@ impl Processes {
             this.update(cx, |this, cx| {
                 if this.job != job {
                     if let Err(error) = done {
-                        Activity::global(cx).update(cx, |a, cx| a.say(error.to_string(), true, cx));
+                        kernel::activity::say(error.to_string(), true, cx);
                     }
                     return;
                 }

@@ -17,7 +17,6 @@ use gpui::{App, Entity, Task};
 use serde_json::{Value, json};
 
 use super::live::{self, Phase, Status as LiveStatus};
-use crate::activity::Activity;
 use crate::blocking::{self, FRAME};
 use crate::doc::Doc;
 use crate::resource::Interest;
@@ -365,8 +364,7 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
                 };
                 w.update(cx, |w, cx| w.show(doc, cx));
             } else {
-                let said = format!("Council started: {title}");
-                Activity::global(cx).update(cx, |a, cx| a.say(said, false, cx));
+                crate::activity::say(format!("Council started: {title}"), false, cx);
             }
             Ok(json!({"started": title, "repo": repo, "task": task, "run": run,
                 "next": "Its result arrives in your inbox when the run ends. Do not poll `councils`."}))

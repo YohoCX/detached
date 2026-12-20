@@ -553,7 +553,7 @@ pub(super) fn branch_label(s: &RepoStatus) -> String {
     match (&s.branch, &s.head) {
         (Some(branch), Some(_)) => branch.clone(),
         (Some(branch), None) => format!("{branch} · No commits"),
-        (None, Some(sha)) => format!("Detached HEAD · {}", sha.get(..8).unwrap_or(sha)),
+        (None, Some(sha)) => format!("Detached HEAD · {}", ui::fmt::short_sha(sha, 8)),
         (None, None) => "Detached HEAD".into(),
     }
 }
@@ -640,10 +640,7 @@ fn checkout_status(
                 .min_w_0()
                 .truncate()
                 .when_some(sync_desc, |d, desc| d.aria_description(desc))
-                .tooltip(move |w, cx| {
-                    let tip = upstream_tip.clone();
-                    Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(w, cx)
-                })
+                .tooltip(ui::tooltip::for_text(upstream_tip))
                 .text_color(t.muted)
                 .when(s.upstream.is_some(), |d| {
                     d.font_family(theme::mono(cx)).text_size(text::small())

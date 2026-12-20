@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use detached_core::types;
-use gpui_kit::base::{ObservedElement, SelectableText, TestSupportExt, TestTextExt};
+use gpui_kit::base::{ObservedElement, SelectableText, TestSupportExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, FocusHandle, FontWeight,
@@ -16,17 +16,13 @@ use gpui_kit::{
 use super::message;
 use crate::files::{self, DiffDoc};
 use crate::util::{self, Status, ago_text, base_name, dir_name, now, status_of, when};
-use kernel::activity::Activity;
 use kernel::calls::{CommitComparison, CommitView, EMPTY_TREE, Scope};
 use kernel::workspace::Workspace;
+use ui::fmt::short_sha;
 use ui::key_hints::HintClick;
 use ui::{self, Icon, radius, space, text, theme};
 
 const BRANCHES: &str = "Show branches containing this commit";
-
-fn short(sha: &str) -> &str {
-    &sha[..sha.len().min(10)]
-}
 
 /// Text that can be selected and copied, labelled with itself.
 fn selectable(id: &'static str, s: impl Into<SharedString>) -> ObservedElement<Stateful<Div>> {
@@ -43,10 +39,8 @@ fn with_tip(
     tip: impl Into<SharedString>,
 ) -> ObservedElement<Stateful<Div>> {
     let tip = tip.into();
-    d.aria_description(tip.clone()).tooltip(move |window, cx| {
-        let tip = tip.clone();
-        Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(window, cx)
-    })
+    d.aria_description(tip.clone())
+        .tooltip(ui::tooltip::for_text(tip))
 }
 
 type OnClose = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -273,7 +267,7 @@ impl CommitDetails {
                 format!("{} commits", self.shas.len()),
             )
         };
-        let range = format!("{} → {}", short(base), short(&self.shas[0]));
+        let range = format!("{} → {}", short_sha(base, 10), short_sha(&self.shas[0], 10));
         div().child(self.title_row(title, cx)).child(
             selectable("details.range", range)
                 .font_family(theme::mono(cx))
@@ -318,10 +312,9 @@ impl CommitDetails {
                 .hover(|s| s.bg(t.hover))
                 .on_hint_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(full_sha.clone()));
-                    Activity::global(cx)
-                        .update(cx, |a, cx| a.say(format!("Copied {full_sha}"), false, cx));
+                    kernel::activity::say(format!("Copied {full_sha}"), false, cx);
                 })
-                .child(short(&c.sha).to_string()),
+                .child(short_sha(&c.sha, 10).to_string()),
             sha_tip,
         );
         let author_el = with_tip(
@@ -358,7 +351,7 @@ impl CommitDetails {
             .child(author_el)
             .child(sep())
             .child(date_el);
-        let parents: Vec<_> = c.parents.iter().map(|p| short(p)).collect();
+        let parents: Vec<_> = c.parents.iter().map(|p| short_sha(p, 10)).collect();
         let parent_id = if parents.len() > 1 {
             "Parents"
         } else {

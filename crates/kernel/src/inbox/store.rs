@@ -7,7 +7,7 @@ use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
 use gpui::{App, AppContext, AsyncApp, Entity, Global, Subscription, Task};
 
-use crate::activity::{Activity, Notice};
+use crate::activity::Notice;
 use crate::blocking;
 
 use super::{
@@ -267,15 +267,13 @@ async fn commit(
                     true => "Council result received",
                     false => "Worker report received",
                 };
-                Activity::global(cx).update(cx, |a, cx| {
-                    a.notify(
-                        Notice {
-                            title: title.into(),
-                            ..Notice::default()
-                        },
-                        cx,
-                    );
-                });
+                crate::activity::notify(
+                    Notice {
+                        title: title.into(),
+                        ..Notice::default()
+                    },
+                    cx,
+                );
             }
             let suppressed = why == Wake::Report
                 && m.read(cx)

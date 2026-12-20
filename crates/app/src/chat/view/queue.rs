@@ -62,8 +62,9 @@ impl ChatView {
 
     fn finish_queued(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.session.read(cx).can_requeue(cx) {
-            return super::super::say(
+            return kernel::activity::say(
                 "The chat is unavailable. Your queued message is still here.",
+                true,
                 cx,
             );
         }
@@ -74,7 +75,7 @@ impl ChatView {
             let text = edit.input.read(cx).value().trim().to_owned();
             if text.is_empty() && edit.original.prompt.parts.is_empty() {
                 self.queue_edit = Some(edit);
-                return super::super::say("Write a prompt or attach a file.", cx);
+                return kernel::activity::say("Write a prompt or attach a file.", true, cx);
             }
             edit.original.prompt.text = text;
         }
@@ -103,7 +104,7 @@ impl ChatView {
 
     fn undo_queued(&mut self, key: u64, cx: &mut Context<Self>) {
         if !self.session.read(cx).can_requeue(cx) {
-            return super::super::say("The chat is unavailable.", cx);
+            return kernel::activity::say("The chat is unavailable.", true, cx);
         }
         if let Some(index) = self
             .queue_removed

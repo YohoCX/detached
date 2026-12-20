@@ -19,10 +19,9 @@ use futures::channel::mpsc;
 use futures::future::Shared;
 use futures::{FutureExt, StreamExt};
 use gpui_kit::{App, Global, GraphicalEnvironment, PromptLevel, Task, Window, WindowingRequest};
-use kernel::activity::Activity;
 use kernel::blocking;
 #[cfg(unix)]
-use kernel::remote::devices;
+use kernel::{activity::Activity, remote::devices};
 use serde_json::Value;
 
 type RequestWindowing = dyn Fn(WindowingRequest, &mut App) -> Task<Result<()>>;
@@ -222,7 +221,7 @@ pub fn start(
                     ),
                     _ => format!("This instance could not start detached-cli support ({e})."),
                 };
-                cx.update(|cx| Activity::global(cx).update(cx, |a, cx| a.say(message, true, cx)));
+                cx.update(|cx| kernel::activity::say(message, true, cx));
             })?;
             cx.update_global::<Owner, _>(|o, _| o._server = Some(server));
             Ok(())

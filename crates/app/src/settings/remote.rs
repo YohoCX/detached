@@ -13,7 +13,6 @@ use gpui_kit::{
     InteractiveElement, IntoElement, ParentElement, Render, Role, StatefulInteractiveElement,
     Styled, Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
-use kernel::activity::Activity;
 use kernel::calls::{HostUpdateTarget, Scope, SettingsEdit, WriteOutcome};
 use kernel::remote::devices::{self, Access, Command, Devices};
 use kernel::remote::{HostInfo, LinkState, NetEndpoint, Version};
@@ -24,7 +23,7 @@ use kernel::{blocking, core};
 
 use crate::remote::pair::{
     InviteTarget, default_device_name, default_host_name, error_line, fingerprint_pills,
-    section_label, sheet_header, short_id, show_single, this_device_label,
+    section_label, sheet_header, short_id, this_device_label,
 };
 use crate::remote::setup::{fastest_public_ms, parse_relay_code};
 use crate::remote::{
@@ -498,8 +497,7 @@ impl RemotePage {
                         match result {
                             Ok(()) => {
                                 let msg = format!("Revoked {name}");
-                                Activity::global(cx)
-                                    .update(cx, |a, cx| a.say(msg.clone(), false, cx));
+                                kernel::activity::say(msg.clone(), false, cx);
                                 this.feedback = Some((msg, false));
                             }
                             Err(err) => this.feedback = Some((err.to_string(), true)),
@@ -1933,7 +1931,7 @@ fn open_danger_sheet(
         _ = page.update(cx, |p, cx| p.run_danger(action.clone(), cx));
     })
     .header(move |_, cx| sheet_header(Some(signal), header_title.clone(), String::new(), None, cx));
-    show_single(layer, window, cx);
+    crate::window::show_overlay(layer, window, cx);
 }
 
 enum AddServerState {
@@ -2247,7 +2245,7 @@ fn open_add_server_sheet(
             cx,
         )
     });
-    show_single(layer, window, cx);
+    crate::window::show_overlay(layer, window, cx);
 }
 
 #[derive(Clone, Copy)]
@@ -2709,7 +2707,7 @@ fn open_net_check_for(
     .fixed()
     .watch(&view)
     .header(move |_, cx| sheet_header(None, "Network check".into(), subtitle.clone(), None, cx));
-    show_single(layer, window, cx);
+    crate::window::show_overlay(layer, window, cx);
 }
 
 fn diag_card(

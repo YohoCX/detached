@@ -16,7 +16,6 @@ use gpui_kit::{
     prelude::FluentBuilder, px,
 };
 
-use super::say;
 use crate::settings::{Group, register_page};
 use kernel::calls::{JiraEdit, Machine, Scope, ScopeId, SettingsEdit, SettingsPage};
 use kernel::settings::Settings as Snapshot;
@@ -550,7 +549,7 @@ impl Model {
                     Err(e) if inline => this.error = Some(e.to_string()),
                     Err(e) => {
                         this.update_picks(window, cx);
-                        say(e.to_string(), true, cx);
+                        kernel::activity::say(e.to_string(), true, cx);
                     }
                 }
                 cx.notify();
@@ -599,11 +598,11 @@ impl Model {
                         if let Some(error) =
                             data.accounts_error.as_ref().or(data.repo_error.as_ref())
                         {
-                            say(error.clone(), true, cx);
+                            kernel::activity::say(error.clone(), true, cx);
                         }
                         this.apply(data, window, cx);
                     }
-                    Err(error) => say(error.to_string(), true, cx),
+                    Err(error) => kernel::activity::say(error.to_string(), true, cx),
                 }
                 cx.notify();
             })

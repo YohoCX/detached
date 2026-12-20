@@ -145,9 +145,7 @@ impl FileView {
 
     fn line_history(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.preview.is_some() || !matches!(self.body, Body::Text { .. }) {
-            kernel::activity::Activity::global(cx).update(cx, |activity, cx| {
-                activity.say("Open a source file to show line history", false, cx);
-            });
+            kernel::activity::say("Open a source file to show line history", false, cx);
             return;
         }
         let revision = self.loc.rev.clone().unwrap_or_else(|| "HEAD".into());

@@ -7,7 +7,6 @@ use detached_core::os::{IdleSleepInhibitor, KeepAwake};
 use futures::channel::oneshot;
 use gpui::{App, EntityId, Global};
 
-use crate::activity::Activity;
 use crate::blocking;
 use crate::settings::Settings;
 
@@ -101,8 +100,7 @@ pub(super) fn refresh(cx: &App) {
             && hold.wanted.load(Ordering::Relaxed)
         {
             cx.update(|cx| {
-                let message = format!("Could not keep the host awake: {e}");
-                Activity::global(cx).update(cx, |a, cx| a.say(message, true, cx));
+                crate::activity::say(format!("Could not keep the host awake: {e}"), true, cx);
             });
         }
     })

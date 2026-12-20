@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use super::store::ACTIVITY_DEBOUNCE;
 use super::*;
+use crate::activity::Activity;
 use crate::session::tests::{Fixture, boot_on, turn};
 use crate::session::{Answer, Item};
 use crate::{wait_for, wait_until};

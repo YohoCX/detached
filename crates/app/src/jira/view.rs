@@ -783,11 +783,7 @@ impl JiraView {
                 .aria_label(aria)
                 .aria_description(tip.clone())
                 .aria_selected(is_selected)
-                .tooltip(move |window, cx| {
-                    let tip = tip.clone();
-                    Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
-                        .build(window, cx)
-                })
+                .tooltip(ui::tooltip::for_text(tip))
                 .flex_col()
                 .items_stretch()
                 .gap(space::XXS)

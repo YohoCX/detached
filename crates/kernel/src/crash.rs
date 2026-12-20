@@ -3,7 +3,7 @@
 use detached_core::crash;
 use gpui::{App, Task};
 
-use crate::activity::{Activity, Level, Notice};
+use crate::activity::{Level, Notice};
 use crate::{blocking, ui_state};
 
 /// The newest report's file name once noticed.
@@ -33,7 +33,7 @@ pub fn check(cx: &mut App) -> Task<()> {
                 open: Some(file),
                 ..Notice::default()
             };
-            Activity::global(cx).update(cx, |a, cx| a.notify(n, cx));
+            crate::activity::notify(n, cx);
         });
     })
 }

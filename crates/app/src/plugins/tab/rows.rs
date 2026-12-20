@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 use render::{Markdown, MarkdownOptions};
 
-use super::{View, row_tooltip};
+use super::View;
 use ui::key_hints::HintClick;
 use ui::{self, space, theme};
 
@@ -52,7 +52,7 @@ impl View {
             return true;
         }
         if notify_missing {
-            super::super::say("Selected row has no http(s) URL".into(), false, cx);
+            kernel::activity::say("Selected row has no http(s) URL", false, cx);
         }
         false
     }
@@ -60,7 +60,7 @@ impl View {
     pub(super) fn open_selected_url(&self, notify_missing: bool, cx: &mut App) -> bool {
         let Some(row) = self.selected(cx) else {
             if notify_missing {
-                super::super::say("Select a row first".into(), false, cx);
+                kernel::activity::say("Select a row first", false, cx);
             }
             return false;
         };
@@ -148,7 +148,7 @@ impl View {
                                 .aria_label(label)
                                 .aria_selected(selected)
                                 .tab_index(0)
-                                .tooltip(move |window, cx| row_tooltip(tip.clone(), window, cx))
+                                .tooltip(ui::tooltip::for_text(tip))
                                 .w_full()
                                 .h(theme::control::height())
                                 .gap(space::MD)

@@ -14,7 +14,6 @@ use gpui_kit::{
 };
 
 use crate::dock::{self, DocKind};
-use kernel::activity::Activity;
 use kernel::calls::{ArchiveHistory, EditSession, InspectWorktrees, RunWorkset, Scope};
 use kernel::doc::Doc;
 use kernel::resource::Interest;
@@ -310,7 +309,7 @@ impl Archive {
         if crate::shell::overlay_active(window, cx).as_deref() == Some(id) {
             crate::shell::close_overlay(window, cx);
         }
-        Activity::global(cx).update(cx, |a, cx| a.say(error, true, cx));
+        kernel::activity::say(error, true, cx);
     }
 
     fn preview_delete(
@@ -543,9 +542,7 @@ impl Archive {
                 );
                 kernel::spawn(cx, async move |cx| {
                     if let Err(e) = task.await {
-                        cx.update(|cx| {
-                            Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx))
-                        });
+                        cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
                     }
                 })
                 .detach();
@@ -590,11 +587,9 @@ impl Archive {
                         };
                         if !errors.is_empty() {
                             cx.update(|cx| {
-                                Activity::global(cx).update(cx, |a, cx| {
-                                    for e in errors {
-                                        a.say(e, true, cx);
-                                    }
-                                })
+                                for e in errors {
+                                    kernel::activity::say(e, true, cx);
+                                }
                             });
                         }
                     }
@@ -657,9 +652,7 @@ impl Archive {
                         );
                     }
                     Ok(()) => {}
-                    Err(e) => {
-                        Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx))
-                    }
+                    Err(e) => kernel::activity::say(e.to_string(), true, cx),
                 });
             }
             _ = this.update(cx, |s, cx| {

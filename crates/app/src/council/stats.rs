@@ -6,7 +6,6 @@ use std::{cell::RefCell, collections::HashMap, time::Instant};
 use detached_core::council::stats::{self, By, Stats};
 use gpui_kit::{Div, FocusHandle, Role};
 
-use super::live::tokens;
 use super::*;
 
 pub(super) struct StatsDocs;
@@ -115,7 +114,7 @@ impl StatsView {
                         format!("{} set aside", r.aside),
                         format!(
                             "{} tokens per fix",
-                            r.per_fixed().map_or("–".into(), tokens)
+                            r.per_fixed().map_or("–".into(), ui::fmt::tokens)
                         ),
                         format!(
                             "{} confirmed by verify and then dismissed",

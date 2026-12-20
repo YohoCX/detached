@@ -12,7 +12,7 @@ use detached_core::types::{InProgress, RepoStatus};
 use gpui_kit::base::{ElementExt, TestSupportExt, TestTextExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, AnyView, App, ClickEvent, Div, ElementId, Entity, FocusHandle, FontWeight,
+    AnyElement, App, ClickEvent, Div, ElementId, Entity, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, point, prelude::FluentBuilder,
     transparent_black,
@@ -988,10 +988,6 @@ pub(super) fn right_rail(
         .into_any_element()
 }
 
-fn tip_tooltip(tip: SharedString, window: &mut Window, cx: &mut App) -> AnyView {
-    Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(window, cx)
-}
-
 fn event_tooltip(e: &RailEvent) -> SharedString {
     let primary = match &e.kind {
         RailEventKind::Log(log) if !log.text.trim().is_empty() => util::clip(log.text.trim(), 240),
@@ -1091,7 +1087,7 @@ fn event_row(
                 .gap(space::SM)
                 .pl(space::SM)
                 .pr(space::XS)
-                .tooltip(move |w, cx| tip_tooltip(hover_tip.clone(), w, cx))
+                .tooltip(ui::tooltip::for_text(hover_tip))
                 .on_prepaint(move |bounds, w, cx| {
                     row_y.set(Some(bounds.origin.y));
                     if !active {
@@ -1268,7 +1264,7 @@ fn turn_row(
                 .text_size(text::small())
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(t.fg)
-                .tooltip(move |w, cx| tip_tooltip(hover_tip.clone(), w, cx))
+                .tooltip(ui::tooltip::for_text(hover_tip))
                 .on_hint_click(move |_, w, cx| open_target.open(w, cx))
                 .child(ui::signal_dot(
                     if turn.waiting {
@@ -1356,7 +1352,7 @@ fn proc_row(
         .hover(|s| s.bg(t.hover))
         .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
         .on_key_down(stop_activate_key)
-        .tooltip(move |w, cx| tip_tooltip(hover_tip.clone(), w, cx))
+        .tooltip(ui::tooltip::for_text(hover_tip))
         .on_hint_click(move |_, w, cx| {
             super::enter_session(w, cx);
             processes::show_run(repo.clone(), log_name.clone(), w, cx);

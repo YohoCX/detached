@@ -27,6 +27,7 @@ pub mod tour;
 pub mod usage;
 pub mod util;
 mod waiting;
+pub(crate) mod window;
 
 use gpui_kit::{App, AsyncWindowContext, Context, Global, Task, WeakEntity, Window};
 
@@ -34,8 +35,7 @@ struct UiHost;
 
 impl ui::Host for UiHost {
     fn say(&self, text: String, error: bool, cx: &mut App) {
-        let activity = kernel::activity::Activity::global(cx);
-        activity.update(cx, |a, cx| a.say(text, error, cx));
+        kernel::activity::say(text, error, cx);
     }
 
     fn set_notice_hint_mode(&self, on: bool, cx: &mut App) {

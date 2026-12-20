@@ -638,15 +638,16 @@ pub(super) fn council_lines(t: &Tool, shown_repo: Option<&str>) -> Vec<String> {
     if !subject.is_empty() {
         lines.push(subject.into());
     }
-    lines.extend(
-        get("budget")
-            .and_then(|b| b.as_u64())
-            .map(|b| format!("Budget: {} tokens, then it pauses and asks", tokens(b))),
-    );
+    lines.extend(get("budget").and_then(|b| b.as_u64()).map(|b| {
+        format!(
+            "Budget: {} tokens, then it pauses and asks",
+            ui::fmt::tokens(b)
+        )
+    }));
     lines.extend(
         get("estimate")
             .and_then(|e| e.as_u64())
-            .map(|e| format!("About {} tokens, from earlier runs", tokens(e))),
+            .map(|e| format!("About {} tokens, from earlier runs", ui::fmt::tokens(e))),
     );
     let why = text("why");
     lines.push(match get("trusted").and_then(|w| w.as_bool()) {
@@ -665,13 +666,6 @@ pub(super) fn council_lines(t: &Tool, shown_repo: Option<&str>) -> Vec<String> {
         );
     }
     lines
-}
-
-pub(super) fn tokens(n: u64) -> String {
-    match n {
-        0..1000 => n.to_string(),
-        _ => format!("{:.1}k", n as f64 / 1000.),
-    }
 }
 
 pub(super) fn seconds(ms: u64) -> String {

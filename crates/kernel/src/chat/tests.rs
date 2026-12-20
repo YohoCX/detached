@@ -5,6 +5,7 @@ use detached_core::git::testutil::Sandbox;
 use gpui::TestAppContext;
 
 use super::*;
+use crate::activity::Activity;
 use crate::wait_until;
 
 #[test]

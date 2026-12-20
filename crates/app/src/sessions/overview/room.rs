@@ -8,7 +8,7 @@ use std::time::Duration;
 use detached_core::git::snapshot::Skip;
 use detached_core::processes::{Agents, Entry as ProcEntry};
 use detached_core::types::{FileChange, RepoInfo, Side};
-use gpui_kit::base::{TestSupportExt, TestTextExt};
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, Context, Entity, EntityId, FontWeight, InteractiveElement, IntoElement,
@@ -306,7 +306,7 @@ pub(super) fn session_commits(
             continue;
         };
         for c in list {
-            let short_sha = c.sha.get(..7).unwrap_or(&c.sha).to_string();
+            let short_sha = ui::fmt::short_sha(&c.sha, 7).to_owned();
             out.push(SessionCommit {
                 repo: repo.path.clone(),
                 repo_name: repo.name.clone(),
@@ -836,10 +836,7 @@ pub(super) fn group_section(group: &SessionGroup, cx: &App) -> AnyElement {
                 .id(("room.group.msg", i))
                 .test_support()
                 .aria_label(full)
-                .tooltip(move |w, cx| {
-                    let tip = tip.clone();
-                    Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(w, cx)
-                })
+                .tooltip(ui::tooltip::for_text(tip))
                 .flex()
                 .flex_col()
                 .min_w_0()

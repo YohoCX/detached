@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use detached_core::adapters::Provider;
 use detached_core::sessions::{self, MAIN};
 use gpui_kit::{App, Entity, Task, Window};
-use kernel::activity::Activity;
 use kernel::calls::{OpenChat, Scope, ScopeId};
 use kernel::chat::{self as model, Chat, Chats, provider_config};
 use kernel::doc::Doc;
@@ -17,7 +16,7 @@ use super::tabs::{find, next_owned_number, open, owned_here, registered, session
 use crate::dock;
 pub(super) use control::active_stoppable;
 pub(crate) use control::{
-    answer, command, confirm_stop, connected, route, say, send_to_host_session, stop,
+    answer, command, confirm_stop, connected, route, send_to_host_session, stop,
 };
 
 /// The local chat on `repo` numbered `n`, made for its owner by `owner_of` when there is none.
@@ -195,13 +194,11 @@ fn can_open_here(repo: &str, cx: &mut App) -> bool {
     {
         return true;
     }
-    Activity::global(cx).update(cx, |a, cx| {
-        a.say(
-            "Select a repository in this session to chat about",
-            false,
-            cx,
-        )
-    });
+    kernel::activity::say(
+        "Select a repository in this session to chat about",
+        false,
+        cx,
+    );
     false
 }
 
@@ -272,7 +269,7 @@ fn open_chat_with(scope: Scope, open: OpenChat, draft: Option<String>, cx: &mut 
             match done {
                 Ok(opened) => Some(opened),
                 Err(e) => {
-                    say(e, cx);
+                    kernel::activity::say(e.to_string(), true, cx);
                     None
                 }
             }
@@ -305,7 +302,7 @@ fn open_chat_with(scope: Scope, open: OpenChat, draft: Option<String>, cx: &mut 
                 }
             });
         } else {
-            cx.update(|cx| say("Waiting for the host chat", cx));
+            cx.update(|cx| kernel::activity::say("Waiting for the host chat", true, cx));
         }
     })
     .detach();
@@ -354,9 +351,7 @@ pub(crate) fn new_session_chat(cx: &mut App) {
 }
 
 fn need_repo(cx: &mut App) {
-    Activity::global(cx).update(cx, |a, cx| {
-        a.say("Select a repository to chat about", false, cx)
-    });
+    kernel::activity::say("Select a repository to chat about", false, cx);
 }
 
 fn main_chat_folder(cx: &App) -> Option<String> {
@@ -458,13 +453,11 @@ pub(crate) fn choose_repo_chat(window: &mut Window, cx: &mut App) {
 /// Shows a new chat on `repo`, reusing an untouched blank tab when possible.
 pub fn new_chat(repo: String, cx: &mut App) {
     if read_only_target(&repo, cx) {
-        Activity::global(cx).update(cx, |a, cx| {
-            a.say(
-                "Cannot start a chat in a read-only knowledge base repository",
-                false,
-                cx,
-            )
-        });
+        kernel::activity::say(
+            "Cannot start a chat in a read-only knowledge base repository",
+            false,
+            cx,
+        );
         return;
     }
     if open_in_host(Some(repo.clone()), None, cx) {
@@ -522,13 +515,11 @@ pub fn compose(repo: String, draft: String, cx: &mut App) {
 /// Sends `prompt` in a chat on `repo` with nothing in it, and shows it.
 pub fn ask(repo: String, prompt: String, cx: &mut App) {
     if read_only_target(&repo, cx) {
-        Activity::global(cx).update(cx, |a, cx| {
-            a.say(
-                "Cannot start a chat in a read-only knowledge base repository",
-                false,
-                cx,
-            )
-        });
+        kernel::activity::say(
+            "Cannot start a chat in a read-only knowledge base repository",
+            false,
+            cx,
+        );
         return;
     }
     if open_in_host(Some(repo.clone()), Some(prompt.clone()), cx) {
@@ -567,9 +558,7 @@ pub(super) fn open_gone_in_archive(
         title,
     };
     Workspace::global(cx).update(cx, |w, cx| w.show(doc, cx));
-    Activity::global(cx).update(cx, |a, cx| {
-        a.say("Folder is gone; opened read-only from archive.", false, cx)
-    });
+    kernel::activity::say("Folder is gone; opened read-only from archive.", false, cx);
 }
 
 /// Shows `p`'s past conversation `id`: in the chat that has it, else in a chat on `cwd` with

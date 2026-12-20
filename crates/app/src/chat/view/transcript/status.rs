@@ -15,7 +15,7 @@ use ui::key_hints::HintClick;
 use ui::theme::{chat as size, control};
 use ui::{self, Icon, radius, space, text, theme};
 
-use super::super::format::{kind, model_label, seconds, tokens, tool_summary_in, turn_labels};
+use super::super::format::{kind, model_label, seconds, tool_summary_in, turn_labels};
 use super::super::{At, ChatView};
 use super::{RowCtx, ToolState};
 use crate::util::{age, now};
@@ -309,7 +309,7 @@ impl ChatView {
             .map(|r| r.metrics.total_tokens())
             .filter(|&n| n > 0)
         {
-            let count = tokens(total);
+            let count = ui::fmt::tokens(total);
             full.push(format!("{count} tokens"));
             compact.push(count);
         }

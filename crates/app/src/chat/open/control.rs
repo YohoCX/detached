@@ -1,6 +1,5 @@
 use detached_core::error::{Error, Result};
 use gpui_kit::{App, Entity, PromptLevel, Task, Window};
-use kernel::activity::Activity;
 use kernel::calls::{AskAnswer, ChatAction, OpenChat, Scope, ScopeId, WriteOutcome};
 use kernel::chat::{self as model, Chat};
 use kernel::doc::Doc;
@@ -107,24 +106,22 @@ pub(crate) fn connected(chat: &Chat, cx: &App) -> bool {
     route(chat.scope(), cx).is_some_and(|scope| scope.is_connected())
 }
 
-pub(crate) fn say(message: impl ToString, cx: &mut App) {
-    Activity::global(cx).update(cx, |a, cx| a.say(message.to_string(), true, cx));
-}
-
 pub(crate) fn command(chat: &Entity<Chat>, action: ChatAction, cx: &mut App) {
     let chat = chat.read(cx);
     let Some(scope) = route(chat.scope(), cx) else {
-        return say("Host workspace is unavailable", cx);
+        return kernel::activity::say("Host workspace is unavailable", true, cx);
     };
     let save_defaults = matches!(action, ChatAction::SaveDefaults);
     let done = scope.chat_action(cx, chat.id().into(), action);
     kernel::spawn(cx, async move |cx| match done.await {
-        WriteOutcome::Confirmed(()) if save_defaults => cx.update(|cx| {
-            Activity::global(cx).update(cx, |a, cx| a.say("Chat defaults saved", false, cx));
-        }),
+        WriteOutcome::Confirmed(()) if save_defaults => {
+            cx.update(|cx| kernel::activity::say("Chat defaults saved", false, cx))
+        }
         WriteOutcome::Confirmed(()) => {}
-        WriteOutcome::Refused(e) => cx.update(|cx| say(e, cx)),
-        WriteOutcome::Unknown => cx.update(|cx| say("The host did not confirm the outcome", cx)),
+        WriteOutcome::Refused(e) => cx.update(|cx| kernel::activity::say(e.to_string(), true, cx)),
+        WriteOutcome::Unknown => {
+            cx.update(|cx| kernel::activity::say("The host did not confirm the outcome", true, cx))
+        }
     })
     .detach();
 }
@@ -132,12 +129,12 @@ pub(crate) fn command(chat: &Entity<Chat>, action: ChatAction, cx: &mut App) {
 pub(crate) fn answer(run: &Entity<Session>, id: String, answer: AskAnswer, cx: &mut App) {
     let s = run.read(cx);
     let Some(scope) = route(s.workspace(), cx) else {
-        return say("Host workspace is unavailable", cx);
+        return kernel::activity::say("Host workspace is unavailable", true, cx);
     };
     let done = scope.answer_ask(cx, s.entry_id().into(), id, answer);
     kernel::spawn(cx, async move |cx| {
         if let Err(e) = done.await {
-            cx.update(|cx| say(e, cx));
+            cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
         }
     })
     .detach();
@@ -178,8 +175,9 @@ pub(crate) fn confirm_stop(
                 if kernel::inbox::stop_preview(cx, session.read(cx)) == affected {
                     stop(cx);
                 } else {
-                    say(
+                    kernel::activity::say(
                         "The group changed. Open Stop to review its current workers and steps.",
+                        true,
                         cx,
                     );
                 }

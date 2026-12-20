@@ -17,7 +17,7 @@ use gpui_kit::{
     Window, deferred, div, prelude::FluentBuilder, relative,
 };
 
-use super::{action_notice, color, glyph, name, note, now, took, tooltip};
+use super::{action_notice, color, glyph, name, note, now, took};
 use crate::repos::{self, RepoScope};
 use crate::util;
 use kernel::calls::{ForgeEdit, ForgeRead, ForgeView, PipelineHosts, PipelineRunOptions, Scope};
@@ -1142,7 +1142,7 @@ impl Pipelines {
                 .rounded(radius::ITEM)
                 .bg(if on { t.selected } else { t.panel })
                 .when(!on, |d| d.hover(|s| s.bg(t.hover)))
-                .tooltip(move |w, cx| tooltip(tip.clone(), w, cx))
+                .tooltip(ui::tooltip::for_text(tip))
                 .on_hint_click(cx.listener(move |this, _, _, cx| {
                     this.set_repo_scope(RepoScope::Pinned(path.clone()), cx);
                 }))
@@ -1544,7 +1544,7 @@ impl Pipelines {
                 .border_color(t.line)
                 .rounded(radius::ITEM)
                 .bg(t.input)
-                .tooltip(move |w, cx| tooltip(tip.clone(), w, cx))
+                .tooltip(ui::tooltip::for_text(tip))
                 .child(
                     div()
                         .min_w_0()
@@ -1752,7 +1752,7 @@ impl Pipelines {
                     .border_color(t.line)
                     .rounded(radius::ITEM)
                     .bg(t.input)
-                    .tooltip(move |w, cx| tooltip(tip.clone(), w, cx))
+                    .tooltip(ui::tooltip::for_text(tip))
                     .on_hint_click(
                         cx.listener(|this, e, window, cx| this.pick_workflow(e, window, cx)),
                     )
@@ -1832,7 +1832,7 @@ impl Pipelines {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = theme(cx);
-        let sha = p.sha.get(..8).unwrap_or(&p.sha).to_string();
+        let sha = ui::fmt::short_sha(&p.sha, 8).to_string();
         let end = p.finished.unwrap_or_else(now);
         let dur_text = p.started.map(|s| took(Some((end - s).max(0) as u64)));
         let mut meta = p.source.clone();
@@ -1931,7 +1931,7 @@ impl Pipelines {
                     .overflow_hidden()
                     .gap(ui::space::SM)
                     .px(ui::space::XS)
-                    .tooltip(move |w, cx| tooltip(row_tip.clone(), w, cx))
+                    .tooltip(ui::tooltip::for_text(row_tip))
                     .on_hint_click(
                         cx.listener(move |this, _, _, cx| this.toggle(&toggle_repo, &p1, cx)),
                     )
@@ -2086,7 +2086,7 @@ impl Pipelines {
                     .items_center()
                     .gap(ui::space::SM)
                     .px(ui::space::XS)
-                    .tooltip(move |w, cx| tooltip(job_tip.clone(), w, cx))
+                    .tooltip(ui::tooltip::for_text(job_tip))
                     .on_hint_click(move |_, w, cx| {
                         if Workspace::get(cx).scope().id() == &scope {
                             nav::visit(cx, &loc);
@@ -2160,7 +2160,7 @@ impl Pipelines {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .tooltip(move |w, cx| tooltip(tip.clone(), w, cx))
+                                .tooltip(ui::tooltip::for_text(tip))
                                 .child(e.clone()),
                         )
                         .into_any_element(),
@@ -2195,7 +2195,7 @@ impl Pipelines {
                         .aria_label(format!("{}{}", glyph(&g.status), g.name))
                         .text_color(t.muted)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .tooltip(move |w, cx| tooltip(tip.clone(), w, cx))
+                        .tooltip(ui::tooltip::for_text(tip))
                         .child(
                             div()
                                 .flex_none()

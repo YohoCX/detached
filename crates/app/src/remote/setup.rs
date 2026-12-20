@@ -13,7 +13,6 @@ use gpui_kit::{
     IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Task, Window, div, prelude::FluentBuilder, px,
 };
-use kernel::activity::Activity;
 use kernel::calls::{Scope, SettingsEdit};
 use kernel::remote::devices::{self, Command, InviteStatus, Knock};
 use kernel::settings::Settings;
@@ -22,8 +21,7 @@ use kernel::{blocking, core};
 
 use super::pair::{
     InviteTarget, QrMatrix, build_invitation, deadline_from, default_host_name, error_line,
-    fingerprint_pills, format_countdown, invite_qr_card, section_label, short_id, show_single,
-    truncate_middle,
+    fingerprint_pills, format_countdown, invite_qr_card, section_label, short_id, truncate_middle,
 };
 use super::{
     RELAY_BLOCK, RelayProbe, client_network, fingerprint_for, host_key_id, probe_relay,
@@ -125,7 +123,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
     .fixed()
     .watch(&view)
     .header(move |_, cx| header_view.read(cx).render_header(cx));
-    show_single(layer, window, cx);
+    crate::window::show_overlay(layer, window, cx);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -660,9 +658,7 @@ impl SetupSheet {
             _ = this.update(cx, |this, cx| match result {
                 Ok(_) => {
                     if approve {
-                        Activity::global(cx).update(cx, |a, cx| {
-                            a.say(format!("Paired {name}"), false, cx);
-                        });
+                        kernel::activity::say(format!("Paired {name}"), false, cx);
                         this.finish_pairing(name, cx);
                     } else {
                         this.issue_invite(cx);

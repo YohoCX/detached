@@ -4,12 +4,11 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use detached_core::sessions::MAIN;
-use gpui_kit::base::{TestSupportExt, TestTextExt};
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{
     Enter as InputEnter, InputEvent, InputState, MoveDown as InputMoveDown,
     MoveRight as InputMoveRight, MoveUp as InputMoveUp,
 };
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, ClickEvent, Context, Entity, FocusHandle, Focusable,
     FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels,
@@ -31,7 +30,7 @@ use ui::screen::{self, Row, Screen};
 use ui::theme::{control, mono, rail, segment};
 use ui::{self, Icon, Menu, Signal, fuzzy, highlighted, radius, space, text, theme};
 
-use super::{State, caret, say, workspace_then};
+use super::{State, caret, workspace_then};
 use crate::remote::pair::InviteTarget;
 use crate::remote::{self, HostView, Hosts};
 use crate::util::{count_label, in_folder, repo_counts, shorten_home};
@@ -172,13 +171,7 @@ impl Render for PlacePill {
             .text_size(text::label())
             .font_weight(FontWeight::MEDIUM)
             .text_color(t.fg)
-            .when(!open, |b| {
-                b.tooltip(move |window, cx| {
-                    let tip = tip.clone();
-                    Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
-                        .build(window, cx)
-                })
-            })
+            .when(!open, |b| b.tooltip(ui::tooltip::for_text(tip)))
             .on_hint_click(|_, window, cx| toggle(window, cx))
             .children(signal.map(|s| ui::signal_dot(s, cx)))
             .child(div().min_w_0().truncate().child(machine_label))
@@ -356,7 +349,7 @@ fn open_target(target: ScopeId, landing: Landing, window: Option<&mut Window>, c
         next.read(cx).state(),
         LinkState::Refused(_) | LinkState::Incompatible { .. }
     ) {
-        say(format!("Couldn't connect to {}.", host.name), true, cx);
+        kernel::activity::say(format!("Couldn't connect to {}.", host.name), true, cx);
         return;
     }
     let mut attempted = next.read(cx).state() != &LinkState::Down;
@@ -366,7 +359,7 @@ fn open_target(target: ScopeId, landing: Landing, window: Option<&mut Window>, c
     ) {
         next.read(cx).retry();
     }
-    say(format!("Connecting to {}…", host.name), false, cx);
+    kernel::activity::say(format!("Connecting to {}…", host.name), false, cx);
     let handle = window.map(|w| w.window_handle());
     let host_name = host.name;
     let start_scope = Workspace::get(cx).scope().id().clone();
@@ -385,11 +378,11 @@ fn open_target(target: ScopeId, landing: Landing, window: Option<&mut Window>, c
         }
         LinkState::Down if attempted => {
             State::global(cx).update(cx, |s, _| s.selection.clear());
-            say(format!("Couldn't connect to {host_name}."), true, cx);
+            kernel::activity::say(format!("Couldn't connect to {host_name}."), true, cx);
         }
         LinkState::Refused(_) | LinkState::Incompatible { .. } => {
             State::global(cx).update(cx, |s, _| s.selection.clear());
-            say(format!("Couldn't connect to {host_name}."), true, cx);
+            kernel::activity::say(format!("Couldn't connect to {host_name}."), true, cx);
         }
         LinkState::Down => {}
     });
@@ -1593,13 +1586,7 @@ impl Render for PlacesPopover {
                             .px(space::MD)
                             .pt(space::SM)
                             .pb(space::XXS)
-                            .when_some(tooltip, |d, tip| {
-                                d.tooltip(move |w, cx| {
-                                    let tip = tip.clone();
-                                    Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
-                                        .build(w, cx)
-                                })
-                            })
+                            .when_some(tooltip, |d, tip| d.tooltip(ui::tooltip::for_text(tip)))
                             .child(
                                 div()
                                     .flex()
@@ -2354,7 +2341,7 @@ fn delete_workspace(machine: Machine, id: String, window: &mut Window, cx: &mut 
         .map(|t| t.read(cx).title(cx).to_string())
         .collect();
     if !terminals.is_empty() {
-        say(
+        kernel::activity::say(
             format!("Close its terminal tabs first: {}", terminals.join(", ")),
             true,
             cx,

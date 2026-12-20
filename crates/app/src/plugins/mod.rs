@@ -7,7 +7,7 @@ use detached_core::error::Error;
 use detached_core::ext_docs::DocHit;
 use detached_core::plugins::{ActionOutput, NoticeLevel, Plugin, Scope, State};
 use gpui_kit::{App, ClipboardItem, PromptLevel, Window};
-use kernel::activity::{Activity, Level, Notice, ToastAction};
+use kernel::activity::{Level, Notice, ToastAction};
 use kernel::plugins::{ActionResult, GlobalActionRef};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
@@ -111,12 +111,12 @@ fn run_global(plugin_id: &str, action_id: &str, window: &mut Window, cx: &mut Ap
         let a = p.manifest.actions.iter().find(|a| a.id == action_id)?;
         Some((p.clone(), a.clone()))
     }) else {
-        say("Plugin action is unavailable".into(), false, cx);
+        kernel::activity::say("Plugin action is unavailable", false, cx);
         return;
     };
     let repo = dock::active_repo(cx);
     if action.needs_repo() && repo.is_none() {
-        say(NEEDS_REPO.into(), false, cx);
+        kernel::activity::say(NEEDS_REPO, false, cx);
         return;
     }
     let target = GlobalActionRef {
@@ -163,7 +163,7 @@ fn run_global(plugin_id: &str, action_id: &str, window: &mut Window, cx: &mut Ap
         let _ = cx.update(|_, cx| match result {
             Ok(Some(out)) => show_output(out, cx),
             Ok(None) | Err(Error::Cancelled) => {}
-            Err(e) => say(e.to_string(), true, cx),
+            Err(e) => kernel::activity::say(e.to_string(), true, cx),
         });
     })
     .detach();
@@ -186,18 +186,16 @@ fn show_output(out: ActionResult, cx: &mut App) {
             .url
             .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
             .map(|u| ("Open".into(), ToastAction::Url(u)));
-        Activity::global(cx).update(cx, |a, cx| {
-            a.notify(
-                Notice {
-                    level,
-                    title,
-                    body,
-                    action,
-                    ..Notice::default()
-                },
-                cx,
-            );
-        });
+        kernel::activity::notify(
+            Notice {
+                level,
+                title,
+                body,
+                action,
+                ..Notice::default()
+            },
+            cx,
+        );
         return;
     }
     match out.output {
@@ -209,28 +207,26 @@ fn show_output(out: ActionResult, cx: &mut App) {
                 .find(|l| !l.is_empty())
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("{} done", out.title));
-            say(line, false, cx);
+            kernel::activity::say(line, false, cx);
         }
         ActionOutput::Notice => {
             let body = out.stdout.trim();
-            Activity::global(cx).update(cx, |a, cx| {
-                a.notify(
-                    Notice {
-                        title: out.title,
-                        body: (!body.is_empty()).then(|| body.to_owned()),
-                        ..Notice::default()
-                    },
-                    cx,
-                );
-            });
+            kernel::activity::notify(
+                Notice {
+                    title: out.title,
+                    body: (!body.is_empty()).then(|| body.to_owned()),
+                    ..Notice::default()
+                },
+                cx,
+            );
         }
         ActionOutput::Clipboard => {
             let text = out.stdout.trim_end_matches(['\r', '\n']);
             if text.is_empty() {
-                say(format!("{}: nothing to copy", out.title), false, cx);
+                kernel::activity::say(format!("{}: nothing to copy", out.title), false, cx);
             } else {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
-                say(format!("Copied: {}", out.title), false, cx);
+                kernel::activity::say(format!("Copied: {}", out.title), false, cx);
             }
         }
     }
@@ -299,10 +295,6 @@ pub(super) fn open_logs(plugin: &Plugin, window: &mut Window, cx: &mut App) {
     );
 }
 
-fn say(message: String, error: bool, cx: &mut App) {
-    Activity::global(cx).update(cx, |a, cx| a.say(message, error, cx));
-}
-
 pub(crate) fn open_ext_doc(hit: DocHit, window: &mut Window, cx: &mut App) {
     if !crate::sessions::provision::dismiss_new(cx) {
         return;
@@ -337,7 +329,7 @@ pub(crate) fn attach_ext_doc_hit(
             }
             match result {
                 Ok(doc) => crate::chat::attach_external_doc(doc, window, cx),
-                Err(e) => say(e.to_string(), true, cx),
+                Err(e) => kernel::activity::say(e.to_string(), true, cx),
             }
         });
     })

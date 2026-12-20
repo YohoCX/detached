@@ -13,7 +13,6 @@ use gpui_kit::{
     IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
     Task, Window, div, prelude::FluentBuilder, px, relative,
 };
-use kernel::activity::Activity;
 use kernel::blocking;
 use kernel::invalidate;
 use kernel::resource::Interest;
@@ -137,10 +136,7 @@ fn change_text_size(change: fn(i32) -> i32, cx: &mut App) {
         }
         let saved = cx.update(|cx| blocking::run(cx, move || core.change_text_size(change)));
         if let Err(error) = saved.await {
-            cx.update(|cx| {
-                let activity = Activity::global(cx);
-                activity.update(cx, |a, cx| a.say(error.to_string(), true, cx));
-            });
+            cx.update(|cx| kernel::activity::say(error.to_string(), true, cx));
         }
     });
     cx.default_global::<TextSizeSave>().0 = Some(save);
@@ -346,10 +342,7 @@ impl Render for Appearance {
                 });
                 kernel::spawn(cx, async move |cx| {
                     if let Err(e) = opened.await {
-                        cx.update(|cx| {
-                            let activity = Activity::global(cx);
-                            activity.update(cx, |a, cx| a.say(e.to_string(), true, cx))
-                        });
+                        cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
                     }
                 })
                 .detach();

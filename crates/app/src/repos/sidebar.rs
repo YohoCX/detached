@@ -7,7 +7,7 @@ use std::rc::Rc;
 use detached_core::api;
 use detached_core::settings;
 use detached_core::types::{InProgress, RepoInfo};
-use gpui_kit::base::{ObservedElement, TestSupportExt, TestTextExt};
+use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::component::Sizable;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -20,7 +20,7 @@ use gpui_kit::{
 
 use super::branches::{self, Intent};
 use super::sync::{Kind, preview_batch, prune_in, sync_one_in};
-use super::{State, add_folder_menu, say, workspace_then};
+use super::{State, add_folder_menu, workspace_then};
 use crate::util::{folder_name, in_folder};
 use kernel::blocking;
 use kernel::calls::{Scope, ScopeId, WorkspaceEdit};
@@ -529,7 +529,7 @@ impl Sidebar {
                 Some(failure(e.clone(), &t).into_any_element())
             }
             Some(Ok(st)) => {
-                let head = st.head.as_deref().map_or("?", |h| &h[..h.len().min(8)]);
+                let head = st.head.as_deref().map_or("?", |h| ui::fmt::short_sha(h, 8));
                 let branch = st.branch.clone().unwrap_or(format!("{head} (detached)"));
                 ab = [("↑", st.ahead), ("↓", st.behind)]
                     .into_iter()
@@ -616,10 +616,7 @@ impl Sidebar {
             .aria_label(folder_name(&path).to_string())
             .aria_description(tip.clone())
             .aria_selected(selected)
-            .tooltip(move |window, cx| {
-                let tip = tip.clone();
-                Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(window, cx)
-            })
+            .tooltip(ui::tooltip::for_text(tip))
             .on_hint_click(move |_, _, cx| select_repo(&select, cx))
             .on_context_menu(move |_| repo_menu(scope.clone(), &path, solo, read_only))
             .child(lead)
@@ -904,7 +901,7 @@ fn open_folder(path: &str) -> impl Fn(&mut Window, &mut App) + 'static {
         let done = blocking::run(cx, move || api::open_folder(&path));
         kernel::spawn(cx, async move |cx| {
             if let Err(error) = done.await {
-                cx.update(|cx| say(error.to_string(), true, cx));
+                cx.update(|cx| kernel::activity::say(error.to_string(), true, cx));
             }
         })
         .detach();

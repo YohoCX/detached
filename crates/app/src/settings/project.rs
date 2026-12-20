@@ -16,7 +16,6 @@ use gpui_kit::{
     Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder,
 };
-use kernel::activity::Activity;
 use kernel::calls::{Machine, ScopeId, WorkspaceEdit, WorktreeRecipe};
 use kernel::doc::Doc;
 use kernel::repo::Repo;
@@ -149,7 +148,7 @@ impl Page {
             _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 if let Err(e) = result {
-                    Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx));
+                    kernel::activity::say(e.to_string(), true, cx);
                 }
                 cx.notify();
             });

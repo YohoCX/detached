@@ -5,7 +5,7 @@ use detached_core::processes::gate::Status;
 use detached_core::sessions::acceptance::{Action, Merge, Outcome, Row, Selection};
 use detached_core::sessions::{ComparisonBase, Overlap, Workset};
 use detached_core::types::{FileChange, Side};
-use gpui_kit::base::{ElementExt, TestSupportExt, TestTextExt};
+use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FontWeight,
@@ -263,10 +263,7 @@ impl Review {
         let done = scope.accept_session(cx, current.id.clone(), rows, action);
         kernel::spawn(cx, async move |cx| {
             if let Err(error) = done.await {
-                cx.update(|cx| {
-                    kernel::activity::Activity::global(cx)
-                        .update(cx, |a, cx| a.say(error.to_string(), true, cx));
-                });
+                cx.update(|cx| kernel::activity::say(error.to_string(), true, cx));
             }
         })
         .detach();
@@ -708,15 +705,15 @@ impl Review {
             ComparisonBase::Selected {
                 reference,
                 sha: Ok(sha),
-            } => (reference.clone(), None, Some(short(sha))),
+            } => (reference.clone(), None, Some(ui::fmt::short_sha(sha, 7))),
             ComparisonBase::Selected { sha: Err(e), .. } | ComparisonBase::Unavailable(e) => {
                 (e.clone(), Some(Signal::Wait), None)
             }
         };
         let commit = match &row.commit {
             Ok(c) => match c.ahead {
-                Ok(ahead) => format!("{} ↑{ahead}", short(&c.sha)),
-                Err(_) => short(&c.sha).to_owned(),
+                Ok(ahead) => format!("{} ↑{ahead}", ui::fmt::short_sha(&c.sha, 7)),
+                Err(_) => ui::fmt::short_sha(&c.sha, 7).to_owned(),
             },
             Err(e) => e.clone(),
         };
@@ -752,7 +749,7 @@ impl Review {
                 format!(
                     "Rebase onto {} · {}",
                     row.target.as_deref().unwrap_or_default(),
-                    short(head)
+                    ui::fmt::short_sha(head, 7)
                 ),
                 Signal::Wait,
             ),
@@ -1355,14 +1352,12 @@ fn draft_controls(current: &Current, row: &Row, i: usize, cx: &App) -> Option<Di
 fn report_draft(done: gpui_kit::Task<detached_core::error::Result<()>>, cx: &App) {
     kernel::spawn(cx, async move |cx| {
         if let Err(error) = done.await {
-            cx.update(|cx| crate::chat::say(format!("Draft commit message: {error}"), cx));
+            cx.update(|cx| {
+                kernel::activity::say(format!("Draft commit message: {error}"), true, cx)
+            });
         }
     })
     .detach();
-}
-
-fn short(sha: &str) -> &str {
-    sha.get(..7).unwrap_or(sha)
 }
 
 fn cell(
@@ -1541,11 +1536,7 @@ impl Render for Review {
                         .when(narrow, |r| r.flex_none().w(review::QUEUE))
                         .when(!narrow, |r| r.w_full())
                         .when(selected, |r| r.bg(t.selected))
-                        .tooltip(move |w, cx| {
-                            let tip = SharedString::from(tip.clone());
-                            Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
-                                .build(w, cx)
-                        })
+                        .tooltip(ui::tooltip::for_text(tip))
                         .child(
                             div()
                                 .flex()

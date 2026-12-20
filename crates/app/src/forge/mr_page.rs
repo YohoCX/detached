@@ -359,9 +359,7 @@ impl MrPage {
             let hunks = self.hunks.clone();
             self._hunks = cx.spawn(async move |_, cx| match ranges.await {
                 Ok(h) => *hunks.borrow_mut() = h,
-                Err(e) => cx.update(|cx| {
-                    Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx))
-                }),
+                Err(e) => cx.update(|cx| kernel::activity::say(e.to_string(), true, cx)),
             });
         }
         (self.file, self.draft) = (Some(f), None);
@@ -1152,7 +1150,7 @@ impl MrPage {
         let rows = r.commits.iter().enumerate().map(|(i, c)| {
             let on = self.commit.as_ref().is_some_and(|x| x.0 == c.sha);
             let (sha, at) = (c.sha.clone(), when(c.time));
-            let short = c.sha.get(..8).unwrap_or(&c.sha).to_string();
+            let short = ui::fmt::short_sha(&c.sha, 8).to_string();
             ui::row(("commit", i), on, cx)
                 .test_support()
                 .aria_label(format!("{short} {}", c.subject))

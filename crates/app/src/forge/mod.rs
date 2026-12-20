@@ -14,8 +14,7 @@ mod thread;
 
 use detached_core::error::Result;
 use detached_core::types::PipelineStatus;
-use gpui_kit::base::{ObservedElement, TestSupportExt, TestTextExt};
-use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Div, Hsla, InteractiveElement, IntoElement,
     ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
@@ -34,7 +33,7 @@ use crate::dock::{self, AppSpec, DocKind};
 use crate::settings;
 use crate::shell::{self, TopBar};
 use crate::util::{first_line, now};
-use kernel::activity::{Activity, Level, Notice};
+use kernel::activity::{Level, Notice};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 use ui::key_hints::HintClick;
@@ -256,10 +255,10 @@ pub fn took(secs: Option<u64>) -> String {
 }
 
 fn action_notice<T>(result: &Result<T>, success: &str, failure: &str, cx: &mut App) {
-    Activity::global(cx).update(cx, |a, cx| match result {
-        Ok(_) => a.say(success, false, cx),
+    match result {
+        Ok(_) => kernel::activity::say(success, false, cx),
         Err(error) => {
-            a.notify(
+            kernel::activity::notify(
                 Notice {
                     level: Level::Error,
                     title: failure.into(),
@@ -269,13 +268,7 @@ fn action_notice<T>(result: &Result<T>, success: &str, failure: &str, cx: &mut A
                 cx,
             );
         }
-    });
-}
-
-/// A tooltip whose text is also recorded for UI tests.
-fn tooltip(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> AnyView {
-    let text = text.into();
-    Tooltip::element(move |_, _| text.clone().test_text(text.clone())).build(window, cx)
+    }
 }
 
 /// An element tests find by `id` and read by `label`.

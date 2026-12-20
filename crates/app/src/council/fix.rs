@@ -232,8 +232,7 @@ impl FixCard {
             let r = t.await;
             cx.update(|cx| {
                 if let Err(e) = r {
-                    let a = kernel::activity::Activity::global(cx);
-                    a.update(cx, |a, cx| a.say(e.to_string(), true, cx));
+                    kernel::activity::say(e.to_string(), true, cx);
                 }
             });
         })
@@ -612,7 +611,7 @@ impl Render for FixCard {
             .child(div().text_color(ink).child(format!("· {said}{merged}")));
         let mut out_card = card(passed, cx).child(head);
         out_card = out_card.children(commits.iter().enumerate().map(|(i, [sha, _, subject])| {
-            let line = format!("{} {subject}", &sha[..sha.len().min(8)]);
+            let line = format!("{} {subject}", ui::fmt::short_sha(sha, 8));
             let (repo, sha) = (self.repo.clone(), sha.clone());
             div()
                 .id(("council.fix.commit", i))

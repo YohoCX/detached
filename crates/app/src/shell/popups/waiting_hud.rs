@@ -238,8 +238,7 @@ pub(super) fn open_sheet(key: Option<String>, cx: &mut App) {
                     }
                 }
                 Err(err) => {
-                    kernel::activity::Activity::global(cx)
-                        .update(cx, |a, cx| a.say(err.to_string(), true, cx));
+                    kernel::activity::say(err.to_string(), true, cx);
                 }
             });
         })

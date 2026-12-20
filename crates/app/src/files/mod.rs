@@ -27,7 +27,7 @@ use detached_core::error::Result as CoreResult;
 use gpui_kit::{
     AnyView, App, AppContext, FocusHandle, Global, Task, WeakEntity, WeakFocusHandle, Window,
 };
-use kernel::activity::{Activity, Level, Notice};
+use kernel::activity::{Level, Notice};
 use kernel::blocking;
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
@@ -75,22 +75,20 @@ pub(super) fn run_reveal(path: PathBuf, cx: &App) -> Task<CoreResult<()>> {
 }
 
 pub(super) fn reveal_error(err: detached_core::error::Error, cx: &mut App) {
-    Activity::global(cx).update(cx, |a, cx| {
-        a.notify(
-            Notice {
-                level: Level::Error,
-                title: if cfg!(target_os = "macos") {
-                    "Could not reveal in Finder"
-                } else {
-                    "Could not show in folder"
-                }
-                .into(),
-                body: Some(err.to_string()),
-                ..Notice::default()
-            },
-            cx,
-        );
-    });
+    kernel::activity::notify(
+        Notice {
+            level: Level::Error,
+            title: if cfg!(target_os = "macos") {
+                "Could not reveal in Finder"
+            } else {
+                "Could not show in folder"
+            }
+            .into(),
+            body: Some(err.to_string()),
+            ..Notice::default()
+        },
+        cx,
+    );
 }
 
 pub(crate) fn reveal_path(path: PathBuf, cx: &mut App) {

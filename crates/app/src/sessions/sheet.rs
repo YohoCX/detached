@@ -11,7 +11,6 @@ use gpui_kit::{
     px,
 };
 
-use kernel::activity::Activity;
 use kernel::calls::{EditSession, Scope};
 use kernel::workspace::Workspace;
 use ui::key_hints::{HintChange, HintClick};
@@ -187,7 +186,7 @@ impl Sheet {
                             f.error = Some(e.to_string());
                             f.saving = false;
                         }
-                        Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx));
+                        kernel::activity::say(e.to_string(), true, cx);
                     }
                 }
                 cx.notify();

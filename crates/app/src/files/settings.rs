@@ -6,7 +6,7 @@ use gpui_kit::{
     IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, div, prelude::FluentBuilder,
 };
-use kernel::activity::{Activity, Notice, ToastAction};
+use kernel::activity::{Notice, ToastAction};
 use kernel::calls::{FileSettingsEdit, Scope, ScopeId, WriteOutcome};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
@@ -46,24 +46,19 @@ pub fn hide(scope: &Scope, name: String, cx: &mut App) {
     kernel::spawn(cx, async move |cx| {
         let error = edit_error(done.await);
         cx.update(|cx| {
-            Activity::global(cx).update(cx, |a, cx| {
-                if let Some(error) = error {
-                    a.say(error, true, cx);
-                } else {
-                    a.notify(
-                        Notice {
-                            title: format!("{name} hidden in every repository"),
-                            action: Some((
-                                "Undo".into(),
-                                ToastAction::ShowHiddenFile { scope, name },
-                            )),
-                            duration_ms: Some(10_000),
-                            ..Notice::default()
-                        },
-                        cx,
-                    );
-                }
-            })
+            if let Some(error) = error {
+                kernel::activity::say(error, true, cx);
+            } else {
+                kernel::activity::notify(
+                    Notice {
+                        title: format!("{name} hidden in every repository"),
+                        action: Some(("Undo".into(), ToastAction::ShowHiddenFile { scope, name })),
+                        duration_ms: Some(10_000),
+                        ..Notice::default()
+                    },
+                    cx,
+                );
+            }
         });
     })
     .detach();
@@ -71,7 +66,7 @@ pub fn hide(scope: &Scope, name: String, cx: &mut App) {
 
 pub(crate) fn restore_hidden(scope: &ScopeId, name: String, cx: &mut App) {
     let Some(scope) = crate::chat::route(scope, cx) else {
-        return crate::chat::say("Host workspace is unavailable", cx);
+        return kernel::activity::say("Host workspace is unavailable", true, cx);
     };
     let done = scope.edit_file_settings(
         cx,
@@ -82,7 +77,7 @@ pub(crate) fn restore_hidden(scope: &ScopeId, name: String, cx: &mut App) {
     );
     kernel::spawn(cx, async move |cx| {
         if let Some(error) = edit_error(done.await) {
-            cx.update(|cx| crate::chat::say(error, cx));
+            cx.update(|cx| kernel::activity::say(error, true, cx));
         }
     })
     .detach();

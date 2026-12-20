@@ -196,10 +196,7 @@ impl Render for StatusBar {
                                             "The host did not confirm cancellation".into()
                                         }
                                     };
-                                    cx.update(|cx| {
-                                        Activity::global(cx)
-                                            .update(cx, |a, cx| a.say(error, true, cx))
-                                    });
+                                    cx.update(|cx| kernel::activity::say(error, true, cx));
                                 })
                                 .detach();
                             } else {

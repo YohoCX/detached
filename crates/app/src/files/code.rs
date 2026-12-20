@@ -3,10 +3,9 @@
 use detached_core::drafts::Draft;
 use detached_core::git::diff::{format_text, text_version};
 use detached_core::types::Content;
-use gpui_kit::base::{ObservedElement, TestSupportExt, TestTextExt};
+use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffState};
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position, RopeExt};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement,
     ParentElement, Render, RenderOnce, Role, Stateful, StatefulInteractiveElement, Styled,
@@ -16,7 +15,6 @@ use gpui_kit::{
 use super::content::{self, Loaded, TabContent};
 use crate::dock::ViewPosition;
 use crate::keymap;
-use kernel::activity::Activity;
 use kernel::blocking;
 use kernel::calls::{FileSource, Scope, TextWrite, WriteOutcome};
 use kernel::resource::Resource;
@@ -209,13 +207,11 @@ impl Code {
                 ))
         {
             self.reload_requested = false;
-            Activity::global(cx).update(cx, |a, cx| {
-                a.say(
-                    "Could not reload the file. Your draft is still open.",
-                    true,
-                    cx,
-                )
-            });
+            kernel::activity::say(
+                "Could not reload the file. Your draft is still open.",
+                true,
+                cx,
+            );
             cx.notify();
             return None;
         }
@@ -495,12 +491,6 @@ impl Code {
                 "Discard your unsaved draft and accept the deletion",
             )
         };
-        let tip = |text: &'static str| {
-            move |window: &mut Window, cx: &mut App| {
-                let tip = gpui_kit::SharedString::from(text);
-                Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(window, cx)
-            }
-        };
         let t = theme(cx);
         let bar = div()
             .id("code.changed")
@@ -527,7 +517,7 @@ impl Code {
                     .min_w_0()
                     .items_center()
                     .gap(ui::space::SM)
-                    .tooltip(tip(detail))
+                    .tooltip(ui::tooltip::for_text(detail))
                     .child(ui::signal_dot(ui::Signal::Wait, cx))
                     .child(
                         div()
@@ -551,7 +541,7 @@ impl Code {
         let keep = ui::primary_button("code.keep", "Keep draft", cx)
             .role(Role::Button)
             .aria_label("Keep draft")
-            .tooltip(tip(keep_tip))
+            .tooltip(ui::tooltip::for_text(keep_tip))
             .test_support()
             .on_hint_click(window.listener_for(code, |c, _, window, cx| {
                 if let Some(disk) = c.external.take() {
@@ -577,7 +567,7 @@ impl Code {
             ui::button("code.compare", label, cx)
                 .role(Role::Button)
                 .aria_label(label)
-                .tooltip(tip(compare_tip))
+                .tooltip(ui::tooltip::for_text(compare_tip))
                 .test_support()
                 .on_hint_click(window.listener_for(code, |c, _, window, cx| {
                     c.toggle_compare(window, cx);
@@ -587,7 +577,7 @@ impl Code {
         let reload = ui::button("code.reload", reload_label, cx)
             .role(Role::Button)
             .aria_label(reload_label)
-            .tooltip(tip(reload_tip))
+            .tooltip(ui::tooltip::for_text(reload_tip))
             .test_support()
             .on_hint_click(window.listener_for(code, move |c, _, window, cx| {
                 if c.external.is_some() {
@@ -616,9 +606,7 @@ impl Code {
 }
 
 fn say_save_error(error: &str, cx: &mut App) {
-    Activity::global(cx).update(cx, |a, cx| {
-        a.say(format!("Could not save: {error}"), true, cx)
-    });
+    kernel::activity::say(format!("Could not save: {error}"), true, cx);
 }
 
 impl Render for Code {

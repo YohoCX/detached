@@ -5,7 +5,6 @@ use std::time::Duration;
 use detached_core::types::{RepoStatus, WorkingLineCounts};
 use gpui::{App, Context, Entity};
 
-use crate::activity::Activity;
 use crate::calls::ScopeId;
 use crate::resource::{self, On, Policy, Resource};
 use crate::workspace::Workspace;
@@ -160,7 +159,7 @@ impl Repo {
                     r.branch_names = Some(local.chain(remote).collect());
                     cx.notify();
                 }
-                Err(e) => Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx)),
+                Err(e) => crate::activity::say(e.to_string(), true, cx),
             })
             .ok();
         })

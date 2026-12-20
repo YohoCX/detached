@@ -1,10 +1,9 @@
 use detached_core::adapters::Provider;
 use detached_core::backend::{Model, effort_label};
 use detached_core::chat_settings::Preset;
-use gpui_kit::base::{TestSupportExt, TestTextExt};
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyView, App, AppContext, Context, Div, ElementId, Entity, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
@@ -16,10 +15,6 @@ use ui::page::{Opt, Pick, card, error, item, layout, muted, primary, select};
 use ui::{TAB_TITLE, radius, space, theme};
 
 const DEFAULT_MODE_ABOUT: &str = "Uses the provider's default permission mode";
-
-fn tip_element(tip: SharedString, window: &mut Window, cx: &mut App) -> AnyView {
-    Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(window, cx)
-}
 
 #[derive(Clone)]
 struct ModeOpt {
@@ -47,7 +42,7 @@ impl SelectItem for ModeOpt {
             .w_full()
             .test_support()
             .aria_description(about.clone())
-            .tooltip(move |window, cx| tip_element(about.clone(), window, cx))
+            .tooltip(ui::tooltip::for_text(about))
             .child(self.label.clone())
     }
 }
@@ -397,9 +392,7 @@ impl Page {
                 .test_support()
                 .aria_label(label)
                 .when_some(desc, |row, d| row.aria_description(d))
-                .when_some(tip, |row, tip| {
-                    row.tooltip(move |window, cx| tip_element(tip.clone(), window, cx))
-                })
+                .when_some(tip, |row, tip| row.tooltip(ui::tooltip::for_text(tip)))
                 .child(div().w(TAB_TITLE).child(control))
         };
         let rows = [
