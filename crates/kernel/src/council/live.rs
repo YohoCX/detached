@@ -34,6 +34,7 @@ mod summary;
 pub(crate) use mirror::{Patch, Projection};
 pub use ops::{accept, change, close_interrupted, discard, dispose, merge, preview};
 pub(crate) use ops::{append_in, close_in, preview_in, recover_in};
+#[cfg(test)]
 pub(crate) use participant::last_sentence;
 use reach::{Reach, default_reach};
 #[cfg(test)]
