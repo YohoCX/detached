@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-07
+checked: 2026-12-21
 covers:
   - crates/core/src/sessions/overlap.rs
   - crates/kernel/src/workset.rs
@@ -8,13 +8,14 @@ covers:
 # Session worktree overlap
 
 ## Purpose
-The session room warns when worktrees of two live sessions change the same file of one local
-repository, naming the repository, the other session and the shared paths.
+The session room warns when worktrees of two live sessions of one local repository would conflict
+on merge, naming the repository, the other session, the colliding files and their hunks.
 
 ## Public API
 - `sessions::overlaps(core, session, repos)` checks a session against live sessions of every
   saved workspace; `repos` are the main checkouts of its usable members.
-- `Overlap` holds the main checkout path, the peer session's name and the sorted shared paths.
+- `Overlap` holds the main checkout path, the peer session's name, the sorted paths, the
+  `conflicts` (file and 1-based hunk lines) and a suggested `merge_order`, cleanest first.
 - `kernel::workset::overlaps(cx, session)` is the resource for the room's workspace scope.
 
 ## Flow
@@ -23,7 +24,10 @@ repository, naming the repository, the other session and the shared paths.
    same main checkout (by real path).
 3. A member's changed paths are its Git status plus the committed diff from the merge base of the
    saved comparison commit and HEAD; a rename counts both paths.
-4. The resource reloads on window activation and polls every 5 s while held and the window is
+4. Each pair of member heads (a dirty worktree is first written to a temp commit) goes through
+   `git merge-tree --write-tree` in temp objects; a clean merge gives no warning, a conflict
+   gives its files and hunks. When merge-tree cannot run, the shared changed paths warn instead.
+5. The resource reloads on window activation and polls every 5 s while held and the window is
    visible, which catches peers outside the workspace's watches.
 
 ## Gotchas
@@ -34,7 +38,9 @@ repository, naming the repository, the other session and the shared paths.
 
 ## Tests
 - `crates/core/src/sessions/overlap.rs`:
-  `shared_paths_include_commits_edits_and_both_ends_of_a_rename`,
+  `sandbox_three_branches_clean_same_file_and_real_conflict`,
+  `merge_order_places_non_conflicting_leaves_before_a_conflict_hub`,
+  `conflicts_include_commits_uncommitted_edits_and_renames_and_drop_on_archive`,
   `matching_paths_in_separate_repositories_do_not_overlap`.
 - `crates/kernel/src/workset.rs`: `a_held_overlap_check_polls_the_other_sessions_worktree`.
 - `crates/app/tests/sessions.rs`: `overview_warns_about_overlapping_commits_in_clean_worktrees`.

@@ -1,7 +1,8 @@
 ---
-checked: 2026-12-11
+checked: 2026-12-21
 covers:
   - crates/core/src/trust.rs
+  - crates/core/src/trust/links.rs
 ---
 # core::trust
 
@@ -32,19 +33,22 @@ Council subject's trust, which `council::marks` decides
 - `names(glob, rel)`: whether `glob` may name `rel` or a file under it (case-blind on macOS).
 
 ## Flow
-1. `project` (`trust.rs:76`) reads `.claude/settings.json`, `.claude/settings.local.json`,
+1. `project` (`trust.rs:83`) reads `.claude/settings.json`, `.claude/settings.local.json`,
    `.mcp.json`, every `.md` under `.claude/skills`, `agents`, `commands`, and the optional layers
    `.codex`, `.agent`, `.agents`, `_agents`, `_agent` whole.
-2. A layer with a link or over 1 MiB is skipped and listed in `refused`.
+2. In-repo links are followed (`trust/links.rs`); a link that leaves the repo, loops, points into
+   `.git` or makes the walk pass 4096 directories refuses the scan. An optional layer that does so,
+   or is over 1 MiB, is skipped and listed in `refused`.
 3. Each file is scanned: settings JSON by key, `.mcp.json` by server, Markdown and
    `.agents/skills/**/*.md` by front matter (`hooks`, `allowed-tools`, `mcpServers`,
    `permissionMode`); any other non-empty layer file is listed as `unparsed`.
 4. The fingerprint is `git hash-object` of every file read, sorted by path.
-5. `at` (`trust.rs:130`) lists the same roots at `sha` from the tree and reads blobs; a link
-   outside the optional layers, or over 1 MiB in total, fails the scan.
+5. `at` (`trust.rs:127`) lists the same roots at `sha` from the tree, follows in-repo links the
+   same way, and reads blobs; a refused link outside the optional layers, or over 1 MiB in total,
+   fails the scan.
 6. Callers compare with `trusted`; a session also refuses to start when `refuses` names its
    provider, and `watch`es each tree it reads (see [kernel::session](../../kernel/src/session.md)).
-7. `watch` (`trust.rs:392`) watches each glob's fixed folder (recursively when the glob goes
+7. `watch` (`trust.rs:393`) watches each glob's fixed folder (recursively when the glob goes
    deeper) and its parents, and adds folders created later.
 
 ## Gotchas
@@ -52,14 +56,12 @@ Council subject's trust, which `council::marks` decides
   `$schema`, `outputStyle`, ...) or `permissions.deny`/`ask` adds no item.
 - Any change to a file read, or a new one, changes the fingerprint and asks again.
 - A fingerprint from `at` equals the checkout's when the files are the same, as both use git oids.
-- On disk, links under `.claude` are followed; only the optional layers refuse links. At a sha,
-  links are refused everywhere.
+- `project` and `at` follow and refuse links alike, so the same files give the same fingerprint.
 - A refusal blocks only providers whose trust globs read that layer (`adapters.rs` `trust:`;
   docs/decisions/2026-11-25-antigravity-acp.md).
 - A settings file that does not parse becomes an item, so it needs a yes.
-- `trust` holds a process-wide lock around read, change and rename of a uniquely named temp, so
-  accepts in one process all land. Another process writing at once can still overwrite one (no
-  file lock); the key is the repo string the caller passes.
+- `trust` holds the file lock `.agent-trust.json.lock` around read, change and atomic write, so
+  accepts from any process all land; the key is the repo string the caller passes.
 
 ## Tests
 - `crates/core/src/trust.rs`: `lists_what_would_run_and_skips_what_runs_nothing`,
@@ -72,4 +74,7 @@ Council subject's trust, which `council::marks` decides
   `a_refusal_in_codex_does_not_mask_a_problem_in_agents`,
   `the_scan_at_a_sha_reads_blobs_and_refuses_links_and_size`,
   `accepts_at_once_all_land`.
+- `crates/core/src/trust/links.rs`:
+  `project_and_at_follow_in_repo_symlinks_and_refuse_escaping_ones_alike`,
+  `trust_writes_serialize_on_the_cross_process_file_lock`.
 - Run: `cargo test -p detached-core trust::`.
