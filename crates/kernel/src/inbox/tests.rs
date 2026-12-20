@@ -1521,6 +1521,7 @@ fn an_archived_session_removes_its_group(cx: &mut TestAppContext) {
     use detached_core::sessions;
 
     let f = boot(cx);
+    f.list(cx);
     let ws = cx.read(|cx| Workspace::get(cx).id().unwrap().to_string());
     let (_, set) = sessions::new_mission(&f.core, Some(&ws)).unwrap();
     cx.update(|cx| crate::workset::publish(&ScopeId::local(ws.clone()), Some(&set), cx));
@@ -1615,9 +1616,9 @@ fn loading_messages_prunes_empty_and_dead_groups(cx: &mut TestAppContext) {
     use detached_core::{chat_index, sessions};
 
     let _dir = crate::boot(cx);
+    wait_until(cx, |cx| Messages::global(cx).read(cx).loaded);
     let core = cx.read(|cx| crate::core(cx).clone());
-    let ws = cx.read(|cx| Workspace::get(cx).id().unwrap().to_string());
-    let (_, archived_set) = sessions::new_mission(&core, Some(&ws)).unwrap();
+    let (ws, archived_set) = sessions::new_mission(&core, None).unwrap();
     sessions::archive(&core, &ws, &archived_set.id).unwrap();
     chat_index::archive(&core, "archived-chat", true).unwrap();
 
