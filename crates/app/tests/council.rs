@@ -5,8 +5,8 @@ use crate::common::*;
 use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    ClipboardItem, ElementId, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point,
-    px,
+    Bounds, ClipboardItem, ElementId, Pixels, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, point, px,
 };
 use kernel::doc::Doc;
 
@@ -30,6 +30,10 @@ fn copy_round(repo: &Path, name: &str) {
             fs::copy(source.join(name), dest.join(name)).unwrap();
         }
     }
+}
+
+fn bounds_of(app: &mut TestApp, id: impl Into<ElementId>) -> Bounds<Pixels> {
+    app.find(id).unwrap().bounds()
 }
 
 fn split_council_list(app: &mut TestApp) {
@@ -773,10 +777,7 @@ fn task_history_truncates_long_row_fields_and_finding_titles(cx: &mut TestAppCon
     let history = app.find("council.task").unwrap().bounds();
     assert!(bounds.right() <= history.right());
     assert!(bounds.size.height < px(60.));
-    let bar = app
-        .find(format!("council.task.bar.{name}"))
-        .unwrap()
-        .bounds();
+    let bar = bounds_of(&mut app, format!("council.task.bar.{name}"));
     assert!(bar.right() <= bounds.right());
     app.click(id);
     let finding = app
@@ -2782,14 +2783,8 @@ fn council_live_participants_status_bar_and_stats_toggle_keep_stable_bounds(
         cx.find(("council.participant.live", 0usize)).is_some()
             && cx.find(("status.council.cancel", 0usize)).is_some()
     });
-    let card_plain = app
-        .find(("council.participant.live", 0usize))
-        .unwrap()
-        .bounds();
-    let cancel_start = app
-        .find(("status.council.cancel", 0usize))
-        .unwrap()
-        .bounds();
+    let card_plain = bounds_of(&mut app, ("council.participant.live", 0usize));
+    let cancel_start = bounds_of(&mut app, ("status.council.cancel", 0usize));
     let status_start = app.find(("status.council", 0usize)).unwrap().bounds();
 
     for tick in [950u64, 12_400, 999_900, 2_100_000] {
@@ -2800,10 +2795,7 @@ fn council_live_participants_status_bar_and_stats_toggle_keep_stable_bounds(
             });
             w.render_frame(cx);
         });
-        let cancel_now = app
-            .find(("status.council.cancel", 0usize))
-            .unwrap()
-            .bounds();
+        let cancel_now = bounds_of(&mut app, ("status.council.cancel", 0usize));
         let status_now = app.find(("status.council", 0usize)).unwrap().bounds();
         assert_eq!(cancel_now.origin.x, cancel_start.origin.x, "tick {tick}");
         assert_eq!(
@@ -2822,10 +2814,7 @@ fn council_live_participants_status_bar_and_stats_toggle_keep_stable_bounds(
         });
         w.render_frame(cx);
     });
-    let card_active = app
-        .find(("council.participant.live", 0usize))
-        .unwrap()
-        .bounds();
+    let card_active = bounds_of(&mut app, ("council.participant.live", 0usize));
     assert_eq!(card_active.size.height, card_plain.size.height);
 
     app.update(|w, cx| {
@@ -2837,10 +2826,7 @@ fn council_live_participants_status_bar_and_stats_toggle_keep_stable_bounds(
         w.render_frame(cx);
     });
     wait_until(&mut app, |cx| cx.find(("council.retry", 0usize)).is_some());
-    let card_degraded = app
-        .find(("council.participant.live", 0usize))
-        .unwrap()
-        .bounds();
+    let card_degraded = bounds_of(&mut app, ("council.participant.live", 0usize));
     let retry = app.find(("council.retry", 0usize)).unwrap().bounds();
     assert_eq!(card_degraded.size.height, card_plain.size.height);
     assert!(retry.right() <= card_degraded.right() + px(1.));
@@ -3468,10 +3454,7 @@ fn stats_rows_are_dense_clickable_rows_without_details_buttons(cx: &mut TestAppC
     wait_until(&mut app, |cx| cx.find("council.stats.role.bugs").is_some());
 
     let row = app.find("council.stats.role.bugs").unwrap().bounds();
-    let toggle = app
-        .find("council.stats.role.bugs.details")
-        .unwrap()
-        .bounds();
+    let toggle = bounds_of(&mut app, "council.stats.role.bugs.details");
     assert!(row.size.height <= ui::theme::room::row() + px(6.));
     assert!((toggle.size.width - row.size.width).abs() <= px(1.));
     assert_eq!(
