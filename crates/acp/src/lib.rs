@@ -24,8 +24,10 @@ use detached_core::state::AppState;
 use serde_json::json;
 
 mod adapter;
+mod elicitation;
 mod history;
 mod session;
+mod skills;
 mod wire;
 
 #[cfg(any(test, feature = "testutil"))]
@@ -182,21 +184,8 @@ impl Acp {
             let name = format!("detached-host-{}", &backend::random()[..8]);
             (name, r.url.clone())
         });
-        let full_by_flag = wants_full_flag(spec).is_some();
-        let options = Options {
-            cwd: spec.repo.clone().into(),
-            extra_dirs: spec
-                .extra_dirs
-                .iter()
-                .map(PathBuf::from)
-                .chain(gradle)
-                .collect(),
-            instructions: spec.instructions(),
-            config: config_of(spec),
-            server,
-            validate_choices: spec.validate_choices,
-            full_by_flag,
-        };
+        let (options, skills_dir) = build_options(core, spec, &live, gradle, server)?;
+        let full_by_flag = options.full_by_flag;
         let opened = match resume {
             Some(id) => live.adapter.load_session(id, &options),
             None => live.adapter.new_session(&options),
@@ -247,6 +236,7 @@ impl Acp {
             provider: p,
             full_by_flag,
             _route: route,
+            _skills_dir: skills_dir,
         })
     }
 
@@ -378,6 +368,53 @@ impl Acp {
         let live = Arc::new(live);
         *slot = Arc::downgrade(&live);
         Ok(live)
+    }
+}
+
+fn build_options(
+    core: &AppState,
+    spec: &Spec,
+    live: &Live,
+    gradle: Option<PathBuf>,
+    server: Option<(String, String)>,
+) -> Result<(Options, Option<tempfile::TempDir>)> {
+    let full_by_flag = wants_full_flag(spec).is_some();
+    let staged = live
+        .adapter
+        .supports_system_prompt()
+        .then(|| skills::stage(core, spec))
+        .transpose()?
+        .flatten();
+    let (skills_dir, skill_text) = match staged {
+        Some(s) => (Some(s.dir), Some(s.instructions)),
+        None => (None, None),
+    };
+    let options = Options {
+        cwd: spec.repo.clone().into(),
+        extra_dirs: spec
+            .extra_dirs
+            .iter()
+            .map(PathBuf::from)
+            .chain(gradle)
+            .chain(skills_dir.as_ref().map(|d| d.path().to_path_buf()))
+            .collect(),
+        instructions: join_instructions(spec.instructions(), skill_text),
+        config: config_of(spec),
+        server,
+        validate_choices: spec.validate_choices,
+        full_by_flag,
+    };
+    Ok((options, skills_dir))
+}
+
+fn join_instructions(base: Option<String>, extra: Option<String>) -> Option<String> {
+    match (base, extra) {
+        (Some(mut a), Some(b)) => {
+            a.push('\n');
+            a.push_str(&b);
+            Some(a)
+        }
+        (a, b) => a.or(b),
     }
 }
 

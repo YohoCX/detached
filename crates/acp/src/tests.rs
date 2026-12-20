@@ -1894,3 +1894,547 @@ fn antigravity_emits_turn_usage_with_thought_tokens_before_after_turn_limits() {
     assert_eq!(end_tokens, Some((100, 50)));
     assert_eq!(order, ["turn_usage", "limits", "ended"]);
 }
+
+#[test]
+fn antigravity_form_elicitation_maps_structured_questions_and_declines_non_form() {
+    use std::collections::BTreeMap;
+
+    let (acp, sb) = (Acp::default(), antigravity());
+    let repo = sb.dir.path().display().to_string();
+    let mut spec = Spec::new(&ANTIGRAVITY, &repo, Kind::Chat);
+    (spec.trusted, spec.mode) = (true, Mode::Auto.as_str().into());
+    let (tx, rx) = mpsc::channel();
+    let open = acp
+        .start(&sb.state, &spec, None, Box::new(move |e| _ = tx.send(e)))
+        .unwrap();
+    until(&rx, |e| {
+        matches!(e, backend::Event::Opened(_)).then_some(())
+    });
+
+    open.prompt(&"elicit".into()).unwrap();
+    let (ask, reply) = until(&rx, |e| match e {
+        backend::Event::Ask(ask, reply) => Some((ask, reply)),
+        _ => None,
+    });
+    assert!(ask.key.is_none());
+    assert!(ask.always.is_none());
+    assert_eq!(ask.tool.id, "t-elicit");
+    assert_eq!(ask.questions.len(), 2);
+    assert_eq!(ask.questions[0].question, "Which database?");
+    assert_eq!(ask.questions[0].header, "Database");
+    assert!(!ask.questions[0].multi);
+    assert_eq!(ask.questions[0].options[0].label, "PostgreSQL");
+    assert_eq!(ask.questions[0].options[0].description, "Relational");
+    assert_eq!(ask.questions[1].question, "Which features?");
+    assert_eq!(ask.questions[1].header, "Features");
+    assert!(ask.questions[1].multi);
+    reply.send(Answer::Answers(BTreeMap::from([
+        ("Which database?".into(), "PostgreSQL".into()),
+        ("Which features?".into(), "Metrics, Tracing".into()),
+    ])));
+    let out = said(&rx);
+    let resp: Value = serde_json::from_str(out.strip_prefix("elicit ").unwrap()).unwrap();
+    assert_eq!(
+        resp,
+        json!({"action": "accept", "content": {"a_db": "pg", "b_features": ["metrics", "tracing"]}})
+    );
+
+    open.prompt(&"elicit".into()).unwrap();
+    let reply = until(&rx, |e| match e {
+        backend::Event::Ask(_, reply) => Some(reply),
+        _ => None,
+    });
+    reply.send(Answer::Answers(BTreeMap::from([
+        ("Which database?".into(), "DuckDB".into()),
+        ("Which features?".into(), "Metrics, Alerts".into()),
+    ])));
+    let out = said(&rx);
+    let resp: Value = serde_json::from_str(out.strip_prefix("elicit ").unwrap()).unwrap();
+    assert_eq!(
+        resp,
+        json!({"action": "accept", "content": {"a_db": "DuckDB", "b_features": ["metrics", "Alerts"]}})
+    );
+
+    open.prompt(&"elicit".into()).unwrap();
+    let reply = until(&rx, |e| match e {
+        backend::Event::Ask(_, reply) => Some(reply),
+        _ => None,
+    });
+    reply.send(Answer::Reject);
+    let out = said(&rx);
+    let resp: Value = serde_json::from_str(out.strip_prefix("elicit ").unwrap()).unwrap();
+    assert_eq!(resp, json!({"action": "decline"}));
+
+    open.prompt(&"elicit-types".into()).unwrap();
+    let (ask, reply) = until(&rx, |e| match e {
+        backend::Event::Ask(ask, reply) => Some((ask, reply)),
+        _ => None,
+    });
+    assert_eq!(ask.questions.len(), 4);
+    assert_eq!(ask.questions[0].options.len(), 2);
+    assert!(ask.questions[1].options.is_empty());
+    reply.send(Answer::Answers(BTreeMap::from([
+        ("Enable strict mode?".into(), "Yes".into()),
+        ("How many retries?".into(), "3".into()),
+        ("Sample rate?".into(), "0.25".into()),
+        ("Any note?".into(), "hello".into()),
+    ])));
+    let out = said(&rx);
+    let resp: Value = serde_json::from_str(out.strip_prefix("elicit ").unwrap()).unwrap();
+    assert_eq!(
+        resp,
+        json!({"action": "accept", "content": {"a_flag": true, "b_count": 3, "c_rate": 0.25, "d_note": "hello"}})
+    );
+
+    open.prompt(&"elicit-types".into()).unwrap();
+    let reply = until(&rx, |e| match e {
+        backend::Event::Ask(_, reply) => Some(reply),
+        _ => None,
+    });
+    reply.send(Answer::Answers(BTreeMap::from([
+        ("Enable strict mode?".into(), "No".into()),
+        ("How many retries?".into(), "not-a-number".into()),
+        ("Sample rate?".into(), "1.0".into()),
+        ("Any note?".into(), "x".into()),
+    ])));
+    let out = said(&rx);
+    let resp: Value = serde_json::from_str(out.strip_prefix("elicit ").unwrap()).unwrap();
+    assert_eq!(resp, json!({"action": "decline"}));
+
+    open.prompt(&"elicit-url".into()).unwrap();
+    let mut asked = false;
+    let mut text_out = String::new();
+    until(&rx, |e| match e {
+        backend::Event::Ask(..) => {
+            asked = true;
+            None
+        }
+        backend::Event::Update(Update::Text(t)) => {
+            text_out.push_str(&t);
+            None
+        }
+        backend::Event::Ended(..) => Some(()),
+        _ => None,
+    });
+    assert!(!asked, "URL elicitations are declined without prompting");
+    let resp: Value = serde_json::from_str(text_out.strip_prefix("elicit ").unwrap()).unwrap();
+    assert_eq!(resp, json!({"action": "decline"}));
+}
+
+#[test]
+fn elicitation_disambiguates_duplicate_descriptions_and_preserves_commas_in_labels() {
+    use std::collections::BTreeMap;
+
+    use agent_client_protocol::v1::schema::{
+        CreateElicitationRequest, ElicitationAction, ElicitationContentValue, ElicitationFormMode,
+        ElicitationSchema, ElicitationSessionScope, EnumOption, MultiSelectPropertySchema,
+        StringPropertySchema,
+    };
+
+    let empty = CreateElicitationRequest::new(
+        ElicitationFormMode::new(ElicitationSessionScope::new("s1"), ElicitationSchema::new()),
+        "Empty",
+    );
+    assert!(elicitation::parse(&ANTIGRAVITY, empty).is_none());
+
+    let schema = ElicitationSchema::new()
+        .property(
+            "a",
+            StringPropertySchema::new().description("Pick one"),
+            true,
+        )
+        .property(
+            "b",
+            StringPropertySchema::new().description("Pick one (c)"),
+            true,
+        )
+        .property(
+            "c",
+            StringPropertySchema::new().description("Pick one"),
+            true,
+        )
+        .property(
+            "d",
+            MultiSelectPropertySchema::titled(vec![
+                EnumOption::new("ab", "Alpha, Beta"),
+                EnumOption::new("g", "Gamma"),
+            ])
+            .description("Groups"),
+            true,
+        )
+        .property(
+            "e",
+            MultiSelectPropertySchema::new(vec!["Alpha, Beta".into(), "Gamma".into()])
+                .description("Plain groups"),
+            true,
+        );
+    let req = CreateElicitationRequest::new(
+        ElicitationFormMode::new(ElicitationSessionScope::new("s1"), schema),
+        "Choose",
+    );
+    let (sid, ask, form) = elicitation::parse(&ANTIGRAVITY, req).unwrap();
+    assert_eq!(sid, "s1");
+    let qs: Vec<&str> = ask.questions.iter().map(|q| q.question.as_str()).collect();
+    assert_eq!(
+        qs,
+        [
+            "Pick one",
+            "Pick one (c)",
+            "Pick one (c) #2",
+            "Groups",
+            "Plain groups"
+        ]
+    );
+
+    let resp = elicitation::respond(
+        &form,
+        Answer::Answers(BTreeMap::from([
+            ("Pick one".into(), "x".into()),
+            ("Pick one (c)".into(), "y".into()),
+            ("Pick one (c) #2".into(), "z".into()),
+            ("Groups".into(), "Alpha, Beta, Gamma".into()),
+            ("Plain groups".into(), "Alpha, Beta, Gamma".into()),
+        ])),
+    );
+    let ElicitationAction::Accept(accept) = resp.action else {
+        panic!("expected accept");
+    };
+    let content = accept.content.unwrap();
+    assert_eq!(
+        content.get("a"),
+        Some(&ElicitationContentValue::String("x".into()))
+    );
+    assert_eq!(
+        content.get("b"),
+        Some(&ElicitationContentValue::String("y".into()))
+    );
+    assert_eq!(
+        content.get("c"),
+        Some(&ElicitationContentValue::String("z".into()))
+    );
+    assert_eq!(
+        content.get("d"),
+        Some(&ElicitationContentValue::StringArray(vec![
+            "ab".into(),
+            "g".into()
+        ]))
+    );
+    assert_eq!(
+        content.get("e"),
+        Some(&ElicitationContentValue::StringArray(vec![
+            "Alpha, Beta".into(),
+            "Gamma".into()
+        ]))
+    );
+}
+
+#[test]
+fn elicitation_validates_boolean_answers() {
+    use std::collections::BTreeMap;
+
+    use agent_client_protocol::v1::schema::{
+        BooleanPropertySchema, CreateElicitationRequest, ElicitationAction,
+        ElicitationContentValue, ElicitationFormMode, ElicitationSchema, ElicitationSessionScope,
+    };
+
+    let schema = ElicitationSchema::new().property(
+        "flag",
+        BooleanPropertySchema::new().description("Enable?"),
+        true,
+    );
+    let req = CreateElicitationRequest::new(
+        ElicitationFormMode::new(ElicitationSessionScope::new("s1"), schema),
+        "Confirm",
+    );
+    let (_, _, form) = elicitation::parse(&ANTIGRAVITY, req).unwrap();
+
+    for (raw, want) in [
+        ("Yes", true),
+        ("true", true),
+        ("1", true),
+        ("No", false),
+        ("FALSE", false),
+        ("0", false),
+    ] {
+        let resp = elicitation::respond(
+            &form,
+            Answer::Answers(BTreeMap::from([("Enable?".into(), raw.into())])),
+        );
+        let ElicitationAction::Accept(accept) = resp.action else {
+            panic!("expected accept for {raw}");
+        };
+        assert_eq!(
+            accept.content.unwrap().get("flag"),
+            Some(&ElicitationContentValue::Boolean(want)),
+            "for {raw}"
+        );
+    }
+
+    for bad in ["maybe", "y", "n", ""] {
+        let resp = elicitation::respond(
+            &form,
+            Answer::Answers(BTreeMap::from([("Enable?".into(), bad.into())])),
+        );
+        assert!(
+            matches!(resp.action, ElicitationAction::Decline),
+            "expected decline for {bad:?}"
+        );
+    }
+}
+
+#[test]
+fn antigravity_forwards_active_detached_skills_in_staged_dir_and_cleans_up_on_drop() {
+    use detached_core::skills::{PluginSource, Skill, Skills, Source};
+    use detached_core::store::{Kind as StoreKind, RepoStore};
+
+    let (acp, sb) = (Acp::default(), antigravity());
+    let claude_dir = sb.path("claude-config");
+    std::fs::create_dir_all(&claude_dir).unwrap();
+    {
+        let mut env = sb.state.env.write().unwrap();
+        env.vars.retain(|(k, _)| k != "CLAUDE_CONFIG_DIR");
+        env.vars
+            .push(("CLAUDE_CONFIG_DIR".into(), claude_dir.display().to_string()));
+    }
+    let repo_path = sb.clone_pair("main");
+    let repo = repo_path.display().to_string();
+    let local_files = [(
+        "SKILL.md".into(),
+        b"---\ndescription: Local workflow\n---\nRun local checks.".to_vec(),
+    )]
+    .into();
+    RepoStore::open(&sb.state, &repo_path)
+        .unwrap()
+        .write(&sb.state, StoreKind::Skills, "local-s", &local_files)
+        .unwrap();
+    let mut loaded = Skills::load(&sb.state, Some(&repo)).unwrap().all;
+    assert!(
+        loaded
+            .iter()
+            .any(|s| s.name == "local-s" && s.source == Source::Local && s.loads())
+    );
+
+    let write_skill = |rel: &str, body: &str| {
+        let dir = sb.path(rel);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), body).unwrap();
+        dir
+    };
+    let make = |name: &str,
+                source: Source,
+                path: PathBuf,
+                desc: Option<&str>,
+                hash: Option<&str>,
+                trusted: bool,
+                disabled: bool| Skill {
+        name: name.into(),
+        source,
+        repo: None,
+        plugin: (source == Source::Plugin).then(|| PluginSource {
+            id: "ext".into(),
+            name: "Ext".into(),
+        }),
+        path,
+        description: desc.map(String::from),
+        hash: hash.map(String::from),
+        trusted,
+        disabled,
+        error: None,
+        overridden: None,
+    };
+    loaded.extend([
+        make(
+            "shared-bad",
+            Source::Shared,
+            write_skill("extra/shared-bad", "Tampered."),
+            Some("Tampered"),
+            Some("0000"),
+            true,
+            false,
+        ),
+        make(
+            "plug-s",
+            Source::Plugin,
+            write_skill("extra/plug-s", "Plugin skill."),
+            Some("Plugin helper"),
+            None,
+            true,
+            false,
+        ),
+        make(
+            "user-s",
+            Source::User,
+            write_skill("extra/user-s", "User skill."),
+            Some("User note"),
+            None,
+            true,
+            false,
+        ),
+        make(
+            "agents-s",
+            Source::Agents,
+            write_skill("extra/agents-s", "Native skill."),
+            Some("Native"),
+            None,
+            true,
+            false,
+        ),
+        make(
+            "untrusted-s",
+            Source::Local,
+            write_skill("extra/untrusted-s", "Untrusted."),
+            None,
+            None,
+            false,
+            false,
+        ),
+        make(
+            "disabled-s",
+            Source::Local,
+            write_skill("extra/disabled-s", "Disabled."),
+            None,
+            None,
+            true,
+            true,
+        ),
+    ]);
+
+    let mut spec = Spec::new(&ANTIGRAVITY, &repo, Kind::Chat);
+    (spec.trusted, spec.mode) = (true, Mode::Auto.as_str().into());
+    spec.skills = loaded.clone();
+    let (tx, rx) = mpsc::channel();
+    let open = acp
+        .start(&sb.state, &spec, None, Box::new(move |e| _ = tx.send(e)))
+        .unwrap();
+    open.prompt(&"params".into()).unwrap();
+    let params: Value = serde_json::from_str(&said(&rx)).unwrap();
+    let dirs: Vec<&str> = params["additionalDirectories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let staged = dirs
+        .iter()
+        .map(Path::new)
+        .find(|d| d.components().any(|c| c.as_os_str() == "acp-skills"))
+        .expect("staged skills dir in additionalDirectories")
+        .to_path_buf();
+    assert!(staged.join("local-s/SKILL.md").is_file());
+    assert!(staged.join("plug-s/SKILL.md").is_file());
+    assert!(staged.join("user-s/SKILL.md").is_file());
+    assert!(!staged.join("shared-bad").exists());
+    assert!(!staged.join("agents-s").exists());
+    assert!(!staged.join("untrusted-s").exists());
+    assert!(!staged.join("disabled-s").exists());
+    let prompt = params["_meta"]["antigravity"]["systemPrompt"]["append"]
+        .as_str()
+        .unwrap();
+    for want in [
+        "local-s (",
+        ": Local workflow",
+        "plug-s (",
+        ": Plugin helper",
+        "user-s (",
+        ": User note",
+    ] {
+        assert!(prompt.contains(want), "missing {want} in {prompt}");
+    }
+    for skip in ["shared-bad", "agents-s", "untrusted-s", "disabled-s"] {
+        assert!(!prompt.contains(skip), "unexpected {skip} in {prompt}");
+    }
+    drop(open);
+    assert!(!staged.exists(), "staged dir is removed on session drop");
+
+    let mut verifier = Spec::new(&ANTIGRAVITY, &repo, Kind::Verifier);
+    verifier.skills = loaded.clone();
+    let (tx, rx) = mpsc::channel();
+    let open = acp
+        .start(
+            &sb.state,
+            &verifier,
+            None,
+            Box::new(move |e| _ = tx.send(e)),
+        )
+        .unwrap();
+    open.prompt(&"params".into()).unwrap();
+    let params: Value = serde_json::from_str(&said(&rx)).unwrap();
+    let prompt = params["_meta"]["antigravity"]["systemPrompt"]["append"]
+        .as_str()
+        .unwrap();
+    assert!(prompt.contains("user-s ("), "{prompt}");
+    for skip in ["local-s", "plug-s", "agents-s"] {
+        assert!(!prompt.contains(skip), "verifier saw {skip}: {prompt}");
+    }
+    drop(open);
+
+    for kind in [Kind::Untrusted, Kind::Draft] {
+        let mut isolated = Spec::new(&ANTIGRAVITY, &repo, kind);
+        isolated.skills = loaded.clone();
+        let (tx, rx) = mpsc::channel();
+        let open = acp
+            .start(
+                &sb.state,
+                &isolated,
+                None,
+                Box::new(move |e| _ = tx.send(e)),
+            )
+            .unwrap();
+        open.prompt(&"params".into()).unwrap();
+        let params: Value = serde_json::from_str(&said(&rx)).unwrap();
+        assert!(params["_meta"]["antigravity"]["systemPrompt"].is_null());
+        assert!(params["additionalDirectories"].is_null());
+    }
+}
+
+#[test]
+fn antigravity_model_switch_updates_thought_level_options_dynamically() {
+    let (acp, sb) = (Acp::default(), antigravity());
+    let repo = sb.dir.path().display().to_string();
+    let mut spec = Spec::new(&ANTIGRAVITY, &repo, Kind::Chat);
+    (spec.trusted, spec.mode) = (true, Mode::Auto.as_str().into());
+    let (tx, rx) = mpsc::channel();
+    let open = acp
+        .start(&sb.state, &spec, None, Box::new(move |e| _ = tx.send(e)))
+        .unwrap();
+    let opened = until(&rx, |e| match e {
+        backend::Event::Opened(o) => Some(o),
+        _ => None,
+    });
+    let effort = opened.config.iter().find(|c| c.id == "effort").unwrap();
+    assert_eq!(effort.values, ["low", "medium", "high", "xhigh"]);
+
+    open.set(Setting::Effort("xhigh".into())).unwrap();
+    let config = until(&rx, |e| match e {
+        backend::Event::Update(Update::Config(c)) => Some(c),
+        _ => None,
+    });
+    assert_eq!(option(&config, "effort"), "xhigh");
+
+    open.set(Setting::Model("gemini-3.8-flash".into())).unwrap();
+    let config = until(&rx, |e| match e {
+        backend::Event::Update(Update::Config(c)) => Some(c),
+        _ => None,
+    });
+    assert_eq!(option(&config, "model"), "gemini-3.8-flash");
+    let effort = config.iter().find(|c| c.id == "effort").unwrap();
+    assert_eq!(effort.value, "high");
+    assert_eq!(effort.values, ["low", "medium", "high"]);
+    assert!(open.set(Setting::Effort("xhigh".into())).is_err());
+
+    let mut preset = Spec::new(&ANTIGRAVITY, &repo, Kind::Chat);
+    (preset.trusted, preset.mode, preset.validate_choices) =
+        (true, Mode::Auto.as_str().into(), true);
+    preset.model = Some("gemini-3.8-flash".into());
+    preset.effort = Some("xhigh".into());
+    let (tx2, rx2) = mpsc::channel();
+    let _open2 = acp
+        .start(&sb.state, &preset, None, Box::new(move |e| _ = tx2.send(e)))
+        .unwrap();
+    let opened2 = until(&rx2, |e| match e {
+        backend::Event::Opened(o) => Some(o),
+        _ => None,
+    });
+    assert_eq!(option(&opened2.config, "model"), "gemini-3.8-flash");
+    assert_eq!(option(&opened2.config, "effort"), "high");
+}

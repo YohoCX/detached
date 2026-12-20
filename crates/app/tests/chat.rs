@@ -2013,3 +2013,102 @@ fn antigravity_composer_fallback_limit_prefers_active_model_then_first(cx: &mut 
     );
     cx.press("escape");
 }
+
+#[gpui_kit::test]
+fn antigravity_structured_questions_model_efforts_and_skills_forwarding(cx: &mut TestAppContext) {
+    use detached_core::adapters::ANTIGRAVITY;
+    use detached_core::store::{Kind as StoreKind, RepoStore};
+
+    let cx = &mut open_seeded(cx, |sb| {
+        let home = sb.path("agy-home");
+        let claude_dir = sb.path("claude-config");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        let mut env = sb.state.env.write().unwrap();
+        env.vars
+            .retain(|(k, _)| !matches!(k.as_str(), "HOME" | "USERPROFILE" | "CLAUDE_CONFIG_DIR"));
+        env.vars.push(("HOME".into(), home.display().to_string()));
+        env.vars
+            .push(("USERPROFILE".into(), home.display().to_string()));
+        env.vars
+            .push(("CLAUDE_CONFIG_DIR".into(), claude_dir.display().to_string()));
+        drop(env);
+
+        let local = [(
+            "SKILL.md".into(),
+            b"---\ndescription: Check release rules\n---\nVerify release.".to_vec(),
+        )]
+        .into();
+        RepoStore::open(&sb.state, &sb.solo())
+            .unwrap()
+            .write(&sb.state, StoreKind::Skills, "release-check", &local)
+            .unwrap();
+
+        let fake = detached_core::testutil::bin("detached-fakes", "fake_acp");
+        let cli = detached_core::testutil::claude::fake()
+            .display()
+            .to_string();
+        let config = Config {
+            cli: [
+                (CLAUDE.id.into(), cli),
+                (ANTIGRAVITY.id.into(), fake.display().to_string()),
+            ]
+            .into(),
+            antigravity: true,
+            ..Config::default()
+        };
+        sb.state.set_block(BLOCK, config).unwrap();
+        sb.state
+            .set_block(chat_settings::BLOCK, json!({"provider": "antigravity"}))
+            .unwrap();
+    });
+    cx.simulate_resize(size(px(1400.), px(900.)));
+
+    say(cx, "params");
+    wait_for_item(cx, "release-check");
+    idle(cx);
+    let params_item = items(cx)
+        .into_iter()
+        .find(|i| i.contains("release-check"))
+        .unwrap();
+    assert!(params_item.contains("Check release rules"), "{params_item}");
+    assert!(params_item.contains("acp-skills"), "{params_item}");
+
+    cx.click("chat.composer");
+    say(cx, "elicit");
+    let i = index_of(cx, "Questions:");
+    let opt = |q: usize, o: usize| SharedString::from(format!("chat.option.{i}.{q}.{o}"));
+    assert_eq!(label(cx, opt(0, 0)).as_deref(), Some("PostgreSQL"));
+    cx.click(opt(0, 0));
+    cx.click(opt(1, 0));
+    cx.click(opt(1, 1));
+    cx.click(("chat.allow", i));
+    wait_for_item(cx, r#""a_db":"pg""#);
+    idle(cx);
+    let answer_item = items(cx)
+        .into_iter()
+        .find(|i| i.contains(r#""a_db":"pg""#))
+        .unwrap();
+    assert!(
+        answer_item.contains(r#""b_features":["metrics","tracing"]"#),
+        "{answer_item}"
+    );
+    assert!(
+        answer_item.contains(r#""action":"accept""#),
+        "{answer_item}"
+    );
+
+    pick(cx, "chat.effort", "Extra");
+    wait_until(cx, |cx| {
+        description(cx, "chat.effort").as_deref() == Some("Extra")
+    });
+    pick(cx, "chat.model", "Gemini 3.8 Flash");
+    wait_until(cx, |cx| {
+        description(cx, "chat.model").as_deref() == Some("Gemini 3.8 Flash")
+            && description(cx, "chat.effort").as_deref() == Some("High")
+    });
+    cx.click("chat.effort");
+    assert!(menu_item(cx, "High").is_some());
+    assert!(menu_item(cx, "Extra").is_none());
+    cx.press("escape");
+}
