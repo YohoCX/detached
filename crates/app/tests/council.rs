@@ -2853,7 +2853,9 @@ fn council_live_participants_status_bar_and_stats_toggle_keep_stable_bounds(
     });
     let summary_id = format!("council.stats.lens.{long_role}.summary");
     let toggle_id = format!("council.stats.lens.{long_role}.details");
-    wait_until(&mut app, |cx| cx.find(toggle_id.clone()).is_some());
+    wait_until(&mut app, |cx| {
+        cx.find(toggle_id.clone()).is_some() && cx.find("council.stats.loading").is_none()
+    });
     let stats_page = app.find("council.stats").unwrap().bounds();
     let summary_before = app.find(summary_id.clone()).unwrap().bounds();
     let toggle_before = app.find(toggle_id.clone()).unwrap().bounds();
@@ -2861,6 +2863,7 @@ fn council_live_participants_status_bar_and_stats_toggle_keep_stable_bounds(
     assert!((summary_before.center().y - toggle_before.center().y).abs() <= px(2.));
 
     app.click(toggle_id.clone());
+    settle(&app);
     let summary_after = app.find(summary_id).unwrap().bounds();
     let toggle_after = app.find(toggle_id).unwrap().bounds();
     assert_eq!(summary_after.origin.x, summary_before.origin.x);

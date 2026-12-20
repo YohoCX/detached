@@ -318,6 +318,8 @@ impl Render for StatsView {
         if loading {
             page = page.child(
                 div()
+                    .id("council.stats.loading")
+                    .test_support()
                     .flex()
                     .items_center()
                     .gap(space::SM)
