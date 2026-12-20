@@ -139,3 +139,68 @@ fn one_suggestion_with_the_number_behind_it_and_none_from_few_findings() {
         "Rewrite or drop the adversarial role: none of its 5 findings was fixed."
     );
 }
+
+#[test]
+fn find_stage_scouts_count_tokens_under_mode_only() {
+    use super::super::debate::SCOUT_ROLE;
+    use super::super::record::{Event, Started, Subject};
+
+    let mut s = State::default();
+    s.apply(
+        1,
+        &Event::RunStarted(Box::new(Started {
+            subject: Subject {
+                repo: "/r".into(),
+                branch: "main".into(),
+                remote: false,
+                base: "main".into(),
+                base_sha: "a".repeat(40),
+                head_sha: "a".repeat(40),
+                of: Default::default(),
+            },
+            mode: "dialectic".into(),
+            trusted: true,
+            seats: vec![],
+            prompts: BTreeMap::new(),
+            cli: None,
+            schema: 1,
+            limits: vec![],
+            priors: vec![],
+            untrusted: false,
+            budget: None,
+            codex: false,
+            ask: None,
+            depth: Default::default(),
+            lenses: vec![],
+            session: None,
+        })),
+    );
+    s.apply(
+        2,
+        &Event::ParticipantStarted {
+            participant: "scout-1".into(),
+            role: SCOUT_ROLE.into(),
+            lenses: vec![SCOUT_ROLE.into()],
+            stage: Stage::Find,
+            model: "haiku".into(),
+            actual: None,
+            attempt: 1,
+            session: None,
+        },
+    );
+    s.apply(
+        3,
+        &Event::Usage {
+            participant: "scout-1".into(),
+            tokens: 5_000,
+            cost: None,
+        },
+    );
+    let mut records = BTreeMap::new();
+    records.insert(("question_x".into(), "r1".into()), s);
+    let out = stats(&records);
+    assert_eq!(row(&out, By::Mode, "dialectic").tokens, 5_000);
+    assert!(!out.contains_key(&(By::Role, SCOUT_ROLE.into())));
+    assert!(!out.contains_key(&(By::Model, "haiku".into())));
+    assert!(!out.contains_key(&(By::Lens, SCOUT_ROLE.into())));
+}

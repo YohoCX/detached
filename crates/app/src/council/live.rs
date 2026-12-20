@@ -26,47 +26,9 @@ use ui::key_hints::HintClick;
 use ui::theme::{GAP, text};
 use ui::{self, Edge, space, theme};
 
-/// A mode: its id, its name and what it does.
-type ModeRow = (&'static str, &'static str, &'static str);
+mod modes;
 
-/// What a run can be over, and the modes each takes, the first the default.
-const SUBJECTS: [(&str, &[ModeRow]); 5] = [
-    ("Branch", &[REVIEW, GATE]),
-    ("MR", &[TRIAGE, REVIEW, GATE]),
-    ("Issue", &[TRIAGE]),
-    ("Document", &[PLAN_REVIEW]),
-    ("Question", &[DIALECTIC, BRAINSTORM]),
-];
-const REVIEW: ModeRow = (
-    "review",
-    "Review",
-    "Find bugs and design issues; a second pass verifies each finding",
-);
-const GATE: ModeRow = (
-    "gate",
-    "Gate",
-    "Is it OK to merge: a review that blocks on critical or major findings",
-);
-const TRIAGE: ModeRow = (
-    "triage",
-    "Triage",
-    "What to do with it: the facts from the code and the case for and against",
-);
-const PLAN_REVIEW: ModeRow = (
-    "plan-review",
-    "Plan review",
-    "Check the plan against the code it plans for, with the edit that fixes each problem",
-);
-const DIALECTIC: ModeRow = (
-    "dialectic",
-    "Dialectic",
-    "Two sides argue the question from the code and rebut each other, then a verdict",
-);
-const BRAINSTORM: ModeRow = (
-    "brainstorm",
-    "Brainstorm",
-    "Several framings propose ideas for the question, clustered and ranked",
-);
+use modes::SUBJECTS;
 
 const DEBOUNCE: Duration = Duration::from_millis(300);
 
@@ -258,7 +220,7 @@ impl Form {
 
     /// Whether the mode has a verify stage.
     fn verifies(&self) -> bool {
-        matches!(self.mode, "review" | "gate" | "plan-review")
+        matches!(self.mode, "review" | "gate" | "plan-review" | "self-check")
     }
 
     fn estimate(&self, cx: &App) -> Option<u64> {
@@ -404,10 +366,10 @@ impl Form {
         )
     }
 
-    /// Step 3: who finds and who verifies, and under "change" the verifier and the budget.
     fn who(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let providers = kernel::chat::provider_config_in(self.scope.id(), cx);
-        let who = mode::who_summary(&providers, self.codex, self.verifies());
+        let p = kernel::chat::provider_config_in(self.scope.id(), cx);
+        let who = SharedString::from(mode::who_for(&p, self.mode, self.codex, self.verifies()));
+        let tip = who.clone();
         let me = cx.entity().downgrade();
         ui::step("council.form.step.3", 3, "Who", cx)
             .child(
@@ -421,11 +383,11 @@ impl Form {
                         div()
                             .id("council.form.who")
                             .test_support()
-                            .aria_label(who)
+                            .aria_label(who.clone())
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .tooltip(move |window, cx| Tooltip::new(who).build(window, cx))
+                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                             .child(who),
                     )
                     .child(
@@ -438,18 +400,17 @@ impl Form {
                     ),
             )
             .when(
-                self.change && mode::can_switch_verifier(&providers) && self.verifies(),
+                self.change && mode::can_switch_verifier(&p) && self.verifies(),
                 |s| {
                     s.child(ui::segmented(
                         "council.form.verifier",
                         &mode::VERIFIER_OPTIONS,
                         self.codex,
                         move |codex, _, cx| {
-                            me.update(cx, |f, cx| {
+                            _ = me.update(cx, |f, cx| {
                                 f.codex = codex;
                                 cx.notify();
-                            })
-                            .ok();
+                            });
                         },
                         cx,
                     ))

@@ -18,6 +18,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("plan-review", include_str!("builtin/plan-review.md")),
     ("dialectic", include_str!("builtin/dialectic.md")),
     ("brainstorm", include_str!("builtin/brainstorm.md")),
+    ("self-check", include_str!("builtin/self-check.md")),
     ("bugs", include_str!("builtin/bugs.md")),
     ("architecture", include_str!("builtin/architecture.md")),
     ("docs", include_str!("builtin/docs.md")),
@@ -27,6 +28,8 @@ const BUILTIN: &[(&str, &str)] = &[
     ("facts", include_str!("builtin/facts.md")),
     ("thesis", include_str!("builtin/thesis.md")),
     ("antithesis", include_str!("builtin/antithesis.md")),
+    ("challenger", include_str!("builtin/challenger.md")),
+    ("scout", include_str!("builtin/scout.md")),
     ("cost", include_str!("builtin/cost.md")),
     ("synthesizer", include_str!("builtin/synthesizer.md")),
     ("consistency", include_str!("builtin/consistency.md")),
@@ -51,6 +54,7 @@ const MODES: &[&str] = &[
     "plan-review",
     "dialectic",
     "brainstorm",
+    "self-check",
 ];
 /// Roles of the stages after find, which no finder sits as.
 const STAGES: &[&str] = &[
@@ -61,6 +65,7 @@ const STAGES: &[&str] = &[
     "judge",
     "cluster",
     "ranker",
+    "scout",
 ];
 
 /// How much of a mode sits: an agent's call is standard unless it says otherwise, the owner's deep.
@@ -361,6 +366,19 @@ pub fn who_summary(providers: &AdapterConfig, secondary: bool, verifies: bool) -
     }
 }
 
+pub fn who_for(
+    providers: &AdapterConfig,
+    mode_name: &str,
+    secondary: bool,
+    verifies: bool,
+) -> String {
+    if mode_name == "dialectic" {
+        super::debate::who_summary(providers)
+    } else {
+        who_summary(providers, secondary, verifies).into()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -442,7 +460,8 @@ mod tests {
             seats(&dialectic),
             [
                 one("thesis", "opus", "medium"),
-                one("antithesis", "opus", "medium"),
+                one("antithesis", "codex", "medium"),
+                one("challenger", "antigravity", "medium"),
             ]
         );
         assert_eq!(dialectic.verifiers, ["sonnet"]);

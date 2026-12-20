@@ -95,11 +95,11 @@ pub(super) fn tools(role: Role) -> Value {
         &[],
     );
     let council = object(
-        json!({"mode": one_of(&["review", "gate", "triage", "plan-review", "dialectic", "brainstorm"]),
+        json!({"mode": one_of(&["review", "gate", "triage", "plan-review", "dialectic", "brainstorm", "self-check"]),
             "over": {"type": "object", "description": "What the run is over, as one of: {\"branch\": {\"branch\": \"feat/x\", \
                 \"base\": \"main\"}} (review, gate), {\"mr\": 7} (triage, review, gate), {\"issue\": 3} \
                 (triage), {\"document\": \"PLAN.md\"} (plan-review), {\"question\": \"...\"} (dialectic, \
-                brainstorm)"},
+                brainstorm, self-check)"},
             "repo": s("The repo's path; this session's when left out"),
             "budget": {"type": "integer", "description": "Tokens after which the run pauses and asks"},
             "intent": s("The decision the run informs, e.g. \"gate before opening the MR for step 2\""),

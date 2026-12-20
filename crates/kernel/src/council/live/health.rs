@@ -69,6 +69,7 @@ impl Council {
             return;
         }
         let l = &mut self.live[i];
+        l.retry_cause = Some(cause.clone());
         if l.attempt >= ATTEMPTS {
             l.status = Status::Degraded;
             self.emit(

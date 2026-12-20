@@ -1,6 +1,7 @@
 //! A live run's setup and teardown: the subject at two SHAs, its trust, its mode and roles, each
 //! participant's tree, and the record's folder.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -8,12 +9,13 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::debate;
 use super::marks::{self, Trust};
 use super::mode::{self, Depth, Mode, Role, Seat, Stage};
 use super::record::{self, Event, Of, Record, Subject};
 use super::track::{self, Prior};
 use super::{brief, root, tree};
-use crate::adapters::{CLAUDE, CODEX};
+use crate::adapters::{CODEX, PROVIDERS, Provider};
 use crate::backend::Probe;
 use crate::error::{Error, Result};
 use crate::git::runner::{Kind, out};
@@ -96,6 +98,8 @@ pub struct Prepared {
     /// A triage's synthesizer, or a debate's judge.
     pub synthesizer: Role,
     pub rebuttal: Role,
+    pub scout: Role,
+    pub scout_model: String,
     pub cluster: Role,
     pub ranker: Role,
     pub trust: Trust,
@@ -187,7 +191,7 @@ pub fn start_of(core: &AppState, a: &CouncilAct, repo: &str) -> Result<Start> {
         CouncilOver::Mr(_) => (&["triage", "review", "gate"], "an MR"),
         CouncilOver::Issue(_) => (&["triage"], "an issue"),
         CouncilOver::Document(_) => (&["plan-review"], "a document"),
-        CouncilOver::Question(_) => (&["dialectic", "brainstorm"], "a question"),
+        CouncilOver::Question(_) => (&["dialectic", "brainstorm", "self-check"], "a question"),
     };
     if !modes.contains(&a.mode.as_str()) {
         let ok = modes.join(", ");
@@ -257,6 +261,7 @@ pub fn start_of(core: &AppState, a: &CouncilAct, repo: &str) -> Result<Start> {
 /// The finder roles that sit for `s`.
 pub fn seats(core: &AppState, s: &Start) -> Result<Vec<String>> {
     let mut m = mode::mode(core, Path::new(&s.repo), &s.mode)?;
+    debate::seat_mode(&mut m, &debate::adapter_config(core));
     mode::sit(&mut m, s.depth, &s.lenses);
     Ok(m.roster.into_iter().map(|seat| seat.role).collect())
 }
@@ -522,6 +527,22 @@ pub struct Preview {
     pub fingerprint: String,
     /// Why Codex's files at the head were not scanned, so Codex cannot run on it.
     pub refused: Option<String>,
+    /// Why each provider's files at the head were not scanned, keyed by provider id.
+    #[serde(default)]
+    pub refused_providers: BTreeMap<String, String>,
+}
+
+impl Preview {
+    pub fn refuses(&self, provider: &Provider) -> Option<&str> {
+        if let Some(why) = self.refused_providers.get(provider.id) {
+            return Some(why.as_str());
+        }
+        if provider.id == CODEX.id {
+            self.refused.as_deref()
+        } else {
+            None
+        }
+    }
 }
 
 /// The preview of `s`, its MR fetched when the repo lacks it.
@@ -537,11 +558,16 @@ pub fn preview(core: &AppState, s: &Start, cancel: &Cancel) -> Result<Preview> {
     };
     let project = head_trust(core, &subject)?;
     let refused = project.refuses(CODEX.trust).map(String::from);
+    let refused_providers = PROVIDERS
+        .iter()
+        .filter_map(|p| Some((p.id.into(), project.refuses(p.trust)?.into())))
+        .collect();
     Ok(Preview {
         authors: marks::authors(&core.env(), &p, &subject)?,
         accepted: trust::trusted(&core.config_dir, &s.repo, &project),
         fingerprint: project.fingerprint,
         refused,
+        refused_providers,
         items: project.items,
         trust,
         subject,
@@ -641,30 +667,8 @@ pub fn prepare(
         ));
     }
     let mut mode = mode::mode(core, repo, &s.mode)?;
-    mode::sit(&mut mode, s.depth, &s.lenses);
-    for r in &s.roles {
-        if !mode.roster.iter().any(|x| &x.role == r) {
-            let seat = Seat {
-                role: r.clone(),
-                ..mode.roster[0].clone()
-            };
-            mode.roster.push(seat);
-        }
-    }
-    if s.codex {
-        mode.verifiers.insert(0, CODEX.id.into());
-    }
     let mut limits = vec![];
-    // Codex loads a tree's own settings whatever it is told: on one not accepted, Claude stands in.
-    let why = match &pv.refused {
-        Some(r) => r.clone(),
-        None => "the subject's agent settings are not accepted".into(),
-    };
-    if (!pv.accepted || pv.refused.is_some()) && claude_only(&mut mode) {
-        limits.push(format!(
-            "cross-provider verification unavailable: {why}, so Codex does not run"
-        ));
-    }
+    let scout_model = debate::configure_mode(core, &mut mode, s, &pv, &mut limits);
     let role = |n: &str| mode::role(core, repo, n);
     let synthesizer = role(if mode.debate() {
         "judge"
@@ -706,6 +710,8 @@ pub fn prepare(
         merge: role("merge")?,
         synthesizer,
         rebuttal: role("rebuttal")?,
+        scout: role(debate::SCOUT_ROLE)?,
+        scout_model,
         cluster: role("cluster")?,
         ranker: role("ranker")?,
         trust: pv.trust,
@@ -823,27 +829,6 @@ fn probing(
             Err(_) => return Err(Error::Other("The probe stopped".into())),
         }
     }
-}
-
-/// Puts Claude in the place of every other provider in `mode`; whether there was one.
-fn claude_only(m: &mut Mode) -> bool {
-    let other = |model: &String| mode::provider(model).0.id != CLAUDE.id;
-    let mut changed = false;
-    for s in m.roster.iter_mut().filter(|s| s.provider != CLAUDE.id) {
-        (s.provider, s.model, changed) = (CLAUDE.id.into(), "opus".into(), true);
-    }
-    changed |= m.verifiers.iter().any(other);
-    m.verifiers.retain(|v| !other(v));
-    for one in [
-        &mut m.merge,
-        &mut m.synthesizer,
-        &mut m.cluster,
-        &mut m.rank,
-    ] {
-        changed |= one.as_ref().is_some_and(other);
-        *one = one.take().filter(|v| !other(v));
-    }
-    changed
 }
 
 /// Rebuilds a trusted run's pinned tree after a verifier changed it.
@@ -1017,14 +1002,14 @@ mod tests {
             text: String::new(),
         };
         assert_eq!(m.roster[1].model(), "codex:gpt-5.5");
-        assert!(claude_only(&mut m));
+        assert!(debate::claude_only(&mut m));
         let models: Vec<String> = m.roster.iter().map(Seat::model).collect();
         assert_eq!(models, ["sonnet", "opus"]);
         assert_eq!(
             (&m.merge, &m.synthesizer, &m.rank, &m.verifiers[..]),
             (&None, &None, &None, &["opus".to_string()][..])
         );
-        assert!(!claude_only(&mut m));
+        assert!(!debate::claude_only(&mut m));
     }
 
     #[test]

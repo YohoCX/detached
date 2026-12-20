@@ -202,6 +202,12 @@ impl Council {
         if stage == Stage::Verify && p.trust.trusted && self.before.is_some() {
             return self.check_tree(cx);
         }
+        if matches!(stage, Stage::Find | Stage::Rebut) && self.spawn_scouts(&p, stage, cx) {
+            return;
+        }
+        if stage == Stage::Rebut && self.maybe_next_rebut_round(&p, cx) {
+            return;
+        }
         self.at += 1;
         let Some(next) = p.mode.graph.get(self.at).copied() else {
             return self.end(End::Done { gate: None }, cx);
@@ -228,42 +234,7 @@ impl Council {
                 );
             }
             Stage::Verify => self.verify(&p, cx),
-            Stage::Rebut => {
-                // Each finder, whether it reported, and its output: its case and findings.
-                let sides: Vec<_> = (p.finders.iter())
-                    .map(|f| {
-                        let p = self.state.participants.iter().find(|p| p.name == f.name);
-                        let done = p.is_some_and(|p| p.status == record::Status::Done);
-                        let mine = self
-                            .state
-                            .findings
-                            .iter()
-                            .filter(|x| x.participant == f.name);
-                        let case = p.and_then(|p| p.note.clone());
-                        (
-                            f,
-                            done,
-                            (f.name.clone(), case, mine.collect::<Vec<&Found>>()),
-                        )
-                    })
-                    .collect();
-                let add: Vec<_> = (sides.iter())
-                    .filter(|(_, done, _)| *done)
-                    .map(|(f, ..)| {
-                        let others: Vec<_> = (sides.iter())
-                            .filter(|(o, ..)| o.name != f.name)
-                            .map(|(.., out)| out.clone())
-                            .collect();
-                        let brief = brief::rebut(&p.rebuttal, &f.role, &p.data, &others);
-                        let name = format!("{}{}", record::REBUT, f.name);
-                        (name, f.role.name.clone(), f.seat.model(), brief)
-                    })
-                    .collect();
-                for (name, role, model, brief) in add {
-                    self.add(&p, &name, &role, next, &model, brief, (None, vec![]), cx);
-                }
-                self.schedule(cx);
-            }
+            Stage::Rebut => self.start_rebut_round(&p, 1, cx),
             Stage::Cluster => {
                 let all: Vec<&Idea> = self.state.ideas.iter().collect();
                 if all.len() >= 2 {
@@ -293,24 +264,7 @@ impl Council {
                 }
                 self.schedule(cx);
             }
-            Stage::Synthesize => {
-                let found: Vec<&Found> = self.state.heads().collect();
-                let (cases, rebuttals) = (self.state.cases(), self.state.rebuttals());
-                let brief = brief::synthesize(&p.synthesizer, &p.data, &found, &cases, &rebuttals);
-                let model = p.mode.synthesizer.clone().unwrap_or_else(|| "opus".into());
-                let role = p.synthesizer.name.clone();
-                self.add(
-                    &p,
-                    "synthesize",
-                    &role,
-                    next,
-                    &model,
-                    brief,
-                    (None, vec![]),
-                    cx,
-                );
-                self.schedule(cx);
-            }
+            Stage::Synthesize => self.start_synthesize(&p, cx),
             Stage::Gate => {
                 let gate = self.state.gate(&p.mode.block);
                 self.end(End::Done { gate: Some(gate) }, cx);
@@ -370,7 +324,7 @@ impl Council {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn add(
+    pub(super) fn add(
         &mut self,
         p: &Arc<Prepared>,
         name: &str,
