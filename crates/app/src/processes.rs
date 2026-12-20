@@ -2,6 +2,8 @@
 //! the selected one's log and what agents may do with it, and a form that defines one. A shell is
 //! not a process: agents never read or type into one.
 
+use std::ops::Range;
+
 use detached_core::error::Error;
 use detached_core::host::Op;
 use detached_core::processes::{Agents, Definition, Entry, gate, scripts::Candidate};
@@ -13,8 +15,9 @@ use gpui_kit::component::select::SelectState;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, FontWeight, Global,
-    InteractiveElement, IntoElement, ParentElement, PromptLevel, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
+    InteractiveElement, IntoElement, ListHorizontalSizingBehavior, ParentElement, PromptLevel,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder, px, uniform_list,
 };
 use kernel::activity::Activity;
 use kernel::calls::{Scope, ScopeId};
@@ -188,6 +191,8 @@ struct Processes {
     env_overrides: Option<Interest<[Profiles; 2]>>,
     selected: Option<String>,
     log: Option<(String, Interest<Vec<String>>)>,
+    log_scroll: UniformListScrollHandle,
+    log_target: Option<(ScopeId, String, String)>,
     form: Option<Form>,
     error: Option<String>,
     busy: bool,
@@ -211,6 +216,8 @@ impl Processes {
             env_overrides: None,
             selected: None,
             log: None,
+            log_scroll: UniformListScrollHandle::new(),
+            log_target: None,
             form: None,
             error: None,
             busy: false,
@@ -552,7 +559,7 @@ impl Processes {
         .detach();
     }
 
-    fn process_log(&self, run: Option<&Proc>, cx: &Context<Self>) -> AnyElement {
+    fn process_log(&self, run: Option<&Proc>, window: &Window, cx: &Context<Self>) -> AnyElement {
         let remote = self.log.as_ref().map(|(_, log)| log.read(cx));
         let line_count = if self.scope.id().is_local() {
             run.map_or(0, |p| p.log.len())
@@ -561,12 +568,17 @@ impl Processes {
                 .and_then(|log| log.value.as_ref())
                 .map_or(0, Vec::len)
         };
-        let lines = if self.scope.id().is_local() {
-            run.map_or(vec![], |p| shown(p.log.iter()))
+        let shown_count = line_count.min(SHOWN);
+        let start = line_count - shown_count;
+        let a11y = window.is_a11y_active() || cx.is_test();
+        let (widest, a11y_label) = if shown_count == 0 {
+            (0, None)
+        } else if self.scope.id().is_local() {
+            run.map_or((0, None), |p| log_meta(p.log.iter().skip(start), a11y))
         } else {
             remote
                 .and_then(|log| log.value.as_ref())
-                .map_or(vec![], |lines| shown(lines.iter()))
+                .map_or((0, None), |lines| log_meta(lines[start..].iter(), a11y))
         };
         let loading = !self.scope.id().is_local() && remote.is_none_or(|r| r.loading());
         let failure = remote.and_then(|r| r.error.as_ref());
@@ -636,11 +648,82 @@ impl Processes {
                     },
                 ))
             })
-            .when(!lines.is_empty(), |d| d.child(log(lines, cx)))
+            .when(shown_count > 0, |d| {
+                d.child(self.log_view(shown_count, widest, a11y_label, cx))
+            })
             .into_any_element()
     }
 
-    fn detail(&self, e: &Row, cx: &mut Context<Self>) -> AnyElement {
+    fn log_view(
+        &self,
+        count: usize,
+        widest: usize,
+        a11y_label: Option<SharedString>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let row = cx.processor(|this, range: Range<usize>, _, cx| {
+            let local_log = this
+                .scope
+                .id()
+                .is_local()
+                .then(|| {
+                    this.repo
+                        .as_ref()
+                        .zip(this.selected.as_ref())
+                        .and_then(|(repo, name)| procs::get_in(cx, this.scope.id(), repo, name))
+                })
+                .flatten()
+                .map(|p| p.read(cx));
+            let remote_log = (!this.scope.id().is_local())
+                .then(|| {
+                    this.log
+                        .as_ref()
+                        .and_then(|(_, r)| r.read(cx).value.as_ref())
+                })
+                .flatten();
+            range
+                .map(|ix| {
+                    let line = if let Some(p) = local_log {
+                        let start = p.log.len().saturating_sub(SHOWN);
+                        p.log.get(start + ix).cloned().unwrap_or_default()
+                    } else if let Some(lines) = remote_log {
+                        let start = lines.len().saturating_sub(SHOWN);
+                        lines.get(start + ix).cloned().unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    div()
+                        .id(("processes.log.line", ix))
+                        .test_support()
+                        .h(theme::rail::meta_row())
+                        .whitespace_nowrap()
+                        .child(line)
+                })
+                .collect::<Vec<_>>()
+        });
+        let lines = uniform_list("processes.log.lines", count, row)
+            .track_scroll(&self.log_scroll)
+            .with_width_from_item(Some(widest))
+            .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+            .size_full()
+            .font_family(theme::mono(cx))
+            .text_size(text::small())
+            .line_height(theme::rail::meta_row());
+        div()
+            .id("processes.log")
+            .test_support()
+            .when_some(a11y_label, |d, label| d.aria_label(label))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .p(space::SM)
+            .rounded(ui::radius::ITEM)
+            .bg(theme(cx).code)
+            .child(lines)
+    }
+
+    fn detail(&self, e: &Row, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let repo = self.repo.clone().unwrap_or_default();
         let run = procs::get_in(cx, self.scope.id(), &repo, &e.name).map(|p| p.read(cx));
         let running = run.is_some_and(Proc::running);
@@ -687,7 +770,7 @@ impl Processes {
                                 },
                             )),
                     )
-                    .child(self.process_log(run, cx))
+                    .child(self.process_log(run, window, cx))
                     .into_any_element();
             }
         };
@@ -836,7 +919,7 @@ impl Processes {
                         theme(cx).muted
                     }),
             )
-            .child(self.process_log(run, cx))
+            .child(self.process_log(run, window, cx))
             .into_any_element()
     }
 
@@ -1091,26 +1174,25 @@ struct Row {
     def: std::result::Result<Definition, String>,
 }
 
-/// The end of a run's log that is drawn.
-fn shown<'a>(lines: impl ExactSizeIterator<Item = &'a String>) -> Vec<String> {
-    let skip = lines.len().saturating_sub(SHOWN);
-    lines.skip(skip).cloned().collect()
-}
-
-fn log(lines: Vec<String>, cx: &App) -> impl IntoElement {
-    div()
-        .id("processes.log")
-        .test_support()
-        .aria_label(SharedString::from(lines.join("\n")))
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .p(space::SM)
-        .rounded(ui::radius::ITEM)
-        .bg(theme(cx).code)
-        .font_family(theme::mono(cx))
-        .text_size(text::small())
-        .children(lines.into_iter().map(|l| div().child(l)))
+/// The widest visible line index and, when a11y asks for it, the joined log text.
+fn log_meta<'a>(
+    lines: impl Iterator<Item = &'a String>,
+    a11y: bool,
+) -> (usize, Option<SharedString>) {
+    let mut widest = (0usize, 0usize);
+    let mut joined = a11y.then(String::new);
+    for (i, line) in lines.enumerate() {
+        if line.len() > widest.1 {
+            widest = (i, line.len());
+        }
+        if let Some(buf) = &mut joined {
+            if i > 0 {
+                buf.push('\n');
+            }
+            buf.push_str(line);
+        }
+    }
+    (widest.0, joined.map(SharedString::from))
 }
 
 /// A run's color and state in words.
@@ -1201,9 +1283,18 @@ impl Render for Processes {
             let scripts = procs::check_scripts(cx, self.scope.clone(), repo);
             self.scripts = Some(Interest::shared_view(scripts, cx));
         }
+        let log_target = self
+            .repo
+            .clone()
+            .zip(self.selected.clone())
+            .map(|(repo, name)| (self.scope.id().clone(), repo, name));
+        if log_target != self.log_target {
+            self.log_target = log_target;
+            self.log_scroll = UniformListScrollHandle::new();
+        }
         let detail = match (&self.form, shown) {
             (Some(f), _) => Some(self.editor(f, cx)),
-            (None, Some(e)) => Some(self.detail(e, cx)),
+            (None, Some(e)) => Some(self.detail(e, window, cx)),
             (None, None) if missing => self
                 .repo
                 .as_ref()

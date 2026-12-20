@@ -41,15 +41,9 @@ impl Render for Session {
         );
         let theme = theme(cx);
         let (rows, cursor) = rows(&mut self.term.lock(), self.focus.is_focused(window), &theme);
-        let accessible = (window.is_a11y_active() || cx.is_test()).then(|| {
-            rows.iter()
-                .map(|pieces| {
-                    let text: String = pieces.iter().map(|p| p.text.as_str()).collect();
-                    text.trim_end().to_owned()
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        });
+        let row_labels = row_labels(&rows, window.is_a11y_active() || cx.is_test());
+        let accessible = row_labels.as_ref().map(|labels| labels.join("\n"));
+        let mut row_labels = row_labels.map(Vec::into_iter);
         let host = self.host_target().and_then(|(scope, pty)| {
             let Machine::Host(id) = &scope.id().machine else {
                 return None;
@@ -184,11 +178,11 @@ impl Render for Session {
                     .overflow_hidden()
                     .child(canvas(measure, paint_input).absolute().size_full())
                     .children(rows.into_iter().enumerate().map(|(i, pieces)| {
-                        let label: String = pieces.iter().map(|p| p.text.as_str()).collect();
+                        let label = row_labels.as_mut().and_then(Iterator::next);
                         div()
                             .id(("terminal.row", i))
                             .test_support()
-                            .aria_label(label.trim_end().to_string())
+                            .when_some(label, |d, label| d.aria_label(label))
                             .relative()
                             .h(line)
                             .whitespace_nowrap()
@@ -516,6 +510,18 @@ fn style(c: &Cell, focused: bool, t: &Theme) -> Style {
     }
 }
 
+fn row_labels(rows: &[Vec<Piece>], active: bool) -> Option<Vec<String>> {
+    active.then(|| {
+        rows.iter()
+            .map(|pieces| {
+                let mut text: String = pieces.iter().map(|p| p.text.as_str()).collect();
+                text.truncate(text.trim_end().len());
+                text
+            })
+            .collect()
+    })
+}
+
 /// The screen's rows, wide characters at their columns.
 fn rows(term: &mut Term, focused: bool, t: &Theme) -> (Vec<Vec<Piece>>, Option<(usize, usize)>) {
     term.set_colors(t.ansi.map(rgb_of), rgb_of(t.fg), rgb_of(t.panel_bg));
@@ -606,5 +612,31 @@ mod tests {
         }
         let got: Vec<_> = row.iter().map(|p| (p.col, p.text.as_str())).collect();
         assert_eq!(got, [(0, "ab"), (2, "│"), (3, "\u{f07b}"), (4, "cd")]);
+    }
+
+    #[test]
+    fn row_labels_only_build_when_a11y_is_active() {
+        let style = Style {
+            fg: transparent_black(),
+            bg: None,
+            bold: false,
+            italic: false,
+            underline: false,
+            strike: false,
+        };
+        let mut r0 = Vec::new();
+        for (col, c) in ["h", "i", " ", " "].into_iter().enumerate() {
+            push(&mut r0, col, c, style, false);
+        }
+        let mut r1 = Vec::new();
+        for (col, c) in ["o", "k"].into_iter().enumerate() {
+            push(&mut r1, col, c, style, false);
+        }
+        let grid = vec![r0, r1];
+        assert!(row_labels(&grid, false).is_none());
+        assert_eq!(
+            row_labels(&grid, true),
+            Some(vec!["hi".to_string(), "ok".to_string()])
+        );
     }
 }

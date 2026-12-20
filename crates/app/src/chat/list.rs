@@ -4,6 +4,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::rc::Rc;
 
 use detached_core::adapters::{DeletePolicy, Provider};
 use detached_core::backend::{Kind, Past, Spec};
@@ -13,9 +14,9 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, ElementId, Entity, FocusHandle,
-    FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Point,
-    Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription,
-    Task, WeakEntity, Window, div, prelude::FluentBuilder, px,
+    FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ListState, ParentElement,
+    Pixels, Point, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Subscription, Task, WeakEntity, Window, div, list, prelude::FluentBuilder, px,
 };
 
 use super::{State, label};
@@ -315,7 +316,8 @@ pub struct ChatList {
     /// The row whose delete waits for a confirm.
     deleting: Option<Key>,
     focus: FocusHandle,
-    scroll: ScrollHandle,
+    list: ListState,
+    list_keys: Vec<(Key, bool, u8)>,
     _work: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -336,13 +338,20 @@ impl ChatList {
             selected: None,
             deleting: None,
             focus: cx.focus_handle().tab_stop(true),
-            scroll: ScrollHandle::new(),
+            list: ui::util::top_list(),
+            list_keys: Vec::new(),
             _work: vec![],
             _subscriptions: vec![
                 cx.observe(&Workspace::global(cx), |l, _, cx| l.watch(cx)),
                 cx.observe(&Settings::global(cx), |l, _, cx| l.watch(cx)),
                 super::observe_open(cx),
-                cx.subscribe(&query, |_, _, _: &InputEvent, cx| cx.notify()),
+                cx.subscribe(&query, |l, _, e: &InputEvent, cx| {
+                    if matches!(e, InputEvent::Change) {
+                        l.list.reset(0);
+                        l.list_keys.clear();
+                    }
+                    cx.notify();
+                }),
             ],
             query,
         };
@@ -360,6 +369,8 @@ impl ChatList {
             self.past.clear();
             self.selected = None;
             self.deleting = None;
+            self.list.reset(0);
+            self.list_keys.clear();
         }
         if !scope.id().is_local() {
             let session = w.session_id().to_owned();
@@ -897,7 +908,14 @@ impl ChatList {
             if let Some(at) = at {
                 let key = lines[at].key();
                 if matches!(key, Key::Open(..) | Key::Past(_)) {
-                    let pos = ui::menu::scroll_anchor(&self.scroll, at);
+                    let b = self
+                        .list
+                        .bounds_for_item(at)
+                        .unwrap_or_else(|| self.list.viewport_bounds());
+                    let pos = Point {
+                        x: b.left() + space::MD,
+                        y: b.bottom(),
+                    };
                     self.context_menu(&key, pos, window, cx);
                     cx.stop_propagation();
                 }
@@ -906,7 +924,7 @@ impl ChatList {
         }
         let go = |l: &mut Self, i: usize| {
             l.selected = Some(lines[i].key());
-            l.scroll.scroll_to_item(i);
+            l.list.scroll_to_reveal_item(i);
         };
         match (k.key.as_str(), self.deleting.clone()) {
             ("enter", Some(key)) => self.delete(&key, window, cx),
@@ -950,14 +968,8 @@ impl ChatList {
         cx.notify();
     }
 
-    /// One row of the list; `n` counts the group, open, past and more rows for their ids.
-    fn line(
-        &self,
-        line: &Line,
-        n: &mut [usize; 4],
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// One row of the list; `ix` is its per-kind index for stable element ids.
+    fn line(&self, line: &Line, ix: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
         let focused = self.focus.contains_focused(window, cx);
         let key = line.key();
@@ -974,6 +986,7 @@ impl ChatList {
                 .test_support()
                 .aria_label(SharedString::from(label))
                 .group(ui::HOVER)
+                .w_full()
                 .h(theme::control::height())
                 .flex_none()
                 .on_hint_click(cx.listener(move |l, _, window, cx| {
@@ -995,9 +1008,7 @@ impl ChatList {
                     1 => "1 chat".to_string(),
                     n => format!("{n} chats"),
                 };
-                let first = n[0] == 0;
-                row(("chats.group", tick(&mut n[0])).into(), name.clone(), cx)
-                    .when(!first, |r| r.mt(space::SM))
+                let el = row(("chats.group", ix).into(), name.clone(), cx)
                     .gap(space::SM)
                     .text_size(text::small())
                     .aria_expanded(*open)
@@ -1013,7 +1024,11 @@ impl ChatList {
                     )
                     .when(!open, |r| {
                         r.child(div().flex_none().text_color(t.muted).child(said))
-                    })
+                    });
+                div()
+                    .w_full()
+                    .when(ix > 0, |d| d.pt(space::SM))
+                    .child(el)
                     .into_any_element()
             }
             Line::Open {
@@ -1023,14 +1038,12 @@ impl ChatList {
                 at,
                 ..
             } => {
-                let i = tick(&mut n[1]);
                 if self.deleting.as_ref() == Some(&key) {
-                    return self.confirm(i, key, title, ground, cx);
+                    return self.confirm(ix, key, title, ground, cx);
                 }
-                let end = Workspace::get(cx)
-                    .scope()
-                    .is_connected()
-                    .then(|| self.button(("chats.open.end", i), Icon::Close, "End chat", &key, cx));
+                let end = Workspace::get(cx).scope().is_connected().then(|| {
+                    self.button(("chats.open.end", ix), Icon::Close, "End chat", &key, cx)
+                });
                 let ink = match state {
                     State::Working => t.accent,
                     State::Waiting => t.warning,
@@ -1055,31 +1068,30 @@ impl ChatList {
                 } else {
                     age_mark(ago.as_deref(), cx)
                 };
-                row(("chats.open", i).into(), title.clone(), cx)
+                row(("chats.open", ix).into(), title.clone(), cx)
                     .gap(space::SM)
                     .aria_description(desc)
                     .tooltip(move |window, cx| tip_element(tip.clone(), window, cx))
                     .child(ui::dot(ink))
-                    .child(row_title(("chats.open.title", i), title, cx).flex_1())
+                    .child(row_title(("chats.open.title", ix), title, cx).flex_1())
                     .child(side(mark, end.into_iter().collect(), ground))
                     .into_any_element()
             }
             Line::Past(p, place) => {
-                let k = tick(&mut n[2]);
                 let title = match p.title.trim() {
                     "" => "Untitled".to_string(),
                     t => clip(t, 256),
                 };
                 if self.deleting.as_ref() == Some(&key) {
-                    return self.confirm(k, key, &title, ground, cx);
+                    return self.confirm(ix, key, &title, ground, cx);
                 }
                 let archive = match p.archived() {
                     true => "Unarchive  E",
                     false => "Archive  E",
                 };
                 let buttons = vec![
-                    self.button(("chats.archive", k), Icon::Archive, archive, &key, cx),
-                    self.button(("chats.delete", k), Icon::Trash, "Delete  ⌫", &key, cx),
+                    self.button(("chats.archive", ix), Icon::Archive, archive, &key, cx),
+                    self.button(("chats.delete", ix), Icon::Trash, "Delete  ⌫", &key, cx),
                 ];
                 let at = (p.modified > 0).then_some(p.modified);
                 let ago = ago(at);
@@ -1088,17 +1100,17 @@ impl ChatList {
                     Some(ago) => format!("{title}\n{place} · {ago}").into(),
                     None => format!("{title}\n{place}").into(),
                 };
-                row(("chats.past", k).into(), title.clone(), cx)
+                row(("chats.past", ix).into(), title.clone(), cx)
                     .gap(space::SM)
                     .aria_description(desc)
                     .tooltip(move |window, cx| tip_element(tip.clone(), window, cx))
-                    .child(row_title(("chats.past.title", k), &title, cx).flex_1())
+                    .child(row_title(("chats.past.title", ix), &title, cx).flex_1())
                     .child(side(age_mark(ago.as_deref(), cx), buttons, ground))
                     .into_any_element()
             }
             Line::More { left, .. } => {
                 let said = format!("Show {left} more");
-                row(("chats.more", tick(&mut n[3])).into(), said.clone(), cx)
+                row(("chats.more", ix).into(), said.clone(), cx)
                     .text_size(text::small())
                     .text_color(t.muted)
                     .child(said)
@@ -1106,16 +1118,15 @@ impl ChatList {
             }
             Line::Archived(count) => {
                 let said = format!("Archived ({count})");
-                row("chats.archived".into(), said.clone(), cx)
-                    .mt(space::MD)
+                let el = row("chats.archived".into(), said.clone(), cx)
                     .gap(space::SM)
                     .text_size(text::label())
                     .text_color(t.muted)
                     .aria_expanded(self.show_archived)
                     .child(chevron(self.show_archived))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("ARCHIVED"))
-                    .child(count.to_string())
-                    .into_any_element()
+                    .child(count.to_string());
+                div().w_full().pt(space::MD).child(el).into_any_element()
             }
         }
     }
@@ -1248,6 +1259,7 @@ impl ChatList {
         div()
             .id((row, ix))
             .test_support()
+            .w_full()
             .flex()
             .flex_col()
             .flex_none()
@@ -1270,6 +1282,38 @@ impl ChatList {
             )
             .child(buttons)
             .into_any_element()
+    }
+    fn sync_lines(&mut self, open: &[super::Tab], cx: &App) -> Rc<Vec<(usize, Line)>> {
+        let lines = self.lines_for(open, self.filter, cx);
+        let mut n = [0usize; 4];
+        let indexed: Vec<(usize, Line)> = lines
+            .into_iter()
+            .map(|l| {
+                let ix = match &l {
+                    Line::Group { .. } => tick(&mut n[0]),
+                    Line::Open { .. } => tick(&mut n[1]),
+                    Line::Past(..) => tick(&mut n[2]),
+                    Line::More { .. } => tick(&mut n[3]),
+                    Line::Archived(_) => 0,
+                };
+                (ix, l)
+            })
+            .collect();
+        let keys: Vec<(Key, bool, u8)> = indexed
+            .iter()
+            .map(|(kind_ix, l)| {
+                let key = l.key();
+                let deleting = self.deleting.as_ref() == Some(&key);
+                let gap = match l {
+                    Line::Group { .. } if *kind_ix > 0 => 1,
+                    Line::Archived(_) => 2,
+                    _ => 0,
+                };
+                (key, deleting, gap)
+            })
+            .collect();
+        ui::util::sync_list(&self.list, &mut self.list_keys, keys);
+        Rc::new(indexed)
     }
 }
 
@@ -1336,12 +1380,7 @@ impl Render for ChatList {
         if !show_filter {
             self.filter = Filter::All;
         }
-        let lines = self.lines_for(&open, self.filter, cx);
-        let mut n = [0; 4];
-        let rows: Vec<_> = lines
-            .iter()
-            .map(|l| self.line(l, &mut n, window, cx))
-            .collect();
+        let indexed = self.sync_lines(&open, cx);
         let empty = if !self.query(cx).is_empty() {
             "No chat matches."
         } else {
@@ -1360,8 +1399,12 @@ impl Render for ChatList {
                 self.filter,
                 move |f, _, cx| {
                     this.update(cx, |l, cx| {
-                        l.filter = f;
-                        cx.notify();
+                        if l.filter != f {
+                            l.filter = f;
+                            l.list.reset(0);
+                            l.list_keys.clear();
+                            cx.notify();
+                        }
                     })
                     .ok();
                 },
@@ -1389,7 +1432,27 @@ impl Render for ChatList {
                     .min_w_0()
                     .child(field),
             )
-            .child(new_chat_menu(this, cx).button("chats.new.menu", plus, window, cx));
+            .child(new_chat_menu(this.clone(), cx).button("chats.new.menu", plus, window, cx));
+        let list_body: AnyElement = if indexed.is_empty() {
+            div()
+                .p(space::XL)
+                .text_color(t.muted)
+                .child(empty)
+                .into_any_element()
+        } else {
+            let me = this;
+            list(self.list.clone(), move |ix, window, cx| {
+                let Some((kind_ix, line)) = indexed.get(ix) else {
+                    return div().into_any_element();
+                };
+                me.upgrade()
+                    .map(|me| me.update(cx, |l, cx| l.line(line, *kind_ix, window, cx)))
+                    .unwrap_or_else(|| div().into_any_element())
+            })
+            .size_full()
+            .pb(space::MD)
+            .into_any_element()
+        };
         div()
             .id("chats")
             .test_support()
@@ -1418,13 +1481,7 @@ impl Render for ChatList {
                     .flex_1()
                     .min_h_0()
                     .px(space::SM)
-                    .pb(space::MD)
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .children(rows)
-                    .when(lines.is_empty(), |d| {
-                        d.child(div().p(space::XL).text_color(t.muted).child(empty))
-                    }),
+                    .child(list_body),
             )
     }
 }
