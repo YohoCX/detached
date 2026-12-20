@@ -174,10 +174,7 @@ pub fn status_bg(cat: StatusCategory, cx: &App) -> Hsla {
 }
 
 pub(crate) fn open_in_browser(url: String, cx: &mut App) {
-    if !url.starts_with("https://") && !url.starts_with("http://") {
-        return;
-    }
-    cx.open_url(&url);
+    crate::util::open_link(&url, cx);
 }
 
 pub(crate) fn copy_issue_key(key: String, cx: &mut App) {

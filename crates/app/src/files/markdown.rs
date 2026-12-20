@@ -1,5 +1,7 @@
 //! App-specific markdown link resolution and scoped inline image loading on top of `render::Markdown`.
 
+mod policy;
+
 use std::any::Any;
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
@@ -8,11 +10,12 @@ use std::sync::Arc;
 
 use detached_core::error::{Error, Result as CoreResult};
 use detached_core::git::files::{revision_file, slashed, working_file};
+use detached_core::links::{self, is_network_path as network_path};
 use detached_core::os;
 use detached_core::state::AppState;
 use gpui_kit::{App, Image, Pixels, Point, Task, WeakEntity, Window};
 use render::{
-    Markdown, MarkdownMode, MarkdownOptions, data_image, has_scheme, is_secure_image, is_web,
+    Markdown, MarkdownMode, MarkdownOptions, data_image, has_scheme, is_secure_image,
     percent_decode,
 };
 use url::Url;
@@ -163,10 +166,13 @@ fn open_link(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if matches!(links, Links::Agent { .. }) && Workspace::get(cx).scope().id() != scope.id() {
+        return;
+    }
+    if policy::open_policy_link(links, url, cx) {
+        return;
+    }
     if let Links::Agent { folder, rev } = links {
-        if Workspace::get(cx).scope().id() != scope.id() {
-            return;
-        }
         if scope.id().is_local() {
             open_agent_link(url, folder, rev.clone(), cx).detach();
         } else if let Some((path, line)) = agent_path(url) {
@@ -198,7 +204,6 @@ fn open_link(
     } else if let Links::Repo { repo, rev, path } = links
         && Workspace::get(cx).scope().id() == scope.id()
         && !url.is_empty()
-        && !has_scheme(url)
         && let Some(path) = repo_path(url, path)
     {
         open(
@@ -222,7 +227,10 @@ pub(crate) fn agent_link_menu(
     url: String,
     cx: &App,
 ) -> Option<ui::Menu> {
-    if Workspace::get(cx).scope().id() != scope.id() || agent_path(&url).is_none() {
+    if Workspace::get(cx).scope().id() != scope.id()
+        || policy::agent_uses_policy(&url)
+        || agent_path(&url).is_none()
+    {
         return None;
     }
     let reveal = scope.id().is_local() && rev.is_none();
@@ -301,7 +309,7 @@ pub(crate) fn first_agent_file_link(links: &[String]) -> Option<&str> {
     links
         .iter()
         .map(String::as_str)
-        .find(|url| !is_web(url) && !url.starts_with('#') && agent_path(url).is_some())
+        .find(|url| policy::is_agent_file_candidate(url) && agent_path(url).is_some())
 }
 
 /// Where an image loads from: a data or https URL, or a path in the repo; None when it does not.
@@ -328,10 +336,6 @@ fn image_url(links: &Links, url: &str) -> Option<String> {
 enum AgentFile {
     Repo(Location),
     External(PathBuf),
-}
-
-fn network_path(path: &[u8]) -> bool {
-    matches!(path, [b'/' | b'\\', b'/' | b'\\', ..]) || path.starts_with(br"\??\")
 }
 
 #[cfg(windows)]
@@ -410,13 +414,8 @@ fn review_path(path: &Path) -> Option<OsString> {
 }
 
 fn agent_path(url: &str) -> Option<(PathBuf, Option<u32>)> {
-    let (url, anchor) = url.split_once('#').unwrap_or((url, ""));
-    let line = anchor.strip_prefix('L').and_then(|n| n.parse().ok());
-    let (url, suffix) = url
-        .rsplit_once(':')
-        .and_then(|(path, n)| n.parse().ok().map(|line| (path, Some(line))))
-        .unwrap_or((url, None));
-    Some((local_path(url)?, line.or(suffix)))
+    let (url, line) = policy::split_agent_line(url);
+    Some((local_path(url)?, line))
 }
 
 fn resolve_in_repos(path: &Path, repos: &[(Option<String>, String)]) -> Option<PathBuf> {
@@ -628,7 +627,7 @@ fn open_agent_link(url: &str, folder: &Path, rev: Option<String>, cx: &mut App) 
                 Ok(Some(AgentFile::Repo(loc))) => open(cx, loc),
                 Ok(Some(AgentFile::External(path))) => {
                     return Some(if is_data(&path) {
-                        blocking::run(cx, move || os::open_path(&path))
+                        blocking::run(cx, move || links::open_file(&path))
                     } else {
                         super::run_reveal(path, cx)
                     });

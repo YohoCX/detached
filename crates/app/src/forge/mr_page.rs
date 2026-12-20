@@ -857,7 +857,7 @@ impl MrPage {
                 .h(theme::forge::meta_row())
                 .min_w(theme::forge::meta_row())
                 .test_support()
-                .on_hint_click(move |_, _, cx| cx.open_url(&url)),
+                .on_hint_click(move |_, _, cx| crate::util::open_link(&url, cx)),
             )
     }
 

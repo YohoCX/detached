@@ -26,6 +26,7 @@ pub mod knowledge;
 #[cfg(target_os = "macos")]
 pub mod launchd;
 pub mod limits;
+pub mod links;
 pub mod os;
 pub mod owner;
 pub mod paths;

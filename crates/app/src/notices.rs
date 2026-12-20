@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use detached_core::error::Result;
-use detached_core::os;
+use detached_core::links;
 use gpui_kit::base::{SelectableText, TestSupportExt};
 use gpui_kit::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, FocusHandle, InteractiveElement,
@@ -321,7 +321,7 @@ fn toast(
 fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
     match action {
         ToastAction::Command(cmd) => actions::dispatch(window, cx, &cmd),
-        ToastAction::Url(url) => cx.open_url(&url),
+        ToastAction::Url(url) => crate::util::open_link(&url, cx),
         ToastAction::Doc(doc) => {
             shell::enter_session(window, cx);
             dock::open_doc(doc, true, window, cx);
@@ -388,7 +388,7 @@ fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
 }
 
 fn open_file(file: PathBuf, cx: &mut App) {
-    say_error(blocking::run(cx, move || os::open_path(&file)), cx);
+    say_error(blocking::run(cx, move || links::open_file(&file)), cx);
 }
 
 fn say_error(opened: Task<Result<()>>, cx: &mut App) {

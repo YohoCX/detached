@@ -1,3 +1,4 @@
+mod links;
 mod widgets;
 
 use std::ffi::OsStr;
@@ -6,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use detached_core::types::{FileChange, RepoInfo};
 
 pub use detached_core::os::now;
+pub use links::{open_link, open_link_as};
 pub use ui::util::{Status, base_name, dir_name, fuzzy, letter, span};
 pub use widgets::{format_usage, option_chip, quota_meter, quota_summary};
 

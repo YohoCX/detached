@@ -1178,3 +1178,98 @@ fn disk_conflict_banner_is_one_row_with_tooltips_and_no_extra_diff_bar(cx: &mut 
         "{hide_tip:?}"
     );
 }
+
+#[gpui_kit::test]
+fn refused_markdown_links_show_a_notice_and_never_open(cx: &mut TestAppContext) {
+    fn find_notice(cx: &mut VisualTestContext, after: u64, needle: &str) -> Option<u64> {
+        cx.activity(|a, _| {
+            a.notices
+                .iter()
+                .find(|n| {
+                    n.id > after
+                        && n.title == "Link not opened"
+                        && n.body.as_deref().is_some_and(|b| b.contains(needle))
+                })
+                .map(|n| n.id)
+        })
+    }
+
+    let cx = &mut open_app_with(cx, layout);
+    let lib = cx.sb.repo("lib");
+    let evil = cx.sb.path("evil.command");
+    std::fs::write(&evil, "#!/bin/sh\necho hi\n").unwrap();
+    let file_url = url::Url::from_file_path(&evil).unwrap();
+    let unc = r"[UNC file](\\\\server\\share\\x)";
+    let md = format!(
+        "# Links\n\n\
+         [Bad scheme](javascript:alert(1))\n\n\
+         [Bidi link](https://example.invalid/\u{202E}gpj.exe)\n\n\
+         [Remote file](file://server/share/x)\n\n\
+         {unc}\n\n\
+         [Run command]({file_url})\n"
+    );
+    cx.sb
+        .commit_files(&lib, "links", [("docs/links.md", md.as_str())]);
+    open(cx, &lib, None, "docs/links.md", None);
+    wait_until(cx, |cx| {
+        visible(cx, "Bad scheme")
+            && visible(cx, "Bidi link")
+            && visible(cx, "Remote file")
+            && visible(cx, "UNC file")
+            && visible(cx, "Run command")
+    });
+
+    click_text(cx, "Bad scheme", 0.5);
+    assert_eq!(cx.opened_url(), None);
+    let scheme_id = find_notice(cx, 0, "scheme javascript is not supported")
+        .expect("refused scheme should post a notice");
+    assert!(cx.find(("notice", scheme_id as usize)).unwrap().visible());
+
+    click_text(cx, "Bidi link", 0.5);
+    assert_eq!(cx.opened_url(), None);
+    let bidi_id = find_notice(cx, scheme_id, "control or invisible")
+        .expect("refused bidi URL should post a notice");
+    assert!(cx.find(("notice", bidi_id as usize)).unwrap().visible());
+
+    click_text(cx, "Remote file", 0.5);
+    assert_eq!(cx.opened_url(), None);
+    let remote_id = find_notice(cx, bidi_id, "file is not on this computer")
+        .expect("remote file:// link should post a notice");
+
+    click_text(cx, "UNC file", 0.5);
+    assert_eq!(cx.opened_url(), None);
+    let unc_id = find_notice(cx, remote_id, "file is not on this computer")
+        .expect("UNC link should post a notice");
+
+    click_text(cx, "Run command", 0.5);
+    assert_eq!(cx.opened_url(), None);
+    wait_until(cx, |cx| find_notice(cx, unc_id, "runs code").is_some());
+    let run_id = find_notice(cx, unc_id, "runs code").unwrap();
+
+    let agent_md = "[Agent remote](file://server/share/x)\n\n\
+                    [Agent bidi](file:///tmp/%E2%80%AEreport.pdf)\n";
+    let agent_links = Links::Agent {
+        folder: lib.clone(),
+        rev: None,
+    };
+    let win = cx
+        .cx
+        .add_window_view(|_, cx| {
+            let opts = markdown_options(agent_links, true, cx);
+            Markdown::new(agent_md, opts, cx)
+        })
+        .1;
+    wait_until(win, |cx| {
+        visible(cx, "Agent remote") && visible(cx, "Agent bidi")
+    });
+    click_text(win, "Agent remote", 0.5);
+    assert_eq!(win.opened_url(), None);
+    let agent_remote = find_notice(win, run_id, "file is not on this computer")
+        .expect("agent remote file:// link should post a notice");
+    click_text(win, "Agent bidi", 0.5);
+    assert_eq!(win.opened_url(), None);
+    assert!(
+        find_notice(win, agent_remote, "control or invisible").is_some(),
+        "agent bidi link should post a notice"
+    );
+}

@@ -658,7 +658,7 @@ impl Log {
         kernel::spawn(cx, async move |cx| {
             let url = url.await;
             cx.update(|cx| match url {
-                Ok(Some(url)) => cx.open_url(&url),
+                Ok(Some(url)) => crate::util::open_link(&url, cx),
                 Ok(None) => {
                     kernel::activity::say("No web page is known for this repository", true, cx)
                 }

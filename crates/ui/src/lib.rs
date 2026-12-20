@@ -9,7 +9,7 @@ pub mod disabled;
 pub mod fmt;
 pub mod graph;
 pub mod grip;
-mod host;
+pub mod host;
 pub mod icon;
 pub mod key_hints;
 pub mod menu;

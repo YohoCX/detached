@@ -31,8 +31,8 @@ use ui::theme::{mono, segment};
 use ui::{self, Signal, radius, space, text, theme};
 
 use super::{Hosts, host_addr, host_for, host_name, is_host_removed, set_host_forwards};
-use crate::keymap;
 use crate::repos::LOCAL_NAME;
+use crate::{keymap, util};
 
 pub const MAX_FORWARDS_PER_HOST: usize = 32;
 const SCREEN_ID: &str = "ports";
@@ -365,7 +365,7 @@ impl Forwards {
             && existing.local == local
         {
             if open_after {
-                cx.open_url(&format!("http://localhost:{local}"));
+                util::open_link(&format!("http://localhost:{local}"), cx);
             }
             return;
         }
@@ -524,7 +524,7 @@ impl Forwards {
                             this.persist_host(&host_id, cx);
                         }
                         if open_after {
-                            cx.open_url(&format!("http://localhost:{bound}"));
+                            util::open_link(&format!("http://localhost:{bound}"), cx);
                         }
                     }
                     Err(err) => {
@@ -962,13 +962,13 @@ impl PortsScreenState {
         match host_id {
             None => {
                 let url = local_url(port, info.as_ref());
-                let open_url = url.clone();
+                let link = url.clone();
                 actions.push(
                     ui::primary_button("ports.action.open", "Open", cx)
                         .test_support()
                         .h(segment::height())
                         .on_hint_click(move |_, _, cx| {
-                            cx.open_url(&open_url);
+                            util::open_link(&link, cx);
                         })
                         .into_any_element(),
                 );
@@ -989,7 +989,7 @@ impl PortsScreenState {
                                 .test_support()
                                 .h(segment::height())
                                 .on_hint_click(move |_, _, cx| {
-                                    cx.open_url(&format!("http://localhost:{local}"));
+                                    util::open_link(&format!("http://localhost:{local}"), cx);
                                 })
                                 .into_any_element(),
                         );
@@ -1252,7 +1252,7 @@ fn build_row(
         match host_id {
             None => {
                 let url = local_url(port, info);
-                row = row.open(move |_, cx| cx.open_url(&url));
+                row = row.open(move |_, cx| util::open_link(&url, cx));
             }
             Some(host_id) => {
                 let host_id = host_id.to_owned();
@@ -1261,7 +1261,7 @@ fn build_row(
                     match f.state {
                         ForwardState::Listening => {
                             row = row.open(move |_, cx| {
-                                cx.open_url(&format!("http://localhost:{local}"))
+                                util::open_link(&format!("http://localhost:{local}"), cx)
                             });
                         }
                         ForwardState::Failed(_) => {

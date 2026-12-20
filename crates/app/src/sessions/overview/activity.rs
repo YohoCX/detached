@@ -283,7 +283,7 @@ impl OverviewActivity {
                     ),
                     Signal::Fail,
                     None,
-                    move |_, cx| cx.open_url(url.as_str()),
+                    move |_, cx| util::open_link(url.as_str(), cx),
                     cx,
                 ));
             }

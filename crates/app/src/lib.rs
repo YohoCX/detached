@@ -54,6 +54,10 @@ impl ui::Host for UiHost {
     fn reload_theme(&self, cx: &mut App) {
         appearance::reload(cx);
     }
+
+    fn open_link(&self, url: &str, cx: &mut App) {
+        util::open_link(url, cx);
+    }
 }
 
 /// Registers what each feature adds to the window, before it opens. A zone lists its apps in

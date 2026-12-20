@@ -1,7 +1,5 @@
 //! Read-only markdown tab for an external document fetched from a `[docs]` plugin.
 
-use std::rc::Rc;
-
 use detached_core::ext_docs::ExternalDoc;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
@@ -160,11 +158,7 @@ impl View {
                             resolve_url: None,
                             allow_image: None,
                             load_image: None,
-                            on_link: Some(Rc::new(|url: &str, _, cx: &mut App| {
-                                if is_web(url) {
-                                    cx.open_url(url);
-                                }
-                            })),
+                            on_link: None,
                             on_link_menu: None,
                         };
                         let md = cx.new(|cx| Markdown::new(doc.markdown.clone(), opts, cx));
@@ -240,7 +234,7 @@ impl Render for View {
                     crate::chat::attach_external_doc(doc.clone(), window, cx);
                 })
         });
-        let open_url = self
+        let open_btn = self
             .doc
             .as_ref()
             .and_then(|d| d.url.as_ref())
@@ -256,7 +250,7 @@ impl Render for View {
                     "Open in browser",
                 )
                 .test_support()
-                .on_hint_click(move |_, _, cx| cx.open_url(&url))
+                .on_hint_click(move |_, _, cx| crate::util::open_link(&url, cx))
             });
         let header = ui::band(
             div()
@@ -293,7 +287,7 @@ impl Render for View {
                         .text_color(t.muted)
                         .child(meta),
                 )
-                .children(open_url)
+                .children(open_btn)
                 .children(attach),
             cx,
         );

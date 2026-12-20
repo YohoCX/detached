@@ -759,7 +759,7 @@ impl gpui_kit::Render for View {
             .when(!open_enabled, |b| b.opacity(0.5))
             .when_some(selected_url, |b, url| {
                 b.tab_index(0)
-                    .on_hint_click(move |_, _, cx| cx.open_url(&url))
+                    .on_hint_click(move |_, _, cx| crate::util::open_link(&url, cx))
             });
             toolbar = toolbar.child(ui::disabled(open_button, !open_enabled).test_support());
         }

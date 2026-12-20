@@ -377,7 +377,7 @@ impl Render for Sheet {
                         cx,
                         move |_, _, cx| {
                             if let Some(url) = &local {
-                                cx.open_url(url.as_str());
+                                crate::util::open_link(url.as_str(), cx);
                             }
                         },
                     )
