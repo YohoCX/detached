@@ -53,7 +53,7 @@ pub(super) fn track(chat: &Entity<Chat>, cx: &mut App) {
             composer.unseen = true;
             cx.defer(crate::shell::popups::waiting_hud::refresh);
             if !focused {
-                super::alert_completion(&chat, failed, cx);
+                super::tabs::alert_completion(&chat, failed, cx);
             }
         }
     })
