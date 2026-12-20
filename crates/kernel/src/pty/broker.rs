@@ -349,6 +349,36 @@ fn cleanup(dir: &Path) {
     let _ = fs::remove_dir(dir);
 }
 
+fn accept(
+    listener: &UnixListener,
+    mut accepted: mpsc::Sender<UnixStream>,
+    accepting: &AtomicUsize,
+    listening: &AtomicBool,
+) {
+    let mut activity = Instant::now();
+    while !listening.load(Ordering::Acquire) && activity.elapsed() < IDLE {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                activity = Instant::now();
+                // macOS hands out accepted sockets nonblocking like their listener.
+                if stream.set_nonblocking(false).is_err() {
+                    continue;
+                }
+                if futures::executor::block_on(accepted.send(stream)).is_err() {
+                    break;
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                if accepting.load(Ordering::Acquire) != 0 {
+                    activity = Instant::now();
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(_) => break,
+        }
+    }
+}
+
 pub(super) fn run(dir: PathBuf, cx: &mut App, palette: impl Fn(&[u8]) + 'static) {
     let ptys = Ptys::get(cx);
     let mut input = io::stdin().lock();
@@ -413,34 +443,13 @@ pub(super) fn run(dir: PathBuf, cx: &mut App, palette: impl Fn(&[u8]) + 'static)
         cx.quit();
         return;
     }
-    let (mut accepted, mut connections) = mpsc::channel(16);
+    let (accepted, mut connections) = mpsc::channel(16);
     let leases = Arc::new(AtomicUsize::new(0));
     let accepting = leases.clone();
     let closed = Arc::new(AtomicBool::new(false));
     let listening = closed.clone();
     let started = thread("PTY socket accept", move || {
-        let mut activity = Instant::now();
-        while !listening.load(Ordering::Acquire) && activity.elapsed() < IDLE {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    activity = Instant::now();
-                    // macOS hands out accepted sockets nonblocking like their listener.
-                    if stream.set_nonblocking(false).is_err() {
-                        continue;
-                    }
-                    if futures::executor::block_on(accepted.send(stream)).is_err() {
-                        break;
-                    }
-                }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    if accepting.load(Ordering::Acquire) != 0 {
-                        activity = Instant::now();
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                Err(_) => break,
-            }
-        }
+        accept(&listener, accepted, &accepting, &listening);
     });
     if started.is_err() {
         cx.quit();

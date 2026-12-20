@@ -178,7 +178,7 @@ crates/kernel/src/invalidate.rs pass 131
 crates/kernel/src/plugins.rs change 150
 crates/kernel/src/proc.rs define 128
 crates/kernel/src/pty.rs spawn 161
-crates/kernel/src/pty/broker.rs run 188
+crates/kernel/src/pty/broker.rs run 171
 crates/kernel/src/remote/client.rs follow 190
 crates/kernel/src/remote/devices.rs command_on_host 128
 crates/kernel/src/remote/host.rs subscribe 177
