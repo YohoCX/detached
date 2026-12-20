@@ -71,6 +71,25 @@ pub fn cache_dir() -> Option<PathBuf> {
     }
 }
 
+#[cfg(unix)]
+pub fn ensure_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    let metadata = dir.symlink_metadata()?;
+    if !metadata.is_dir() || metadata.mode() & 0o077 != 0 || metadata.uid() != super::euid() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Invalid private directory",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(not(any(target_os = "macos", windows)))]
 fn xdg(var: &str, fallback: &[&str]) -> Option<PathBuf> {
     xdg_with(std::env::var_os(var), home_dir(), fallback)
@@ -173,5 +192,30 @@ mod tests {
         }
         #[cfg(not(windows))]
         assert_eq!(data_dir(), data_local_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_private_dir_creates_owner_only_and_rejects_bad_entries() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("private");
+        ensure_private_dir(&dir).unwrap();
+        ensure_private_dir(&dir).unwrap();
+        assert_eq!(dir.symlink_metadata().unwrap().mode() & 0o777, 0o700);
+
+        let link = base.path().join("link");
+        symlink(&dir, &link).unwrap();
+        assert_eq!(
+            ensure_private_dir(&link).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            ensure_private_dir(&dir).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
     }
 }

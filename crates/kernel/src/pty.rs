@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::calls::Pipe;
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 mod broker;
 mod shell;
 #[cfg(all(test, unix))]
@@ -346,13 +346,13 @@ struct State {
     #[cfg(unix)]
     shell_scripts: Option<ShellScripts>,
     closing: bool,
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     broker: Option<broker::Broker>,
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     durable: HashMap<Id, Durable>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 struct Durable {
     workspace: String,
     cwd: PathBuf,
@@ -360,7 +360,7 @@ struct Durable {
     processes: Arc<os::Session>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 impl From<broker::Metadata> for Durable {
     fn from(run: broker::Metadata) -> Self {
         Self {
@@ -645,7 +645,7 @@ impl Ptys {
         self.0.lock().unwrap().snapshot_version.clone()
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     pub fn configure_broker(
         &self,
         runtime: PathBuf,
@@ -672,7 +672,7 @@ impl Ptys {
         Ok(())
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     fn watch_broker(&self, id: Id, mut stream: std::os::unix::net::UnixStream) {
         let state = Arc::downgrade(&self.0);
         let _ = thread("PTY helper wait", move || {
@@ -683,7 +683,7 @@ impl Ptys {
         });
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     pub fn update_broker_palette(&self, palette: Vec<u8>) {
         let (broker, ids) = {
             let state = self.0.lock().unwrap();
@@ -698,14 +698,14 @@ impl Ptys {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     fn pid(&self, id: Id) -> Option<u32> {
         self.0.lock().unwrap().runs.get(&id).map(|run| run.pid)
     }
 
     pub fn set_socket(&self, socket: PathBuf, tabs: Arc<Tabs>) {
         let mut state = self.0.lock().unwrap();
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         for (id, metadata) in &state.durable {
             tabs.add(id.0, &metadata.processes);
         }
@@ -718,16 +718,16 @@ impl Ptys {
     }
 
     pub fn broker_available(&self) -> bool {
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         return self.0.lock().unwrap().broker.is_some();
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(unix))]
         false
     }
 
     pub fn can_restore(&self, workspace: &str, id: Id) -> bool {
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         return self.broker_for(workspace, id).is_ok();
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(unix))]
         {
             let _ = (workspace, id);
             false
@@ -740,7 +740,7 @@ impl Ptys {
 
     pub(crate) fn tab_context(&self, id: u64) -> Option<(String, PathBuf)> {
         let state = self.0.lock().unwrap();
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         if let Some(run) = state.durable.get(&Id(id)) {
             return Some((run.workspace.clone(), run.cwd.clone()));
         }
@@ -765,7 +765,6 @@ impl Ptys {
                 .values()
                 .filter(|r| r.pid > 0 && !r.ended.load(Ordering::Acquire))
                 .map(|r| (r.pid, title(&r.cwd)));
-            #[cfg(target_os = "linux")]
             let runs = runs.chain(
                 state
                     .durable
@@ -849,7 +848,7 @@ impl Ptys {
 
     fn type_bytes(&self, id: Id, bytes: Vec<u8>) -> Result<()> {
         let state = self.0.lock().unwrap();
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         if id.durable()
             && let Some(broker) = state.broker.clone()
         {
@@ -869,7 +868,7 @@ impl Ptys {
         io: Option<Io>,
     ) -> io::Result<(Id, oneshot::Receiver<()>)> {
         let socket = self.0.lock().unwrap().socket.clone();
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         let broker = self.0.lock().unwrap().broker.clone();
         cmd.cwd(&cwd);
         cmd.env("TERM", "xterm-256color");
@@ -896,7 +895,7 @@ impl Ptys {
             cmd.env(SOCKET_VAR, path);
             tabs
         });
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         if io.is_none()
             && let Some(broker) = broker
         {
@@ -1101,7 +1100,7 @@ impl Ptys {
     }
 
     pub fn close(&self, workspace: &str, id: Id) -> Result<()> {
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         if id.durable() {
             let broker = self.broker_for(workspace, id)?;
             broker.command(id, broker::Request::Close)?;
@@ -1119,7 +1118,7 @@ impl Ptys {
         Ok(())
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     fn broker_for(&self, workspace: &str, id: Id) -> Result<broker::Broker> {
         let state = self.0.lock().unwrap();
         state
@@ -1304,7 +1303,12 @@ fn thread(name: &str, f: impl FnOnce() + Send + 'static) -> io::Result<()> {
         .map(drop)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
+pub fn broker_runtime_dir() -> io::Result<Option<PathBuf>> {
+    broker::runtime_dir()
+}
+
+#[cfg(unix)]
 pub fn run_broker(dir: PathBuf, cx: &mut App, palette: impl Fn(&[u8]) + 'static) {
     broker::run(dir, cx, palette);
 }
@@ -1319,7 +1323,7 @@ pub(crate) struct Attach {
 }
 
 pub(crate) async fn serve(mut pipe: Pipe, attach: Attach, cx: &AsyncApp) -> Result<()> {
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     if attach.id.durable() {
         let request = broker::Request::Attach {
             offset: attach.offset,

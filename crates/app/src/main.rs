@@ -32,7 +32,7 @@ fn main() {
     }
     install_panic_hook();
     let args: Vec<String> = std::env::args().collect();
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     if let [_, flag, dir] = args.as_slice()
         && flag == "--pty-broker"
     {
@@ -117,16 +117,9 @@ fn main() {
     if let Some(i) = args.iter().position(|a| a == "--session") {
         session_cli::run(core, &args[i + 1..]);
     }
-    #[cfg(target_os = "linux")]
-    let terminal_broker = if bound.is_some()
-        && let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR")
-        && let Ok(program) = std::env::current_exe()
-    {
-        let ptys = kernel::pty::Ptys::default();
-        ptys.configure_broker(runtime.into(), core.config_dir.clone(), program, service)
-            .map(|()| ptys)
-            .map_err(|e| e.to_string())
-            .map(Some)
+    #[cfg(unix)]
+    let terminal_broker = if bound.is_some() {
+        configure_terminal_broker(core.config_dir.clone(), service)
     } else {
         Ok(None)
     };
@@ -154,7 +147,7 @@ fn main() {
         ui_state::install(ui, cx);
         ui::theme::seed_text_size(text_size, cx);
         kernel::init(core.clone(), cx);
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         match terminal_broker {
             Ok(Some(ptys)) => cx.set_global(ptys),
             Err(problem) => kernel::activity::say(
@@ -229,6 +222,23 @@ fn install_panic_hook() {
             detached_core::crash::save(&dir, info);
         }));
     }
+}
+
+#[cfg(unix)]
+fn configure_terminal_broker(
+    config_dir: std::path::PathBuf,
+    service: bool,
+) -> Result<Option<kernel::pty::Ptys>, String> {
+    let Some(runtime) = kernel::pty::broker_runtime_dir().map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    let Ok(program) = std::env::current_exe() else {
+        return Ok(None);
+    };
+    let ptys = kernel::pty::Ptys::default();
+    ptys.configure_broker(runtime, config_dir, program, service)
+        .map(|()| Some(ptys))
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
