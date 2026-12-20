@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::io::BufRead;
 use std::sync::mpsc::Receiver;
 #[cfg(unix)]

@@ -1004,8 +1004,10 @@ fn a_workspace_with_a_docked_terminal_is_not_deleted_and_otherwise_its_tabs_go(
     cx.click(("places.more", other_ix));
     cx.update(|w, cx| assert!(ui::menu::pick("Delete…", w, cx)));
     cx.click("places.delete.confirm");
-    wait_until(cx, |cx| cx.settings(|s| s.workspaces.len() == 1));
-    assert!(cx.update(|_, cx| dock::tabs_of(&other, cx).is_empty()));
+    wait_until(cx, |cx| {
+        cx.settings(|s| s.workspaces.len() == 1)
+            && cx.update(|_, cx| dock::tabs_of(&other, cx).is_empty())
+    });
     let again = reopen(cx);
     let n = in_window(cx, again, |_, cx| {
         let tabs = dock::current_area(cx)
