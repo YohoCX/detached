@@ -424,6 +424,10 @@ pub(super) fn run(dir: PathBuf, cx: &mut App, palette: impl Fn(&[u8]) + 'static)
             match listener.accept() {
                 Ok((stream, _)) => {
                     activity = Instant::now();
+                    // macOS hands out accepted sockets nonblocking like their listener.
+                    if stream.set_nonblocking(false).is_err() {
+                        continue;
+                    }
                     if futures::executor::block_on(accepted.send(stream)).is_err() {
                         break;
                     }
