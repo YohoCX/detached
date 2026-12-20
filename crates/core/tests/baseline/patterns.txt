@@ -9,7 +9,8 @@ allow_attr crates/core/src/council/root.rs 1
 allow_attr crates/core/src/git/testutil.rs 1
 allow_attr crates/core/src/git/worktree.rs 1
 allow_attr crates/core/src/trust.rs 1
-allow_attr crates/kernel/src/council/live.rs 2
+allow_attr crates/kernel/src/council/live.rs 1
+allow_attr crates/kernel/src/council/live/stages.rs 1
 allow_attr crates/kernel/src/hooks.rs 2
 allow_attr crates/ui/src/lib.rs 1
 command_new crates/app/src/main.rs 2

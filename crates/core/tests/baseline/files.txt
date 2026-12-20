@@ -76,13 +76,10 @@ crates/core/src/trust.rs src 990
 crates/core/src/types.rs src 861
 crates/core/src/usage.rs src 1614
 crates/core/src/watch.rs src 1027
-crates/kernel/src/calls.rs src 3091
 crates/kernel/src/calls/chat.rs src 918
-crates/kernel/src/chat.rs src 2104
-crates/kernel/src/council/live.rs src 2593
 crates/kernel/src/forge.rs src 1372
 crates/kernel/src/hooks.rs src 1940
-crates/kernel/src/host/exec.rs src 2565
+crates/kernel/src/host/exec.rs src 1357
 crates/kernel/src/inbox.rs src 1345
 crates/kernel/src/invalidate.rs src 1310
 crates/kernel/src/jira.rs src 817
@@ -91,9 +88,7 @@ crates/kernel/src/proc.rs src 1546
 crates/kernel/src/pty.rs src 1490
 crates/kernel/src/remote/devices.rs src 892
 crates/kernel/src/resource.rs src 843
-crates/kernel/src/session.rs src 4691
-crates/kernel/src/session/plan_loop.rs src 2252
-crates/kernel/src/session/tests.rs test 5568
+crates/kernel/src/session/tests.rs test 5581
 crates/kernel/src/workset.rs src 915
 crates/kernel/src/workspace.rs src 1896
 crates/render/src/markdown.rs src 960
