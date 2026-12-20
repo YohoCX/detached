@@ -7,7 +7,6 @@ mod session_row;
 use detached_core::plugins::Plugin;
 use detached_core::sessions::MAIN;
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
@@ -180,9 +179,7 @@ pub(super) fn slim_left(
         .aria_description(format!("{archive_count} archived"))
         .aria_selected(archived)
         .aria_toggled(archived.into())
-        .tooltip(move |window, cx| {
-            Tooltip::new(format!("Archive ({archive_count})")).build(window, cx)
-        })
+        .tooltip(ui::tooltip::for_text(format!("Archive ({archive_count})")))
         .when(archived, |d| d.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
         .relative()
         .child(ui::anchor("sessions.archive"))

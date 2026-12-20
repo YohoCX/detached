@@ -9,7 +9,6 @@ use gpui_kit::component::diff::{
     Diff, DiffAnnotation, DiffEvent, DiffFile, DiffGutterMarker, DiffHunkSeparator,
     DiffLinePosition, DiffMode, DiffState,
 };
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, AppContext, Context, Div, ElementId, Entity, EntityId, Focusable, InteractiveElement,
     IntoElement, ParentElement, Render, RenderOnce, SharedString, StatefulInteractiveElement,
@@ -549,7 +548,7 @@ impl DiffView {
             .bg(t.hover)
             .text_size(text::small())
             .text_color(t.muted)
-            .tooltip(move |window, cx| Tooltip::new(pill_tip.clone()).build(window, cx))
+            .tooltip(ui::tooltip::for_text(pill_tip))
             .child(pill)
             .into_any_element();
         let show_repo = !viewer::is_single_repo(self.scope.id(), &d.repo, cx);

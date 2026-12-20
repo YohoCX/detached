@@ -694,8 +694,10 @@ impl Session {
     /// A chat or `work` worker the owner left to run by itself in Auto or Full: it goes on after
     /// a crash or a limit. A plan step's retries are the loop's.
     fn unattended(&self) -> bool {
-        matches!(Mode::parse(&self.spec.mode), Some(Mode::Auto | Mode::Full))
-            && self.seat.is_none()
+        matches!(
+            self.spec.provider.parse_mode(&self.spec.mode),
+            Some(Mode::Auto | Mode::Full)
+        ) && self.seat.is_none()
             && self.spec.kind == backend::Kind::Chat
             && !matches!(self.worker, Some(Worker::Step(_)))
     }

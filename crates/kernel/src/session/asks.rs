@@ -57,7 +57,8 @@ impl Session {
     /// Whether the chat's mode lets its agent start workers, loops and Councils without asking.
     pub(crate) fn free(&self) -> bool {
         matches!(
-            self.option("mode").and_then(Mode::parse),
+            self.option("mode")
+                .and_then(|m| self.spec.provider.parse_mode(m)),
             Some(Mode::Auto | Mode::Full)
         )
     }
@@ -152,7 +153,7 @@ impl Session {
             return Err(Error::Other("The session belongs to a remote host.".into()));
         }
         if matches!(self.worker, Some(Worker::Step(_)))
-            && matches!(&setting, Setting::Mode(mode) if Mode::parse(mode) != Some(Mode::Full))
+            && matches!(&setting, Setting::Mode(mode) if self.spec.provider.parse_mode(mode) != Some(Mode::Full))
         {
             return Err(Error::Other("Plan steps run in orchestrator mode.".into()));
         }

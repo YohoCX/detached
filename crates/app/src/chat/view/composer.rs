@@ -7,7 +7,6 @@ use std::path::PathBuf;
 use detached_core::backend::Part;
 use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, Textarea};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, ClipboardEntry, Context, Div, ImageFormat, InteractiveElement, IntoElement,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
@@ -342,7 +341,7 @@ impl ChatView {
                         .id(("chat.attached.error", i))
                         .test_support()
                         .aria_label(tip.clone())
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .tooltip(ui::tooltip::for_text(tip))
                         .min_w_0()
                         .w_full()
                         .truncate()

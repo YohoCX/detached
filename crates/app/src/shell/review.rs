@@ -8,7 +8,6 @@ use detached_core::sessions::acceptance::{Action, Row, Selection};
 use detached_core::sessions::{ComparisonBase, Overlap, Workset};
 use detached_core::types::{FileChange, Side};
 use gpui_kit::base::{ElementExt, TestSupportExt};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, InteractiveElement,
     IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
@@ -605,7 +604,7 @@ fn confirmation(
                 .gap(space::SM)
                 .overflow_hidden()
                 .text_size(text::small())
-                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                .tooltip(ui::tooltip::for_text(tip))
                 .child(div().min_w_0().truncate().child(summary))
                 .when(!online, |d| {
                     let message = "Connection lost. Reconnect to confirm these repositories.";
@@ -835,7 +834,7 @@ fn cell(
         .gap(space::SM)
         .text_size(text::small())
         .when(code, |d| d.font_family(mono(cx)))
-        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+        .tooltip(ui::tooltip::for_text(tip))
         .when_some(signal, |d, signal| d.child(ui::signal_dot(signal, cx)))
         .child(div().min_w_0().truncate().child(value))
 }

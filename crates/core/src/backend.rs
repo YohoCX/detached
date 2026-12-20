@@ -60,14 +60,13 @@ impl Mode {
         }
     }
 
-    /// Accepts canonical ids and legacy provider wire ids saved before unification.
     pub fn parse(s: &str) -> Option<Self> {
         match s {
-            "auto" | "agent" => Some(Mode::Auto),
-            "edits" | "acceptEdits" | "accept-edits" | "workspace-write" => Some(Mode::Edits),
+            "auto" => Some(Mode::Auto),
+            "edits" => Some(Mode::Edits),
             "plan" => Some(Mode::Plan),
-            "ask" | "default" | "read-only" => Some(Mode::Ask),
-            "full" | "bypassPermissions" | "agent-full-access" => Some(Mode::Full),
+            "ask" => Some(Mode::Ask),
+            "full" => Some(Mode::Full),
             _ => None,
         }
     }
@@ -626,7 +625,7 @@ impl Spec {
         if !self.uses_agent_temp() {
             return Ok(None);
         }
-        let mode = Mode::parse(&self.mode);
+        let mode = self.provider.parse_mode(&self.mode);
         crate::proc::toolchains(core, env, mode == Some(Mode::Full));
         let mut temp = crate::proc::AgentTemp::new(&core.data_dir, env, claude)?;
         if mode == Some(Mode::Auto) && !env.iter().any(|(key, _)| key == "GRADLE_USER_HOME") {
@@ -1312,26 +1311,18 @@ mod tests {
 
         for (raw, want) in [
             ("auto", Mode::Auto),
-            ("agent", Mode::Auto),
             ("edits", Mode::Edits),
-            ("acceptEdits", Mode::Edits),
-            ("accept-edits", Mode::Edits),
-            ("workspace-write", Mode::Edits),
             ("plan", Mode::Plan),
             ("ask", Mode::Ask),
-            ("default", Mode::Ask),
-            ("read-only", Mode::Ask),
             ("full", Mode::Full),
-            ("bypassPermissions", Mode::Full),
-            ("agent-full-access", Mode::Full),
         ] {
             assert_eq!(Mode::parse(raw), Some(want), "{raw}");
         }
-        assert_eq!(Mode::Auto.label(), "Auto");
-        assert_eq!(Mode::Edits.label(), "Edits");
-        assert_eq!(Mode::Plan.label(), "Plan");
-        assert_eq!(Mode::Ask.label(), "Manual");
-        assert_eq!(Mode::Full.label(), "Full access");
+        assert_eq!(Mode::parse("acceptEdits"), None);
+        assert_eq!(
+            [Mode::Auto, Mode::Edits, Mode::Plan, Mode::Ask, Mode::Full].map(Mode::label),
+            ["Auto", "Edits", "Plan", "Manual", "Full access"]
+        );
 
         assert_eq!(CLAUDE.wire_mode("edits"), Some("acceptEdits"));
         assert_eq!(CODEX.wire_mode("edits"), Some("workspace-write"));
@@ -1349,16 +1340,23 @@ mod tests {
         assert_eq!(CODEX.canonical_mode("agent"), "auto");
         assert_eq!(ANTIGRAVITY.canonical_mode("accept-edits"), "edits");
 
-        assert_eq!(effort_label("low"), "Low");
-        assert_eq!(effort_label("xhigh"), "Extra");
-        assert_eq!(effort_label("max"), "Max");
-
-        assert_eq!(tool_label("Bash"), "Run");
-        assert_eq!(tool_label("execute"), "Run");
-        assert_eq!(tool_label("Edit"), "Edit");
-        assert_eq!(tool_label("edit"), "Edit");
-        assert_eq!(tool_label("Read"), "Read");
-        assert_eq!(tool_label("read"), "Read");
+        assert_eq!(
+            [
+                effort_label("low"),
+                effort_label("xhigh"),
+                effort_label("max")
+            ],
+            ["Low", "Extra", "Max"]
+        );
+        assert_eq!(
+            [
+                tool_label("execute"),
+                tool_label("edit"),
+                tool_label("read"),
+                tool_label("Bash")
+            ],
+            ["Run", "Edit", "Read", "Bash"]
+        );
     }
 
     #[test]

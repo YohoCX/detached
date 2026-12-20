@@ -3,7 +3,6 @@ use std::time::Duration;
 use detached_core::backend::Prompt;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{Enter, Escape, Textarea, TextareaState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement,
     Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
@@ -212,9 +211,7 @@ impl ChatView {
                                     .text_color(t.muted)
                                     .line_clamp(2)
                                     .text_ellipsis()
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(tip.clone()).build(window, cx)
-                                    })
+                                    .tooltip(ui::tooltip::for_text(tip))
                                     .child(joined),
                             )
                         })

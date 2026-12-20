@@ -5,7 +5,6 @@ mod own_server;
 mod relays;
 
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
     Role, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
@@ -277,7 +276,7 @@ fn summary_row(id: &'static str, label: &'static str, value: String, cx: &App) -
         .justify_between()
         .gap(space::MD)
         .text_size(text::label())
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .tooltip(ui::tooltip::for_text(tip))
         .child(div().flex_none().text_color(t.muted).child(label))
         .child(
             div()

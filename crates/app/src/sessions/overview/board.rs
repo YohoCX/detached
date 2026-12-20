@@ -5,7 +5,6 @@ use std::rc::Rc;
 use detached_core::inbox::WorkerOutcome;
 use detached_core::sessions::tasks::Task as SessionTask;
 use gpui_kit::base::{ElementExt, TestSupportExt, TestTextExt};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, Context, Entity, EntityId, FontWeight, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, PromptLevel, Role, SharedString, StatefulInteractiveElement,
@@ -888,7 +887,7 @@ pub(super) fn mission_block(
                     .text_ellipsis()
                     .text_size(text::label())
                     .text_color(t.muted)
-                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                    .tooltip(ui::tooltip::for_text(tip))
                     .child(goal),
             )
         })
@@ -1165,7 +1164,7 @@ pub(super) fn render_agent_tooltip(
     cx: &mut App,
 ) -> gpui_kit::AnyView {
     let tip = tip.clone();
-    Tooltip::element(move |_, cx| {
+    ui::tooltip::element(w, cx, move |_, cx| {
         let t = theme(cx);
         let line = |text: String, is_mono: bool| {
             let d = div()
@@ -1203,7 +1202,6 @@ pub(super) fn render_agent_tooltip(
             .when_some(tip.started_at.clone(), |d, st| d.child(line(st, false)))
             .when_some(tip.detail.clone(), |d, det| d.child(line(det, false)))
     })
-    .build(w, cx)
 }
 
 fn conductor_tooltip_data(

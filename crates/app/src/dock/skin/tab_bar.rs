@@ -5,7 +5,6 @@ use super::{Group, Label, Preview, estimate, measured};
 use crate::actions;
 use gpui_kit::base::dock::{NodeId, PanelId, TabGroupContext};
 use gpui_kit::base::{ElementExt, ObservedElement, TestSupportExt};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, BoxShadow, Div, Entity, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Role, SharedString, Stateful,
@@ -273,7 +272,7 @@ fn tab_shell(
         .when(preview, |d| d.italic())
         .when_some(l.tip.clone(), |d, tip| {
             d.aria_description(tip.clone())
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .tooltip(ui::tooltip::for_text(tip))
         })
         .relative()
         .font_weight(FontWeight::MEDIUM)

@@ -9,7 +9,6 @@ use detached_core::tracker::{Issue, SearchPage, TrackerInfo, TrackerSource};
 use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::Sizable;
 use gpui_kit::component::input::{Enter as InputEnter, Input, InputEvent, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role, SharedString,
@@ -672,7 +671,7 @@ impl JiraView {
                 .child(
                     ui::icon_button("jira.refresh", Icon::Refresh, cx)
                         .test_support()
-                        .tooltip(|w, cx| Tooltip::new("Refresh").build(w, cx))
+                        .tooltip(ui::tooltip::for_text("Refresh"))
                         .on_hint_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                 )
                 .into_any_element()

@@ -79,7 +79,7 @@ impl Size {
 
 impl From<PtySize> for Size {
     fn from(size: PtySize) -> Self {
-        Self {
+        Size {
             cols: size.cols,
             rows: size.rows,
             pixel_width: size.pixel_width,
@@ -90,7 +90,7 @@ impl From<PtySize> for Size {
 
 impl From<Size> for PtySize {
     fn from(size: Size) -> Self {
-        Self {
+        PtySize {
             cols: size.cols,
             rows: size.rows,
             pixel_width: size.pixel_width,

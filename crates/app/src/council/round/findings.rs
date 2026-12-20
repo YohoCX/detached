@@ -3,7 +3,6 @@ use std::path::Path;
 use detached_core::council::track::Fate;
 use detached_core::council::{Finding, Run};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
@@ -192,7 +191,7 @@ impl RunView {
         .aria_selected(on)
         .aria_label(format!("{} · {verdict} · {}", f.severity, f.title))
         .aria_description(tip.clone())
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .tooltip(ui::tooltip::for_text(tip))
         .group(ui::HOVER)
         .w_full()
         .flex_none()
@@ -387,7 +386,7 @@ impl RunView {
                                 v.open_finding_file(&open_finding, window, cx);
                             }))
                     })
-                    .tooltip(move |window, cx| Tooltip::new(location_tip.clone()).build(window, cx))
+                    .tooltip(ui::tooltip::for_text(location_tip))
                     .child(where_text),
             )
             .when(!f.sources.is_empty(), |d| {
@@ -400,7 +399,7 @@ impl RunView {
                         .max_w(theme::council::sources_max())
                         .min_w_0()
                         .truncate()
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .tooltip(ui::tooltip::for_text(tip))
                         .child(from),
                 )
             })

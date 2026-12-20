@@ -1,7 +1,6 @@
 use gpui_kit::base::{Disableable, TestSupportExt};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Escape;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, ElementId, FontWeight, InteractiveElement, KeyDownEvent, ParentElement, Pixels,
@@ -355,7 +354,7 @@ impl Sheet {
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
-                            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                            .tooltip(ui::tooltip::for_text(tip))
                             .child(
                                 Checkbox::new(("sessions.repository", i))
                                     .checked(row.checked)
@@ -455,9 +454,7 @@ impl Sheet {
                             d.child(
                                 detail(format!("{} · as of the last fetch", p.decision), cx)
                                     .id(("sessions.preview.destination", i))
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(path.clone()).build(window, cx)
-                                    }),
+                                    .tooltip(ui::tooltip::for_text(path)),
                             )
                             .child(detail(recipe_text(p), cx))
                         },
@@ -959,9 +956,7 @@ impl Sheet {
                             .id(("sessions.result.repo", i))
                             .test_support()
                             .aria_label(label)
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(tooltip.clone()).build(window, cx)
-                            }),
+                            .tooltip(ui::tooltip::for_text(tooltip)),
                     )
                     .child(detail(
                         if m.state.is_gone() {

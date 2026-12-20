@@ -82,8 +82,7 @@ impl Settings {
     fn change(&mut self, setting: Setting, kind: Kind, models: &[Value]) -> Result<()> {
         match setting {
             Setting::Mode(m) => {
-                self.mode = Mode::parse(&m)
-                    .filter(|m| *m != Mode::Plan && (kind == Kind::Chat || *m == Mode::Ask))
+                self.mode = super::parse_mode(&m, kind)
                     .ok_or_else(|| Error::Other(format!("This session offers no mode {m}.")))?;
             }
             Setting::Model(m) => {

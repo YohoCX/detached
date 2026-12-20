@@ -55,6 +55,10 @@ pub(crate) fn kind(raw: &str) -> Option<ToolKind> {
     }
 }
 
+pub(crate) fn label(raw: &str) -> &str {
+    kind(raw).map_or(raw, ToolKind::label)
+}
+
 pub(crate) fn command(tool: &Tool) -> Option<CommandInput> {
     if tool.kind.as_deref() == Some("Bash") {
         crate::backend::command_object(tool.input.as_ref(), "command")

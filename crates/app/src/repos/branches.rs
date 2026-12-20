@@ -5,7 +5,6 @@ use detached_core::types::{CommitSummary, DeleteResult, LocalBranch, RemoteBranc
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Enter as InputEnter, InputEvent, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
     IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
@@ -606,7 +605,7 @@ fn actions_screen(state: Entity<BranchState>, b: Branch, _cx: &mut App) -> Scree
                         .font_family(mono(cx))
                         .text_size(text::small())
                         .text_color(t.muted)
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .tooltip(ui::tooltip::for_text(tip))
                         .child(summary.clone()),
                 )
                 .into_any_element()
@@ -1100,9 +1099,7 @@ fn open_not_merged(
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(subject_tip.clone()).build(window, cx)
-                            })
+                            .tooltip(ui::tooltip::for_text(subject_tip))
                             .child(c.subject.clone()),
                     )
                     .child(
@@ -1114,9 +1111,7 @@ fn open_not_merged(
                             .max_w(theme::repos::author_max())
                             .truncate()
                             .text_color(t.muted)
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(author_tip.clone()).build(window, cx)
-                            })
+                            .tooltip(ui::tooltip::for_text(author_tip))
                             .child(c.author.clone()),
                     )
             });

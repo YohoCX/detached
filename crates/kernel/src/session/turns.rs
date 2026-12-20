@@ -209,7 +209,7 @@ impl Session {
 
     /// A woken turn keeps the owner's Auto or Full while the agent runs in it, otherwise it asks.
     pub(super) fn wake_mode(&self) -> Mode {
-        match Mode::parse(&self.spec.mode) {
+        match self.spec.provider.parse_mode(&self.spec.mode) {
             Some(m @ (Mode::Auto | Mode::Full)) if self.option("mode") == Some(m.as_str()) => m,
             _ => Mode::Ask,
         }

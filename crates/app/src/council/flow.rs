@@ -1,6 +1,6 @@
 use super::*;
 use detached_core::council::{Finding, Run};
-use gpui_kit::{AnyElement, AvailableSpace, canvas, component::tooltip::Tooltip, px, size};
+use gpui_kit::{AnyElement, AvailableSpace, canvas, px, size};
 use theme::graph::{FLOW_COLUMN, FLOW_GUTTER, flow_card, flow_header, row as row_height};
 use ui::graph::{self, Edge};
 use ui::key_hints::HintClick;
@@ -333,7 +333,7 @@ fn cards(
                         status.map_or(importance.clone(), |s| format!("{importance} · {s}")),
                     ),
                 )
-                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                .tooltip(ui::tooltip::for_text(tip))
                 .on_hint_click(cx.listener(move |v, _, _, cx| {
                     v.select(&finding, cx);
                     v.flow_selection = Some(i);
@@ -373,7 +373,7 @@ fn cards(
                             .text_color(theme(cx).muted)
                             .child(model.clone()),
                     )
-                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                    .tooltip(ui::tooltip::for_text(tip))
                     .into_any_element()
             }
         }))

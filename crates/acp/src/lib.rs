@@ -383,7 +383,7 @@ impl Acp {
 
 fn wants_full_flag(spec: &Spec) -> Option<&'static str> {
     let flag = spec.provider.full_flag()?;
-    let full = Mode::parse(&spec.mode) == Some(Mode::Full);
+    let full = spec.provider.parse_mode(&spec.mode) == Some(Mode::Full);
     (full && (spec.kind == Kind::Verifier || (spec.kind == Kind::Chat && spec.trusted)))
         .then_some(flag)
 }
@@ -395,7 +395,8 @@ fn config_of(spec: &Spec) -> Vec<(String, String)> {
         None
     } else if spec.kind == Kind::Draft
         || (spec.provider.id == CODEX.id && spec.kind != Kind::Chat)
-        || (spec.kind == Kind::Untrusted && Mode::parse(&spec.mode) == Some(Mode::Full))
+        || (spec.kind == Kind::Untrusted
+            && spec.provider.parse_mode(&spec.mode) == Some(Mode::Full))
     {
         Some(Mode::Ask.as_str().to_string())
     } else {

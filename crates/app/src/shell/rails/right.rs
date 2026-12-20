@@ -4,7 +4,6 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::base::{ElementExt, TestSupportExt, TestTextExt};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, Role, SharedString, StatefulInteractiveElement, Styled,
@@ -130,7 +129,7 @@ pub(in crate::shell) fn right_rail(
                 ui::quiet_button("right.events.clear", "Clear", cx)
                     .test_support()
                     .h(segment::height())
-                    .tooltip(|w, cx| Tooltip::new("Dismiss all read events").build(w, cx))
+                    .tooltip(ui::tooltip::for_text("Dismiss all read events"))
                     .on_hint_click(move |_, w, cx| {
                         data::clear_read_events(&to_clear, cx);
                         w.refresh();
@@ -142,7 +141,7 @@ pub(in crate::shell) fn right_rail(
                 ui::quiet_button("right.events.all", all_label, cx)
                     .test_support()
                     .h(segment::height())
-                    .tooltip(move |w, cx| Tooltip::new(all_tip.clone()).build(w, cx))
+                    .tooltip(ui::tooltip::for_text(all_tip))
                     .on_hint_click(move |_, w, cx| {
                         if has_older {
                             shell::toggle_all_events(w, cx);
@@ -360,7 +359,7 @@ fn event_row(
     .h_auto()
     .min_w_0()
     .p(space::XS)
-    .tooltip(|w, cx| Tooltip::new("Dismiss event").build(w, cx))
+    .tooltip(ui::tooltip::for_text("Dismiss event"))
     .on_key_down(stop_activate_key)
     .on_hint_click(move |_, w, cx| {
         data::dismiss_event(&dismiss_event, cx);
@@ -459,7 +458,7 @@ fn event_row(
                         .test_support()
                         .aria_label(signal_tip)
                         .flex_none()
-                        .tooltip(move |w, cx| Tooltip::new(signal_tip).build(w, cx))
+                        .tooltip(ui::tooltip::for_text(signal_tip))
                         .child(ui::signal_dot(e.signal, cx)),
                 )
                 .child(

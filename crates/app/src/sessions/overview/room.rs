@@ -9,7 +9,6 @@ use detached_core::git::snapshot::Skip;
 use detached_core::processes::{Agents, Entry as ProcEntry};
 use detached_core::types::{FileChange, RepoInfo, Side};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, Context, Entity, EntityId, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, div,
@@ -480,7 +479,7 @@ pub(super) fn turn_card(
                         .id(("room.turn.metrics", ix))
                         .test_support()
                         .aria_label(meta)
-                        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                        .tooltip(ui::tooltip::for_text(tip))
                         .flex()
                         .flex_initial()
                         .min_w_0()
@@ -508,7 +507,7 @@ pub(super) fn turn_card(
                 .truncate()
                 .text_size(text::small())
                 .text_color(t.muted)
-                .tooltip(move |w, cx| Tooltip::new(summary_tip.clone()).build(w, cx))
+                .tooltip(ui::tooltip::for_text(summary_tip))
                 .child(turn.summary.clone()),
         )
         .children(
@@ -751,7 +750,7 @@ fn snapshot_bar(
                 .font_family(mono(cx))
                 .text_size(text::label())
                 .text_color(t.fg)
-                .tooltip(move |w, cx| Tooltip::new(title_tip.clone()).build(w, cx))
+                .tooltip(ui::tooltip::for_text(title_tip))
                 .child(title),
         )
         .child(
@@ -877,7 +876,7 @@ pub(super) fn group_section(group: &SessionGroup, cx: &App) -> AnyElement {
                         .id(("room.watch", i))
                         .test_support()
                         .aria_label(label.clone())
-                        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                        .tooltip(ui::tooltip::for_text(tip))
                         .flex()
                         .items_center()
                         .gap(space::XS)
@@ -971,7 +970,7 @@ pub(super) fn commits_section(
                     .group(ui::HOVER)
                     .role(Role::Button)
                     .aria_label(label)
-                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                    .tooltip(ui::tooltip::for_text(tip))
                     .h(room::row())
                     .gap(space::SM)
                     .on_hint_click(move |_, w, cx| {

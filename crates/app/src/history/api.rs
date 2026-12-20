@@ -5,7 +5,6 @@ use std::rc::Rc;
 
 use detached_core::types;
 use gpui_kit::base::{ObservedElement, SelectableText, TestSupportExt};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role, ScrollStrategy,
@@ -471,7 +470,7 @@ impl CommitDetails {
                     .h(ui::theme::control::height())
                     .px(space::MD)
                     .whitespace_nowrap()
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .tooltip(ui::tooltip::for_text(tip))
                     .child(
                         ui::status(status, cx)
                             .id("letter")

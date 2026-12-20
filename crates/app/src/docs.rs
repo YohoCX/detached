@@ -6,7 +6,6 @@ use std::collections::{HashMap, HashSet};
 use detached_core::adapters::Provider;
 use detached_core::docs::{Doc, Docs, Kind};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
@@ -412,11 +411,7 @@ impl DocsApp {
     }
 
     fn set_repo_scope(&mut self, scope: crate::repos::RepoScope, cx: &mut Context<Self>) {
-        if self.repo_scope != scope {
-            self.repo_scope = scope;
-            self.follow(cx);
-            cx.notify();
-        }
+        crate::repos::apply_repo_scope(self, scope, |v| &mut v.repo_scope, Self::follow, cx);
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
@@ -518,9 +513,7 @@ impl DocsApp {
                             .border_color(t.warning.opacity(0.5))
                             .text_size(text::label())
                             .text_color(t.warning)
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(stale.clone()).build(window, cx)
-                            })
+                            .tooltip(ui::tooltip::for_text(stale))
                             .child("stale"),
                     )
                 }),

@@ -48,6 +48,17 @@ pub struct ModeSpec {
     pub about: &'static str,
 }
 
+/// Optional What's New guide metadata owned by a provider.
+#[derive(Clone, Copy, Debug)]
+pub struct UsageTour {
+    pub id: &'static str,
+    pub since: &'static str,
+    pub title: &'static str,
+    pub quota_body: &'static str,
+    pub enable_title: &'static str,
+    pub enable_body: &'static str,
+}
+
 pub struct Provider {
     pub id: &'static str,
     pub name: &'static str,
@@ -80,6 +91,9 @@ pub struct Provider {
     pub shared_sandbox_tmp: bool,
     /// Provider-specific copy when `repo_trust` is `IsolateUntrusted`.
     pub untrusted_note: Option<&'static str>,
+    /// Optional What's New usage tour owned by this provider.
+    pub usage_tour: Option<UsageTour>,
+    pub(crate) tool_kind: Option<fn(&str) -> Option<backend::ToolKind>>,
 }
 
 impl Provider {
@@ -131,13 +145,25 @@ impl Provider {
         }
     }
 
+    pub fn parse_mode(&self, s: &str) -> Option<backend::Mode> {
+        backend::Mode::parse(s)
+            .or_else(|| self.modes.iter().find(|m| m.wire == s).map(|m| m.mode))
+            .or_else(|| {
+                matches!(self.full, FullMode::Wire(w) if w == s).then_some(backend::Mode::Full)
+            })
+    }
+
+    pub fn parse_tool_kind(&self, raw: &str) -> Option<backend::ToolKind> {
+        self.tool_kind.and_then(|parse| parse(raw))
+    }
+
     pub fn mode(&self, id: &str) -> Option<&'static ModeSpec> {
-        let want = backend::Mode::parse(id)?;
+        let want = self.parse_mode(id)?;
         self.modes.iter().find(|m| m.mode == want)
     }
 
     pub fn wire_mode(&self, id: &str) -> Option<&'static str> {
-        let want = backend::Mode::parse(id)?;
+        let want = self.parse_mode(id)?;
         if let Some(m) = self.modes.iter().find(|m| m.mode == want) {
             return Some(m.wire);
         }
@@ -148,13 +174,8 @@ impl Provider {
     }
 
     pub fn canonical_mode(&self, wire: &str) -> String {
-        if let Some(m) = self.modes.iter().find(|m| m.wire == wire) {
-            return m.mode.as_str().into();
-        }
-        if matches!(self.full, FullMode::Wire(w) if w == wire) {
-            return backend::Mode::Full.as_str().into();
-        }
-        backend::Mode::parse(wire).map_or_else(|| wire.into(), |m| m.as_str().into())
+        self.parse_mode(wire)
+            .map_or_else(|| wire.into(), |m| m.as_str().into())
     }
 
     pub fn untrusted_policy(&self) -> String {
@@ -251,6 +272,8 @@ pub static CLAUDE: Provider = Provider {
         "Until you trust them, sessions here load only your own settings, so the repo's \
          CLAUDE.md and .claude are skipped too.",
     ),
+    usage_tour: None,
+    tool_kind: Some(crate::claude::tool::kind),
 };
 
 pub static CODEX: Provider = Provider {
@@ -298,6 +321,8 @@ pub static CODEX: Provider = Provider {
     name_anchor: None,
     shared_sandbox_tmp: true,
     untrusted_note: None,
+    usage_tour: None,
+    tool_kind: None,
 };
 
 pub static ANTIGRAVITY: Provider = Provider {
@@ -349,10 +374,70 @@ pub static ANTIGRAVITY: Provider = Provider {
     name_anchor: Some("agents.antigravity.name"),
     shared_sandbox_tmp: false,
     untrusted_note: None,
+    usage_tour: Some(UsageTour {
+        id: "antigravity-usage",
+        since: "0.9.3",
+        title: "Antigravity (Gemini) usage",
+        quota_body: "When Antigravity is enabled and signed in, your Gemini 5-hour, weekly, or per-model quota meters appear here in the sidebar alongside Claude.",
+        enable_title: "Enable Antigravity",
+        enable_body: "Turn on Antigravity and sign in to agy here so Detached reads your Gemini usage limits in the sidebar and chat bar.",
+    }),
+    tool_kind: None,
 };
 
 pub static PROVIDERS: [&Provider; 3] = [&CLAUDE, &CODEX, &ANTIGRAVITY];
 pub static QUOTA_PROVIDERS: [&Provider; 3] = [&CLAUDE, &ANTIGRAVITY, &CODEX];
+
+pub(crate) fn parse_tool_kind(raw: &str) -> Option<backend::ToolKind> {
+    PROVIDERS.into_iter().find_map(|p| p.parse_tool_kind(raw))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::{Mode, ToolKind};
+
+    #[test]
+    fn provider_wire_modes_and_tool_kinds_stay_on_providers() {
+        for wire in [
+            "agent",
+            "acceptEdits",
+            "accept-edits",
+            "workspace-write",
+            "default",
+            "read-only",
+            "bypassPermissions",
+            "agent-full-access",
+        ] {
+            assert_eq!(Mode::parse(wire), None, "{wire}");
+        }
+        assert_eq!(CLAUDE.parse_mode("acceptEdits"), Some(Mode::Edits));
+        assert_eq!(CLAUDE.parse_mode("default"), Some(Mode::Ask));
+        assert_eq!(CLAUDE.parse_mode("bypassPermissions"), Some(Mode::Full));
+        assert_eq!(CODEX.parse_mode("agent"), Some(Mode::Auto));
+        assert_eq!(CODEX.parse_mode("workspace-write"), Some(Mode::Edits));
+        assert_eq!(CODEX.parse_mode("read-only"), Some(Mode::Ask));
+        assert_eq!(CODEX.parse_mode("agent-full-access"), Some(Mode::Full));
+        assert_eq!(ANTIGRAVITY.parse_mode("accept-edits"), Some(Mode::Edits));
+        assert_eq!(ANTIGRAVITY.parse_mode("default"), Some(Mode::Ask));
+        assert_eq!(CLAUDE.parse_mode("workspace-write"), None);
+        assert_eq!(CLAUDE.parse_tool_kind("Bash"), Some(ToolKind::Execute));
+        assert_eq!(CODEX.parse_tool_kind("Bash"), None);
+    }
+
+    #[test]
+    fn usage_tour_providers_have_unique_name_anchors() {
+        let mut anchors = Vec::new();
+        for p in PROVIDERS {
+            if p.usage_tour.is_some() {
+                let anchor = p.name_anchor.expect("usage_tour requires name_anchor");
+                assert!(!anchors.contains(&anchor), "duplicate anchor {anchor}");
+                anchors.push(anchor);
+            }
+        }
+        assert!(!anchors.is_empty());
+    }
+}
 
 pub const fn default_provider() -> &'static Provider {
     &CLAUDE

@@ -3,7 +3,6 @@
 use detached_core::sessions::{MAIN, MemberState, Stage, Workset};
 use detached_core::types::{InProgress, RepoStatus};
 use gpui_kit::base::{ObservedElement, TestSupportExt};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, Div, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
@@ -197,7 +196,7 @@ fn chat_row(id: &str, c: chat::SessionChat, active: bool, cx: &App) -> AnyElemen
         .role(Role::ListItem)
         .aria_label(title.clone())
         .aria_description(desc)
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .tooltip(ui::tooltip::for_text(tip))
         .aria_selected(active)
         .gap(space::SM)
         .pl(space::XL)
@@ -425,7 +424,7 @@ fn row_slot(
             .id(SharedString::from(format!("sessions.row.{}.tasks", row.id)))
             .test_support()
             .aria_label(summary.clone())
-            .tooltip(move |window, cx| Tooltip::new(summary.clone()).build(window, cx))
+            .tooltip(ui::tooltip::for_text(summary))
             .flex_none()
             .font_family(mono(cx))
             .text_size(text::label())
@@ -545,7 +544,7 @@ fn row_pressable(
         .role(Role::ListItem)
         .aria_label(row.name.to_owned())
         .aria_description(detail.clone())
-        .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
+        .tooltip(ui::tooltip::for_text(detail))
         .aria_selected(row.selected)
         .rounded(radius::ITEM)
         .when(row.selected, |d| d.bg(t.active_bg))
@@ -682,7 +681,9 @@ fn member_row(
     let sync = status.map(sync_label).unwrap_or_default();
     let changed = status.map_or(0, |s| s.changes.len());
     let detail = match state {
-        MemberState::Ready => status.and_then(|s| s.in_progress.as_ref()).map(operation),
+        MemberState::Ready => status
+            .and_then(|s| s.in_progress.as_ref())
+            .map(InProgress::badge),
         state if state.is_gone() => Some("Worktree removed"),
         state => Some(state.label()),
     };
@@ -785,14 +786,4 @@ fn sync_label(status: &RepoStatus) -> String {
         .map(|(arrow, n)| format!("{arrow}{n}"))
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-fn operation(op: &InProgress) -> &'static str {
-    match op {
-        InProgress::Merge => "MERGING",
-        InProgress::Rebase => "REBASING",
-        InProgress::CherryPick => "CHERRY-PICKING",
-        InProgress::Revert => "REVERTING",
-        InProgress::Bisect => "BISECTING",
-    }
 }

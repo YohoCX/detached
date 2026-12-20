@@ -3,7 +3,6 @@ use std::collections::HashMap;
 use detached_core::sessions::tasks::Task;
 use detached_core::types::{InProgress, RepoInfo};
 use gpui_kit::base::{TestSupportExt, TestTextExt};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
@@ -226,7 +225,7 @@ pub(super) fn compact_block(
         .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
         .tooltip(move |w, cx| {
             let items = repo_tips.clone();
-            Tooltip::element(move |_, cx| {
+            ui::tooltip::element(w, cx, move |_, cx| {
                 let t = theme(cx);
                 div()
                     .flex()
@@ -252,7 +251,6 @@ pub(super) fn compact_block(
                             }))
                     }))
             })
-            .build(w, cx)
         })
         .on_hint_click(|_, w, cx| screens::open_changes(w, cx))
         .when_some(single_repo, |d, (project_repo, member)| {
@@ -307,7 +305,7 @@ pub(super) fn compact_block(
                 .on_context_menu(move |_| repo_context_menu(project_repo.clone(), member.clone()))
                 .tooltip(move |w, cx| {
                     let lines = tip_lines.clone();
-                    Tooltip::element(move |_, cx| {
+                    ui::tooltip::element(w, cx, move |_, cx| {
                         let t = theme(cx);
                         div().flex().flex_col().gap(space::XXS).children(
                             lines.iter().enumerate().map(|(i, line)| {
@@ -323,7 +321,6 @@ pub(super) fn compact_block(
                             }),
                         )
                     })
-                    .build(w, cx)
                 })
                 .on_hint_click(|_, w, cx| screens::open_changes(w, cx))
                 .child(div().flex_none().child(ui::signal_dot(signal, cx)))

@@ -6,11 +6,10 @@ use std::rc::Rc;
 
 use detached_core::api;
 use detached_core::settings;
-use detached_core::types::{InProgress, RepoInfo};
+use detached_core::types::RepoInfo;
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::component::Sizable;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, ClickEvent, Context, Div, Entity, FontWeight, Hsla,
     InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString, Stateful,
@@ -250,16 +249,6 @@ impl<'a> Tree<'a> {
     }
 }
 
-fn badge_text(p: InProgress) -> &'static str {
-    match p {
-        InProgress::Merge => "MERGING",
-        InProgress::Rebase => "REBASING",
-        InProgress::CherryPick => "CHERRY-PICKING",
-        InProgress::Revert => "REVERTING",
-        InProgress::Bisect => "BISECTING",
-    }
-}
-
 pub fn sidebar(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| Sidebar::new(window, cx)).into()
 }
@@ -385,7 +374,7 @@ impl Sidebar {
             .aria_expanded(open)
             .aria_label(folder_name(folder).to_string())
             .aria_description(tip.clone())
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tooltip(ui::tooltip::for_text(tip))
             .on_hint_click(cx.listener(move |this, _, _, cx| this.toggle(key.clone(), cx)))
             .on_context_menu(menu)
             .child(slot().text_color(t.muted).child(chevron(open)))
@@ -431,7 +420,7 @@ impl Sidebar {
             .aria_expanded(open)
             .aria_label(name.to_string())
             .aria_description(tip.clone())
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tooltip(ui::tooltip::for_text(tip))
             .on_hint_click(cx.listener(move |this, _, _, cx| this.toggle(key.clone(), cx)))
             .on_context_menu(move |cx| folder_menu(this.clone(), &menu, open, cx))
             .child(slot().text_color(t.muted).child(chevron(open)))
@@ -564,9 +553,7 @@ impl Sidebar {
             .gap(ui::space::SM)
             .text_size(text::small())
             .text_color(t.muted)
-            .when(!said.is_empty(), |d| {
-                d.tooltip(move |window, cx| Tooltip::new(said.clone()).build(window, cx))
-            })
+            .when(!said.is_empty(), |d| d.tooltip(ui::tooltip::for_text(said)))
             .children(branch)
             .children(
                 st.filter(|s| !s.changes.is_empty())
@@ -622,8 +609,8 @@ impl Sidebar {
             .child(lead)
             .child(name)
             .children(
-                st.and_then(|s| s.in_progress.clone())
-                    .map(|p| ui::badge(badge_text(p), t.warning, cx)),
+                st.and_then(|s| s.in_progress.as_ref())
+                    .map(|p| ui::badge(p.badge(), t.warning, cx)),
             )
             .child(
                 ui::hover_slot(marks, actions, ground(selected, cx))
@@ -769,7 +756,7 @@ fn changed(n: usize, t: &Theme) -> impl IntoElement {
         .text_size(text::label())
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(t.warning)
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .tooltip(ui::tooltip::for_text(tip))
         .child(Icon::Edit.size(theme::control::CHEVRON))
         .child(n.to_string())
 }
@@ -792,7 +779,7 @@ fn failure(message: String, t: &Theme) -> impl IntoElement {
         .aria_label(SharedString::from(message.clone()))
         .flex_none()
         .text_color(t.error)
-        .tooltip(move |window, cx| Tooltip::new(message.clone()).build(window, cx))
+        .tooltip(ui::tooltip::for_text(message))
         .child(Icon::Error.size(theme::control::ICON))
 }
 

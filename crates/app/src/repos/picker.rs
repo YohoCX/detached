@@ -1,7 +1,7 @@
 //! Header repository scope and picker, backed by `Workspace` and `Repo`.
 
 use gpui_kit::base::Popup;
-use gpui_kit::{App, ElementId, SharedString, Window};
+use gpui_kit::{App, Context, ElementId, SharedString, Window};
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
 use ui::{RepoOption, RepoPickerOptions};
@@ -40,6 +40,21 @@ impl RepoScope {
 
     pub fn is_all(&self) -> bool {
         matches!(self, Self::All)
+    }
+}
+
+/// Replaces a view's repo scope when changed, then refreshes and notifies the view.
+pub fn apply_repo_scope<T>(
+    view: &mut T,
+    scope: RepoScope,
+    slot: fn(&mut T) -> &mut RepoScope,
+    follow: fn(&mut T, &mut Context<T>),
+    cx: &mut Context<T>,
+) {
+    if *slot(view) != scope {
+        *slot(view) = scope;
+        follow(view, cx);
+        cx.notify();
     }
 }
 

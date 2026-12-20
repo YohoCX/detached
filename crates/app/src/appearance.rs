@@ -1,13 +1,12 @@
 //! The Appearance page of Settings: the theme, light or dark, and the folder of theme files.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use detached_core::api;
 use detached_core::plugins::{Plugin, State as PluginState};
 use detached_core::settings::{DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE, TEXT_SIZE_STEP};
 use detached_core::state::AppState;
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyView, App, AppContext, BoxShadow, Context, FontWeight, Global, InteractiveElement,
     IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
@@ -80,6 +79,22 @@ pub fn init(cx: &mut App) {
     reload(cx);
 }
 
+fn read_sources(user: &theme::Stamp, plugins: &[PathBuf]) -> Vec<theme::ThemeSource> {
+    detached_core::themes::read_files(user, plugins)
+        .into_iter()
+        .map(|f| theme::ThemeSource {
+            path: f.path,
+            own: f.own,
+            text: f.text,
+        })
+        .collect()
+}
+
+/// Ensures the user's themes folder exists, seeding a starter copy when empty.
+pub fn seed(dir: &Path) -> std::io::Result<()> {
+    detached_core::themes::seed(dir, &theme::default_template())
+}
+
 pub(crate) fn reload(cx: &mut App) {
     let Some(w) = cx.try_global::<Watch>() else {
         return;
@@ -95,7 +110,15 @@ pub(crate) fn reload(cx: &mut App) {
         w.last.clone(),
     );
     let load = blocking::run(cx, move || {
-        theme::scan(&dir, name, themes, seen.as_ref(), last.as_deref())
+        let stamp = detached_core::themes::stamp(&dir);
+        theme::scan(
+            stamp,
+            name,
+            themes,
+            seen.as_ref(),
+            last.as_deref(),
+            read_sources,
+        )
     });
     let task = kernel::spawn(cx, async move |cx| {
         let Some(scanned) = load.await else {
@@ -124,7 +147,9 @@ pub fn previews(core: &AppState) -> Vec<(String, Theme, Theme)> {
     let dir = core.config_dir.join("themes");
     let plugins = detached_core::plugins::list(core, None).unwrap_or_default();
     let paths: Vec<_> = plugin_themes(&plugins).map(|(_, path)| path).collect();
-    theme::previews(&dir, &paths)
+    let user = detached_core::themes::stamp(&dir);
+    let sources = read_sources(&user, &paths);
+    theme::previews(&sources)
 }
 
 fn change_text_size(change: fn(i32) -> i32, cx: &mut App) {
@@ -212,14 +237,13 @@ impl Appearance {
         });
         let ring = BoxShadow::new(px(0.), px(0.), t.selected_ring).spread_radius(px(1.));
         let chosen = name.clone();
-        let tip = name.clone();
         div()
             .id(SharedString::from(format!("settings.theme.{name}")))
             .test_support()
             .role(Role::RadioButton)
             .aria_label(name.clone())
             .aria_toggled(on.into())
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tooltip(ui::tooltip::for_text(name.clone()))
             .flex()
             .flex_col()
             .gap(space::MD)
@@ -337,7 +361,7 @@ impl Render for Appearance {
             move |_, _, cx| {
                 let dir = dir.clone();
                 let opened = blocking::run(cx, move || {
-                    theme::seed(&dir)?;
+                    seed(&dir)?;
                     api::open_folder(&dir.to_string_lossy())
                 });
                 kernel::spawn(cx, async move |cx| {

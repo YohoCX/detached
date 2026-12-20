@@ -2,7 +2,6 @@
 
 use detached_core::skills::{Skills, Source};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyView, App, AppContext, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
@@ -207,9 +206,7 @@ impl Render for Page {
                     .id(SharedString::from(row_id))
                     .test_support()
                     .aria_label(aria)
-                    .when(!tip.is_empty(), |r| {
-                        r.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    })
+                    .when(!tip.is_empty(), |r| r.tooltip(ui::tooltip::for_text(tip)))
                     .children(state.map(|(word, _, tone)| ui::page::state(word, tone, cx)));
                 if s.error.is_none() && s.trusted && (s.overridden.is_none() || s.disabled) {
                     let toggle_id = match &s.plugin {

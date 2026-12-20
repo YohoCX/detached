@@ -10,7 +10,6 @@ use detached_remote::{EndpointAddr, Forward, PathKind};
 use futures::future::{Either, select};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, ClipboardItem, Context, Empty, Entity, Focusable,
     FontWeight, Global, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
@@ -742,9 +741,7 @@ impl Render for ForwardsPill {
             .text_size(text::label())
             .font_weight(FontWeight::MEDIUM)
             .text_color(if offline { t.wait } else { t.fg })
-            .when(!open, |b| {
-                b.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            })
+            .when(!open, |b| b.tooltip(ui::tooltip::for_text(tip)))
             .on_hint_click(|_, window, cx| open_from_pill(window, cx))
             .when(offline, |d| d.child(ui::signal_dot(Signal::Wait, cx)))
             .child(label)

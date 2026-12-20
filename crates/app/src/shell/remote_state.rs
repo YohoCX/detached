@@ -1,7 +1,6 @@
 //! Thin connecting/reconnecting banner and in-window down/revoked/mismatch states.
 
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
     SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, relative,
@@ -9,6 +8,7 @@ use gpui_kit::{
 use kernel::remote::devices::Access;
 use kernel::remote::{LinkState, Version};
 
+use crate::remote::pair::section_label;
 use crate::remote::{self, HostView};
 use ui::key_hints::HintClick;
 use ui::theme::{mono, segment};
@@ -89,7 +89,7 @@ pub(super) fn link_banner(host: &HostView, cx: &App) -> Option<AnyElement> {
             .id("shell.linkBanner")
             .test_support()
             .aria_label(summary.clone())
-            .tooltip(move |window, cx| Tooltip::new(summary.clone()).build(window, cx))
+            .tooltip(ui::tooltip::for_text(summary))
             .flex()
             .flex_none()
             .items_center()
@@ -613,14 +613,6 @@ fn state_heading(title: impl Into<SharedString>, cx: &App) -> Div {
                 .text_color(t.fg)
                 .child(title.into()),
         )
-}
-
-fn section_label(label: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .text_size(text::label())
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme(cx).muted)
-        .child(label.into())
 }
 
 fn fingerprint_row(id: &'static str, words: &[String; 4], cx: &App) -> impl IntoElement {

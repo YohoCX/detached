@@ -7,7 +7,7 @@ use detached_core::error::{Error, Result};
 use gpui::{App, Task};
 use serde::{Deserialize, Serialize};
 
-use super::{Call, Reply, Scope, ScopeId, invalid};
+use super::{Call, Reply, Scope, ScopeId, invalid, written};
 use crate::council::{Rounds, live};
 use crate::workspace::Workspace;
 
@@ -68,13 +68,6 @@ impl Scope {
         action: CouncilAction,
     ) -> Task<Result<()>> {
         self.edit(cx, Call::CouncilAction { run, action }, written)
-    }
-}
-
-fn written(reply: Reply) -> Result<()> {
-    match reply {
-        Reply::Written => Ok(()),
-        _ => Err(invalid()),
     }
 }
 

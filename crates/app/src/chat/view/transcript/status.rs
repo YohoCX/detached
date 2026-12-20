@@ -3,7 +3,6 @@ use std::path::Path;
 use detached_core::backend::{Model, Past, Piece, TurnConfig, effort_label};
 use detached_core::run_record::TurnRecord;
 use gpui_kit::base::{ObservedElement, TestSupportExt, TestTextExt};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, Div, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
@@ -355,7 +354,7 @@ impl ChatView {
                     .aria_description(tip)
                     .min_w_0()
                     .truncate()
-                    .tooltip(move |window, cx| Tooltip::new(label_tip.clone()).build(window, cx))
+                    .tooltip(ui::tooltip::for_text(label_tip))
                     .child(label),
             )
             .children(copy)

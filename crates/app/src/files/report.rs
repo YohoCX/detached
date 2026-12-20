@@ -1,11 +1,9 @@
 //! Saves a host's report locally after the owner chooses a folder.
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 use detached_core::error::{Error, Result};
-use detached_core::report::{Manifest, Source};
+use detached_core::report::{self, Source};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     App, AppContext, AsyncWindowContext, Context, InteractiveElement, IntoElement, ParentElement,
@@ -15,7 +13,6 @@ use gpui_kit::{
 use kernel::blocking;
 use kernel::calls::Scope;
 use kernel::workspace::Workspace;
-use tempfile::{TempDir, TempPath};
 
 use ui::overlay::{Kind, Layer};
 use ui::page::{button, muted, primary};
@@ -179,11 +176,7 @@ async fn transfer(
     let stage = cx
         .update(|_, cx| {
             let folder = folder.clone();
-            blocking::run(cx, move || {
-                tempfile::Builder::new()
-                    .prefix(".detached-report-")
-                    .tempdir_in(folder)
-            })
+            blocking::run(cx, move || report::stage_in(&folder))
         })
         .map_err(|_| Error::Cancelled)?
         .await?;
@@ -194,16 +187,7 @@ async fn transfer(
         let path = stage.path().join(&part.path);
         cx.update(|_, cx| {
             let path = path.clone();
-            blocking::run(cx, move || {
-                if let Some(parent) = path.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(path)
-                    .map(drop)
-            })
+            blocking::run(cx, move || report::create_staged_part(&path))
         })
         .map_err(|_| Error::Cancelled)?
         .await?;
@@ -222,12 +206,7 @@ async fn transfer(
             }
             cx.update(|_, cx| {
                 let path = path.clone();
-                blocking::run(cx, move || {
-                    OpenOptions::new()
-                        .append(true)
-                        .open(path)?
-                        .write_all(&chunk)
-                })
+                blocking::run(cx, move || report::append_staged_part(&path, &chunk))
             })
             .map_err(|_| Error::Cancelled)?
             .await?;
@@ -245,61 +224,9 @@ async fn transfer(
             "The report changed during transfer. Try again to save the current version.".into(),
         ));
     }
-    cx.update(|_, cx| blocking::run(cx, move || publish(stage, &folder, &manifest)))
+    cx.update(|_, cx| blocking::run(cx, move || report::publish(stage, &folder, &manifest)))
         .map_err(|_| Error::Cancelled)?
         .await
-}
-
-fn publish(stage: TempDir, folder: &Path, manifest: &Manifest) -> Result<PathBuf> {
-    let name = Path::new(&manifest.name);
-    let stem = name
-        .file_stem()
-        .and_then(|part| part.to_str())
-        .unwrap_or("Report");
-    let ext = name
-        .extension()
-        .and_then(|part| part.to_str())
-        .unwrap_or("html");
-    let single = manifest.parts.len() == 1;
-    let mut file = if single {
-        Some(TempPath::try_from_path(stage.path().join(name))?)
-    } else {
-        None
-    };
-    for version in 1..=1000 {
-        let candidate = if version == 1 {
-            stem.to_string()
-        } else {
-            format!("{stem} ({version})")
-        };
-        if let Some(staged) = file.take() {
-            let target = folder.join(format!("{candidate}.{ext}"));
-            match staged.persist_noclobber(&target) {
-                Ok(()) => return Ok(target),
-                Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    file = Some(e.path)
-                }
-                Err(e) => return Err(e.error.into()),
-            }
-        } else {
-            let reservation = folder.join(candidate);
-            match fs::create_dir(&reservation) {
-                Ok(()) => {
-                    let target = reservation.join("Report");
-                    if let Err(error) = fs::rename(stage.path(), &target) {
-                        let _ = fs::remove_dir(&reservation);
-                        return Err(error.into());
-                    }
-                    return Ok(target.join(name));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
-    }
-    Err(Error::Other(
-        "Too many copies use this name. Pick another folder.".into(),
-    ))
 }
 
 impl Render for Sheet {

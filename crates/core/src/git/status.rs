@@ -92,6 +92,18 @@ pub fn status(env: &Env, repo: &Path) -> Result<RepoStatus> {
     Ok(st)
 }
 
+impl InProgress {
+    pub const fn badge(&self) -> &'static str {
+        match self {
+            Self::Merge => "MERGING",
+            Self::Rebase => "REBASING",
+            Self::CherryPick => "CHERRY-PICKING",
+            Self::Revert => "REVERTING",
+            Self::Bisect => "BISECTING",
+        }
+    }
+}
+
 fn parse_status(text: &str) -> RepoStatus {
     let mut st = RepoStatus {
         branch: None,
@@ -249,6 +261,11 @@ mod tests {
 
         let st = status(&env, &work).unwrap();
         assert_eq!(st.in_progress, Some(InProgress::Merge));
+        assert_eq!(InProgress::Merge.badge(), "MERGING");
+        assert_eq!(InProgress::Rebase.badge(), "REBASING");
+        assert_eq!(InProgress::CherryPick.badge(), "CHERRY-PICKING");
+        assert_eq!(InProgress::Revert.badge(), "REVERTING");
+        assert_eq!(InProgress::Bisect.badge(), "BISECTING");
         let c = &st.changes[0];
         assert_eq!(
             (c.path.as_str(), c.index, c.worktree, c.conflicted),

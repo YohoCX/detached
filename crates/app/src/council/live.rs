@@ -10,7 +10,6 @@ use detached_core::council::mode::Stage;
 use detached_core::council::record::State;
 use detached_core::council::run::Start;
 use gpui_kit::base::{TestSupportExt, TestTextExt};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Entity, FontWeight, InteractiveElement, IntoElement,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Task, WeakEntity, Window, div,
@@ -285,7 +284,7 @@ pub(super) fn participants(council: &Entity<Council>, cx: &App) -> AnyElement {
             .px(space::MD)
             .bg(t.header_bg)
             .rounded(theme::radius::ITEM)
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tooltip(ui::tooltip::for_text(tip))
             .child(ui::dot(color))
             .child(
                 div()
@@ -495,7 +494,7 @@ pub fn status(cx: &App) -> Vec<AnyElement> {
                 .id(("status.council", i))
                 .test_support()
                 .aria_label(label)
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .tooltip(ui::tooltip::for_text(tip))
                 .flex()
                 .min_w_0()
                 .overflow_hidden()

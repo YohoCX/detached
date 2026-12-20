@@ -9,7 +9,6 @@ use detached_core::tracker::{
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Render, Role, SharedString,
@@ -1057,7 +1056,7 @@ impl JiraView {
                 div().ml_auto().child(
                     ui::icon_button("jira.refresh", Icon::Refresh, cx)
                         .test_support()
-                        .tooltip(|w, cx| Tooltip::new("Refresh").build(w, cx))
+                        .tooltip(ui::tooltip::for_text("Refresh"))
                         .on_hint_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                 ),
             )
@@ -1153,7 +1152,7 @@ impl JiraView {
                         .child(
                             ui::icon_button("jira.board.detail.close", Icon::Close, cx)
                                 .test_support()
-                                .tooltip(|w, cx| Tooltip::new("Close detail").build(w, cx))
+                                .tooltip(ui::tooltip::for_text("Close detail"))
                                 .on_hint_click(cx.listener(|this, _, w, cx| {
                                     this.board.detail_open = false;
                                     this.board.focus.focus(w, cx);
@@ -1491,7 +1490,7 @@ impl JiraView {
                                         cx,
                                     )
                                     .ml_auto()
-                                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx)),
+                                    .tooltip(ui::tooltip::for_text(tip)),
                                 )
                             }),
                     )

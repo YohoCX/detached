@@ -8,7 +8,6 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::input::{Enter, InputState};
 use gpui_kit::component::select::{SelectEvent, SelectState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
     Global, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
@@ -924,7 +923,7 @@ impl Model {
                         .id("state")
                         .test_support()
                         .aria_label(full)
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .tooltip(ui::tooltip::for_text(tip))
                 },
             ));
             let verify = button(
@@ -1065,7 +1064,7 @@ impl Model {
                             .id("state")
                             .test_support()
                             .aria_label(full)
-                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                            .tooltip(ui::tooltip::for_text(tip))
                     },
                 ));
                 let verify = button(

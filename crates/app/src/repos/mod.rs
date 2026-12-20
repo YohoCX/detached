@@ -12,7 +12,6 @@ mod sync;
 
 use std::collections::HashMap;
 
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, AppContext, Div, Entity, FontWeight, Global, InteractiveElement, ParentElement,
     PathPromptOptions, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
@@ -466,9 +465,7 @@ fn widget(
         .aria_description(title)
         .when(open, |b| b.bg(t.selected_inactive))
         // The tooltip would cover the open popup.
-        .when(!open, |b| {
-            b.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        })
+        .when(!open, |b| b.tooltip(ui::tooltip::for_text(tip)))
 }
 
 /// A widget's muted chevron.

@@ -1,7 +1,6 @@
 //! The status bar: the message, then at the right the running ops and an offered update.
 
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
     PromptLevel, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
@@ -66,10 +65,7 @@ impl Render for StatusBar {
                 .flex_1()
                 .truncate()
                 .text_color(if error { t.error } else { t.muted })
-                .tooltip({
-                    let full = full.clone();
-                    move |window, cx| Tooltip::new(full.clone()).build(window, cx)
-                })
+                .tooltip(ui::tooltip::for_text(full.clone()))
                 .child(m.text.clone())
                 .when(error, |b| {
                     b.role(Role::Button)
@@ -153,7 +149,7 @@ impl Render for StatusBar {
                 .max_w(theme::status::op_max())
                 .overflow_hidden()
                 .text_color(t.fg)
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .tooltip(ui::tooltip::for_text(tip))
                 .child(ui::spinner(t.accent))
                 .child(
                     div()
@@ -184,7 +180,7 @@ impl Render for StatusBar {
                         .h(px(16.))
                         .min_w(px(16.))
                         .px(space::XXS)
-                        .tooltip(|window, cx| Tooltip::new("Cancel").build(window, cx))
+                        .tooltip(ui::tooltip::for_text("Cancel"))
                         .on_hint_click(move |_, _, cx| {
                             if let Some((scope, boot)) = &target {
                                 let done = Activity::cancel_host_op(scope, boot, id, cx);
@@ -224,7 +220,7 @@ impl Render for StatusBar {
                 .whitespace_nowrap()
                 .font_family(theme::mono(cx))
                 .text_color(t.muted)
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .tooltip(ui::tooltip::for_text(tip))
                 .child(label)
         });
         let councils = crate::council::live::status(cx);
@@ -330,7 +326,7 @@ fn update(cx: &App) -> Option<impl IntoElement + use<>> {
             .role(Role::Button)
             .aria_label(label.clone())
             .aria_description("Open updates")
-            .tooltip(|window, cx| Tooltip::new("Open updates").build(window, cx))
+            .tooltip(ui::tooltip::for_text("Open updates"))
             .tab_index(0)
             .text_color(t.accent)
             .font_weight(FontWeight::SEMIBOLD)

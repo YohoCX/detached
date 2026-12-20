@@ -5,7 +5,6 @@ use detached_core::processes::gate::Status;
 use detached_core::sessions::ComparisonBase;
 use detached_core::sessions::acceptance::{Action, Merge, Outcome, Row};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
@@ -99,7 +98,7 @@ pub(super) fn columns(row: &Row, i: usize, display: &RowDisplay<'_>, cx: &App) -
                 .min_w_0()
                 .truncate()
                 .font_weight(FontWeight::SEMIBOLD)
-                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                .tooltip(ui::tooltip::for_text(tip))
                 .child(repo_name),
         )
         .child(base_cell(row, i, cx))
@@ -158,7 +157,7 @@ fn base_cell(row: &Row, i: usize, cx: &App) -> AnyElement {
                 .gap(space::XS)
                 .font_family(mono(cx))
                 .text_size(text::small())
-                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                .tooltip(ui::tooltip::for_text(tip))
                 .child(div().min_w_0().truncate().child(reference.clone()))
                 .child(div().flex_none().child(format!("@ {sha}")))
                 .into_any_element()

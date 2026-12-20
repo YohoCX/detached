@@ -1036,23 +1036,13 @@ fn pair(v: &Value, bases: &BTreeMap<String, Value>) -> Result<(Theme, Theme), St
 }
 
 /// When each user theme file last changed.
-type Stamp = Vec<(PathBuf, Option<SystemTime>, u64)>;
+pub type Stamp = Vec<(PathBuf, Option<SystemTime>, u64)>;
 
-fn stamp(dir: &Path) -> Stamp {
-    let mut files: Stamp = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "json"))
-        .map(|p| {
-            let m = p.metadata().ok();
-            let len = m.as_ref().map_or(0, |m| m.len());
-            (p, m.and_then(|m| m.modified().ok()), len)
-        })
-        .collect();
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    files
+/// A theme file read off the UI thread.
+pub struct ThemeSource {
+    pub path: PathBuf,
+    pub own: bool,
+    pub text: Result<String, String>,
 }
 
 struct Loaded {
@@ -1069,21 +1059,14 @@ type Found = Result<Loaded, String>;
 
 /// Every theme's name, bundled ones first, and theme `name` with its file or why it can't be had.
 /// `last` is the file it came from before: if that no longer parses, that is why.
-fn find(
-    user: &Stamp,
-    name: &str,
-    last: Option<&Path>,
-    plugins: &[PathBuf],
-) -> (Vec<String>, Found) {
+fn find(sources: &[ThemeSource], name: &str, last: Option<&Path>) -> (Vec<String>, Found) {
     let bases = bundled();
     let mut names = bundled_names().to_vec();
     let mut found = bases.get(name).map(|v| (name.to_string(), v.clone(), None));
     let mut broken = None;
-    let paths = plugins
-        .iter()
-        .map(|p| (p, false))
-        .chain(user.iter().map(|(p, ..)| (p, true)));
-    for (path, own_file) in paths {
+    for source in sources {
+        let path = &source.path;
+        let own_file = source.own;
         let stem = path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -1097,9 +1080,11 @@ fn find(
         } else {
             path.display().to_string()
         };
-        let parsed = std::fs::read_to_string(path)
-            .map_err(|e| e.to_string())
-            .and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string()));
+        let parsed = source
+            .text
+            .as_deref()
+            .map_err(String::clone)
+            .and_then(|t| serde_json::from_str::<Value>(t).map_err(|e| e.to_string()));
         match parsed {
             Ok(v) => {
                 let own = v["name"].as_str().map_or(stem, String::from);
@@ -1220,24 +1205,26 @@ pub fn ready(cx: &App) -> bool {
     cx.try_global::<Active>().is_none_or(|a| a.ready)
 }
 
-/// Scans `dir` and plugin theme files; returns `None` when nothing changed since `seen`.
+/// Parses changed theme files supplied by `read`; returns `None` when nothing changed since `seen`.
 pub fn scan(
-    dir: &Path,
+    stamp: Stamp,
     name: String,
     themes: Vec<(String, PathBuf)>,
     seen: Option<&Seen>,
     last: Option<&Path>,
+    read: impl FnOnce(&Stamp, &[PathBuf]) -> Vec<ThemeSource>,
 ) -> Option<Scanned> {
     let now = Seen {
         name: name.clone(),
-        stamp: stamp(dir),
+        stamp,
         themes,
     };
     if seen == Some(&now) {
         return None;
     }
     let files: Vec<_> = now.themes.iter().map(|(_, path)| path.clone()).collect();
-    let (names, found) = find(&now.stamp, &now.name, last, &files);
+    let sources = read(&now.stamp, &files);
+    let (names, found) = find(&sources, &now.name, last);
     Some(Scanned {
         name,
         seen: now,
@@ -1326,18 +1313,13 @@ pub fn clear_preview(cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Makes the user's themes folder, with a copy of the default to edit when it has none.
-pub fn seed(dir: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    if stamp(dir).is_empty() {
-        let mine = BUNDLED[0].replacen(
-            &format!("\"name\": \"{DEFAULT}\""),
-            &format!("\"name\": \"My theme\",\n  \"extends\": \"{DEFAULT}\""),
-            1,
-        );
-        std::fs::write(dir.join("my-theme.json"), mine)?;
-    }
-    Ok(())
+/// Starter `my-theme.json` content extending the default theme.
+pub fn default_template() -> String {
+    BUNDLED[0].replacen(
+        &format!("\"name\": \"{DEFAULT}\""),
+        &format!("\"name\": \"My theme\",\n  \"extends\": \"{DEFAULT}\""),
+        1,
+    )
 }
 
 /// Every theme by name and the one in use.
@@ -1348,16 +1330,10 @@ pub fn names(cx: &App) -> (Vec<String>, String) {
     }
 }
 
-/// Every theme that loads from `dir` and `plugin_paths`, by name, with its light and dark tokens.
-pub fn previews(dir: &Path, plugin_paths: &[PathBuf]) -> Vec<(String, Theme, Theme)> {
-    let user = stamp(dir);
-    let (names, _) = find(&user, DEFAULT, None, plugin_paths);
-    let load = |n: String| {
-        find(&user, &n, None, plugin_paths)
-            .1
-            .ok()
-            .map(|l| (n, l.light, l.dark))
-    };
+/// Every theme that loads from `sources`, by name, with its light and dark tokens.
+pub fn previews(sources: &[ThemeSource]) -> Vec<(String, Theme, Theme)> {
+    let (names, _) = find(sources, DEFAULT, None);
+    let load = |n: String| find(sources, &n, None).1.ok().map(|l| (n, l.light, l.dark));
     names.into_iter().filter_map(load).collect()
 }
 

@@ -3,7 +3,6 @@
 use detached_core::sessions::Workset;
 use detached_core::sessions::acceptance::{Action, Row};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Role, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
@@ -235,7 +234,7 @@ pub(super) fn availability_bar(
         .min_w_0()
         .overflow_hidden()
         .text_size(text::small())
-        .tooltip(move |w, cx| Tooltip::new(avail_tip.clone()).build(w, cx))
+        .tooltip(ui::tooltip::for_text(avail_tip))
         .child(div().min_w_0().truncate().child(availability))
         .when(show_refreshing, |d| {
             d.child(
@@ -346,9 +345,7 @@ fn right_actions(
                     .role(Role::Button)
                     .aria_label(merge_aria)
                     .gap(space::SM)
-                    .when_some(tip, |b, tip| {
-                        b.tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
-                    })
+                    .when_some(tip, |b, tip| b.tooltip(ui::tooltip::for_text(tip)))
                     .when(!chord.is_empty(), |b| {
                         b.child(
                             ui::kbd(chord.clone(), cx)

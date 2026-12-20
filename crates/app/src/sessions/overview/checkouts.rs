@@ -3,7 +3,6 @@ use std::collections::HashSet;
 use detached_core::sessions::MAIN;
 use detached_core::types::{InProgress, RepoInfo, RepoStatus};
 use gpui_kit::base::{ElementExt, ObservedElement, TestSupportExt, TestTextExt};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, Context, Div, ElementId, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, ParentElement, PromptLevel, Role, SharedString, Stateful,
@@ -375,7 +374,7 @@ impl Overview {
             .test_support()
             .aria_label(info.name.clone())
             .gap(GAP / 2.)
-            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+            .tooltip(ui::tooltip::for_text(tip))
             .when(!changes.is_empty(), |b| {
                 b.role(Role::Button)
                     .aria_description("Changed files")
@@ -665,7 +664,7 @@ fn ref_line(id: impl Into<ElementId>, label: String) -> ObservedElement<Stateful
     line(id, label.clone())
         .min_w_0()
         .truncate()
-        .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
+        .tooltip(ui::tooltip::for_text(label))
 }
 
 fn button(el: Stateful<Div>, label: &'static str) -> ObservedElement<Stateful<Div>> {

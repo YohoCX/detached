@@ -12,7 +12,6 @@ use detached_core::git::files::TreeSettings;
 use detached_core::sessions::MemberState;
 use detached_core::types::{FileChange, FileEntry};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Render, Role, ScrollStrategy, SharedString,
@@ -985,9 +984,7 @@ impl Tree {
                 .iter()
                 .any(|r| Repo::get(cx, &r.path).is_some_and(|r| r.tree_ref.is_some()));
         let nest = ui_state::get("tree.nesting", cx).unwrap_or(true);
-        let tip = |tip: &'static str| {
-            move |window: &mut Window, cx: &mut App| Tooltip::new(tip).build(window, cx)
-        };
+        let tip = |tip: &'static str| ui::tooltip::for_text(tip);
         let mode_entity = cx.entity();
         let mode = |index, id, label, icon, value, count, action| {
             let entity = mode_entity.clone();
@@ -1287,7 +1284,7 @@ impl Tree {
                     .pl(space::MD + space::LG)
                     .pr(space::MD)
                     .gap(space::SM)
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .tooltip(ui::tooltip::for_text(tip))
                     .child(
                         ui::status(status, cx)
                             .id("tree.changeStatus")
@@ -1329,7 +1326,7 @@ impl Tree {
                     .role(Role::TreeItem)
                     .aria_label(name.clone())
                     .aria_description(detail.clone())
-                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                    .tooltip(ui::tooltip::for_text(tip))
                     .w_full()
                     .min_w_0()
                     .aria_selected(on)
@@ -1492,7 +1489,7 @@ impl Tree {
             .pl(space::MD + space::LG * r.depth)
             .pr(space::MD)
             .whitespace_nowrap()
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tooltip(ui::tooltip::for_text(tip))
             .on_hint_click(cx.listener(move |this, e: &gpui_kit::ClickEvent, w, cx| {
                 if e.modifiers().alt && expand.is_none() && !path.is_empty() {
                     let loc = Location {
@@ -1554,7 +1551,7 @@ impl Tree {
                         .flex()
                         .flex_none()
                         .text_color(t.muted)
-                        .tooltip(|window, cx| Tooltip::new(NOT_INDEXED).build(window, cx))
+                        .tooltip(ui::tooltip::for_text(NOT_INDEXED))
                         .child(Icon::EyeOff.size(SMALL_ICON)),
                 )
             });

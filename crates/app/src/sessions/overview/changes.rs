@@ -628,7 +628,7 @@ impl WorkingChanges {
     ) -> Option<impl IntoElement + use<>> {
         let t = theme(cx);
         let sync = sync_line(status);
-        let op = status.in_progress.as_ref().map(operation);
+        let op = status.in_progress.as_ref().map(InProgress::badge);
         (branch.is_some() || sync.is_some() || op.is_some()).then(|| {
             div()
                 .flex()
@@ -692,16 +692,6 @@ pub(super) fn status_code(st: Status) -> &'static str {
         Status::Renamed => "R",
         Status::Untracked => "?",
         Status::Conflict => "U",
-    }
-}
-
-fn operation(op: &InProgress) -> &'static str {
-    match op {
-        InProgress::Merge => "MERGING",
-        InProgress::Rebase => "REBASING",
-        InProgress::CherryPick => "CHERRY-PICKING",
-        InProgress::Revert => "REVERTING",
-        InProgress::Bisect => "BISECTING",
     }
 }
 

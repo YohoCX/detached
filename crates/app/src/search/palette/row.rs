@@ -3,7 +3,6 @@
 use std::path::{Component, Path, PathBuf};
 
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, BoxShadow, Context, Div, FontWeight, InteractiveElement, IntoElement,
     MouseMoveEvent, ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement,
@@ -105,7 +104,7 @@ fn action_row(
 ) -> Stateful<Div> {
     let t = theme(cx);
     base.when_some(off_reason, |d, reason| {
-        d.tooltip(move |w, cx| Tooltip::new(reason).build(w, cx))
+        d.tooltip(ui::tooltip::for_text(reason))
     })
     .child(div().flex_none().w(px(14.)))
     .child(

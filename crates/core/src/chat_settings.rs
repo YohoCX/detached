@@ -56,12 +56,11 @@ pub struct Choices {
 impl Preset {
     pub fn read(settings: &Settings) -> Self {
         let mut preset: Self = settings.block(BLOCK).unwrap_or_default();
-        for choices in preset.providers.values_mut() {
-            if let Some(mode) = choices
-                .mode
-                .as_deref()
-                .and_then(crate::backend::Mode::parse)
-            {
+        for (id, choices) in &mut preset.providers {
+            let provider = crate::adapters::PROVIDERS.into_iter().find(|p| p.id == id);
+            if let Some(mode) = choices.mode.as_deref().and_then(|raw| {
+                provider.map_or_else(|| crate::backend::Mode::parse(raw), |p| p.parse_mode(raw))
+            }) {
                 choices.mode = Some(mode.as_str().into());
             }
         }
@@ -342,5 +341,27 @@ mod tests {
         let preset = Preset::read(&Settings::load(&sb.state.config_dir));
         assert!(preset.efforts("codex").is_empty());
         assert_eq!(preset.providers["codex"].account, Some(account));
+    }
+
+    #[test]
+    fn reading_chat_preferences_migrates_legacy_provider_wire_modes() {
+        let sb = Sandbox::new();
+        sb.state
+            .set_block(
+                BLOCK,
+                json!({"providers": {
+                    "claude": {"mode": "acceptEdits"},
+                    "codex": {"mode": "workspace-write"},
+                    "antigravity": {"mode": "accept-edits"}
+                }}),
+            )
+            .unwrap();
+        let preset = Preset::read(&Settings::load(&sb.state.config_dir));
+        assert_eq!(preset.providers["claude"].mode.as_deref(), Some("edits"));
+        assert_eq!(preset.providers["codex"].mode.as_deref(), Some("edits"));
+        assert_eq!(
+            preset.providers["antigravity"].mode.as_deref(),
+            Some("edits")
+        );
     }
 }

@@ -4,7 +4,6 @@ use detached_core::adapters::RepoTrust;
 use detached_core::backend::Question;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Pixels, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
@@ -317,7 +316,7 @@ impl ChatView {
             .text_color(t.muted)
             .cursor_pointer()
             .hover(|s| s.text_color(t.fg))
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tooltip(ui::tooltip::for_text(tip))
             .on_hint_click(move |_, _, cx| {
                 me.update(cx, |this, cx| {
                     this.trust_details_open = !this.trust_details_open;

@@ -8,7 +8,7 @@ use detached_core::council::record::{Disposition, End, Gate, Of, State};
 use detached_core::council::track::{self, Fate, Track};
 use detached_core::council::{Finding, Participant, Run};
 use gpui_kit::component::input::{Enter, Escape, InputState};
-use gpui_kit::{AnyElement, ClipboardItem, FocusHandle, component::tooltip::Tooltip};
+use gpui_kit::{AnyElement, ClipboardItem, FocusHandle};
 use kernel::calls::{CouncilAction, CouncilRef, Scope};
 use kernel::council::live;
 use render::{Markdown, MarkdownMode};
@@ -682,7 +682,7 @@ impl RunView {
                 .bg(t.selected_inactive)
                 .font_family(theme::mono(cx))
                 .text_size(text::small())
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .tooltip(ui::tooltip::for_text(tip))
                 .child(text)
         };
         let title_tip = SharedString::from(title.clone());
@@ -739,9 +739,7 @@ impl RunView {
                                     .truncate()
                                     .text_size(text::title())
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(title_tip.clone()).build(window, cx)
-                                    })
+                                    .tooltip(ui::tooltip::for_text(title_tip))
                                     .child(title),
                             )
                             .children(chips.map(|s| {
@@ -794,7 +792,7 @@ impl RunView {
                                 .flex_none()
                                 .aria_label(reported_text.clone())
                                 .aria_description(reported_tip)
-                                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                                .tooltip(ui::tooltip::for_text(tip))
                                 .child(reported_text),
                         )
                     }),
@@ -905,7 +903,7 @@ impl Render for RunView {
                                     .id(("council.participant", i))
                                     .test_support()
                                     .aria_label(label)
-                                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                                    .tooltip(ui::tooltip::for_text(tip))
                                     .min_w_0()
                                     .max_w_full()
                                     .h(theme::segment::height())

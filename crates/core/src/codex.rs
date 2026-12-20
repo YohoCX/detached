@@ -191,6 +191,20 @@ fn connect(
     Ok((client, version.to_string(), gradle))
 }
 
+fn parse_mode(raw: &str, kind: Kind) -> Option<Mode> {
+    CODEX
+        .parse_mode(raw)
+        .filter(|m| *m != Mode::Plan && (kind == Kind::Chat || *m == Mode::Ask))
+}
+
+fn start_mode(spec: &Spec) -> Result<Mode> {
+    match spec.kind {
+        Kind::Chat => parse_mode(&spec.mode, spec.kind)
+            .ok_or_else(|| Error::Other(format!("Codex offers no mode {}.", spec.mode))),
+        Kind::Verifier | Kind::Untrusted | Kind::Draft => Ok(Mode::Ask),
+    }
+}
+
 fn start(
     core: &AppState,
     spec: &Spec,
@@ -212,12 +226,7 @@ fn start(
         return Err(Error::Other("Codex needs a UTF-8 workspace path.".into()));
     }
     let deadline = deadline(spec);
-    let mode = match spec.kind {
-        Kind::Chat => Mode::parse(&spec.mode)
-            .filter(|mode| *mode != Mode::Plan)
-            .ok_or_else(|| Error::Other(format!("Codex offers no mode {}.", spec.mode)))?,
-        Kind::Verifier | Kind::Untrusted | Kind::Draft => Mode::Ask,
-    };
+    let mode = start_mode(spec)?;
     if spec.kind == Kind::Untrusted {
         let sandbox = spec
             .sandbox
