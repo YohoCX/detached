@@ -194,22 +194,20 @@ fn chat_deltas_do_not_wake_chats_global_while_summary_changes_do(cx: &mut TestAp
         (ui_sub, host_sub, chat)
     });
     cx.run_until_parked();
-    // Boot's own jobs may still wake both; count from here.
+    // Observers run inside `update`: counting before parking keeps boot's late jobs out.
     let (ui, host) = (ui_wakes.get(), host_wakes.get());
 
     // Unchanged summary (like a streaming text delta) wakes host projection, not UI Chats.
     chat.update(cx, |_, cx| cx.notify());
-    cx.run_until_parked();
     assert_eq!(ui_wakes.get(), ui);
     assert!(host_wakes.get() > host);
-    let host = host_wakes.get();
+    let (ui, host) = (ui_wakes.get(), host_wakes.get());
 
     // A summary change (topic/title) wakes both.
     chat.update(cx, |c, cx| {
         c.topic = Some("First prompt".into());
         cx.notify();
     });
-    cx.run_until_parked();
     assert!(ui_wakes.get() > ui);
     assert!(host_wakes.get() > host);
 }
