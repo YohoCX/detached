@@ -223,7 +223,7 @@ fn write_script(path: &Path, body: &str) -> io::Result<()> {
 #[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     use super::*;
 
@@ -236,17 +236,26 @@ mod tests {
         b
     }
 
+    fn fake_shell(dir: &Path, name: &str) -> PathBuf {
+        let path = dir.join(name);
+        fs::File::create(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
     #[test]
     fn only_interactive_zsh_bash_or_fish_is_integrated() {
-        for (shell_path, expected) in [
-            ("/bin/zsh", Some(Shell::Zsh)),
-            ("/bin/bash", Some(Shell::Bash { login: true })),
-            ("/opt/homebrew/bin/fish", Some(Shell::Fish)),
-            ("/bin/sh", None),
+        let dir = tempfile::tempdir().unwrap();
+        for (name, expected) in [
+            ("zsh", Some(Shell::Zsh)),
+            ("bash", Some(Shell::Bash { login: true })),
+            ("fish", Some(Shell::Fish)),
+            ("sh", None),
         ] {
+            let shell_path = fake_shell(dir.path(), name);
             let mut default = CommandBuilder::new_default_prog();
-            default.env("SHELL", shell_path);
-            assert_eq!(integrated_shell(&default), expected, "{shell_path}");
+            default.env("SHELL", &shell_path);
+            assert_eq!(integrated_shell(&default), expected, "{name}");
         }
 
         for (args, expected) in [
@@ -293,18 +302,19 @@ mod tests {
         );
         assert_eq!(zsh.get_env(USER_ZDOTDIR), Some(OsStr::new("/home/u/.zsh")));
 
+        let dir = tempfile::tempdir().unwrap();
+        let bash_path = fake_shell(dir.path(), "bash");
         let mut bash_login = CommandBuilder::new_default_prog();
         bash_login.env_clear();
-        bash_login.env("SHELL", "/bin/bash");
+        bash_login.env("SHELL", &bash_path);
         integrate(&mut bash_login, scripts);
         assert_eq!(
             bash_login.get_argv(),
             &[
-                "/bin/bash",
-                "--rcfile",
-                "/tmp/detached-shell-test/bash/detached.bash"
+                bash_path.into_os_string(),
+                OsString::from("--rcfile"),
+                OsString::from("/tmp/detached-shell-test/bash/detached.bash"),
             ]
-            .map(OsString::from)
         );
         assert_eq!(bash_login.get_env(BASH_LOGIN), Some(OsStr::new("1")));
 

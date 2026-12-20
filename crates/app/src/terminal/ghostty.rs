@@ -235,6 +235,7 @@ mod opt {
     pub const WRITE_PTY: c_int = 2;
     pub const TITLE_CHANGED: c_int = 6;
     pub const COLOR_SCHEME: c_int = 8;
+    pub const PWD: c_int = 11;
     pub const COLOR_FOREGROUND: c_int = 12;
     pub const COLOR_BACKGROUND: c_int = 13;
     pub const COLOR_PALETTE: c_int = 15;
@@ -386,6 +387,7 @@ pub struct Term {
     grid: Grid,
     hostname: String,
     cwd: Option<PathBuf>,
+    cwd_raw: Option<Vec<u8>>,
     epoch: Instant,
     /// A wakeup is on its way to the UI, which has not drawn since.
     woken: bool,
@@ -427,6 +429,7 @@ impl Term {
             grid,
             hostname,
             cwd: None,
+            cwd_raw: None,
             epoch: Instant::now(),
             woken: false,
         };

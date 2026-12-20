@@ -102,13 +102,24 @@ impl Term {
         if !self.listener.pwd_touched.replace(false) {
             return None;
         }
-        let raw = terminal_pwd(self.t)?;
-        let path = PathBuf::from(pwd::parse_osc7(&raw, &self.hostname).ok()?);
-        if self.cwd.as_ref() == Some(&path) {
-            return None;
+        if let Some(raw) = terminal_pwd(self.t)
+            && let Ok(parsed) = pwd::parse_osc7(&raw, &self.hostname)
+        {
+            self.cwd_raw = Some(raw);
+            let path = PathBuf::from(parsed);
+            if self.cwd.as_ref() == Some(&path) {
+                return None;
+            }
+            self.cwd = Some(path.clone());
+            return Some(path);
         }
-        self.cwd = Some(path.clone());
-        Some(path)
+        if (self.listener.input.is_some() || !self.hostname.is_empty())
+            && let Some(prev) = self.cwd_raw.as_deref()
+        {
+            // Keep libghostty-vt's pwd on the last accepted local directory so snapshots preserve it.
+            set_terminal_pwd(self.t, prev);
+        }
+        None
     }
 }
 
@@ -144,6 +155,17 @@ extern "C" fn reset(_: Handle, ud: *mut c_void) {
     let listener = unsafe { &*ud.cast::<Listener>() };
     listener.prompt.set(None);
     listener.pwd_touched.set(true);
+}
+
+fn set_terminal_pwd(t: Handle, raw: &[u8]) {
+    let pwd = Str {
+        ptr: raw.as_ptr(),
+        len: raw.len(),
+    };
+    // SAFETY: live handle; `OPT_PWD` copies the `GhosttyString` bytes during the call.
+    unsafe {
+        ghostty_terminal_set(t, opt::PWD, ptr(&pwd));
+    }
 }
 
 fn terminal_pwd(t: Handle) -> Option<Vec<u8>> {
