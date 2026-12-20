@@ -131,6 +131,21 @@ bundle's `LSHandlerRank`) make Detached their default app.
   outside a job declares the repo's status stale with `kernel::invalidate::status`.
 - Colors, radii, spacing and fonts come from `ui::theme` tokens, never literals in views.
 - Shared widgets live in `crates/ui` (`ui::`); a vertical adds one there in its own commit.
+- Layout ([decision](docs/decisions/2026-12-20-layout-rules.md)):
+  - Pair `.truncate()` with `.min_w_0()` in flex rows (and `.w_full()` in `items_start` columns).
+  - `ui::pressable` sets `.flex_none()`; shrinkable clickable controls use `ui::pressable_shrink`.
+  - Cap dynamic pills, tags and buttons with `max_w(...)`, inner `.min_w_0().truncate()`, and a tooltip.
+  - Never `.flex_wrap()` beside dynamic text or a `flex_1()` spacer; split toolbars into a shrinking left group and a `flex_none` right group.
+  - Keep ticking numbers (`ui::metric` / `theme::mono(cx)`) and toggling buttons at a stable `min_w`.
+  - Swap spinner/icon in `ui::icon_slot`, disable busy buttons instead of unmounting, and reserve 1-line status slots so rows never jump.
+  - Keep hover actions in `ui::hover_slot` (or `ui::hover_slot_tabbable`) so hover and focus never change row height.
+  - Scale text-coupled widths, heights and breakpoints via `theme::scale(...)`; set `flex_none().whitespace_nowrap()` on fixed-height `Button`s and `.overflow_hidden()` on fixed-height rows.
+  - Build `Overlay` sheets with a scrolling `.flex_1().min_h_0().overflow_y_scroll()` body and `.flex_none()` footer; put >2 Settings row actions on a sub-row.
+- Repo scope ([decision](docs/decisions/2026-12-20-repo-scope.md)):
+  - Single-repo views use `repos::repo_picker` (`ui::repo_picker`), defaulting to `Workspace::session_current()` until pinned; aggregate views offer "All repos" with `ui::repo_chip`.
+  - Picking a repo in a view never changes `Workspace::current()`; only the Repositories sidebar and title bar change it (Explorer clicks do not).
+  - Item actions act on that item's repo; global single-repo actions act on the focused view's repo (or prompt via `search::choose_checkout` on Overview / "All repos" with 2+ repos); bulk sync acts on `Workspace::session_repos()`.
+  - Title-bar Branch and MR follow `session_current()` (prefixed with repo name at 2+ repos); the CI badge aggregates `session_repos()`; agent GraphQL `workspace.current` is the agent's own repo (`spec.repo`, or null in multi-repo chats).
 - Live sessions own their pane tree, focus and tabs. Switching sessions preserves running work.
   The Archive page filters archived tabs by category and opens them read-only in the live center.
 - Keys: built-in ids live in `actions.rs`. Plugins register namespaced ids at runtime without

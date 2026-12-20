@@ -57,7 +57,7 @@ job ends, writes, rescans and window activation into status loads and resource i
 - A rescan event marks every repo near its paths (all repos without paths) unless Git ignores it.
 - Paths are canonical to match what events carry. macOS restarts FSEvents when subscriptions
   change, so a change in that gap may need a rescan.
-- Windows (paused) watches each repo's folder recursively so its folders can still be renamed.
+- Windows watches each repo's folder recursively (plus any uncovered worktree root) so folders can still be renamed.
 - Each watch error raises one "File watching is incomplete" notice for the watcher's life.
 - The thread holds the watcher weakly and exits once the `Watcher` drops.
 

@@ -74,7 +74,7 @@ not depend on it. Why: docs/decisions/2026-11-25-antigravity-acp.md,
   `effort`; mode values are canonicalized per provider.
 
 ## Tests
-`crates/acp/src/tests.rs` on `fake_acp` (`crates/acp/src/bin/fake_acp.rs`): e.g.
+`crates/acp/src/tests.rs` on `fake_acp` (`crates/fakes/src/bin/fake_acp.rs`): e.g.
 `a_turn_streams_its_text_and_ends_after_its_updates`,
 `trusted_chats_have_separate_adapters_and_scratch`,
 `a_tracked_session_waits_for_its_adapter_to_exit_while_the_other_adapter_stays`,

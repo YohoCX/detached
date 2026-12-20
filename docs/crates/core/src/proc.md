@@ -72,7 +72,7 @@ runs of defined processes in [kernel::proc](../../kernel/src/proc.md).
 - Dropping a `Pty` ends its reader and writer threads even while the shell holds the slave.
 - `pty` signals reach only the foreground process group; a defined process's whole group is
   stopped by `processes::Stopper`.
-- Windows code (jobs, ConPTY) stays but is paused (docs/decisions/2026-11-30-windows-paused.md).
+- Windows uses Job Objects and ConPTY (docs/decisions/2026-12-16-windows-resumed.md).
 
 ## Tests
 - `crates/core/src/proc.rs`: `the_env_holds_only_allowed_names_and_the_extra_ones_that_are_set`,

@@ -115,7 +115,7 @@ Paired devices can manage access in Settings › Remote. If you lose all paired 
 as the service user. The host can also check for signed Debian updates and restart after
 confirmation. [Host setup, updates and recovery](docs/crates/kernel/src/remote.md#flow)
 
-[What’s new in 0.9.3](docs/releases/0.9.3.md)
+[What’s new in 0.9.5](docs/releases/0.9.5.md)
 
 In a Detached terminal on macOS or Linux, `detached-cli events --follow` writes JSON pages from
 the Events log. Resume with `--after <epoch>:<seq>` using the last page’s cursor. A page marked
@@ -209,8 +209,10 @@ atos -o detached.dSYM -arch arm64 -l <load address> <addresses> | rustfilt  # ca
 
 `crates/core` is the backend (git, forges, accounts, search, settings, agents' processes and
 clients), `crates/acp` the client of agents on the Agent Client Protocol, `crates/kernel` the app's
-live state, `crates/app` the GPUI client, `crates/remote` the iroh link between desktop and host,
-`crates/server` the `detached-server` relay and `crates/forge-fake` a local GitLab and GitHub
+live state, `crates/ui` the theme and shared widgets, `crates/render` Markdown, Mermaid and syntax
+highlighting, `crates/app` the GPUI client, `crates/cli` the `detached-cli` console client,
+`crates/remote` the iroh link between desktop and host, `crates/server` the `detached-server` relay,
+`crates/fakes` the standalone test binaries, and `crates/forge-fake` a local GitLab and GitHub
 Enterprise for the UI tests in `crates/app/tests`, which drive real views headless against temp
 repos. The agent tests run scripted fakes of Claude Code, Codex and an ACP agent.
 
