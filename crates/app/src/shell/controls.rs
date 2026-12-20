@@ -148,7 +148,7 @@ pub(crate) fn is_chat_only(window: &Window, cx: &App) -> bool {
     shell(window, cx).is_some_and(|s| s.read(cx).view == ShellView::ChatOnly)
 }
 
-pub(crate) fn enter_chat_only(window: &mut Window, cx: &mut App) {
+fn enter_chat_only(window: &mut Window, cx: &mut App) {
     sessions::provision::dismiss_new(cx);
     let Some((repo, n, chat)) = chat::ensure_session_chat(cx) else {
         kernel::activity::say("Select a repository to chat about", false, cx);
@@ -320,7 +320,7 @@ pub(super) fn open_review(window: &mut Window, cx: &mut App) {
     show_review(initial, window, cx);
 }
 
-fn show_review(id: Option<String>, window: &mut Window, cx: &mut App) {
+pub(crate) fn show_review(id: Option<String>, window: &mut Window, cx: &mut App) {
     sessions::provision::dismiss_new(cx);
     if let Some(shell) = shell(window, cx) {
         shell.update(cx, |s, cx| {

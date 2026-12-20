@@ -42,11 +42,11 @@ use ui::key_hints::Labels;
 use controls::{SIDES, open_review, review_action, right_rail_allowed, shell};
 pub(crate) use controls::{
     Side, active_chat_only, active_view, anchored_event, clear_side_previews, close_overlay,
-    current_view, enter_chat_only, enter_session, explorer_fold_gain, focused_card, is_chat_only,
-    label_key, mission_peek_snapshot, open_overlay, overlay_active, popover_anchor, preview_side,
+    current_view, enter_session, explorer_fold_gain, focused_card, is_chat_only, label_key,
+    mission_peek_snapshot, open_overlay, overlay_active, popover_anchor, preview_side,
     replace_overlay, reposition_overlay, set_anchored_event, set_focused_card, set_side,
-    show_labels_after_palette, show_overview, side_open, toggle_all_events, toggle_chat_only,
-    toggle_side,
+    show_labels_after_palette, show_overview, show_review, side_open, toggle_all_events,
+    toggle_chat_only, toggle_side,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
