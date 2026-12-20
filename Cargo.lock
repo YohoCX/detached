@@ -1978,9 +1978,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "detached-cli"
+version = "0.9.5"
+dependencies = [
+ "detached-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "detached-core"
 version = "0.9.5"
 dependencies = [
+ "blake3",
  "chrono",
  "detached-forge-fake",
  "flate2",
@@ -2012,6 +2022,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "detached-fakes"
+version = "0.9.5"
+dependencies = [
+ "libc",
+ "serde_json",
+ "toml 1.1.8+spec-1.1.0",
+]
+
+[[package]]
 name = "detached-forge-fake"
 version = "0.9.5"
 dependencies = [
@@ -2031,7 +2050,6 @@ dependencies = [
  "futures",
  "getrandom 0.3.4",
  "gpui-pre",
- "graphql-parser",
  "libc",
  "serde",
  "serde_json",
@@ -4059,16 +4077,6 @@ checksum = "e20f99e46474f56bd905c56e817ebddcf377a611f94c53ac4649e4d3fa3c0cd0"
 dependencies = [
  "arraydeque",
  "smallvec",
-]
-
-[[package]]
-name = "graphql-parser"
-version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a818c0d883d7c0801df27be910917750932be279c7bc82dc541b8769425f409"
-dependencies = [
- "combine",
- "thiserror 1.0.69",
 ]
 
 [[package]]

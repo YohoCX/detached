@@ -2556,7 +2556,7 @@ fn fits(v: &Gql<'_>, ty: &Type<'_>) -> bool {
         (Gql::String(_), Type::Named("String" | "ID"))
         | (Gql::Int(_), Type::Named("Int"))
         | (Gql::Boolean(_), Type::Named("Boolean")) => true,
-        (Gql::Enum(e), Type::Named(n)) => values(n).is_some_and(|v| v.iter().any(|&val| val == *e)),
+        (Gql::Enum(e), Type::Named(n)) => values(n).is_some_and(|v| v.contains(e)),
         _ => false,
     }
 }
