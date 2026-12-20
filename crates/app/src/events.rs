@@ -430,7 +430,7 @@ impl Events {
         i: usize,
         activity: &Entity<Activity>,
         shown: &[(usize, u64)],
-        now: u64,
+        now: i64,
         cx: &App,
     ) -> AnyElement {
         let Some(&(log_idx, id)) = shown.get(i) else {

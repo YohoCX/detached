@@ -63,6 +63,8 @@ struct CachedMr {
     chip_id: ElementId,
 }
 
+type RepoMrs = Vec<(String, MergeRequest)>;
+
 enum MrItems {
     NoRepo,
     Loading,
@@ -387,11 +389,7 @@ impl MrList {
         }
     }
 
-    fn collect_mrs(
-        &self,
-        all: bool,
-        cx: &App,
-    ) -> (Result<Vec<(String, MergeRequest)>, MrItems>, Option<String>) {
+    fn collect_mrs(&self, all: bool, cx: &App) -> (Result<RepoMrs, MrItems>, Option<String>) {
         if all {
             let mut merged = Vec::new();
             let mut any_loading = false;
