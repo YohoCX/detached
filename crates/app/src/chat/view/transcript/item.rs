@@ -1,14 +1,15 @@
+mod act;
+
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use detached_core::backend::Tool;
-use detached_core::host::Act;
-use gpui_kit::base::{TestSupportExt, TestTextExt};
+use detached_core::backend::{Chip, Tool};
+use gpui_kit::base::{ObservedElement, TestSupportExt, TestTextExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, App, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Pixels, Role, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div,
-    prelude::FluentBuilder, px, relative,
+    AnyElement, App, Div, EntityId, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Window, canvas, div, prelude::FluentBuilder, px, relative,
 };
 use kernel::chat::Chat;
 use kernel::doc::Location;
@@ -20,10 +21,40 @@ use ui::theme::{chat as size, control};
 use ui::{self, Icon, radius, space, text, theme};
 
 use super::super::format::{is_streaming_thought, kind, output, resolve_file, thought_tail, title};
+use super::super::layout::file_context_menu;
 use super::super::{At, ChatView};
 use super::RowCtx;
 use crate::files;
 use crate::shell::popups::{QuickLookItem, open_quick_look};
+use act::act_text;
+
+#[derive(Clone, Copy)]
+struct ItemPos {
+    i: usize,
+    at: At,
+    session: EntityId,
+    grouped: bool,
+}
+
+struct ToolLine {
+    label: String,
+    icon: AnyElement,
+    name: String,
+    detail: String,
+}
+
+struct LookSlot<'a> {
+    index: usize,
+    looks: &'a Rc<Vec<QuickLookItem>>,
+    local: bool,
+}
+
+fn first_line(text: String) -> String {
+    match text.split_once('\n') {
+        Some((first, _)) => format!("{}…", first.trim_end()),
+        None => text,
+    }
+}
 
 impl ChatView {
     pub(in crate::chat::view) fn item(
@@ -36,335 +67,20 @@ impl ChatView {
         cx: &App,
     ) -> AnyElement {
         let t = theme(cx);
-        let first_line = |text: String| match text.split_once('\n') {
-            Some((first, _)) => format!("{}…", first.trim_end()),
-            None => text,
+        let pos = ItemPos {
+            i,
+            at,
+            session: self.session.read(cx).sessions[at.0].entity_id(),
+            grouped,
         };
-        let mono_font = theme::mono(cx);
-        let line = |label: String, icon: AnyElement, name: String, detail: String| {
-            let detail = SharedString::from(detail);
-            let name = SharedString::from(name);
-            let name_tip = name.clone();
-            self.row(i, label)
-                .flex()
-                .items_center()
-                .overflow_hidden()
-                .h(size::status())
-                .gap(space::SM)
-                .when(!grouped, |d| d.px(space::MD))
-                .rounded(radius::WIDGET)
-                .text_size(text::small())
-                .text_color(t.muted)
-                .child(icon)
-                .child(
-                    div()
-                        .id(("chat.tool.name", i))
-                        .test_support()
-                        .flex_shrink(1.)
-                        .max_w(size::tool_name_max())
-                        .min_w_0()
-                        .truncate()
-                        .font_weight(FontWeight::MEDIUM)
-                        .tooltip(move |window, cx| Tooltip::new(name_tip.clone()).build(window, cx))
-                        .child(name),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(mono_font.clone())
-                        .child(detail.clone().test_text(detail)),
-                )
-        };
-        let session = self.session.read(cx).sessions[at.0].entity_id();
-        let local = self.session.read(cx).scope().is_local();
         match item {
             Item::User(text) => self.user(i, text.clone(), cx),
-            Item::Text(text) => {
-                let (label, md, body) = match self.texts.get(&(session, at.1)) {
-                    Some(entry) => (
-                        entry.source.clone(),
-                        Some(entry.md.clone()),
-                        entry.md.clone().into_any_element(),
-                    ),
-                    None => {
-                        let source = SharedString::from(text.clone());
-                        let body = div().max_w(size::PROSE).child(source.clone());
-                        (source, None, body.into_any_element())
-                    }
-                };
-                let folder = PathBuf::from(&self.session.read(cx).repo);
-                let scope_id = self.session.read(cx).scope().clone();
-                let mut row = self
-                    .row(i, label)
-                    .text_size(theme::doc::body())
-                    .line_height(relative(theme::doc::LINE_HEIGHT))
-                    .text_color(t.fg)
-                    .child(body);
-                if let Some(md) = md {
-                    let bounds =
-                        Rc::new(std::cell::Cell::new(gpui_kit::Bounds::<Pixels>::default()));
-                    let record = bounds.clone();
-                    row = row
-                        .relative()
-                        .on_key_down(move |e, window, cx| {
-                            if ui::menu::is_trigger(e)
-                                && let Some(url) = files::first_agent_file_link(md.read(cx).links())
-                                && let Some(scope) = Workspace::get(cx).scope_in(&scope_id).cloned()
-                                && let Some(menu) = files::agent_link_menu(
-                                    scope,
-                                    folder.clone(),
-                                    None,
-                                    true,
-                                    url.to_owned(),
-                                    cx,
-                                )
-                            {
-                                let b = bounds.get();
-                                menu.show(
-                                    gpui_kit::point(b.left() + space::MD, b.bottom()),
-                                    window,
-                                    cx,
-                                );
-                                cx.stop_propagation();
-                            }
-                        })
-                        .child(
-                            canvas(move |b, _, _| record.set(b), |_, _, _, _| {})
-                                .absolute()
-                                .inset_0(),
-                        );
-                }
-                row.into_any_element()
-            }
-            Item::Thought(text) => {
-                let chat = self.session.read(cx);
-                let streaming = is_streaming_thought(chat, at, cx);
-                let thought_key = (session, at.1);
-                let expanded = self.expanded_thoughts.contains(&thought_key);
-                let preview = first_line(text.trim().to_owned());
-                let me = self.me.clone();
-                let header = ui::pressable(("chat.thought", i))
-                    .test_support()
-                    .role(Role::Button)
-                    .aria_label(if streaming { "Thinking" } else { "Thought" })
-                    .aria_expanded(expanded)
-                    .min_w_0()
-                    .overflow_hidden()
-                    .h(size::status())
-                    .gap(space::SM)
-                    .when(!grouped, |d| d.px(space::MD))
-                    .rounded(radius::WIDGET)
-                    .text_size(text::small())
-                    .text_color(t.muted)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(t.hover).text_color(t.fg))
-                    .on_hint_click(move |_, _, cx| {
-                        me.update(cx, |this, cx| {
-                            if !this.expanded_thoughts.remove(&thought_key) {
-                                this.expanded_thoughts.insert(thought_key);
-                            }
-                            cx.notify();
-                        })
-                        .ok();
-                    })
-                    .child(ui::icon_slot(
-                        if expanded { Icon::Down } else { Icon::Chevron }.size(control::SMALL_ICON),
-                    ))
-                    .child(
-                        div()
-                            .id(("chat.thought.label", i))
-                            .test_support()
-                            .flex_none()
-                            .min_w(size::thought_label_min())
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(if streaming { "Thinking…" } else { "Thought" }),
-                    )
-                    .when(!expanded && !streaming && !preview.is_empty(), |d| {
-                        d.child(div().flex_1().min_w_0().truncate().italic().child(preview))
-                    });
-                let body = if expanded {
-                    Some(text.clone())
-                } else if streaming {
-                    Some(thought_tail(text, 4))
-                } else {
-                    None
-                }
-                .filter(|b| !b.trim().is_empty());
-                let line_h = theme::scale(px(18.));
-                self.row(i, format!("Thinking: {text}"))
-                    .flex()
-                    .flex_col()
-                    .gap(space::XS)
-                    .child(header)
-                    .children(body.map(|body| {
-                        div()
-                            .id(("chat.thought.body", i))
-                            .test_support()
-                            .aria_label(SharedString::from(body.clone()))
-                            .ml(space::MD)
-                            .pl(space::SM)
-                            .border_l_1()
-                            .border_color(t.line)
-                            .text_size(text::small())
-                            .line_height(line_h)
-                            .text_color(t.muted)
-                            .italic()
-                            .whitespace_normal()
-                            .when(!expanded && streaming, |d| {
-                                d.max_h(line_h * 4.).overflow_hidden()
-                            })
-                            .child(body)
-                    }))
-                    .into_any_element()
-            }
+            Item::Text(text) => self.text_item(pos, text, cx),
+            Item::Thought(text) => self.thought_item(pos, text, cx),
             Item::Tool(tool) if tool.status.as_deref() == Some("denied") => {
-                let icon = ui::icon_slot(Icon::Close.size(control::SMALL_ICON)).into_any_element();
-                let name = kind(tool);
-                let output = output(tool);
-                let reason = output
-                    .lines()
-                    .map(str::trim)
-                    .find(|s| !s.is_empty())
-                    .unwrap_or_default();
-                let label = format!("Blocked {name}: {reason}");
-                line(label, icon, format!("Blocked {name}"), reason.into()).into_any_element()
+                self.denied_tool_item(i, tool, grouped, cx)
             }
-            Item::Tool(tool) => {
-                let (name, raw_detail, output) = (kind(tool), title(tool), output(tool));
-                let file = self.file_of(tool, cx);
-                let line_detail = first_line(raw_detail);
-                let checkout = file
-                    .as_ref()
-                    .map(|loc| loc.repo.as_str())
-                    .unwrap_or_else(|| self.session.read(cx).repo.as_str());
-                let (full_detail, shown_detail) = if tool.is_command() {
-                    (line_detail.clone(), line_detail)
-                } else {
-                    let full = crate::util::short_text_paths(&line_detail, Some(checkout), None);
-                    let shown = if full.chars().count() > 72 {
-                        crate::util::short_text_paths(&line_detail, Some(checkout), Some(72))
-                    } else {
-                        full.clone()
-                    };
-                    (full, shown)
-                };
-                let status = self.tool_state(at, tool, cx);
-                let label = format!("{name} {full_detail} {}", status.label());
-                let shown = self.outputs.contains(&tool.id);
-                let key = tool.id.clone();
-                let stats = tool.lines.map(|(add, del)| {
-                    div()
-                        .flex()
-                        .flex_none()
-                        .gap(space::XS)
-                        .font_family(theme::mono(cx))
-                        .child(div().text_color(t.success).child(format!("+{add}")))
-                        .child(div().text_color(t.error).child(format!("−{del}")))
-                });
-                let row_focus = file.as_ref().and_then(|_| {
-                    ctx.focus
-                        .get(&format!("chat.tool.focus.{session:?}.{}", at.1))
-                        .cloned()
-                });
-                let row_focused = row_focus.as_ref().is_some_and(|f| f.is_focused(window));
-                let open = file.clone().map(|loc| {
-                    ui::quiet_button(("chat.tool.open", i), "Open", cx)
-                        .test_support()
-                        .role(Role::Button)
-                        .aria_label("Open")
-                        .flex_none()
-                        .h(theme::scale(px(20.)))
-                        .px(space::SM)
-                        .text_size(text::label())
-                        .when(!row_focused, |b| b.invisible())
-                        .group_hover(ui::HOVER, |s| s.visible())
-                        .on_hint_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            kernel::nav::open(cx, loc.clone());
-                        })
-                });
-                let mut head = line(label, status.icon(cx), name, shown_detail)
-                    .group(ui::HOVER)
-                    .children(stats)
-                    .when_some(row_focus.clone(), |d, focus| {
-                        d.relative()
-                            .track_focus(&focus)
-                            .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
-                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                if !window.default_prevented() {
-                                    window.focus(&focus, cx);
-                                }
-                            })
-                    })
-                    .when(!output.is_empty(), |d| {
-                        let me = self.me.clone();
-                        d.child(ui::icon_slot(
-                            if shown { Icon::Down } else { Icon::Chevron }
-                                .size(control::SMALL_ICON),
-                        ))
-                        .cursor_pointer()
-                        .role(Role::Button)
-                        .hover(|s| s.text_color(t.fg))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
-                        })
-                        .on_hint_click(move |_, _, cx| {
-                            me.update(cx, |this, cx| {
-                                if !this.outputs.remove(&key) {
-                                    this.outputs.insert(key.clone());
-                                }
-                                cx.notify();
-                            })
-                            .ok();
-                        })
-                    })
-                    .children(open);
-                if let Some(loc) = file {
-                    let abs = ui::menu::checkout_path(&loc.repo, &loc.path);
-                    let path = PathBuf::from(&abs);
-                    head = head.on_context_menu(move |_| {
-                        let mut menu = ui::Menu::default().item("Open", {
-                            let loc = loc.clone();
-                            move |_, cx| kernel::nav::open(cx, loc.clone())
-                        });
-                        if local {
-                            menu = menu
-                                .item(files::REVEAL_LABEL, files::reveal_menu_item(path.clone()));
-                        }
-                        menu.separator()
-                            .item("Copy Path", ui::menu::copy_path(&abs))
-                    });
-                }
-                let out = (shown && !output.is_empty()).then(|| {
-                    div()
-                        .id(("chat.output", i))
-                        .test_support()
-                        .aria_label(SharedString::from(output.clone()))
-                        .max_h(px(240.))
-                        .overflow_y_scroll()
-                        .ml(space::XXL)
-                        .px(space::LG)
-                        .py(space::MD)
-                        .rounded(radius::ITEM)
-                        .border_1()
-                        .border_color(t.line)
-                        .bg(t.code_block_bg)
-                        .text_size(theme::doc::code())
-                        .line_height(theme::scale(px(20.)))
-                        .font_family(theme::mono(cx))
-                        .whitespace_normal()
-                        .child(output)
-                });
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::XS)
-                    .child(head)
-                    .children(out)
-                    .into_any_element()
-            }
+            Item::Tool(tool) => self.tool_item(pos, tool, ctx, window, cx),
             Item::End {
                 stop,
                 ms,
@@ -409,102 +125,7 @@ impl ChatView {
                 .text_color(t.error)
                 .child(text.clone())
                 .into_any_element(),
-            Item::Attached(chips) => {
-                let names: Vec<_> = chips.iter().map(|c| c.name.as_str()).collect();
-                let looks: Rc<Vec<_>> = Rc::new(
-                    (chips.iter())
-                        .filter_map(|c| {
-                            Some(QuickLookItem::Loose {
-                                name: c.name.clone(),
-                                path: c.saved.as_ref()?.display().to_string(),
-                            })
-                        })
-                        .collect(),
-                );
-                let mut look_index = 0;
-                let links: Vec<_> = chips
-                    .iter()
-                    .enumerate()
-                    .map(|(j, c)| {
-                        let name = SharedString::from(c.name.clone());
-                        let tip = name.clone();
-                        match &c.saved {
-                            None => div()
-                                .id(SharedString::from(format!("chat.attachment.{i}.{j}")))
-                                .min_w_0()
-                                .max_w_full()
-                                .truncate()
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(tip.clone()).build(window, cx)
-                                })
-                                .child(name)
-                                .into_any_element(),
-                            Some(saved) => {
-                                let (k, looks) = (look_index, looks.clone());
-                                let menu_looks = looks.clone();
-                                look_index += 1;
-                                let saved = saved.clone();
-                                let saved_str = saved.display().to_string();
-                                let att_focus = ctx
-                                    .focus
-                                    .get(&format!("chat.attachment.focus.{session:?}.{}.{j}", at.1))
-                                    .cloned();
-                                ui::pressable_shrink(SharedString::from(format!(
-                                    "chat.attachment.{}",
-                                    c.name
-                                )))
-                                .test_support()
-                                .relative()
-                                .when_some(att_focus, |d, f| {
-                                    d.track_focus(&f)
-                                        .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
-                                })
-                                .role(Role::Button)
-                                .aria_label(name.clone())
-                                .max_w_full()
-                                .cursor_pointer()
-                                .text_color(t.accent)
-                                .hover(|s| s.underline())
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(tip.clone()).build(window, cx)
-                                })
-                                .child(div().min_w_0().truncate().child(name))
-                                .on_hint_click(move |_, window, cx| {
-                                    open_quick_look(looks.to_vec(), k, None, window, cx)
-                                })
-                                .on_context_menu(move |_| {
-                                    let mut menu = ui::Menu::default().item("Quick Look", {
-                                        let looks = menu_looks.clone();
-                                        move |window, cx| {
-                                            open_quick_look(looks.to_vec(), k, None, window, cx)
-                                        }
-                                    });
-                                    if local {
-                                        menu = menu.item(
-                                            files::REVEAL_LABEL,
-                                            files::reveal_menu_item(saved.clone()),
-                                        );
-                                    }
-                                    menu.separator()
-                                        .item("Copy Path", ui::menu::copy_path(&saved_str))
-                                })
-                                .into_any_element()
-                            }
-                        }
-                    })
-                    .collect();
-                self.row(i, format!("Attached: {}", names.join(", ")))
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_x(space::SM)
-                    .gap_y(space::XXS)
-                    .text_size(text::small())
-                    .text_color(t.muted)
-                    .child(div().flex_none().child("Attached:"))
-                    .children(links)
-                    .into_any_element()
-            }
+            Item::Attached(chips) => self.attached_item(pos, chips, ctx, cx),
             Item::Woken => self
                 .row(i, "Woken by new messages")
                 .text_size(text::small())
@@ -512,81 +133,7 @@ impl ChatView {
                 .child("Woken by new messages")
                 .into_any_element(),
             Item::Act(act) => {
-                let text = match act {
-                    Act::Proc(p) => format!(
-                        "{:?} the process {} in {}",
-                        p.op,
-                        p.name,
-                        p.repo.as_deref().unwrap_or_default()
-                    ),
-                    Act::Define(d) => format!(
-                        "Defined the process {} in {}",
-                        d.name,
-                        d.repo.as_deref().unwrap_or_default()
-                    ),
-                    Act::Gate(g) => format!("Checked {}", g.repo.as_deref().unwrap_or_default()),
-                    Act::Work(work) => {
-                        format!(
-                            "Started a worker in {}",
-                            work.repo.as_deref().unwrap_or_default()
-                        )
-                    }
-                    Act::Loop(plan) => format!("Started a plan loop on {}", plan.branch),
-                    Act::Track(_) => "Updated the task list".into(),
-                    Act::Name(n) => format!("Named the mission {}", n.name),
-                    Act::Title(t) => format!("Titled the chat {}", t.title),
-                    Act::Jira(j) | Act::Tracker(j) => match j {
-                        detached_core::host::JiraAct::Transition { key, to } => {
-                            format!("Moved {key} to {to}")
-                        }
-                        detached_core::host::JiraAct::Comment { key, .. } => {
-                            format!("Commented on {key}")
-                        }
-                        detached_core::host::JiraAct::Assign { key, assignee } => match assignee {
-                            detached_core::jira::Assignee::Me => format!("Assigned {key} to me"),
-                            detached_core::jira::Assignee::None => format!("Unassigned {key}"),
-                        },
-                        detached_core::host::JiraAct::Create {
-                            project,
-                            issue_type,
-                            summary,
-                            ..
-                        } => format!("Created {issue_type} in {project}: {summary}"),
-                    },
-                    Act::ReportStep(report) => {
-                        format!("Reported step at {}\n{}", report.sha, report.summary)
-                    }
-                    Act::Send(m) => format!("To {}: {}", crate::chat::name_of(&m.to, cx), m.text),
-                    Act::Watch(w) => match &w.process {
-                        Some(p) => format!(
-                            "Watching the process {p} in {}",
-                            w.repo.as_deref().unwrap_or_default()
-                        ),
-                        None => format!(
-                            "Watching the pipeline in {}",
-                            w.repo.as_deref().unwrap_or_default()
-                        ),
-                    },
-                    Act::Forge(f) => {
-                        let target = if let Some(mr) = f.mr {
-                            format!(" MR #{mr}")
-                        } else if let Some(issue) = f.issue {
-                            format!(" issue #{issue}")
-                        } else if let Some(job) = f.job {
-                            format!(" job #{job}")
-                        } else if let Some(pipeline) = f.pipeline {
-                            format!(" pipeline #{pipeline}")
-                        } else {
-                            String::new()
-                        };
-                        format!(
-                            "Forge {}{target} in {}",
-                            f.op.as_str(),
-                            f.repo.as_deref().unwrap_or_default()
-                        )
-                    }
-                    act => format!("{act:?}"),
-                };
+                let text = act_text(act, cx);
                 self.row(i, text.clone())
                     .text_size(text::small())
                     .text_color(t.muted)
@@ -594,6 +141,367 @@ impl ChatView {
                     .into_any_element()
             }
         }
+    }
+
+    fn tool_line(
+        &self,
+        i: usize,
+        grouped: bool,
+        line: ToolLine,
+        cx: &App,
+    ) -> ObservedElement<Stateful<Div>> {
+        let t = theme(cx);
+        let detail = SharedString::from(line.detail);
+        let name = SharedString::from(line.name);
+        let name_tip = name.clone();
+        self.row(i, line.label)
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .h(size::status())
+            .gap(space::SM)
+            .when(!grouped, |d| d.px(space::MD))
+            .rounded(radius::WIDGET)
+            .text_size(text::small())
+            .text_color(t.muted)
+            .child(line.icon)
+            .child(
+                div()
+                    .id(("chat.tool.name", i))
+                    .test_support()
+                    .flex_shrink(1.)
+                    .max_w(size::tool_name_max())
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .tooltip(move |window, cx| Tooltip::new(name_tip.clone()).build(window, cx))
+                    .child(name),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(theme::mono(cx))
+                    .child(detail.clone().test_text(detail)),
+            )
+    }
+
+    fn text_item(&self, pos: ItemPos, text: &str, cx: &App) -> AnyElement {
+        let t = theme(cx);
+        let (label, md, body) = match self.texts.get(&(pos.session, pos.at.1)) {
+            Some(entry) => (
+                entry.source.clone(),
+                Some(entry.md.clone()),
+                entry.md.clone().into_any_element(),
+            ),
+            None => {
+                let source = SharedString::from(text.to_owned());
+                let body = div().max_w(size::PROSE).child(source.clone());
+                (source, None, body.into_any_element())
+            }
+        };
+        let folder = PathBuf::from(&self.session.read(cx).repo);
+        let scope_id = self.session.read(cx).scope().clone();
+        let mut row = self
+            .row(pos.i, label)
+            .text_size(theme::doc::body())
+            .line_height(relative(theme::doc::LINE_HEIGHT))
+            .text_color(t.fg)
+            .child(body);
+        if let Some(md) = md {
+            let bounds = Rc::new(std::cell::Cell::new(gpui_kit::Bounds::<Pixels>::default()));
+            let record = bounds.clone();
+            row = row
+                .relative()
+                .on_key_down(move |e, window, cx| {
+                    if ui::menu::is_trigger(e)
+                        && let Some(url) = files::first_agent_file_link(md.read(cx).links())
+                        && let Some(scope) = Workspace::get(cx).scope_in(&scope_id).cloned()
+                        && let Some(menu) = files::agent_link_menu(
+                            scope,
+                            folder.clone(),
+                            None,
+                            true,
+                            url.to_owned(),
+                            cx,
+                        )
+                    {
+                        let b = bounds.get();
+                        menu.show(
+                            gpui_kit::point(b.left() + space::MD, b.bottom()),
+                            window,
+                            cx,
+                        );
+                        cx.stop_propagation();
+                    }
+                })
+                .child(
+                    canvas(move |b, _, _| record.set(b), |_, _, _, _| {})
+                        .absolute()
+                        .inset_0(),
+                );
+        }
+        row.into_any_element()
+    }
+
+    fn thought_item(&self, pos: ItemPos, text: &str, cx: &App) -> AnyElement {
+        let t = theme(cx);
+        let chat = self.session.read(cx);
+        let streaming = is_streaming_thought(chat, pos.at, cx);
+        let thought_key = (pos.session, pos.at.1);
+        let expanded = self.expanded_thoughts.contains(&thought_key);
+        let preview = first_line(text.trim().to_owned());
+        let me = self.me.clone();
+        let header = ui::pressable(("chat.thought", pos.i))
+            .test_support()
+            .role(Role::Button)
+            .aria_label(if streaming { "Thinking" } else { "Thought" })
+            .aria_expanded(expanded)
+            .min_w_0()
+            .overflow_hidden()
+            .h(size::status())
+            .gap(space::SM)
+            .when(!pos.grouped, |d| d.px(space::MD))
+            .rounded(radius::WIDGET)
+            .text_size(text::small())
+            .text_color(t.muted)
+            .cursor_pointer()
+            .hover(|s| s.bg(t.hover).text_color(t.fg))
+            .on_hint_click(move |_, _, cx| {
+                me.update(cx, |this, cx| {
+                    if !this.expanded_thoughts.remove(&thought_key) {
+                        this.expanded_thoughts.insert(thought_key);
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+            .child(ui::icon_slot(
+                if expanded { Icon::Down } else { Icon::Chevron }.size(control::SMALL_ICON),
+            ))
+            .child(
+                div()
+                    .id(("chat.thought.label", pos.i))
+                    .test_support()
+                    .flex_none()
+                    .min_w(size::thought_label_min())
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(if streaming { "Thinking…" } else { "Thought" }),
+            )
+            .when(!expanded && !streaming && !preview.is_empty(), |d| {
+                d.child(div().flex_1().min_w_0().truncate().italic().child(preview))
+            });
+        let body = if expanded {
+            Some(text.to_owned())
+        } else if streaming {
+            Some(thought_tail(text, 4))
+        } else {
+            None
+        }
+        .filter(|b| !b.trim().is_empty());
+        let line_h = theme::scale(px(18.));
+        self.row(pos.i, format!("Thinking: {text}"))
+            .flex()
+            .flex_col()
+            .gap(space::XS)
+            .child(header)
+            .children(body.map(|body| {
+                div()
+                    .id(("chat.thought.body", pos.i))
+                    .test_support()
+                    .aria_label(SharedString::from(body.clone()))
+                    .ml(space::MD)
+                    .pl(space::SM)
+                    .border_l_1()
+                    .border_color(t.line)
+                    .text_size(text::small())
+                    .line_height(line_h)
+                    .text_color(t.muted)
+                    .italic()
+                    .whitespace_normal()
+                    .when(!expanded && streaming, |d| {
+                        d.max_h(line_h * 4.).overflow_hidden()
+                    })
+                    .child(body)
+            }))
+            .into_any_element()
+    }
+
+    fn denied_tool_item(&self, i: usize, tool: &Tool, grouped: bool, cx: &App) -> AnyElement {
+        let icon = ui::icon_slot(Icon::Close.size(control::SMALL_ICON)).into_any_element();
+        let name = kind(tool);
+        let output = output(tool);
+        let reason = output
+            .lines()
+            .map(str::trim)
+            .find(|s| !s.is_empty())
+            .unwrap_or_default();
+        self.tool_line(
+            i,
+            grouped,
+            ToolLine {
+                label: format!("Blocked {name}: {reason}"),
+                icon,
+                name: format!("Blocked {name}"),
+                detail: reason.into(),
+            },
+            cx,
+        )
+        .into_any_element()
+    }
+
+    fn tool_item(
+        &self,
+        pos: ItemPos,
+        tool: &Tool,
+        ctx: &RowCtx,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
+        let t = theme(cx);
+        let local = self.session.read(cx).scope().is_local();
+        let (name, raw_detail, output) = (kind(tool), title(tool), output(tool));
+        let file = self.file_of(tool, cx);
+        let line_detail = first_line(raw_detail);
+        let checkout = file
+            .as_ref()
+            .map(|loc| loc.repo.as_str())
+            .unwrap_or_else(|| self.session.read(cx).repo.as_str());
+        let (full_detail, shown_detail) = if tool.is_command() {
+            (line_detail.clone(), line_detail)
+        } else {
+            let full = crate::util::short_text_paths(&line_detail, Some(checkout), None);
+            let shown = if full.chars().count() > 72 {
+                crate::util::short_text_paths(&line_detail, Some(checkout), Some(72))
+            } else {
+                full.clone()
+            };
+            (full, shown)
+        };
+        let status = self.tool_state(pos.at, tool, cx);
+        let label = format!("{name} {full_detail} {}", status.label());
+        let shown = self.outputs.contains(&tool.id);
+        let key = tool.id.clone();
+        let stats = tool.lines.map(|(add, del)| {
+            div()
+                .flex()
+                .flex_none()
+                .gap(space::XS)
+                .font_family(theme::mono(cx))
+                .child(div().text_color(t.success).child(format!("+{add}")))
+                .child(div().text_color(t.error).child(format!("−{del}")))
+        });
+        let row_focus = file.as_ref().and_then(|_| {
+            ctx.focus
+                .get(&format!("chat.tool.focus.{:?}.{}", pos.session, pos.at.1))
+                .cloned()
+        });
+        let row_focused = row_focus.as_ref().is_some_and(|f| f.is_focused(window));
+        let open = file
+            .clone()
+            .map(|loc| tool_open_button(pos.i, loc, row_focused, cx));
+        let mut head = self
+            .tool_line(
+                pos.i,
+                pos.grouped,
+                ToolLine {
+                    label,
+                    icon: status.icon(cx),
+                    name,
+                    detail: shown_detail,
+                },
+                cx,
+            )
+            .group(ui::HOVER)
+            .children(stats)
+            .when_some(row_focus, |d, focus| {
+                d.relative()
+                    .track_focus(&focus)
+                    .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        if !window.default_prevented() {
+                            window.focus(&focus, cx);
+                        }
+                    })
+            })
+            .when(!output.is_empty(), |d| {
+                let me = self.me.clone();
+                d.child(ui::icon_slot(
+                    if shown { Icon::Down } else { Icon::Chevron }.size(control::SMALL_ICON),
+                ))
+                .cursor_pointer()
+                .role(Role::Button)
+                .hover(|s| s.text_color(t.fg))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_hint_click(move |_, _, cx| {
+                    me.update(cx, |this, cx| {
+                        if !this.outputs.remove(&key) {
+                            this.outputs.insert(key.clone());
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                })
+            })
+            .children(open);
+        if let Some(loc) = file {
+            head = head.on_context_menu(move |_| file_context_menu(&loc, local));
+        }
+        let out = (shown && !output.is_empty()).then(|| tool_output(pos.i, output, cx));
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::XS)
+            .child(head)
+            .children(out)
+            .into_any_element()
+    }
+
+    fn attached_item(&self, pos: ItemPos, chips: &[Chip], ctx: &RowCtx, cx: &App) -> AnyElement {
+        let t = theme(cx);
+        let local = self.session.read(cx).scope().is_local();
+        let names: Vec<_> = chips.iter().map(|c| c.name.as_str()).collect();
+        let looks: Rc<Vec<_>> = Rc::new(
+            (chips.iter())
+                .filter_map(|c| {
+                    Some(QuickLookItem::Loose {
+                        name: c.name.clone(),
+                        path: c.saved.as_ref()?.display().to_string(),
+                    })
+                })
+                .collect(),
+        );
+        let mut look_index = 0;
+        let links: Vec<_> = chips
+            .iter()
+            .enumerate()
+            .map(|(j, c)| {
+                let slot = c.saved.as_ref().map(|_| {
+                    let index = look_index;
+                    look_index += 1;
+                    LookSlot {
+                        index,
+                        looks: &looks,
+                        local,
+                    }
+                });
+                attachment_link(pos, j, c, slot, ctx, cx)
+            })
+            .collect();
+        self.row(pos.i, format!("Attached: {}", names.join(", ")))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(space::SM)
+            .gap_y(space::XXS)
+            .text_size(text::small())
+            .text_color(t.muted)
+            .child(div().flex_none().child("Attached:"))
+            .children(links)
+            .into_any_element()
     }
 
     /// The file a file tool worked on, resolved across all repos in the session.
@@ -606,6 +514,113 @@ impl ChatView {
         let repos = chat_repos(chat, cx);
         resolve_file(&repos, &chat.repo, raw, allow_relative)
     }
+}
+
+fn tool_open_button(
+    i: usize,
+    loc: Location,
+    focused: bool,
+    cx: &App,
+) -> ObservedElement<Stateful<Div>> {
+    ui::quiet_button(("chat.tool.open", i), "Open", cx)
+        .test_support()
+        .role(Role::Button)
+        .aria_label("Open")
+        .flex_none()
+        .h(theme::scale(px(20.)))
+        .px(space::SM)
+        .text_size(text::label())
+        .when(!focused, |b| b.invisible())
+        .group_hover(ui::HOVER, |s| s.visible())
+        .on_hint_click(move |_, _, cx| {
+            cx.stop_propagation();
+            kernel::nav::open(cx, loc.clone());
+        })
+}
+
+fn tool_output(i: usize, output: String, cx: &App) -> ObservedElement<Stateful<Div>> {
+    let t = theme(cx);
+    div()
+        .id(("chat.output", i))
+        .test_support()
+        .aria_label(SharedString::from(output.clone()))
+        .max_h(px(240.))
+        .overflow_y_scroll()
+        .ml(space::XXL)
+        .px(space::LG)
+        .py(space::MD)
+        .rounded(radius::ITEM)
+        .border_1()
+        .border_color(t.line)
+        .bg(t.code_block_bg)
+        .text_size(theme::doc::code())
+        .line_height(theme::scale(px(20.)))
+        .font_family(theme::mono(cx))
+        .whitespace_normal()
+        .child(output)
+}
+
+fn attachment_link(
+    pos: ItemPos,
+    j: usize,
+    chip: &Chip,
+    slot: Option<LookSlot<'_>>,
+    ctx: &RowCtx,
+    cx: &App,
+) -> AnyElement {
+    let t = theme(cx);
+    let name = SharedString::from(chip.name.clone());
+    let tip = name.clone();
+    let (Some(saved), Some(slot)) = (&chip.saved, slot) else {
+        return div()
+            .id(SharedString::from(format!("chat.attachment.{}.{j}", pos.i)))
+            .min_w_0()
+            .max_w_full()
+            .truncate()
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .child(name)
+            .into_any_element();
+    };
+    let (k, looks) = (slot.index, slot.looks.clone());
+    let menu_looks = looks.clone();
+    let local = slot.local;
+    let saved = saved.clone();
+    let saved_str = saved.display().to_string();
+    let att_focus = ctx
+        .focus
+        .get(&format!(
+            "chat.attachment.focus.{:?}.{}.{j}",
+            pos.session, pos.at.1
+        ))
+        .cloned();
+    ui::pressable_shrink(SharedString::from(format!("chat.attachment.{}", chip.name)))
+        .test_support()
+        .relative()
+        .when_some(att_focus, |d, f| {
+            d.track_focus(&f)
+                .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
+        })
+        .role(Role::Button)
+        .aria_label(name.clone())
+        .max_w_full()
+        .cursor_pointer()
+        .text_color(t.accent)
+        .hover(|s| s.underline())
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .child(div().min_w_0().truncate().child(name))
+        .on_hint_click(move |_, window, cx| open_quick_look(looks.to_vec(), k, None, window, cx))
+        .on_context_menu(move |_| {
+            let mut menu = ui::Menu::default().item("Quick Look", {
+                let looks = menu_looks.clone();
+                move |window, cx| open_quick_look(looks.to_vec(), k, None, window, cx)
+            });
+            if local {
+                menu = menu.item(files::REVEAL_LABEL, files::reveal_menu_item(saved.clone()));
+            }
+            menu.separator()
+                .item("Copy Path", ui::menu::copy_path(&saved_str))
+        })
+        .into_any_element()
 }
 
 fn chat_repos(chat: &Chat, cx: &App) -> Vec<String> {
