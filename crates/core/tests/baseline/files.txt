@@ -51,7 +51,7 @@ crates/app/src/shell/rails.rs src 2254
 crates/app/src/shell/review.rs src 1801
 crates/app/src/terminal/ghostty.rs src 990
 crates/app/src/usage/view.rs src 1291
-crates/app/tests/chat.rs test 9074
+crates/app/tests/chat.rs test 9076
 crates/app/tests/council.rs test 3830
 crates/app/tests/files.rs test 3640
 crates/app/tests/forge.rs test 3326
@@ -84,7 +84,7 @@ crates/core/src/tracker.rs src 1080
 crates/core/src/trust.rs src 990
 crates/core/src/types.rs src 861
 crates/core/src/usage.rs src 1614
-crates/core/src/watch.rs src 1031
+crates/core/src/watch.rs src 1027
 crates/kernel/src/calls.rs src 3091
 crates/kernel/src/calls/chat.rs src 918
 crates/kernel/src/chat.rs src 2104
