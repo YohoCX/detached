@@ -1298,3 +1298,254 @@ fn remote_status_pill_marks_stale_on_disconnect_and_clears_when_mirrored_run_end
         "mirrored council update must notify observe_runs"
     );
 }
+
+#[gpui_kit::test]
+fn dialectic_summary_shows_changed_mind_open_disagreements_and_stats_compare(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::council::debate::Fact;
+    use detached_core::council::mode::{Seat, Stage};
+    use detached_core::council::record::{End, Event, Of, Record, Started, Subject};
+    use detached_core::council::run;
+    use detached_core::host::{Class, Finding, Severity, Synthesis};
+    use std::collections::BTreeMap;
+
+    let mut app = open_app_with(cx, |sb| {
+        let r = repo(sb, "reviewed");
+        let head = sb.git(&r, &["rev-parse", "HEAD"]);
+        let now = detached_core::council::record::now();
+        let make_finding = |file: &str, line: u32, title: &str| Finding {
+            severity: Severity::Major,
+            class: Class::Correctness,
+            title: title.into(),
+            body: "detail".into(),
+            fix: None,
+            file: file.into(),
+            line,
+            end_line: None,
+            quote: "q".into(),
+            lenses: vec![],
+        };
+        let seat = |role: &str, provider: &str, model: &str| Seat {
+            role: role.into(),
+            provider: provider.into(),
+            model: model.into(),
+            effort: "high".into(),
+        };
+
+        let dir = run::dir(&sb.state, &r, "question_cache", "01-dialectic").unwrap();
+        let rec = Record::create(&dir).unwrap();
+        rec.append(
+            now,
+            &Event::RunStarted(Box::new(Started {
+                subject: Subject {
+                    repo: r.display().to_string(),
+                    branch: "main".into(),
+                    remote: false,
+                    base: "main".into(),
+                    base_sha: head.clone(),
+                    head_sha: head.clone(),
+                    of: Of::Question {
+                        text: "Cache in memory?".into(),
+                    },
+                },
+                mode: "dialectic".into(),
+                trusted: true,
+                seats: vec![
+                    seat("thesis", "claude", "opus"),
+                    seat("antithesis", "codex", ""),
+                ],
+                prompts: BTreeMap::new(),
+                cli: None,
+                schema: 1,
+                limits: vec![],
+                priors: vec![],
+                untrusted: false,
+                budget: None,
+                codex: false,
+                ask: None,
+                depth: Default::default(),
+                lenses: vec![],
+                session: None,
+            })),
+        )
+        .unwrap();
+        rec.append(
+            now + 1,
+            &Event::ParticipantStarted {
+                participant: "thesis".into(),
+                role: "thesis".into(),
+                lenses: vec![],
+                stage: Stage::Find,
+                model: "opus".into(),
+                actual: None,
+                attempt: 1,
+                session: None,
+            },
+        )
+        .unwrap();
+        rec.append(
+            now + 2,
+            &Event::Usage {
+                participant: "thesis".into(),
+                tokens: 300_000,
+                cost: None,
+            },
+        )
+        .unwrap();
+        rec.append(
+            now + 3,
+            &Event::Finding {
+                participant: "thesis".into(),
+                id: "thesis-1".into(),
+                finding: make_finding("a.txt", 1, "shared issue"),
+                unverified: None,
+            },
+        )
+        .unwrap();
+        rec.append(
+            now + 4,
+            &Event::Finding {
+                participant: "thesis".into(),
+                id: "thesis-2".into(),
+                finding: make_finding("b.txt", 2, "debate only issue"),
+                unverified: None,
+            },
+        )
+        .unwrap();
+        rec.append(
+            now + 5,
+            &Event::Fact(Fact {
+                question: "Where is cache read?".into(),
+                answer: "a.txt:1 reads cache".into(),
+                asked_by: "thesis".into(),
+                model: "haiku".into(),
+            }),
+        )
+        .unwrap();
+        rec.append(
+            now + 6,
+            &Event::Synthesis {
+                participant: "synthesize".into(),
+                synthesis: Synthesis {
+                    recommendation: "Cache in memory".into(),
+                    why: "Benchmarks settle throughput.\n\
+                          CHANGED_MIND: antithesis: bench showed 4x speedup\n\
+                          CHANGED_MIND: antithesis: second note on eviction\n\
+                          OPEN_DISAGREEMENT: Memory cap policy left for the owner"
+                        .into(),
+                },
+            },
+        )
+        .unwrap();
+        rec.append(now + 7, &Event::RunEnded(End::Done { gate: None }))
+            .unwrap();
+
+        let single_dir = run::dir(&sb.state, &r, "question_cache", "02-single").unwrap();
+        let srec = Record::create(&single_dir).unwrap();
+        srec.append(
+            now + 10,
+            &Event::RunStarted(Box::new(Started {
+                subject: Subject {
+                    repo: r.display().to_string(),
+                    branch: "main".into(),
+                    remote: false,
+                    base: "main".into(),
+                    base_sha: head.clone(),
+                    head_sha: head,
+                    of: Of::Question {
+                        text: "Cache in memory?".into(),
+                    },
+                },
+                mode: "self-check".into(),
+                trusted: true,
+                seats: vec![seat("facts", "claude", "opus")],
+                prompts: BTreeMap::new(),
+                cli: None,
+                schema: 1,
+                limits: vec![],
+                priors: vec![],
+                untrusted: false,
+                budget: None,
+                codex: false,
+                ask: None,
+                depth: Default::default(),
+                lenses: vec![],
+                session: None,
+            })),
+        )
+        .unwrap();
+        srec.append(
+            now + 11,
+            &Event::ParticipantStarted {
+                participant: "facts".into(),
+                role: "facts".into(),
+                lenses: vec![],
+                stage: Stage::Find,
+                model: "opus".into(),
+                actual: None,
+                attempt: 1,
+                session: None,
+            },
+        )
+        .unwrap();
+        srec.append(
+            now + 12,
+            &Event::Usage {
+                participant: "facts".into(),
+                tokens: 100_000,
+                cost: None,
+            },
+        )
+        .unwrap();
+        srec.append(
+            now + 13,
+            &Event::Finding {
+                participant: "facts".into(),
+                id: "facts-1".into(),
+                finding: make_finding("a.txt", 1, "shared issue"),
+                unverified: None,
+            },
+        )
+        .unwrap();
+        srec.append(now + 14, &Event::RunEnded(End::Done { gate: None }))
+            .unwrap();
+    });
+
+    open_tab(&mut app, "tab.council");
+    open_round(&mut app, "question_cache", "01-dialectic");
+    wait_until(&mut app, |cx| cx.find("council.outcome").is_some());
+
+    assert_eq!(
+        label(&mut app, "council.synthesis").as_deref(),
+        Some("Recommended: Cache in memory · Benchmarks settle throughput.")
+    );
+    assert_eq!(
+        label(&mut app, "council.changed.antithesis").as_deref(),
+        Some("Changed mind · antithesis · bench showed 4x speedup")
+    );
+    assert_eq!(
+        label(&mut app, "council.changed.antithesis-1").as_deref(),
+        Some("Changed mind · antithesis · second note on eviction")
+    );
+    assert_eq!(
+        label(&mut app, "council.disagreement.0").as_deref(),
+        Some("Open disagreement for owner · Memory cap policy left for the owner")
+    );
+    assert_eq!(
+        label(&mut app, "council.fact.0").as_deref(),
+        Some("Scout fact · Where is cache read? · a.txt:1 reads cache")
+    );
+
+    open_tab(&mut app, "tab.council");
+    app.click("council.list.stats");
+    wait_until(&mut app, |cx| {
+        cx.find("council.stats.debate.question_cache").is_some()
+    });
+    assert_eq!(
+        label(&mut app, "council.stats.debate.question_cache").as_deref(),
+        Some(
+            "question_cache · debate 2 (1 unique, 300.0k) vs single 1 (0 unique, 100.0k) · 1 shared"
+        )
+    );
+}

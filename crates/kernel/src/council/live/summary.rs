@@ -1,3 +1,4 @@
+use detached_core::council::debate;
 use detached_core::council::record::{self, End, Found, Gate, Of, State};
 use detached_core::council::run::{Over, Start};
 use detached_core::host::{Judged, Severity};
@@ -95,10 +96,7 @@ pub(crate) fn summary(
         return text + &details;
     }
     if s.synthesis.is_some() || mode == "dialectic" {
-        if let Some(sy) = &s.synthesis {
-            text.push_str(&format!("recommends: {}\n", cut(&sy.recommendation, 400)));
-            text.push_str(&format!("why: {}\n", cut(&sy.why, 1000)));
-        }
+        debate_summary(&mut text, s, &details);
         return text + &details;
     }
     if s.outcome.is_some() || mode == "triage" {
@@ -160,6 +158,26 @@ pub(crate) fn summary(
         .collect();
     push_lines(&mut text, lines, &details);
     text + &details
+}
+
+fn debate_summary(text: &mut String, s: &State, details: &str) {
+    let view = debate::summarize(s);
+    if let Some(sy) = &s.synthesis {
+        text.push_str(&format!("recommends: {}\n", cut(&sy.recommendation, 400)));
+        text.push_str(&format!("why: {}\n", cut(&view.why, 1000)));
+    }
+    let mut lines = Vec::new();
+    for mc in &view.changed_mind {
+        lines.push(format!(
+            "changed mind ({}): {}\n",
+            mc.who,
+            cut(&mc.why, 200)
+        ));
+    }
+    for d in &view.open_disagreements {
+        lines.push(format!("open disagreement: {}\n", cut(d, 200)));
+    }
+    push_lines(text, lines, details);
 }
 
 /// Appends `lines` within `LIMIT`, leaving room for `details` and `"… and N more\n"` if cut.

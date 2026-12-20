@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub mod brief;
+pub mod debate;
 pub mod fix;
 mod graphs;
 pub mod marks;

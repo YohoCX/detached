@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use super::debate::{DebateCompare, compare_debates};
 use super::mode::Stage;
 use super::record::{self, State};
 use super::track::{self, Fate};
@@ -84,7 +85,7 @@ fn task(runs: &[(&str, &State)], rows: &mut Stats) {
             let mut add = |by, k: &str| rows.entry((by, k.into())).or_default().tokens += p.tokens;
             add(By::Mode, mode);
             match p.stage {
-                Stage::Find => {
+                Stage::Find if p.role != super::debate::SCOUT_ROLE => {
                     add(By::Role, &p.role);
                     add(By::Model, &p.model);
                     p.lenses.iter().for_each(|l| add(By::Lens, l));

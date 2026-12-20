@@ -194,6 +194,7 @@ pub enum Event {
         participant: String,
         rank: host::Rank,
     },
+    Fact(super::debate::Fact),
     Verdict {
         participant: String,
         model: String,
@@ -416,6 +417,8 @@ pub struct State {
     pub synthesis: Option<host::Synthesis>,
     pub ideas: Vec<Idea>,
     #[serde(default)]
+    pub facts: Vec<super::debate::Fact>,
+    #[serde(default)]
     pub askers: Vec<String>,
 }
 
@@ -465,7 +468,8 @@ impl State {
             Event::Outcome { .. }
             | Event::Synthesis { .. }
             | Event::Idea { .. }
-            | Event::Rank { .. } => self.apply_outcomes(at, e),
+            | Event::Rank { .. }
+            | Event::Fact(_) => self.apply_outcomes(at, e),
             Event::Kept { .. }
             | Event::BranchDone { .. }
             | Event::Disposition { .. }
@@ -519,14 +523,12 @@ impl State {
         all
     }
 
-    /// The role whose participant raised `id`, `bugs` when the record does not say.
     pub fn role_of(&self, id: &str) -> String {
         let by = self.found(id).map(|f| f.participant.as_str());
-        let p = self
-            .participants
+        self.participants
             .iter()
-            .find(|p| Some(p.name.as_str()) == by);
-        p.map_or("bugs".into(), |p| p.role.clone())
+            .find(|p| Some(p.name.as_str()) == by)
+            .map_or("bugs".into(), |p| p.role.clone())
     }
 
     /// Findings that stand: those not folded into another.
@@ -540,21 +542,12 @@ impl State {
         self.findings.iter().filter(of).collect()
     }
 
-    /// Each finder's case, the note it reported `done` with.
     pub fn cases(&self) -> Vec<(String, String)> {
-        let finders = self.participants.iter().filter(|p| p.stage == Stage::Find);
-        let case = |p: &Participant| Some((p.name.clone(), p.note.clone()?));
-        finders.filter_map(case).collect()
+        super::debate::cases(self)
     }
 
-    /// Each side's rebuttal, by the side.
     pub fn rebuttals(&self) -> Vec<(String, String)> {
-        let sides = self.participants.iter().filter(|p| p.stage == Stage::Rebut);
-        let side = |p: &Participant| {
-            let name = p.name.strip_prefix(REBUT).unwrap_or(&p.name);
-            Some((name.to_string(), p.note.clone()?))
-        };
-        sides.filter_map(side).collect()
+        super::debate::rebuttals(self)
     }
 
     /// "3 of 4 reported" for the stage's participants.
@@ -568,8 +561,6 @@ impl State {
         self.participants.iter().map(|p| p.tokens).sum()
     }
 
-    /// The gate's decision under `block`: a verified finding of a blocking severity blocks; a
-    /// participant that did not report leaves it incomplete.
     pub fn gate(&self, block: &[String]) -> Gate {
         if self
             .participants
@@ -582,9 +573,10 @@ impl State {
             let sev = serde_json::to_value(f.finding.severity).unwrap_or_default();
             block.iter().any(|b| sev == b.as_str()) && verified(f)
         };
-        match self.heads().any(|f| blocks(&f)) {
-            true => Gate::Block,
-            false => Gate::Ship,
+        if self.heads().any(|f| blocks(&f)) {
+            Gate::Block
+        } else {
+            Gate::Ship
         }
     }
 

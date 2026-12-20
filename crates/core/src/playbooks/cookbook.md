@@ -206,7 +206,7 @@ the owner in every mode. `intent` and `focus` are required.
 {"action": "council", "args": {"mode": "review", "repo": "<repo path>", "over": {"branch": {"branch": "<branch>", "base": "main"}}, "intent": "gate before the MR", "focus": "<what to look for>", "depth": "standard"}}
 ```
 Other subjects: `{"mr": 7}` (review, gate, triage), `{"issue": 3}` (triage), `{"document":
-"PLAN.md"}` (plan-review), `{"question": "..."}` (dialectic, brainstorm). Optional: `criteria`,
+"PLAN.md"}` (plan-review), `{"question": "..."}` (dialectic, brainstorm, self-check). Optional: `criteria`,
 `paths`, `depth` (`quick`, `standard`, `deep`), `lenses`, `budget`.
 
 ### Weigh a decision

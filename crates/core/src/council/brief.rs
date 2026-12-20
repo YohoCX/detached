@@ -5,6 +5,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
+use super::debate::{Fact, MindChange};
 use super::mode::{Mode, Role};
 use super::record::{Found, Idea, Of, Subject};
 use crate::env::Env;
@@ -119,7 +120,7 @@ pub fn merge(role: &Role, ask: &Value, found: &[&Found]) -> String {
     )
 }
 
-fn facts(found: &[&Found]) -> Vec<Value> {
+fn facts_json(found: &[&Found]) -> Vec<Value> {
     (found.iter())
         .map(|f| {
             json!({"file": f.finding.file, "line": f.finding.line, "severity": f.finding.severity,
@@ -128,22 +129,44 @@ fn facts(found: &[&Found]) -> Vec<Value> {
         .collect()
 }
 
+pub type SideDraft<'a> = (String, Option<String>, Vec<&'a Found>);
+
+/// Context passed to a debate participant in `Stage::Rebut`.
+pub struct RebutContext<'a> {
+    pub subject: &'a Value,
+    pub others: &'a [SideDraft<'a>],
+    pub round: u32,
+    pub prior: &'a [(String, String)],
+    pub facts: &'a [Fact],
+}
+
 /// The synthesizer's brief: the subject, every finding, each finder's case and, in a debate, each
-/// side's rebuttal.
+/// side's rebuttals, shared scout facts and recorded position changes.
 pub fn synthesize(
     role: &Role,
     subject: &Value,
     found: &[&Found],
     cases: &[(String, String)],
     rebuttals: &[(String, String)],
+    facts: &[Fact],
+    changes: &[MindChange],
 ) -> String {
     let cases: Vec<Value> = (cases.iter())
         .map(|(by, case)| json!({"by": by, "case": case}))
         .collect();
-    let mut all = json!({"subject": subject, "findings": facts(found), "cases": cases});
+    let mut all = json!({"subject": subject, "findings": facts_json(found), "cases": cases});
     if !rebuttals.is_empty() {
         all["rebuttals"] = (rebuttals.iter())
             .map(|(by, r)| json!({"by": by, "rebuttal": r}))
+            .collect();
+    }
+    if !facts.is_empty() {
+        all["facts_board"] = facts_board_json(facts);
+    }
+    if !changes.is_empty() {
+        all["position_changes"] = changes
+            .iter()
+            .map(|c| json!({"by": c.who, "evidence": c.why}))
             .collect();
     }
     format!(
@@ -153,23 +176,49 @@ pub fn synthesize(
     )
 }
 
-/// A side's rebuttal brief: its lens, and exactly the other sides' output, each its case and the
-/// facts it reported.
-pub fn rebut(
-    stage: &Role,
-    side: &Role,
-    subject: &Value,
-    others: &[(String, Option<String>, Vec<&Found>)],
-) -> String {
-    let others: Vec<Value> = (others.iter())
-        .map(|(by, case, found)| json!({"by": by, "case": case, "findings": facts(found)}))
+/// A side's rebuttal brief: its lens, the other sides' output, prior rebuttals and facts board.
+pub fn rebut(stage: &Role, side: &Role, ctx: &RebutContext<'_>) -> String {
+    let others: Vec<Value> = (ctx.others.iter())
+        .map(|(by, case, found)| json!({"by": by, "case": case, "findings": facts_json(found)}))
         .collect();
+    let mut payload = json!({"subject": ctx.subject, "others": others});
+    if ctx.round > 1 {
+        payload["round"] = json!(ctx.round);
+        if !ctx.prior.is_empty() {
+            payload["prior_rebuttals"] = ctx
+                .prior
+                .iter()
+                .map(|(by, r)| json!({"by": by, "rebuttal": r}))
+                .collect();
+        }
+    }
+    if !ctx.facts.is_empty() {
+        payload["facts_board"] = facts_board_json(ctx.facts);
+    }
     format!(
-        "{}\n\n{}\n\nYour tree is the current directory, at `head_sha`.\n\n{}",
+        "{}\n\n{}\n\nRebuttal round {} of {}.\n\nYour tree is the current directory, at `head_sha`.\n\n{}",
         stage.text,
         side.text,
-        data(&json!({"subject": subject, "others": others}))
+        ctx.round,
+        super::debate::MAX_REBUT_ROUNDS,
+        data(&payload)
     )
+}
+
+/// A read-only scout's brief to answer one factual question for the shared facts board.
+pub fn scout(role: &Role, subject: &Value, question: &str) -> String {
+    format!(
+        "{}\n\nYour tree is the current directory, at `head_sha`.\n\n{}",
+        role.text,
+        data(&json!({"subject": subject, "question": question}))
+    )
+}
+
+fn facts_board_json(facts: &[Fact]) -> Value {
+    facts
+        .iter()
+        .map(|f| json!({"question": f.question, "answer": f.answer, "asked_by": f.asked_by}))
+        .collect()
 }
 
 fn ideas(all: &[&Idea]) -> Vec<Value> {

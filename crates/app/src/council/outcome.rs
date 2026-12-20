@@ -3,6 +3,7 @@
 //! brainstorm's ranked ideas. Agent text shows as plain text, so it loads nothing.
 
 use detached_core::council::Run;
+use detached_core::council::debate;
 use detached_core::council::record::{Of, State};
 use gpui_kit::base::{SelectableText, TestSupportExt};
 use gpui_kit::component::tooltip::Tooltip;
@@ -137,17 +138,59 @@ fn triage(state: &State, full: bool, cx: &App) -> AnyElement {
 }
 
 fn dialectic(state: &State, full: bool, cx: &App) -> AnyElement {
+    let summary = debate::summarize(state);
     let (top, label) = match &state.synthesis {
         Some(s) => {
             let label = format!("Recommended: {}", s.recommendation);
             let id = "council.synthesis".into();
-            (row(id, label.clone(), s.why.clone(), true, cx), label)
+            (row(id, label.clone(), summary.why, true, cx), label)
         }
         None => {
-            let comes = "comes once both sides have argued and rebutted";
+            let comes = "comes once the sides have argued and rebutted";
             (waits(state, "the synthesis", comes, cx), String::new())
         }
     };
+    let mut seen_who: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let changed = summary.changed_mind.into_iter().map(move |mc| {
+        let count = seen_who.entry(mc.who.to_ascii_lowercase()).or_insert(0);
+        let id = if *count == 0 {
+            format!("council.changed.{}", mc.who)
+        } else {
+            format!("council.changed.{}-{}", mc.who, *count)
+        };
+        *count += 1;
+        row(
+            id.into(),
+            format!("Changed mind · {}", mc.who),
+            mc.why,
+            false,
+            cx,
+        )
+    });
+    let open = summary
+        .open_disagreements
+        .into_iter()
+        .enumerate()
+        .map(|(i, item)| {
+            let id = format!("council.disagreement.{i}");
+            row(
+                id.into(),
+                "Open disagreement for owner".into(),
+                item,
+                false,
+                cx,
+            )
+        });
+    let facts = state.facts.iter().enumerate().map(|(i, f)| {
+        let id = format!("council.fact.{i}");
+        row(
+            id.into(),
+            format!("Scout fact · {}", f.question),
+            f.answer.clone(),
+            false,
+            cx,
+        )
+    });
     let cases = state.cases().into_iter().map(|(by, case)| {
         let id = format!("council.case.{by}");
         row(id.into(), format!("{by}'s case"), case, false, cx)
@@ -156,7 +199,12 @@ fn dialectic(state: &State, full: bool, cx: &App) -> AnyElement {
         let id = format!("council.rebuttal.{by}");
         row(id.into(), format!("{by}'s rebuttal"), text, false, cx)
     });
-    let rows = std::iter::once(top).chain(cases).chain(rebuttals);
+    let rows = std::iter::once(top)
+        .chain(changed)
+        .chain(open)
+        .chain(facts)
+        .chain(cases)
+        .chain(rebuttals);
     block("council.outcome", label, rows.collect(), full)
 }
 

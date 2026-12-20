@@ -16,6 +16,7 @@ use super::live::{self, Council, Phase};
 use crate::session::tests::{Fixture, boot_on};
 use crate::wait_for;
 
+mod debate;
 mod fixes;
 mod launch;
 mod modes;

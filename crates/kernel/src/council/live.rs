@@ -24,6 +24,7 @@ use crate::session::resources::Usage;
 use crate::session::{self, Session};
 use crate::workspace::Workspace;
 
+mod debate;
 mod health;
 mod mirror;
 mod ops;
@@ -271,6 +272,8 @@ pub struct Live {
     restart: bool,
     /// This attempt's session resumed an earlier one and already has the brief.
     resumed: bool,
+    /// Why the previous attempt failed, sent on the resumed retry prompt.
+    retry_cause: Option<String>,
     reported: bool,
     raised: usize,
     counted: u64,
@@ -347,6 +350,7 @@ pub struct Council {
     /// Includes attempts that already closed or were retried.
     exits: Vec<futures::channel::oneshot::Receiver<()>>,
     tasks: Vec<Task<()>>,
+    debate: debate::Runtime,
 }
 
 impl Council {
@@ -390,6 +394,7 @@ impl Council {
             cancelled: Arc::default(),
             exits: vec![],
             tasks: vec![],
+            debate: debate::Runtime::default(),
         }
     }
 
@@ -645,6 +650,7 @@ fn live(
         prompted: false,
         restart: false,
         resumed: false,
+        retry_cause: None,
         reported: false,
         raised: 0,
         counted: 0,

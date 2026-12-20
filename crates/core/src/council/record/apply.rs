@@ -239,6 +239,17 @@ impl State {
                     i.rank = Some(rank.clone());
                 }
             }
+            Event::Fact(fact) => {
+                self.line(at, "fact", &fact.asked_by, fact.question.clone());
+                let key = super::super::debate::normalize_question(&fact.question);
+                if !self
+                    .facts
+                    .iter()
+                    .any(|f| super::super::debate::normalize_question(&f.question) == key)
+                {
+                    self.facts.push(fact.clone());
+                }
+            }
             _ => {}
         }
     }

@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use detached_core::backend::{self, Cause, Kind, Sandbox, Spec, Tool};
 use detached_core::council::brief;
+use detached_core::council::debate;
 use detached_core::council::mode::{self, Stage};
 use detached_core::council::record::Event;
 use detached_core::host::Act;
@@ -23,17 +24,19 @@ impl Council {
         };
         let trusted = p.trust.trusted;
         let l = &self.live[i];
+        let is_scout = l.role == debate::SCOUT_ROLE;
         let kind = match (trusted, l.stage) {
             (false, _) => Kind::Untrusted,
-            (true, Stage::Find) => Kind::Chat,
+            (true, Stage::Find) if !is_scout => Kind::Chat,
             (true, _) => Kind::Verifier,
         };
         let (provider, model) = mode::provider(&l.model);
         let mut spec = Spec::new(provider, &l.cwd.display().to_string(), kind);
         (spec.model, spec.effort) = (model.map(String::from), Some(l.effort.clone()));
-        spec.mode = match trusted {
-            true => detached_core::backend::Mode::Full.as_str(),
-            false => detached_core::backend::Mode::Ask.as_str(),
+        spec.mode = match (trusted, is_scout) {
+            (_, true) => debate::scout_mode(provider).as_str(),
+            (true, false) => detached_core::backend::Mode::Full.as_str(),
+            (false, false) => detached_core::backend::Mode::Ask.as_str(),
         }
         .into();
         spec.sandbox = match kind {
@@ -65,6 +68,7 @@ impl Council {
             _ => None,
         };
         let can: &'static [&'static str] = match l.stage {
+            _ if is_scout => &["done"],
             Stage::Find if p.mode.ideas() => &["report_idea", "done"],
             Stage::Find => &["report_finding", "done"],
             Stage::Merge | Stage::Cluster => &["report_group", "done"],
@@ -212,14 +216,9 @@ impl Council {
         }
         match state {
             session::State::Idle if !self.live[i].prompted && self.state.paused.is_none() => {
-                let so_far = self.reported_so_far(name);
+                let text = self.prompt_text(i, name);
                 let l = &mut self.live[i];
                 (l.prompted, l.last) = (true, now);
-                let text = match (l.resumed, l.restart) {
-                    (true, _) => CONTINUE.to_string(),
-                    (_, true) => format!("{}\n\n{so_far}", l.brief),
-                    _ => l.brief.clone(),
-                };
                 s.update(cx, |s, cx| s.prompt(text, cx));
             }
             session::State::Ended(end) => {
@@ -238,6 +237,21 @@ impl Council {
                 self.fail(name, cause, cx);
             }
             _ => {}
+        }
+    }
+
+    fn prompt_text(&mut self, i: usize, name: &str) -> String {
+        let cause = self.live[i].retry_cause.take();
+        let l = &self.live[i];
+        if l.resumed {
+            match cause.filter(|c| !c.is_empty()) {
+                Some(cause) => format!("{CONTINUE} Previous attempt failed: {cause}"),
+                None => CONTINUE.to_string(),
+            }
+        } else if l.restart {
+            format!("{}\n\n{}", l.brief, self.reported_so_far(name))
+        } else {
+            l.brief.clone()
         }
     }
 
@@ -278,6 +292,9 @@ impl Council {
             return self.fail(name, format!("It called `done` without {what}."), cx);
         }
         if self.live[i].reported {
+            if self.live[i].role == debate::SCOUT_ROLE {
+                self.record_scout_fact(name, cx);
+            }
             self.backoffs = 0;
             self.live[i].status = Status::Done;
             self.close(i, cx);
@@ -306,14 +323,21 @@ impl Council {
         let debate = self.prepared.as_ref().is_some_and(|p| p.mode.debate());
         let judged = (l.finding.as_ref())
             .is_none_or(|f| self.state.found(f).is_some_and(|f| f.verdict.is_some()));
-        let noted = (self.state.participants.iter())
-            .any(|p| p.name == l.name && p.note.as_ref().is_some_and(|n| !n.trim().is_empty()));
+        let note = self
+            .state
+            .participants
+            .iter()
+            .find(|p| p.name == l.name)
+            .and_then(|p| p.note.as_deref())
+            .unwrap_or("");
         let unranked = || (self.state.clusters().iter()).any(|(c, _)| c.rank.is_none());
         match l.stage {
+            _ if l.role == debate::SCOUT_ROLE && note.trim().is_empty() => Some("a scout answer"),
+            _ if l.role == debate::SCOUT_ROLE => None,
             _ if !judged => Some("a verdict"),
             Stage::Synthesize if debate && self.state.synthesis.is_none() => Some("a synthesis"),
             Stage::Synthesize if !debate && self.state.outcome.is_none() => Some("an outcome"),
-            Stage::Rebut if !noted => Some("a rebuttal"),
+            Stage::Rebut => debate::validate_rebuttal(note),
             Stage::Rank if unranked() => Some("ranking every idea"),
             _ => None,
         }

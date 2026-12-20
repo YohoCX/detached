@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, collections::HashMap, time::Instant};
 
-use detached_core::council::stats::{self, By, Stats};
+use detached_core::council::stats::{self, By, DebateCompare, Stats};
 use gpui_kit::{Div, FocusHandle, Role};
 
 use super::*;
@@ -21,6 +21,7 @@ impl DocKind for StatsDocs {
             rounds: Interest::view(kernel::council::rounds_view(cx, repo, read_only), cx),
             at: None,
             stats: None,
+            comparisons: Vec::new(),
             expanded: None,
             detail_focus: RefCell::new(HashMap::new()),
         })
@@ -47,6 +48,7 @@ struct StatsView {
     /// When the rounds the numbers come from loaded.
     at: Option<Instant>,
     stats: Option<Stats>,
+    comparisons: Vec<DebateCompare>,
     expanded: Option<(By, String)>,
     detail_focus: RefCell<HashMap<SharedString, FocusHandle>>,
 }
@@ -245,25 +247,91 @@ impl StatsView {
                 })),
         )
     }
+    fn sync_data(&mut self, cx: &Context<Self>) -> (Option<String>, bool) {
+        let resource = self.rounds.read(cx);
+        let error = resource.error.clone();
+        let loading = resource.loading();
+        if (error.is_none() && self.at != resource.at) || self.stats.is_none() {
+            self.stats = resource
+                .value
+                .as_ref()
+                .map(|value| stats::stats(&value.records));
+            self.comparisons = resource
+                .value
+                .as_ref()
+                .map(|value| stats::compare_debates(&value.records))
+                .unwrap_or_default();
+            if error.is_none() {
+                self.at = resource.at;
+            }
+        }
+        (error, loading)
+    }
+
+    fn debate_section(&self, cx: &App) -> Option<AnyElement> {
+        if self.comparisons.is_empty() {
+            return None;
+        }
+        let t = theme(cx);
+        Some(
+            div()
+                .id("council.stats.debates")
+                .test_support()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .child(
+                    div()
+                        .px(space::SM)
+                        .pb(space::XS)
+                        .text_size(text::label())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.muted)
+                        .child("DEBATE VS SINGLE SELF-CHECK"),
+                )
+                .children(self.comparisons.iter().map(|c| {
+                    let id = SharedString::from(format!("council.stats.debate.{}", c.task));
+                    let summary = format!(
+                        "debate {} ({} unique, {}) vs single {} ({} unique, {}) · {} shared",
+                        c.debate_findings,
+                        c.debate_only,
+                        ui::fmt::tokens(c.debate_tokens),
+                        c.single_findings,
+                        c.single_only,
+                        ui::fmt::tokens(c.single_tokens),
+                        c.shared
+                    );
+                    div()
+                        .id(id)
+                        .test_support()
+                        .aria_label(format!("{} · {summary}", c.task))
+                        .flex()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .items_center()
+                        .gap(space::SM)
+                        .px(space::SM)
+                        .py(space::XS)
+                        .border_b_1()
+                        .border_color(t.line)
+                        .child(div().flex_1().min_w_0().truncate().child(c.task.clone()))
+                        .child(
+                            div()
+                                .flex_none()
+                                .whitespace_nowrap()
+                                .text_size(text::small())
+                                .text_color(t.muted)
+                                .child(summary),
+                        )
+                }))
+                .into_any_element(),
+        )
+    }
 }
 
 impl Render for StatsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let resource = self.rounds.read(cx);
-        let error = resource.error.clone();
-        let loading = resource.loading();
-        if error.is_none() && self.at != resource.at {
-            self.stats = resource
-                .value
-                .as_ref()
-                .map(|value| stats::stats(&value.records));
-            self.at = resource.at;
-        } else if self.stats.is_none() {
-            self.stats = resource
-                .value
-                .as_ref()
-                .map(|value| stats::stats(&value.records));
-        }
+        let (error, loading) = self.sync_data(cx);
         let t = theme(cx);
         let mut page = div()
             .id("council.stats")
@@ -333,13 +401,19 @@ impl Render for StatsView {
         let Some(stats) = &self.stats else {
             return page;
         };
-        if stats.is_empty() {
+        if stats.is_empty() && self.comparisons.is_empty() {
             return page.child(
                 ui::placeholder("No dispositions yet", cx)
                     .id("council.stats.empty")
                     .test_support()
                     .aria_label("No dispositions yet"),
             );
+        }
+        if let Some(section) = self.debate_section(cx) {
+            page = page.child(section);
+        }
+        if stats.is_empty() {
+            return page;
         }
         let say = stats::suggest(stats).unwrap_or_else(|| {
             "No change to suggest: none has five findings or more behind it.".into()
