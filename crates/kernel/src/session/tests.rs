@@ -5,15 +5,28 @@ use std::time::Duration;
 
 use detached_acp::testutil::install;
 use detached_core::adapters::{self, BLOCK, CLAUDE, CODEX, Config};
-use detached_core::backend::{AgentChoice, Kind};
+use detached_core::api;
+use detached_core::backend::{AgentChoice, Event, Kind};
+use detached_core::chat_settings::Preset;
+use detached_core::council::record as council_record;
 use detached_core::git::testutil::{Sandbox, Template};
+use detached_core::limits as quota;
 use detached_core::os::KeepAwake;
 use detached_core::proc;
-use gpui::TestAppContext;
+use detached_core::processes::gate;
+use detached_core::run_record::TurnOutcome;
+use detached_core::sessions;
+use detached_core::types::RepoInfo;
+use gpui::{AppContext, TestAppContext};
 use serde_json::{Value, json};
 
+use super::access::{Tree, blocked};
+use super::events::deliver;
 use super::*;
 use crate::calls::Scope;
+use crate::inbox;
+use crate::waiting;
+use crate::workspace::Workspace;
 use crate::{activity::Activity, wait_for, wait_until};
 
 mod claude;

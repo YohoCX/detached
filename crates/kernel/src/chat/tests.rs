@@ -1,9 +1,12 @@
 use std::sync::Arc;
 
 use detached_core::adapters::ANTIGRAVITY;
+use detached_core::chat_index;
 use detached_core::git::testutil::Sandbox;
 use gpui::TestAppContext;
 
+use super::index::index;
+use super::settings::stale_command_keys;
 use super::*;
 use crate::activity::Activity;
 use crate::wait_until;
