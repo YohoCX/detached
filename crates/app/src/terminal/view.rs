@@ -1,20 +1,21 @@
 //! A session's screen: styled texts per row, the cursor and the selection as runs.
 
+use std::time::Instant;
+
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, Bounds, Context, Element, ElementId, ElementInputHandler, Font, FontFallbacks, FontStyle,
-    FontWeight, GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement,
-    LayoutId, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
-    Pixels, Point, Render, Rgba, Role, ScrollEvent, StatefulInteractiveElement, StrikethroughStyle,
-    Styled, StyledText, TextRun, UnderlineStyle, Window, accesskit, canvas, div, font,
-    prelude::FluentBuilder, px, rgb, size, transparent_black,
+    App, Bounds, Context, ElementInputHandler, Font, FontFallbacks, FontStyle, FontWeight, Hsla,
+    InteractiveElement, IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, Rgba, Role, ScrollEvent,
+    StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText, TextRun, UnderlineStyle,
+    Window, accesskit, canvas, div, font, prelude::FluentBuilder, px, rgb, size, transparent_black,
 };
 use kernel::calls::Machine;
 use kernel::remote::LinkState;
 
 use ui::key_hints::HintClick;
 
-use super::ghostty::{Cell, Gesture, Rgb, Term};
+use super::ghostty::{Cell, Gesture, MatchSpan, Rgb, Term};
 use super::session::{Grid, Session};
 use ui::theme::{Theme, mono};
 use ui::{radius, space, text, theme};
@@ -41,15 +42,9 @@ impl Render for Session {
             line,
         );
         let theme = theme(cx);
-        let (rows, cursor) = rows(
-            &mut super::lock(&self.term),
-            self.focus.is_focused(window),
-            &theme,
-        );
-        let row_labels = row_labels(&rows, window.is_a11y_active() || cx.is_test());
-        let accessible = row_labels.as_ref().map(|labels| labels.join("\n"));
-        let mut row_labels = row_labels.map(Vec::into_iter);
-        let host = self.host_link(cx);
+        let a11y_active = window.is_a11y_active() || cx.is_test();
+        let (rows, cursor, accessible) = self.frame_data(window, cx, a11y_active, &theme);
+        let mut row_labels = row_labels(&rows, a11y_active).map(Vec::into_iter);
         let cwd = self.cwd.display().to_string();
         let title = format!("Terminal started in {cwd}. Copy folder path.");
         let path = ui::titled(
@@ -91,8 +86,8 @@ impl Render for Session {
             .test_support()
             .role(Role::Terminal)
             .aria_label("Terminal")
-            .when_some(accessible, |view, text| {
-                view.aria_value(text.clone()).child(AccessibleText(text))
+            .when_some(accessible, |view, (text, selection)| {
+                attach_a11y(view, text, selection)
             })
             .track_focus(&self.focus)
             .key_context(CONTEXT)
@@ -114,47 +109,8 @@ impl Render for Session {
             .on_key_up(cx.listener(Self::key_up))
             .on_scroll(cx.listener(Self::wheel))
             .child(div().flex().min_w_0().child(path))
-            .children(host.as_ref().map(|(pty, link)| {
-                let label = format!("{pty} · {link}");
-                div()
-                    .flex()
-                    .flex_none()
-                    .min_w_0()
-                    .items_center()
-                    .gap(space::MD)
-                    .pb(space::XS)
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .id("terminal.link")
-                            .test_support()
-                            .aria_label(label.clone())
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(text::label())
-                            .line_height(text::body())
-                            .text_color(theme.muted)
-                            .child(label),
-                    )
-                    .when(self.viewing_host(), |row| {
-                        row.child(
-                            div()
-                                .id("terminal.take-control")
-                                .test_support()
-                                .role(Role::Button)
-                                .aria_label("Take terminal control")
-                                .flex_none()
-                                .whitespace_nowrap()
-                                .cursor_pointer()
-                                .text_color(theme.fg)
-                                .text_size(text::label())
-                                .line_height(text::body())
-                                .child("Take terminal control")
-                                .on_hint_click(cx.listener(|s, _, _, cx| s.take_control(cx))),
-                        )
-                    })
-            }))
+            .children(self.host_banner(&theme, cx))
+            .children(self.render_find_bar(cx))
             .child(
                 div()
                     .relative()
@@ -220,80 +176,128 @@ impl Render for Session {
     }
 }
 
-struct AccessibleText(String);
-
-impl IntoElement for AccessibleText {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
+fn attach_a11y<E: StatefulInteractiveElement>(
+    view: E,
+    text: String,
+    (sel_start, sel_end): (usize, usize),
+) -> E {
+    view.aria_value(text.clone())
+        .a11y_synthetic_children(move |builder| {
+            let mut run = accesskit::Node::new(Role::TextRun);
+            run.set_character_lengths(text.chars().map(|c| c.len_utf8() as u8).collect::<Vec<_>>());
+            run.set_value(text);
+            let run_id = builder.synthetic_node_id(0);
+            builder.push_child(run_id, run);
+            builder
+                .parent_node()
+                .set_text_selection(accesskit::TextSelection {
+                    anchor: accesskit::TextPosition {
+                        node: run_id,
+                        character_index: sel_start,
+                    },
+                    focus: accesskit::TextPosition {
+                        node: run_id,
+                        character_index: sel_end,
+                    },
+                });
+        })
 }
 
-impl Element for AccessibleText {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
+type A11yOutput = (String, (usize, usize));
+type FrameData = (Vec<Vec<Piece>>, Option<(usize, usize)>, Option<A11yOutput>);
 
-    fn id(&self) -> Option<ElementId> {
-        Some("terminal.text".into())
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn a11y_role(&self) -> Option<Role> {
-        Some(Role::TextRun)
-    }
-
-    fn write_a11y_info(&self, node: &mut accesskit::Node) {
-        node.set_value(self.0.clone());
-        node.set_character_lengths(
-            self.0
-                .chars()
-                .map(|c| c.len_utf8() as u8)
-                .collect::<Vec<_>>(),
-        );
-    }
-
-    fn request_layout(
+impl Session {
+    fn frame_data(
         &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
-        (
-            window.request_layout(gpui_kit::Style::default(), [], cx),
-            (),
+        window: &Window,
+        cx: &Context<Self>,
+        a11y_active: bool,
+        theme: &Theme,
+    ) -> FrameData {
+        let mut a11y_defer = None;
+        let (rows, cursor, find_status, accessible) = {
+            let mut term = super::lock(&self.term);
+            let (find_status, matches) = if self.find.is_some() {
+                let status = term.search_refresh();
+                let matches = term.viewport_matches();
+                (Some(status), matches)
+            } else {
+                (None, Vec::new())
+            };
+            let (rows, cursor) = rows(&mut term, self.focus.is_focused(window), &matches, theme);
+            let accessible = a11y_active.then(|| {
+                let force = cx.is_test() && !window.is_a11y_active();
+                let (snap, defer) = self.a11y.snapshot(&term, Instant::now(), force);
+                a11y_defer = defer;
+                (snap.text.text().to_owned(), snap.selected_char_range())
+            });
+            (rows, cursor, find_status, accessible)
+        };
+        match a11y_defer {
+            Some(delay) if self.a11y_trailing.is_none() => {
+                self.a11y_trailing = Some(kernel::spawn_entity(cx, async move |this, cx| {
+                    cx.background_executor().timer(delay).await;
+                    let _ = this.update(cx, |s, cx| {
+                        s.a11y_trailing = None;
+                        cx.notify();
+                    });
+                }));
+            }
+            Some(_) => {}
+            None => self.a11y_trailing = None,
+        }
+        if let Some(status) = find_status {
+            self.sync_find_count(status);
+        }
+        (rows, cursor, accessible)
+    }
+
+    fn host_banner(&self, theme: &Theme, cx: &Context<Self>) -> Option<gpui_kit::AnyElement> {
+        let (pty, link) = self.host_link(cx)?;
+        let label = format!("{pty} · {link}");
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .min_w_0()
+                .items_center()
+                .gap(space::MD)
+                .pb(space::XS)
+                .overflow_hidden()
+                .child(
+                    div()
+                        .id("terminal.link")
+                        .test_support()
+                        .aria_label(label.clone())
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(text::label())
+                        .line_height(text::body())
+                        .text_color(theme.muted)
+                        .child(label),
+                )
+                .when(self.viewing_host(), |row| {
+                    row.child(
+                        div()
+                            .id("terminal.take-control")
+                            .test_support()
+                            .role(Role::Button)
+                            .aria_label("Take terminal control")
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .cursor_pointer()
+                            .text_color(theme.fg)
+                            .text_size(text::label())
+                            .line_height(text::body())
+                            .child("Take terminal control")
+                            .on_hint_click(cx.listener(|s, _, _, cx| s.take_control(cx))),
+                    )
+                })
+                .into_any_element(),
         )
     }
 
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut (),
-        _: &mut Window,
-        _: &mut App,
-    ) {
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut (),
-        _: &mut (),
-        _: &mut Window,
-        _: &mut App,
-    ) {
-    }
-}
-
-impl Session {
     fn host_link(&self, cx: &App) -> Option<(String, String)> {
         let (scope, pty) = self.host_target()?;
         let Machine::Host(id) = &scope.id().machine else {
@@ -323,13 +327,14 @@ impl Session {
         Some((row, col))
     }
 
-    fn select(&self, g: Gesture, pos: Point<Pixels>) {
+    fn select(&mut self, g: Gesture, pos: Point<Pixels>) {
         let (Some((b, cell)), Some(at)) = (self.layout, self.cell_at(pos)) else {
             return;
         };
         let xy = (f32::from(pos.x - b.origin.x), f32::from(pos.y - b.origin.y));
         let size = (f32::from(cell.width), f32::from(cell.height));
         super::lock(&self.term).select(g, at, xy, size);
+        self.a11y.selection_changed();
     }
 
     /// Mouse reports go to apps that asked for them, unless Shift is held to select.
@@ -498,8 +503,28 @@ fn push(row: &mut Vec<Piece>, col: usize, text: &str, style: Style, wide: bool) 
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MatchKind {
+    None,
+    Hit,
+    Selected,
+}
+
+fn match_at(matches: &[MatchSpan], row: usize, col: usize) -> MatchKind {
+    let mut kind = MatchKind::None;
+    for m in matches {
+        if m.row == row && (m.start_col..=m.end_col).contains(&col) {
+            if m.selected {
+                return MatchKind::Selected;
+            }
+            kind = MatchKind::Hit;
+        }
+    }
+    kind
+}
+
 /// A cell's style; no background is the default one.
-fn style(c: &Cell, focused: bool, t: &Theme) -> Style {
+fn style(c: &Cell, focused: bool, hit: MatchKind, t: &Theme) -> Style {
     let a = c.attrs;
     let (mut fg, mut bg) = (c.fg.map_or(t.fg, hsla), c.bg.map(hsla));
     if a.inverse {
@@ -510,6 +535,11 @@ fn style(c: &Cell, focused: bool, t: &Theme) -> Style {
     }
     if a.hidden {
         fg = transparent_black();
+    }
+    match hit {
+        MatchKind::None => {}
+        MatchKind::Hit => bg = Some(t.hit.opacity(0.28)),
+        MatchKind::Selected => (fg, bg) = (t.accent_fg, Some(t.accent)),
     }
     if c.selected {
         bg = Some(t.text_selection);
@@ -540,7 +570,12 @@ fn row_labels(rows: &[Vec<Piece>], active: bool) -> Option<Vec<String>> {
 }
 
 /// The screen's rows, wide characters at their columns.
-fn rows(term: &mut Term, focused: bool, t: &Theme) -> (Vec<Vec<Piece>>, Option<(usize, usize)>) {
+fn rows(
+    term: &mut Term,
+    focused: bool,
+    matches: &[MatchSpan],
+    t: &Theme,
+) -> (Vec<Vec<Piece>>, Option<(usize, usize)>) {
     term.set_colors(t.ansi.map(rgb_of), rgb_of(t.fg), rgb_of(t.panel_bg));
     let mut cursor = None;
     let mut rows: Vec<Vec<Piece>> = Vec::new();
@@ -551,11 +586,12 @@ fn rows(term: &mut Term, focused: bool, t: &Theme) -> (Vec<Vec<Piece>>, Option<(
         if rows.len() <= c.row {
             rows.resize_with(c.row + 1, Vec::new);
         }
+        let hit = match_at(matches, c.row, c.col);
         push(
             &mut rows[c.row],
             c.col,
             c.text,
-            style(&c, focused, t),
+            style(&c, focused, hit, t),
             c.wide,
         );
     });

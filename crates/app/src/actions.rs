@@ -189,6 +189,13 @@ pub const ACTIONS: &[Action] = &[
         "Reset Terminal Font Size",
         Group::View,
     ),
+    a("terminal.find", "Find in Terminal", Group::Search),
+    a("terminal.findNext", "Find Next in Terminal", Group::Search),
+    a(
+        "terminal.findPrev",
+        "Find Previous in Terminal",
+        Group::Search,
+    ),
 ];
 
 pub fn find(id: &str) -> Option<&'static Action> {

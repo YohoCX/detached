@@ -15,10 +15,13 @@ mod clipboard;
 #[cfg(test)]
 mod layout;
 mod pwd;
+mod scrollback;
 mod shell;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+use scrollback::{Scrollbar, SelectionBuf};
 #[cfg(test)]
 use shell::SemanticPrompt;
 use shell::{PROMPT_REDRAW, PromptStep};
@@ -26,6 +29,7 @@ use shell::{PROMPT_REDRAW, PromptStep};
 pub(super) use clipboard::osc52_reply;
 #[cfg(test)]
 use clipboard::{ClipboardRead, ClipboardReadReply, ClipboardReply, ClipboardWrite, Content};
+pub(super) use scrollback::{MatchSpan, SearchStatus};
 
 type Handle = *mut c_void;
 
@@ -248,6 +252,7 @@ mod data {
     pub const ROWS: c_int = 2;
     pub const ACTIVE_SCREEN: c_int = 6;
     pub const KITTY_KEYBOARD_FLAGS: c_int = 8;
+    pub const SCROLLBAR: c_int = 9;
     pub const TITLE: c_int = 12;
     pub const PWD: c_int = 13;
     pub const SELECTION: c_int = 31;
@@ -366,6 +371,10 @@ pub struct Term {
     rows: Handle,
     cells: Handle,
     gesture: Handle,
+    search: Handle,
+    search_active: bool,
+    search_dirty: bool,
+    revision: u64,
     /// Where the callbacks send their events; boxed, as the terminal holds its address.
     listener: Box<Listener>,
     mode: Mode,
@@ -404,6 +413,10 @@ impl Term {
             rows: null_mut(),
             cells: null_mut(),
             gesture: null_mut(),
+            search: null_mut(),
+            search_active: false,
+            search_dirty: false,
+            revision: 0,
             listener,
             mode: Mode::default(),
             colors: None,
@@ -530,6 +543,10 @@ impl Term {
             rows: rows.into(),
         };
         replacement.mode = replacement.modes();
+        replacement.revision = self.revision.wrapping_add(1);
+        if let Some(needle) = self.current_needle() {
+            replacement.search_set(&needle);
+        }
         *self = replacement;
         Ok(())
     }
@@ -567,6 +584,8 @@ impl Term {
         unsafe { ghostty_terminal_vt_write(self.t, bytes.as_ptr(), bytes.len()) };
         self.mode = self.modes();
         self.notify_shell_changes(prev_running);
+        self.search_dirty = true;
+        self.revision = self.revision.wrapping_add(1);
         !std::mem::replace(&mut self.woken, true)
     }
 
@@ -608,6 +627,8 @@ impl Term {
         // SAFETY: a live handle.
         unsafe { ghostty_terminal_resize(self.t, cols, rows, w.into(), h.into()) };
         self.mode = self.modes();
+        self.search_dirty = true;
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Scrolls `up` lines into the history, or down when negative.
@@ -623,29 +644,27 @@ impl Term {
         let value = ScrollValue { delta };
         // SAFETY: a live handle and a ScrollViewport by value.
         unsafe { ghostty_terminal_scroll_viewport(self.t, ScrollViewport { tag, value }) };
+        self.search_dirty = true;
+        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn clear_selection(&mut self) {
         // SAFETY: a live handle; null clears the selection.
         unsafe { ghostty_terminal_set(self.t, opt::SELECTION, null()) };
+        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn select_all(&mut self) -> bool {
-        let none = GridRef {
-            node: null_mut(),
-            x: 0,
-            y: 0,
-        };
-        let mut sel = Selection {
-            start: none,
-            end: none,
-            rectangle: false,
-        };
+        let mut sel = scrollback::empty_selection();
         // SAFETY: live handle; the snapshot selection is installed before any terminal mutation.
-        unsafe {
+        let ok = unsafe {
             ghostty_terminal_select_all(self.t, &mut sel) == OK
                 && ghostty_terminal_set(self.t, opt::SELECTION, ptr(&sel)) == OK
+        };
+        if ok {
+            self.revision = self.revision.wrapping_add(1);
         }
+        ok
     }
 
     /// A press or drag at a viewport cell and the pointer's position over the screen; a double
@@ -705,45 +724,21 @@ impl Term {
             // A plain press drops the selection; a release never makes one.
             if r == OK {
                 ghostty_terminal_set(self.t, opt::SELECTION, ptr(&sel));
+                self.revision = self.revision.wrapping_add(1);
             } else if g == Gesture::Press {
                 ghostty_terminal_set(self.t, opt::SELECTION, null());
+                self.revision = self.revision.wrapping_add(1);
             }
         }
     }
 
     pub fn selection_to_string(&self) -> Option<String> {
-        let none = GridRef {
-            node: null_mut(),
-            x: 0,
-            y: 0,
-        };
-        let mut sel = Selection {
-            start: none,
-            end: none,
-            rectangle: false,
-        };
-        let (mut f, mut bytes, mut len) = (null_mut(), null_mut(), 0);
-        // SAFETY: a live handle; the formatter borrows the terminal only within this block, and the
-        // buffer it allocates is copied out and freed with the length it came with.
-        unsafe {
-            if ghostty_terminal_get(self.t, data::SELECTION, out(&mut sel)) != OK
-                || ghostty_formatter_terminal_new(null(), &mut f, self.t) != OK
-            {
-                return None;
-            }
-            // 0 is plain text.
-            ghostty_formatter_set(f, format::EMIT, ptr(&0 as &c_int));
-            ghostty_formatter_set(f, format::TRIM, ptr(&true));
-            ghostty_formatter_set(f, format::SELECTION, ptr(&sel));
-            let r = ghostty_formatter_format_alloc(f, null(), &mut bytes, &mut len);
-            ghostty_formatter_free(f);
-            if r != OK || bytes.is_null() {
-                return None;
-            }
-            let text = String::from_utf8_lossy(std::slice::from_raw_parts(bytes, len)).into_owned();
-            ghostty_free(null(), bytes, len);
-            Some(text)
+        let mut sel = scrollback::empty_selection();
+        // SAFETY: live handle; the snapshot selection is formatted before any mutation.
+        if unsafe { ghostty_terminal_get(self.t, data::SELECTION, out(&mut sel)) } != OK {
+            return None;
         }
+        self.format_plain(Some(&sel))
     }
 
     /// The theme's colors as the defaults: OSC 4, 10 and 11 report them and apps may change them.
@@ -853,6 +848,7 @@ impl Drop for Term {
     fn drop(&mut self) {
         // SAFETY: each handle is null or was created in new and is freed once, the terminal last.
         unsafe {
+            scrollback::ghostty_search_free(self.search);
             ghostty_selection_gesture_free(self.gesture, self.t);
             ghostty_render_state_row_cells_free(self.cells);
             ghostty_render_state_row_iterator_free(self.rows);

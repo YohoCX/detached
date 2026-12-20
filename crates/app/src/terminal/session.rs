@@ -66,6 +66,9 @@ pub struct Session {
     pub memory: Option<u64>,
     pub focus: FocusHandle,
     pub(super) ime: Composition,
+    pub(super) find: Option<super::find::FindBar>,
+    pub(super) a11y: super::a11y::A11yState,
+    pub(super) a11y_trailing: Option<Task<()>>,
     pub(super) font_offset: i8,
     pub(super) focus_click: Option<gpui_kit::MouseButton>,
     pub(super) resize_hold: super::resize::ResizeHold,
@@ -281,6 +284,9 @@ impl Session {
             memory: None,
             focus: cx.focus_handle(),
             ime: Composition::default(),
+            find: None,
+            a11y: super::a11y::A11yState::default(),
+            a11y_trailing: None,
             font_offset,
             focus_click: None,
             resize_hold: super::resize::ResizeHold::default(),
@@ -407,6 +413,7 @@ impl Session {
         term.scroll_to_bottom();
         term.clear_selection();
         drop(term);
+        self.a11y.selection_changed();
         cx.notify();
     }
 

@@ -190,6 +190,9 @@ pub(super) fn strokes(chord: &Chord) -> Vec<String> {
 }
 
 pub(super) fn disjoint_scopes(a: &str, b: &str) -> bool {
+    if a.starts_with("terminal.") != b.starts_with("terminal.") {
+        return true;
+    }
     let scope = |id: &str| {
         if id.starts_with("review.") {
             "review"
