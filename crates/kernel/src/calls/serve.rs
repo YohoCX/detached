@@ -13,7 +13,7 @@ use super::{
 };
 use crate::pty;
 use crate::remote::devices;
-use crate::remote::{self, within};
+use crate::remote::{self, Ticket, within};
 
 /// The endpoint comes from the authenticated transport.
 pub fn serve(cx: &App, pipe: Pipe, endpoint: String) -> Task<Result<()>> {
@@ -75,28 +75,16 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
             controls,
             size,
         } => {
-            let scope = ScopeId::local(workspace.clone());
-            if let Err(access) = check() {
-                let reply = Err::<(), _>(Error::from(access).to_string());
-                return within(cx, OPEN_TIMEOUT, pipe.send(&reply)).await;
-            }
-            let connection =
-                cx.update(|cx| remote::host_connection(&ticket, &scope, peer.as_deref(), cx));
-            if let Some(connection) = connection
-                && version.compatible()
-            {
-                let attach = pty::Attach {
-                    workspace,
-                    id: pty,
-                    offset,
-                    snapshot_version,
-                    controls,
-                    size,
-                };
-                let attachment = pty::serve(pipe, attach, cx);
-                return until_disconnect(Some(&connection), attachment).await?;
-            }
-            return Err(offline());
+            let attach = pty::Attach {
+                workspace,
+                id: pty,
+                offset,
+                snapshot_version,
+                controls,
+                size,
+            };
+            let (ok, peer) = (version.compatible(), peer.as_deref());
+            return attach_pty(cx, pipe, attach, ok, &ticket, peer, check()).await;
         }
         first => first,
     };
@@ -220,6 +208,28 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
     pin_mut!(control, send);
     let run = async { select(control, send).await.factor_first().0 };
     until_disconnect(connection.as_ref(), run).await?
+}
+
+async fn attach_pty(
+    cx: &AsyncApp,
+    mut pipe: Pipe,
+    attach: pty::Attach,
+    compatible: bool,
+    ticket: &Ticket,
+    peer: Option<&str>,
+    access: std::result::Result<(), devices::Access>,
+) -> Result<()> {
+    if let Err(access) = access {
+        let reply = Err::<(), _>(Error::from(access).to_string());
+        return within(cx, OPEN_TIMEOUT, pipe.send(&reply)).await;
+    }
+    let scope = ScopeId::local(attach.workspace.clone());
+    match cx.update(|cx| remote::host_connection(ticket, &scope, peer, cx)) {
+        Some(connection) if compatible => {
+            until_disconnect(Some(&connection), pty::serve(pipe, attach, cx)).await?
+        }
+        _ => Err(offline()),
+    }
 }
 
 pub(super) fn check_cancel(frame: &[u8], id: u64) -> Result<()> {
