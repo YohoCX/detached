@@ -37,6 +37,14 @@ floor() {
 # `cargo test` with the rest of the arguments and `claude` $1 in the distro $WSL, reaching the fake
 # API on the distro's gateway address.
 wsl_test() {
+  if [ -z "${WSL:-}" ]; then
+    case "$(uname -s)" in
+      MINGW* | MSYS* | CYGWIN*)
+        echo "not_run: WSL real agent tests (WSL distro not configured)"
+        ;;
+    esac
+    return 0
+  fi
   export MSYS_NO_PATHCONV=1
   wsl.exe -d "$WSL" -e sh -c "curl -fsSL https://claude.ai/install.sh | bash -s $1 && ~/.local/bin/claude --version"
   shift
@@ -56,7 +64,7 @@ version=${CLI:-2.1.322}
 if [ $# -gt 0 ]; then
   cli "$version"
   cargo test "$@"
-  [ -z "${WSL:-}" ] || wsl_test "$version" "$@"
+  wsl_test "$version" "$@"
   exit
 fi
 
@@ -64,8 +72,10 @@ fi
 if ! grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
   cargo test -p detached-acp
   cargo test -p detached-core --lib -- proc:: trust:: backend:: claude::
+else
+  echo "not_run: detached-acp and detached-core proc/trust/backend/claude tests (skipped inside WSL; covered on native Linux)"
 fi
 cargo test -p detached-kernel --lib session::
 cli "$version"
 real
-[ -z "${WSL:-}" ] || wsl_test "$version" -p detached-kernel --lib session::tests::real -- --ignored
+wsl_test "$version" -p detached-kernel --lib session::tests::real -- --ignored

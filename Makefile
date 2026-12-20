@@ -66,6 +66,8 @@ ramdisk:
 smoke:
 	@if [ "$$(uname -s)" = Linux ]; then \
 		./scripts/linux-stand.sh "$${LINUX_STAND_REPORT:-target/linux-qa/stand.txt}"; \
+	else \
+		echo "not_run: linux-stand (requires Linux)"; \
 	fi
 	@profile=$$(mktemp -d) || exit 1; \
 	trap 'rm -rf -- "$$profile"' 0; \
@@ -76,10 +78,22 @@ smoke:
 # socket it prints, shots in $(DRIVE); repos=<n> seeds n repos (3), each with a diff.
 DRIVE = $(patsubst %/,%,$(or $(TMPDIR),/tmp))/detached-drive
 drive:
-	@profile=$$(mktemp -d) || exit 1; \
+	@set -e; \
+	if [ "$${HANDS_OFF_DRY:-0}" = 1 ]; then \
+		DETACHED_HANDS_OFF_WHAT="make drive" bash ./scripts/hands-off.sh \
+			cargo test -p detached-app --test drive; \
+		exit 0; \
+	fi; \
+	if [ "$$(uname -s)" != Darwin ]; then \
+		echo "not_run: drive requires macOS"; \
+		exit 0; \
+	fi; \
+	cargo test -p detached-app --test drive --no-run; \
+	profile=$$(mktemp -d); \
 	trap 'rm -rf -- "$$profile"' 0; \
 	trap 'exit 1' HUP INT TERM; \
-	DETACHED_CONFIG_DIR="$$profile" DRIVE="$(DRIVE)" REPOS="$(or $(repos),3)" \
+	DETACHED_HANDS_OFF_WHAT="make drive" bash ./scripts/hands-off.sh \
+		env DETACHED_CONFIG_DIR="$$profile" DRIVE="$(DRIVE)" REPOS="$(or $(repos),3)" \
 		cargo test -p detached-app --test drive
 
 fmt:

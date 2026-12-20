@@ -41,6 +41,7 @@ printf 'Checking worktree at %s in %s (%s). Log %s\n' \
     "$(git -C "$root" rev-parse HEAD)" "$image" "${DOCKER_PLATFORM:-native architecture}" "$log" |
     tee "$transcript"
 
+status=0
 docker run "$@" "$image" bash -euc '
     useradd -m -s /bin/bash detached-check
     install -d -o detached-check -g detached-check /src
@@ -56,4 +57,21 @@ docker run "$@" "$image" bash -euc '
         x11-utils x11-xserver-utils xauth xvfb xz-utils zsh
 
     runuser -u detached-check -- bash scripts/check-linux.sh
-' <"$archive" 2>&1 | tee -a "$transcript"
+' <"$archive" 2>&1 | tee -a "$transcript" || status=$?
+
+{
+    printf '\n=== check-linux-docker summary ===\n'
+    if [[ "$status" -eq 0 ]]; then
+        printf 'pass: linux make check (fmt, structure, clippy, workspace tests)\n'
+        printf 'pass: linux make smoke under Xvfb\n'
+    else
+        printf 'fail: linux container check exited %s\n' "$status"
+    fi
+    printf 'not_run: baseline ratchet (exported source archive has no git history)\n'
+    printf 'not_run: real Linux display, GPU compositor and IME (Docker runs under Xvfb)\n'
+    printf 'not_run: macOS e2e-app and drive (Linux container)\n'
+    printf 'not_run: Windows checks (Linux container)\n'
+    printf 'log: %s\n' "$log"
+} | tee -a "$transcript"
+
+exit "$status"

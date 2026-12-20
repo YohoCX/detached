@@ -4,8 +4,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-base=$(git merge-base HEAD "${RATCHET_BASE:-origin/main}" 2>/dev/null) || exit 0
-[ -n "$base" ] || exit 0
+base=$(git merge-base HEAD "${RATCHET_BASE:-origin/main}" 2>/dev/null || true)
+if [ -z "$base" ]; then
+  echo "not_run: ratchet (no merge-base with ${RATCHET_BASE:-origin/main})"
+  exit 0
+fi
 
 debt_of() {
   case "$1" in
@@ -22,7 +25,10 @@ debt_of() {
 }
 
 dir="crates/core/tests/baseline"
-[ -d "$dir" ] || exit 0
+if [ ! -d "$dir" ]; then
+  echo "not_run: ratchet (missing $dir)"
+  exit 0
+fi
 
 fail=0
 for path in "$dir"/*.txt; do

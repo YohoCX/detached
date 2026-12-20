@@ -1653,3 +1653,81 @@ fn demo() {
     );
     assert_eq!(word_occurrences("CLAUDE_CODE", "CLAUDE"), 0);
 }
+
+#[test]
+fn hands_off_and_not_run_wiring() {
+    let root = repo_root();
+    let scripts = root.join("scripts");
+    for name in ["hands-off.sh", "hands-off-panel.js", "LICENSE-shellio.txt"] {
+        assert!(scripts.join(name).is_file(), "missing scripts/{name}");
+    }
+    let read = |path: PathBuf| {
+        fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+    };
+
+    let hands_off = read(scripts.join("hands-off.sh"));
+    for needle in [
+        "HANDS_OFF",
+        "HANDS_OFF_DRY",
+        "hands-off-panel.js",
+        "not_run:",
+    ] {
+        assert!(
+            hands_off.contains(needle),
+            "scripts/hands-off.sh missing `{needle}`"
+        );
+    }
+
+    let e2e = read(scripts.join("e2e-app.sh"));
+    let pkg = e2e
+        .find("scripts/package.sh")
+        .expect("e2e-app builds packages");
+    let gate = e2e
+        .rfind("hands-off.sh --gate")
+        .expect("e2e-app runs hands-off gate");
+    let open = e2e.find("open -n -W").expect("e2e-app launches app");
+    assert!(
+        pkg < gate && gate < open,
+        "e2e-app must gate after build and before open"
+    );
+    assert!(
+        e2e.contains("hands-off.sh --release"),
+        "e2e-app missing release call"
+    );
+    assert!(e2e.contains("not_run:"), "e2e-app missing not_run:");
+
+    let makefile = read(root.join("Makefile"));
+    let recipe = |target: &str| {
+        makefile
+            .lines()
+            .skip_while(|&l| l != target)
+            .take_while(|l| !l.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let drive = recipe("drive:");
+    assert!(
+        drive.contains("hands-off.sh"),
+        "Makefile drive missing hands-off.sh"
+    );
+    assert!(
+        drive.contains("not_run:"),
+        "Makefile drive missing not_run:"
+    );
+    let smoke = recipe("smoke:");
+    assert!(
+        smoke.contains("not_run:"),
+        "Makefile smoke missing not_run:"
+    );
+
+    for name in [
+        "check-linux-docker.sh",
+        "check-linux.sh",
+        "linux-stand.sh",
+        "ratchet.sh",
+        "agent-ci.sh",
+    ] {
+        let text = read(scripts.join(name));
+        assert!(text.contains("not_run:"), "scripts/{name} missing not_run:");
+    }
+}

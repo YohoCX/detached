@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -eu
 
-if [[ $(uname -s) != Linux ]]; then
-    echo "The stand report requires Linux." >&2
-    exit 1
+if [[ "$(uname -s)" != Linux ]]; then
+    echo "not_run: linux-stand requires Linux"
+    exit 0
 fi
 
 probe() {
@@ -47,6 +47,8 @@ describe() {
         probe "X11 modes, refresh and transform" xrandr --current --verbose
         probe "X11 font DPI" bash -c 'xrdb -query | grep -i "^Xft.dpi:"'
         probe "GL renderer and driver" glxinfo -B
+    else
+        printf '\n[Display probes]\nnot_run: neither WAYLAND_DISPLAY nor DISPLAY is set\n'
     fi
 
     probe "GNOME input sources" gsettings get org.gnome.desktop.input-sources sources

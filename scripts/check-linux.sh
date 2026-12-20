@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ "$(uname -s)" != Linux ]]; then
+    echo "not_run: check-linux requires Linux (use make check-linux-docker from macOS)"
+    exit 0
+fi
+
 if [[ $(id -u) -eq 0 ]]; then
     echo "Run the Linux check as an unprivileged user." >&2
     exit 1
