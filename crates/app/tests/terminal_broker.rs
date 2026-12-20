@@ -1,4 +1,4 @@
-#![cfg(target_os = "linux")]
+#![cfg(unix)]
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
@@ -81,13 +81,15 @@ fn a_hosted_shell_survives_its_owner_crash_and_can_be_closed() {
         .prefix("dt-pty-")
         .tempdir_in("/tmp")
         .unwrap();
-    let mut owner = Command::new("/bin/sh")
+    let mut owner = Command::new("perl")
         .args([
-            "-c",
-            r#"exec 3<&0; setsid "$1" --pty-broker "$2" <&3 & wait"#,
-            "owner",
+            "-MPOSIX=setsid",
+            "-e",
+            "my $p = fork(); die $! unless defined $p; if ($p) { close STDIN; close STDOUT; waitpid($p, 0); exit 0 } setsid() >= 0 or die $!; exec @ARGV or die $!",
+            "--",
         ])
         .arg(env!("CARGO_BIN_EXE_detached"))
+        .arg("--pty-broker")
         .arg(directory.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

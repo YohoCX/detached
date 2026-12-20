@@ -15,6 +15,8 @@ mod sigterm;
 mod sleep;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod terminal_session;
+#[cfg(unix)]
+pub use dirs::ensure_private_dir;
 pub use dirs::{cache_dir, config_dir, data_dir, data_local_dir, home_dir};
 pub use hardlink::is_hardlinked;
 pub use open::open_path;
@@ -37,6 +39,21 @@ pub fn group(cmd: &mut Command) -> &mut Command {
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
         const CREATE_NO_WINDOW: u32 = 0x800_0000;
         cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
+    }
+}
+
+/// Starts the child in a new session so it survives its parent's exit or crash.
+#[cfg(unix)]
+pub fn detach_session(cmd: &mut Command) -> &mut Command {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: setsid is async-signal-safe and is the only child-side operation.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        })
     }
 }
 
@@ -286,6 +303,13 @@ pub fn reveal_path(path: &Path) -> Result<()> {
 pub fn uid() -> u32 {
     // SAFETY: getuid cannot fail.
     unsafe { libc::getuid() }
+}
+
+/// The current user's effective numeric id.
+#[cfg(unix)]
+pub fn euid() -> u32 {
+    // SAFETY: geteuid cannot fail.
+    unsafe { libc::geteuid() }
 }
 
 /// The machine's name: $HOSTNAME, else the system's host name without a `.local` suffix.

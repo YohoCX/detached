@@ -2050,7 +2050,6 @@ dependencies = [
  "futures",
  "getrandom 0.3.4",
  "gpui-pre",
- "libc",
  "serde",
  "serde_json",
  "tempfile",

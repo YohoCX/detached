@@ -474,7 +474,7 @@ fn register_emulator(cx: &mut App) -> Palette {
     colors
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn broadcast_palette(colors: ghostty::Colors, cx: &App) {
     if let Some(ptys) = cx.try_global::<Ptys>().cloned()
         && ptys.broker_available()
@@ -484,7 +484,7 @@ fn broadcast_palette(colors: ghostty::Colors, cx: &App) {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub fn run_broker(dir: PathBuf) {
     use gpui_kit::{QuitMode, WindowingRequest};
 
@@ -504,12 +504,12 @@ pub fn run_broker(dir: PathBuf) {
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     let colors = register_emulator(cx);
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     broadcast_palette(*lock(&colors), cx);
     cx.observe_global::<gpui_kit::component::Theme>(move |cx| {
         let theme = ghostty::Colors::get(cx);
         *lock(&colors) = theme;
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         broadcast_palette(theme, cx);
     })
     .detach();

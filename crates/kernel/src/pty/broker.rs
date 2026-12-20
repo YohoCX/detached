@@ -1,13 +1,12 @@
-//! A Linux helper owns a hosted PTY independently of the desktop or host service.
+//! A Unix helper owns a hosted PTY independently of the desktop or host service.
 
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -25,6 +24,49 @@ use crate::calls::{self, Pipe};
 
 const IDLE: Duration = Duration::from_secs(30 * 60);
 const START: Duration = Duration::from_secs(8);
+// sun_path is 104 bytes on macOS (108 on Linux), including the trailing NUL.
+const MAX_SOCKET_PATH: usize = 103;
+
+fn socket_path_len(root: &Path) -> usize {
+    root.join("0000000000000000")
+        .join("io")
+        .as_os_str()
+        .as_bytes()
+        .len()
+}
+
+#[cfg(any(not(target_os = "linux"), test))]
+fn runtime_fits(runtime: &Path) -> bool {
+    socket_path_len(&runtime.join("dt-pty-0000000000000000")) <= MAX_SOCKET_PATH
+}
+
+#[cfg(any(not(target_os = "linux"), test))]
+fn user_runtime_dir_for(tmpdir: Option<&Path>, uid: u32) -> PathBuf {
+    let name = format!("dt-{uid}");
+    if let Some(dir) = tmpdir.filter(|p| p.is_absolute()) {
+        let candidate = dir.join(&name);
+        if runtime_fits(&candidate) {
+            return candidate;
+        }
+    }
+    PathBuf::from("/tmp").join(name)
+}
+
+pub(super) fn runtime_dir() -> io::Result<Option<PathBuf>> {
+    #[cfg(target_os = "linux")]
+    {
+        Ok(std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let tmpdir = std::env::var_os("TMPDIR")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute() && p.is_dir());
+        let dir = user_runtime_dir_for(tmpdir.as_deref(), detached_core::os::euid());
+        detached_core::os::ensure_private_dir(&dir)?;
+        Ok(Some(dir))
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct Broker {
@@ -82,22 +124,13 @@ impl Broker {
                 (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
             });
         let root = runtime.join(format!("dt-pty-{hash:016x}"));
-        match fs::DirBuilder::new().mode(0o700).create(&root) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-        let metadata = root.symlink_metadata()?;
-        // SAFETY: geteuid has no input requirements.
-        if !metadata.is_dir()
-            || metadata.mode() & 0o077 != 0
-            || metadata.uid() != unsafe { libc::geteuid() }
-        {
+        if socket_path_len(&root) > MAX_SOCKET_PATH {
             return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Invalid terminal socket directory",
+                io::ErrorKind::InvalidInput,
+                "Terminal socket path exceeds the Unix socket limit",
             ));
         }
+        detached_core::os::ensure_private_dir(&root)?;
         Ok(Self {
             root,
             program,
@@ -155,22 +188,14 @@ impl Broker {
         cwd: PathBuf,
         command: super::CommandBuilder,
     ) -> io::Result<Metadata> {
-        let mut launch = if self.service {
+        let mut launch = if cfg!(target_os = "linux") && self.service {
             let mut launch = Command::new("systemd-run");
             launch.args(["--user", "--scope", "--quiet", "--collect", "--"]);
             launch.arg(&self.program);
             launch
         } else {
             let mut launch = Command::new(&self.program);
-            // SAFETY: setsid is async-signal-safe and is the only child-side operation.
-            unsafe {
-                launch.pre_exec(|| {
-                    if libc::setsid() == -1 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
+            detached_core::os::detach_session(&mut launch);
             launch
         };
         let mut child = launch
@@ -698,5 +723,48 @@ mod tests {
             serde_json::to_string(&Request::Close).unwrap(),
             r#""Close""#
         );
+    }
+
+    #[test]
+    fn broker_socket_path_fits_within_unix_limit() {
+        let mac_tmp = Path::new("/var/folders/k7/8s2v1m9x4p0q3w6z8c5n2b7r0000gn/T/");
+        let typical = user_runtime_dir_for(Some(mac_tmp), 501);
+        assert_eq!(typical, mac_tmp.join("dt-501"));
+        assert!(runtime_fits(&typical));
+        assert!(socket_path_len(&typical.join("dt-pty-0123456789abcdef")) <= MAX_SOCKET_PATH);
+
+        let large_uid = user_runtime_dir_for(Some(mac_tmp), u32::MAX);
+        assert_eq!(large_uid, PathBuf::from(format!("/tmp/dt-{}", u32::MAX)));
+        assert!(runtime_fits(&large_uid));
+
+        let long_tmp = PathBuf::from(format!("/var/folders/{}/T", "a".repeat(60)));
+        let fallback = user_runtime_dir_for(Some(&long_tmp), 501);
+        assert_eq!(fallback, PathBuf::from("/tmp/dt-501"));
+        assert!(runtime_fits(&fallback));
+
+        assert_eq!(
+            user_runtime_dir_for(None, 501),
+            PathBuf::from("/tmp/dt-501")
+        );
+        assert_eq!(
+            user_runtime_dir_for(Some(Path::new("relative/tmp")), 501),
+            PathBuf::from("/tmp/dt-501")
+        );
+
+        let base = tempfile::Builder::new()
+            .prefix("dt-len-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let too_long = base.path().join("x".repeat(70));
+        fs::create_dir(&too_long).unwrap();
+        let err = Broker::new(
+            &too_long,
+            Path::new("/cfg"),
+            PathBuf::from("/bin/true"),
+            false,
+        )
+        .err()
+        .expect("overlong runtime directory must fail");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 }

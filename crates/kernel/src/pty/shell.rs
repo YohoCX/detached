@@ -7,7 +7,7 @@ use std::fs;
 #[cfg(unix)]
 use std::io::{self, Write as _};
 #[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
@@ -166,13 +166,13 @@ pub(super) fn stage(scripts: ShellScripts) -> io::Result<PathBuf> {
 
 #[cfg(unix)]
 fn stage_in(root: &Path, scripts: ShellScripts) -> io::Result<()> {
-    ensure_private_dir(root)?;
+    detached_core::os::ensure_private_dir(root)?;
     let zsh = root.join("zsh");
     let bash = root.join("bash");
     let fish = root.join("fish");
     let fish_conf = fish.join("vendor_conf.d");
     for dir in [&zsh, &bash, &fish, &fish_conf] {
-        ensure_private_dir(dir)?;
+        detached_core::os::ensure_private_dir(dir)?;
     }
     write_script(&zsh.join(".zshenv"), scripts.zsh)?;
     write_script(&bash.join("detached.bash"), scripts.bash)?;
@@ -192,23 +192,6 @@ fn fingerprint(scripts: ShellScripts) -> u64 {
         }
     }
     hash
-}
-
-#[cfg(unix)]
-fn ensure_private_dir(dir: &Path) -> io::Result<()> {
-    match fs::DirBuilder::new().mode(0o700).create(dir) {
-        Ok(()) => {}
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(err) => return Err(err),
-    }
-    let meta = dir.symlink_metadata()?;
-    if !meta.is_dir() || meta.mode() & 0o077 != 0 || meta.uid() != detached_core::os::uid() {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "Invalid shell integration directory",
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(unix)]
@@ -240,6 +223,7 @@ fn write_script(path: &Path, body: &str) -> io::Result<()> {
 #[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
 
     use super::*;
 
