@@ -7,7 +7,7 @@ crates/app/src/chat/open/history.rs chats_of 216
 crates/app/src/chat/view.rs new 170
 crates/app/src/chat/view.rs render 376
 crates/app/src/chat/view/ask.rs ask 984
-crates/app/src/chat/view/ask/review.rs review 189
+crates/app/src/chat/view/ask/review.rs review 186
 crates/app/src/chat/view/changes.rs changes 300
 crates/app/src/chat/view/composer.rs chips 171
 crates/app/src/chat/view/composer/bar.rs bar 570
@@ -208,7 +208,7 @@ crates/kernel/src/calls.rs serve_request 181
 crates/kernel/src/calls/chat.rs open 198
 crates/kernel/src/council.rs history 126
 crates/kernel/src/council/fixes.rs action 159
-crates/kernel/src/council/launch.rs start 185
+crates/kernel/src/council/launch.rs start 182
 crates/kernel/src/council/live.rs act 128
 crates/kernel/src/council/live.rs advance 123
 crates/kernel/src/council/live.rs summary 122

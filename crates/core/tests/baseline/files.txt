@@ -1,7 +1,7 @@
 crates/acp/src/lib.rs src 2045
 crates/app/src/chat/list.rs src 1227
 crates/app/src/chat/view/ask.rs src 1021
-crates/app/src/council/live.rs src 1251
+crates/app/src/council/live.rs src 1245
 crates/app/src/council/round.rs src 1509
 crates/app/src/dock/mod.rs src 1309
 crates/app/src/dock/panes.rs src 1514
@@ -50,15 +50,15 @@ crates/app/src/shell/popups/quick_look.rs src 958
 crates/app/src/shell/rails.rs src 2254
 crates/app/src/shell/review.rs src 1801
 crates/app/src/terminal/ghostty.rs src 990
-crates/app/src/usage/view.rs src 1291
+crates/app/src/usage/view.rs src 1289
 crates/app/tests/chat.rs test 9076
 crates/app/tests/council.rs test 3830
 crates/app/tests/files.rs test 3640
 crates/app/tests/forge.rs test 3326
 crates/app/tests/session_room.rs test 4306
-crates/core/src/adapters.rs src 1539
-crates/core/src/backend.rs src 1403
-crates/core/src/claude.rs src 1919
+crates/core/src/adapters.rs src 1263
+crates/core/src/backend.rs src 1401
+crates/core/src/claude.rs src 1881
 crates/core/src/codex/session.rs src 881
 crates/core/src/council/record.rs src 1280
 crates/core/src/council/run.rs src 1503
@@ -88,7 +88,7 @@ crates/core/src/watch.rs src 1027
 crates/kernel/src/calls.rs src 3091
 crates/kernel/src/calls/chat.rs src 918
 crates/kernel/src/chat.rs src 2104
-crates/kernel/src/council/live.rs src 2597
+crates/kernel/src/council/live.rs src 2593
 crates/kernel/src/forge.rs src 1372
 crates/kernel/src/hooks.rs src 1940
 crates/kernel/src/host/exec.rs src 2565
@@ -101,7 +101,7 @@ crates/kernel/src/pty.rs src 1490
 crates/kernel/src/remote.rs src 2510
 crates/kernel/src/remote/devices.rs src 892
 crates/kernel/src/resource.rs src 843
-crates/kernel/src/session.rs src 4695
+crates/kernel/src/session.rs src 4691
 crates/kernel/src/session/plan_loop.rs src 2252
 crates/kernel/src/session/tests.rs test 5568
 crates/kernel/src/workset.rs src 915
