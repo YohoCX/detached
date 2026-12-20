@@ -18,12 +18,12 @@ crates/app/src/history/log.rs src 1304
 crates/app/src/jira/board.rs src 1756
 crates/app/src/jira/view.rs src 1468
 crates/app/src/keymap.rs src 2657
-crates/app/src/owner.rs src 851
+crates/app/src/owner.rs src 848
 crates/app/src/plugins/settings.rs src 2042
 crates/app/src/plugins/tab.rs src 861
 crates/app/src/processes.rs src 1210
-crates/app/src/remote.rs src 1742
-crates/app/src/remote/pair.rs src 2646
+crates/app/src/remote.rs src 1737
+crates/app/src/remote/pair.rs src 2564
 crates/app/src/remote/ports.rs src 1555
 crates/app/src/remote/setup.rs src 2103
 crates/app/src/repos/branches.rs src 1295
@@ -92,7 +92,7 @@ crates/kernel/src/chat.rs src 2113
 crates/kernel/src/council/live.rs src 2599
 crates/kernel/src/forge.rs src 1372
 crates/kernel/src/hooks.rs src 1945
-crates/kernel/src/host/exec.rs src 2583
+crates/kernel/src/host/exec.rs src 2565
 crates/kernel/src/inbox.rs src 1346
 crates/kernel/src/invalidate.rs src 1310
 crates/kernel/src/jira.rs src 817
@@ -100,7 +100,7 @@ crates/kernel/src/plugins.rs src 1504
 crates/kernel/src/proc.rs src 1546
 crates/kernel/src/pty.rs src 1490
 crates/kernel/src/remote.rs src 2510
-crates/kernel/src/remote/devices.rs src 944
+crates/kernel/src/remote/devices.rs src 892
 crates/kernel/src/resource.rs src 843
 crates/kernel/src/session.rs src 4697
 crates/kernel/src/session/plan_loop.rs src 2253

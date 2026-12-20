@@ -1,7 +1,6 @@
 crates/acp/src/lib.rs got 143
 crates/acp/src/lib.rs start 195
 crates/app/src/appearance.rs render 123
-crates/app/src/bin/detached-cli.rs plugin_test 135
 crates/app/src/chat/board.rs cards 367
 crates/app/src/chat/list.rs line 161
 crates/app/src/chat/mod.rs register 133
@@ -179,6 +178,7 @@ crates/app/src/tour/overlay.rs render 290
 crates/app/src/usage/settings.rs render 238
 crates/app/src/usage/view.rs table 165
 crates/app/src/usage/view.rs toolbar 143
+crates/cli/src/main.rs plugin_test 135
 crates/core/src/claude.rs ended 141
 crates/core/src/claude.rs start_in 162
 crates/core/src/codex.rs start 177

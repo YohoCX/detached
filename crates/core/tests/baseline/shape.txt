@@ -9,7 +9,7 @@ pub_item crates/app/src/history/mod.rs 3
 pub_item crates/app/src/jira/mod.rs 14
 pub_item crates/app/src/plugins/mod.rs 3
 pub_item crates/app/src/processes.rs 2
-pub_item crates/app/src/remote.rs 48
+pub_item crates/app/src/remote.rs 47
 pub_item crates/app/src/repos/mod.rs 9
 pub_item crates/app/src/search/mod.rs 4
 pub_item crates/app/src/sessions/mod.rs 13
