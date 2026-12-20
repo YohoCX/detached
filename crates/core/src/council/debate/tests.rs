@@ -182,7 +182,8 @@ fn mind_changes_and_rebuttals_exclude_agree_and_degraded_entries() {
             why: "test at b.rs:4 failed".into(),
         }]
     );
-    let rebut_by: Vec<&str> = rebuttals(&s).iter().map(|(by, _)| by.as_str()).collect();
+    let rebuts = rebuttals(&s);
+    let rebut_by: Vec<&str> = rebuts.iter().map(|(by, _)| by.as_str()).collect();
     assert_eq!(rebut_by, ["thesis", "challenger"]);
 }
 

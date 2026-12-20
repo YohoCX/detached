@@ -659,7 +659,7 @@ pub fn prepare(
     let repo = Path::new(&s.repo);
     crate::knowledge::require_writable(core, repo)?;
     let pv = preview(core, s, cancel)?;
-    let subject = pv.subject;
+    let subject = pv.subject.clone();
     brief::sha(&subject.head_sha)?;
     if s.head.as_ref().is_some_and(|h| *h != subject.head_sha) {
         return Err(Error::Other(
