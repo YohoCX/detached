@@ -40,6 +40,15 @@ const size_t *detached_ghostty_layout(size_t index) {
         { L(GhosttySelectionGestureGeometry), O(GhosttySelectionGestureGeometry, columns),
           O(GhosttySelectionGestureGeometry, cell_width), O(GhosttySelectionGestureGeometry, padding_left),
           O(GhosttySelectionGestureGeometry, screen_height) },
+        { L(GhosttyClipboardRead), O(GhosttyClipboardRead, location), O(GhosttyClipboardRead, mimes),
+          O(GhosttyClipboardRead, mimes_len), O(GhosttyClipboardRead, list),
+          O(GhosttyClipboardRead, name), O(GhosttyClipboardRead, granted),
+          O(GhosttyClipboardRead, can_remember), O(GhosttyClipboardRead, ctx),
+          O(GhosttyClipboardRead, reply) },
+        { L(GhosttyClipboardReadReply), O(GhosttyClipboardReadReply, size),
+          O(GhosttyClipboardReadReply, result), O(GhosttyClipboardReadReply, contents),
+          O(GhosttyClipboardReadReply, contents_len), O(GhosttyClipboardReadReply, available),
+          O(GhosttyClipboardReadReply, available_len), O(GhosttyClipboardReadReply, remember) },
     };
     return index < sizeof(layouts) / sizeof(layouts[0]) ? layouts[index] : NULL;
 }

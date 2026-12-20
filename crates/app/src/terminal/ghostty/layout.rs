@@ -46,6 +46,28 @@ fn handwritten_layouts_match_the_linked_ghostty_headers() {
         layout!(ClipboardReply, size, result, remember),
         layout!(Position, x, y),
         layout!(Geometry, columns, cell_width, padding_left, screen_height),
+        layout!(
+            ClipboardRead,
+            location,
+            mimes,
+            mimes_len,
+            list,
+            name,
+            granted,
+            can_remember,
+            ctx,
+            reply
+        ),
+        layout!(
+            ClipboardReadReply,
+            size,
+            result,
+            contents,
+            contents_len,
+            available,
+            available_len,
+            remember
+        ),
     ];
     for (i, &(name, rust)) in layouts.iter().enumerate() {
         let c = unsafe { detached_ghostty_layout(i) };

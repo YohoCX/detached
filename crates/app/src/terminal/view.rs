@@ -32,7 +32,7 @@ impl Render for Session {
             ])),
             ..font(mono(cx))
         };
-        let font_size = text::body();
+        let font_size = super::font::size(self.font_offset);
         let line = px((f32::from(font_size) * 1.35).round());
         let id = window.text_system().resolve_font(&font);
         let advance = window.text_system().advance(id, font_size, 'm');
@@ -70,9 +70,7 @@ impl Render for Session {
         let paint_input = move |bounds: Bounds<Pixels>, (), window: &mut Window, cx: &mut App| {
             window.handle_input(&focus, ElementInputHandler::new(bounds, input), cx);
         };
-        let measure = move |bounds: gpui_kit::Bounds<Pixels>,
-                            _: &mut Window,
-                            cx: &mut gpui_kit::App| {
+        let measure = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
             this.update(cx, |s, cx| {
                 s.layout = Some((bounds, cell));
                 s.ime.anchor = cursor.map(|(row, col)| {
@@ -85,9 +83,7 @@ impl Render for Session {
                     cols: (bounds.size.width / cell.width) as usize,
                     rows: (bounds.size.height / cell.height) as usize,
                 };
-                if s.resize(grid, cell) {
-                    cx.notify();
-                }
+                s.measure_resize(grid, cell, window, cx);
             })
         };
         div()
@@ -115,6 +111,7 @@ impl Render for Session {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
+            .on_key_up(cx.listener(Self::key_up))
             .on_scroll(cx.listener(Self::wheel))
             .child(div().flex().min_w_0().child(path))
             .children(host.as_ref().map(|(pty, link)| {
@@ -363,7 +360,12 @@ impl Session {
     }
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
+        if !self.focus.is_focused(window) {
+            window.focus(&self.focus, cx);
+            self.focus_click = Some(e.button);
+            return;
+        }
+        self.focus_click = None;
         let Some(at) = self.cell_at(e.position) else {
             return;
         };
@@ -379,6 +381,9 @@ impl Session {
     }
 
     fn mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if e.pressed_button.is_some() && self.focus_click == e.pressed_button {
+            return;
+        }
         let (Some(pressed), Some(at)) = (e.pressed_button, self.cell_at(e.position)) else {
             return;
         };
@@ -393,6 +398,10 @@ impl Session {
     }
 
     fn mouse_up(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.focus_click == Some(e.button) {
+            self.focus_click = None;
+            return;
+        }
         if std::mem::take(&mut self.pressed) {
             self.select(Gesture::Release, e.position);
         }

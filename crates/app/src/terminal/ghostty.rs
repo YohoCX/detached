@@ -10,8 +10,13 @@ use kernel::pty::{self, Change, Input};
 
 use super::session::{Event, GRID, Grid, SCROLLBACK};
 
+mod clipboard;
 #[cfg(test)]
 mod layout;
+
+pub(super) use clipboard::osc52_reply;
+#[cfg(test)]
+use clipboard::{ClipboardRead, ClipboardReadReply, ClipboardReply, ClipboardWrite, Content};
 
 type Handle = *mut c_void;
 
@@ -119,31 +124,6 @@ struct RowSelection {
 }
 
 #[repr(C)]
-struct Content {
-    mime: Str,
-    data: Str,
-}
-
-#[repr(C)]
-struct ClipboardWrite {
-    location: c_int,
-    contents: *const Content,
-    len: usize,
-    name: Str,
-    granted: bool,
-    can_remember: bool,
-    ctx: *const c_void,
-    reply: extern "C" fn(*const ClipboardWrite, *const ClipboardReply),
-}
-
-#[repr(C)]
-struct ClipboardReply {
-    size: usize,
-    result: c_int,
-    remember: bool,
-}
-
-#[repr(C)]
 struct Position {
     x: f64,
     y: f64,
@@ -225,6 +205,7 @@ unsafe extern "C" {
         e: Handle,
         out: *mut Selection,
     ) -> c_int;
+    fn ghostty_terminal_select_all(t: Handle, out: *mut Selection) -> c_int;
 }
 
 const OK: c_int = 0;
@@ -245,6 +226,7 @@ mod opt {
     pub const SCROLLBACK_MAX_LINES: c_int = 29;
     pub const CONTINUATION_MAX_BYTES: c_int = 32;
     pub const MODE_DEFAULT: c_int = 34;
+    pub const CLIPBOARD_READ: c_int = 39;
 }
 
 mod data {
@@ -252,6 +234,7 @@ mod data {
     pub const COLS: c_int = 1;
     pub const ROWS: c_int = 2;
     pub const ACTIVE_SCREEN: c_int = 6;
+    pub const KITTY_KEYBOARD_FLAGS: c_int = 8;
     pub const TITLE: c_int = 12;
     pub const SELECTION: c_int = 31;
     pub const MODE: c_int = 37;
@@ -338,6 +321,7 @@ pub struct Mode {
     pub alt_screen: bool,
     pub alt_scroll: bool,
     pub focus_events: bool,
+    pub kitty_flags: u8,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -351,6 +335,7 @@ struct Listener {
     input: Option<Input>,
     events: Option<mpsc::UnboundedSender<Event>>,
     replaying: std::cell::Cell<bool>,
+    suppress_reply: std::cell::Cell<bool>,
     dark: std::cell::Cell<Option<bool>>,
 }
 
@@ -384,6 +369,7 @@ impl Term {
             input,
             events,
             replaying: std::cell::Cell::new(false),
+            suppress_reply: std::cell::Cell::new(false),
             dark: std::cell::Cell::new(None),
         });
         let mut term = Term {
@@ -448,7 +434,16 @@ impl Term {
                 ghostty_terminal_set(t, opt::COLOR_SCHEME, color_scheme as *const c_void);
             }
             if self.listener.events.is_some() {
-                ghostty_terminal_set(t, opt::CLIPBOARD_WRITE, clipboard_write as *const c_void);
+                ghostty_terminal_set(
+                    t,
+                    opt::CLIPBOARD_WRITE,
+                    clipboard::clipboard_write as *const c_void,
+                );
+                ghostty_terminal_set(
+                    t,
+                    opt::CLIPBOARD_READ,
+                    clipboard::clipboard_read as *const c_void,
+                );
                 if self.listener.input.is_some() {
                     ghostty_terminal_set(t, opt::TITLE_CHANGED, title_changed as *const c_void);
                 }
@@ -551,8 +546,12 @@ impl Term {
             c.value
         };
         let mut screen: c_int = 0;
-        // SAFETY: a live handle and the c_int ACTIVE_SCREEN writes.
-        unsafe { ghostty_terminal_get(self.t, data::ACTIVE_SCREEN, out(&mut screen)) };
+        let mut kitty_flags: u8 = 0;
+        // SAFETY: a live handle and the output types ACTIVE_SCREEN and KITTY_KEYBOARD_FLAGS write.
+        unsafe {
+            ghostty_terminal_get(self.t, data::ACTIVE_SCREEN, out(&mut screen));
+            ghostty_terminal_get(self.t, data::KITTY_KEYBOARD_FLAGS, out(&mut kitty_flags));
+        }
         let mouse_drag = on(1002) || on(1003);
         Mode {
             app_cursor: on(1),
@@ -563,6 +562,7 @@ impl Term {
             alt_screen: screen == 1,
             alt_scroll: on(1007),
             focus_events: on(1004),
+            kitty_flags,
         }
     }
 
@@ -596,6 +596,24 @@ impl Term {
     pub fn clear_selection(&mut self) {
         // SAFETY: a live handle; null clears the selection.
         unsafe { ghostty_terminal_set(self.t, opt::SELECTION, null()) };
+    }
+
+    pub fn select_all(&mut self) -> bool {
+        let none = GridRef {
+            node: null_mut(),
+            x: 0,
+            y: 0,
+        };
+        let mut sel = Selection {
+            start: none,
+            end: none,
+            rectangle: false,
+        };
+        // SAFETY: live handle; the snapshot selection is installed before any terminal mutation.
+        unsafe {
+            ghostty_terminal_select_all(self.t, &mut sel) == OK
+                && ghostty_terminal_set(self.t, opt::SELECTION, ptr(&sel)) == OK
+        }
     }
 
     /// A press or drag at a viewport cell and the pointer's position over the screen; a double
@@ -833,6 +851,7 @@ extern "C" fn write_pty(_: Handle, ud: *mut c_void, data: *const u8, len: usize)
     let listener = unsafe { &*ud.cast::<Listener>() };
     if let Some(input) = &listener.input
         && !listener.replaying.get()
+        && !listener.suppress_reply.get()
     {
         let bytes = unsafe { std::slice::from_raw_parts(data, len) };
         if let Err(error) = input.reply(bytes.to_vec()) {
@@ -860,38 +879,6 @@ extern "C" fn title_changed(t: Handle, ud: *mut c_void) {
     let listener = unsafe { &*ud.cast::<Listener>() };
     if let Some(events) = &listener.events {
         let _ = events.unbounded_send(Event::Title(terminal_title(t)));
-    }
-}
-
-/// OSC 52 and its kin: the text they carry goes to the clipboard.
-extern "C" fn clipboard_write(_: Handle, ud: *mut c_void, w: *const ClipboardWrite) {
-    // SAFETY: ud is the terminal's boxed listener; w and its contents live for the call, and the
-    // reply goes through the function it carries.
-    unsafe {
-        let w = &*w;
-        let contents = match w.len {
-            0 => &[][..],
-            n => std::slice::from_raw_parts(w.contents, n),
-        };
-        let text = contents.iter().find(|c| {
-            c.mime.len == 0
-                || std::slice::from_raw_parts(c.mime.ptr, c.mime.len).starts_with(b"text/")
-        });
-        let listener = &*ud.cast::<Listener>();
-        if !listener.replaying.get()
-            && let Some(events) = &listener.events
-            && let Some(c) = text.filter(|c| c.data.len > 0)
-        {
-            let data = std::slice::from_raw_parts(c.data.ptr, c.data.len);
-            let text = String::from_utf8_lossy(data).into_owned();
-            let _ = events.unbounded_send(Event::Clipboard(text));
-        }
-        let reply = ClipboardReply {
-            size: size_of::<ClipboardReply>(),
-            result: 0,
-            remember: false,
-        };
-        (w.reply)(w, &reply);
     }
 }
 
