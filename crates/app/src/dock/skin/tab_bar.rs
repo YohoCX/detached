@@ -4,7 +4,7 @@ use super::super::{DocTab, panes};
 use super::{Group, Label, Preview, estimate, measured};
 use crate::actions;
 use gpui_kit::base::dock::{NodeId, PanelId, TabGroupContext};
-use gpui_kit::base::{ElementExt, TestSupportExt};
+use gpui_kit::base::{ElementExt, ObservedElement, TestSupportExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, BoxShadow, Div, Entity, FocusHandle, FontWeight,
@@ -112,7 +112,7 @@ impl Group {
         badge: Option<AnyElement>,
         window: &mut Window,
         cx: &mut App,
-    ) -> Stateful<Div> {
+    ) -> ObservedElement<Stateful<Div>> {
         let t = theme(cx);
         let l = &strip.labels[ix];
         let (on, id, closable) = (strip.active == ix, strip.ids[ix], strip.can_close[ix]);
@@ -199,7 +199,7 @@ impl Group {
         &self,
         node: NodeId,
         count: usize,
-        tabs: Vec<Stateful<Div>>,
+        tabs: Vec<ObservedElement<Stateful<Div>>>,
         more: Option<AnyElement>,
     ) -> Div {
         let fit = self.1.clone();
@@ -240,7 +240,7 @@ fn tab_shell(
     inline_close: bool,
     preview: bool,
     cx: &App,
-) -> Stateful<Div> {
+) -> ObservedElement<Stateful<Div>> {
     let t = theme(cx);
     div()
         .id(l.id.clone())

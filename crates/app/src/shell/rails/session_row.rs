@@ -2,7 +2,7 @@
 
 use detached_core::sessions::{MAIN, MemberState, Stage, Workset};
 use detached_core::types::{InProgress, RepoStatus};
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, Div, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement,
@@ -275,7 +275,7 @@ fn hover_button(
     title: String,
     handle: &FocusHandle,
     cx: &App,
-) -> Stateful<Div> {
+) -> ObservedElement<Stateful<Div>> {
     ui::titled(
         ui::icon_button(
             SharedString::from(button_id),
@@ -525,7 +525,7 @@ fn row_pressable(
     detail: String,
     focus: &SessionFocus,
     cx: &App,
-) -> Stateful<Div> {
+) -> ObservedElement<Stateful<Div>> {
     let t = theme(cx);
     let w = Workspace::get(cx);
     let has_repos = set.map_or_else(
@@ -566,11 +566,11 @@ fn row_pressable(
 
 fn row_layout(
     row: &RowMeta<'_>,
-    pressable: Stateful<Div>,
+    pressable: ObservedElement<Stateful<Div>>,
     meta: data::SessionRowMeta,
     slot: Div,
     cx: &App,
-) -> Stateful<Div> {
+) -> ObservedElement<Stateful<Div>> {
     let t = theme(cx);
     let toggle_id = row.id.to_owned();
     let expanded = row.expanded;
