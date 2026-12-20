@@ -2,7 +2,7 @@ use detached_remote::PathKind;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    Role, SharedString, Styled, Window, div, prelude::FluentBuilder,
+    Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::ScopeId;
 use kernel::waiting::Waiting;

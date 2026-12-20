@@ -1,6 +1,7 @@
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, InteractiveElement, IntoElement, ParentElement, Role, Styled, WeakEntity, Window, div, px,
+    App, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled,
+    WeakEntity, Window, div, px,
 };
 use kernel::calls::HostUpdateTarget;
 use kernel::update::HostAction;

@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, ClipboardItem, Context, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Render, Role, Styled, Subscription, Task, Window, div, px,
+    IntoElement, ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription,
+    Task, Window, div, px,
 };
 use kernel::remote::LinkState;
 use kernel::remote::devices::{self, InviteStatus, Knock};

@@ -4,7 +4,8 @@ use detached_remote::{PathKind, RelayUrl, Relays};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, Styled, Task, WeakEntity, Window, div, prelude::FluentBuilder, px,
+    ParentElement, Render, Role, StatefulInteractiveElement, Styled, Task, WeakEntity, Window, div,
+    prelude::FluentBuilder, px,
 };
 use kernel::calls::Scope;
 use kernel::remote::{LinkState, NetEndpoint};

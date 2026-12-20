@@ -3,8 +3,8 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, Styled, Subscription, Task, WeakEntity, Window, div,
-    prelude::FluentBuilder, px,
+    ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription, Task,
+    WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
 use kernel::calls::{Scope, SettingsEdit};
 

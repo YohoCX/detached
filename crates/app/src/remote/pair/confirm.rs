@@ -4,7 +4,8 @@ use detached_core::error::{Error, Result};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    Role, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
+    Role, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
+    prelude::FluentBuilder,
 };
 use kernel::calls::WriteOutcome;
 use kernel::remote::devices::{self, Command, Knock, Reply};

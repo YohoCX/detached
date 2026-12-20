@@ -14,8 +14,8 @@ use detached_remote::{EndpointAddr, EndpointId, Link, RelayUrl, Relays, Transpor
 use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::{
     AnyElement, App, AppContext, AsyncApp, Bounds, Entity, FontWeight, Global, InteractiveElement,
-    IntoElement, ParentElement, Role, SharedString, Styled, Window, canvas, div, fill, point, px,
-    size,
+    IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window,
+    canvas, div, fill, point, px, size,
 };
 use kernel::calls::{Pipe, WriteOutcome};
 use kernel::remote::Remote;
