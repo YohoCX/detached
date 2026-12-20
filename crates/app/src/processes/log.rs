@@ -3,8 +3,8 @@ use std::ops::Range;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, ListHorizontalSizingBehavior,
-    ParentElement, SharedString, Styled, UniformListScrollHandle, Window, div,
-    prelude::FluentBuilder, uniform_list,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle,
+    Window, div, prelude::FluentBuilder, uniform_list,
 };
 use kernel::proc::{self as procs, Proc};
 use kernel::resource::Interest;
