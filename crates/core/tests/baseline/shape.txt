@@ -1,5 +1,5 @@
 impl_render crates/app/src/history/api.rs 1
-pub_item crates/app/src/chat/mod.rs 55
+pub_item crates/app/src/chat/mod.rs 1
 pub_item crates/app/src/council/mod.rs 4
 pub_item crates/app/src/docs.rs 1
 pub_item crates/app/src/events.rs 1
