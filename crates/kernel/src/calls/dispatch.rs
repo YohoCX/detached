@@ -1,8 +1,12 @@
 use std::future::pending;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use detached_core::api;
 use detached_core::error::{Error, Result};
-use detached_core::{api, state::AppState};
+use detached_core::sessions::Workset;
+use detached_core::state::{AppState, Cancel};
+use detached_core::types::MrFilter;
 use futures::channel::mpsc;
 use futures::future::{AbortHandle, AbortRegistration, Abortable, Either, select};
 use futures::{SinkExt, Stream, StreamExt, stream};
@@ -225,6 +229,331 @@ fn edit_skills(edit: crate::skills::Edit, cx: &App) -> Task<Result<Reply>> {
     })
 }
 
+type HostStatusFn = Box<dyn FnOnce() -> Result<update::HostStatus> + Send>;
+type ForgeObs = (String, Option<MrFilter>);
+
+struct Captured {
+    host_status: Option<HostStatusFn>,
+    remote_info: Option<remote::HostInfo>,
+    sessions: Vec<Workset>,
+    log: Vec<String>,
+    ports: Option<crate::ports::Snapshot>,
+    session_counts: Option<crate::places::Counts>,
+    catalog_source: Option<crate::plugins::CatalogSource>,
+}
+
+struct ReadCtx {
+    core: Arc<AppState>,
+    workspace: String,
+    id: u64,
+    cancel: Cancel,
+}
+
+fn check_network(cx: &App, cancelled: bool, stop: AbortRegistration) -> Task<Reply> {
+    let check = if cancelled {
+        Task::ready(Err(Error::Cancelled))
+    } else {
+        remote::check_network(cx)
+    };
+    cx.spawn(async move |_| match Abortable::new(check, stop).await {
+        Ok(Ok(network)) => Reply::NetworkReport(network),
+        Ok(Err(error)) => error.into(),
+        Err(_) => Reply::Cancelled,
+    })
+}
+
+fn prompt_receipt(cx: &App, scope: &ScopeId, chat: &str, receipt: &str, cancelled: bool) -> Reply {
+    if cancelled {
+        Reply::Cancelled
+    } else if let Some(chat) = crate::chat::by_id(scope, chat, cx) {
+        Reply::PromptReceipt(chat.read(cx).prompt_state(receipt, cx))
+    } else {
+        Reply::Refused("The conversation is no longer open on the host".into())
+    }
+}
+
+fn capture(
+    cx: &App,
+    scope: &ScopeId,
+    call: &Call,
+    cancelled: bool,
+) -> (Captured, Option<ForgeObs>) {
+    let captured = Captured {
+        host_status: matches!(call, Call::HostUpdateStatus)
+            .then(|| Box::new(update::host_status(cx)) as HostStatusFn),
+        remote_info: matches!(call, Call::RemoteInfo).then(|| remote::host_info(cx)),
+        sessions: match call {
+            Call::SessionsForMr { .. } => Workspace::get(cx).sessions_in(scope).to_vec(),
+            _ => vec![],
+        },
+        log: match call {
+            Call::ProcessLog { repo, name } if !cancelled => proc::log_tail(cx, scope, repo, name),
+            _ => vec![],
+        },
+        ports: (matches!(call, Call::Ports) && !cancelled)
+            .then(|| crate::ports::Snapshot::capture(cx)),
+        session_counts: match call {
+            Call::Sessions { workspace } if !cancelled => Some(crate::places::Counts::capture(
+                &ScopeId::local(workspace.clone()),
+                cx,
+            )),
+            _ => None,
+        },
+        catalog_source: matches!(call, Call::PluginCatalog { .. }).then(|| {
+            cx.try_global::<crate::plugins::CatalogSource>()
+                .cloned()
+                .unwrap_or_default()
+        }),
+    };
+    let forge_obs = match call {
+        Call::Forge {
+            repo,
+            read: forge::ForgeRead::Mrs(filter),
+        } => Some((repo.clone(), Some(filter.clone()))),
+        Call::Forge {
+            repo,
+            read:
+                forge::ForgeRead::Pipelines { .. }
+                | forge::ForgeRead::CurrentMr
+                | forge::ForgeRead::Mr(_),
+        } => Some((repo.clone(), None)),
+        _ => None,
+    };
+    (captured, forge_obs)
+}
+
+fn dispatch_repo_read(
+    core: &AppState,
+    id: u64,
+    call: Call,
+    tx: mpsc::Sender<Reply>,
+    stop: AbortRegistration,
+) -> Result<Reply> {
+    match call {
+        Call::Status { repo } => api::repo_status(core, &repo).map(Reply::Status),
+        Call::WorkingLineCounts { repo, base } => match base {
+            Some(base) => api::compare_line_counts(core, &repo, &base),
+            None => api::working_line_counts(core, &repo),
+        }
+        .map(Reply::WorkingLineCounts),
+        Call::Log { repo, query } => {
+            history::log(&repo, &query, StreamOutput::new(core, id, tx, stop))
+        }
+        Call::CommitDetails {
+            repo,
+            shas,
+            comparison,
+        } => history::details(core, &repo, &shas, comparison),
+        Call::CommitSubjects { repo, shas } => {
+            api::commit_subjects(core, &repo, &shas).map(Reply::CommitSubjects)
+        }
+        Call::BranchesContaining { repo, sha } => {
+            api::branches_containing(core, &repo, &sha).map(Reply::BranchesContaining)
+        }
+        Call::CommitUrl { repo, sha } => api::commit_url(core, &repo, &sha).map(Reply::CommitUrl),
+        Call::Find { repos, rev, query } => history::find(
+            &repos,
+            rev.as_deref(),
+            &query,
+            StreamOutput::new(core, id, tx, stop),
+        ),
+        Call::QuickOpen {
+            repos,
+            rev,
+            query,
+            limit,
+        } => api::quick_open(core, &repos, rev.as_deref(), &query, limit).map(Reply::QuickOpen),
+        Call::FileTree { repo, rev, dir } => {
+            files::tree(core, &repo, rev.as_deref(), dir.as_deref())
+        }
+        Call::ReadFile { source, image } => files::read(core, source, image),
+        Call::PreviewDocs(repo) => files::preview_docs(&repo),
+        Call::InlineImage { root, rev, path } => {
+            files::inline_image(core, &root, rev.as_deref(), &path)
+        }
+        Call::FilePatch(doc) => files::patch(core, doc),
+        Call::CompareFiles { repo, base } => files::compare(core, &repo, &base),
+        Call::ResolveFiles { paths, places } => Ok(Reply::OpenedFiles(
+            paths
+                .iter()
+                .filter_map(|path| files::resolve(path, &places))
+                .collect(),
+        )),
+        Call::AvailableFiles(mut files) => {
+            files.retain(crate::nav::file_available);
+            Ok(Reply::AvailableFiles(files))
+        }
+        Call::Folders { path } => api::browse_folders(core, path).map(Reply::Folders),
+        Call::Branches { repo } => api::list_branches(core, &repo).map(Reply::Branches),
+        Call::WorktreeRecipe { repo } => git::worktree_recipe(core, &repo),
+        _ => unreachable!("repo read call was matched before dispatch"),
+    }
+}
+
+fn dispatch_plugin_read(
+    ctx: &ReadCtx,
+    catalog_source: Option<crate::plugins::CatalogSource>,
+    call: Call,
+) -> Result<Reply> {
+    let core = &ctx.core;
+    let workspace = &ctx.workspace;
+    let cancel = &ctx.cancel;
+    match call {
+        Call::Plugins => crate::plugins::read(core, workspace),
+        Call::PluginCatalog { fetch } => {
+            crate::plugins::read_catalog(core, &catalog_source.unwrap_or_default(), fetch)
+        }
+        Call::PluginRows(tab) => crate::plugins::read_rows(core, workspace, tab, cancel),
+        Call::PluginActionPreview { tab, action, row } => {
+            crate::plugins::preview(core, workspace, tab, action, row)
+        }
+        Call::PluginSecrets { scope, id } => {
+            crate::plugins::read_secrets(core, workspace, scope, &id)
+        }
+        Call::PluginLog { scope, id } => crate::plugins::read_log(core, workspace, scope, &id),
+        Call::TestPluginMcp(install) => crate::plugins::test_mcp(core, workspace, install, cancel),
+        Call::PluginGlobalActionPreview(target) => {
+            crate::plugins::preview_global(core, workspace, target)
+        }
+        Call::CheckPluginUpdate(target) => {
+            crate::plugins::check_update(core, workspace, target, cancel)
+        }
+        Call::PluginExtDocsSearch {
+            query,
+            provider,
+            limit,
+        } => crate::plugins::search_ext_docs(
+            core,
+            workspace,
+            &query,
+            provider.as_deref(),
+            limit,
+            cancel,
+        ),
+        Call::PluginExtDocGet { provider, id } => {
+            crate::plugins::get_ext_doc(core, workspace, &provider, &id, cancel)
+        }
+        _ => unreachable!("plugin read call was matched before dispatch"),
+    }
+}
+
+fn dispatch_workspace_read(ctx: &ReadCtx, captured: Captured, call: Call) -> Result<Reply> {
+    let core = &ctx.core;
+    let workspace = &ctx.workspace;
+    match call {
+        Call::Forge { repo, read } => forge::read(core, &repo, read),
+        Call::JiraRead(read) => jira::read(core, workspace, read),
+        Call::SessionsForMr { number } => Ok(Reply::SessionsForMr(api::sessions_for_mr(
+            core,
+            &captured.sessions,
+            number,
+            ctx.id,
+        ))),
+        Call::ReadSettings { repo } => Ok(settings::read(core, repo.as_deref())),
+        Call::Skills { repo } => {
+            let ws = (!workspace.is_empty()).then_some(workspace.as_str());
+            detached_core::skills::Skills::load_in(core, ws, repo.as_deref()).map(Reply::Skills)
+        }
+        Call::EnvOverrides { checkout } => {
+            detached_core::secrets::overrides(core, checkout.as_ref()).map(Reply::EnvOverrides)
+        }
+        Call::ProcessDefinitions { repo } => {
+            detached_core::processes::list(core, repo.as_ref()).map(Reply::ProcessDefinitions)
+        }
+        Call::CheckScripts { repo } => {
+            detached_core::processes::scripts::candidates(repo.as_ref()).map(Reply::CheckScripts)
+        }
+        Call::ProcessLog { .. } => Ok(Reply::ProcessLog(captured.log)),
+        Call::Ports => match captured.ports {
+            Some(ports) => ports.collect().map(Reply::Ports),
+            None => Err(Error::Cancelled),
+        },
+        Call::Sessions { workspace } => match captured.session_counts {
+            Some(counts) => crate::places::list(core, &workspace, counts).map(Reply::Sessions),
+            None => Err(Error::Cancelled),
+        },
+        Call::ReadSharing { repo } => crate::sharing::read(core, &repo).map(Reply::Sharing),
+        Call::WorkHistory => {
+            detached_core::sessions::finish::list(core, workspace).map(Reply::WorkHistory)
+        }
+        Call::ReportManifest(report) => {
+            detached_core::report::manifest(core, workspace, &report).map(Reply::ReportManifest)
+        }
+        Call::ReportChunk {
+            report,
+            part,
+            offset,
+        } => detached_core::report::chunk(core, workspace, &report, &part, offset)
+            .map(Reply::ReportChunk),
+        Call::PreviewSharing { repo, item } => {
+            if item.scope == detached_core::store::Scope::Personal {
+                Err(Error::Other("This item does not need acceptance.".into()))
+            } else {
+                detached_core::store::RepoStore::open(core, repo.as_ref())
+                    .and_then(|store| store.preview(core, &item))
+                    .map(Reply::SharingPreview)
+            }
+        }
+        Call::VerifyAccount(id) => api::verify_account(core, &id).map(Reply::AccountVerified),
+        Call::HostUpdateStatus => {
+            captured.host_status.expect("host status request")().map(Reply::HostUpdateStatus)
+        }
+        Call::RemoteInfo => Ok(Reply::RemoteInfo(
+            captured.remote_info.expect("remote info request"),
+        )),
+        Call::PreviewAcceptance(id) => review::preview(core, workspace, &id),
+        Call::ReadLimits => detached_core::limits::Snapshot::load(core).map(Reply::Limits),
+        Call::WorksetQuery(query) => worksets::query(core, workspace, query),
+        Call::ChatQuery(query) => chat::query(core, workspace, query),
+        Call::CouncilHistory { repo, read_only } => crate::council::history(core, &repo, read_only)
+            .map(|rounds| Reply::CouncilHistory(Box::new(rounds))),
+        _ => unreachable!("a query call was checked before dispatch"),
+    }
+}
+
+fn run_read(
+    ctx: &ReadCtx,
+    call: Call,
+    captured: Captured,
+    tx: mpsc::Sender<Reply>,
+    stop: AbortRegistration,
+) -> Result<Reply> {
+    match call {
+        call @ (Call::Status { .. }
+        | Call::WorkingLineCounts { .. }
+        | Call::Log { .. }
+        | Call::CommitDetails { .. }
+        | Call::CommitSubjects { .. }
+        | Call::BranchesContaining { .. }
+        | Call::CommitUrl { .. }
+        | Call::Find { .. }
+        | Call::QuickOpen { .. }
+        | Call::FileTree { .. }
+        | Call::ReadFile { .. }
+        | Call::PreviewDocs(_)
+        | Call::InlineImage { .. }
+        | Call::FilePatch(_)
+        | Call::CompareFiles { .. }
+        | Call::ResolveFiles { .. }
+        | Call::AvailableFiles(_)
+        | Call::Folders { .. }
+        | Call::Branches { .. }
+        | Call::WorktreeRecipe { .. }) => dispatch_repo_read(&ctx.core, ctx.id, call, tx, stop),
+        call @ (Call::Plugins
+        | Call::PluginCatalog { .. }
+        | Call::PluginRows(_)
+        | Call::PluginActionPreview { .. }
+        | Call::PluginSecrets { .. }
+        | Call::PluginLog { .. }
+        | Call::TestPluginMcp(_)
+        | Call::PluginGlobalActionPreview(_)
+        | Call::CheckPluginUpdate(_)
+        | Call::PluginExtDocsSearch { .. }
+        | Call::PluginExtDocGet { .. }) => dispatch_plugin_read(ctx, captured.catalog_source, call),
+        call => dispatch_workspace_read(ctx, captured, call),
+    }
+}
+
 pub(super) fn dispatch(
     cx: &App,
     scope: &ScopeId,
@@ -241,259 +570,39 @@ pub(super) fn dispatch(
     let (tx, rx) = mpsc::channel(BUFFER);
     if matches!(&call, Call::CheckNetwork) {
         core.ops.finish(id);
-        let check = if cancelled {
-            Task::ready(Err(Error::Cancelled))
-        } else {
-            remote::check_network(cx)
-        };
-        let done = cx.spawn(async move |_| match Abortable::new(check, stop).await {
-            Ok(Ok(network)) => Reply::NetworkReport(network),
-            Ok(Err(error)) => error.into(),
-            Err(_) => Reply::Cancelled,
-        });
-        return (op, rx.chain(stream::once(done)));
+        return (
+            op,
+            rx.chain(stream::once(check_network(cx, cancelled, stop))),
+        );
     }
     if let Call::PromptReceipt { chat, receipt } = &call {
         core.ops.finish(id);
-        let reply = if cancelled {
-            Reply::Cancelled
-        } else if let Some(chat) = crate::chat::by_id(scope, chat, cx) {
-            Reply::PromptReceipt(chat.read(cx).prompt_state(receipt, cx))
-        } else {
-            Reply::Refused("The conversation is no longer open on the host".into())
-        };
+        let reply = prompt_receipt(cx, scope, chat, receipt, cancelled);
         return (op, rx.chain(stream::once(Task::ready(reply))));
     }
     let cancel = core.ops.start(id);
-    let host_status = matches!(&call, Call::HostUpdateStatus).then(|| update::host_status(cx));
-    let remote_info = matches!(&call, Call::RemoteInfo).then(|| remote::host_info(cx));
-    let sessions = match call {
-        Call::SessionsForMr { .. } => Workspace::get(cx).sessions_in(scope).to_vec(),
-        _ => vec![],
+    let (captured, forge_obs) = capture(cx, scope, &call, cancelled);
+    let ctx = ReadCtx {
+        core,
+        workspace: scope.workspace.clone(),
+        id,
+        cancel,
     };
-    let log = match &call {
-        Call::ProcessLog { repo, name } if !cancelled => proc::log_tail(cx, scope, repo, name),
-        _ => vec![],
-    };
-    let ports =
-        (matches!(&call, Call::Ports) && !cancelled).then(|| crate::ports::Snapshot::capture(cx));
-    let session_counts = match &call {
-        Call::Sessions { workspace } if !cancelled => Some(crate::places::Counts::capture(
-            &ScopeId::local(workspace.clone()),
-            cx,
-        )),
-        _ => None,
-    };
-    let forge_obs = match &call {
-        Call::Forge {
-            repo,
-            read: forge::ForgeRead::Mrs(filter),
-        } => Some((repo.clone(), Some(filter.clone()))),
-        Call::Forge {
-            repo,
-            read:
-                forge::ForgeRead::Pipelines { .. }
-                | forge::ForgeRead::CurrentMr
-                | forge::ForgeRead::Mr(_),
-        } => Some((repo.clone(), None)),
-        _ => None,
-    };
-    let catalog_source = matches!(&call, Call::PluginCatalog { .. }).then(|| {
-        cx.try_global::<crate::plugins::CatalogSource>()
-            .cloned()
-            .unwrap_or_default()
-    });
-    let workspace = scope.workspace.clone();
-    let forge_ws = workspace.clone();
     let done = blocking::run(cx, move || {
-        let result = if cancel.load(Ordering::SeqCst) {
+        let result = if ctx.cancel.load(Ordering::SeqCst) {
             Err(Error::Cancelled)
         } else {
-            match call {
-                Call::Status { repo } => api::repo_status(&core, &repo).map(Reply::Status),
-                Call::WorkingLineCounts { repo, base } => match base {
-                    Some(base) => api::compare_line_counts(&core, &repo, &base),
-                    None => api::working_line_counts(&core, &repo),
-                }
-                .map(Reply::WorkingLineCounts),
-                Call::Log { repo, query } => {
-                    history::log(&repo, &query, StreamOutput::new(&core, id, tx, stop))
-                }
-                Call::CommitDetails {
-                    repo,
-                    shas,
-                    comparison,
-                } => history::details(&core, &repo, &shas, comparison),
-                Call::CommitSubjects { repo, shas } => {
-                    api::commit_subjects(&core, &repo, &shas).map(Reply::CommitSubjects)
-                }
-                Call::BranchesContaining { repo, sha } => {
-                    api::branches_containing(&core, &repo, &sha).map(Reply::BranchesContaining)
-                }
-                Call::CommitUrl { repo, sha } => {
-                    api::commit_url(&core, &repo, &sha).map(Reply::CommitUrl)
-                }
-                Call::Find { repos, rev, query } => history::find(
-                    &repos,
-                    rev.as_deref(),
-                    &query,
-                    StreamOutput::new(&core, id, tx, stop),
-                ),
-                Call::QuickOpen {
-                    repos,
-                    rev,
-                    query,
-                    limit,
-                } => api::quick_open(&core, &repos, rev.as_deref(), &query, limit)
-                    .map(Reply::QuickOpen),
-                Call::FileTree { repo, rev, dir } => {
-                    files::tree(&core, &repo, rev.as_deref(), dir.as_deref())
-                }
-                Call::ReadFile { source, image } => files::read(&core, source, image),
-                Call::PreviewDocs(repo) => files::preview_docs(&repo),
-                Call::InlineImage { root, rev, path } => {
-                    files::inline_image(&core, &root, rev.as_deref(), &path)
-                }
-                Call::FilePatch(doc) => files::patch(&core, doc),
-                Call::CompareFiles { repo, base } => files::compare(&core, &repo, &base),
-                Call::ResolveFiles { paths, places } => Ok(Reply::OpenedFiles(
-                    paths
-                        .iter()
-                        .filter_map(|path| files::resolve(path, &places))
-                        .collect(),
-                )),
-                Call::AvailableFiles(mut files) => {
-                    files.retain(crate::nav::file_available);
-                    Ok(Reply::AvailableFiles(files))
-                }
-                Call::Forge { repo, read } => forge::read(&core, &repo, read),
-                Call::JiraRead(read) => jira::read(&core, &workspace, read),
-                Call::SessionsForMr { number } => Ok(Reply::SessionsForMr(api::sessions_for_mr(
-                    &core, &sessions, number, id,
-                ))),
-                Call::ReadSettings { repo } => Ok(settings::read(&core, repo.as_deref())),
-                Call::Skills { repo } => {
-                    let ws = (!workspace.is_empty()).then_some(workspace.as_str());
-                    detached_core::skills::Skills::load_in(&core, ws, repo.as_deref())
-                        .map(Reply::Skills)
-                }
-                Call::Plugins => crate::plugins::read(&core, &workspace),
-                Call::PluginCatalog { fetch } => {
-                    crate::plugins::read_catalog(&core, &catalog_source.unwrap_or_default(), fetch)
-                }
-                Call::PluginRows(tab) => crate::plugins::read_rows(&core, &workspace, tab, &cancel),
-                Call::PluginActionPreview { tab, action, row } => {
-                    crate::plugins::preview(&core, &workspace, tab, action, row)
-                }
-                Call::PluginSecrets { scope, id } => {
-                    crate::plugins::read_secrets(&core, &workspace, scope, &id)
-                }
-                Call::PluginLog { scope, id } => {
-                    crate::plugins::read_log(&core, &workspace, scope, &id)
-                }
-                Call::TestPluginMcp(install) => {
-                    crate::plugins::test_mcp(&core, &workspace, install, &cancel)
-                }
-                Call::PluginGlobalActionPreview(target) => {
-                    crate::plugins::preview_global(&core, &workspace, target)
-                }
-                Call::CheckPluginUpdate(target) => {
-                    crate::plugins::check_update(&core, &workspace, target, &cancel)
-                }
-                Call::PluginExtDocsSearch {
-                    query,
-                    provider,
-                    limit,
-                } => crate::plugins::search_ext_docs(
-                    &core,
-                    &workspace,
-                    &query,
-                    provider.as_deref(),
-                    limit,
-                    &cancel,
-                ),
-                Call::PluginExtDocGet { provider, id } => {
-                    crate::plugins::get_ext_doc(&core, &workspace, &provider, &id, &cancel)
-                }
-                Call::EnvOverrides { checkout } => {
-                    detached_core::secrets::overrides(&core, checkout.as_ref())
-                        .map(Reply::EnvOverrides)
-                }
-                Call::ProcessDefinitions { repo } => {
-                    detached_core::processes::list(&core, repo.as_ref())
-                        .map(Reply::ProcessDefinitions)
-                }
-                Call::CheckScripts { repo } => {
-                    detached_core::processes::scripts::candidates(repo.as_ref())
-                        .map(Reply::CheckScripts)
-                }
-                Call::ProcessLog { .. } => Ok(Reply::ProcessLog(log)),
-                Call::Ports => match ports {
-                    Some(ports) => ports.collect().map(Reply::Ports),
-                    None => Err(Error::Cancelled),
-                },
-                Call::Sessions { workspace } => match session_counts {
-                    Some(counts) => {
-                        crate::places::list(&core, &workspace, counts).map(Reply::Sessions)
-                    }
-                    None => Err(Error::Cancelled),
-                },
-                Call::ReadSharing { repo } => {
-                    crate::sharing::read(&core, &repo).map(Reply::Sharing)
-                }
-                Call::WorkHistory => {
-                    detached_core::sessions::finish::list(&core, &workspace).map(Reply::WorkHistory)
-                }
-                Call::ReportManifest(report) => {
-                    detached_core::report::manifest(&core, &workspace, &report)
-                        .map(Reply::ReportManifest)
-                }
-                Call::ReportChunk {
-                    report,
-                    part,
-                    offset,
-                } => detached_core::report::chunk(&core, &workspace, &report, &part, offset)
-                    .map(Reply::ReportChunk),
-                Call::PreviewSharing { repo, item } => {
-                    if item.scope == detached_core::store::Scope::Personal {
-                        Err(Error::Other("This item does not need acceptance.".into()))
-                    } else {
-                        detached_core::store::RepoStore::open(&core, repo.as_ref())
-                            .and_then(|store| store.preview(&core, &item))
-                            .map(Reply::SharingPreview)
-                    }
-                }
-                Call::VerifyAccount(id) => {
-                    api::verify_account(&core, &id).map(Reply::AccountVerified)
-                }
-                Call::Folders { path } => api::browse_folders(&core, path).map(Reply::Folders),
-                Call::Branches { repo } => api::list_branches(&core, &repo).map(Reply::Branches),
-                Call::WorktreeRecipe { repo } => git::worktree_recipe(&core, &repo),
-                Call::HostUpdateStatus => {
-                    host_status.expect("host status request")().map(Reply::HostUpdateStatus)
-                }
-                Call::RemoteInfo => {
-                    Ok(Reply::RemoteInfo(remote_info.expect("remote info request")))
-                }
-                Call::PreviewAcceptance(id) => review::preview(&core, &workspace, &id),
-                Call::ReadLimits => detached_core::limits::Snapshot::load(&core).map(Reply::Limits),
-                Call::WorksetQuery(query) => worksets::query(&core, &workspace, query),
-                Call::ChatQuery(query) => chat::query(&core, &workspace, query),
-                Call::CouncilHistory { repo, read_only } => {
-                    crate::council::history(&core, &repo, read_only)
-                        .map(|rounds| Reply::CouncilHistory(Box::new(rounds)))
-                }
-                _ => unreachable!("a query call was checked before dispatch"),
-            }
+            run_read(&ctx, call, captured, tx, stop)
         };
-        core.ops.finish(id);
-        if cancel.load(Ordering::SeqCst) {
+        ctx.core.ops.finish(ctx.id);
+        if ctx.cancel.load(Ordering::SeqCst) {
             Reply::Cancelled
         } else {
             result.unwrap_or_else(Reply::from)
         }
     });
     let done = if let Some((repo, filter)) = forge_obs {
+        let forge_ws = scope.workspace.clone();
         crate::spawn_or(
             cx,
             || Reply::Cancelled,

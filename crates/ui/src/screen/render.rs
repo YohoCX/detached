@@ -1,27 +1,30 @@
+mod keys;
+
 use std::rc::Rc;
 
-use gpui_kit::base::{TestSupportExt, TestTextExt};
-use gpui_kit::component::input::{
-    Enter as InputEnter, MoveDown as InputMoveDown, MoveLeft as InputMoveLeft,
-    MoveRight as InputMoveRight, MoveUp as InputMoveUp,
-};
+use gpui_kit::base::{ObservedElement, TestSupportExt, TestTextExt};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder, relative, uniform_list,
+    AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Render, Role, SharedString, Stateful, StatefulInteractiveElement,
+    Styled, Window, div, prelude::FluentBuilder, relative, uniform_list,
 };
 
-use super::view::{ScreenView, printable_char};
-use super::{
-    Back, Drill, DrillKey, Enter, MoveDown, MoveUp, NextSection, OpenTab, Pick, PrevSection,
-    Primary, QuickLook, RowMenu, StartFilter,
-};
+use super::Row;
+use super::view::{Filtered, ScreenView};
 use crate::key_hints::HintClick;
 use crate::overlay;
 use crate::theme::{self, control, mono, radius, space, text, theme as active_theme};
 use crate::{
     Icon, highlighted, icon_button, kbd, list_row, placeholder, quiet_button, signal_dot, titled,
 };
+
+struct RowCtx {
+    prefix: SharedString,
+    selected: usize,
+    focused: bool,
+    picker: bool,
+    height: Pixels,
+}
 
 fn footer_chip(
     id: SharedString,
@@ -50,19 +53,146 @@ fn footer_chip(
         .into_any_element()
 }
 
-impl Render for ScreenView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = active_theme(cx);
-        let id = self.screen.id;
-        let query = self.query(cx);
-        let filter_focused = self.filter_focused(window, cx);
-        let list_focused = self.list_focus.is_focused(window);
-        let mac = cx.platform_info().is_mac();
+fn row_label(item: &Filtered, is_group: bool, fg: Hsla, cx: &App) -> AnyElement {
+    let (label_size, label_weight) = if is_group {
+        (text::small(), FontWeight::SEMIBOLD)
+    } else {
+        (text::body(), FontWeight::MEDIUM)
+    };
+    let el = div()
+        .truncate()
+        .text_size(label_size)
+        .font_weight(label_weight)
+        .text_color(fg);
+    if item.indices.is_empty() {
+        el.child(item.row.label.clone()).into_any_element()
+    } else {
+        el.child(highlighted(item.row.label.clone(), &item.indices, cx))
+            .into_any_element()
+    }
+}
 
+fn row_signal(row: &Row, cx: &App) -> Option<AnyElement> {
+    row.signal.map(|s| {
+        let dot = signal_dot(s, cx);
+        match row.signal_label.clone() {
+            Some(label) => div()
+                .id("signal")
+                .test_support()
+                .role(Role::Label)
+                .aria_label(label)
+                .flex()
+                .flex_none()
+                .items_center()
+                .child(dot)
+                .into_any_element(),
+            None => dot.into_any_element(),
+        }
+    })
+}
+
+fn render_row(
+    ctx: &RowCtx,
+    i: usize,
+    item: &Filtered,
+    window: &mut Window,
+    cx: &mut Context<ScreenView>,
+) -> AnyElement {
+    let t = active_theme(cx);
+    let row = &item.row;
+    let sel = i == ctx.selected;
+    let menu_fn = row.menu.clone();
+    let disabled = row.disabled;
+    let group = row.group;
+    let is_group = group.is_some();
+    let is_picker = ctx.picker;
+    let fg = if disabled { t.muted } else { t.fg };
+    let label_el = row_label(item, is_group, fg, cx);
+
+    let el = list_row((ctx.prefix.clone(), i), sel, ctx.focused, cx)
+        .role(Role::ListItem)
+        .aria_label(row.label.clone())
+        .when_some(group, |el, expanded| el.aria_expanded(expanded))
+        .when_some(row.detail.clone(), |el, d| el.aria_description(d))
+        .when_some(
+            row.signal.and_then(|_| row.signal_label.clone()),
+            |el, tip| el.tooltip(crate::tooltip::for_text(tip)),
+        )
+        .aria_selected(sel)
+        .h(ctx.height)
+        .mx(space::SM)
+        .when(disabled, |el| el.opacity(0.6))
+        .on_hint_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+            this.touched = true;
+            if is_picker || is_group || (this.selected == i && e.click_count() >= 2) {
+                this.run_open(i, window, cx);
+            } else {
+                this.selected = i;
+                window.focus(&this.list_focus, cx);
+                cx.notify();
+            }
+        }))
+        .when_some(menu_fn, |el, build| {
+            el.on_aux_click(move |e, window, cx| {
+                if e.is_secondary() {
+                    build(cx).show(e.position(), window, cx);
+                }
+            })
+        })
+        .children(group.map(crate::tree::chevron))
+        .children(row_signal(row, cx))
+        .child(
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(space::SM)
+                .overflow_hidden()
+                .child(label_el)
+                .when_some(row.badge.clone(), |d, badge| d.child(badge(i, window, cx)))
+                .when_some(row.detail.clone(), |d, detail| {
+                    d.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(text::small())
+                            .text_color(t.muted)
+                            .child(detail),
+                    )
+                }),
+        )
+        .when_some(row.chord.clone(), |d, chord| d.child(kbd(chord, cx)))
+        .when_some(row.meta.clone(), |d, meta| {
+            d.child(
+                div()
+                    .flex_none()
+                    .font_family(mono(cx))
+                    .text_size(text::label())
+                    .text_color(t.muted)
+                    .child(meta.clone().test_text(meta)),
+            )
+        })
+        .when(row.drill.is_some() && !disabled, |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .text_color(t.muted)
+                    .child(Icon::Chevron.size(control::CHEVRON)),
+            )
+        });
+    crate::disabled(el, disabled)
+        .test_support()
+        .into_any_element()
+}
+
+impl ScreenView {
+    fn resolve_rows(&mut self, query: &str, cx: &App) -> (Vec<usize>, Vec<Filtered>) {
         let mut counts = Vec::with_capacity(self.screen.sections.len());
         let mut active_rows = Vec::new();
         for i in 0..self.screen.sections.len() {
-            let filtered = self.section_rows(i, &query, cx);
+            let filtered = self.section_rows(i, query, cx);
             counts.push(filtered.len());
             if i == self.section {
                 active_rows = filtered;
@@ -81,26 +211,16 @@ impl Render for ScreenView {
         {
             self.selected = first;
         }
-        let selected_ix = self.selected;
-        let selected_row = active_rows.get(selected_ix).map(|f| &f.row);
+        (counts, active_rows)
+    }
 
-        let can_back = overlay::of(window, cx).is_some_and(|o| o.read(cx).can_back());
-        let back = can_back.then(|| {
-            quiet_button("overlay.back", "← Back", cx)
-                .test_support()
-                .role(Role::Button)
-                .aria_label("Back")
-                .on_hint_click(|_, window, cx| overlay::back(window, cx))
-        });
-        let close = titled(
-            icon_button("overlay.close", Icon::Close.size(control::ICON), cx),
-            "Close",
-        )
-        .test_support()
-        .on_hint_click(|_, window, cx| overlay::close(window, cx));
-
-        let sections_bar = (self.screen.sections.len() > 1).then(|| {
-            let section_prefix = SharedString::from(format!("{id}.section"));
+    fn sections_bar(&self, counts: &[usize], cx: &mut Context<Self>) -> Option<Div> {
+        if self.screen.sections.len() <= 1 {
+            return None;
+        }
+        let t = active_theme(cx);
+        let section_prefix = SharedString::from(format!("{}.section", self.screen.id));
+        Some(
             div()
                 .flex()
                 .flex_wrap()
@@ -146,9 +266,28 @@ impl Render for ScreenView {
                                 .text_color(t.muted)
                                 .child(count.to_string()),
                         )
-                }))
-        });
+                })),
+        )
+    }
 
+    fn header(&self, counts: &[usize], window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let t = active_theme(cx);
+        let id = self.screen.id;
+        let can_back = overlay::of(window, cx).is_some_and(|o| o.read(cx).can_back());
+        let back = can_back.then(|| {
+            quiet_button("overlay.back", "← Back", cx)
+                .test_support()
+                .role(Role::Button)
+                .aria_label("Back")
+                .on_hint_click(|_, window, cx| overlay::back(window, cx))
+        });
+        let close = titled(
+            icon_button("overlay.close", Icon::Close.size(control::ICON), cx),
+            "Close",
+        )
+        .test_support()
+        .on_hint_click(|_, window, cx| overlay::close(window, cx));
+        let sections_bar = self.sections_bar(counts, cx);
         let refocus = self.initial_focus(cx);
         let header_extra = self
             .screen
@@ -156,7 +295,8 @@ impl Render for ScreenView {
             .as_ref()
             .map(|f| f(&refocus, window, cx));
         let filter_id = SharedString::from(format!("{id}.filter"));
-        let header = div()
+
+        div()
             .flex()
             .flex_none()
             .flex_col()
@@ -206,36 +346,49 @@ impl Render for ScreenView {
                     ),
             )
             .children(sections_bar)
-            .child(crate::anchor(id));
+            .child(crate::anchor(id))
+    }
 
+    fn detail_pane(
+        &self,
+        selected_row: Option<&Row>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
         let has_detail = !self.screen.picker
             && (self.screen.detail.is_some() || self.screen.detail_empty.is_some());
-        let detail_fixed = self.screen.detail_fixed;
-        let detail_el = has_detail.then(|| {
+        has_detail.then(|| {
             let content = match (selected_row, &self.screen.detail, &self.screen.detail_empty) {
                 (Some(row), Some(render_detail), _) => render_detail(row, window, cx),
                 (_, _, Some(render_empty)) => render_empty(window, cx),
                 _ => placeholder(self.screen.empty.clone(), cx).into_any_element(),
             };
             let pane = div()
-                .id(SharedString::from(format!("{id}.detail")))
+                .id(SharedString::from(format!("{}.detail", self.screen.id)))
                 .test_support()
                 .flex_1()
                 .min_w_0()
                 .min_h_0();
-            if detail_fixed {
+            if self.screen.detail_fixed {
                 pane.flex().flex_col().overflow_hidden().child(content)
             } else {
                 pane.overflow_y_scroll().p(space::XL).child(content)
             }
-        });
+            .into_any_element()
+        })
+    }
 
-        let rows_rc = Rc::new(active_rows);
+    fn list_pane(
+        &self,
+        rows_rc: &Rc<Vec<Filtered>>,
+        query: &str,
+        focused: bool,
+        has_detail: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let t = active_theme(cx);
+        let id = self.screen.id;
         let row_count = rows_rc.len();
-        let row_prefix = SharedString::from(format!("{id}.row"));
-        let is_picker = self.screen.picker;
-        let row_h = theme::screen::row();
-        let list_rows = rows_rc.clone();
         let list_body: AnyElement = if row_count == 0 {
             let msg = if query.trim().is_empty() {
                 self.screen.empty.clone()
@@ -244,146 +397,20 @@ impl Render for ScreenView {
             };
             placeholder(msg, cx).into_any_element()
         } else {
+            let list_rows = rows_rc.clone();
+            let row_ctx = RowCtx {
+                prefix: SharedString::from(format!("{id}.row")),
+                selected: self.selected,
+                focused,
+                picker: self.screen.picker,
+                height: theme::screen::row(),
+            };
             uniform_list(
                 SharedString::from(format!("{id}.list")),
                 row_count,
                 cx.processor(move |_this, range: std::ops::Range<usize>, window, cx| {
-                    let t = active_theme(cx);
                     range
-                        .map(|i| {
-                            let item = &list_rows[i];
-                            let row = &item.row;
-                            let sel = i == selected_ix;
-                            let menu_fn = row.menu.clone();
-                            let disabled = row.disabled;
-                            let group = row.group;
-                            let is_group = group.is_some();
-                            let fg = if disabled { t.muted } else { t.fg };
-                            let (label_size, label_weight) = if is_group {
-                                (text::small(), FontWeight::SEMIBOLD)
-                            } else {
-                                (text::body(), FontWeight::MEDIUM)
-                            };
-                            let label_el: AnyElement = if item.indices.is_empty() {
-                                div()
-                                    .truncate()
-                                    .text_size(label_size)
-                                    .font_weight(label_weight)
-                                    .text_color(fg)
-                                    .child(row.label.clone())
-                                    .into_any_element()
-                            } else {
-                                div()
-                                    .truncate()
-                                    .text_size(label_size)
-                                    .font_weight(label_weight)
-                                    .text_color(fg)
-                                    .child(highlighted(row.label.clone(), &item.indices, cx))
-                                    .into_any_element()
-                            };
-                            let el = list_row(
-                                (row_prefix.clone(), i),
-                                sel,
-                                list_focused || filter_focused,
-                                cx,
-                            )
-                            .role(Role::ListItem)
-                            .aria_label(row.label.clone())
-                            .when_some(group, |el, expanded| el.aria_expanded(expanded))
-                            .when_some(row.detail.clone(), |el, d| el.aria_description(d))
-                            .when_some(
-                                row.signal.and_then(|_| row.signal_label.clone()),
-                                |el, tip| el.tooltip(crate::tooltip::for_text(tip)),
-                            )
-                            .aria_selected(sel)
-                            .h(row_h)
-                            .mx(space::SM)
-                            .when(disabled, |el| el.opacity(0.6))
-                            .on_hint_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                                this.touched = true;
-                                if is_picker
-                                    || is_group
-                                    || (this.selected == i && e.click_count() >= 2)
-                                {
-                                    this.run_open(i, window, cx);
-                                } else {
-                                    this.selected = i;
-                                    window.focus(&this.list_focus, cx);
-                                    cx.notify();
-                                }
-                            }))
-                            .when_some(menu_fn, |el, build| {
-                                el.on_aux_click(move |e, window, cx| {
-                                    if e.is_secondary() {
-                                        build(cx).show(e.position(), window, cx);
-                                    }
-                                })
-                            })
-                            .children(group.map(crate::tree::chevron))
-                            .children(row.signal.map(|s| {
-                                let dot = signal_dot(s, cx);
-                                match row.signal_label.clone() {
-                                    Some(label) => div()
-                                        .id("signal")
-                                        .test_support()
-                                        .role(Role::Label)
-                                        .aria_label(label)
-                                        .flex()
-                                        .flex_none()
-                                        .items_center()
-                                        .child(dot)
-                                        .into_any_element(),
-                                    None => dot.into_any_element(),
-                                }
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .items_center()
-                                    .gap(space::SM)
-                                    .overflow_hidden()
-                                    .child(label_el)
-                                    .when_some(row.badge.clone(), |d, badge| {
-                                        d.child(badge(i, window, cx))
-                                    })
-                                    .when_some(row.detail.clone(), |d, detail| {
-                                        d.child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_size(text::small())
-                                                .text_color(t.muted)
-                                                .child(detail),
-                                        )
-                                    }),
-                            )
-                            .when_some(row.chord.clone(), |d, chord| d.child(kbd(chord, cx)))
-                            .when_some(row.meta.clone(), |d, meta| {
-                                d.child(
-                                    div()
-                                        .flex_none()
-                                        .font_family(mono(cx))
-                                        .text_size(text::label())
-                                        .text_color(t.muted)
-                                        .child(meta.clone().test_text(meta)),
-                                )
-                            })
-                            .when(
-                                row.drill.is_some() && !disabled,
-                                |d| {
-                                    d.child(
-                                        div()
-                                            .flex_none()
-                                            .text_color(t.muted)
-                                            .child(Icon::Chevron.size(control::CHEVRON)),
-                                    )
-                                },
-                            );
-                            crate::disabled(el, disabled).test_support()
-                        })
+                        .map(|i| render_row(&row_ctx, i, &list_rows[i], window, cx))
                         .collect()
                 }),
             )
@@ -394,7 +421,7 @@ impl Render for ScreenView {
             .into_any_element()
         };
 
-        let list_pane = div()
+        div()
             .id(SharedString::from(format!("{id}.listPane")))
             .key_context("ScreenList")
             .track_focus(&self.list_focus)
@@ -412,65 +439,79 @@ impl Render for ScreenView {
                     d.flex_1()
                 }
             })
-            .child(list_body);
+            .child(list_body)
+    }
 
-        let body = div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .overflow_hidden()
-            .child(list_pane)
-            .children(detail_el);
-
-        let mut chips: Vec<AnyElement> = Vec::new();
+    fn row_footer_chips(
+        &self,
+        item: &Filtered,
+        selected_ix: usize,
+        filter_focused: bool,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let id = self.screen.id;
         let this = cx.weak_entity();
-        if let Some(item) = rows_rc.get(selected_ix) {
-            if !item.row.disabled && item.row.open.is_some() {
-                let open_label = match item.row.group {
-                    Some(true) => "Collapse",
-                    Some(false) => "Expand",
-                    None => self.screen.open_label.unwrap_or("Open"),
-                };
-                let me = this.clone();
-                chips.push(footer_chip(
-                    SharedString::from(format!("{id}.key.enter")),
-                    "↵".into(),
-                    open_label,
-                    false,
-                    move |window, cx| {
-                        let _ = me.update(cx, |v, cx| v.run_open(selected_ix, window, cx));
-                    },
-                    cx,
-                ));
-            }
-            if item.row.peek.is_some() {
-                let me = this.clone();
-                chips.push(footer_chip(
-                    SharedString::from(format!("{id}.key.space")),
-                    "Space".into(),
-                    "Peek",
-                    filter_focused,
-                    move |window, cx| {
-                        let _ = me.update(cx, |v, cx| v.run_peek(window, cx));
-                    },
-                    cx,
-                ));
-            }
-            if !item.row.disabled && item.row.drill.is_some() {
-                let me = this.clone();
-                chips.push(footer_chip(
-                    SharedString::from(format!("{id}.key.drill")),
-                    "→".into(),
-                    "Inspect",
-                    false,
-                    move |window, cx| {
-                        let _ = me.update(cx, |v, cx| v.run_drill(window, cx));
-                    },
-                    cx,
-                ));
-            }
+        let mut chips = Vec::new();
+        if !item.row.disabled && item.row.open.is_some() {
+            let open_label = match item.row.group {
+                Some(true) => "Collapse",
+                Some(false) => "Expand",
+                None => self.screen.open_label.unwrap_or("Open"),
+            };
+            let me = this.clone();
+            chips.push(footer_chip(
+                SharedString::from(format!("{id}.key.enter")),
+                "↵".into(),
+                open_label,
+                false,
+                move |window, cx| {
+                    let _ = me.update(cx, |v, cx| v.run_open(selected_ix, window, cx));
+                },
+                cx,
+            ));
         }
+        if item.row.peek.is_some() {
+            let me = this.clone();
+            chips.push(footer_chip(
+                SharedString::from(format!("{id}.key.space")),
+                "Space".into(),
+                "Peek",
+                filter_focused,
+                move |window, cx| {
+                    let _ = me.update(cx, |v, cx| v.run_peek(window, cx));
+                },
+                cx,
+            ));
+        }
+        if !item.row.disabled && item.row.drill.is_some() {
+            let me = this;
+            chips.push(footer_chip(
+                SharedString::from(format!("{id}.key.drill")),
+                "→".into(),
+                "Inspect",
+                false,
+                move |window, cx| {
+                    let _ = me.update(cx, |v, cx| v.run_drill(window, cx));
+                },
+                cx,
+            ));
+        }
+        chips
+    }
+
+    fn footer(
+        &self,
+        rows_rc: &Rc<Vec<Filtered>>,
+        selected_ix: usize,
+        filter_focused: bool,
+        cx: &Context<Self>,
+    ) -> ObservedElement<Stateful<Div>> {
+        let t = active_theme(cx);
+        let id = self.screen.id;
+        let mac = cx.platform_info().is_mac();
+        let mut chips = rows_rc.get(selected_ix).map_or_else(Vec::new, |item| {
+            self.row_footer_chips(item, selected_ix, filter_focused, cx)
+        });
         let active_section = self.section;
         for sk in &self.screen.keys {
             if sk.hidden || sk.section.is_some_and(|s| s != active_section) {
@@ -524,7 +565,7 @@ impl Render for ScreenView {
             ));
         }
 
-        let footer = div()
+        div()
             .id(SharedString::from(format!("{id}.footer")))
             .test_support()
             .flex()
@@ -536,9 +577,41 @@ impl Render for ScreenView {
             .py(space::SM)
             .border_t_1()
             .border_color(t.line)
-            .children(chips);
+            .children(chips)
+    }
+}
 
-        div()
+impl Render for ScreenView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = self.screen.id;
+        let query = self.query(cx);
+        let filter_focused = self.filter_focused(window, cx);
+        let list_focused = self.list_focus.is_focused(window);
+        let (counts, active_rows) = self.resolve_rows(&query, cx);
+        let selected_ix = self.selected;
+        let rows_rc = Rc::new(active_rows);
+        let selected_row = rows_rc.get(selected_ix).map(|f| &f.row);
+
+        let header = self.header(&counts, window, cx);
+        let detail_el = self.detail_pane(selected_row, window, cx);
+        let list_pane = self.list_pane(
+            &rows_rc,
+            &query,
+            list_focused || filter_focused,
+            detail_el.is_some(),
+            cx,
+        );
+        let body = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .child(list_pane)
+            .children(detail_el);
+        let footer = self.footer(&rows_rc, selected_ix, filter_focused, cx);
+
+        let root = div()
             .id(id)
             .test_support()
             .role(Role::Dialog)
@@ -547,142 +620,9 @@ impl Render for ScreenView {
             .flex()
             .flex_col()
             .size_full()
-            .overflow_hidden()
-            .on_action(cx.listener(|this, _: &MoveDown, _, cx| {
-                this.move_by(1, cx);
-                cx.stop_propagation();
-            }))
-            .on_action(cx.listener(|this, _: &MoveUp, _, cx| {
-                this.move_by(-1, cx);
-                cx.stop_propagation();
-            }))
-            .on_action(cx.listener(|this, _: &Enter, window, cx| {
-                this.run_open(this.selected, window, cx);
-                cx.stop_propagation();
-            }))
-            .on_action(cx.listener(|this, pick: &Pick, window, cx| {
-                this.run_open(pick.0, window, cx);
-                cx.stop_propagation();
-            }))
-            .on_action(cx.listener(|this, _: &QuickLook, window, cx| {
-                this.run_peek(window, cx);
-                cx.stop_propagation();
-            }))
-            .on_action(cx.listener(|this, _: &Drill, window, cx| {
-                this.run_drill(window, cx);
-                cx.stop_propagation();
-            }))
-            .on_action(cx.listener(|this, _: &DrillKey, window, cx| {
-                if !this.run_screen_key("l", window, cx) && !this.run_drill(window, cx) {
-                    this.start_filter(Some("l".into()), window, cx);
-                }
-                cx.stop_propagation();
-            }))
-            .on_action(cx.listener(|_, _: &Back, window, cx| {
-                overlay::back(window, cx);
-                cx.stop_propagation();
-            }))
-            .on_action(cx.listener(|this, _: &NextSection, _, cx| {
-                this.step_section(1, cx);
-                cx.stop_propagation();
-            }))
-            .on_action(cx.listener(|this, _: &PrevSection, _, cx| {
-                this.step_section(-1, cx);
-                cx.stop_propagation();
-            }))
-            .on_action(cx.listener(|this, _: &StartFilter, window, cx| {
-                this.start_filter(None, window, cx);
-                cx.stop_propagation();
-            }))
-            .on_action(cx.listener(|this, _: &OpenTab, window, cx| {
-                if let Some((_, run)) = &this.screen.open_tab {
-                    let run = run.clone();
-                    let rows = this.current_rows(cx);
-                    let row = rows
-                        .get(this.selected.min(rows.len().saturating_sub(1)))
-                        .map(|item| &item.row);
-                    run(this.section, row, window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .on_action(cx.listener(|this, _: &Primary, window, cx| {
-                if let Some((_, run)) = &this.screen.primary {
-                    let run = run.clone();
-                    run(window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .on_action(cx.listener(|this, _: &RowMenu, window, cx| {
-                this.run_row_menu(window, cx);
-                cx.stop_propagation();
-            }))
-            .capture_action(cx.listener(|this, _: &InputMoveDown, window, cx| {
-                if this.filter_focused(window, cx) {
-                    this.move_by(1, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &InputMoveUp, window, cx| {
-                if this.filter_focused(window, cx) {
-                    this.move_by(-1, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &InputEnter, window, cx| {
-                if this.filter_focused(window, cx) {
-                    this.run_open(this.selected, window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &InputMoveRight, window, cx| {
-                if this.filter_focused(window, cx) {
-                    let f = this.filter.read(cx);
-                    if f.cursor() >= f.value().len() {
-                        this.run_drill(window, cx);
-                        cx.stop_propagation();
-                    }
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &InputMoveLeft, window, cx| {
-                if this.filter_focused(window, cx) && this.filter.read(cx).cursor() == 0 {
-                    overlay::back(window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                if e.keystroke.key == "backspace"
-                    && !e.keystroke.modifiers.modified()
-                    && this.filter_focused(window, cx)
-                    && this.filter.read(cx).value().is_empty()
-                {
-                    if this.list_mode() {
-                        window.focus(&this.list_focus, cx);
-                    } else {
-                        overlay::back(window, cx);
-                    }
-                    window.prevent_default();
-                    cx.stop_propagation();
-                }
-            }))
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                let in_input = window.context_stack().iter().any(|c| c.contains("Input"));
-                if in_input
-                    || overlay::of(window, cx)
-                        .is_some_and(|o| o.read(cx).matches_trigger(&e.keystroke, cx))
-                {
-                    return;
-                }
-                if !e.keystroke.modifiers.modified()
-                    && this.run_screen_key(&e.keystroke.key, window, cx)
-                {
-                    cx.stop_propagation();
-                    return;
-                }
-                if let Some(ch) = printable_char(&e.keystroke) {
-                    this.start_filter(Some(ch), window, cx);
-                    cx.stop_propagation();
-                }
-            }))
+            .overflow_hidden();
+        let root = keys::wire_actions(root, cx);
+        keys::wire_keys(root, cx)
             .child(header)
             .child(body)
             .child(footer)
