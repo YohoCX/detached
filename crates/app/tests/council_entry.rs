@@ -7,11 +7,29 @@ use detached_app::settings;
 use detached_core::council::marks::{self, Council, Mark};
 use detached_forge_fake::{Forge, Kind, Mr, MrState, Project, Seed};
 use gpui_kit::TestAppContext;
+use gpui_kit::test::TestWindowExt;
 use kernel::calls::WorkspaceEdit;
 use kernel::doc::{Doc, Location};
 use serde_json::json;
 
 const DONE: &str = r#"{"action": "done", "args": {"nothing_found": false}}"#;
+
+fn subject_checked(app: &mut TestApp, kind: usize) -> Option<bool> {
+    app.update(|w, cx| {
+        w.render_frame(cx);
+        w.within("council.form.subject").find(kind).checked()
+    })
+}
+
+fn form_item(app: &mut TestApp) -> Option<String> {
+    app.update(|w, cx| {
+        w.render_frame(cx);
+        w.within("council.form.item")
+            .find("input-state")
+            .value()
+            .map(str::to_owned)
+    })
+}
 
 fn write_mode(sb: &Sandbox, mode_file: &str, finder: &str, verifier: &str) {
     let dir = &sb.state.config_dir;
@@ -135,22 +153,48 @@ fn starts_council_from_an_mr_page(cx: &mut TestAppContext) {
     wait_until(&mut app, |cx| cx.find("mr.council").is_some());
     app.click("mr.council");
     wait_until(&mut app, |cx| {
-        cx.find("council.entry.trust").is_some() && ready(cx, "council.entry.start")
+        cx.find("council.form.trust").is_some() && ready(cx, "council.form.start")
     });
-    assert_eq!(
-        app.find("council.entry.subject")
-            .and_then(|e| e.label().map(str::to_owned)),
-        Some("MR !7 · Set x".into())
-    );
-    app.click(("council.entry.mode", 1usize));
-    app.click("council.entry.start");
+    assert_eq!(subject_checked(&mut app, 1), Some(true));
+    assert_eq!(form_item(&mut app).as_deref(), Some("7"));
+    app.update(|w, cx| {
+        w.render_frame(cx);
+        w.within("council.form.mode").click(1usize, cx)
+    });
+    settle(&app);
+    app.click("council.form.start");
     wait_until(&mut app, |cx| cx.find("council.live").is_some());
+    assert!(app.find("council.form").is_none());
     assert!(matches!(
         app.workspace(|w, _| w.shown().cloned()),
         Some(Doc::Council { ref task, .. }) if task == "mr_7"
     ));
     wait_watched(&mut app, |cx| cx.find("council.ended").is_some());
     wait_until(&mut app, |cx| cx.find("council.finding.f1-1").is_some());
+}
+
+#[gpui_kit::test]
+fn hides_mr_council_button_on_read_only_repo(cx: &mut TestAppContext) {
+    let mut forged = None;
+    let mut app = open_app_with(cx, |sb| {
+        forged = Some(mr_fixture(sb));
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let r = sb.path("repos/reviewed").display().to_string();
+        detached_core::knowledge::set_read_only(&sb.state, &ws, r, true).unwrap();
+    });
+    let _forged = forged;
+    let repo_path = app.sb.path("repos/reviewed").display().to_string();
+    app.workspace(|w, cx| {
+        w.show(
+            Doc::Mr {
+                repo: repo_path.clone(),
+                number: 7,
+            },
+            cx,
+        );
+    });
+    wait_until(&mut app, |cx| cx.find("mr.title").is_some());
+    assert!(app.find("mr.council").is_none());
 }
 
 #[gpui_kit::test]
@@ -242,15 +286,13 @@ fn starts_council_from_a_markdown_file(cx: &mut TestAppContext) {
     wait_until(&mut app, |cx| cx.find("viewer.council").is_some());
     app.click("viewer.council");
     wait_until(&mut app, |cx| {
-        cx.find("council.entry.trust").is_some() && ready(cx, "council.entry.start")
+        cx.find("council.form.trust").is_some() && ready(cx, "council.form.start")
     });
-    assert_eq!(
-        app.find("council.entry.subject")
-            .and_then(|e| e.label().map(str::to_owned)),
-        Some("PLAN.md".into())
-    );
-    app.click("council.entry.start");
+    assert_eq!(subject_checked(&mut app, 3), Some(true));
+    assert_eq!(form_item(&mut app).as_deref(), Some("PLAN.md"));
+    app.click("council.form.start");
     wait_until(&mut app, |cx| cx.find("council.live").is_some());
+    assert!(app.find("council.form").is_none());
     assert!(matches!(
         app.workspace(|w, _| w.shown().cloned()),
         Some(Doc::Council { ref task, .. }) if task == "doc_PLAN.md"

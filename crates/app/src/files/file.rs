@@ -437,12 +437,26 @@ impl Render for FileView {
                     .when(self.is_markdown(), |h| {
                         let this = cx.weak_entity();
                         h.when(editable, |h| {
-                            h.child(super::council::plan_button(
-                                &self.scope,
-                                &l.repo,
-                                &l.path,
-                                cx,
-                            ))
+                            let (scope, repo, path) =
+                                (self.scope.clone(), l.repo.clone(), l.path.clone());
+                            h.child(
+                                ui::titled(
+                                    ui::button("viewer.council", "Council", cx),
+                                    "Start Council on this plan",
+                                )
+                                .test_support()
+                                .on_hint_click(
+                                    move |_, window, cx| {
+                                        super::api::open_plan_council(
+                                            scope.clone(),
+                                            repo.clone(),
+                                            path.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                ),
+                            )
                         })
                         .child(viewer::markdown_toggle(
                             self.preview.is_some(),

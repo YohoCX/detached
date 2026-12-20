@@ -7,6 +7,7 @@ mod stats;
 mod task;
 pub mod timeline;
 
+pub use live::{Prefill, open_form};
 pub(crate) use task::open as show_finding;
 pub(crate) use task::round_doc;
 
@@ -51,6 +52,12 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_doc(cx, "council", round::CouncilDocs);
     dock::register_doc(cx, "council-task", task::TaskDocs);
     dock::register_doc(cx, "council-stats", stats::StatsDocs);
+    crate::files::register_plan_council(
+        |scope, repo, path, window, cx| {
+            open_form(scope, repo, Prefill::Document(path), window, cx);
+        },
+        cx,
+    );
     vec![actions::register(
         cx,
         "panel.council",
