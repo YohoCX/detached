@@ -16,6 +16,7 @@ mod history;
 mod jira;
 mod keymap;
 mod knowledge;
+mod lists;
 mod open_files;
 mod panels;
 mod plugins;

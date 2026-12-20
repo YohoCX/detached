@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -6,8 +7,9 @@ use detached_core::plugins::{Plugin, Row, State, Tab};
 use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, PromptLevel, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
+    IntoElement, KeyDownEvent, ParentElement, PromptLevel, Role, ScrollStrategy, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window, div,
+    prelude::FluentBuilder, uniform_list,
 };
 use kernel::blocking;
 use kernel::calls::{HostedPty, Machine, Scope, ScopeId, WriteOutcome};
@@ -81,6 +83,7 @@ impl DocKind for Docs {
                 selected: None,
                 detail_md: None,
                 focus: cx.focus_handle().tab_stop(true),
+                scroll: UniformListScrollHandle::new(),
                 terminal: None,
                 hosted: None,
                 launch: 0,
@@ -209,6 +212,7 @@ struct View {
     selected: Option<Row>,
     detail_md: Option<(String, Entity<Markdown>)>,
     focus: FocusHandle,
+    scroll: UniformListScrollHandle,
     terminal: Option<Entity<terminal::Session>>,
     hosted: Option<HostedPty>,
     launch: u64,
@@ -285,6 +289,7 @@ impl View {
         self.stop_tui(cx);
         self.selected = None;
         self.detail_md = None;
+        self.scroll = UniformListScrollHandle::new();
         self.actions.clear();
         self.current = active;
         self.error = None;
@@ -389,6 +394,7 @@ impl View {
         self.repo_scope = ui::RepoScope::Pinned(cwd);
         self.selected = None;
         self.detail_md = None;
+        self.scroll = UniformListScrollHandle::new();
         self.error = None;
         if let Some((p, tab)) = self.current.clone() {
             if tab.tui.is_some() {
@@ -578,13 +584,136 @@ impl View {
         self.open_row_url(row, notify_missing, cx)
     }
 
-    fn on_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if e.keystroke.modifiers.modified() {
             return;
         }
-        if e.keystroke.key == "enter" && self.open_selected_url(false, cx) {
-            cx.stop_propagation();
+        match e.keystroke.key.as_str() {
+            "down" | "up" => {
+                let Some(rows) = self
+                    .rows_res
+                    .as_ref()
+                    .and_then(|r| r.read(cx).value.as_ref())
+                else {
+                    return;
+                };
+                if rows.is_empty() {
+                    return;
+                }
+                let at = self
+                    .selected
+                    .as_ref()
+                    .and_then(|sel| rows.iter().position(|r| r == sel));
+                let step = if e.keystroke.key == "down" { 1 } else { -1 };
+                let last = rows.len() as isize - 1;
+                let next = at.map_or(0, |i| (i as isize + step).clamp(0, last)) as usize;
+                self.selected = Some(rows[next].clone());
+                self.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
+                if !self.focus.is_focused(window) {
+                    window.focus(&self.focus, cx);
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "enter" if self.open_selected_url(false, cx) => {
+                cx.stop_propagation();
+            }
+            _ => {}
         }
+    }
+
+    fn rows_list(&self, row_count: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let list = (row_count > 0).then(|| {
+            uniform_list(
+                "plugin.rows.list",
+                row_count,
+                cx.processor(|v, range: Range<usize>, _, cx| {
+                    let Some((_, tab)) = &v.current else {
+                        return Vec::new();
+                    };
+                    let columns = tab.columns.clone();
+                    let (start, slice) = v
+                        .rows_res
+                        .as_ref()
+                        .and_then(|res| res.read(cx).value.as_ref())
+                        .map(|all| {
+                            let start = range.start.min(all.len());
+                            let end = range.end.min(all.len());
+                            (start, all[start..end].to_vec())
+                        })
+                        .unwrap_or_default();
+                    let t = theme(cx);
+                    let color = t.selected;
+                    let hover = t.hover;
+                    slice
+                        .into_iter()
+                        .enumerate()
+                        .map(|(offset, row)| {
+                            let i = start + offset;
+                            let click_value = row.clone();
+                            let enter_value = row.clone();
+                            let label = row_label(&row, &columns);
+                            let selected = v.selected.as_ref() == Some(&row);
+                            let tip = SharedString::from(label.clone());
+                            ui::pressable(SharedString::from(format!("plugin.row.{i}")))
+                                .test_support()
+                                .role(Role::ListItem)
+                                .aria_label(label)
+                                .aria_selected(selected)
+                                .tab_index(0)
+                                .tooltip(move |window, cx| {
+                                    let tip = tip.clone();
+                                    gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
+                                        tip.clone().test_text(tip.clone())
+                                    })
+                                    .build(window, cx)
+                                })
+                                .w_full()
+                                .h(theme::control::height())
+                                .gap(space::MD)
+                                .px(space::SM)
+                                .when(selected, |d| d.bg(color))
+                                .focus_visible(|d| d.bg(hover))
+                                .hover(|d| d.bg(hover))
+                                .on_hint_click(cx.listener(move |v, _, window, cx| {
+                                    v.selected = Some(click_value.clone());
+                                    window.focus(&v.focus, cx);
+                                    cx.notify();
+                                }))
+                                .on_key_down(cx.listener(move |v, e: &KeyDownEvent, _, cx| {
+                                    if !e.keystroke.modifiers.modified()
+                                        && e.keystroke.key == "enter"
+                                    {
+                                        v.selected = Some(enter_value.clone());
+                                        if v.open_row_url(&enter_value, false, cx) {
+                                            cx.stop_propagation();
+                                        }
+                                        cx.notify();
+                                    }
+                                }))
+                                .children(columns.iter().map(|(key, _)| {
+                                    table_cell(row.get(key).map(cell_text).unwrap_or_default())
+                                }))
+                        })
+                        .collect::<Vec<_>>()
+                }),
+            )
+            .track_scroll(&self.scroll)
+            .size_full()
+        });
+        div()
+            .id("plugin.rows")
+            .test_support()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .role(Role::List)
+            .aria_label("Plugin rows")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .children(list)
+            .when(row_count == 0, |d| d.child("No rows"))
     }
 
     fn act(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -843,13 +972,6 @@ impl gpui_kit::Render for View {
             return content.child("Loading rows…");
         };
         let columns = &tab.columns;
-        let cell = |text: String| {
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .child(text.replace(['\r', '\n'], " "))
-        };
         let t = theme(cx);
         let heading = div()
             .flex()
@@ -858,66 +980,8 @@ impl gpui_kit::Render for View {
             .text_size(text::label())
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(t.muted)
-            .children(columns.iter().map(|(_, title)| cell(title.clone())));
-        let color = t.selected;
-        let hover = t.hover;
-        let rows_list = div()
-            .id("plugin.rows")
-            .test_support()
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::on_key))
-            .role(Role::List)
-            .aria_label("Plugin rows")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .children(rows.iter().enumerate().map(|(i, row)| {
-                let click_value = row.clone();
-                let enter_value = row.clone();
-                let label = row_label(row, columns);
-                let selected = self.selected.as_ref() == Some(row);
-                let tip = SharedString::from(label.clone());
-                ui::pressable(SharedString::from(format!("plugin.row.{i}")))
-                    .test_support()
-                    .role(Role::ListItem)
-                    .aria_label(label)
-                    .aria_selected(selected)
-                    .tab_index(0)
-                    .tooltip(move |window, cx| {
-                        let tip = tip.clone();
-                        gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
-                            tip.clone().test_text(tip.clone())
-                        })
-                        .build(window, cx)
-                    })
-                    .w_full()
-                    .gap(space::MD)
-                    .px(space::SM)
-                    .py(space::XS)
-                    .when(selected, |d| d.bg(color))
-                    .focus_visible(|d| d.bg(hover))
-                    .hover(|d| d.bg(hover))
-                    .on_hint_click(cx.listener(move |v, _, window, cx| {
-                        v.selected = Some(click_value.clone());
-                        window.focus(&v.focus, cx);
-                        cx.notify();
-                    }))
-                    .on_key_down(cx.listener(move |v, e: &KeyDownEvent, _, cx| {
-                        if !e.keystroke.modifiers.modified() && e.keystroke.key == "enter" {
-                            v.selected = Some(enter_value.clone());
-                            if v.open_row_url(&enter_value, false, cx) {
-                                cx.stop_propagation();
-                            }
-                            cx.notify();
-                        }
-                    }))
-                    .children(
-                        columns
-                            .iter()
-                            .map(|(key, _)| cell(row.get(key).map(cell_text).unwrap_or_default())),
-                    )
-            }))
-            .when(rows.is_empty(), |d| d.child("No rows"));
+            .children(columns.iter().map(|(_, title)| table_cell(title.clone())));
+        let rows_list = self.rows_list(rows.len(), cx);
         let Some(selected_detail) = detail_text else {
             return content.child(heading).child(rows_list);
         };
@@ -995,6 +1059,14 @@ fn row_label(row: &Row, columns: &[(String, String)]) -> String {
         }))
         .collect::<Vec<_>>()
         .join(" · ")
+}
+
+fn table_cell(text: String) -> gpui_kit::Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .child(text.replace(['\r', '\n'], " "))
 }
 
 fn cell_text(value: &serde_json::Value) -> String {

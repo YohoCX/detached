@@ -1,5 +1,7 @@
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::time::Instant;
 
 use detached_core::types::{
     Branches, Job, JobAction, Pipeline, PipelineAction, PipelineStatus, Project, RepoInfo,
@@ -11,9 +13,9 @@ use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, MoveDown
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, Context, ElementId, Entity, FontWeight,
-    InteractiveElement, IntoElement, MouseDownEvent, ParentElement, Pixels, Point, Render, Role,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, deferred,
-    div, prelude::FluentBuilder, relative,
+    InteractiveElement, IntoElement, ListState, MouseDownEvent, ParentElement, Pixels, Point,
+    Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Window, deferred, div, list, prelude::FluentBuilder, relative,
 };
 
 use super::{action_notice, color, glyph, name, note, now, setup_note, took, tooltip};
@@ -138,6 +140,16 @@ fn collect_branches(b: &Branches) -> Vec<String> {
 
 type JobMap = HashMap<(String, u64), (Project, PipelineStatus, Interest<Vec<Stage>>)>;
 
+struct CachedPipeline {
+    repo: String,
+    chip: Option<String>,
+    row_id: ElementId,
+    jobs_id: ElementId,
+    pipeline: Pipeline,
+}
+
+type PipelineListKey = (String, u64, bool, Option<Instant>, bool);
+
 /// Pipelines for one repo or all session repos; with `mr`, that MR's pipelines alone.
 pub struct Pipelines {
     read_only: bool,
@@ -160,6 +172,9 @@ pub struct Pipelines {
     subjects: HashMap<(String, String), Option<String>>,
     expanded: HashSet<(String, u64)>,
     jobs: JobMap,
+    list: ListState,
+    list_keys: Vec<PipelineListKey>,
+    cache: Option<Rc<Vec<CachedPipeline>>>,
     /// The last action's error.
     note: Option<String>,
     busy: bool,
@@ -214,6 +229,9 @@ impl Pipelines {
             subjects: HashMap::new(),
             expanded: HashSet::new(),
             jobs: HashMap::new(),
+            list: ui::util::top_list(),
+            list_keys: Vec::new(),
+            cache: None,
             note: None,
             busy: false,
             run: None,
@@ -261,11 +279,18 @@ impl Pipelines {
         self.sync(cx);
     }
 
+    fn reset_list(&mut self) {
+        self.cache = None;
+        self.list.reset(0);
+        self.list_keys.clear();
+    }
+
     fn set_branch_filter(&mut self, filter: BranchFilter, cx: &mut Context<Self>) {
         if self.mr.is_some() || self.branch_filter == filter {
             return;
         }
         self.branch_filter = filter;
+        self.reset_list();
         self.sync(cx);
         self.prefetch_visible_jobs(cx);
         cx.notify();
@@ -355,12 +380,15 @@ impl Pipelines {
             });
         }
 
+        self.reset_list();
         self.lists.clear();
         let repos = self.active_repos.clone();
         for repo in &repos {
             let list = forge::pipelines(cx, self.scope.clone(), repo, self.mr, self.feed_all);
             let r = repo.clone();
-            let sub = cx.observe(&list, move |this, list, cx| this.landed(&r, list, cx));
+            let sub = cx.observe(&list, move |this, list, cx| {
+                this.landed(&r, list, cx);
+            });
             let interest = Interest::shared_view(list.clone(), cx);
             self.lists.insert(repo.clone(), (interest, sub));
             self.landed(repo, list, cx);
@@ -404,6 +432,7 @@ impl Pipelines {
         list: Entity<Resource<Vec<Pipeline>>>,
         cx: &mut Context<Self>,
     ) {
+        self.cache = None;
         let list = list.read(cx);
         if list.loading() || list.error.is_some() {
             return;
@@ -1403,9 +1432,12 @@ impl Pipelines {
                     move |status, _, cx| {
                         status_this
                             .update(cx, |this, cx| {
-                                this.status_filter = status;
-                                this.prefetch_visible_jobs(cx);
-                                cx.notify();
+                                if this.status_filter != status {
+                                    this.status_filter = status;
+                                    this.reset_list();
+                                    this.prefetch_visible_jobs(cx);
+                                    cx.notify();
+                                }
                             })
                             .ok();
                     },
@@ -2205,6 +2237,194 @@ impl Pipelines {
         }
         true
     }
+
+    fn cached_rows(&mut self, cx: &App) -> Rc<Vec<CachedPipeline>> {
+        if let Some(cached) = &self.cache {
+            return cached.clone();
+        }
+        let rows: Vec<CachedPipeline> = if self.is_all() {
+            let mut merged: Vec<(String, Pipeline)> = Vec::new();
+            for repo in &self.active_repos {
+                if let Some((list, _)) = self.lists.get(repo)
+                    && let Some(items) = &list.read(cx).value
+                {
+                    merged.extend(items.iter().cloned().map(|p| (repo.clone(), p)));
+                }
+            }
+            merged
+                .sort_by(|(_, a), (_, b)| b.created.cmp(&a.created).then_with(|| b.id.cmp(&a.id)));
+            let workspace = Workspace::get(cx);
+            let mut seen_ids = HashSet::new();
+            merged
+                .into_iter()
+                .filter(|(_, p)| self.matches_filters(p))
+                .enumerate()
+                .map(|(ix, (repo, pipeline))| {
+                    let unique = seen_ids.insert(pipeline.id);
+                    let row_id: ElementId = if unique {
+                        ("pipeline", pipeline.id).into()
+                    } else {
+                        SharedString::from(format!("pipeline.{ix}.{}", pipeline.id)).into()
+                    };
+                    let jobs_id: ElementId = if unique {
+                        ("jobs", pipeline.id).into()
+                    } else {
+                        SharedString::from(format!("jobs.{ix}.{}", pipeline.id)).into()
+                    };
+                    let chip = Some(workspace.name_of(&repo).to_string());
+                    CachedPipeline {
+                        repo,
+                        chip,
+                        row_id,
+                        jobs_id,
+                        pipeline,
+                    }
+                })
+                .collect()
+        } else {
+            let repo = &self.active_repos[0];
+            self.lists
+                .get(repo)
+                .and_then(|(l, _)| l.read(cx).value.as_ref())
+                .into_iter()
+                .flatten()
+                .filter(|p| self.matches_filters(p))
+                .map(|p| CachedPipeline {
+                    repo: repo.clone(),
+                    chip: None,
+                    row_id: ("pipeline", p.id).into(),
+                    jobs_id: ("jobs", p.id).into(),
+                    pipeline: p.clone(),
+                })
+                .collect()
+        };
+        let rows = Rc::new(rows);
+        self.cache = Some(rows.clone());
+        rows
+    }
+
+    fn render_list(&mut self, rows: Rc<Vec<CachedPipeline>>, cx: &mut Context<Self>) -> AnyElement {
+        let keys: Vec<PipelineListKey> = rows
+            .iter()
+            .map(|item| {
+                let key = (item.repo.clone(), item.pipeline.id);
+                let is_expanded = self.expanded.contains(&key);
+                let (jobs_at, jobs_err) = if is_expanded {
+                    self.jobs
+                        .get(&key)
+                        .map(|(_, _, j)| {
+                            let r = j.read(cx);
+                            let err = r.error.is_some()
+                                && (self.scope.is_connected() || r.value.is_none());
+                            (r.at, err)
+                        })
+                        .unwrap_or((None, false))
+                } else {
+                    (None, false)
+                };
+                (key.0, key.1, is_expanded, jobs_at, jobs_err)
+            })
+            .collect();
+        ui::util::sync_list(&self.list, &mut self.list_keys, keys);
+        let me = cx.weak_entity();
+        list(self.list.clone(), move |ix, _, cx| {
+            let Some(item) = rows.get(ix) else {
+                return div().into_any_element();
+            };
+            me.upgrade()
+                .map(|me| {
+                    me.update(cx, |this, cx| {
+                        let row = this
+                            .row(
+                                &item.repo,
+                                item.chip.clone(),
+                                item.row_id.clone(),
+                                &item.pipeline,
+                                cx,
+                            )
+                            .into_any_element();
+                        let key = (item.repo.clone(), item.pipeline.id);
+                        let jobs = this
+                            .expanded
+                            .contains(&key)
+                            .then(|| this.jobs.get(&key))
+                            .flatten()
+                            .map(|(_, _, j)| {
+                                this.expanded(
+                                    &item.repo,
+                                    item.jobs_id.clone(),
+                                    &item.pipeline,
+                                    j.read(cx),
+                                    cx,
+                                )
+                                .into_any_element()
+                            });
+                        div().w_full().child(row).children(jobs).into_any_element()
+                    })
+                })
+                .unwrap_or_else(|| div().into_any_element())
+        })
+        .size_full()
+        .py(ui::space::XS)
+        .into_any_element()
+    }
+
+    fn single_placeholder(
+        &self,
+        repo: &str,
+        has_list: bool,
+        list_empty: bool,
+        error: Option<String>,
+        setup: Option<String>,
+        cx: &App,
+    ) -> AnyElement {
+        let t = theme(cx);
+        let can_setup = !self.read_only && self.scope.id().is_local();
+        let placeholder = match (has_list, list_empty, error, setup) {
+            (false, _, _, Some(s)) if !can_setup => note("pipelines.setup", &s, t.muted),
+            (false, _, _, Some(s)) => {
+                setup_note("pipelines.setup", "pipelines.settings", s, repo.into(), cx)
+            }
+            (false, _, Some(e), None) => {
+                let settings = can_setup && e.ends_with("in Settings");
+                let target = repo.to_string();
+                div()
+                    .id("pipelines.error")
+                    .test_support()
+                    .aria_label(e.clone())
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(ui::space::MD)
+                    .px(ui::space::XL)
+                    .py(ui::space::LG)
+                    .text_color(t.error)
+                    .child(e)
+                    .when(settings, |d| {
+                        d.child(
+                            ui::button("pipelines.settings", "Open Settings", cx)
+                                .test_support()
+                                .text_color(t.fg)
+                                .on_hint_click(move |_, _, cx| {
+                                    settings::open_repo(cx, "repository", target.clone());
+                                }),
+                        )
+                    })
+                    .into_any_element()
+            }
+            (false, _, None, None) => note("pipelines.note", "Loading…", t.muted),
+            (true, true, ..) => note("pipelines.note", "No pipelines", t.muted),
+            (true, false, ..) => note("pipelines.note", "No matching pipelines", t.muted),
+        };
+        div()
+            .id("pipelines.empty")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .py(ui::space::XS)
+            .child(placeholder)
+            .into_any_element()
+    }
 }
 
 impl Render for Pipelines {
@@ -2219,8 +2439,8 @@ impl Render for Pipelines {
         }
 
         let (body, bar_note, setup_off) = if self.is_all() {
-            let mut merged: Vec<(String, Pipeline)> = Vec::new();
             let mut any_loading = false;
+            let mut any_unfiltered = false;
             let mut first_error: Option<String> = None;
             for repo in &self.active_repos {
                 if let Some((list, _)) = self.lists.get(repo) {
@@ -2229,7 +2449,9 @@ impl Render for Pipelines {
                         any_loading = true;
                     }
                     if let Some(items) = &l.value {
-                        merged.extend(items.iter().cloned().map(|p| (repo.clone(), p)));
+                        if !items.is_empty() {
+                            any_unfiltered = true;
+                        }
                     } else if let Some(err) = &l.error
                         && first_error.is_none()
                     {
@@ -2237,132 +2459,63 @@ impl Render for Pipelines {
                     }
                 }
             }
-            merged
-                .sort_by(|(_, a), (_, b)| b.created.cmp(&a.created).then_with(|| b.id.cmp(&a.id)));
-            let unfiltered = merged.len();
-            let filtered: Vec<_> = merged
-                .into_iter()
-                .filter(|(_, p)| self.matches_filters(p))
-                .collect();
-            let body = if filtered.is_empty() && unfiltered == 0 && any_loading {
-                note("pipelines.note", "Loading…", t.muted)
-            } else if filtered.is_empty() && unfiltered > 0 {
-                note("pipelines.note", "No matching pipelines", t.muted)
-            } else if filtered.is_empty() {
-                note("pipelines.note", "No pipelines", t.muted)
-            } else {
-                let mut seen_ids = HashSet::new();
+            let rows = self.cached_rows(cx);
+            let body = if rows.is_empty() {
+                ui::util::sync_list(&self.list, &mut self.list_keys, Vec::new());
+                let msg = if !any_unfiltered && any_loading {
+                    "Loading…"
+                } else if any_unfiltered {
+                    "No matching pipelines"
+                } else {
+                    "No pipelines"
+                };
                 div()
-                    .children(filtered.iter().enumerate().flat_map(|(ix, (repo, p))| {
-                        let unique = seen_ids.insert(p.id);
-                        let row_id: ElementId = if unique {
-                            ("pipeline", p.id).into()
-                        } else {
-                            SharedString::from(format!("pipeline.{ix}.{}", p.id)).into()
-                        };
-                        let jobs_id: ElementId = if unique {
-                            ("jobs", p.id).into()
-                        } else {
-                            SharedString::from(format!("jobs.{ix}.{}", p.id)).into()
-                        };
-                        let chip = Some(Workspace::get(cx).name_of(repo).to_string());
-                        let row = self.row(repo, chip, row_id, p, cx).into_any_element();
-                        let key = (repo.clone(), p.id);
-                        let jobs = self
-                            .expanded
-                            .contains(&key)
-                            .then(|| self.jobs.get(&key))
-                            .flatten()
-                            .map(|(_, _, j)| {
-                                self.expanded(repo, jobs_id, p, j.read(cx), cx)
-                                    .into_any_element()
-                            });
-                        std::iter::once(row).chain(jobs)
-                    }))
+                    .flex_1()
+                    .min_h_0()
+                    .py(ui::space::XS)
+                    .child(note("pipelines.note", msg, t.muted))
                     .into_any_element()
+            } else {
+                self.render_list(rows, cx)
             };
             (body, self.note.clone().or(first_error), false)
         } else {
             let repo = self.active_repos[0].clone();
-            let loaded = self.lists.get(&repo).map(|(l, _)| l.read(cx));
-            let (list, error) = (
-                loaded.and_then(|l| l.value.clone()),
-                loaded.and_then(|l| l.error.clone()),
-            );
+            let (has_list, list_empty, error) = self
+                .lists
+                .get(&repo)
+                .map(|(l, _)| {
+                    let l = l.read(cx);
+                    (
+                        l.value.is_some(),
+                        l.value.as_ref().is_none_or(Vec::is_empty),
+                        l.error.clone(),
+                    )
+                })
+                .unwrap_or((false, true, None));
             let setup = self
                 .hosts
                 .get(&repo)
-                .filter(|_| list.is_none())
+                .filter(|_| !has_list)
                 .and_then(|hosts| hosts.read(cx).value.as_ref()?.setup.clone());
-            let can_setup = !self.read_only && self.scope.id().is_local();
-            let body = match (&list, error.clone(), setup.clone()) {
-                (None, _, Some(s)) if !can_setup => note("pipelines.setup", &s, t.muted),
-                (None, _, Some(s)) => {
-                    setup_note("pipelines.setup", "pipelines.settings", s, repo.clone(), cx)
-                }
-                (None, Some(e), None) => {
-                    let settings = can_setup && e.ends_with("in Settings");
-                    let target = repo.clone();
-                    div()
-                        .id("pipelines.error")
-                        .test_support()
-                        .aria_label(e.clone())
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(ui::space::MD)
-                        .px(ui::space::XL)
-                        .py(ui::space::LG)
-                        .text_color(t.error)
-                        .child(e)
-                        .when(settings, |d| {
-                            d.child(
-                                ui::button("pipelines.settings", "Open Settings", cx)
-                                    .test_support()
-                                    .text_color(t.fg)
-                                    .on_hint_click(move |_, _, cx| {
-                                        settings::open_repo(cx, "repository", target.clone());
-                                    }),
-                            )
-                        })
-                        .into_any_element()
-                }
-                (None, None, None) => note("pipelines.note", "Loading…", t.muted),
-                (Some(l), ..) if l.is_empty() => note("pipelines.note", "No pipelines", t.muted),
-                (Some(l), ..) => {
-                    let filtered: Vec<&Pipeline> =
-                        l.iter().filter(|p| self.matches_filters(p)).collect();
-                    if filtered.is_empty() {
-                        note("pipelines.note", "No matching pipelines", t.muted)
-                    } else {
-                        div()
-                            .children(filtered.into_iter().flat_map(|p| {
-                                let row = self
-                                    .row(&repo, None, ("pipeline", p.id).into(), p, cx)
-                                    .into_any_element();
-                                let key = (repo.clone(), p.id);
-                                let jobs = self
-                                    .expanded
-                                    .contains(&key)
-                                    .then(|| self.jobs.get(&key))
-                                    .flatten()
-                                    .map(|(_, _, j)| {
-                                        self.expanded(
-                                            &repo,
-                                            ("jobs", p.id).into(),
-                                            p,
-                                            j.read(cx),
-                                            cx,
-                                        )
-                                        .into_any_element()
-                                    });
-                                std::iter::once(row).chain(jobs)
-                            }))
-                            .into_any_element()
-                    }
-                }
+            let rows = (has_list && !list_empty).then(|| self.cached_rows(cx));
+            let body = if let Some(rows) = rows.filter(|r| !r.is_empty()) {
+                self.render_list(rows, cx)
+            } else {
+                ui::util::sync_list(&self.list, &mut self.list_keys, Vec::new());
+                self.single_placeholder(
+                    &repo,
+                    has_list,
+                    list_empty,
+                    error.clone(),
+                    setup.clone(),
+                    cx,
+                )
             };
-            let bar_note = self.note.clone().or_else(|| list.and(error));
+            let bar_note = self
+                .note
+                .clone()
+                .or_else(|| has_list.then_some(error).flatten());
             (body, bar_note, setup.is_some())
         };
 
@@ -2377,10 +2530,11 @@ impl Render for Pipelines {
             .child(
                 div()
                     .id("pipelines.body")
+                    .test_support()
+                    .flex()
+                    .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .py(ui::space::XS)
                     .child(body),
             );
 

@@ -1,10 +1,12 @@
 //! The Events app: every error and warning the app has shown, newest first.
 
+use std::rc::Rc;
+
 use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, ClipboardItem, Context, InteractiveElement, IntoElement,
-    ParentElement, PromptLevel, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, px,
+    AnyElement, AnyView, App, AppContext, ClipboardItem, Context, Entity, InteractiveElement,
+    IntoElement, ListState, ParentElement, PromptLevel, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, list, px,
 };
 
 use crate::actions::{self, Group, Registration};
@@ -291,6 +293,8 @@ pub fn open_screen(window: &mut Window, cx: &mut App) {
 fn view(cx: &mut App) -> AnyView {
     cx.new(|cx| Events {
         filter: None,
+        list: ui::util::top_list(),
+        ids: Vec::new(),
         _activity: cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
     })
     .into()
@@ -317,6 +321,8 @@ fn confirm_clear_all(total: usize, last: u64, window: &mut Window, cx: &mut App)
 struct Events {
     /// The level shown; None shows all.
     filter: Option<Level>,
+    list: ListState,
+    ids: Vec<u64>,
     _activity: Subscription,
 }
 
@@ -404,8 +410,12 @@ impl Events {
                         filter,
                         move |f, _, cx| {
                             this.update(cx, |e, cx| {
-                                e.filter = f;
-                                cx.notify();
+                                if e.filter != f {
+                                    e.filter = f;
+                                    e.list.reset(0);
+                                    e.ids.clear();
+                                    cx.notify();
+                                }
                             })
                             .ok();
                         },
@@ -413,6 +423,78 @@ impl Events {
                     )),
             )
             .child(clear)
+            .into_any_element()
+    }
+
+    fn row(
+        i: usize,
+        activity: &Entity<Activity>,
+        shown: &[(usize, u64)],
+        now: u64,
+        cx: &App,
+    ) -> AnyElement {
+        let Some(&(log_idx, id)) = shown.get(i) else {
+            return div().into_any_element();
+        };
+        let s = activity.read(cx);
+        let Some(e) = s
+            .log
+            .get(log_idx)
+            .filter(|e| e.id == id)
+            .or_else(|| s.log.iter().find(|e| e.id == id))
+        else {
+            return div().into_any_element();
+        };
+        let t = theme(cx);
+        let (icon, color) = match e.level {
+            Level::Error => (Icon::Error, t.error),
+            Level::Warn => (Icon::Warning, t.warning),
+            Level::Info => (Icon::Bell, t.muted),
+        };
+        let text = e.text.clone();
+        let copied = text.clone();
+        let age = crate::util::age(now - e.at);
+        div()
+            .id(("events.row", i))
+            .test_support()
+            .aria_label(SharedString::from(text.clone()))
+            .group(ui::HOVER)
+            .w_full()
+            .flex()
+            .items_start()
+            .gap(space::MD)
+            .px(space::MD)
+            .py(space::XS)
+            .hover(|s| s.bg(t.hover))
+            .child(
+                div()
+                    .pt(space::XXS)
+                    .text_color(color)
+                    .child(icon.size(px(12.))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .font_family(ui::theme::mono(cx))
+                    .text_size(text::small())
+                    .child(text),
+            )
+            .child(
+                ui::hover_button(("events.copy", i), Icon::Copy.size(px(12.)), "Copy", cx)
+                    .on_hint_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))
+                    }),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(32.))
+                    .text_size(text::small())
+                    .text_color(t.muted)
+                    .child(age),
+            )
             .into_any_element()
     }
 }
@@ -424,57 +506,16 @@ impl Render for Events {
         let activity = Activity::global(cx);
         let s = activity.read(cx);
         let now = crate::util::now();
-        let shown = s.log.iter().rev().filter(|e| e.matches(filter));
-        let rows = shown.enumerate().map(|(i, e)| {
-            let (icon, color) = match e.level {
-                Level::Error => (Icon::Error, t.error),
-                Level::Warn => (Icon::Warning, t.warning),
-                Level::Info => (Icon::Bell, t.muted),
-            };
-            let copied = e.text.clone();
-            div()
-                .id(("events.row", i))
-                .test_support()
-                .aria_label(SharedString::from(e.text.clone()))
-                .group(ui::HOVER)
-                .flex()
-                .items_start()
-                .gap(space::MD)
-                .px(space::MD)
-                .py(space::XS)
-                .hover(|s| s.bg(t.hover))
-                .child(
-                    div()
-                        .pt(space::XXS)
-                        .text_color(color)
-                        .child(icon.size(px(12.))),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .font_family(ui::theme::mono(cx))
-                        .text_size(text::small())
-                        .child(e.text.clone()),
-                )
-                .child(
-                    ui::hover_button(("events.copy", i), Icon::Copy.size(px(12.)), "Copy", cx)
-                        .on_hint_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(32.))
-                        .text_size(text::small())
-                        .text_color(t.muted)
-                        .child(crate::util::age(now - e.at)),
-                )
-        });
-        let rows: Vec<_> = rows.collect();
-        let empty = rows.is_empty().then_some(match (s.log.is_empty(), filter) {
+        let shown: Vec<(usize, u64)> = s
+            .log
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, e)| e.matches(filter))
+            .map(|(idx, e)| (idx, e.id))
+            .collect();
+        let count = shown.len();
+        let empty = (count == 0).then_some(match (s.log.is_empty(), filter) {
             (false, Some(Level::Error)) => "No errors. Other events are in All.",
             (false, Some(Level::Warn)) => "No warnings. Other events are in All.",
             _ => "The event log is empty. It shows events from the current run.",
@@ -486,11 +527,28 @@ impl Render for Events {
                 .rfind(|e| e.unread && e.matches(filter))
                 .map(|e| e.id)
         });
-        let bar = last.map(|(total, id)| self.toolbar(rows.len(), total, id, window, cx));
+        let next_ids: Vec<u64> = shown.iter().map(|(_, id)| *id).collect();
+        ui::util::sync_list(&self.list, &mut self.ids, next_ids);
+        let bar = last.map(|(total, id)| self.toolbar(count, total, id, window, cx));
         if let Some(Some(last)) = unread_last {
+            let activity = activity.clone();
             // Notify the status bar after the matching rows have been drawn.
             cx.defer(move |cx| activity.update(cx, |a, cx| a.read_log_through(filter, last, cx)));
         }
+        let body: AnyElement = if let Some(empty) = empty {
+            div()
+                .p(space::XL)
+                .text_color(t.muted)
+                .child(empty.test_text(empty))
+                .into_any_element()
+        } else {
+            let shown = Rc::new(shown);
+            list(self.list.clone(), move |i, _, cx| {
+                Self::row(i, &activity, &shown, now, cx)
+            })
+            .size_full()
+            .into_any_element()
+        };
         div()
             .id("events")
             .test_support()
@@ -501,15 +559,12 @@ impl Render for Events {
             .child(
                 div()
                     .id("events.list")
+                    .test_support()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .children(rows)
-                    .children(
-                        empty.map(|e| div().p(space::XL).text_color(t.muted).child(e.test_text(e))),
-                    ),
+                    .child(body),
             )
     }
 }
