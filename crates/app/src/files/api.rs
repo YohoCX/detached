@@ -3,15 +3,15 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui_kit::{AnyView, App, Window};
+use gpui_kit::{AnyView, App, Global, Window};
 
 pub use detached_core::types::Side;
 pub use gpui_kit::component::diff::DiffSide;
 
-pub use super::council::{CouncilSubject, open_council_sheet};
 pub use super::diff::DiffView;
 pub use super::markdown::{markdown_options, markdown_options_in};
 use super::viewer::FocusDiff;
+use kernel::calls::Scope;
 use kernel::doc::Doc;
 pub use kernel::doc::{DiffDoc, DocRef, Location};
 use kernel::nav;
@@ -32,6 +32,32 @@ pub fn show_diff(cx: &mut App, doc: DiffDoc, focus: bool) {
 pub(crate) fn show_companion_diff(doc: DiffDoc, focus: bool, w: &mut Window, cx: &mut App) {
     cx.set_global(FocusDiff(focus));
     crate::dock::open_companion(Doc::Diff(doc), focus, w, cx);
+}
+
+type PlanCouncilOpener = Rc<dyn Fn(Scope, String, String, &mut Window, &mut App)>;
+
+struct PlanCouncil(PlanCouncilOpener);
+
+impl Global for PlanCouncil {}
+
+/// Registers the handler that opens Council's start form for a markdown file.
+pub fn register_plan_council(
+    open: impl Fn(Scope, String, String, &mut Window, &mut App) + 'static,
+    cx: &mut App,
+) {
+    cx.set_global(PlanCouncil(Rc::new(open)));
+}
+
+pub(super) fn open_plan_council(
+    scope: Scope,
+    repo: String,
+    path: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(open) = cx.try_global::<PlanCouncil>().map(|g| g.0.clone()) {
+        open(scope, repo, path, window, cx);
+    }
 }
 
 /// Gets a line's side, its number and, when it is unchanged, its number on the other side.
