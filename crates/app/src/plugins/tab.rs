@@ -64,9 +64,9 @@ impl DocKind for Docs {
                 v.sync(window, cx);
             });
             let repo_scope = if cwd.is_empty() {
-                ui::RepoScope::Follow
+                crate::repos::RepoScope::Follow
             } else {
-                ui::RepoScope::Pinned(cwd.clone())
+                crate::repos::RepoScope::Pinned(cwd.clone())
             };
             let mut view = View {
                 doc: doc.clone(),
@@ -203,7 +203,7 @@ struct View {
     plugin: String,
     tab: String,
     cwd: String,
-    repo_scope: ui::RepoScope,
+    repo_scope: crate::repos::RepoScope,
     readonly: bool,
     visible: bool,
     list: Interest<Vec<Plugin>>,
@@ -392,7 +392,7 @@ impl View {
             return;
         }
         self.cwd = cwd.clone();
-        self.repo_scope = ui::RepoScope::Pinned(cwd);
+        self.repo_scope = crate::repos::RepoScope::Pinned(cwd);
         self.selected = None;
         self.detail_md = None;
         self.scroll = UniformListScrollHandle::new();
@@ -617,12 +617,12 @@ impl gpui_kit::Render for View {
         let picker = (!self.readonly)
             .then(|| {
                 let entity = cx.entity();
-                ui::repo_picker(
+                crate::repos::repo_picker(
                     "plugin.repo",
                     &self.repo_scope,
                     false,
                     move |next, window, cx| {
-                        if let ui::RepoScope::Pinned(cwd) = next {
+                        if let crate::repos::RepoScope::Pinned(cwd) = next {
                             entity.update(cx, |v, cx| v.switch_cwd(cwd, window, cx));
                         }
                     },

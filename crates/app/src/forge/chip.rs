@@ -28,7 +28,7 @@ use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use ui::key_hints::{HintChange, HintClick};
 use ui::page::{Opt, Pick, select};
-use ui::{self, Icon, RepoScope, text, theme};
+use ui::{self, Icon, text, theme};
 
 const CREATE_MR_ID: &str = "mr.create";
 
@@ -453,13 +453,13 @@ impl MrChip {
         let repo_control: Option<AnyElement> = self.form.as_ref().and_then(|f| {
             if f.pending.is_none() {
                 let chip = cx.entity();
-                let repo_scope = RepoScope::Pinned(f.repo.clone());
-                ui::repo_picker(
+                let repo_scope = crate::repos::RepoScope::Pinned(f.repo.clone());
+                crate::repos::repo_picker(
                     "mr.repo",
                     &repo_scope,
                     false,
                     move |next, window, cx| {
-                        if let RepoScope::Pinned(repo) = next {
+                        if let crate::repos::RepoScope::Pinned(repo) = next {
                             chip.update(cx, |this, cx| this.switch_form_repo(repo, window, cx));
                         }
                     },

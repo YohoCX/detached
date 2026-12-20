@@ -32,7 +32,7 @@ use render::Markdown;
 use serde::{Deserialize, Serialize};
 use ui::key_hints::HintClick;
 use ui::page::{self, button};
-use ui::{self, Edge, Icon, radius, text, theme};
+use ui::{self, Edge, Icon, radius, text, theme, theme::control::SMALL_ICON};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -1372,7 +1372,7 @@ impl Render for MrPage {
                         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
                 )
                 .child(
-                    ui::icon_button("mr.dismiss", Icon::Close.size(px(12.)), cx)
+                    ui::icon_button("mr.dismiss", Icon::Close.size(SMALL_ICON), cx)
                         .test_support()
                         .tooltip(|window, cx| Tooltip::new("Dismiss").build(window, cx))
                         .on_hint_click(cx.listener(|this, _, _, cx| {

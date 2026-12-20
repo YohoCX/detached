@@ -1,9 +1,17 @@
+mod widgets;
+
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
-use detached_core::types::RepoInfo;
+use detached_core::types::{FileChange, RepoInfo};
 
-pub use ui::util::{Status, base_name, dir_name, fuzzy, letter, now, span, status_of};
+pub use detached_core::os::now;
+pub use ui::util::{Status, base_name, dir_name, fuzzy, letter, span};
+pub use widgets::{format_usage, option_chip, quota_meter, quota_summary};
+
+pub fn status_of(c: &FileChange) -> Status {
+    ui::util::status_of(c.index, c.worktree, c.conflicted)
+}
 
 /// The first line, cut to fit a tab.
 pub fn first_line(text: &str) -> String {

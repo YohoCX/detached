@@ -9,26 +9,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use detached_core::plugins::{Plugin, State as PluginState};
-use detached_core::settings::DEFAULT_TEXT_SIZE;
 use gpui_kit::component::highlighter::ThemeStyle;
 use gpui_kit::component::{Theme as Kit, ThemeMode};
-use gpui_kit::{App, BoxShadow, Global, Hsla, Pixels, SharedString, Task, Window, px, rgba};
-use kernel::activity::Activity;
-use kernel::blocking;
-use kernel::invalidate;
-use kernel::resource::Interest;
-use kernel::settings::Settings;
-use kernel::ui_state;
+use gpui_kit::{App, BoxShadow, Global, Hsla, Pixels, SharedString, Window, px, rgba};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub use bundled::ensure_nerd_font;
 use bundled::{BUNDLED, FALLBACK, bundled, bundled_names, load_bundled, load_fonts};
 
+use super::host;
 use super::util::Status;
 
 pub const DEFAULT: &str = "Stillness";
+const DEFAULT_TEXT_SIZE: i32 = 100;
 const BASE_FONT_SIZE: Pixels = px(13.);
 const KEY: &str = "theme.name";
 const MODE: &str = "theme.mode";
@@ -49,21 +43,10 @@ pub fn seed_text_size(percent: i32, cx: &mut App) {
     cx.set_global(StartupTextSize(percent));
 }
 
-pub fn change_text_size(change: fn(i32) -> i32, cx: &mut App) {
-    let previous = cx.global_mut::<Active>().text_save.take();
-    let core = kernel::core(cx).clone();
-    let save = kernel::spawn(cx, async move |cx| {
-        if let Some(previous) = previous {
-            previous.await;
-        }
-        let saved = cx.update(|cx| blocking::run(cx, move || core.change_text_size(change)));
-        if let Err(error) = saved.await {
-            cx.update(|cx| {
-                Activity::global(cx).update(cx, |a, cx| a.say(error.to_string(), true, cx));
-            });
-        }
-    });
-    cx.global_mut::<Active>().text_save = Some(save);
+pub fn set_text_size(percent: i32, cx: &mut App) {
+    if TEXT_SIZE.replace(percent) != percent {
+        sync_kit(cx);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -256,9 +239,6 @@ pub mod rail {
         super::scale(px(96.))
     }
     pub const SUB_RIGHT_NARROW_MAX: Pixels = px(64.);
-    pub fn resource_line() -> Pixels {
-        super::scale(px(16.))
-    }
     pub const NARROW: Pixels = px(1100.);
     pub const TWO_COL: Pixels = px(640.);
     pub const PAD: Pixels = px(8.);
@@ -550,6 +530,10 @@ pub mod files {
     use gpui_kit::{Pixels, px};
 
     pub const RULE_INPUT_MIN: Pixels = px(120.);
+
+    pub fn tree_row() -> Pixels {
+        super::scale(px(26.))
+    }
 
     pub fn diff_count_min() -> Pixels {
         super::scale(px(80.))
@@ -1051,18 +1035,6 @@ fn pair(v: &Value, bases: &BTreeMap<String, Value>) -> Result<(Theme, Theme), St
     Ok((side("light")?, side("dark")?))
 }
 
-fn plugin_themes(plugins: &[Plugin]) -> impl Iterator<Item = (&str, PathBuf)> {
-    plugins
-        .iter()
-        .filter(|p| p.state == PluginState::On)
-        .flat_map(|p| {
-            p.manifest
-                .themes
-                .iter()
-                .map(|file| (p.hash.as_str(), p.dir.join(file)))
-        })
-}
-
 /// When each user theme file last changed.
 type Stamp = Vec<(PathBuf, Option<SystemTime>, u64)>;
 
@@ -1164,14 +1136,24 @@ fn find(
     (names, theme)
 }
 
-type Seen = (String, Stamp, Vec<(String, PathBuf)>);
+#[derive(Clone, PartialEq, Eq)]
+pub struct Seen {
+    name: String,
+    stamp: Stamp,
+    themes: Vec<(String, PathBuf)>,
+}
 
-struct Watch {
-    dir: PathBuf,
-    seen: Option<Seen>,
-    last: Option<PathBuf>,
-    plugins: Interest<Vec<Plugin>>,
-    _task: Option<Task<()>>,
+pub struct Scanned {
+    name: String,
+    seen: Seen,
+    names: Vec<String>,
+    found: Found,
+}
+
+pub struct AppliedScan {
+    pub seen: Seen,
+    pub loaded: bool,
+    pub file: Option<PathBuf>,
 }
 
 struct Active {
@@ -1185,34 +1167,21 @@ struct Active {
     mono: SharedString,
     system: (SharedString, SharedString),
     error: Option<String>,
-    text_save: Option<Task<()>>,
-    watch: Option<Watch>,
+    ready: bool,
 }
 
 impl Global for Active {}
 
-/// Loads the chosen theme and reloads it when theme files, plugins, or selection change.
-pub fn init(config_dir: &Path, cx: &mut App) {
+/// Initializes active theme state from bundled themes; returns false if already initialized.
+pub fn init_active(text_size: Option<i32>, cx: &mut App) -> bool {
     if cx.has_global::<Active>() {
-        return;
+        return false;
     }
     let startup = cx
         .has_global::<StartupTextSize>()
         .then(|| cx.remove_global::<StartupTextSize>().0);
-    TEXT_SIZE.set(if Settings::ready(cx) {
-        Settings::get(cx).text_size()
-    } else {
-        startup.unwrap_or(DEFAULT_TEXT_SIZE)
-    });
-    cx.observe(&Settings::global(cx), |settings, cx| {
-        let percent = settings.read(cx).text_size();
-        if TEXT_SIZE.replace(percent) != percent {
-            sync_kit(cx);
-        }
-    })
-    .detach();
+    TEXT_SIZE.set(text_size.or(startup).unwrap_or(DEFAULT_TEXT_SIZE));
     load_fonts(cx);
-    let dir = config_dir.join("themes");
     let name = chosen(cx);
     let k = Kit::global(cx);
     let system = (k.font_family.clone(), k.mono_font_family.clone());
@@ -1230,13 +1199,6 @@ pub fn init(config_dir: &Path, cx: &mut App) {
             system.1.clone(),
         ),
     };
-    let plugins = Interest::new(
-        kernel::plugins::list(cx, kernel::calls::Scope::local(String::new())),
-        cx,
-    );
-    cx.observe(plugins.resource(), |_, cx| reload(cx)).detach();
-    invalidate::on_activated_app(cx, reload).detach();
-    invalidate::watch_dir(&dir, reload, cx);
     cx.set_global(Active {
         name,
         names: bundled_names().to_vec(),
@@ -1247,74 +1209,65 @@ pub fn init(config_dir: &Path, cx: &mut App) {
         mono,
         system,
         error: None,
-        text_save: None,
-        watch: Some(Watch {
-            dir,
-            seen: None,
-            last: None,
-            plugins,
-            _task: None,
-        }),
+        ready: false,
     });
     sync_kit(cx);
-    reload(cx);
+    true
 }
 
 /// Whether the initial user/plugin theme scan has completed.
 pub fn ready(cx: &App) -> bool {
-    cx.try_global::<Active>()
-        .and_then(|a| a.watch.as_ref())
-        .is_none_or(|w| w.seen.is_some())
+    cx.try_global::<Active>().is_none_or(|a| a.ready)
 }
 
-fn plugin_list(plugins: &Interest<Vec<Plugin>>, cx: &App) -> Vec<(String, PathBuf)> {
-    let list = plugins.read(cx).value.as_deref().unwrap_or_default();
-    plugin_themes(list)
-        .map(|(hash, path)| (hash.to_owned(), path))
-        .collect()
-}
-
-fn reload(cx: &mut App) {
-    let Some(w) = cx.try_global::<Active>().and_then(|a| a.watch.as_ref()) else {
-        return;
+/// Scans `dir` and plugin theme files; returns `None` when nothing changed since `seen`.
+pub fn scan(
+    dir: &Path,
+    name: String,
+    themes: Vec<(String, PathBuf)>,
+    seen: Option<&Seen>,
+    last: Option<&Path>,
+) -> Option<Scanned> {
+    let now = Seen {
+        name: name.clone(),
+        stamp: stamp(dir),
+        themes,
     };
-    let themes = plugin_list(&w.plugins, cx);
-    let (dir, name, seen, last) = (w.dir.clone(), chosen(cx), w.seen.clone(), w.last.clone());
-    let load = blocking::run(cx, move || {
-        let now = (name.clone(), stamp(&dir), themes);
-        if seen.as_ref() == Some(&now) {
-            return None;
-        }
-        let files: Vec<_> = now.2.iter().map(|(_, path)| path.clone()).collect();
-        let (names, found) = find(&now.1, &name, last.as_deref(), &files);
-        Some((name, now, names, found))
-    });
-    let task = kernel::spawn(cx, async move |cx| {
-        let Some((name, now, names, found)) = load.await else {
-            return;
-        };
-        cx.update(|cx| {
-            if !cx.has_global::<Active>() {
-                return;
-            }
-            let a = cx.global_mut::<Active>();
-            a.names = names;
-            if let Some(w) = a.watch.as_mut() {
-                w.seen = Some(now);
-                if let Ok(f) = &found {
-                    w.last = f.file.clone();
-                }
-            }
-            apply(name, found, cx);
-        });
-    });
-    if let Some(w) = cx.global_mut::<Active>().watch.as_mut() {
-        w._task = Some(task);
+    if seen == Some(&now) {
+        return None;
     }
+    let files: Vec<_> = now.themes.iter().map(|(_, path)| path.clone()).collect();
+    let (names, found) = find(&now.stamp, &now.name, last, &files);
+    Some(Scanned {
+        name,
+        seen: now,
+        names,
+        found,
+    })
 }
 
-fn chosen(cx: &App) -> String {
-    ui_state::get(KEY, cx).unwrap_or(DEFAULT.into())
+/// Applies a completed scan result and returns its updated stamp and source file metadata.
+pub fn apply_scan(scanned: Scanned, cx: &mut App) -> Option<AppliedScan> {
+    if !cx.has_global::<Active>() {
+        return None;
+    }
+    let (loaded, file) = match &scanned.found {
+        Ok(f) => (true, f.file.clone()),
+        Err(_) => (false, None),
+    };
+    let a = cx.global_mut::<Active>();
+    a.names = scanned.names;
+    a.ready = true;
+    apply(scanned.name, scanned.found, cx);
+    Some(AppliedScan {
+        seen: scanned.seen,
+        loaded,
+        file,
+    })
+}
+
+pub fn chosen(cx: &App) -> String {
+    host::state(KEY, cx).unwrap_or(DEFAULT.into())
 }
 
 /// Shows `found`, or keeps the last good theme and says why.
@@ -1333,7 +1286,7 @@ fn apply(name: String, found: Found, cx: &mut App) {
         Err(e) => {
             let text = format!("Theme {name} not loaded, keeping the last one: {e}");
             cx.global_mut::<Active>().error = Some(text.clone());
-            Activity::global(cx).update(cx, |a, cx| a.say(text, true, cx));
+            host::notice(text, true, cx);
         }
     }
 }
@@ -1355,8 +1308,7 @@ pub fn preview(light: Theme, dark: Theme, cx: &mut App) {
             mono: system.1.clone(),
             system,
             error: None,
-            text_save: None,
-            watch: None,
+            ready: true,
         });
     }
     cx.global_mut::<Active>().preview = Some((Arc::new(light), Arc::new(dark)));
@@ -1396,15 +1348,12 @@ pub fn names(cx: &App) -> (Vec<String>, String) {
     }
 }
 
-/// Every theme that loads, by name, with its light and dark tokens.
-pub fn previews(core: &detached_core::state::AppState) -> Vec<(String, Theme, Theme)> {
-    let dir = core.config_dir.join("themes");
-    let plugins = detached_core::plugins::list(core, None).unwrap_or_default();
-    let paths: Vec<_> = plugin_themes(&plugins).map(|(_, path)| path).collect();
-    let user = stamp(&dir);
-    let (names, _) = find(&user, DEFAULT, None, &paths);
+/// Every theme that loads from `dir` and `plugin_paths`, by name, with its light and dark tokens.
+pub fn previews(dir: &Path, plugin_paths: &[PathBuf]) -> Vec<(String, Theme, Theme)> {
+    let user = stamp(dir);
+    let (names, _) = find(&user, DEFAULT, None, plugin_paths);
     let load = |n: String| {
-        find(&user, &n, None, &paths)
+        find(&user, &n, None, plugin_paths)
             .1
             .ok()
             .map(|l| (n, l.light, l.dark))
@@ -1414,8 +1363,8 @@ pub fn previews(core: &detached_core::state::AppState) -> Vec<(String, Theme, Th
 
 /// Switches to theme `name` and reloads it.
 pub fn choose(name: &str, cx: &mut App) {
-    ui_state::set(KEY, name, cx);
-    reload(cx);
+    host::set_state(KEY, name, cx);
+    host::reload_theme(cx);
 }
 
 /// Why the chosen theme did not load, if it did not.
@@ -1520,11 +1469,11 @@ pub enum Mode {
 }
 
 pub fn mode(cx: &App) -> Mode {
-    ui_state::get(MODE, cx).unwrap_or_default()
+    host::state(MODE, cx).unwrap_or_default()
 }
 
 pub fn set_mode(mode: Mode, window: &mut Window, cx: &mut App) {
-    ui_state::set(MODE, mode, cx);
+    host::set_state(MODE, mode, cx);
     sync(window, cx);
 }
 

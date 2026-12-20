@@ -880,16 +880,6 @@ pub fn toast_stack<E: IntoElement>(
         .into_any_element()
 }
 
-/// One toast surface for `toast_stack`, with a leading signal dot and title.
-pub fn toast(
-    id: impl Into<ElementId>,
-    signal: Signal,
-    title: impl Into<SharedString>,
-    cx: &App,
-) -> ObservedElement<Stateful<Div>> {
-    toast_card(id, signal, title, None, cx)
-}
-
 /// One toast surface for `toast_stack`, with a leading signal dot, title and optional close button.
 pub fn toast_card(
     id: impl Into<ElementId>,
@@ -993,7 +983,7 @@ mod tests {
                 .child("Outside");
             let toasts = self
                 .show_toast
-                .then(|| toast("host.toast", Signal::Ready, "Merged cleanly", cx));
+                .then(|| toast_card("host.toast", Signal::Ready, "Merged cleanly", None, cx));
             div()
                 .relative()
                 .size_full()

@@ -380,14 +380,14 @@ impl ChatView {
         let windows = limits
             .iter()
             .filter(in_bar)
-            .map(|l| ui::quota_meter(l, ui::QuotaLayout::Inline, cx))
+            .map(|l| crate::util::quota_meter(l, ui::QuotaLayout::Inline, cx))
             .collect::<Vec<_>>();
         let hidden_limit_warn = limits.iter().any(|l| !in_bar(&l) && low_limit(&l));
         let more_warn = (high_ctx && !show_ctx) || hidden_limit_warn;
         let limits = limits.iter().filter_map(|l| {
             let shown_inline = in_bar(&l);
             (!shown_inline || l.resets.is_some())
-                .then(|| ui::quota_meter(l, ui::QuotaLayout::Menu { shown_inline }, cx))
+                .then(|| crate::util::quota_meter(l, ui::QuotaLayout::Menu { shown_inline }, cx))
         });
         let provider_info = locked_provider.map(|info| {
             let aria = account.map_or_else(|| p.name.to_owned(), |a| a.plan.clone());
@@ -467,7 +467,7 @@ impl ChatView {
                 .flex_none()
                 .flex_row_reverse()
                 .gap(space::SM)
-                .child(Icon::Stop.size(px(12.)))
+                .child(Icon::Stop.size(theme::control::SMALL_ICON))
                 .on_hint_click(cx.listener(|this, _, window, cx| {
                     crate::chat::stop(&this.session, window, cx);
                     this.focus(window, cx);
@@ -510,7 +510,7 @@ impl ChatView {
                 .aria_label(send_label)
                 .flex_row_reverse()
                 .gap(space::XS)
-                .child(Icon::Up.size(px(12.)))
+                .child(Icon::Up.size(theme::control::SMALL_ICON))
                 .on_hint_click(cx.listener(|this, _, window, cx| {
                     this.send(window, cx);
                     this.focus(window, cx);
@@ -521,7 +521,7 @@ impl ChatView {
                 .into_any_element()
         };
         let more_button = ui::titled(
-            ui::icon_button("chat.more", Icon::More.size(px(14.)), cx)
+            ui::icon_button("chat.more", Icon::More.size(theme::control::ICON), cx)
                 .relative()
                 .when(more_warn, |b| {
                     b.child(
@@ -717,8 +717,8 @@ fn meter(fill: f32, low: bool, cx: &App) -> Div {
     let t = theme(cx);
     div()
         .flex_none()
-        .w(px(48.))
-        .h(px(4.))
+        .w(theme::quota::WIDTH)
+        .h(theme::quota::HEIGHT)
         .rounded_full()
         .bg(t.line)
         .overflow_hidden()

@@ -18,6 +18,7 @@ use gpui_kit::{
 
 use super::mr::{bare_title, location, number};
 use super::{color, glyph, name, note, now, setup_note, tooltip};
+use crate::repos::{self, RepoScope};
 use crate::util::{ago, fuzzy};
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
@@ -26,7 +27,7 @@ use kernel::nav;
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
 use ui::key_hints::HintClick;
-use ui::{self, Icon, RepoScope, radius, text, theme};
+use ui::{self, Icon, radius, text, theme};
 
 const FILTERS: [(MrFilter, &str); 5] = [
     (MrFilter::Open, "Open"),
@@ -233,7 +234,7 @@ impl MrList {
 
     fn toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let entity = cx.entity();
-        let picker = ui::repo_picker(
+        let picker = repos::repo_picker(
             "mrs.repo",
             &self.repo_scope,
             true,

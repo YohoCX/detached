@@ -611,7 +611,7 @@ impl ChatView {
                 let options = question.options.iter().enumerate().map(|(o, c)| {
                     let on = choice.is_some_and(|c| c.options.contains(&o));
                     let (me, multi, ask_id) = (self.me.clone(), question.multi, id.to_string());
-                    ui::option_chip(
+                    crate::util::option_chip(
                         SharedString::from(format!("chat.option.{i}.{q}.{o}")),
                         c,
                         on,

@@ -743,8 +743,7 @@ impl Shell {
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let config_dir = kernel::core(cx).config_dir.clone();
-        ui::theme::init(&config_dir, cx);
+        crate::appearance::init(cx);
         ui::theme::sync(window, cx);
         let workspace = Workspace::global(cx);
         let focus = cx.focus_handle();

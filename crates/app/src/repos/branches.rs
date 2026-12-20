@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 
 use super::api::{branch_before, checkout_in, finish_checkout};
-use super::{CheckoutTarget, State, caret, say, sync, widget};
+use super::{CheckoutTarget, RepoScope, State, caret, repo_picker, say, sync, widget};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::calls::{BranchEdit, BranchResult, Scope};
 use kernel::invalidate;
@@ -22,7 +22,7 @@ use kernel::workspace::Workspace;
 use ui::key_hints::{HintChange, HintClick};
 use ui::overlay::{self, Kind as LayerKind, Layer};
 use ui::screen::{self, Row, Screen};
-use ui::{self, Icon, RepoScope, Signal, radius, space, text, theme, theme::mono};
+use ui::{self, Icon, Signal, radius, space, text, theme, theme::mono};
 
 pub const SCREEN_ID: &str = "branches.picker";
 const ACTIONS_ID: &str = "branches.actions";
@@ -479,7 +479,7 @@ fn build_picker(state: Entity<BranchState>, cx: &mut App) -> Screen {
             let repo_scope = header_state.read(cx).repo_scope.clone();
             let switch = header_state.clone();
             let refocus = refocus.clone();
-            ui::repo_picker(
+            repo_picker(
                 "branches.repo",
                 &repo_scope,
                 false,

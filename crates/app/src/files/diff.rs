@@ -653,7 +653,7 @@ impl DiffView {
                         .text_color(t.accent_fg)
                         .cursor_pointer()
                         .on_hint_click(move |_, window, cx| on_add(side, line, other, window, cx))
-                        .child(Icon::Plus.size(px(12.))),
+                        .child(Icon::Plus.size(theme::control::SMALL_ICON)),
                     None => div()
                         .id("diff.current")
                         .test_support()

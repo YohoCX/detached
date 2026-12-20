@@ -1,16 +1,22 @@
 //! The Appearance page of Settings: the theme, light or dark, and the folder of theme files.
 
+use std::path::PathBuf;
+
 use detached_core::api;
+use detached_core::plugins::{Plugin, State as PluginState};
 use detached_core::settings::{DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE, TEXT_SIZE_STEP};
+use detached_core::state::AppState;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyView, App, AppContext, BoxShadow, Context, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px, relative,
+    AnyView, App, AppContext, BoxShadow, Context, FontWeight, Global, InteractiveElement,
+    IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
+    Task, Window, div, prelude::FluentBuilder, px, relative,
 };
 use kernel::activity::Activity;
 use kernel::blocking;
+use kernel::invalidate;
+use kernel::resource::Interest;
 use kernel::settings::Settings;
 use ui::key_hints::HintClick;
 use ui::page::{button, card, item, labeled, layout, toggle};
@@ -20,10 +26,130 @@ use ui::{Icon, radius, segmented, text, theme};
 use crate::actions::{self, Group, Registration};
 use crate::shell::popups::waiting_hud;
 
+#[derive(Default)]
+struct TextSizeSave(Option<Task<()>>);
+
+impl Global for TextSizeSave {}
+
+struct Watch {
+    dir: PathBuf,
+    seen: Option<theme::Seen>,
+    last: Option<PathBuf>,
+    plugins: Interest<Vec<Plugin>>,
+    _task: Option<Task<()>>,
+}
+
+impl Global for Watch {}
+
+fn plugin_themes(plugins: &[Plugin]) -> impl Iterator<Item = (&str, PathBuf)> {
+    plugins
+        .iter()
+        .filter(|p| p.state == PluginState::On)
+        .flat_map(|p| {
+            p.manifest
+                .themes
+                .iter()
+                .map(|file| (p.hash.as_str(), p.dir.join(file)))
+        })
+}
+
+/// Loads the chosen theme and reloads it when theme files, plugins, or selection change.
+pub fn init(cx: &mut App) {
+    let text_size = Settings::ready(cx).then(|| Settings::get(cx).text_size());
+    if !theme::init_active(text_size, cx) {
+        return;
+    }
+    cx.observe(&Settings::global(cx), |settings, cx| {
+        theme::set_text_size(settings.read(cx).text_size(), cx);
+    })
+    .detach();
+    let dir = kernel::core(cx).config_dir.join("themes");
+    let plugins = Interest::new(
+        kernel::plugins::list(cx, kernel::calls::Scope::local(String::new())),
+        cx,
+    );
+    cx.observe(plugins.resource(), |_, cx| reload(cx)).detach();
+    invalidate::on_activated_app(cx, reload).detach();
+    invalidate::watch_dir(&dir, reload, cx);
+    cx.set_global(Watch {
+        dir,
+        seen: None,
+        last: None,
+        plugins,
+        _task: None,
+    });
+    reload(cx);
+}
+
+pub(crate) fn reload(cx: &mut App) {
+    let Some(w) = cx.try_global::<Watch>() else {
+        return;
+    };
+    let list = w.plugins.read(cx).value.as_deref().unwrap_or_default();
+    let themes: Vec<_> = plugin_themes(list)
+        .map(|(hash, path)| (hash.to_owned(), path))
+        .collect();
+    let (dir, name, seen, last) = (
+        w.dir.clone(),
+        theme::chosen(cx),
+        w.seen.clone(),
+        w.last.clone(),
+    );
+    let load = blocking::run(cx, move || {
+        theme::scan(&dir, name, themes, seen.as_ref(), last.as_deref())
+    });
+    let task = kernel::spawn(cx, async move |cx| {
+        let Some(scanned) = load.await else {
+            return;
+        };
+        cx.update(|cx| {
+            let Some(applied) = theme::apply_scan(scanned, cx) else {
+                return;
+            };
+            if cx.has_global::<Watch>() {
+                let w = cx.global_mut::<Watch>();
+                w.seen = Some(applied.seen);
+                if applied.loaded {
+                    w.last = applied.file;
+                }
+            }
+        });
+    });
+    if cx.has_global::<Watch>() {
+        cx.global_mut::<Watch>()._task = Some(task);
+    }
+}
+
+/// Every theme that loads, by name, with its light and dark tokens.
+pub fn previews(core: &AppState) -> Vec<(String, Theme, Theme)> {
+    let dir = core.config_dir.join("themes");
+    let plugins = detached_core::plugins::list(core, None).unwrap_or_default();
+    let paths: Vec<_> = plugin_themes(&plugins).map(|(_, path)| path).collect();
+    theme::previews(&dir, &paths)
+}
+
+fn change_text_size(change: fn(i32) -> i32, cx: &mut App) {
+    let previous = cx.default_global::<TextSizeSave>().0.take();
+    let core = kernel::core(cx).clone();
+    let save = kernel::spawn(cx, async move |cx| {
+        if let Some(previous) = previous {
+            previous.await;
+        }
+        let saved = cx.update(|cx| blocking::run(cx, move || core.change_text_size(change)));
+        if let Err(error) = saved.await {
+            cx.update(|cx| {
+                let activity = Activity::global(cx);
+                activity.update(cx, |a, cx| a.say(error.to_string(), true, cx));
+            });
+        }
+    });
+    cx.default_global::<TextSizeSave>().0 = Some(save);
+}
+
 pub(crate) fn register(cx: &mut App) -> Vec<Registration> {
     let mut register = |id, title, change: fn(i32) -> i32| {
         actions::register(cx, id, title, Group::View, move |_, cx| {
-            theme::change_text_size(change, cx)
+            change_text_size(change, cx)
         })
     };
     vec![
@@ -40,7 +166,7 @@ pub(crate) fn register(cx: &mut App) -> Vec<Registration> {
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
         let core = kernel::core(cx).clone();
-        let loaded = blocking::run(cx, move || theme::previews(&core));
+        let loaded = blocking::run(cx, move || previews(&core));
         kernel::spawn_entity(cx, async move |this, cx| {
             let previews = loaded.await;
             let _ = this.update(cx, |a: &mut Appearance, cx| {

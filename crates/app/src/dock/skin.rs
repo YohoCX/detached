@@ -22,7 +22,7 @@ use gpui_kit::{
 };
 use ui::key_hints::HintClick;
 use ui::menu::ContextMenu;
-use ui::{self, DrawnMenu, Icon, TAB_TITLE, radius, space, text, theme};
+use ui::{self, DrawnMenu, Icon, TAB_TITLE, radius, space, text, theme, theme::control::CHEVRON};
 
 pub struct Skin {
     area: WeakEntity<DockArea>,
@@ -390,7 +390,7 @@ impl TabGroupRenderer for Group {
                         .when(l.unsaved, |d| {
                             d.invisible().group_hover("tab", |s| s.visible())
                         })
-                        .child(Icon::Close.size(px(10.)));
+                        .child(Icon::Close.size(CHEVRON));
                     let btn = ui::icon_button("tab.close", icon, cx)
                         .test_support()
                         .relative()
@@ -631,7 +631,7 @@ impl TabGroupRenderer for Group {
                             kernel::doc::Doc::NewTab => return d,
                             _ => Icon::Repo,
                         };
-                        d.child(icon.size(px(14.)))
+                        d.child(icon.size(theme::control::ICON))
                     })
                     .child(
                         div()
@@ -665,7 +665,7 @@ impl TabGroupRenderer for Group {
                     .filter(|d| gpui_kit::base::dock::Panel::closable(d.read(cx), cx))
                 {
                     Some(d) => menu.hint(
-                        ui::icon_button(("tabs.more.close", ix), Icon::Close.size(px(10.)), cx)
+                        ui::icon_button(("tabs.more.close", ix), Icon::Close.size(CHEVRON), cx)
                             .test_support()
                             .size(px(16.))
                             .min_w(px(16.))

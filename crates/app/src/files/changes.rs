@@ -25,7 +25,7 @@ use kernel::resource::{self, Interest, On, Policy, Resource};
 use kernel::workspace::{Event, Workspace};
 use ui::key_hints::HintClick;
 use ui::suggest::Commit;
-use ui::{self, Icon, RepoScope, Suggest, space, text, theme};
+use ui::{self, Icon, Suggest, space, text, theme};
 
 /// Around the tool; Show Diff takes the selected change while focus is inside.
 const CONTEXT: &str = "Changes";
@@ -54,7 +54,7 @@ pub struct Changes {
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     base: Entity<Suggest>,
-    repo_scope: RepoScope,
+    repo_scope: crate::repos::RepoScope,
     narrow: bool,
     /// Group titles collapsed.
     collapsed: HashSet<String>,
@@ -116,7 +116,7 @@ impl Changes {
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             base,
-            repo_scope: RepoScope::Follow,
+            repo_scope: crate::repos::RepoScope::Follow,
             narrow: false,
             collapsed: HashSet::new(),
             key: None,
@@ -130,7 +130,7 @@ impl Changes {
     pub fn picked_repo(&self, cx: &App) -> Option<String> {
         let w = Workspace::get(cx);
         match &self.repo_scope {
-            RepoScope::All => match w.session_repos() {
+            crate::repos::RepoScope::All => match w.session_repos() {
                 [only] => Some(only.path.clone()),
                 _ => None,
             },
@@ -143,7 +143,7 @@ impl Changes {
     }
 
     pub(crate) fn pin_repo(&mut self, repo: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.repo_scope = RepoScope::Pinned(repo);
+        self.repo_scope = crate::repos::RepoScope::Pinned(repo);
         self.sync(window, cx);
         cx.notify();
     }
@@ -487,7 +487,7 @@ impl Changes {
 
     fn header(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let entity = cx.entity();
-        let picker = ui::repo_picker(
+        let picker = crate::repos::repo_picker(
             "changes.repo",
             &self.repo_scope,
             true,

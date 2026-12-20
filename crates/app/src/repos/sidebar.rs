@@ -15,7 +15,7 @@ use gpui_kit::{
     AnyElement, AnyView, App, AppContext, ClickEvent, Context, Div, Entity, FontWeight, Hsla,
     InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, div,
-    prelude::FluentBuilder, px, relative, uniform_list,
+    prelude::FluentBuilder, relative, uniform_list,
 };
 
 use super::branches::{self, Intent};
@@ -31,7 +31,7 @@ use kernel::workspace::Workspace;
 use ui::key_hints::HintClick;
 use ui::menu::{ContextMenu, copy_path};
 use ui::tree::{chevron, nest, slot};
-use ui::{self, Icon, Menu, radius, text, theme, theme::Theme};
+use ui::{self, Icon, Menu, radius, text, theme, theme::Theme, theme::control::SMALL_ICON as SM};
 
 const COLLAPSED: &str = "sidebar.collapsed";
 const KNOWLEDGE_GROUP: &str = "__knowledge__";
@@ -368,12 +368,12 @@ impl Sidebar {
             .flex()
             .gap(ui::space::XXS)
             .children((!read_only).then(|| {
-                ui::hover_button("newChat", Icon::Chat.size(px(12.)), "New chat here", cx)
+                ui::hover_button("newChat", Icon::Chat.size(SM), "New chat here", cx)
                     .test_support()
                     .on_hint_click(move |_, _, cx| crate::chat::new_chat(chat.clone(), cx))
             }))
             .child(
-                ui::hover_button("remove", Icon::Minus.size(px(12.)), "Remove folder", cx)
+                ui::hover_button("remove", Icon::Minus.size(SM), "Remove folder", cx)
                     .test_support()
                     .on_hint_click(click(remove)),
             );
@@ -460,7 +460,7 @@ impl Sidebar {
                 div()
                     .flex_none()
                     .text_color(t.muted)
-                    .child(Icon::Book.size(px(12.))),
+                    .child(Icon::Book.size(SM)),
             )
             .child(
                 div()
@@ -583,13 +583,13 @@ impl Sidebar {
         };
         let pull_label = if r.repo.read_only { "Update" } else { "Pull" };
         let actions = div().flex().gap(ui::space::XXS).children([
-            ui::hover_button("fetch", Icon::Fetch.size(px(12.)), "Fetch", cx)
+            ui::hover_button("fetch", Icon::Fetch.size(SM), "Fetch", cx)
                 .test_support()
                 .on_hint_click(one(Kind::Fetch)),
-            ui::hover_button("pull", Icon::Pull.size(px(12.)), pull_label, cx)
+            ui::hover_button("pull", Icon::Pull.size(SM), pull_label, cx)
                 .test_support()
                 .on_hint_click(one(Kind::Pull)),
-            ui::hover_button("remove", Icon::Close.size(px(12.)), "Remove from list", cx)
+            ui::hover_button("remove", Icon::Close.size(SM), "Remove from list", cx)
                 .test_support()
                 .on_hint_click(click(remove_repo(scope.clone(), &r.repo.path, r.solo))),
         ]);
@@ -602,7 +602,7 @@ impl Sidebar {
         };
         let lead = match (toggle, read_only) {
             (Some(toggle), _) => slot().child(toggle),
-            (None, true) => slot().text_color(t.muted).child(Icon::Book.size(px(12.))),
+            (None, true) => slot().text_color(t.muted).child(Icon::Book.size(SM)),
             (None, false) => slot(),
         };
         line(ix, r.depth + r.nested as usize)
@@ -773,7 +773,7 @@ fn changed(n: usize, t: &Theme) -> impl IntoElement {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(t.warning)
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .child(Icon::Edit.size(px(10.)))
+        .child(Icon::Edit.size(theme::control::CHEVRON))
         .child(n.to_string())
 }
 
@@ -796,7 +796,7 @@ fn failure(message: String, t: &Theme) -> impl IntoElement {
         .flex_none()
         .text_color(t.error)
         .tooltip(move |window, cx| Tooltip::new(message.clone()).build(window, cx))
-        .child(Icon::Error.size(px(14.)))
+        .child(Icon::Error.size(theme::control::ICON))
 }
 
 /// A hovered or selected row's opaque fill, for the hover actions to cover its marks with.

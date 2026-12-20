@@ -8,8 +8,8 @@ use gpui_kit::{
 };
 
 use gpui_kit::base::TestSupportExt;
-use kernel::ui_state;
 
+use super::host;
 use super::menu::ContextMenu;
 use super::theme::{self, radius, theme};
 
@@ -68,7 +68,7 @@ pub struct Size {
 impl Size {
     pub fn load(key: &str, default: f32, cx: &App) -> Self {
         Self {
-            preferred: ui_state::get::<f32>(&format!("size.{key}"), cx)
+            preferred: host::state::<f32>(&format!("size.{key}"), cx)
                 .filter(|s| *s > 0.)
                 .unwrap_or(default),
             fit_to_room: false,
@@ -245,7 +245,7 @@ impl RenderOnce for Pane {
                 let (size, key) = (saved.clone(), saved_key.clone());
                 // The drag's view goes when the drag ends, wherever the mouse is released.
                 cx.observe_release(&view, move |_, cx| {
-                    ui_state::set(&format!("size.{key}"), size.read(cx).preferred, cx);
+                    host::set_state(&format!("size.{key}"), size.read(cx).preferred, cx);
                 })
                 .detach();
                 view
@@ -289,7 +289,7 @@ fn set_size(size: &Entity<Size>, key: &str, preferred: f32, cx: &mut App) {
         size.fit_to_room = false;
         cx.notify();
     });
-    ui_state::set(&format!("size.{key}"), preferred, cx);
+    host::set_state(&format!("size.{key}"), preferred, cx);
 }
 
 impl Styled for Pane {

@@ -1,4 +1,4 @@
-//! Shared header repository picker (`RepoScope` + `repo_picker`) and muted `repo_chip` badge.
+//! Shared header repository picker (`repo_picker`) and muted `repo_chip` badge.
 
 use std::rc::Rc;
 
@@ -8,116 +8,60 @@ use gpui_kit::{
     App, Div, ElementId, FontWeight, InteractiveElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div,
 };
-use kernel::repo::Repo;
-use kernel::workspace::Workspace;
 
 use super::theme::{control, radius, space, text, theme};
 use super::{DrawnMenu, Icon, pressable_shrink};
 
-/// Which repository a view shows; `Follow` tracks `Workspace::session_current()` until pinned.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum RepoScope {
-    #[default]
-    Follow,
-    Pinned(String),
-    All,
+pub struct RepoOption {
+    pub path: String,
+    pub name: String,
+    pub hint: Option<String>,
+    pub checked: bool,
 }
 
-impl RepoScope {
-    /// The single repo shown, or `None` in `All` mode (or when the session has no repos).
-    pub fn resolve<'a>(&'a self, w: &'a Workspace) -> Option<&'a str> {
-        match self {
-            Self::Follow => w.session_current(),
-            Self::Pinned(path) => w
-                .session_repos()
-                .iter()
-                .any(|r| r.path == *path)
-                .then_some(path.as_str())
-                .or_else(|| w.session_current()),
-            Self::All => None,
-        }
-    }
-
-    /// Every repo covered by this scope in the current session.
-    pub fn repos<'a>(&'a self, w: &'a Workspace) -> Vec<&'a str> {
-        match self {
-            Self::All => w.session_repos().iter().map(|r| r.path.as_str()).collect(),
-            _ => self.resolve(w).into_iter().collect(),
-        }
-    }
-
-    pub fn is_all(&self) -> bool {
-        matches!(self, Self::All)
-    }
+pub struct RepoPickerOptions {
+    pub label: SharedString,
+    pub read_only: bool,
+    pub all_checked: Option<bool>,
+    pub items: Vec<RepoOption>,
 }
 
-/// Header repo selector for views. Returns `None` when the session has fewer than 2 repos.
-/// Picking a repo pins this view without changing `Workspace::current()`.
+/// Header repo selector for views, driven by plain options.
 pub fn repo_picker(
     id: impl Into<ElementId>,
-    scope: &RepoScope,
-    allow_all: bool,
-    on_pick: impl Fn(RepoScope, &mut Window, &mut App) + 'static,
+    options: RepoPickerOptions,
+    on_pick: impl Fn(Option<String>, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
-) -> Option<Popup> {
-    let w = Workspace::get(cx);
-    let repos = w.session_repos();
-    if repos.len() < 2 {
-        return None;
-    }
+) -> Popup {
     let id = id.into();
     let menu_id = SharedString::from(format!("{id}.menu"));
-    let all = allow_all && scope.is_all();
-    let current = scope.resolve(w).map(str::to_owned);
-    let label: SharedString = if all {
-        "All repos".into()
-    } else {
-        current
-            .as_deref()
-            .map(|p| w.name_of(p).to_owned())
-            .unwrap_or_else(|| "Repository".to_owned())
-            .into()
-    };
-
     let on_pick = Rc::new(on_pick);
     let mut menu = DrawnMenu::default();
-    if allow_all {
+    if let Some(all) = options.all_checked {
         let pick = on_pick.clone();
         menu = menu
-            .item("All repos", move |w, cx| pick(RepoScope::All, w, cx))
+            .item("All repos", move |w, cx| pick(None, w, cx))
             .checked(all)
             .separator();
     }
-    for repo in repos {
-        let checked = !all && current.as_deref() == Some(repo.path.as_str());
-        let path = repo.path.clone();
+    for item in options.items {
+        let path = item.path;
         let pick = on_pick.clone();
-        let branch = Repo::get(cx, &repo.path)
-            .and_then(Repo::status)
-            .and_then(|s| s.branch.clone());
-        let hint = match (branch, repo.read_only) {
-            (Some(b), true) => Some(format!("{b} · Read only")),
-            (None, true) => Some("Read only".into()),
-            (b, false) => b,
-        };
         menu = menu
-            .item(repo.name.clone(), move |w, cx| {
-                pick(RepoScope::Pinned(path.clone()), w, cx)
-            })
-            .checked(checked);
-        if let Some(hint) = hint {
+            .item(item.name, move |w, cx| pick(Some(path.clone()), w, cx))
+            .checked(item.checked);
+        if let Some(hint) = item.hint {
             menu = menu.hint_text(hint);
         }
     }
 
-    let current_read_only = !all && current.as_deref().is_some_and(|p| w.is_read_only(p));
     let t = theme(cx);
-    let tip = label.clone();
+    let tip = options.label.clone();
     let trigger = pressable_shrink(id)
         .test_support()
         .role(Role::Button)
-        .aria_label(label.clone())
+        .aria_label(options.label.clone())
         .h(control::height())
         .max_w(control::repo_picker_max())
         .px(space::MD)
@@ -131,7 +75,7 @@ pub fn repo_picker(
         .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
         .child(
             div().flex_none().text_color(t.muted).child(
-                if current_read_only {
+                if options.read_only {
                     Icon::Book
                 } else {
                     Icon::Repo
@@ -143,9 +87,13 @@ pub fn repo_picker(
             div()
                 .min_w_0()
                 .truncate()
-                .child(label.clone().test_text(label)),
+                .child(options.label.clone().test_text(options.label)),
         )
-        .children(current_read_only.then(|| super::badge("Read only", t.muted, cx)))
+        .children(
+            options
+                .read_only
+                .then(|| super::badge("Read only", t.muted, cx)),
+        )
         .child(
             div()
                 .flex_none()
@@ -153,7 +101,7 @@ pub fn repo_picker(
                 .child(Icon::Down.size(control::CHEVRON)),
         );
 
-    Some(menu.button(menu_id, trigger, window, cx))
+    menu.button(menu_id, trigger, window, cx)
 }
 
 /// Muted repository badge for aggregated rows.

@@ -491,7 +491,7 @@ impl Render for Find {
             ),
         };
         let entity = cx.entity();
-        let picker = ui::repo_picker(
+        let picker = crate::repos::repo_picker(
             "find.repo",
             &repo_scope,
             true,

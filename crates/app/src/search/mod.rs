@@ -8,9 +8,9 @@ use std::cell::Cell;
 use gpui_kit::{AnyView, App, AppContext, Global, Window};
 
 use crate::actions::Registration;
+use crate::repos::RepoScope;
 use crate::shell;
 use kernel::workspace::Workspace;
-use ui::RepoScope;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {

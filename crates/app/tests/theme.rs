@@ -31,7 +31,7 @@ fn an_edited_theme_shows_and_a_broken_one_keeps_the_last(cx: &mut TestAppContext
         std::fs::write(config.join("ui.json"), r#"{"theme.name": "Mine"}"#).unwrap();
     });
     assert_eq!(accent(cx), red(), "only the accent is its own");
-    let fleet = theme::previews(&cx.sb.state)
+    let fleet = detached_app::appearance::previews(&cx.sb.state)
         .into_iter()
         .find(|(name, _, _)| name == "Fleet")
         .unwrap();

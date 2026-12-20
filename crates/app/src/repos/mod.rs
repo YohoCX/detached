@@ -4,6 +4,7 @@ mod api;
 pub(crate) mod branches;
 mod folders;
 mod pages;
+mod picker;
 pub(crate) mod places;
 mod sidebar;
 pub(crate) mod status;
@@ -15,7 +16,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, AppContext, Div, Entity, FontWeight, Global, InteractiveElement, ParentElement,
     PathPromptOptions, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, div, prelude::FluentBuilder, px,
+    Subscription, Task, Window, div, prelude::FluentBuilder,
 };
 
 pub use api::*;
@@ -481,5 +482,5 @@ fn caret(cx: &App) -> Div {
         .flex()
         .flex_none()
         .text_color(theme(cx).muted)
-        .child(Icon::Down.size(px(12.)))
+        .child(Icon::Down.size(theme::control::SMALL_ICON))
 }

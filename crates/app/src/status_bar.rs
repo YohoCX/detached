@@ -18,7 +18,7 @@ use kernel::doc::Doc;
 use kernel::update::{State, Update};
 use kernel::workspace::Workspace;
 use ui::key_hints::HintClick;
-use ui::{self, Icon, radius, space, text, theme};
+use ui::{self, Icon, radius, space, text, theme, theme::control::CHEVRON};
 
 pub struct StatusBar {
     _workspace: Subscription,
@@ -112,7 +112,7 @@ impl Render for StatusBar {
                 .child(content)
                 .child(
                     ui::titled(
-                        ui::icon_button("status.dismiss_message", Icon::Close.size(px(10.)), cx)
+                        ui::icon_button("status.dismiss_message", Icon::Close.size(CHEVRON), cx)
                             .flex_none()
                             .h(theme::council::status_button())
                             .min_w(theme::council::status_button())
@@ -179,7 +179,7 @@ impl Render for StatusBar {
                     )
                 })
                 .child(
-                    ui::icon_button(("op.cancel", id as usize), Icon::Close.size(px(10.)), cx)
+                    ui::icon_button(("op.cancel", id as usize), Icon::Close.size(CHEVRON), cx)
                         .test_support()
                         .h(px(16.))
                         .min_w(px(16.))

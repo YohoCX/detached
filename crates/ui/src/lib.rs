@@ -8,6 +8,7 @@ pub mod chip;
 pub mod disabled;
 pub mod graph;
 pub mod grip;
+mod host;
 pub mod icon;
 pub mod key_hints;
 pub mod menu;
@@ -26,30 +27,31 @@ pub mod util;
 
 use std::time::Duration;
 
-use detached_core::backend::Choice;
 use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     Animation, AnimationElement, AnimationExt, AnyElement, App, BoxShadow, Div, ElementId, Entity,
-    FontWeight, Global, HighlightStyle, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    StyledText, Window, div, ease_out_quint, prelude::FluentBuilder, px, relative,
-    transparent_black,
+    FontWeight, HighlightStyle, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Pixels, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText, Window,
+    div, ease_out_quint, prelude::FluentBuilder, px, relative, transparent_black,
 };
 
-pub use agent_resources::{agent_resources_label, agent_resources_slot, format_usage};
+pub use agent_resources::format_usage;
 pub use anchors::anchor;
 pub use chat_title::chat_title;
 pub use chip::chip;
 pub use disabled::disabled;
 pub use grip::{Edge, pane};
+pub use host::{
+    Host, KeyTips, chord_for, key_tip, key_tip_in, keystroke_for, set_host, set_key_tips,
+};
 pub use icon::{Icon, spinner};
 pub use menu::Menu;
 pub use overlay::{Layer, Overlay, pinned};
 pub use popup::{DrawnMenu, menu_open, popup};
-pub use quota_meter::{QuotaLayout, quota_meter, quota_summary};
-pub use repo_picker::{RepoScope, repo_chip, repo_picker};
+pub use quota_meter::{QuotaLayout, QuotaWindow, quota_meter, quota_summary};
+pub use repo_picker::{RepoOption, RepoPickerOptions, repo_chip, repo_picker};
 pub use screen::{Row, Screen};
 pub use segmented::{segmented, segmented_fill, segmented_tips};
 pub use step::step;
@@ -59,59 +61,6 @@ pub use util::{Status, fuzzy};
 
 use key_hints::HintClick;
 use theme::control;
-
-/// How widgets look up action chords without `ui` depending on the app's keymap.
-pub trait KeyTips {
-    fn chord_for(&self, id: &str, cx: &App) -> String;
-
-    fn keystroke_for(&self, _id: &str, _cx: &App) -> Option<String> {
-        None
-    }
-
-    fn chord_for_in(&self, id: &str, _window: &Window, cx: &App) -> String {
-        self.chord_for(id, cx)
-    }
-
-    fn tip(&self, title: &str, id: &str, cx: &App) -> String {
-        format!("{title}  {}", self.chord_for(id, cx))
-            .trim_end()
-            .to_string()
-    }
-
-    fn tip_in(&self, title: &str, id: &str, window: &Window, cx: &App) -> String {
-        format!("{title}  {}", self.chord_for_in(id, window, cx))
-            .trim_end()
-            .to_string()
-    }
-}
-
-struct InstalledKeyTips(Box<dyn KeyTips>);
-
-impl Global for InstalledKeyTips {}
-
-pub fn set_key_tips(tips: impl KeyTips + 'static, cx: &mut App) {
-    cx.set_global(InstalledKeyTips(Box::new(tips)));
-}
-
-pub fn chord_for(id: &str, cx: &App) -> String {
-    cx.try_global::<InstalledKeyTips>()
-        .map_or_else(String::new, |t| t.0.chord_for(id, cx))
-}
-
-pub fn keystroke_for(id: &str, cx: &App) -> Option<String> {
-    cx.try_global::<InstalledKeyTips>()
-        .and_then(|t| t.0.keystroke_for(id, cx))
-}
-
-pub fn key_tip(title: &str, id: &str, cx: &App) -> String {
-    cx.try_global::<InstalledKeyTips>()
-        .map_or_else(|| title.to_owned(), |t| t.0.tip(title, id, cx))
-}
-
-pub fn key_tip_in(title: &str, id: &str, window: &Window, cx: &App) -> String {
-    cx.try_global::<InstalledKeyTips>()
-        .map_or_else(|| title.to_owned(), |t| t.0.tip_in(title, id, window, cx))
-}
 
 /// How long motion takes: popovers, peeks, sheets and slower panel fades.
 pub mod motion {
@@ -468,20 +417,22 @@ pub fn quiet_button_capped(
 
 pub fn option_chip(
     id: impl Into<ElementId>,
-    option: &Choice,
+    label: impl Into<SharedString>,
+    description: &str,
     selected: bool,
     multi: bool,
     key: Option<SharedString>,
     cx: &App,
 ) -> Stateful<Div> {
     let t = theme(cx);
+    let label = label.into();
     pressable_shrink(id)
         .role(if multi {
             Role::CheckBox
         } else {
             Role::RadioButton
         })
-        .aria_label(option.label.clone())
+        .aria_label(label.clone())
         .aria_selected(selected)
         .aria_toggled(selected.into())
         .max_w_full()
@@ -489,7 +440,7 @@ pub fn option_chip(
         .rounded(radius::ITEM)
         .text_size(text::small())
         // A described option is a row of a list, its description under the label.
-        .map(|d| match option.description.is_empty() {
+        .map(|d| match description.is_empty() {
             true => d.gap(space::XS).py(space::XS),
             false => d
                 .w_full()
@@ -510,15 +461,16 @@ pub fn option_chip(
                 .w_full()
                 .font_weight(FontWeight::MEDIUM)
                 .children(key.map(|k| kbd(k, cx)))
-                .child(div().min_w_0().child(option.label.clone())),
+                .child(div().min_w_0().child(label)),
         )
-        .when(!option.description.is_empty(), |d| {
-            d.aria_description(option.description.clone()).child(
+        .when(!description.is_empty(), |d| {
+            let description = SharedString::from(description.to_owned());
+            d.aria_description(description.clone()).child(
                 div()
                     .min_w_0()
                     .w_full()
                     .text_color(t.muted)
-                    .child(option.description.clone()),
+                    .child(description),
             )
         })
 }
@@ -1008,8 +960,6 @@ mod tests {
 
     #[gpui_kit::test]
     fn shared_widgets_bound_long_labels_and_hold_stable_metrics(cx: &mut TestAppContext) {
-        use detached_core::adapters::CLAUDE;
-        use detached_core::backend::Limit;
         use gpui_kit::{WindowBounds, WindowOptions, size as win_size};
 
         struct Probe {
@@ -1030,19 +980,16 @@ mod tests {
                 } else {
                     "100% left"
                 };
-                let choice = Choice {
-                    label: format!("Long sentence option: {long}"),
-                    description: String::new(),
-                };
+                let choice_label = format!("Long sentence option: {long}");
                 let now = util::now();
-                let limit = Limit {
-                    name: "Weekly quota window".into(),
+                let limit = QuotaWindow {
+                    name: "Weekly quota window",
                     used: 85.,
                     resets: Some((now + 3 * 86400 + 7200) as u64 * 1000),
                     read_at: (now - 3 * 86400 - 3600) as u64 * 1000,
                 };
-                let inline_limit = Limit {
-                    name: "5h".into(),
+                let inline_limit = QuotaWindow {
+                    name: "5h",
                     used: if self.spinning { 91. } else { 0. },
                     resets: None,
                     read_at: now as u64 * 1000,
@@ -1094,8 +1041,16 @@ mod tests {
                             .flex_wrap()
                             .w(narrow)
                             .child(
-                                option_chip("option.long", &choice, false, false, None, cx)
-                                    .test_support(),
+                                option_chip(
+                                    "option.long",
+                                    choice_label,
+                                    "",
+                                    false,
+                                    false,
+                                    None,
+                                    cx,
+                                )
+                                .test_support(),
                             ),
                     )
                     .child(
@@ -1165,7 +1120,7 @@ mod tests {
                             .flex()
                             .flex_col()
                             .child(quota_meter(
-                                &limit,
+                                limit,
                                 QuotaLayout::Menu {
                                     shown_inline: false,
                                 },
@@ -1179,14 +1134,19 @@ mod tests {
                             .w(px(170.))
                             .flex()
                             .flex_col()
-                            .children(quota_summary(&CLAUDE, std::slice::from_ref(&limit), cx)),
+                            .children(quota_summary(
+                                "claude",
+                                "Claude",
+                                std::slice::from_ref(&limit),
+                                cx,
+                            )),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(space::XS)
-                            .child(quota_meter(&inline_limit, QuotaLayout::Inline, cx))
+                            .child(quota_meter(inline_limit, QuotaLayout::Inline, cx))
                             .child(div().id("inline.next").test_support().child("after")),
                     )
             }

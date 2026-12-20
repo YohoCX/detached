@@ -923,7 +923,7 @@ impl ChatList {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = key.clone();
-        ui::hover_button(id, icon.size(px(12.)), title, cx)
+        ui::hover_button(id, icon.size(theme::control::SMALL_ICON), title, cx)
             .test_support()
             .on_hint_click(cx.listener(move |l, _, window, cx| {
                 cx.stop_propagation();

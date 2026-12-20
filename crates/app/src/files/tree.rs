@@ -34,8 +34,8 @@ use kernel::ui_state;
 use kernel::workspace::{Event, Workspace};
 use ui::key_hints::HintClick;
 use ui::suggest::{Commit, Focused};
-use ui::theme::control::ICON;
-use ui::{self, Icon, RepoScope, Suggest, segmented, space, text, theme};
+use ui::theme::control::{ICON, SMALL_ICON};
+use ui::{self, Icon, Suggest, segmented, space, text, theme};
 
 const MODE: &str = "tree.mode";
 
@@ -323,7 +323,7 @@ pub struct Tree {
     live: bool,
     browse: bool,
     clean_open: bool,
-    repo_scope: RepoScope,
+    repo_scope: crate::repos::RepoScope,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     field: Entity<Suggest>,
@@ -392,7 +392,7 @@ impl Tree {
             live,
             browse: false,
             clean_open: false,
-            repo_scope: RepoScope::Follow,
+            repo_scope: crate::repos::RepoScope::Follow,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             field,
@@ -831,7 +831,7 @@ impl Tree {
                 .map(|i| selectable[i])
                 .filter(|(_, r)| !matches!(r.kind, TreeRowKind::CleanGroup { .. }))
             {
-                let pos = ui::menu::list_anchor(&self.scroll, index, theme::scale(px(26.)));
+                let pos = ui::menu::list_anchor(&self.scroll, index, theme::files::tree_row());
                 row.menu(cx).show(pos, w, cx);
                 cx.stop_propagation();
             }
@@ -1102,7 +1102,7 @@ impl Tree {
             )
             .child(tools);
         let entity = cx.entity();
-        let repo_picker = ui::repo_picker(
+        let repo_picker = crate::repos::repo_picker(
             "tree.repo",
             &self.repo_scope,
             false,
@@ -1118,7 +1118,7 @@ impl Tree {
             window,
             cx,
         );
-        let back = ui::icon_button("tree.back", Icon::Close.size(px(12.)), cx)
+        let back = ui::icon_button("tree.back", Icon::Close.size(SMALL_ICON), cx)
             .test_support()
             .aria_label("Back to the working tree")
             .tooltip(tip("Back to the working tree"))
@@ -1141,10 +1141,10 @@ impl Tree {
                 div()
                     .flex()
                     .text_color(if at { t.accent } else { t.muted })
-                    .child(Icon::Branch.size(px(12.))),
+                    .child(Icon::Branch.size(SMALL_ICON)),
             )
             .child(div().flex_1().min_w_0().child(self.field.clone()));
-        let nesting = ui::icon_button("tree.nesting", Icon::Tree.size(px(14.)), cx)
+        let nesting = ui::icon_button("tree.nesting", Icon::Tree.size(ICON), cx)
             .test_support()
             .role(Role::Button)
             .aria_label("Nest related files")
@@ -1261,7 +1261,7 @@ impl Tree {
                     .w_full()
                     .min_w_0()
                     .aria_selected(on)
-                    .h(theme::scale(px(26.)))
+                    .h(theme::files::tree_row())
                     .px(space::MD)
                     .gap(space::SM)
                     .text_size(text::small())
@@ -1287,7 +1287,7 @@ impl Tree {
                     .test_support()
                     .aria_label(change.path.clone())
                     .aria_selected(on)
-                    .h(theme::scale(px(26.)))
+                    .h(theme::files::tree_row())
                     .pl(space::MD + space::LG)
                     .pr(space::MD)
                     .gap(space::SM)
@@ -1339,7 +1339,7 @@ impl Tree {
                     .aria_selected(on)
                     .when(available && !clean, |el| el.aria_expanded(open))
                     .on_aux_click(entry.context_menu())
-                    .h(theme::scale(px(26.)))
+                    .h(theme::files::tree_row())
                     .when(clean, |d| {
                         d.pl(space::MD + space::LG)
                             .pr(space::MD)
@@ -1418,7 +1418,7 @@ impl Tree {
             return ui::list_row(("tree.error", i), on, focused, cx)
                 .test_support()
                 .aria_label(e.clone())
-                .h(theme::scale(px(26.)))
+                .h(theme::files::tree_row())
                 .pl(space::XXL + space::LG * r.depth)
                 .pr(space::MD)
                 .text_color(t.error)
@@ -1491,7 +1491,7 @@ impl Tree {
             .when(r.dir || r.kids, |d| d.aria_expanded(r.open))
             .relative()
             .w_full()
-            .h(theme::scale(px(26.)))
+            .h(theme::files::tree_row())
             .gap(space::XS)
             .pl(space::MD + space::LG * r.depth)
             .pr(space::MD)
@@ -1559,7 +1559,7 @@ impl Tree {
                         .flex_none()
                         .text_color(t.muted)
                         .tooltip(|window, cx| Tooltip::new(NOT_INDEXED).build(window, cx))
-                        .child(Icon::EyeOff.size(px(12.))),
+                        .child(Icon::EyeOff.size(SMALL_ICON)),
                 )
             });
         match fresh {
