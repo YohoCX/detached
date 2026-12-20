@@ -233,7 +233,7 @@ fn pipelines_list_virtualizes_and_expands_scrolled_row(cx: &mut TestAppContext) 
         for id in 101..=119u64 {
             seed.projects[0].pipelines.push(Pipeline {
                 id,
-                r#ref: "main".into(),
+                r#ref: "feature".into(),
                 sha: gl_sha.clone(),
                 status: Status::Success,
                 jobs: vec![],
@@ -244,7 +244,7 @@ fn pipelines_list_virtualizes_and_expands_scrolled_row(cx: &mut TestAppContext) 
         for id in 201..=219u64 {
             seed.projects[1].pipelines.push(Pipeline {
                 id,
-                r#ref: "main".into(),
+                r#ref: "feature".into(),
                 sha: gh_sha.clone(),
                 status: Status::Success,
                 jobs: vec![],
@@ -278,7 +278,7 @@ fn pipelines_list_virtualizes_and_expands_scrolled_row(cx: &mut TestAppContext) 
     assert!(cx.find(("pipeline", 219u64)).is_none());
 
     click_in(cx, ("pipeline", 100u64), "toggle");
-    wait_until(cx, |cx| cx.find(("jobs", 100u64)).is_some());
+    wait_until(cx, |cx| cx.find(("job", 101u64)).is_some());
 }
 
 #[gpui_kit::test]
@@ -306,10 +306,8 @@ fn chat_list_virtualizes_scrolls_to_selected_and_confirms_delete(cx: &mut TestAp
         "off-screen past chat should stay unmounted"
     );
 
-    let open_count = (0usize..5)
-        .take_while(|&i| cx.find(("chats.open", i)).is_some())
-        .count();
-    for _ in 0..(1 + open_count + 41) {
+    // Clicking `chats.more` selects the first newly revealed row (`chats.past` #5).
+    for _ in 0..35 {
         cx.press("down");
     }
     assert!(
@@ -384,11 +382,11 @@ columns = [["name", "Database"], ["owner", "Owner"]]
     });
     app.update(|_, cx| detached_app::settings::close(cx));
 
-    app.simulate_resize(size(px(1000.), px(420.)));
     wait_until(&mut app, |cx| {
         cx.find("rail.plugin.local-postgres.databases").is_some()
     });
     app.click("rail.plugin.local-postgres.databases");
+    app.simulate_resize(size(px(1000.), px(420.)));
     wait_until(&mut app, |cx| cx.find("plugin.row.0").is_some());
 
     let row0 = app.find("plugin.row.0").unwrap().bounds();

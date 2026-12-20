@@ -55,6 +55,37 @@ fn pipeline_explanation(status: Option<&PipelineStatus>) -> &'static str {
     }
 }
 
+fn mr_footer(text: &'static str, cx: &App) -> impl IntoElement + use<> {
+    let t = theme(cx);
+    div()
+        .id("mrs.footer")
+        .test_support()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .flex()
+        .items_center()
+        .h(theme::forge::mr_footer())
+        .px(ui::space::MD)
+        .bg(t.panel_bg)
+        .border_t_1()
+        .border_color(t.line)
+        .min_w_0()
+        .overflow_hidden()
+        .child(
+            div()
+                .id("pipeline.explanation")
+                .test_support()
+                .aria_label(text)
+                .min_w_0()
+                .truncate()
+                .text_size(text::small())
+                .text_color(t.muted)
+                .child(text),
+        )
+}
+
 struct CachedMr {
     repo: String,
     repo_name: Option<String>,
@@ -90,7 +121,8 @@ pub struct MrList {
     pick: Entity<SelectState<SearchableVec<&'static str>>>,
     mrs: HashMap<String, Interest<Listed>>,
     jira: crate::jira::JiraKeyCache,
-    row_focus: HashMap<(String, u64), (FocusHandle, Subscription, Subscription)>,
+    focus: FocusHandle,
+    focused_row: Option<(String, u64)>,
     scroll: UniformListScrollHandle,
     cache: Option<MrCache>,
     _subscriptions: Vec<Subscription>,
@@ -102,14 +134,18 @@ impl MrList {
             cx.new(|cx| InputState::new(window, cx).placeholder("Number, title, author or branch"));
         let labels = SearchableVec::new(FILTERS.map(|f| f.1).to_vec());
         let pick = cx.new(|cx| SelectState::new(labels, Some(IndexPath::new(0)), window, cx));
+        let focus = cx.focus_handle().tab_stop(true);
         let subscriptions = vec![
             Workspace::observe(cx, |this, cx| {
                 this.sync(cx);
                 cx.notify();
             }),
+            cx.on_focus(&focus, window, |_, _, cx| cx.notify()),
+            cx.on_blur(&focus, window, |_, _, cx| cx.notify()),
             cx.subscribe(&query, |this, _, e: &InputEvent, cx| {
                 if matches!(e, InputEvent::Change) {
                     this.cache = None;
+                    this.focused_row = None;
                     this.scroll = UniformListScrollHandle::new();
                 }
                 cx.notify();
@@ -121,6 +157,7 @@ impl MrList {
                         this.filter = filter;
                         this.mrs.clear();
                         this.cache = None;
+                        this.focused_row = None;
                         this.scroll = UniformListScrollHandle::new();
                         this.watch(cx);
                         cx.notify();
@@ -137,7 +174,8 @@ impl MrList {
             pick,
             mrs: HashMap::new(),
             jira: crate::jira::JiraKeyCache::default(),
-            row_focus: HashMap::new(),
+            focus,
+            focused_row: None,
             scroll: UniformListScrollHandle::new(),
             cache: None,
             _subscriptions: subscriptions,
@@ -173,7 +211,7 @@ impl MrList {
             }
             self.scope = scope.id().clone();
             self.repos = repos;
-            self.row_focus.clear();
+            self.focused_row = None;
             self.cache = None;
             self.scroll = UniformListScrollHandle::new();
             self.watch(cx);
@@ -204,6 +242,7 @@ impl MrList {
                     if this.repo_scope != next {
                         this.repo_scope = next;
                         this.cache = None;
+                        this.focused_row = None;
                         this.scroll = UniformListScrollHandle::new();
                         this.sync(cx);
                         cx.notify();
@@ -260,8 +299,7 @@ impl MrList {
         row_id: ElementId,
         m: &MergeRequest,
         jira_chip: Option<AnyElement>,
-        shown: bool,
-        focus: &FocusHandle,
+        (shown, focused): (bool, bool),
         cx: &mut App,
     ) -> impl IntoElement + use<> {
         let t = theme(cx);
@@ -325,13 +363,11 @@ impl MrList {
             .role(Role::ListItem)
             .aria_label(label)
             .aria_description(explanation)
-            .track_focus(focus)
-            .focus_visible(|s| s.border_color(t.selected_ring))
             .aria_selected(shown)
             .h(theme::control::height())
             .gap(ui::space::SM)
             .border_1()
-            .border_color(if shown {
+            .border_color(if shown || focused {
                 t.selected_ring
             } else {
                 transparent_black()
@@ -469,11 +505,11 @@ impl MrList {
         let items = match raw {
             Err(state) => state,
             Ok(mrs) => {
-                let keys: HashSet<_> = mrs
-                    .iter()
-                    .map(|(repo, mr)| (repo.clone(), mr.number))
-                    .collect();
-                self.row_focus.retain(|key, _| keys.contains(key));
+                if let Some((repo, num)) = &self.focused_row
+                    && !mrs.iter().any(|(r, m)| r == repo && m.number == *num)
+                {
+                    self.focused_row = None;
+                }
                 let query = self.query.read(cx).value().to_string();
                 let workspace = Workspace::get(cx);
                 let keyed: Vec<_> = mrs
@@ -534,22 +570,14 @@ impl MrList {
         MrCache { items, stale_error }
     }
 
-    fn focus_for(
-        &mut self,
-        key: (String, u64),
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> FocusHandle {
-        self.row_focus
-            .entry(key)
-            .or_insert_with(|| {
-                let focus = cx.focus_handle().tab_stop(true);
-                let on = cx.on_focus(&focus, window, |_, _, cx| cx.notify());
-                let off = cx.on_blur(&focus, window, |_, _, cx| cx.notify());
-                (focus, on, off)
+    fn focused_index(&self, rows: &[CachedMr]) -> usize {
+        self.focused_row
+            .as_ref()
+            .and_then(|(fr, fn_)| {
+                rows.iter()
+                    .position(|row| &row.repo == fr && row.mr.number == *fn_)
             })
-            .0
-            .clone()
+            .unwrap_or(0)
     }
 
     fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -563,27 +591,20 @@ impl MrList {
         if rows.is_empty() {
             return;
         }
-        let at = rows.iter().position(|row| {
-            self.row_focus
-                .get(&(row.repo.clone(), row.mr.number))
-                .is_some_and(|(h, _, _)| h.is_focused(window))
-        });
+        let at = self.focused_index(&rows);
         match e.keystroke.key.as_str() {
             "down" | "up" => {
                 let step = if e.keystroke.key == "down" { 1 } else { -1 };
                 let last = rows.len() as isize - 1;
-                let next = at.map_or(0, |i| (i as isize + step).clamp(0, last)) as usize;
+                let next = (at as isize + step).clamp(0, last) as usize;
                 let target = &rows[next];
-                let handle = self.focus_for((target.repo.clone(), target.mr.number), window, cx);
+                self.focused_row = Some((target.repo.clone(), target.mr.number));
                 self.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
-                window.focus(&handle, cx);
                 cx.stop_propagation();
                 cx.notify();
             }
             "enter" => {
-                let Some(item) = at.and_then(|i| rows.get(i)) else {
-                    return;
-                };
+                let item = &rows[at];
                 open_mr(item.repo.clone(), item.mr.number, window, cx);
                 cx.stop_propagation();
             }
@@ -598,23 +619,18 @@ impl MrList {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let t = theme(cx);
         let scope = Workspace::get(cx).scope().clone();
         self.jira.sync(&scope, cx);
-        let focused_key = window
-            .last_input_was_keyboard()
-            .then(|| {
-                self.row_focus
-                    .iter()
-                    .find(|(_, (handle, _, _))| handle.is_focused(window))
-                    .map(|(k, _)| k.clone())
-            })
-            .flatten();
-        let explanation = focused_key.and_then(|(fr, fn_)| {
-            rows.iter()
-                .find(|row| row.repo == fr && row.mr.number == fn_)
-                .map(|row| pipeline_explanation(row.mr.pipeline.as_ref()))
-        });
+        let (focused_key, explanation) =
+            if self.focus.is_focused(window) && window.last_input_was_keyboard() {
+                let row = rows.get(self.focused_index(&rows));
+                (
+                    row.map(|row| (row.repo.clone(), row.mr.number)),
+                    row.map(|row| pipeline_explanation(row.mr.pipeline.as_ref())),
+                )
+            } else {
+                (None, None)
+            };
         let count = rows.len();
         let list = uniform_list(
             "mrs.rows",
@@ -623,9 +639,10 @@ impl MrList {
                 range
                     .filter_map(|ix| {
                         let item = rows.get(ix)?;
-                        let handle =
-                            this.focus_for((item.repo.clone(), item.mr.number), window, cx);
                         let is_shown = shown
+                            .as_ref()
+                            .is_some_and(|(r, n)| r == &item.repo && *n == item.mr.number);
+                        let is_focused = focused_key
                             .as_ref()
                             .is_some_and(|(r, n)| r == &item.repo && *n == item.mr.number);
                         let jira_chip = this
@@ -651,8 +668,7 @@ impl MrList {
                             item.row_id.clone(),
                             &item.mr,
                             jira_chip,
-                            is_shown,
-                            &handle,
+                            (is_shown, is_focused),
                             cx,
                         );
                         Some(div().w_full().pb(ui::space::XXS).child(row))
@@ -667,6 +683,10 @@ impl MrList {
         .when(explanation.is_some(), |d| d.pb(theme::forge::mr_footer()))
         .test_support();
         div()
+            .id("mrs.list")
+            .role(Role::List)
+            .aria_label("Merge requests")
+            .track_focus(&self.focus)
             .relative()
             .flex()
             .flex_col()
@@ -674,37 +694,7 @@ impl MrList {
             .min_h_0()
             .on_key_down(cx.listener(Self::on_key))
             .child(list)
-            .when_some(explanation, |d, text| {
-                d.child(
-                    div()
-                        .id("mrs.footer")
-                        .test_support()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        .flex()
-                        .items_center()
-                        .h(theme::forge::mr_footer())
-                        .px(ui::space::MD)
-                        .bg(t.panel_bg)
-                        .border_t_1()
-                        .border_color(t.line)
-                        .min_w_0()
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .id("pipeline.explanation")
-                                .test_support()
-                                .aria_label(text)
-                                .min_w_0()
-                                .truncate()
-                                .text_size(text::small())
-                                .text_color(t.muted)
-                                .child(text),
-                        ),
-                )
-            })
+            .when_some(explanation, |d, text| d.child(mr_footer(text, cx)))
             .into_any_element()
     }
 }
