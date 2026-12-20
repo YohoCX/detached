@@ -1,15 +1,51 @@
-//! Keystrokes to the bytes an xterm sends.
+//! Keystrokes to the bytes an xterm or Kitty keyboard protocol consumer expects.
+
+use std::fmt::Write as _;
 
 use gpui_kit::Keystroke;
 
 use super::ghostty::Mode;
 
+pub const KITTY_DISAMBIGUATE: u8 = 1 << 0;
+pub const KITTY_REPORT_EVENTS: u8 = 1 << 1;
+pub const KITTY_REPORT_ALTERNATES: u8 = 1 << 2;
+pub const KITTY_REPORT_ALL: u8 = 1 << 3;
+pub const KITTY_REPORT_ASSOCIATED: u8 = 1 << 4;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EventKind {
+    Press,
+    Release,
+}
+
 /// None for keys a terminal has no bytes for (Cmd chords, lone modifiers).
 pub fn bytes(k: &Keystroke, mode: Mode) -> Option<Vec<u8>> {
-    let m = &k.modifiers;
-    if m.platform {
+    encode(k, mode, EventKind::Press)
+}
+
+/// Key-release bytes when the program asked for Kitty event reporting.
+pub(super) fn release_bytes(k: &Keystroke, mode: Mode) -> Option<Vec<u8>> {
+    if mode.kitty_flags & KITTY_REPORT_EVENTS == 0 {
         return None;
     }
+    encode(k, mode, EventKind::Release)
+}
+
+fn encode(k: &Keystroke, mode: Mode, ev: EventKind) -> Option<Vec<u8>> {
+    if k.modifiers.platform {
+        return None;
+    }
+    if mode.kitty_flags != 0 {
+        return encode_kitty(k, mode, ev);
+    }
+    if ev == EventKind::Release {
+        return None;
+    }
+    encode_legacy(k, mode)
+}
+
+fn encode_legacy(k: &Keystroke, mode: Mode) -> Option<Vec<u8>> {
+    let m = &k.modifiers;
     // xterm's modifier parameter: 1 + Shift 1, Alt 2, Ctrl 4.
     let p = 1 + m.shift as u8 + 2 * m.alt as u8 + 4 * m.control as u8;
     let app = mode.app_cursor;
@@ -47,29 +83,340 @@ pub fn bytes(k: &Keystroke, mode: Mode) -> Option<Vec<u8>> {
         "delete" => tilde(3),
         "pageup" => tilde(5),
         "pagedown" => tilde(6),
-        f if f.len() > 1 && f.starts_with('f') => {
-            let n: u8 = f[1..].parse().ok()?;
-            const CODES: [u8; 8] = [15, 17, 18, 19, 20, 21, 23, 24];
-            tilde(*CODES.get(usize::from(n.checked_sub(5)?))?)
-        }
-        key if m.control => {
-            let c = key.chars().next().filter(|_| key.chars().count() == 1)?;
-            let b = match c.to_ascii_lowercase() {
-                c @ 'a'..='z' => c as u8 & 0x1f,
-                '@' | '2' => 0,
-                '[' | '3' => 0x1b,
-                '\\' | '4' => 0x1c,
-                ']' | '5' => 0x1d,
-                '^' | '6' => 0x1e,
-                '_' | '-' | '/' | '7' => 0x1f,
-                '8' => 0x7f,
-                _ => return None,
-            };
-            alt(&[b])
-        }
+        f if f.len() > 1 && f.starts_with('f') => tilde(fkey_tilde(f)?),
+        key if m.control => alt(&[ctrl_byte(physical_ctrl(key)?)?]),
         // Option composes characters on macOS, as in Terminal.app; Alt is Meta elsewhere.
         _ if m.alt && !cfg!(target_os = "macos") => alt(k.key.as_bytes()),
         _ => k.key_char.as_ref()?.as_bytes().to_vec(),
+    })
+}
+
+fn encode_kitty(k: &Keystroke, mode: Mode, ev: EventKind) -> Option<Vec<u8>> {
+    let m = &k.modifiers;
+    let flags = mode.kitty_flags;
+    let disambiguate = flags & KITTY_DISAMBIGUATE != 0;
+    let report_events = flags & KITTY_REPORT_EVENTS != 0;
+    let report_all = flags & KITTY_REPORT_ALL != 0;
+    let mods = 1 + m.shift as u8 + 2 * m.alt as u8 + 4 * m.control as u8;
+    let has_mods = mods > 1;
+    let release = ev == EventKind::Release;
+    let mod_param = || {
+        if release && report_events {
+            format!("{mods}:3")
+        } else {
+            mods.to_string()
+        }
+    };
+    let letter = |c: char, ss3: bool| -> Option<Vec<u8>> {
+        if !has_mods && !(release && report_events) {
+            if release {
+                return None;
+            }
+            return Some(if ss3 && !report_all {
+                format!("\x1bO{c}").into_bytes()
+            } else {
+                format!("\x1b[{c}").into_bytes()
+            });
+        }
+        Some(format!("\x1b[1;{}{c}", mod_param()).into_bytes())
+    };
+    let tilde = |n: u8| -> Option<Vec<u8>> {
+        if !has_mods && !(release && report_events) {
+            if release {
+                return None;
+            }
+            return Some(format!("\x1b[{n}~").into_bytes());
+        }
+        Some(format!("\x1b[{n};{}~", mod_param()).into_bytes())
+    };
+    match k.key.as_str() {
+        "escape" if disambiguate || report_all => Some(csi_u(27, None, mods, release, flags, None)),
+        "escape" => (!release).then(|| b"\x1b".to_vec()),
+        "enter" | "tab" | "backspace" => {
+            let (code, legacy): (u32, &[u8]) = match k.key.as_str() {
+                "enter" => (13, b"\r"),
+                "tab" => (9, b"\t"),
+                _ => (127, b"\x7f"),
+            };
+            if report_all || (disambiguate && has_mods) {
+                Some(csi_u(code, None, mods, release, flags, None))
+            } else if release {
+                None
+            } else if k.key == "tab" && m.shift {
+                Some(b"\x1b[Z".to_vec())
+            } else {
+                Some(legacy.to_vec())
+            }
+        }
+        "up" => letter('A', mode.app_cursor),
+        "down" => letter('B', mode.app_cursor),
+        "right" => letter('C', mode.app_cursor),
+        "left" => letter('D', mode.app_cursor),
+        "home" => letter('H', mode.app_cursor),
+        "end" => letter('F', mode.app_cursor),
+        "f1" => letter('P', !disambiguate && !report_all),
+        "f2" => letter('Q', !disambiguate && !report_all),
+        // F3 uses CSI 13~ in Kitty disambiguate mode to avoid colliding with CPR (CSI row;col R).
+        "f3" if disambiguate || report_all || has_mods || release => tilde(13),
+        "f3" => letter('R', true),
+        "f4" => letter('S', !disambiguate && !report_all),
+        "insert" => tilde(2),
+        "delete" => tilde(3),
+        "pageup" => tilde(5),
+        "pagedown" => tilde(6),
+        f if f.len() > 1 && f.starts_with('f') => tilde(fkey_tilde(f)?),
+        "space" => encode_kitty_space(m, mods, release, flags),
+        "shift" | "control" | "alt" => {
+            if !report_all {
+                return None;
+            }
+            let code = match k.key.as_str() {
+                "shift" => 57441,
+                "control" => 57442,
+                _ => 57443,
+            };
+            Some(csi_u(code, None, mods, release, flags, None))
+        }
+        _ => encode_kitty_char(k, mods, release, flags),
+    }
+}
+
+fn encode_kitty_space(
+    m: &gpui_kit::Modifiers,
+    mods: u8,
+    release: bool,
+    flags: u8,
+) -> Option<Vec<u8>> {
+    let disambiguate = flags & KITTY_DISAMBIGUATE != 0;
+    let report_all = flags & KITTY_REPORT_ALL != 0;
+    if report_all || (disambiguate && (m.control || m.alt)) {
+        let assoc = (!m.control && !m.alt).then_some(" ");
+        Some(csi_u(32, None, mods, release, flags, assoc))
+    } else if release {
+        None
+    } else if m.control {
+        Some(b"\0".to_vec())
+    } else {
+        Some(b" ".to_vec())
+    }
+}
+
+fn encode_kitty_char(k: &Keystroke, mods: u8, release: bool, flags: u8) -> Option<Vec<u8>> {
+    let m = &k.modifiers;
+    let disambiguate = flags & KITTY_DISAMBIGUATE != 0;
+    let report_all = flags & KITTY_REPORT_ALL != 0;
+    if m.control {
+        let base = physical_ctrl(&k.key)?;
+        if disambiguate || report_all {
+            let shifted = m.shift.then(|| us_shifted(base)).flatten().map(u32::from);
+            return Some(csi_u(base as u32, shifted, mods, release, flags, None));
+        }
+        if release {
+            return None;
+        }
+        let b = ctrl_byte(base)?;
+        return Some([&b"\x1b"[..m.alt as usize], &[b]].concat());
+    }
+    if m.alt {
+        let base = single_char(&k.key)
+            .map(|c| c.to_lowercase().next().unwrap_or(c))
+            .or_else(|| {
+                k.key_char
+                    .as_deref()
+                    .and_then(single_char)
+                    .map(|c| c.to_lowercase().next().unwrap_or(c))
+            })?;
+        if disambiguate || report_all {
+            let shifted = m.shift.then(|| us_shifted(base)).flatten().map(u32::from);
+            return Some(csi_u(base as u32, shifted, mods, release, flags, None));
+        }
+        if release {
+            return None;
+        }
+        if !cfg!(target_os = "macos") {
+            return Some([&b"\x1b"[..], k.key.as_bytes()].concat());
+        }
+        return Some(k.key_char.as_ref()?.as_bytes().to_vec());
+    }
+    if report_all {
+        let text = k
+            .key_char
+            .as_deref()
+            .or_else(|| single_char(&k.key).map(|_| k.key.as_str()));
+        let (base, shifted) = printable_codepoints(k, text)?;
+        return Some(csi_u(base, shifted, mods, release, flags, text));
+    }
+    if release {
+        return None;
+    }
+    Some(k.key_char.as_ref()?.as_bytes().to_vec())
+}
+
+fn printable_codepoints(k: &Keystroke, text: Option<&str>) -> Option<(u32, Option<u32>)> {
+    if let Some(ch) = text.and_then(single_char) {
+        if k.modifiers.shift
+            && let Some(key_ch) = single_char(&k.key)
+            && key_ch.is_ascii()
+            && us_shifted(key_ch) == Some(ch)
+        {
+            return Some((key_ch as u32, Some(ch as u32)));
+        }
+        let base = ch.to_lowercase().next().unwrap_or(ch);
+        let shifted = (ch != base).then_some(ch as u32);
+        return Some((base as u32, shifted));
+    }
+    let key_ch = single_char(&k.key)?;
+    let base = key_ch.to_lowercase().next().unwrap_or(key_ch);
+    let shifted = k
+        .modifiers
+        .shift
+        .then(|| us_shifted(base))
+        .flatten()
+        .map(u32::from);
+    Some((base as u32, shifted))
+}
+
+fn csi_u(
+    code: u32,
+    shifted: Option<u32>,
+    mods: u8,
+    release: bool,
+    flags: u8,
+    assoc: Option<&str>,
+) -> Vec<u8> {
+    let mut out = format!("\x1b[{code}");
+    if flags & KITTY_REPORT_ALTERNATES != 0
+        && let Some(s) = shifted.filter(|&s| s != code)
+    {
+        let _ = write!(out, ":{s}");
+    }
+    let show_event = release && flags & KITTY_REPORT_EVENTS != 0;
+    let assoc = (flags & KITTY_REPORT_ASSOCIATED != 0 && !release)
+        .then_some(assoc)
+        .flatten()
+        .filter(|s| !s.is_empty());
+    if mods > 1 || show_event || assoc.is_some() {
+        out.push(';');
+        if mods > 1 || show_event {
+            let _ = write!(out, "{mods}");
+            if show_event {
+                out.push_str(":3");
+            }
+        }
+        if let Some(text) = assoc {
+            out.push(';');
+            for (i, ch) in text.chars().enumerate() {
+                if i > 0 {
+                    out.push(':');
+                }
+                let _ = write!(out, "{}", ch as u32);
+            }
+        }
+    }
+    out.push('u');
+    out.into_bytes()
+}
+
+fn fkey_tilde(f: &str) -> Option<u8> {
+    let n: u8 = f[1..].parse().ok()?;
+    const CODES: [u8; 8] = [15, 17, 18, 19, 20, 21, 23, 24];
+    CODES.get(usize::from(n.checked_sub(5)?)).copied()
+}
+
+fn single_char(s: &str) -> Option<char> {
+    let mut chars = s.chars();
+    let ch = chars.next()?;
+    chars.next().is_none().then_some(ch)
+}
+
+fn ctrl_byte(c: char) -> Option<u8> {
+    Some(match c.to_ascii_lowercase() {
+        c @ 'a'..='z' => c as u8 & 0x1f,
+        '@' | '2' => 0,
+        '[' | '3' => 0x1b,
+        '\\' | '4' => 0x1c,
+        ']' | '5' => 0x1d,
+        '^' | '6' => 0x1e,
+        '_' | '-' | '/' | '7' => 0x1f,
+        '8' => 0x7f,
+        _ => return None,
+    })
+}
+
+/// Maps a Ctrl key to its physical US ANSI character so non-Latin layouts (e.g. Ctrl-т) send Ctrl-n.
+fn physical_ctrl(key: &str) -> Option<char> {
+    let c = single_char(key)?;
+    if c.is_ascii() {
+        return Some(c.to_ascii_lowercase());
+    }
+    non_latin_to_us(c)
+}
+
+fn non_latin_to_us(c: char) -> Option<char> {
+    let c = c.to_lowercase().next()?;
+    Some(match c {
+        'ё' | 'ґ' => '`',
+        'й' => 'q',
+        'ц' | 'ς' => 'w',
+        'у' | 'ε' | 'ק' => 'e',
+        'к' | 'ρ' | 'ר' => 'r',
+        'е' | 'τ' | 'א' => 't',
+        'н' | 'υ' | 'ט' => 'y',
+        'г' | 'θ' | 'ו' => 'u',
+        'ш' | 'ι' | 'ן' => 'i',
+        'щ' | 'ў' | 'ο' | 'ם' => 'o',
+        'з' | 'π' | 'פ' => 'p',
+        'х' => '[',
+        'ъ' | 'ї' => ']',
+        'ф' | 'α' | 'ש' => 'a',
+        'ы' | 'і' | 'σ' | 'ד' => 's',
+        'в' | 'δ' | 'ג' => 'd',
+        'а' | 'φ' | 'כ' => 'f',
+        'п' | 'γ' | 'ע' => 'g',
+        'р' | 'η' | 'י' => 'h',
+        'о' | 'ξ' | 'ח' => 'j',
+        'л' | 'κ' | 'ל' => 'k',
+        'д' | 'λ' | 'ך' => 'l',
+        'ж' | 'ף' => ';',
+        'э' | 'є' => '\'',
+        'я' | 'ζ' | 'ז' => 'z',
+        'ч' | 'χ' | 'ס' => 'x',
+        'с' | 'ψ' | 'ב' => 'c',
+        'м' | 'ω' | 'ה' => 'v',
+        'и' | 'β' | 'נ' => 'b',
+        'т' | 'ν' | 'מ' => 'n',
+        'ь' | 'μ' | 'צ' => 'm',
+        'б' | 'ת' => ',',
+        'ю' | 'ץ' => '.',
+        _ => return None,
+    })
+}
+
+fn us_shifted(c: char) -> Option<char> {
+    Some(match c {
+        'a'..='z' => c.to_ascii_uppercase(),
+        '`' => '~',
+        '1' => '!',
+        '2' => '@',
+        '3' => '#',
+        '4' => '$',
+        '5' => '%',
+        '6' => '^',
+        '7' => '&',
+        '8' => '*',
+        '9' => '(',
+        '0' => ')',
+        '-' => '_',
+        '=' => '+',
+        '[' => '{',
+        ']' => '}',
+        '\\' => '|',
+        ';' => ':',
+        '\'' => '"',
+        ',' => '<',
+        '.' => '>',
+        '/' => '?',
+        _ => return None,
     })
 }
 
@@ -87,6 +434,8 @@ pub fn paste(text: &str, mode: Mode) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::Modifiers;
+
     use super::*;
 
     fn key(s: &'static str) -> Vec<u8> {
@@ -103,6 +452,13 @@ mod tests {
             });
         }
         bytes(&k, mode).unwrap_or_default()
+    }
+
+    fn kitty(flags: u8) -> Mode {
+        Mode {
+            kitty_flags: flags,
+            ..Mode::default()
+        }
     }
 
     #[test]
@@ -123,6 +479,122 @@ mod tests {
         assert_eq!(key("ctrl-["), [0x1b]);
         assert_eq!(key("ctrl-space"), [0]);
         assert_eq!(key("ctrl-alt-c"), b"\x1b\x03");
+    }
+
+    #[test]
+    fn cyrillic_ctrl_sends_physical_us_key_in_legacy_and_kitty() {
+        let ctrl = Modifiers::control();
+        let ctrl_t = Keystroke {
+            modifiers: ctrl,
+            key: "т".into(),
+            key_char: Some("т".into()),
+        };
+        assert_eq!(bytes(&ctrl_t, Mode::default()), Some(vec![0x0e]));
+        assert_eq!(
+            bytes(&ctrl_t, kitty(KITTY_DISAMBIGUATE)),
+            Some(b"\x1b[110;5u".to_vec())
+        );
+
+        // GPUI's non-Latin mapping may put Latin in `key` and Cyrillic in `key_char`.
+        let mapped = Keystroke {
+            modifiers: ctrl,
+            key: "n".into(),
+            key_char: Some("т".into()),
+        };
+        assert_eq!(bytes(&mapped, Mode::default()), Some(vec![0x0e]));
+        assert_eq!(
+            bytes(&mapped, kitty(KITTY_DISAMBIGUATE)),
+            Some(b"\x1b[110;5u".to_vec())
+        );
+
+        let ctrl_c = Keystroke {
+            modifiers: ctrl,
+            key: "с".into(),
+            key_char: None,
+        };
+        assert_eq!(bytes(&ctrl_c, Mode::default()), Some(vec![0x03]));
+
+        let ctrl_bracket = Keystroke {
+            modifiers: ctrl,
+            key: "х".into(),
+            key_char: None,
+        };
+        assert_eq!(bytes(&ctrl_bracket, Mode::default()), Some(vec![0x1b]));
+        assert_eq!(
+            bytes(&ctrl_bracket, kitty(KITTY_DISAMBIGUATE)),
+            Some(b"\x1b[91;5u".to_vec())
+        );
+
+        let ctrl_shift_t = Keystroke {
+            modifiers: Modifiers {
+                control: true,
+                shift: true,
+                ..Modifiers::none()
+            },
+            key: "Т".into(),
+            key_char: Some("Т".into()),
+        };
+        assert_eq!(
+            bytes(
+                &ctrl_shift_t,
+                kitty(KITTY_DISAMBIGUATE | KITTY_REPORT_ALTERNATES)
+            ),
+            Some(b"\x1b[110:78;6u".to_vec())
+        );
+    }
+
+    #[test]
+    fn kitty_keyboard_protocol_encodes_flags_when_requested() {
+        let dis = kitty(KITTY_DISAMBIGUATE);
+        assert_eq!(key_in("a", dis), b"a");
+        assert_eq!(key_in("shift-a", dis), b"A");
+        assert_eq!(key_in("enter", dis), b"\r");
+        assert_eq!(key_in("shift-enter", dis), b"\x1b[13;2u");
+        assert_eq!(key_in("ctrl-enter", dis), b"\x1b[13;5u");
+        assert_eq!(key_in("shift-tab", dis), b"\x1b[9;2u");
+        assert_eq!(key_in("escape", dis), b"\x1b[27u");
+        assert_eq!(key_in("ctrl-i", dis), b"\x1b[105;5u");
+        assert_eq!(key_in("ctrl-[", dis), b"\x1b[91;5u");
+        assert_eq!(key_in("alt-a", dis), b"\x1b[97;3u");
+        assert_eq!(key_in("ctrl-space", dis), b"\x1b[32;5u");
+        assert_eq!(key_in("f3", dis), b"\x1b[13~");
+
+        let all_assoc = kitty(KITTY_DISAMBIGUATE | KITTY_REPORT_ALL | KITTY_REPORT_ASSOCIATED);
+        assert_eq!(key_in("a", all_assoc), b"\x1b[97;;97u");
+        assert_eq!(key_in("shift-a", all_assoc), b"\x1b[97;2;65u");
+        assert_eq!(key_in("enter", all_assoc), b"\x1b[13u");
+
+        let events = kitty(KITTY_DISAMBIGUATE | KITTY_REPORT_EVENTS | KITTY_REPORT_ALL);
+        let a = Keystroke::parse("a").unwrap();
+        assert_eq!(release_bytes(&a, dis), None);
+        assert_eq!(release_bytes(&a, events), Some(b"\x1b[97;1:3u".to_vec()));
+        let ctrl_a = Keystroke::parse("ctrl-a").unwrap();
+        assert_eq!(
+            release_bytes(&ctrl_a, kitty(KITTY_DISAMBIGUATE | KITTY_REPORT_EVENTS)),
+            Some(b"\x1b[97;5:3u".to_vec())
+        );
+    }
+
+    #[test]
+    fn kitty_release_events_skip_legacy_encoded_keys() {
+        let dis_ev = kitty(KITTY_DISAMBIGUATE | KITTY_REPORT_EVENTS);
+        for name in ["enter", "tab", "backspace", "space"] {
+            let k = Keystroke::parse(name).unwrap();
+            assert_eq!(release_bytes(&k, dis_ev), None, "{name}");
+        }
+        let shift_enter = Keystroke::parse("shift-enter").unwrap();
+        assert_eq!(
+            release_bytes(&shift_enter, dis_ev),
+            Some(b"\x1b[13;2:3u".to_vec())
+        );
+
+        let ev_only = kitty(KITTY_REPORT_EVENTS);
+        let ctrl_space = Keystroke::parse("ctrl-space").unwrap();
+        assert_eq!(release_bytes(&ctrl_space, ev_only), None);
+        assert_eq!(
+            release_bytes(&ctrl_space, dis_ev),
+            Some(b"\x1b[32;5:3u".to_vec())
+        );
     }
 
     #[test]
@@ -150,6 +622,7 @@ mod tests {
     #[test]
     fn cmd_chords_have_no_bytes() {
         assert_eq!(key("cmd-c"), b"");
+        assert_eq!(key_in("cmd-c", kitty(KITTY_DISAMBIGUATE)), b"");
     }
 
     #[test]

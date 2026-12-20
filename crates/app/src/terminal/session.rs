@@ -32,11 +32,12 @@ pub enum Event {
     /// None resets it to the shell's name.
     Title(Option<String>),
     Clipboard(String),
+    ClipboardRead,
     Wakeup,
 }
 
 /// Columns and rows of the screen.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Grid {
     pub cols: usize,
     pub rows: usize,
@@ -48,7 +49,7 @@ pub struct Exited;
 pub struct Session {
     pub term: Arc<Mutex<Term>>,
     run: Option<Local>,
-    input: Option<Input>,
+    pub(super) input: Option<Input>,
     hosted: Option<Hosted>,
     host_target: Option<(Scope, HostedPty)>,
     pub(super) durable_doc: Option<u64>,
@@ -60,6 +61,9 @@ pub struct Session {
     pub memory: Option<u64>,
     pub focus: FocusHandle,
     pub(super) ime: Composition,
+    pub(super) font_offset: i8,
+    pub(super) focus_click: Option<gpui_kit::MouseButton>,
+    pub(super) resize_hold: super::resize::ResizeHold,
     pub grid: Grid,
     cell: (u16, u16),
     /// Where the rows are drawn and the size of a cell, from the last frame.
@@ -219,6 +223,7 @@ impl Session {
             };
             session.durable_doc =
                 (scope.id().is_local() && pty.id.durable()).then(|| pty.id.as_u64());
+            session.font_offset = super::font::load(session.durable_doc, &session.cwd, cx);
             session.hosted = Some(Hosted::default());
             session.host_target = Some((scope, pty));
             session
@@ -242,6 +247,7 @@ impl Session {
             .as_ref()
             .and_then(Local::processes)
             .map(|s| memory(s, cx));
+        let font_offset = super::font::load(None, &cwd, cx);
         Self {
             term: s.term,
             run,
@@ -263,6 +269,9 @@ impl Session {
             memory: None,
             focus: cx.focus_handle(),
             ime: Composition::default(),
+            font_offset,
+            focus_click: None,
+            resize_hold: super::resize::ResizeHold::default(),
             grid: GRID,
             cell: (0, 0),
             layout: None,
@@ -307,7 +316,10 @@ impl Session {
         }
     }
 
-    pub(super) fn close_hosted(&mut self, cx: &App) {
+    pub(super) fn close_hosted(&mut self, cx: &mut App) {
+        if let Some(id) = self.durable_doc {
+            super::font::forget_durable(id, cx);
+        }
         if let Some((scope, pty)) = self.host_target.take() {
             scope.close_pty(cx, &pty).detach();
         }
@@ -504,6 +516,10 @@ impl Session {
         match e {
             Event::Title(t) => self.title = t,
             Event::Clipboard(s) => cx.write_to_clipboard(ClipboardItem::new_string(s)),
+            Event::ClipboardRead => {
+                self.reply_clipboard(cx);
+                return;
+            }
             Event::Wakeup => {}
         }
         self.redraw_on_frame(cx);

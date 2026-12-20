@@ -174,6 +174,22 @@ pub const ACTIONS: &[Action] = &[
     a("settings.project", "Project Settings…", Group::View),
     a("panel.usage", "Usage", Group::View),
     a("extDoc.attach", "Attach Document to Chat", Group::View),
+    a("terminal.selectAll", "Select All in Terminal", Group::View),
+    a(
+        "terminal.fontIncrease",
+        "Increase Terminal Font Size",
+        Group::View,
+    ),
+    a(
+        "terminal.fontDecrease",
+        "Decrease Terminal Font Size",
+        Group::View,
+    ),
+    a(
+        "terminal.fontReset",
+        "Reset Terminal Font Size",
+        Group::View,
+    ),
 ];
 
 pub fn find(id: &str) -> Option<&'static Action> {

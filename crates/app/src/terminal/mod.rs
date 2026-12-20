@@ -1,8 +1,11 @@
 //! Shells in live session tabs.
 
+mod font;
 mod ghostty;
 mod ime;
+mod input;
 mod keys;
+mod resize;
 mod session;
 mod view;
 
@@ -49,7 +52,6 @@ fn track_plugin(session: &Entity<Session>, cx: &mut App) {
 
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, DocKind};
-use crate::keymap;
 use kernel::calls::{HostedPty, Machine, Scope, ScopeId, WriteOutcome};
 use kernel::doc::Doc;
 use kernel::pty::Ptys;
@@ -60,11 +62,11 @@ use ui::{self, radius, space, text, theme};
 #[derive(Default)]
 pub struct Terminals {
     pub docked: Vec<Entity<Session>>,
-    plugins: Vec<WeakEntity<Session>>,
+    pub(super) plugins: Vec<WeakEntity<Session>>,
     subscriptions: HashMap<EntityId, Subscription>,
 }
 
-struct Global_(Entity<Terminals>);
+pub(super) struct Global_(pub(super) Entity<Terminals>);
 
 impl Global for Global_ {}
 
@@ -75,7 +77,7 @@ impl Terminals {
         }
         let this = cx.new(|_| Terminals::default());
         cx.set_global(Global_(this.clone()));
-        intercept(cx);
+        input::intercept(cx);
         this
     }
 
@@ -501,7 +503,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     })
     .detach();
     dock::register_doc(cx, "terminal", TerminalDocs);
-    vec![
+    let mut regs = vec![
         actions::register(cx, "panel.terminal", "Terminal", Group::View, open_default),
         actions::register(
             cx,
@@ -510,7 +512,9 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             Group::View,
             open_local,
         ),
-    ]
+    ];
+    regs.extend(input::register_actions(cx));
+    regs
 }
 
 /// A shell in a tab of its own.
@@ -693,85 +697,7 @@ pub(super) fn memory_mb(bytes: u64) -> Option<u64> {
 }
 
 pub(crate) fn is_focused(window: &Window, cx: &App) -> bool {
-    let Some(g) = cx.try_global::<Global_>() else {
-        return false;
-    };
-    let t = g.0.read(cx);
-    t.docked
-        .iter()
-        .cloned()
-        .chain(t.plugins.iter().filter_map(WeakEntity::upgrade))
-        .any(|s| s.read(cx).focus.is_focused(window))
-}
-
-/// Every keystroke into a focused terminal goes to its shell before the app's bindings see it.
-fn intercept(cx: &mut App) {
-    let mac = cfg!(target_os = "macos");
-    cx.intercept_keystrokes(move |e, window, cx| {
-        if !e.context_stack.iter().any(|c| c.contains(view::CONTEXT)) {
-            return;
-        }
-        if window.pending_input_keystrokes().is_some() {
-            return;
-        }
-        let Some(g) = cx.try_global::<Global_>() else {
-            return;
-        };
-        let t = g.0.read(cx);
-        let focused = t
-            .docked
-            .iter()
-            .cloned()
-            .chain(t.plugins.iter().filter_map(WeakEntity::upgrade))
-            .find(|s| s.read(cx).focus.is_focused(window));
-        let Some(session) = focused else {
-            return;
-        };
-        let k = &e.keystroke;
-        match keymap::terminal_key(k, cx) {
-            keymap::TerminalKey::Pass => return,
-            keymap::TerminalKey::Dispatch(id) => {
-                keymap::DoubleShift::reset(cx);
-                cx.stop_propagation();
-                let window = window.window_handle();
-                cx.defer(move |cx| {
-                    window
-                        .update(cx, |_, window, cx| actions::dispatch(window, cx, id))
-                        .ok();
-                });
-                return;
-            }
-            keymap::TerminalKey::Shell => {}
-        }
-        let m = &k.modifiers;
-        let clip = if mac {
-            m.platform && !m.control && !m.alt && !m.shift
-        } else {
-            m.control && m.shift && !m.alt && !m.platform
-        };
-        // Cmd chords the app does not bind belong to the system: Cmd+Q, Cmd+H.
-        if mac
-            && m.platform
-            && keymap::action_of(k, cx).is_none()
-            && !(clip && matches!(k.key.as_str(), "c" | "v"))
-        {
-            return;
-        }
-        keymap::DoubleShift::reset(cx);
-        cx.stop_propagation();
-        session.update(cx, |s, cx| match k.key.as_str() {
-            "c" if clip => {
-                s.copy(cx);
-            }
-            "v" if clip => s.paste(cx),
-            _ => {
-                if let Some(bytes) = keys::bytes(k, s.mode()) {
-                    s.input(bytes, cx);
-                }
-            }
-        });
-    })
-    .detach();
+    input::focused_session(window, cx).is_some()
 }
 
 #[cfg(test)]

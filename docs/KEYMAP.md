@@ -160,6 +160,10 @@ scrolling or a focus change dismisses the labels.
 | `settings.project` | Project Settings… | — | 0.9.4 | Settings |
 | `panel.usage` | Usage report | Cmd+Shift+Space Q | 0.9.4 | Usage |
 | `extDoc.attach` | Attach external document to chat | — | 0.9.4 | plugins |
+| `terminal.selectAll` | Select all in the focused terminal | — | 0.10.0 | V7 |
+| `terminal.fontIncrease` | Increase font size in the focused terminal | — | 0.10.0 | V7 |
+| `terminal.fontDecrease` | Decrease font size in the focused terminal | — | 0.10.0 | V7 |
+| `terminal.fontReset` | Reset font size in the focused terminal | — | 0.10.0 | V7 |
 
 Chords are bound in the window's context, so a focused text field or editor keeps its own binding of
 a chord: Cmd+[ and Cmd+] (outdent, indent) in an editable multi-line field, and on macOS Cmd+Shift+F
@@ -167,12 +171,14 @@ a chord: Cmd+[ and Cmd+] (outdent, indent) in an editable multi-line field, and 
 while Cmd+F (its search) and Cmd+C stay its own. The `review.*` single keys work only in Review, the `jira.board.*` keys work only on the Jira board, and
 N / P for `diff.next` / `diff.prev` work only in a diff, outside text fields.
 
-On macOS, a focused terminal passes every app-bound Cmd chord (except Cmd+C and Cmd+V), Ctrl+Tab,
-Alt+Tab/Alt+Shift+Tab, Double Shift and the leader to the app. On Linux and Windows, it passes
-app-bound Ctrl+Shift chords (except C, V and U), Ctrl+digit, Ctrl+Tab, Ctrl+PgUp/PgDn (± Shift),
-Ctrl+, = − 0, Double Shift, the leader, and Ctrl+Shift+X for any plain Ctrl+X action without its own
-Ctrl+Shift binding; `keymap.json`'s `"terminal": {"shell": [...], "app": [...]}` moves actions
-either way (`"*"` in `shell` keeps only the leader).
+On macOS, a focused terminal passes every app-bound Cmd chord (except Cmd+C and Cmd+V; unbound Cmd+A
+selects all), Ctrl+Tab, Alt+Tab/Alt+Shift+Tab, Double Shift and the leader to the app. On Linux and
+Windows, it passes app-bound Ctrl+Shift chords (except C, V and U), Ctrl+digit, Ctrl+Tab,
+Ctrl+PgUp/PgDn (± Shift), `Ctrl+,`, Double Shift, the leader, and Ctrl+Shift+X for any plain Ctrl+X
+action without its own Ctrl+Shift binding. On all platforms, Mod+=, Mod+- and Mod+0 (`text.increase`,
+`text.decrease` and `text.reset`) adjust that terminal's font size instead of the global UI text
+size, and `keymap.json`'s `"terminal": {"shell": [...], "app": [...]}` moves actions either way
+(`"*"` in `shell` keeps only the leader).
 
 In a picker (session switcher, Places, Branches, Find Action, Git operations), Mod+1 through Mod+9
 pick the visible rows. Press Tab in the session switcher to hand the query over to Places at the

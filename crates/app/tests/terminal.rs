@@ -1175,3 +1175,148 @@ fn hiding_terminal_pauses_memory_poll(cx: &mut TestAppContext) {
         cx.find("terminal").is_some() && cx.update(|_, cx| term.read(cx).polling_memory())
     });
 }
+
+#[gpui_kit::test]
+fn first_click_on_unfocused_terminal_only_focuses_it(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    run(cx, "echo keep-selection");
+    wait_for_line(cx, "keep-selection");
+
+    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "terminal.selectAll"));
+    settle(cx);
+    let selected =
+        |cx: &mut VisualTestContext| session(cx, |s| s.term.lock().unwrap().selection_to_string());
+    assert!(selected(cx).is_some_and(|t| t.contains("keep-selection")));
+
+    let focus = session(cx, |s| s.focus.clone());
+    cx.update(|w, cx| w.blur(cx));
+    settle(cx);
+    assert!(!cx.update(|w, _| focus.is_focused(w)));
+
+    let (b, cell) = session(cx, |s| s.layout.unwrap());
+    let at = point(b.origin.x + cell.width * 2., b.origin.y + cell.height * 0.5);
+    let drag_end = point(at.x + cell.width * 4., at.y);
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(drag_end, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::none());
+    settle(cx);
+
+    assert!(cx.update(|w, _| focus.is_focused(w)));
+    assert!(
+        selected(cx).is_some_and(|t| t.contains("keep-selection")),
+        "first click must focus without clearing or replacing selection"
+    );
+
+    // Once focused, a plain click clears the selection as usual.
+    cx.simulate_click(at, Modifiers::none());
+    settle(cx);
+    assert!(selected(cx).is_none_or(|t| t.is_empty()));
+}
+
+#[gpui_kit::test]
+fn terminal_font_size_keys_are_per_terminal_and_persist_across_restarts(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    let first = cx.update(|_, cx| Terminals::global(cx).read(cx).docked[0].clone());
+    cx.update(|w, cx| {
+        detached_app::actions::dispatch(w, cx, "pane.splitDown");
+        detached_app::dock::open("terminal", w, cx);
+    });
+    wait_until(cx, |cx| sessions(cx) == 2);
+    let second = cx.update(|_, cx| Terminals::global(cx).read(cx).docked[1].clone());
+
+    let first_focus = cx.update(|_, cx| first.read(cx).focus.clone());
+    cx.update(|w, cx| w.focus(&first_focus, cx));
+    settle(cx);
+    cx.update(|w, cx| w.render_frame(cx));
+    let base_cell_h = cx.update(|_, cx| first.read(cx).layout.unwrap().1.height);
+    let base_text_size = cx.settings(|s| s.text_size());
+
+    cx.press("secondary-=");
+    cx.press("secondary-=");
+    cx.update(|w, cx| w.render_frame(cx));
+    assert_eq!(cx.update(|_, cx| first.read(cx).font_offset()), 2);
+    assert_eq!(cx.update(|_, cx| second.read(cx).font_offset()), 0);
+    assert!(cx.update(|_, cx| first.read(cx).layout.unwrap().1.height) > base_cell_h);
+    assert_eq!(cx.settings(|s| s.text_size()), base_text_size);
+
+    cx.press("secondary--");
+    assert_eq!(cx.update(|_, cx| first.read(cx).font_offset()), 1);
+
+    // Reload ui_state from disk and open a fresh terminal in the same cwd to simulate restart.
+    let dir = cx.sb.state.config_dir.clone();
+    cx.update(|_, cx| {
+        kernel::ui_state::flush(cx);
+        kernel::ui_state::init(&dir, cx);
+    });
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("ui.json")).unwrap()).unwrap();
+    assert!(saved.get("terminal.font").is_some());
+
+    cx.update(|w, cx| detached_app::dock::open("terminal", w, cx));
+    wait_until(cx, |cx| sessions(cx) == 3);
+    let restored = cx.update(|_, cx| Terminals::global(cx).read(cx).docked[2].clone());
+    assert_eq!(cx.update(|_, cx| restored.read(cx).font_offset()), 1);
+
+    let restored_focus = cx.update(|_, cx| restored.read(cx).focus.clone());
+    cx.update(|w, cx| w.focus(&restored_focus, cx));
+    settle(cx);
+    cx.press("secondary-0");
+    assert_eq!(cx.update(|_, cx| restored.read(cx).font_offset()), 0);
+}
+
+#[gpui_kit::test]
+fn ime_composition_blocks_escape_and_cmd_chords(cx: &mut TestAppContext) {
+    use gpui_kit::EntityInputHandler;
+
+    let cx = &mut open(cx);
+    run(cx, "echo ime-ready");
+    wait_for_line(cx, "ime-ready");
+
+    cx.input("echo ime-");
+    let session = cx.update(|_, cx| Terminals::global(cx).read(cx).docked[0].clone());
+    cx.update(|window, cx| {
+        session.update(cx, |s, cx| {
+            s.replace_and_mark_text_in_range(None, "に", None, window, cx);
+            assert_eq!(s.marked_text_range(window, cx), Some(0..1));
+        });
+    });
+
+    cx.press("secondary-k");
+    assert!(cx.find("palette").is_none());
+    cx.update(|window, cx| {
+        session.update(cx, |s, cx| {
+            assert_eq!(
+                s.marked_text_range(window, cx),
+                Some(0..1),
+                "app chord must not clear or leak during IME composition"
+            );
+        });
+    });
+
+    cx.press("escape");
+    cx.update(|window, cx| {
+        session.update(cx, |s, cx| {
+            assert!(s.marked_text_range(window, cx).is_none());
+        });
+    });
+
+    // If Escape leaked \x1b into the shell, the command line would break instead of printing ime-clean.
+    run(cx, "clean");
+    wait_for_line(cx, "ime-clean");
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn osc52_clipboard_read_replies_with_clipboard_contents(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("from-clip".into()));
+    run(
+        cx,
+        concat!(
+            r"stty -echo -icanon min 1 time 0; printf '\033]52;c;?\007'; ",
+            r#"reply=$(dd bs=1 count=20 2>/dev/null); stty echo icanon; "#,
+            r#"test "$reply" = "$(printf '\033]52;c;ZnJvbS1jbGlw\007')" && printf 'osc52-%s\n' ok"#,
+        ),
+    );
+    wait_for_line(cx, "osc52-ok");
+}

@@ -16,6 +16,10 @@ pub(super) struct Composition {
 }
 
 impl Composition {
+    pub(super) fn is_composing(&self) -> bool {
+        !self.text.is_empty()
+    }
+
     fn len(&self) -> usize {
         self.text.encode_utf16().count()
     }
