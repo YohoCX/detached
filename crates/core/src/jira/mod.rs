@@ -10,16 +10,15 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use ureq::http::Request;
 
 use crate::accounts::valid_base_url;
+use crate::base64;
 use crate::error::{Error, Result};
 use crate::forge;
+use crate::hash::Sha256;
 use crate::settings::Settings;
 use crate::state::AppState;
 use crate::types::VerifyResult;
@@ -371,7 +370,7 @@ pub fn api_base(flavor: JiraFlavor, base_url: &str) -> String {
 fn auth_header(flavor: JiraFlavor, email: &str, token: &str) -> String {
     match flavor {
         JiraFlavor::Cloud => {
-            let encoded = STANDARD.encode(format!("{email}:{token}"));
+            let encoded = base64::encode(format!("{email}:{token}").as_bytes());
             format!("Basic {encoded}")
         }
         JiraFlavor::DataCenter => format!("Bearer {token}"),
@@ -1659,7 +1658,7 @@ fn avatar_cache_key(account_id: &str, url: &str) -> String {
     h.update(account_id.as_bytes());
     h.update(b"\0");
     h.update(url.as_bytes());
-    hex::encode(h.finalize())
+    h.finalize_hex()
 }
 
 fn read_cached_avatar(dir: &Path, key: &str) -> Option<JiraAvatar> {

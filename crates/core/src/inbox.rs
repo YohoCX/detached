@@ -111,7 +111,6 @@ impl GitSnapshot {
     }
 
     fn fingerprint(checkout: &Path, path: &str) -> Option<String> {
-        use sha2::{Digest, Sha256};
         use std::io::Read;
         if !crate::git::files::working_file(checkout, path) {
             return None;
@@ -143,7 +142,7 @@ impl GitSnapshot {
             }
             bytes
         };
-        Some(hex::encode(Sha256::digest(bytes)))
+        Some(crate::hash::sha256_hex(bytes))
     }
 }
 

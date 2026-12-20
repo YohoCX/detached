@@ -157,9 +157,8 @@ impl Tabs {
 /// `data/run/detached.sock`, or one named after the data dir in `/tmp/detached-<uid>` when that
 /// path is too long for a Unix socket; on Windows a pipe named after the data dir.
 pub fn socket(data: &Path) -> PathBuf {
-    use sha2::Digest;
-    let hash = sha2::Sha256::digest(data.as_os_str().as_encoded_bytes());
-    let hex: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let hash = crate::hash::sha256(data.as_os_str().as_encoded_bytes());
+    let hex = crate::hash::hex(&hash[..8]);
     #[cfg(unix)]
     {
         let path = data.join("run").join("detached.sock");
@@ -358,17 +357,27 @@ pub fn ask(path: &Path, ask: &Ask) -> Result<Value> {
 }
 
 #[cfg(unix)]
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum ControlError {
-    #[error("{0}")]
     Unavailable(io::Error),
-    #[error("{0}")]
     Temporary(io::Error),
-    #[error("{0}")]
     Refused(String),
-    #[error("The owner did not confirm the request: {0}")]
     Unconfirmed(String),
 }
+
+#[cfg(unix)]
+impl std::fmt::Display for ControlError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unavailable(err) | Self::Temporary(err) => err.fmt(f),
+            Self::Refused(msg) => f.write_str(msg),
+            Self::Unconfirmed(msg) => write!(f, "The owner did not confirm the request: {msg}"),
+        }
+    }
+}
+
+#[cfg(unix)]
+impl std::error::Error for ControlError {}
 
 #[cfg(unix)]
 pub fn control(path: &Path, ask: &Ask) -> std::result::Result<Value, ControlError> {
@@ -430,7 +439,7 @@ fn install_dir(exe_dir: &Path, env: &Env) -> Result<PathBuf> {
         return Ok(exe_dir.to_path_buf());
     }
     let home = env.vars.iter().find(|(k, _)| k == "HOME");
-    let home = home.map(|(_, v)| PathBuf::from(v)).or_else(dirs::home_dir);
+    let home = home.map(|(_, v)| PathBuf::from(v)).or_else(os::home_dir);
     home.map(|home| home.join(".local").join("bin"))
         .ok_or_else(|| Error::Other("No home folder.".into()))
 }
@@ -1178,5 +1187,23 @@ mod tests {
                 bound => return bound.unwrap(),
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn control_error_formats_each_variant() {
+        assert_eq!(
+            ControlError::Unavailable(io::Error::other("gone")).to_string(),
+            "gone"
+        );
+        assert_eq!(
+            ControlError::Temporary(io::Error::other("busy")).to_string(),
+            "busy"
+        );
+        assert_eq!(ControlError::Refused("no".into()).to_string(), "no");
+        assert_eq!(
+            ControlError::Unconfirmed("eof".into()).to_string(),
+            "The owner did not confirm the request: eof"
+        );
     }
 }

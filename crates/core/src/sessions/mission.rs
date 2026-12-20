@@ -6,10 +6,10 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use super::plan_loop::Plan;
 use crate::error::{Error, Result};
+use crate::hash::sha256_hex;
 use crate::host::{Act, WorkAct};
 use crate::state::AppState;
 
@@ -116,7 +116,7 @@ pub fn reserve_launch(
             "Use a requestId of 1–64 letters, digits, hyphens, underscores or periods.".into(),
         ));
     }
-    let fingerprint = hex::encode(Sha256::digest(serde_json::to_vec(action)?));
+    let fingerprint = sha256_hex(serde_json::to_vec(action)?);
     let key = match request {
         Some(id) => format!("{revision}-{}-named-{id}", action.name()),
         None => format!("{revision}-automatic-{fingerprint}"),

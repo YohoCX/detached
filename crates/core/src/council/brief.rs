@@ -299,8 +299,7 @@ pub fn quote(
 
 /// A prompt's hash, as the record keeps it.
 pub fn hash(text: &str) -> String {
-    use sha2::Digest;
-    hex::encode(&sha2::Sha256::digest(text.as_bytes())[..8])
+    crate::hash::hex(&crate::hash::sha256(text)[..8])
 }
 
 /// Fails on a SHA that is not a full object id, so no ref name reaches git as one.

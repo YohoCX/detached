@@ -9,12 +9,11 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use serde_json::Value;
 
 use super::{result, tool, wsl};
 use crate::backend::{Chip, Part, Past, Update};
+use crate::base64;
 use crate::error::{Error, Result};
 
 /// Where the CLI cuts a project folder's name and adds a hash.
@@ -211,7 +210,7 @@ fn listed(bytes: &[u8], cwd: &str) -> Vec<Past> {
             .copied()
             .filter(|c| !c.is_ascii_whitespace())
             .collect();
-        STANDARD.decode(b).unwrap_or_default()
+        base64::decode(b).unwrap_or_default()
     };
     let mut all = vec![];
     while let (Some(id), Some(secs), Some(side), Some(ends)) =

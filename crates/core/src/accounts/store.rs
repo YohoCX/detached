@@ -266,51 +266,259 @@ mod native {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-mod native {
-    #[cfg(not(target_os = "linux"))]
-    use keyring::{Entry, Error as K};
-    #[cfg(target_os = "linux")]
-    use keyring_core::{Entry, Error as K, api::CredentialStoreApi};
+#[cfg(any(target_os = "linux", test))]
+mod linux_format {
+    use std::collections::HashMap;
 
     use super::SERVICE;
     use crate::error::{Error, Result};
 
-    fn fail(e: K) -> Error {
+    pub fn attrs(id: &str) -> HashMap<&str, &str> {
+        HashMap::from([("service", SERVICE), ("username", id)])
+    }
+
+    pub fn label(id: &str) -> String {
+        format!("keyring:{id}@{SERVICE}")
+    }
+
+    pub fn pick_unique<T>(id: &str, mut items: Vec<T>) -> Result<Option<T>> {
+        match items.len() {
+            0 => Ok(None),
+            1 => Ok(items.pop()),
+            n => Err(Error::Other(format!(
+                "Credential store: multiple credentials match {id} ({n})"
+            ))),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod native {
+    use secret_service::EncryptionType;
+    use secret_service::blocking::{Item, SecretService};
+    use zbus::zvariant::OwnedObjectPath;
+
+    use super::linux_format::{attrs, label, pick_unique};
+    use crate::error::{Error, Result};
+
+    const CONTENT_TYPE: &str = "application/octet-stream";
+
+    fn fail(e: impl std::fmt::Display) -> Error {
         Error::Other(format!("Credential store: {e}"))
     }
 
-    #[cfg(target_os = "linux")]
-    fn entry(id: &str) -> Result<Entry> {
-        use zbus_secret_service_keyring_store::Store;
-
-        Store::new()
-            .and_then(|store| store.build(SERVICE, id, None))
-            .map_err(fail)
+    fn connect() -> Result<SecretService<'static>> {
+        SecretService::connect(EncryptionType::Dh).map_err(fail)
     }
 
-    #[cfg(not(target_os = "linux"))]
-    fn entry(id: &str) -> Result<Entry> {
-        Entry::new(SERVICE, id).map_err(fail)
+    fn find_path<'a>(ss: &'a SecretService<'a>, id: &str) -> Result<Option<OwnedObjectPath>> {
+        let found = ss.search_items(attrs(id)).map_err(fail)?;
+        if !found.locked.is_empty() {
+            let locked: Vec<&Item<'_>> = found.locked.iter().collect();
+            ss.unlock_all(&locked).map_err(fail)?;
+        }
+        let paths = found
+            .unlocked
+            .into_iter()
+            .chain(found.locked)
+            .map(|item| item.item_path)
+            .collect();
+        pick_unique(id, paths)
     }
 
     pub fn get(id: &str) -> Result<Option<String>> {
-        match entry(id)?.get_password() {
-            Ok(t) => Ok(Some(t)),
-            Err(K::NoEntry) => Ok(None),
-            Err(e) => Err(fail(e)),
-        }
+        let ss = connect()?;
+        let Some(path) = find_path(&ss, id)? else {
+            return Ok(None);
+        };
+        let bytes = ss
+            .get_item_by_path(path)
+            .map_err(fail)?
+            .get_secret()
+            .map_err(fail)?;
+        String::from_utf8(bytes).map(Some).map_err(fail)
     }
 
     pub fn set(id: &str, token: &str) -> Result<()> {
-        entry(id)?.set_password(token).map_err(fail)
+        let ss = connect()?;
+        if let Some(path) = find_path(&ss, id)? {
+            return ss
+                .get_item_by_path(path)
+                .map_err(fail)?
+                .set_secret(token.as_bytes(), CONTENT_TYPE)
+                .map_err(fail);
+        }
+        let collection = ss.get_default_collection().map_err(fail)?;
+        if collection.is_locked().map_err(fail)? {
+            collection.unlock().map_err(fail)?;
+        }
+        let name = label(id);
+        collection
+            .create_item(&name, attrs(id), token.as_bytes(), true, CONTENT_TYPE)
+            .map(drop)
+            .map_err(fail)
     }
 
     pub fn delete(id: &str) -> Result<()> {
-        match entry(id)?.delete_credential() {
-            Ok(()) | Err(K::NoEntry) => Ok(()),
-            Err(e) => Err(fail(e)),
+        let ss = connect()?;
+        let Some(path) = find_path(&ss, id)? else {
+            return Ok(());
+        };
+        ss.get_item_by_path(path)
+            .map_err(fail)?
+            .delete()
+            .map_err(fail)
+    }
+}
+
+#[cfg(any(windows, test))]
+mod win_format {
+    use super::SERVICE;
+    use crate::error::{Error, Result};
+
+    pub const MAX_BLOB: usize = 2560;
+
+    pub fn target(id: &str) -> String {
+        format!("{id}.{SERVICE}")
+    }
+
+    pub fn encode_secret(token: &str) -> Result<Vec<u8>> {
+        let blob: Vec<u8> = token.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        if blob.len() > MAX_BLOB {
+            return Err(Error::Other(
+                "Credential store: credential exceeds maximum size".into(),
+            ));
         }
+        Ok(blob)
+    }
+
+    pub fn decode_secret(blob: &[u8]) -> Result<String> {
+        if !blob.len().is_multiple_of(2) {
+            return Err(Error::Other(
+                "Credential store: credential has invalid UTF-16 length".into(),
+            ));
+        }
+        let units: Vec<u16> = blob
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16(&units)
+            .map_err(|_| Error::Other("Credential store: credential is not valid UTF-16".into()))
+    }
+}
+
+#[cfg(windows)]
+mod native {
+    use std::ptr::null_mut;
+
+    use windows_sys::Win32::Foundation::{ERROR_NOT_FOUND, FILETIME, GetLastError};
+    use windows_sys::Win32::Security::Credentials::{
+        CRED_MAX_CREDENTIAL_BLOB_SIZE, CRED_PERSIST_ENTERPRISE, CRED_TYPE_GENERIC, CREDENTIALW,
+        CredDeleteW, CredFree, CredReadW, CredWriteW,
+    };
+
+    use super::win_format::{MAX_BLOB, decode_secret, encode_secret, target};
+    use crate::error::{Error, Result};
+
+    const _: () = assert!(MAX_BLOB == CRED_MAX_CREDENTIAL_BLOB_SIZE as usize);
+
+    fn fail(code: u32) -> Error {
+        Error::Other(format!("Credential store: Windows error {code}"))
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain([0]).collect()
+    }
+
+    pub fn get(id: &str) -> Result<Option<String>> {
+        let name = wide(&target(id));
+        let mut ptr: *mut CREDENTIALW = null_mut();
+        if unsafe { CredReadW(name.as_ptr(), CRED_TYPE_GENERIC, 0, &mut ptr) } == 0 {
+            let code = unsafe { GetLastError() };
+            return match code {
+                ERROR_NOT_FOUND => Ok(None),
+                _ => Err(fail(code)),
+            };
+        }
+        let result = unsafe {
+            let blob_ptr = (*ptr).CredentialBlob;
+            let len = (*ptr).CredentialBlobSize as usize;
+            if len == 0 || blob_ptr.is_null() {
+                Ok(Some(String::new()))
+            } else {
+                let blob = std::slice::from_raw_parts_mut(blob_ptr, len);
+                let out = decode_secret(blob).map(Some);
+                blob.fill(0);
+                out
+            }
+        };
+        unsafe { CredFree(ptr.cast()) };
+        result
+    }
+
+    pub fn set(id: &str, token: &str) -> Result<()> {
+        let mut name = wide(&target(id));
+        let mut user = wide(id);
+        let mut blob = encode_secret(token)?;
+        let cred = CREDENTIALW {
+            Flags: 0,
+            Type: CRED_TYPE_GENERIC,
+            TargetName: name.as_mut_ptr(),
+            Comment: null_mut(),
+            LastWritten: FILETIME {
+                dwLowDateTime: 0,
+                dwHighDateTime: 0,
+            },
+            CredentialBlobSize: blob.len() as u32,
+            CredentialBlob: if blob.is_empty() {
+                null_mut()
+            } else {
+                blob.as_mut_ptr()
+            },
+            Persist: CRED_PERSIST_ENTERPRISE,
+            AttributeCount: 0,
+            Attributes: null_mut(),
+            TargetAlias: null_mut(),
+            UserName: user.as_mut_ptr(),
+        };
+        let ok = unsafe { CredWriteW(&cred, 0) };
+        blob.fill(0);
+        if ok == 0 {
+            return Err(fail(unsafe { GetLastError() }));
+        }
+        Ok(())
+    }
+
+    pub fn delete(id: &str) -> Result<()> {
+        let name = wide(&target(id));
+        if unsafe { CredDeleteW(name.as_ptr(), CRED_TYPE_GENERIC, 0) } == 0 {
+            let code = unsafe { GetLastError() };
+            if code != ERROR_NOT_FOUND {
+                return Err(fail(code));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+mod native {
+    use crate::error::{Error, Result};
+
+    fn unavailable() -> Error {
+        Error::Other("Credential store is unavailable.".into())
+    }
+
+    pub fn get(_id: &str) -> Result<Option<String>> {
+        Err(unavailable())
+    }
+
+    pub fn set(_id: &str, _token: &str) -> Result<()> {
+        Err(unavailable())
+    }
+
+    pub fn delete(_id: &str) -> Result<()> {
+        Err(unavailable())
     }
 }
 
@@ -452,5 +660,34 @@ mod tests {
         );
         assert_eq!(one.get("b").unwrap().as_deref(), Some("tb"));
         assert!(one.set(ALL, "x").is_err() && one.delete(ALL).is_err());
+    }
+
+    #[test]
+    fn linux_keyring_schema_and_uniqueness_match_existing_entries() {
+        use super::linux_format::{attrs, label, pick_unique};
+
+        assert_eq!(
+            attrs("acct-1"),
+            HashMap::from([("service", "workbench"), ("username", "acct-1")])
+        );
+        assert_eq!(label("acct-1"), "keyring:acct-1@workbench");
+        assert_eq!(pick_unique::<u8>("acct-1", vec![]).unwrap(), None);
+        assert_eq!(pick_unique("acct-1", vec![7]).unwrap(), Some(7));
+        assert!(pick_unique("acct-1", vec![1, 2]).is_err());
+    }
+
+    #[test]
+    fn windows_credential_format_matches_keyring_utf16le_schema() {
+        use super::win_format::{MAX_BLOB, decode_secret, encode_secret, target};
+
+        assert_eq!(target("acct-1"), "acct-1.workbench");
+        for token in ["", "ghp_secret", "päss🔑"] {
+            let blob = encode_secret(token).unwrap();
+            assert_eq!(decode_secret(&blob).unwrap(), token);
+        }
+        assert_eq!(encode_secret("ab").unwrap(), [b'a', 0, b'b', 0]);
+        assert!(decode_secret(&[0]).is_err());
+        assert!(decode_secret(&[0x00, 0xd8]).is_err());
+        assert!(encode_secret(&"a".repeat(MAX_BLOB / 2 + 1)).is_err());
     }
 }

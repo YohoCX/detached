@@ -5,15 +5,13 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::Mutex;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
-use sha2::{Digest, Sha256};
-
+use crate::base64;
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::remotes::lfs_cred;
 use crate::git::runner::{Kind, Opts, out, run};
 use crate::git::{arg, status};
+use crate::hash::sha256;
 use crate::state::AppState;
 use crate::types::{CompareBase, Content, FileChange, FileDiff, Side, WorkingLineCounts};
 
@@ -326,7 +324,7 @@ pub fn image(
         _ => return Ok(None),
     };
     Ok(image_bytes(state, repo, rev, path)?
-        .map(|bytes| format!("data:{mime};base64,{}", STANDARD.encode(bytes))))
+        .map(|bytes| format!("data:{mime};base64,{}", base64::encode(&bytes))))
 }
 
 pub fn image_bytes(
@@ -454,7 +452,7 @@ pub fn write_text(path: &Path, text: &str) -> Result<String> {
 }
 
 pub fn text_version(text: &str) -> [u8; 32] {
-    Sha256::digest(text.as_bytes()).into()
+    sha256(text)
 }
 
 pub fn save_text_in(

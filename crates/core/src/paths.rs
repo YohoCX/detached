@@ -11,7 +11,7 @@ pub fn config_dir() -> Result<PathBuf> {
     if let Some(dir) = override_dir("DETACHED_CONFIG_DIR")? {
         return Ok(dir);
     }
-    let base = dirs::config_dir().ok_or_else(|| Error::Other("No config directory".into()))?;
+    let base = crate::os::config_dir().ok_or_else(|| Error::Other("No config directory".into()))?;
     Ok(in_base(&base))
 }
 

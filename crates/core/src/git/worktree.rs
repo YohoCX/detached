@@ -11,12 +11,12 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::runner::{DRAIN, Kind, Opts, out, run};
 use crate::git::{arg, locked, pull};
+use crate::hash::sha256_hex;
 use crate::state::{AppState, Cancel};
 use crate::store::{self, RepoStore};
 use crate::types::RepoInfo;
@@ -47,7 +47,7 @@ pub fn root(data: &Path, main: &Path, folder: &Path) -> PathBuf {
     match main.strip_prefix(folder) {
         Ok(rel) if !rel.as_os_str().is_empty() => folder.join("worktrees").join(rel),
         _ => {
-            let hash = hex::encode(Sha256::digest(main.as_os_str().as_encoded_bytes()));
+            let hash = sha256_hex(main.as_os_str().as_encoded_bytes());
             let name = main.file_name().unwrap_or_default().to_string_lossy();
             data.join("worktrees")
                 .join(format!("{name}-{}", &hash[..8]))

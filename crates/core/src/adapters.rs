@@ -14,11 +14,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use chrono::{DateTime, Days, NaiveDate};
 pub use semver::Version;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::backend;
 use crate::env::{Env, which};
 use crate::error::{Error, Result};
+use crate::hash::Sha256;
+use crate::os;
 use crate::proc::{self, probe_output as cli_probe, pty::CommandBuilder};
 use crate::state::{AppState, Cancel};
 use crate::update::{self, Progress};
@@ -682,7 +683,7 @@ fn download(
     if received != artifact.size {
         return wrong("size");
     }
-    if hex::encode(hash.finalize()) != artifact.sha256.to_ascii_lowercase() {
+    if hash.finalize_hex() != artifact.sha256.to_ascii_lowercase() {
         return wrong("sha256");
     }
     Ok(())
@@ -771,7 +772,7 @@ pub fn find_cli(provider: &Provider, setting: Option<&str>, env: &Env) -> Option
         return Some(PathBuf::from(path)).filter(|p| p.is_file());
     }
     let home = env.vars.iter().find(|(k, _)| k == "HOME");
-    let home = home.map(|(_, v)| PathBuf::from(v)).or_else(dirs::home_dir);
+    let home = home.map(|(_, v)| PathBuf::from(v)).or_else(os::home_dir);
     which(provider.cli, &env.path).or_else(|| {
         let local = home?.join(".local/bin").join(cli_file(provider));
         local.is_file().then_some(local)

@@ -4,11 +4,10 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use ring::rand::{SecureRandom, SystemRandom};
 
+use crate::base64;
 use crate::error::{Error, Result};
 use crate::state::AppState;
 
@@ -356,13 +355,13 @@ fn keyring_key(state: &AppState, create: bool) -> Result<Option<Vec<u8>>> {
         .get(KEY)
         .map_err(|_| credentials_unavailable())?
     {
-        Some(k) => STANDARD.decode(k).map_err(|_| failed())?,
+        Some(k) => base64::decode(k).map_err(|_| failed())?,
         None if !create => return Ok(None),
         None => {
             let k = new_key()?;
             state
                 .tokens
-                .set(KEY, &STANDARD.encode(k))
+                .set(KEY, &base64::encode(&k))
                 .map_err(|_| credentials_unavailable())?;
             k.to_vec()
         }
@@ -638,7 +637,7 @@ mod tests {
         let key = sb.state.data_dir.join(HOST_KEY);
         assert!(prepare_host_key(&sb.state).is_err());
         assert!(!key.exists());
-        sb.state.tokens.set(KEY, &STANDARD.encode([0; 32])).unwrap();
+        sb.state.tokens.set(KEY, &base64::encode(&[0; 32])).unwrap();
         assert!(prepare_host_key(&sb.state).is_err());
         assert!(!key.exists());
         sb.state.tokens.delete(KEY).unwrap();

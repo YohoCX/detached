@@ -4,9 +4,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use flate2::{Compression, write::GzEncoder};
-use sha2::{Digest, Sha256};
 
 use super::{Artifact, CLAUDE, CliRule, Entry, target};
+use crate::hash::sha256_hex;
 use crate::update::testutil::{Server, keys};
 
 pub type Signer = Box<dyn Fn(&[u8]) -> String>;
@@ -86,7 +86,7 @@ impl Fixture {
         let artifact = Artifact {
             url: format!("{}{path}", self.server.base),
             size: bytes.len() as u64,
-            sha256: hex::encode(Sha256::digest(&bytes)),
+            sha256: sha256_hex(&bytes),
         };
         self.server.put(&path, bytes);
         Entry {

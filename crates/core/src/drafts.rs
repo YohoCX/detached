@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::error::Result;
+use crate::hash::sha256_hex;
 use crate::os;
 
 static DRAFTS: Mutex<()> = Mutex::new(());
@@ -83,7 +83,7 @@ fn read(file: &Path) -> Option<Draft> {
 }
 
 fn slot(data_dir: &Path, key: &str) -> PathBuf {
-    let key = hex::encode(Sha256::digest(key.as_bytes()));
+    let key = sha256_hex(key);
     data_dir.join("drafts").join(format!("{key}.json"))
 }
 

@@ -5,11 +5,15 @@ use std::process::Command;
 
 use crate::error::Result;
 
+mod dirs;
+mod open;
 pub mod ports;
 mod process;
 mod sleep;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod terminal_session;
+pub use dirs::{cache_dir, config_dir, data_dir, data_local_dir, home_dir};
+pub use open::open_path;
 pub use process::{ProcessSampler, ProcessSnapshot, ProcessTree, ProcessUsage};
 pub use sleep::{IdleSleepInhibitor, KeepAwake};
 
@@ -114,14 +118,27 @@ pub fn utc(t: i64) -> libc::tm {
     }
 }
 
+#[cfg(any(windows, test))]
+fn strip_verbatim_drive(path: &Path) -> &Path {
+    if let Some(s) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\"))
+        && let [drive, b':', ..] = s.as_bytes()
+        && drive.is_ascii_alphabetic()
+    {
+        Path::new(s)
+    } else {
+        path
+    }
+}
+
 /// `p` real, and on Windows without the `\\?\` that `canonicalize` adds to a drive path.
 pub fn canonical(p: &Path) -> std::io::Result<PathBuf> {
     let p = p.canonicalize()?;
     #[cfg(windows)]
-    if let Some(s) = p.to_str().and_then(|s| s.strip_prefix(r"\\?\"))
-        && s.as_bytes().get(1) == Some(&b':')
     {
-        return Ok(PathBuf::from(s));
+        let stripped = strip_verbatim_drive(&p);
+        if stripped.as_os_str() != p.as_os_str() {
+            return Ok(stripped.to_path_buf());
+        }
     }
     Ok(p)
 }
@@ -148,12 +165,6 @@ pub fn sync_dir(dir: &Path) -> std::io::Result<()> {
         true => std::fs::File::open(dir)?.sync_all(),
         false => Ok(()),
     }
-}
-
-/// Opens a file or folder with the system's default app (Finder, Explorer, the file manager).
-pub fn open_path(path: &Path) -> Result<()> {
-    path.metadata()?;
-    Ok(open::that_detached(path)?)
 }
 
 #[cfg(any(target_os = "linux", all(test, unix)))]
@@ -257,7 +268,7 @@ pub fn host_name() -> Option<String> {
         .ok()
         .filter(|s| !s.trim().is_empty());
     #[cfg(unix)]
-    let name = name.or_else(|| nix::unistd::gethostname().ok()?.into_string().ok());
+    let name = name.or_else(sys_hostname);
     let name = name?;
     let name = name.trim();
     let name = name.strip_suffix(".local").unwrap_or(name);
@@ -265,13 +276,62 @@ pub fn host_name() -> Option<String> {
 }
 
 #[cfg(unix)]
-pub fn login_shell() -> String {
-    use nix::unistd::{AccessFlags, Uid, User, access};
+fn sys_hostname() -> Option<String> {
+    let mut buf = [0 as libc::c_char; 256];
+    if unsafe { libc::gethostname(buf.as_mut_ptr(), buf.len()) } != 0 {
+        return None;
+    }
+    buf[buf.len() - 1] = 0;
+    unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }
+        .to_str()
+        .ok()
+        .map(str::to_owned)
+}
 
-    let executable = |shell: String| {
-        let path = Path::new(&shell);
-        (path.is_file() && access(path, AccessFlags::X_OK).is_ok()).then_some(shell)
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+
+    let Ok(cpath) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
     };
+    path.is_file() && unsafe { libc::access(cpath.as_ptr(), libc::X_OK) } == 0
+}
+
+#[cfg(unix)]
+fn account_shell() -> Option<String> {
+    account_shell_for(unsafe { libc::getuid() })
+}
+
+#[cfg(unix)]
+fn account_shell_for(uid: libc::uid_t) -> Option<String> {
+    let mut len = match unsafe { libc::sysconf(libc::_SC_GETPW_R_SIZE_MAX) } {
+        n if n > 0 => n as usize,
+        _ => 1024,
+    };
+    loop {
+        let mut buf = vec![0 as libc::c_char; len];
+        let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut out = std::ptr::null_mut();
+        let rc = unsafe { libc::getpwuid_r(uid, &mut pwd, buf.as_mut_ptr(), buf.len(), &mut out) };
+        if rc == libc::ERANGE && len < 1 << 20 {
+            len *= 2;
+            continue;
+        }
+        if rc != 0 || out.is_null() || pwd.pw_shell.is_null() {
+            return None;
+        }
+        return unsafe { std::ffi::CStr::from_ptr(pwd.pw_shell) }
+            .to_str()
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+    }
+}
+
+#[cfg(unix)]
+pub fn login_shell() -> String {
+    let executable = |shell: String| is_executable(Path::new(&shell)).then_some(shell);
     let env = || std::env::var("SHELL").ok().and_then(executable);
     // Tests pin a plain shell through $SHELL; the account's own shell would load its rc files.
     if cfg!(any(test, feature = "e2e"))
@@ -279,19 +339,7 @@ pub fn login_shell() -> String {
     {
         return shell;
     }
-    choose_login_shell(
-        || {
-            User::from_uid(Uid::current())
-                .ok()
-                .flatten()?
-                .shell
-                .into_os_string()
-                .into_string()
-                .ok()
-                .and_then(executable)
-        },
-        env,
-    )
+    choose_login_shell(|| account_shell().and_then(executable), env)
 }
 
 #[cfg(unix)]
@@ -614,5 +662,44 @@ mod tests {
         kill(0, false);
         kill(u32::MAX, true);
         kill(u32::MAX, false);
+    }
+
+    #[test]
+    fn strip_verbatim_drive_strips_drive_prefix_only() {
+        assert_eq!(
+            strip_verbatim_drive(Path::new(r"\\?\C:\Users\alice\file.txt")),
+            Path::new(r"C:\Users\alice\file.txt")
+        );
+        assert_eq!(
+            strip_verbatim_drive(Path::new(r"\\?\UNC\server\share\file.txt")),
+            Path::new(r"\\?\UNC\server\share\file.txt")
+        );
+        assert_eq!(
+            strip_verbatim_drive(Path::new(r"C:\Users\alice\file.txt")),
+            Path::new(r"C:\Users\alice\file.txt")
+        );
+        assert_eq!(
+            strip_verbatim_drive(Path::new("/tmp/file.txt")),
+            Path::new("/tmp/file.txt")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_hostname_and_executable_check_work() {
+        use std::os::unix::fs::PermissionsExt;
+
+        assert!(sys_hostname().is_some_and(|h| !h.is_empty()));
+        assert!(account_shell_for(0).is_some_and(|s| !s.is_empty() && Path::new(&s).is_absolute()));
+        if let Some(shell) = account_shell() {
+            assert!(!shell.is_empty() && Path::new(&shell).is_absolute());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("tool");
+        std::fs::write(&file, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(!is_executable(&file));
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(is_executable(&file));
     }
 }

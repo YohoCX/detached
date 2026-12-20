@@ -31,18 +31,17 @@ impl IdleSleepInhibitor {
     pub fn acquire() -> Result<Self> {
         #[cfg(target_os = "macos")]
         {
-            use core_foundation::base::TCFType;
-            use core_foundation::string::CFString;
-
-            let kind = CFString::new("PreventUserIdleSystemSleep");
-            let name = CFString::new("Detached keep awake");
+            let kind = cf::CFString::new("PreventUserIdleSystemSleep")
+                .ok_or_else(|| Error::Other("CoreFoundation string allocation failed".into()))?;
+            let name = cf::CFString::new("Detached keep awake")
+                .ok_or_else(|| Error::Other("CoreFoundation string allocation failed".into()))?;
             let mut id = 0;
             const ASSERTION_LEVEL_ON: u32 = 255;
             let status = unsafe {
                 IOPMAssertionCreateWithName(
-                    kind.as_concrete_TypeRef(),
+                    kind.as_ptr(),
                     ASSERTION_LEVEL_ON,
-                    name.as_concrete_TypeRef(),
+                    name.as_ptr(),
                     &mut id,
                 )
             };
@@ -82,12 +81,53 @@ impl IdleSleepInhibitor {
 }
 
 #[cfg(target_os = "macos")]
+mod cf {
+    use std::ffi::c_void;
+
+    pub type CFStringRef = *const c_void;
+    const UTF8: u32 = 0x0800_0100;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringCreateWithBytes(
+            alloc: *const c_void,
+            bytes: *const u8,
+            num_bytes: isize,
+            encoding: u32,
+            is_external_representation: u8,
+        ) -> CFStringRef;
+        fn CFRelease(cf: *const c_void);
+    }
+
+    pub struct CFString(CFStringRef);
+
+    impl CFString {
+        pub fn new(s: &str) -> Option<Self> {
+            let raw = unsafe {
+                CFStringCreateWithBytes(std::ptr::null(), s.as_ptr(), s.len() as isize, UTF8, 0)
+            };
+            (!raw.is_null()).then_some(Self(raw))
+        }
+
+        pub fn as_ptr(&self) -> CFStringRef {
+            self.0
+        }
+    }
+
+    impl Drop for CFString {
+        fn drop(&mut self) {
+            unsafe { CFRelease(self.0) };
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
 #[link(name = "IOKit", kind = "framework")]
 unsafe extern "C" {
     fn IOPMAssertionCreateWithName(
-        kind: core_foundation::string::CFStringRef,
+        kind: cf::CFStringRef,
         level: u32,
-        name: core_foundation::string::CFStringRef,
+        name: cf::CFStringRef,
         id: *mut u32,
     ) -> i32;
     fn IOPMAssertionRelease(id: u32) -> i32;
@@ -127,5 +167,12 @@ mod tests {
         let saved = read();
         assert_eq!(KeepAwake::read(&saved), KeepAwake::Auto);
         assert!(saved.invalid_blocks().contains(&KeepAwake::BLOCK));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn cf_string_allocates_and_releases() {
+        let s = cf::CFString::new("Detached keep awake").unwrap();
+        assert!(!s.as_ptr().is_null());
     }
 }

@@ -473,17 +473,32 @@ mod linux {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use mach2::mach_time::{mach_timebase_info, mach_timebase_info_data_t};
-
     use super::*;
 
+    #[repr(C)]
+    #[derive(Default)]
+    struct MachTimebaseInfo {
+        numer: u32,
+        denom: u32,
+    }
+
+    unsafe extern "C" {
+        fn mach_timebase_info(info: *mut MachTimebaseInfo) -> i32;
+    }
+
     pub(super) fn cpu_units() -> f64 {
-        let mut timebase = mach_timebase_info_data_t::default();
+        let mut timebase = MachTimebaseInfo::default();
         // The CPU counters are in Mach ticks, with a different scale on Apple Silicon.
         if unsafe { mach_timebase_info(&mut timebase) } != 0 || timebase.numer == 0 {
             return 0.0;
         }
         1e9 * f64::from(timebase.denom) / f64::from(timebase.numer)
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn cpu_units_is_positive() {
+        assert!(cpu_units() > 0.0);
     }
 
     pub(super) fn read(pid: u32) -> Option<Process> {

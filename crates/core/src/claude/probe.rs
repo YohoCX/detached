@@ -9,13 +9,13 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
 use super::responder::Api;
 use super::{configured_cli, env, start_in, uuid};
 use crate::adapters::{CLAUDE, Version};
 use crate::backend::{Event, Kind, Probe, Sandbox, Session as _, Spec, probe_dir};
 use crate::error::{Error, Result};
+use crate::hash::sha256_hex;
 use crate::state::AppState;
 
 /// The manifest's names the probe keeps; the login, cloud and proxy ones go.
@@ -94,7 +94,7 @@ fn key(core: &AppState, (cli, version): &(OsString, Version), boot: &str) -> Str
         helpers,
         namespaces
     ]);
-    hex::encode(Sha256::digest(setup.to_string()))
+    sha256_hex(setup.to_string())
 }
 
 fn attempt(core: &AppState, cli: (OsString, Version)) -> Result<Probe> {
