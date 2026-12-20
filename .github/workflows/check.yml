@@ -71,8 +71,8 @@ jobs:
       - run: make check
 
       - name: Smoke
-        # Windows builds the binary's own feature set from scratch here.
-        timeout-minutes: ${{ runner.os == 'Windows' && 25 || 10 }}
+        # The app alone unifies features unlike the workspace's tests, so its deps build again here.
+        timeout-minutes: ${{ runner.os == 'Linux' && 10 || 25 }}
         run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} make smoke
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
