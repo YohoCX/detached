@@ -8,7 +8,7 @@ use gpui_kit::component::input::{
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, Role,
-    ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder,
 };
 use kernel::remote::devices;
@@ -21,7 +21,7 @@ use ui::overlay;
 use ui::theme::{control, mono, rail, segment};
 use ui::{self, Icon, highlighted, space, text, theme};
 
-use super::entries::{Entry, MenuFn, PlacesRow, build_entries};
+use super::entries::{ActionFn, Entry, MachineHeader, MenuFn, PlacesRow, build_entries};
 use super::{Hosts, SCREEN_ID, remote};
 use crate::actions;
 
@@ -241,23 +241,126 @@ fn more_button(
     .into_any_element()
 }
 
-impl Render for PlacesPopover {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
-        let query = self.query(cx);
-        let (entries, count) = build_entries(&query, cx);
-        if count == 0 {
-            self.selected = 0;
-        } else if self.selected >= count {
-            self.selected = count - 1;
-        }
-        let selected_ix = self.selected;
-        let selected_can_drill = entries
-            .iter()
-            .any(|e| matches!(e, Entry::Item(r) if r.row_ix == selected_ix && r.drill.is_some()));
-        let filter_focused = self.filter.read(cx).focus_handle(cx).is_focused(window);
+fn render_machine_header(
+    entry_ix: usize,
+    h: MachineHeader,
+    scroll: &ScrollHandle,
+    cx: &App,
+) -> AnyElement {
+    let t = theme(cx);
+    let more_label = format!("Actions for {}", h.name);
+    let menu_fn = h.menu;
+    div()
+        .id(h.id)
+        .test_support()
+        .aria_label(h.name.clone())
+        .when_some(h.aria_desc, |d, desc| d.aria_description(desc))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_between()
+        .gap(space::SM)
+        .px(space::MD)
+        .pt(space::SM)
+        .pb(space::XXS)
+        .when_some(h.tooltip, |d, tip| d.tooltip(ui::tooltip::for_text(tip)))
+        .child(
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(space::SM)
+                .children(h.signal.map(|s| ui::signal_dot(s, cx)))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(text::label())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.muted)
+                        .child(h.name),
+                )
+                .when_some(h.status, |d, s| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .font_family(mono(cx))
+                            .text_size(text::label())
+                            .text_color(t.muted)
+                            .child(s),
+                    )
+                }),
+        )
+        .child(more_button(
+            h.more_id,
+            more_label,
+            menu_fn.clone(),
+            scroll.clone(),
+            entry_ix,
+            cx,
+        ))
+        .on_aux_click(move |e, w, cx| {
+            if e.is_secondary() {
+                menu_fn(cx).show(e.position(), w, cx);
+            }
+        })
+        .into_any_element()
+}
 
-        let filter_bar = div()
+fn row_leading(row: &PlacesRow, cx: &App) -> AnyElement {
+    let t = theme(cx);
+    div()
+        .flex()
+        .flex_none()
+        .w(control::ICON)
+        .items_center()
+        .justify_center()
+        .children(if let Some(sig) = row.signal {
+            Some(ui::signal_dot(sig, cx).into_any_element())
+        } else if row.current {
+            Some(
+                div()
+                    .text_color(t.fg)
+                    .child(Icon::Check.size(control::SMALL_ICON))
+                    .into_any_element(),
+            )
+        } else {
+            row.icon.map(|ic| {
+                div()
+                    .text_color(t.muted)
+                    .child(ic.size(control::SMALL_ICON))
+                    .into_any_element()
+            })
+        })
+        .into_any_element()
+}
+
+fn row_drill_button(ix: usize, label: &SharedString, drill_fn: ActionFn, cx: &App) -> AnyElement {
+    ui::titled(
+        ui::icon_button(
+            ("places.drill", ix),
+            Icon::Chevron.size(control::CHEVRON),
+            cx,
+        )
+        .h(segment::height())
+        .min_w(segment::height())
+        .px(space::XXS),
+        format!("Sessions in {label}"),
+    )
+    .test_support()
+    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    .on_hint_click(move |_, w, cx| {
+        cx.stop_propagation();
+        drill_fn(w, cx);
+    })
+    .into_any_element()
+}
+
+impl PlacesPopover {
+    fn render_filter_bar(&self, cx: &Context<Self>) -> AnyElement {
+        let t = theme(cx);
+        div()
             .flex()
             .flex_none()
             .items_center()
@@ -283,252 +386,168 @@ impl Render for PlacesPopover {
                             .aria_label("Filter places"),
                     )
                     .child(ui::anchor("places.filter")),
-            );
+            )
+            .into_any_element()
+    }
 
-        let list_body: AnyElement = if count == 0 {
-            div()
+    fn render_row(
+        &self,
+        entry_ix: usize,
+        row: PlacesRow,
+        filter_focused: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let t = theme(cx);
+        let ix = row.row_ix;
+        let sel = ix == self.selected;
+        let dimmed = row.dimmed;
+        let fg = if dimmed { t.muted } else { t.fg };
+        let label_el = div()
+            .min_w_0()
+            .truncate()
+            .text_size(text::body())
+            .font_weight(if row.current {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            })
+            .text_color(fg)
+            .child(if row.indices.is_empty() {
+                row.label.clone().into_any_element()
+            } else {
+                highlighted(row.label.clone(), &row.indices, cx).into_any_element()
+            });
+        let leading = row_leading(&row, cx);
+        let open_fn = row.open;
+        let chevron_el = row.drill.map(|df| row_drill_button(ix, &row.label, df, cx));
+        let menu_fn = row.menu;
+        let more_el = menu_fn.as_ref().map(|mf| {
+            more_button(
+                ("places.more", ix),
+                format!("Actions for {}", row.label),
+                mf.clone(),
+                self.scroll.clone(),
+                entry_ix,
+                cx,
+            )
+        });
+
+        ui::list_row(("places.row", ix), sel, filter_focused, cx)
+            .role(Role::ListItem)
+            .aria_label(row.label)
+            .when_some(row.aria_desc, |el, d| el.aria_description(d))
+            .aria_selected(sel)
+            .when(row.current, |el| el.aria_toggled(true.into()))
+            .test_support()
+            .h(rail::row())
+            .mx(space::XS)
+            .px(space::SM)
+            .when(dimmed, |el| el.opacity(0.55))
+            .on_hint_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.selected = ix;
+                open_fn(window, cx);
+            }))
+            .when_some(menu_fn, |el, mf| {
+                el.on_aux_click(move |e, w, cx| {
+                    if e.is_secondary() {
+                        mf(cx).show(e.position(), w, cx);
+                    }
+                })
+            })
+            .child(leading)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(space::SM)
+                    .overflow_hidden()
+                    .child(label_el)
+                    .when_some(row.detail, |d, detail| {
+                        d.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(text::label())
+                                .text_color(t.muted)
+                                .child(detail),
+                        )
+                    }),
+            )
+            .children(more_el)
+            .children(chevron_el)
+            .into_any_element()
+    }
+
+    fn render_list(
+        &self,
+        entries: Vec<Entry>,
+        count: usize,
+        query: &str,
+        filter_focused: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if count == 0 {
+            return div()
                 .px(space::LG)
                 .py(space::XL)
                 .child(ui::placeholder(format!("No matches for \"{query}\"."), cx))
-                .into_any_element()
-        } else {
-            let scroll = self.scroll.clone();
-            let children: Vec<AnyElement> = entries
-                .into_iter()
-                .enumerate()
-                .map(|(entry_ix, entry)| match entry {
-                    Entry::Divider => div()
-                        .flex_none()
-                        .h(space::XXS)
-                        .my(space::XS)
-                        .mx(space::MD)
-                        .border_t_1()
-                        .border_color(t.line)
-                        .into_any_element(),
-                    Entry::GroupHeader { id, title } => div()
-                        .id(id)
-                        .test_support()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .px(space::MD)
-                        .pt(space::SM)
-                        .pb(space::XXS)
-                        .text_size(text::label())
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.muted)
-                        .child(title)
-                        .into_any_element(),
-                    Entry::MachineHeader {
-                        id,
-                        more_id,
-                        name,
-                        signal,
-                        status,
-                        tooltip,
-                        aria_desc,
-                        menu: menu_fn,
-                    } => {
-                        let more_label = format!("Actions for {name}");
-                        let mut header = div()
-                            .id(id)
-                            .test_support()
-                            .aria_label(name.clone())
-                            .when_some(aria_desc, |d, desc| d.aria_description(desc))
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_between()
-                            .gap(space::SM)
-                            .px(space::MD)
-                            .pt(space::SM)
-                            .pb(space::XXS)
-                            .when_some(tooltip, |d, tip| d.tooltip(ui::tooltip::for_text(tip)))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .items_center()
-                                    .gap(space::SM)
-                                    .children(signal.map(|s| ui::signal_dot(s, cx)))
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(text::label())
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(t.muted)
-                                            .child(name),
-                                    )
-                                    .when_some(status, |d, s| {
-                                        d.child(
-                                            div()
-                                                .flex_none()
-                                                .font_family(mono(cx))
-                                                .text_size(text::label())
-                                                .text_color(t.muted)
-                                                .child(s),
-                                        )
-                                    }),
-                            )
-                            .child(more_button(
-                                more_id,
-                                more_label,
-                                menu_fn.clone(),
-                                scroll.clone(),
-                                entry_ix,
-                                cx,
-                            ));
-                        header = header.on_aux_click(move |e, w, cx| {
-                            if e.is_secondary() {
-                                menu_fn(cx).show(e.position(), w, cx);
-                            }
-                        });
-                        header.into_any_element()
-                    }
-                    Entry::Item(row) => {
-                        let ix = row.row_ix;
-                        let sel = ix == selected_ix;
-                        let dimmed = row.dimmed;
-                        let fg = if dimmed { t.muted } else { t.fg };
-                        let label_el = div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(text::body())
-                            .font_weight(if row.current {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .text_color(fg)
-                            .child(if row.indices.is_empty() {
-                                row.label.clone().into_any_element()
-                            } else {
-                                highlighted(row.label.clone(), &row.indices, cx).into_any_element()
-                            });
-                        let leading = div()
-                            .flex()
-                            .flex_none()
-                            .w(control::ICON)
-                            .items_center()
-                            .justify_center()
-                            .children(if let Some(sig) = row.signal {
-                                Some(ui::signal_dot(sig, cx).into_any_element())
-                            } else if row.current {
-                                Some(
-                                    div()
-                                        .text_color(t.fg)
-                                        .child(Icon::Check.size(control::SMALL_ICON))
-                                        .into_any_element(),
-                                )
-                            } else {
-                                row.icon.map(|ic| {
-                                    div()
-                                        .text_color(t.muted)
-                                        .child(ic.size(control::SMALL_ICON))
-                                        .into_any_element()
-                                })
-                            });
+                .into_any_element();
+        }
+        let t = theme(cx);
+        let children: Vec<AnyElement> = entries
+            .into_iter()
+            .enumerate()
+            .map(|(entry_ix, entry)| match entry {
+                Entry::Divider => div()
+                    .flex_none()
+                    .h(space::XXS)
+                    .my(space::XS)
+                    .mx(space::MD)
+                    .border_t_1()
+                    .border_color(t.line)
+                    .into_any_element(),
+                Entry::GroupHeader { id, title } => div()
+                    .id(id)
+                    .test_support()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .px(space::MD)
+                    .pt(space::SM)
+                    .pb(space::XXS)
+                    .text_size(text::label())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.muted)
+                    .child(title)
+                    .into_any_element(),
+                Entry::MachineHeader(h) => render_machine_header(entry_ix, h, &self.scroll, cx),
+                Entry::Item(row) => self.render_row(entry_ix, row, filter_focused, cx),
+            })
+            .collect();
+        div()
+            .id("places.list")
+            .test_support()
+            .flex()
+            .flex_1()
+            .flex_col()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .py(space::XS)
+            .children(children)
+            .into_any_element()
+    }
 
-                        let open_fn = row.open;
-                        let drill_fn = row.drill;
-                        let menu_fn = row.menu;
-                        let more_el = menu_fn.as_ref().map(|mf| {
-                            more_button(
-                                ("places.more", ix),
-                                format!("Actions for {}", row.label),
-                                mf.clone(),
-                                scroll.clone(),
-                                entry_ix,
-                                cx,
-                            )
-                        });
-                        let chevron_el = drill_fn.map(|df| {
-                            ui::titled(
-                                ui::icon_button(
-                                    ("places.drill", ix),
-                                    Icon::Chevron.size(control::CHEVRON),
-                                    cx,
-                                )
-                                .h(segment::height())
-                                .min_w(segment::height())
-                                .px(space::XXS),
-                                format!("Sessions in {}", row.label),
-                            )
-                            .test_support()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_hint_click(move |_, w, cx| {
-                                cx.stop_propagation();
-                                df(w, cx);
-                            })
-                        });
-
-                        ui::list_row(("places.row", ix), sel, filter_focused, cx)
-                            .role(Role::ListItem)
-                            .aria_label(row.label)
-                            .when_some(row.aria_desc, |el, d| el.aria_description(d))
-                            .aria_selected(sel)
-                            .when(row.current, |el| el.aria_toggled(true.into()))
-                            .test_support()
-                            .h(rail::row())
-                            .mx(space::XS)
-                            .px(space::SM)
-                            .when(dimmed, |el| el.opacity(0.55))
-                            .on_hint_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                this.selected = ix;
-                                open_fn(window, cx);
-                            }))
-                            .when_some(menu_fn, |el, mf| {
-                                el.on_aux_click(move |e, w, cx| {
-                                    if e.is_secondary() {
-                                        mf(cx).show(e.position(), w, cx);
-                                    }
-                                })
-                            })
-                            .child(leading)
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .items_center()
-                                    .gap(space::SM)
-                                    .overflow_hidden()
-                                    .child(label_el)
-                                    .when_some(row.detail, |d, detail| {
-                                        d.child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_size(text::label())
-                                                .text_color(t.muted)
-                                                .child(detail),
-                                        )
-                                    }),
-                            )
-                            .children(more_el)
-                            .children(chevron_el)
-                            .into_any_element()
-                    }
-                })
-                .collect();
-
-            div()
-                .id("places.list")
-                .test_support()
-                .flex()
-                .flex_1()
-                .flex_col()
-                .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll)
-                .py(space::XS)
-                .children(children)
-                .into_any_element()
-        };
-
+    fn render_footer(
+        &self,
+        count: usize,
+        selected_can_drill: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let t = theme(cx);
         let me_enter = cx.weak_entity();
         let me_drill = cx.weak_entity();
         let mut hints = Vec::with_capacity(3);
@@ -563,8 +582,7 @@ impl Render for PlacesPopover {
             overlay::close,
             cx,
         ));
-
-        let footer = div()
+        div()
             .id("places.footer")
             .test_support()
             .relative()
@@ -577,7 +595,29 @@ impl Render for PlacesPopover {
             .border_t_1()
             .border_color(t.line)
             .children(hints)
-            .child(ui::anchor("places.footer"));
+            .child(ui::anchor("places.footer"))
+            .into_any_element()
+    }
+}
+
+impl Render for PlacesPopover {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let query = self.query(cx);
+        let (entries, count) = build_entries(&query, cx);
+        if count == 0 {
+            self.selected = 0;
+        } else if self.selected >= count {
+            self.selected = count - 1;
+        }
+        let selected_ix = self.selected;
+        let selected_can_drill = entries
+            .iter()
+            .any(|e| matches!(e, Entry::Item(r) if r.row_ix == selected_ix && r.drill.is_some()));
+        let filter_focused = self.filter.read(cx).focus_handle(cx).is_focused(window);
+
+        let filter_bar = self.render_filter_bar(cx);
+        let list_body = self.render_list(entries, count, &query, filter_focused, cx);
+        let footer = self.render_footer(count, selected_can_drill, cx);
 
         div()
             .id(SCREEN_ID)
