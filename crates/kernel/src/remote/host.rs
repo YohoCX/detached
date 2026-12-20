@@ -1,0 +1,513 @@
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::future::Future;
+use std::rc::Rc;
+use std::time::Duration;
+
+use detached_core::error::{Error, Result};
+use futures::channel::{mpsc, oneshot};
+use futures::future::{Either, select};
+use futures::{StreamExt, pin_mut};
+use gpui::{App, AsyncApp, Global, Task};
+
+use crate::activity::Activity;
+use crate::agents::Agents;
+use crate::calls::{Pipe, ScopeId, closed, encode, pages};
+use crate::chat;
+use crate::council::fixes;
+use crate::council::live::Councils;
+use crate::inbox::Messages;
+use crate::invalidate::{self, WatchSet};
+use crate::proc;
+use crate::resource::On;
+use crate::session::{HistoryRevision, Transcripts, resources::Resources};
+use crate::settings::Settings;
+use crate::waiting::Waiting;
+use crate::workset::acceptance;
+use crate::workspace::{ProjectionChanged, Workspace};
+
+use super::devices::{self, Access};
+use super::projection::{Body, Control, Frame, Snapshot};
+use super::{Connection, DIAL, Lost, SILENCE, Ticket, Version, Welcome, protocol, within};
+
+const HEARTBEAT: Duration = Duration::from_secs(3);
+pub(super) const MAX_TCP_TUNNELS_PER_PEER: usize = 256;
+
+struct Subscriber {
+    scope: ScopeId,
+    peer: Option<String>,
+    connection: Connection,
+    stop: oneshot::Sender<Access>,
+    settings_revision: Option<u64>,
+}
+
+type Subscribers = Rc<RefCell<HashMap<u64, Subscriber>>>;
+type Tunnels = Rc<RefCell<HashMap<String, HashMap<u64, oneshot::Sender<()>>>>>;
+
+struct Host {
+    boot: String,
+    next: u64,
+    subscribers: Subscribers,
+    tunnels: Tunnels,
+}
+
+impl Global for Host {}
+
+impl Default for Host {
+    fn default() -> Self {
+        Self {
+            boot: detached_core::backend::random(),
+            next: 0,
+            subscribers: Subscribers::default(),
+            tunnels: Tunnels::default(),
+        }
+    }
+}
+
+/// Resolves when the peer loses access; dropping releases the per-peer tunnel slot.
+pub struct TcpAdmission {
+    id: u64,
+    peer: String,
+    tunnels: Tunnels,
+    lost: oneshot::Receiver<()>,
+}
+
+impl Future for TcpAdmission {
+    type Output = ();
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        std::pin::Pin::new(&mut self.lost).poll(cx).map(|_| ())
+    }
+}
+
+impl Drop for TcpAdmission {
+    fn drop(&mut self) {
+        let mut tunnels = self.tunnels.borrow_mut();
+        if let Some(entries) = tunnels.get_mut(&self.peer) {
+            entries.remove(&self.id);
+            if entries.is_empty() {
+                tunnels.remove(&self.peer);
+            }
+        }
+    }
+}
+
+pub fn admit_tcp(cx: &mut App, peer: &str, port: u16) -> Result<TcpAdmission> {
+    devices::access(cx, peer)?;
+    if port == 0 || detached_core::os::ports::is_own(port) {
+        return Err(Error::Other("Port is excluded".into()));
+    }
+    let host = cx.default_global::<Host>();
+    let mut tunnels = host.tunnels.borrow_mut();
+    let entries = tunnels.entry(peer.to_owned()).or_default();
+    if entries.len() >= MAX_TCP_TUNNELS_PER_PEER {
+        return Err(Error::Other("Too many active port tunnels".into()));
+    }
+    host.next += 1;
+    let id = host.next;
+    let (stop, lost) = oneshot::channel();
+    entries.insert(id, stop);
+    Ok(TcpAdmission {
+        id,
+        peer: peer.to_owned(),
+        tunnels: host.tunnels.clone(),
+        lost,
+    })
+}
+
+pub(super) struct Subscription {
+    ticket: Ticket,
+    subscribers: Subscribers,
+}
+
+impl Subscription {
+    pub(super) fn new(scope: ScopeId, peer: Option<String>, cx: &mut App) -> (Self, Lost) {
+        if let Some(peer) = &peer {
+            devices::peer_connected(cx, peer);
+        }
+        let host = cx.default_global::<Host>();
+        host.next += 1;
+        let ticket = Ticket {
+            boot: host.boot.clone(),
+            stream: host.next,
+        };
+        let (connection, stop) = Connection::new(ticket.clone());
+        let lost = connection.lost.clone();
+        host.subscribers.borrow_mut().insert(
+            ticket.stream,
+            Subscriber {
+                scope,
+                peer,
+                connection,
+                stop,
+                settings_revision: None,
+            },
+        );
+        (
+            Self {
+                ticket,
+                subscribers: host.subscribers.clone(),
+            },
+            lost,
+        )
+    }
+
+    pub(super) fn acknowledge_settings(&self, revision: u64, cx: &AsyncApp) {
+        let changed = self
+            .subscribers
+            .borrow_mut()
+            .get_mut(&self.ticket.stream)
+            .is_some_and(|sub| sub.settings_revision.replace(revision) != Some(revision));
+        if changed {
+            cx.update(|cx| _ = cx.global_mut::<Host>());
+        }
+    }
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        self.subscribers.borrow_mut().remove(&self.ticket.stream);
+    }
+}
+
+pub fn wait_for_settings(revision: u64, cx: &mut App) -> Task<()> {
+    let (mut notify, mut changed) = mpsc::channel(0);
+    let observation = cx.observe_global::<Host>(move |_| _ = notify.try_send(()));
+    crate::spawn(cx, async move |cx| {
+        let _observation = observation;
+        let _ = within(cx, SILENCE, async {
+            loop {
+                let delivered = cx.update(|cx| {
+                    cx.try_global::<Host>().is_none_or(|host| {
+                        host.subscribers.borrow().values().all(|sub| {
+                            sub.peer.is_none() || sub.settings_revision >= Some(revision)
+                        })
+                    })
+                });
+                if delivered || changed.next().await.is_none() {
+                    return Ok(());
+                }
+            }
+        })
+        .await;
+    })
+}
+
+pub(crate) fn host_connection(
+    ticket: &Ticket,
+    scope: &ScopeId,
+    peer: Option<&str>,
+    cx: &App,
+) -> Option<Connection> {
+    let host = cx.try_global::<Host>()?;
+    let entries = host.subscribers.borrow();
+    let sub = entries.get(&ticket.stream)?;
+    (sub.scope == *scope && sub.connection.ticket == *ticket && sub.peer.as_deref() == peer)
+        .then(|| sub.connection.clone())
+}
+
+pub(super) fn disconnect(cx: &App) {
+    let Some(host) = cx.try_global::<Host>() else {
+        return;
+    };
+    let mut subscribers = host.subscribers.borrow_mut();
+    let refused: Vec<_> = subscribers
+        .iter()
+        .filter_map(|(id, sub)| Some((*id, devices::access(cx, sub.peer.as_deref()?).err()?)))
+        .collect();
+    for (id, access) in refused {
+        if let Some(sub) = subscribers.remove(&id) {
+            let _ = sub.stop.send(access);
+        }
+    }
+    let mut tunnels = host.tunnels.borrow_mut();
+    let dropped: Vec<String> = tunnels
+        .keys()
+        .filter(|peer| devices::access(cx, peer).is_err())
+        .cloned()
+        .collect();
+    for peer in dropped {
+        if let Some(entries) = tunnels.remove(&peer) {
+            for (_, stop) in entries {
+                let _ = stop.send(());
+            }
+        }
+    }
+}
+
+pub(crate) fn subscribed(cx: &App) -> HashSet<ScopeId> {
+    cx.try_global::<Host>().map_or_else(HashSet::new, |host| {
+        host.subscribers
+            .borrow()
+            .values()
+            .map(|sub| sub.scope.clone())
+            .collect()
+    })
+}
+
+pub(crate) async fn subscribe(
+    mut pipe: Pipe,
+    workspace: String,
+    version: Version,
+    peer: Option<String>,
+    cx: &AsyncApp,
+) -> Result<()> {
+    let welcome = Welcome::Version(Version::current());
+    if !version.compatible() {
+        return within(cx, DIAL, pipe.send(&welcome)).await;
+    }
+    let scope = ScopeId::local(workspace);
+    let peer_id = peer.clone();
+    let pending = Rc::new(RefCell::new(BTreeSet::<On>::new()));
+    let ((sub, lost), mut dirty, watch_client, _watch) = cx.update(|cx| {
+        let (tx, dirty) = mpsc::channel(0);
+        let tx = Rc::new(RefCell::new(tx));
+        let changed = {
+            let tx = tx.clone();
+            let scope = scope.clone();
+            cx.subscribe(
+                &Workspace::global(cx),
+                move |_, event: &ProjectionChanged, _| {
+                    let (ProjectionChanged::Listing(id) | ProjectionChanged::Status(id)) = event;
+                    if id == &scope {
+                        let _ = tx.borrow_mut().try_send(());
+                    }
+                },
+            )
+        };
+        let settings = {
+            let tx = tx.clone();
+            cx.observe(&Settings::global(cx), move |_, _| {
+                let _ = tx.borrow_mut().try_send(());
+            })
+        };
+        let signal = tx.clone();
+        let agents = cx.observe(&Agents::global(cx), move |_, _| {
+            let _ = signal.borrow_mut().try_send(());
+        });
+        let signal = tx.clone();
+        let ops = cx.observe(&Activity::global(cx), move |_, _| {
+            let _ = signal.borrow_mut().try_send(());
+        });
+        let signal = tx.clone();
+        let processes = proc::observe_host(cx, move || {
+            let _ = signal.borrow_mut().try_send(());
+        });
+        let signal = tx.clone();
+        let devices = devices::observe(cx, move |_| {
+            let _ = signal.borrow_mut().try_send(());
+        });
+        let signal = tx.clone();
+        let chats = chat::observe_host(cx, move || {
+            let _ = signal.borrow_mut().try_send(());
+        });
+        let signal = tx.clone();
+        let councils = cx.observe_global::<Councils>(move |_| {
+            let _ = signal.borrow_mut().try_send(());
+        });
+        let signal = tx.clone();
+        let waiting = cx.observe(&Waiting::global(cx), move |_, _| {
+            let _ = signal.borrow_mut().try_send(());
+        });
+        let signal = tx.clone();
+        let history = cx.observe_global::<HistoryRevision>(move |_| {
+            let _ = signal.borrow_mut().try_send(());
+        });
+        let signal = tx.clone();
+        let resources = cx.observe(&Resources::global(cx), move |_, _| {
+            let _ = signal.borrow_mut().try_send(());
+        });
+        let signal = tx.clone();
+        let acceptance = cx.observe_global::<acceptance::Runs>(move |_| {
+            let _ = signal.borrow_mut().try_send(());
+        });
+        let signal = tx.clone();
+        let fixes = cx.observe_global::<fixes::Fixes>(move |_| {
+            let _ = signal.borrow_mut().try_send(());
+        });
+        let signal = tx.clone();
+        let messages = cx.observe(&Messages::global(cx), move |_, _| {
+            let _ = signal.borrow_mut().try_send(());
+        });
+        let queue = pending.clone();
+        let watch_client = invalidate::watch_client(
+            scope.clone(),
+            move |on| {
+                if queue.borrow_mut().insert(on) {
+                    let _ = tx.borrow_mut().try_send(());
+                }
+            },
+            cx,
+        );
+        (
+            Subscription::new(scope.clone(), peer, cx),
+            dirty,
+            watch_client,
+            (
+                changed, settings, agents, ops, processes, devices, chats, councils, waiting,
+                history, acceptance, fixes, messages, resources,
+            ),
+        )
+    });
+
+    let watch = |watches: WatchSet| {
+        pending
+            .borrow_mut()
+            .retain(|on| on.watch().is_none_or(|path| watches.contains(&path)));
+        cx.update(|cx| {
+            let active = !watches.is_empty();
+            invalidate::set_watches(&watch_client, watches, cx);
+            if active {
+                invalidate::watch(cx);
+            }
+        });
+    };
+    let run = async {
+        within(cx, DIAL, pipe.send(&welcome)).await?;
+        within(cx, DIAL, async {
+            while !cx.update(|cx| Workspace::get(cx).loaded_in(&scope) && Settings::ready(cx)) {
+                dirty.next().await.ok_or_else(closed)?;
+            }
+            Ok(())
+        })
+        .await?;
+        cx.update(|cx| {
+            let workspace = Workspace::get(cx);
+            if workspace.local_id() != &scope {
+                let repos: Vec<_> = workspace
+                    .listed_repos_in(&scope)
+                    .map(|r| r.path.clone())
+                    .collect();
+                for repo in repos {
+                    invalidate::status_in(cx, &scope, &repo).detach();
+                }
+            }
+            invalidate::watch(cx);
+        });
+        let mut transcripts = Transcripts::default();
+        let capture = || {
+            cx.update(|cx| Snapshot::capture(&scope, &mut transcripts, cx))
+                .ok_or_else(protocol)
+        };
+        feed(&mut pipe, &sub, &mut dirty, &pending, capture, watch, cx).await
+    };
+    let result = match select(lost, Box::pin(run)).await {
+        Either::Left((access, _)) => Err(access),
+        Either::Right((result, _)) => Ok(result),
+    };
+    let result = match result {
+        Ok(result) => result,
+        Err(access) => {
+            if let Some(access) = access {
+                let frame = Frame {
+                    ticket: sub.ticket.clone(),
+                    seq: 0,
+                    body: Body::Refused(access),
+                    invalidations: BTreeSet::new(),
+                    device_changes: Vec::new(),
+                };
+                if let Ok(bytes) = encode(&frame) {
+                    let _ = pipe.tx.try_send(bytes);
+                }
+            }
+            Err(closed())
+        }
+    };
+    cx.update(|cx| {
+        drop((sub, watch_client));
+        if let Some(peer) = &peer_id {
+            devices::peer_disconnected(cx, peer);
+        }
+        _ = cx.global_mut::<Host>();
+    });
+    result
+}
+
+async fn feed(
+    pipe: &mut Pipe,
+    sub: &Subscription,
+    dirty: &mut mpsc::Receiver<()>,
+    pending: &RefCell<BTreeSet<On>>,
+    mut capture: impl FnMut() -> Result<Snapshot>,
+    watch: impl Fn(WatchSet),
+    cx: &AsyncApp,
+) -> Result<()> {
+    let mut last = capture()?;
+    let mut seq = 0;
+    let mut body = Body::Snapshot(last.clone());
+    let mut device_changes = Vec::new();
+    let peer = sub
+        .subscribers
+        .borrow()
+        .get(&sub.ticket.stream)
+        .and_then(|s| s.peer.clone());
+    loop {
+        let frame = Frame {
+            ticket: sub.ticket.clone(),
+            seq,
+            body,
+            invalidations: std::mem::take(&mut *pending.borrow_mut()),
+            device_changes,
+        };
+        last.transcripts.clear();
+        pages::send(&mut pipe.tx, &frame, cx).await?;
+        drop(frame);
+        within(cx, SILENCE, async {
+            loop {
+                match pipe.recv().await? {
+                    Control::Ack(n) if n == seq => return Ok(()),
+                    Control::Ack(_) => return Err(protocol()),
+                    Control::Watch { watches } => watch(watches),
+                }
+            }
+        })
+        .await?;
+        sub.acknowledge_settings(last.settings.0, cx);
+        seq += 1;
+        let device_revision = last.devices.as_ref().map_or(0, |devices| devices.revision);
+        let pulse_at = cx.background_executor().now() + HEARTBEAT;
+        let next = async {
+            loop {
+                let lagged = dirty.try_recv().is_ok();
+                let remaining = pulse_at.saturating_duration_since(cx.background_executor().now());
+                let timer = cx.background_executor().timer(remaining);
+                if !lagged && matches!(select(dirty.next(), timer).await, Either::Right(_)) {
+                    return Ok::<_, Error>(Body::Pulse);
+                }
+                cx.background_executor().timer(crate::blocking::FRAME).await;
+                let current = capture()?;
+                let patch = current.patch(&last);
+                if patch.is_empty() {
+                    if !pending.borrow().is_empty() {
+                        return Ok(Body::Pulse);
+                    }
+                    continue;
+                }
+                last = current;
+                return Ok(if lagged && patch.transcripts.is_empty() {
+                    Body::Snapshot(last.clone())
+                } else {
+                    Body::Update(patch)
+                });
+            }
+        };
+        pin_mut!(next);
+        body = loop {
+            match select(Box::pin(pipe.recv()), next.as_mut()).await {
+                Either::Left((control, _)) => match control? {
+                    Control::Watch { watches } => watch(watches),
+                    Control::Ack(_) => return Err(protocol()),
+                },
+                Either::Right((body, _)) => break body?,
+            }
+        };
+        device_changes = if matches!(body, Body::Pulse) {
+            Vec::new()
+        } else {
+            cx.update(|cx| devices::changes_after(device_revision, peer.as_deref(), cx))
+        };
+    }
+}
