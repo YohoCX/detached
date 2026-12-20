@@ -17,7 +17,6 @@ literal crates/app/src/settings/skills.rs 1
 literal crates/app/src/usage/view.rs 3
 literal crates/kernel/src/council/live.rs 1
 literal crates/kernel/src/session.rs 2
-literal crates/ui/src/quota_meter.rs 2
 tool crates/app/src/chat/view/format.rs 4
 tool crates/app/src/chat/view/format/diff.rs 5
 tool crates/app/src/chat/view/transcript/item.rs 3

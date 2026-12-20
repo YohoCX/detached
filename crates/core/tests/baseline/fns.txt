@@ -145,7 +145,7 @@ crates/app/src/settings/sharing.rs render 290
 crates/app/src/settings/skills.rs render 275
 crates/app/src/settings/workspace.rs render 275
 crates/app/src/settings/worktrees.rs render 211
-crates/app/src/shell.rs new 231
+crates/app/src/shell.rs new 230
 crates/app/src/shell.rs register 122
 crates/app/src/shell.rs render 362
 crates/app/src/shell.rs sync_watchers 188

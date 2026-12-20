@@ -42,7 +42,7 @@ crates/app/src/sessions/provision/view.rs src 1334
 crates/app/src/settings/mod.rs src 1059
 crates/app/src/settings/remote.rs src 3056
 crates/app/src/settings/sharing.rs src 973
-crates/app/src/shell.rs src 2270
+crates/app/src/shell.rs src 2269
 crates/app/src/shell/data.rs src 1778
 crates/app/src/shell/overview.rs src 940
 crates/app/src/shell/popups/ask_sheet.rs src 1112
@@ -107,8 +107,8 @@ crates/kernel/src/session/plan_loop.rs src 2253
 crates/kernel/src/session/tests.rs test 5568
 crates/kernel/src/workset.rs src 915
 crates/kernel/src/workspace.rs src 1896
-crates/render/src/markdown.rs src 1092
-crates/ui/src/lib.rs src 1408
-crates/ui/src/overlay.rs src 1485
+crates/render/src/markdown.rs src 960
+crates/ui/src/lib.rs src 1368
+crates/ui/src/overlay.rs src 1475
 crates/ui/src/screen.rs src 2023
-crates/ui/src/theme.rs src 1925
+crates/ui/src/theme.rs src 1874

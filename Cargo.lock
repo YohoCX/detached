@@ -2081,7 +2081,6 @@ dependencies = [
 name = "detached-render"
 version = "0.9.5"
 dependencies = [
- "detached-kernel",
  "detached-ui",
  "futures",
  "gpui-kit",
@@ -2120,8 +2119,6 @@ dependencies = [
 name = "detached-ui"
 version = "0.9.5"
 dependencies = [
- "detached-core",
- "detached-kernel",
  "gpui-kit",
  "serde",
  "serde_json",
