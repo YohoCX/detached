@@ -243,8 +243,8 @@ impl Session {
         if self.viewing_host() || self.host_status().is_some() {
             return;
         }
-        let text = cx.read_from_clipboard().and_then(|c| c.text());
-        let bytes = ghostty::osc52_reply(text.as_deref());
+        // Any program could read the clipboard this way, so reads get an empty reply.
+        let bytes = ghostty::osc52_reply(None);
         if let Some(input) = &self.input {
             let _ = input.reply(bytes);
         } else {

@@ -9,6 +9,8 @@ use crate::env::Env;
 use crate::error::{Error, Result};
 
 const MAX_HOPS: usize = 40;
+// Links may form a DAG, so the walk is bounded by directories entered, not only by cycles.
+const MAX_DIRS: usize = 4096;
 
 type ScanResult<T> = std::result::Result<T, String>;
 
@@ -130,6 +132,7 @@ struct DiskWalk<'a> {
     repo: &'a Path,
     md_only: bool,
     active: HashSet<PathBuf>,
+    dirs: usize,
 }
 
 impl DiskWalk<'_> {
@@ -139,6 +142,10 @@ impl DiskWalk<'_> {
         real_dir: &Path,
         out: &mut Vec<String>,
     ) -> ScanResult<()> {
+        self.dirs += 1;
+        if self.dirs > MAX_DIRS {
+            return Err(too_many(logical_dir));
+        }
         let canon = real_dir.canonicalize().map_err(|e| e.to_string())?;
         if !canon.starts_with(self.root) || !self.active.insert(canon.clone()) {
             return Err(refuse_link(logical_dir));
@@ -189,6 +196,7 @@ pub(super) fn scan_disk(repo: &Path) -> Result<(Vec<String>, Vec<String>)> {
                 repo,
                 md_only: true,
                 active: HashSet::new(),
+                dirs: 0,
             };
             walk.walk(dir, &real_dir, &mut files)
                 .map_err(Error::Other)?;
@@ -214,6 +222,7 @@ pub(super) fn scan_disk(repo: &Path) -> Result<(Vec<String>, Vec<String>)> {
                     repo,
                     md_only: false,
                     active: HashSet::new(),
+                    dirs: 0,
                 };
                 match walk.walk(dir, &real_dir, &mut found) {
                     Err(why) => refused.push(why),
@@ -249,6 +258,7 @@ struct TreeResolver<'a> {
     trees: HashMap<String, BTreeMap<String, TreeEntry>>,
     links: HashMap<String, String>,
     active: HashSet<String>,
+    dirs: usize,
 }
 
 impl<'a> TreeResolver<'a> {
@@ -260,6 +270,7 @@ impl<'a> TreeResolver<'a> {
             trees: HashMap::new(),
             links: HashMap::new(),
             active: HashSet::new(),
+            dirs: 0,
         }
     }
 
@@ -379,6 +390,10 @@ impl<'a> TreeResolver<'a> {
         md_only: bool,
         out: &mut Vec<TreeFile>,
     ) -> Result<ScanResult<()>> {
+        self.dirs += 1;
+        if self.dirs > MAX_DIRS {
+            return Ok(Err(too_many(logical_dir)));
+        }
         if !self.active.insert(rel_dir.to_owned()) {
             return Ok(Err(refuse_link(logical_dir)));
         }
@@ -428,6 +443,7 @@ pub(super) fn scan_tree(env: &Env, repo: &Path, sha: &str) -> Result<(Vec<TreeFi
     for dir in MARKDOWN {
         if let TreeTarget::Dir { rel, tree_oid } = resolver.resolve(dir)?.map_err(Error::Other)? {
             resolver.active.clear();
+            resolver.dirs = 0;
             resolver
                 .walk_dir(dir, &rel, &tree_oid, true, &mut files)?
                 .map_err(Error::Other)?;
@@ -452,6 +468,7 @@ pub(super) fn scan_tree(env: &Env, repo: &Path, sha: &str) -> Result<(Vec<TreeFi
             Ok(TreeTarget::Dir { rel, tree_oid }) => {
                 let mut found = Vec::new();
                 resolver.active.clear();
+                resolver.dirs = 0;
                 match resolver.walk_dir(dir, &rel, &tree_oid, false, &mut found)? {
                     Err(why) => refused.push(why),
                     Ok(()) if found.iter().map(|f| f.size).sum::<u64>() > 1 << 20 => {
@@ -463,6 +480,10 @@ pub(super) fn scan_tree(env: &Env, repo: &Path, sha: &str) -> Result<(Vec<TreeFi
         }
     }
     Ok((files, refused))
+}
+
+fn too_many(dir: &str) -> String {
+    format!("{dir} has over {MAX_DIRS} directories: the scan refuses it")
 }
 
 #[cfg(test)]
@@ -583,6 +604,32 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("link")
+        );
+
+        // A symlink DAG is refused by its directory count instead of being walked 2^n times.
+        fs::remove_file(r.join(".claude/skills/x/loop")).unwrap();
+        for i in 0..16 {
+            fs::create_dir_all(r.join(format!("dag/l{i}"))).unwrap();
+            for name in ["a", "b"] {
+                symlink(format!("../l{}", i + 1), r.join(format!("dag/l{i}/{name}"))).unwrap();
+            }
+        }
+        write(&r, "dag/l16/end.md", "x");
+        symlink("../../dag/l0", r.join(".claude/skills/dag")).unwrap();
+        sb.git(&r, &["add", "-A"]);
+        sb.git(&r, &["commit", "-qm", "dag"]);
+        let head = sb.git(&r, &["rev-parse", "HEAD"]);
+        assert!(
+            project(&env, &r)
+                .unwrap_err()
+                .to_string()
+                .contains("directories")
+        );
+        assert!(
+            at(&env, &r, &head)
+                .unwrap_err()
+                .to_string()
+                .contains("directories")
         );
     }
 

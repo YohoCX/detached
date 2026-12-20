@@ -1309,15 +1309,15 @@ fn ime_composition_blocks_escape_and_cmd_chords(cx: &mut TestAppContext) {
 
 #[cfg(unix)]
 #[gpui_kit::test]
-fn osc52_clipboard_read_replies_with_clipboard_contents(cx: &mut TestAppContext) {
+fn osc52_clipboard_read_gets_an_empty_reply(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("from-clip".into()));
     run(
         cx,
         concat!(
             r"stty -echo -icanon min 1 time 0; printf '\033]52;c;?\007'; ",
-            r#"reply=$(dd bs=1 count=20 2>/dev/null); stty echo icanon; "#,
-            r#"test "$reply" = "$(printf '\033]52;c;ZnJvbS1jbGlw\007')" && printf 'osc52-%s\n' ok"#,
+            r#"reply=$(dd bs=1 count=8 2>/dev/null); stty echo icanon; "#,
+            r#"test "$reply" = "$(printf '\033]52;c;\007')" && printf 'osc52-%s\n' ok"#,
         ),
     );
     wait_for_line(cx, "osc52-ok");

@@ -255,7 +255,15 @@ fn file_check_refuses_missing_executable_app_code_running_and_hyperlink_scripts(
         file_check(script, LinkKind::Hyperlink),
         Err(Refusal::Script)
     );
-    assert_eq!(file_check(script, LinkKind::Text), Ok(()));
+    let text = file_check(script, LinkKind::Text);
+    assert_eq!(
+        text,
+        if cfg!(windows) {
+            Err(Refusal::Script)
+        } else {
+            Ok(())
+        }
+    );
 }
 
 #[test]

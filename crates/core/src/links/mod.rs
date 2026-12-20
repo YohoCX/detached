@@ -215,7 +215,8 @@ pub fn file_check(facts: FileFacts, kind: LinkKind) -> std::result::Result<(), R
         Err(Refusal::RunsCode)
     } else if facts.directory {
         Ok(())
-    } else if facts.script && kind == LinkKind::Hyperlink {
+    // Windows has no exec bit, so a script's default handler would run it from any link.
+    } else if facts.script && (kind == LinkKind::Hyperlink || cfg!(windows)) {
         Err(Refusal::Script)
     } else {
         Ok(())

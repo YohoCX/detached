@@ -342,7 +342,7 @@ mod win {
 
     #[cfg(target_os = "windows")]
     fn query_table(af: u32) -> Result<Vec<u8>> {
-        let mut buf = Vec::new();
+        let mut buf: Vec<u8> = Vec::new();
         let mut size = 0u32;
         for _ in 0..4 {
             let ptr = if buf.is_empty() {

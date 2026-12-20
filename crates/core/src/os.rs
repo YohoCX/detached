@@ -57,18 +57,9 @@ pub fn detach_session(cmd: &mut Command) -> &mut Command {
     }
 }
 
-#[cfg(any(windows, test))]
-fn taskkill_args(pid: u32, term: bool) -> Vec<String> {
-    let pid = pid.to_string();
-    if term {
-        vec!["/T".into(), "/PID".into(), pid]
-    } else {
-        vec!["/T".into(), "/F".into(), "/PID".into(), pid]
-    }
-}
-
-/// Signals the group of `pid` started by `group`. `term` asks politely without force-killing,
-/// which lets git remove its lock files; `!term` force-kills.
+/// Signals the group of `pid` started by `group`. `term` asks politely, which lets git remove its
+/// lock files; `!term` force-kills. Windows cannot ask a windowless console process, so there
+/// `term` does nothing and the process is left to finish.
 pub fn kill(pid: u32, term: bool) {
     if pid == 0 || pid > i32::MAX as u32 {
         return;
@@ -78,9 +69,9 @@ pub fn kill(pid: u32, term: bool) {
         libc::killpg(pid as i32, if term { libc::SIGTERM } else { libc::SIGKILL })
     };
     #[cfg(windows)]
-    {
+    if !term {
         use std::process::Stdio;
-        let _ = group(Command::new("taskkill").args(taskkill_args(pid, term)))
+        let _ = group(Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -722,14 +713,6 @@ mod tests {
         kill(0, false);
         kill(u32::MAX, true);
         kill(u32::MAX, false);
-    }
-
-    #[test]
-    fn taskkill_args_omits_force_flag_for_polite_stop() {
-        let polite = taskkill_args(42, true);
-        assert_eq!(polite, ["/T", "/PID", "42"]);
-        assert!(!polite.iter().any(|a| a.eq_ignore_ascii_case("/F")));
-        assert_eq!(taskkill_args(42, false), ["/T", "/F", "/PID", "42"]);
     }
 
     #[test]
