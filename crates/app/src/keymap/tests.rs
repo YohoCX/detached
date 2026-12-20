@@ -443,8 +443,21 @@ fn terminal_rules_and_shift_display_match_platform_policy() {
         terminal_key_for(&stroke("escape"), &mac, true),
         TerminalKey::Shell
     );
+    assert_eq!(
+        terminal_key_for(&stroke("cmd-f"), &mac, true),
+        TerminalKey::Pass
+    );
+    assert_eq!(
+        terminal_key_for(&stroke("cmd-g"), &mac, true),
+        TerminalKey::Pass
+    );
+    assert_eq!(
+        terminal_key_for(&stroke("cmd-shift-g"), &mac, true),
+        TerminalKey::Pass
+    );
     assert_eq!(format_for("session.switch", &mac, true, true), "⌘K");
     assert!(reaches_terminal("pane.next", &mac, true));
+    assert!(reaches_terminal("terminal.find", &mac, true));
 
     let linux = bound_for(Keymap::default(), false);
     assert_eq!(
@@ -506,6 +519,35 @@ fn terminal_rules_and_shift_display_match_platform_policy() {
     assert_eq!(
         terminal_key_for(&stroke("ctrl-shift-space"), &linux, false),
         TerminalKey::Pass
+    );
+    assert_eq!(
+        terminal_key_for(&stroke("ctrl-f"), &linux, false),
+        TerminalKey::Pass
+    );
+    assert_eq!(
+        terminal_key_for(&stroke("ctrl-g"), &linux, false),
+        TerminalKey::Pass
+    );
+    assert_eq!(
+        terminal_key_for(&stroke("ctrl-shift-g"), &linux, false),
+        TerminalKey::Pass
+    );
+    assert_eq!(format_for("terminal.find", &linux, true, false), "Ctrl+F");
+    assert_eq!(
+        format_for("terminal.findNext", &linux, true, false),
+        "Ctrl+G"
+    );
+    assert!(reaches_terminal("terminal.find", &linux, false));
+    let unbound_find = bound_for(
+        Keymap {
+            overrides: [("find.inFiles".into(), String::new())].into(),
+            ..Keymap::default()
+        },
+        false,
+    );
+    assert_eq!(
+        terminal_key_for(&stroke("ctrl-shift-f"), &unbound_find, false),
+        TerminalKey::Shell
     );
     assert_eq!(
         terminal_key_for(&stroke("ctrl-w"), &linux, false),
@@ -593,20 +635,20 @@ fn terminal_rules_and_shift_display_match_platform_policy() {
 
     let seq_plain = bound_for(
         Keymap {
-            overrides: [("panel.review".into(), "Ctrl+G R".into())].into(),
+            overrides: [("panel.review".into(), "Ctrl+Y R".into())].into(),
             ..Keymap::default()
         },
         false,
     );
     assert_eq!(
-        terminal_key_for(&stroke("ctrl-g"), &seq_plain, false),
+        terminal_key_for(&stroke("ctrl-y"), &seq_plain, false),
         TerminalKey::Shell
     );
     assert!(!reaches_terminal("panel.review", &seq_plain, false));
 
     let seq_app = bound_for(
         Keymap {
-            overrides: [("panel.review".into(), "Ctrl+G R".into())].into(),
+            overrides: [("panel.review".into(), "Ctrl+Y R".into())].into(),
             terminal: TerminalKeys {
                 app: vec!["panel.review".into()],
                 ..TerminalKeys::default()
@@ -615,7 +657,7 @@ fn terminal_rules_and_shift_display_match_platform_policy() {
         false,
     );
     assert_eq!(
-        terminal_key_for(&stroke("ctrl-g"), &seq_app, false),
+        terminal_key_for(&stroke("ctrl-y"), &seq_app, false),
         TerminalKey::Pass
     );
     assert!(reaches_terminal("panel.review", &seq_app, false));

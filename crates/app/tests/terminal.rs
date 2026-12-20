@@ -1322,3 +1322,66 @@ fn osc52_clipboard_read_replies_with_clipboard_contents(cx: &mut TestAppContext)
     );
     wait_for_line(cx, "osc52-ok");
 }
+
+#[gpui_kit::test]
+fn terminal_find_counts_steps_over_scrollback_and_restores_focus(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    // Split the needle across arguments so the echoed command line does not add extra matches.
+    run(
+        cx,
+        os(
+            "printf 'hit-%s-top\\n' mark; seq 1 120; printf 'hit-%s-end\\n' mark",
+            "Write-Host ('hit-' + 'mark-top'); 1..120; Write-Host ('hit-' + 'mark-end')",
+        ),
+    );
+    wait_for_line(cx, "hit-mark-end");
+    assert!(!rows(cx).iter().any(|r| r.trim() == "hit-mark-top"));
+
+    // Accessible text covers both scrollback and screen.
+    let a11y_value = cx.find("terminal").unwrap().value().unwrap().to_string();
+    assert!(a11y_value.contains("hit-mark-top"));
+    assert!(a11y_value.contains("hit-mark-end"));
+
+    let term_focus = session(cx, |s| s.focus.clone());
+    assert!(cx.update(|w, _| term_focus.is_focused(w)));
+
+    cx.press("secondary-f");
+    wait_until(cx, |cx| cx.find("terminal.find").is_some());
+    assert!(cx.find("terminal.find.input").is_some());
+    assert!(!cx.update(|w, _| term_focus.is_focused(w)));
+
+    let count = |cx: &mut VisualTestContext| {
+        cx.find("terminal.find.count")
+            .and_then(|e| e.label().map(str::to_owned))
+    };
+    cx.input("hit-mark");
+    wait_until(cx, |cx| count(cx).as_deref() == Some("2 found"));
+
+    cx.press("enter");
+    wait_until(cx, |cx| count(cx).as_deref() == Some("1 of 2"));
+
+    cx.press("secondary-g");
+    wait_until(cx, |cx| count(cx).as_deref() == Some("2 of 2"));
+    wait_for_line(cx, "hit-mark-top");
+
+    cx.press("shift-enter");
+    wait_until(cx, |cx| count(cx).as_deref() == Some("1 of 2"));
+    wait_for_line(cx, "hit-mark-end");
+
+    cx.press("enter");
+    wait_until(cx, |cx| count(cx).as_deref() == Some("2 of 2"));
+    cx.press("secondary-shift-g");
+    wait_until(cx, |cx| count(cx).as_deref() == Some("1 of 2"));
+
+    // Refocus and select the query with Mod+F, then verify the No matches counter.
+    cx.press("secondary-f");
+    cx.input("zzz-no-such-match");
+    wait_until(cx, |cx| count(cx).as_deref() == Some("No matches"));
+
+    // Esc closes the find bar and returns focus to the terminal.
+    cx.press("escape");
+    wait_until(cx, |cx| cx.find("terminal.find").is_none());
+    assert!(cx.update(|w, _| term_focus.is_focused(w)));
+    run(cx, ANSWER);
+    wait_for_line(cx, "answer-42");
+}

@@ -162,6 +162,9 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("jira.board.open", "Enter"),
     ("jira.board.moveLeft", "Shift+Left"),
     ("jira.board.moveRight", "Shift+Right"),
+    ("terminal.find", "Cmd+F"),
+    ("terminal.findNext", "Cmd+G"),
+    ("terminal.findPrev", "Cmd+Shift+G"),
 ];
 
 const LEADER: &str = "Cmd+Shift+Space";
@@ -285,6 +288,17 @@ impl Bound {
             let Chord::Keys(c) = c else { return None };
             matches_keys(c, k).then_some(*id)
         })
+    }
+
+    fn terminal_action(&self, k: &Keystroke) -> Option<&'static str> {
+        self.visible
+            .iter()
+            .filter(|(id, _)| id.starts_with("terminal."))
+            .find_map(|(id, c)| {
+                let Chord::Keys(c) = c else { return None };
+                matches_keys(c, k).then_some(*id)
+            })
+            .or_else(|| self.visible_action(k))
     }
 }
 
@@ -444,6 +458,12 @@ pub fn bind(overrides: &BTreeMap<String, String>, cx: &mut App) {
     );
 }
 
+type ContextPredicate = Option<Rc<KeyBindingContextPredicate>>;
+
+fn parse_contexts<const N: usize>(specs: [&str; N]) -> [ContextPredicate; N] {
+    specs.map(|c| KeyBindingContextPredicate::parse(c).ok().map(Rc::new))
+}
+
 pub fn bind_config(config: &Keymap, cx: &mut App) {
     ui::set_key_tips(Tips, cx);
     let visible = bindings_for(&config.overrides, Platform::CURRENT);
@@ -465,27 +485,12 @@ pub fn bind_config(config: &Keymap, cx: &mut App) {
     }
     // Bound after the kit's, so in the viewer they beat its editor's Outdent, Indent and Replace.
     let viewer = format!("{VIEWER} > Input");
-    let contexts =
-        [CONTEXT, &viewer].map(|c| KeyBindingContextPredicate::parse(c).ok().map(Rc::new));
-    let review = [
-        KeyBindingContextPredicate::parse("Review && !Input && !Terminal")
-            .ok()
-            .map(Rc::new),
-    ];
-    let diff = [
-        KeyBindingContextPredicate::parse("Diff && !Input && !Terminal")
-            .ok()
-            .map(Rc::new),
-    ];
-    let jira_board =
-        [
-            KeyBindingContextPredicate::parse("JiraBoard && !Input && !Terminal && !DrawnMenu")
-                .ok()
-                .map(Rc::new),
-        ];
-    let navigation = [KeyBindingContextPredicate::parse(NAVIGATION)
-        .ok()
-        .map(Rc::new)];
+    let contexts = parse_contexts([CONTEXT, &viewer]);
+    let terminal = parse_contexts(["Terminal", "Terminal > Input"]);
+    let review = parse_contexts(["Review && !Input && !Terminal"]);
+    let diff = parse_contexts(["Diff && !Input && !Terminal"]);
+    let jira_board = parse_contexts(["JiraBoard && !Input && !Terminal && !DrawnMenu"]);
+    let navigation = parse_contexts([NAVIGATION]);
     // GPUI tries the latest binding of a chord first: bind in reverse order.
     let mut keys = vec![];
     for (id, c) in visible.iter().rev() {
@@ -499,7 +504,9 @@ pub fn bind_config(config: &Keymap, cx: &mut App) {
                 .join(" "),
         };
         let nav_only = is_navigation_only(c);
-        let scopes = if id.starts_with("review.") {
+        let scopes = if id.starts_with("terminal.") {
+            &terminal[..]
+        } else if id.starts_with("review.") {
             &review[..]
         } else if id.starts_with("jira.board.") {
             &jira_board[..]

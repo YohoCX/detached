@@ -55,6 +55,10 @@ const size_t *detached_ghostty_layout(size_t index) {
           O(GhosttyTerminalSemanticPrompt, exit_code),
           O(GhosttyTerminalSemanticPrompt, command),
           O(GhosttyTerminalSemanticPrompt, error) },
+        { L(GhosttyTerminalScrollbar), O(GhosttyTerminalScrollbar, total),
+          O(GhosttyTerminalScrollbar, offset), O(GhosttyTerminalScrollbar, len) },
+        { L(GhosttySelectionBuffer), O(GhosttySelectionBuffer, ptr),
+          O(GhosttySelectionBuffer, cap), O(GhosttySelectionBuffer, len) },
     };
     return index < sizeof(layouts) / sizeof(layouts[0]) ? layouts[index] : NULL;
 }

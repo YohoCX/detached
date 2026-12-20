@@ -1,5 +1,7 @@
 //! Shells in live session tabs.
 
+mod a11y;
+mod find;
 mod font;
 mod ghostty;
 mod ime;

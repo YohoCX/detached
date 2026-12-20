@@ -77,6 +77,8 @@ fn handwritten_layouts_match_the_linked_ghostty_headers() {
             command,
             error
         ),
+        layout!(Scrollbar, total, offset, len),
+        layout!(SelectionBuf, ptr, cap, len),
     ];
     for (i, &(name, rust)) in layouts.iter().enumerate() {
         let c = unsafe { detached_ghostty_layout(i) };

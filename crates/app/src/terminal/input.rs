@@ -7,13 +7,21 @@ use crate::keymap;
 
 use super::{Global_, Session, ghostty, keys, view};
 
-pub(super) fn focused_session(window: &Window, cx: &App) -> Option<Entity<Session>> {
+fn find_session(cx: &App, pred: impl Fn(&Session) -> bool) -> Option<Entity<Session>> {
     let t = cx.try_global::<Global_>()?.0.read(cx);
     t.docked
         .iter()
         .cloned()
         .chain(t.plugins.iter().filter_map(gpui_kit::WeakEntity::upgrade))
-        .find(|s| s.read(cx).focus.is_focused(window))
+        .find(|s| pred(s.read(cx)))
+}
+
+pub(super) fn focused_session(window: &Window, cx: &App) -> Option<Entity<Session>> {
+    find_session(cx, |s| s.focus.is_focused(window))
+}
+
+fn active_session(window: &Window, cx: &App) -> Option<Entity<Session>> {
+    find_session(cx, |s| s.focus.contains_focused(window, cx))
 }
 
 fn on_focused(
@@ -26,9 +34,22 @@ fn on_focused(
     }
 }
 
+fn on_active(
+    run: impl Fn(&mut Session, &mut Window, &mut Context<Session>) + 'static,
+) -> impl Fn(&mut Window, &mut App) + 'static {
+    move |window, cx| {
+        if let Some(session) = active_session(window, cx) {
+            session.update(cx, |s, cx| run(s, window, cx));
+        }
+    }
+}
+
 pub(super) fn register_actions(cx: &mut App) -> Vec<Registration> {
     let available = |window: Option<&Window>, cx: &App| {
         window.is_some_and(|window| focused_session(window, cx).is_some())
+    };
+    let active_available = |window: Option<&Window>, cx: &App| {
+        window.is_some_and(|window| active_session(window, cx).is_some())
     };
     vec![
         actions::register_with_context(
@@ -64,6 +85,30 @@ pub(super) fn register_actions(cx: &mut App) -> Vec<Registration> {
             Group::View,
             available,
             on_focused(Session::reset_font),
+        ),
+        actions::register_with_context(
+            cx,
+            "terminal.find",
+            "Find in Terminal",
+            Group::Search,
+            active_available,
+            on_active(Session::open_find),
+        ),
+        actions::register_with_context(
+            cx,
+            "terminal.findNext",
+            "Find Next in Terminal",
+            Group::Search,
+            active_available,
+            on_active(|s, _, cx| s.find_next(cx)),
+        ),
+        actions::register_with_context(
+            cx,
+            "terminal.findPrev",
+            "Find Previous in Terminal",
+            Group::Search,
+            active_available,
+            on_active(|s, _, cx| s.find_prev(cx)),
         ),
     ]
 }
@@ -184,8 +229,9 @@ fn handle_font_action(id: Option<&str>, session: &Entity<Session>, cx: &mut App)
 }
 
 impl Session {
-    pub fn select_all(&self, cx: &mut Context<Self>) -> bool {
+    pub fn select_all(&mut self, cx: &mut Context<Self>) -> bool {
         if super::lock(&self.term).select_all() {
+            self.a11y.selection_changed();
             cx.notify();
             true
         } else {

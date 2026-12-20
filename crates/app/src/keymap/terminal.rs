@@ -89,6 +89,7 @@ pub(super) fn shifted_for_terminal(
     mac: bool,
 ) -> Option<Keys> {
     if mac
+        || id.starts_with("terminal.")
         || !k.ctrl
         || k.shift
         || k.alt
@@ -122,7 +123,8 @@ fn reaches_terminal_with(
         .any(|(_, c)| match c {
             Chord::DoubleShift => action_allowed_in_terminal(id, true, terminal),
             Chord::Keys(k) => {
-                let direct = default_passes_terminal(k.ctrl, k.alt, k.shift, k.meta, &k.key, mac);
+                let direct = id.starts_with("terminal.")
+                    || default_passes_terminal(k.ctrl, k.alt, k.shift, k.meta, &k.key, mac);
                 action_allowed_in_terminal(id, direct, terminal)
                     || shifted_for_terminal(id, k, visible, terminal, mac).is_some()
             }
@@ -178,8 +180,9 @@ pub(super) fn terminal_key_for(k: &Keystroke, bound: &Bound, mac: bool) -> Termi
     }
     let m = &k.modifiers;
     let direct_pass = default_passes_terminal(m.control, m.alt, m.shift, m.platform, &k.key, mac);
-    if let Some(id) = bound.visible_action(k) {
-        return if action_allowed_in_terminal(id, direct_pass, &bound.config.terminal) {
+    if let Some(id) = bound.terminal_action(k) {
+        let pass = id.starts_with("terminal.") || direct_pass;
+        return if action_allowed_in_terminal(id, pass, &bound.config.terminal) {
             TerminalKey::Pass
         } else {
             TerminalKey::Shell
@@ -213,7 +216,9 @@ pub(super) fn terminal_key_for(k: &Keystroke, bound: &Bound, mac: bool) -> Termi
             modifiers: Modifiers { shift: false, ..*m },
             ..k.clone()
         };
-        if let Some(id) = bound.visible_action(&unshifted) {
+        if let Some(id) = bound.visible_action(&unshifted)
+            && !id.starts_with("terminal.")
+        {
             return if action_allowed_in_terminal(id, true, &bound.config.terminal) {
                 TerminalKey::Dispatch(id)
             } else {
