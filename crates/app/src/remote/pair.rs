@@ -393,6 +393,29 @@ pub(crate) fn sheet_header(
         .into_any_element()
 }
 
+pub(crate) fn sheet_footer(left: impl IntoElement, right: impl IntoElement) -> AnyElement {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(space::MD)
+        .child(left)
+        .child(right)
+        .into_any_element()
+}
+
+pub(crate) fn esc_hint(label: &'static str, cx: &App) -> gpui_kit::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(space::SM)
+        .text_size(text::label())
+        .text_color(theme(cx).muted)
+        .child(ui::kbd("Esc", cx))
+        .child(label)
+}
+
 pub(crate) fn section_label(label: impl Into<SharedString>, cx: &App) -> gpui_kit::Div {
     div()
         .text_size(text::label())
