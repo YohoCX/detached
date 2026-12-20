@@ -204,17 +204,19 @@ fn cmd_t_opens_a_terminal_below_and_refocuses_it(cx: &mut TestAppContext) {
     assert_eq!(sessions(cx), 1);
 }
 
-#[cfg(unix)]
 #[gpui_kit::test]
 fn the_shell_starts_in_the_current_repo(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
-    let solo = cx.sb.solo().canonicalize().unwrap();
-    let shell_path = solo.to_string_lossy().replace('\'', "'\\''");
     run(
         cx,
-        &format!("test \"$(pwd -P)\" = '{shell_path}' && printf 'cwd-%s\\n' match"),
+        os(
+            "printf ok > .cwd-marker && printf 'cwd-%s\\n' match",
+            "Set-Content .cwd-marker ok; Write-Host ('cwd-' + 'match')",
+        ),
     );
     wait_for_line(cx, "cwd-match");
+    let marker = std::fs::read_to_string(cx.sb.solo().join(".cwd-marker")).unwrap();
+    assert_eq!(marker.trim(), "ok");
 }
 
 #[gpui_kit::test]

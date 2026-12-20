@@ -90,11 +90,11 @@ mod tests {
     use std::fs;
 
     #[test]
-    #[cfg(unix)]
     fn walks_three_levels_and_skips_what_it_should() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        let repo = |p: &str| fs::create_dir_all(root.join(p).join(".git")).unwrap();
+        let rel = |p: &str| p.split('/').collect::<PathBuf>();
+        let repo = |p: &str| fs::create_dir_all(root.join(rel(p)).join(".git")).unwrap();
         repo("a");
         repo("a/nested"); // inside a repo: not listed
         repo("x/y/z");
@@ -102,23 +102,28 @@ mod tests {
         repo("node_modules/pkg");
         repo(".hidden/r");
         repo("excluded");
-        fs::create_dir_all(root.join("x/wt")).unwrap();
-        fs::write(root.join("x/wt/.git"), "gitdir: /elsewhere\n").unwrap();
+        fs::create_dir_all(root.join(rel("x/wt"))).unwrap();
+        fs::write(root.join(rel("x/wt/.git")), "gitdir: /elsewhere\n").unwrap();
 
         let root_s = root.to_str().unwrap().to_string();
-        let x = format!("{root_s}/x");
-        let excluded = vec![format!("{root_s}/excluded")];
-        let found: Vec<(String, String)> = discover(&[root_s.clone(), format!("{x}/")], &excluded)
+        let x = root.join("x").to_str().unwrap().to_string();
+        let excluded = vec![root.join("excluded").to_str().unwrap().to_string()];
+        let found: Vec<(PathBuf, String)> = discover(&[root_s.clone(), format!("{x}/")], &excluded)
             .into_iter()
-            .map(|r| (r.path.strip_prefix(&root_s).unwrap().into(), r.folder))
+            .map(|r| {
+                (
+                    Path::new(&r.path).strip_prefix(root).unwrap().to_path_buf(),
+                    r.folder,
+                )
+            })
             .collect();
         let want = [
-            ("/a", &root_s),
-            ("/x/wt", &root_s),
-            ("/x/y/z", &root_s),
-            ("/x/y/z2/deep", &x),
+            (rel("a"), &root_s),
+            (rel("x/wt"), &root_s),
+            (rel("x/y/z"), &root_s),
+            (rel("x/y/z2/deep"), &x),
         ];
-        assert_eq!(found, want.map(|(p, f)| (p.to_string(), f.clone())));
+        assert_eq!(found, want.map(|(p, f)| (p, f.clone())));
         assert!(
             discover(std::slice::from_ref(&root_s), &excluded)
                 .iter()

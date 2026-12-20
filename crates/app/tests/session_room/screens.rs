@@ -519,8 +519,6 @@ fn changes_screen_draft_keeps_editor_keys_restores_focus_and_clears_empty_detail
     assert!(app.find("room.changes").is_none());
 }
 
-// Fails on Windows CI: see TECHDEBT.
-#[cfg(unix)]
 #[gpui_kit::test]
 fn changes_lens_follows_worktree_edits_without_a_fetch(cx: &mut TestAppContext) {
     let mut session_id = String::new();

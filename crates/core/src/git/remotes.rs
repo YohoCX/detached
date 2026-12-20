@@ -144,7 +144,6 @@ mod tests {
     use crate::git::testutil::Sandbox;
 
     #[test]
-    #[cfg(unix)]
     fn lists_remote_urls() {
         let sb = Sandbox::new();
         let work = sb.clone_pair("work");
@@ -152,12 +151,7 @@ mod tests {
             &work,
             &["remote", "set-url", "--push", "origin", "/push/url"],
         );
-        let origin = sb
-            .path("origin.git")
-            .canonicalize()
-            .unwrap()
-            .display()
-            .to_string();
+        let origin = sb.path("origin.git").to_string_lossy().replace('\\', "/");
         let r = remotes(&sb.state.env(), &work).unwrap();
         assert_eq!(
             r,

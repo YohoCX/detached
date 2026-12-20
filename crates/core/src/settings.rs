@@ -709,16 +709,16 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn lists_one_workspace_s_repos_or_all_once_and_a_delete_keeps_the_folder() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().to_str().unwrap();
+        let path = |s: &str| dir.path().join(s.split('/').collect::<PathBuf>());
+        let str_path = |s: &str| path(s).to_string_lossy().into_owned();
         for r in ["work/a", "work/b", "home/c"] {
-            std::fs::create_dir_all(dir.path().join(r).join(".git")).unwrap();
+            std::fs::create_dir_all(path(r).join(".git")).unwrap();
         }
         let state = memory_state(dir.path().join("config"));
         let names = |l: Vec<RepoInfo>| l.into_iter().map(|r| r.name).collect::<Vec<_>>();
-        let work = format!("{root}/work");
+        let work = str_path("work");
         assert_eq!(
             names(state.add_folder(None, work.clone()).unwrap()),
             ["a", "b"]
@@ -728,11 +728,11 @@ mod tests {
         let home = state.save_workspace("Home".into(), None).unwrap();
         assert_ne!(home, office);
         state
-            .add_folder(Some(home.clone()), format!("{root}/home"))
+            .add_folder(Some(home.clone()), str_path("home"))
             .unwrap();
         state.add_folder(Some(home.clone()), work).unwrap();
         state
-            .exclude_repo(home.clone(), format!("{root}/work/b"))
+            .exclude_repo(home.clone(), str_path("work/b"))
             .unwrap();
         assert_eq!(names(state.list_repos(&home)), ["c", "a"]);
         assert_eq!(names(state.list_repos(&office)), ["a", "b"]);
@@ -749,7 +749,7 @@ mod tests {
         assert!(state.add_folder(Some("gone".into()), "/x".into()).is_err());
         state.remove_workspace(home.clone()).unwrap();
         assert!(state.list_repos(&home).is_empty());
-        assert!(dir.path().join("home/c/.git").exists());
+        assert!(path("home/c/.git").exists());
         assert_eq!(names(state.all_repos()), ["a", "b"]);
     }
 

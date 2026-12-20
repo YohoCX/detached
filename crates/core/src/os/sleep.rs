@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::settings::Settings;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,12 +25,16 @@ pub struct IdleSleepInhibitor {
     id: u32,
     #[cfg(target_os = "linux")]
     _fd: std::os::fd::OwnedFd,
+    #[cfg(target_os = "windows")]
+    _win: win::Guard,
 }
 
 impl IdleSleepInhibitor {
     pub fn acquire() -> Result<Self> {
         #[cfg(target_os = "macos")]
         {
+            use crate::error::Error;
+
             let kind = cf::CFString::new("PreventUserIdleSystemSleep")
                 .ok_or_else(|| Error::Other("CoreFoundation string allocation failed".into()))?;
             let name = cf::CFString::new("Detached keep awake")
@@ -58,6 +62,8 @@ impl IdleSleepInhibitor {
             use zbus::blocking::connection::Builder;
             use zbus::zvariant::OwnedFd;
 
+            use crate::error::Error;
+
             let fd = (|| -> zbus::Result<OwnedFd> {
                 let bus = Builder::system()?
                     .method_timeout(Duration::from_secs(5))
@@ -75,8 +81,82 @@ impl IdleSleepInhibitor {
             .map_err(|e| Error::Other(format!("logind inhibitor failed: {e}")))?;
             Ok(Self { _fd: fd.into() })
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        Err(Error::Other("Idle sleep inhibition is unavailable.".into()))
+        #[cfg(target_os = "windows")]
+        {
+            Ok(Self {
+                _win: win::Guard::acquire()?,
+            })
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+        Err(crate::error::Error::Other(
+            "Idle sleep inhibition is unavailable.".into(),
+        ))
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod win {
+    use std::sync::mpsc;
+    use std::thread::{self, JoinHandle};
+
+    use crate::error::{Error, Result};
+
+    const ES_CONTINUOUS: u32 = 0x8000_0000;
+    const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetThreadExecutionState(flags: u32) -> u32;
+    }
+
+    pub(super) struct Guard {
+        stop: Option<mpsc::Sender<()>>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl Guard {
+        pub(super) fn acquire() -> Result<Self> {
+            let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<()>>(1);
+            let (stop_tx, stop_rx) = mpsc::channel::<()>();
+            let thread = thread::Builder::new()
+                .name("detached-keep-awake".into())
+                .spawn(move || {
+                    // SetThreadExecutionState is per-thread, so acquire and clear on this thread.
+                    let prev =
+                        unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) };
+                    if prev == 0 {
+                        let _ = ready_tx
+                            .send(Err(Error::Other("SetThreadExecutionState failed".into())));
+                        return;
+                    }
+                    let _ = ready_tx.send(Ok(()));
+                    let _ = stop_rx.recv();
+                    unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+                })?;
+            match ready_rx.recv() {
+                Ok(Ok(())) => Ok(Self {
+                    stop: Some(stop_tx),
+                    thread: Some(thread),
+                }),
+                Ok(Err(err)) => {
+                    let _ = thread.join();
+                    Err(err)
+                }
+                Err(_) => {
+                    let _ = thread.join();
+                    Err(Error::Other("Keep awake thread exited unexpectedly".into()))
+                }
+            }
+        }
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            drop(self.stop.take());
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
     }
 }
 
@@ -174,5 +254,12 @@ mod tests {
     fn cf_string_allocates_and_releases() {
         let s = cf::CFString::new("Detached keep awake").unwrap();
         assert!(!s.as_ptr().is_null());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_inhibitor_acquires_and_releases() {
+        let guard = IdleSleepInhibitor::acquire().unwrap();
+        drop(guard);
     }
 }

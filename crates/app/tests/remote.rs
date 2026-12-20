@@ -11,12 +11,12 @@ use detached_core::git::files::TreeSettings;
 use detached_core::sessions;
 use detached_forge_fake::{Job, Pipeline, Status};
 use detached_remote::SecretKey;
-use futures::StreamExt;
 use futures::channel::mpsc;
+use futures::{SinkExt, StreamExt};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    ElementId, SharedString, SystemNotificationResponse, TestAppContext, VisualTestContext, px,
-    size,
+    AsyncApp, ElementId, SharedString, SystemNotificationResponse, TestAppContext,
+    VisualTestContext, px, size,
 };
 use kernel::calls;
 use kernel::doc::Doc;
@@ -201,18 +201,13 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
         })
     });
     assert!(client.find("shell.linkBanner").is_none());
-    wait_until(&mut client, |cx| readme_row(cx).is_some());
-    // The snapshot after the reconnect can rebuild the rows and drop the key.
     wait_until(&mut client, |cx| {
-        let opened = ["ql.markdown", "ql.loading", "ql.placeholder"]
-            .into_iter()
-            .any(|id| cx.find(id).is_some());
-        if !opened && let Some(row) = readme_row(cx) {
-            cx.click(("tree.row", row));
-            cx.press("space");
-        }
-        cx.find("ql.markdown").is_some()
+        readme_row(cx).is_some() && cx.find("file.placeholder").is_none()
     });
+    let row = readme_row(&mut client).unwrap();
+    client.click(("tree.row", row));
+    client.press("space");
+    wait_until(&mut client, |cx| cx.find("ql.markdown").is_some());
     client.press("escape");
     client.press("secondary-shift-h");
     client.click(("places.row", 0usize));
@@ -1074,4 +1069,239 @@ fn places_filters_by_machine_and_sessions_across_machines_in_compact_popover(
             w.scope().id().workspace == remote_ws && w.session_id() == remote_sess
         })
     });
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TreePipe {
+    Pass,
+    Fail,
+    Hold,
+}
+
+async fn forward_pipe(cx: &AsyncApp, pipe: calls::Pipe, first: Vec<u8>) {
+    let (upstream, server_pipe) = calls::Pipe::pair();
+    let _server = cx.update(|cx| calls::serve_local(cx, server_pipe));
+    let (mut to_server, mut from_client) = (upstream.tx, pipe.rx);
+    let (mut from_server, mut to_client) = (upstream.rx, pipe.tx);
+    let c2s = async move {
+        if to_server.send(first).await.is_err() {
+            return;
+        }
+        while let Some(frame) = from_client.next().await {
+            if to_server.send(frame).await.is_err() {
+                break;
+            }
+        }
+    };
+    let s2c = async move {
+        while let Some(frame) = from_server.next().await {
+            if to_client.send(frame).await.is_err() {
+                break;
+            }
+        }
+    };
+    futures::future::join(c2s, s2c).await;
+}
+
+#[gpui_kit::test]
+fn a_key_pressed_right_after_a_remote_reconnect_keeps_tree_selection_and_focus(
+    cx: &mut TestAppContext,
+) {
+    let mut host = cx.new_app();
+    let mut home = open_app_with(&mut host, |sb| {
+        let api = repo(sb, "api");
+        sb.commit(&api, "z_other.txt", "other\n", "other");
+    });
+    let ws1 = home.workspace(|w, _| w.local_id().workspace.clone());
+    let mut client = open_app_with(cx, |sb| {
+        repo(sb, "office");
+    });
+    client.simulate_resize(size(px(1400.), px(900.)));
+
+    let online = Rc::new(Cell::new(false));
+    let tree_pipe = Rc::new(Cell::new(TreePipe::Pass));
+    let file_tree_seen = Rc::new(Cell::new(0usize));
+    let held_trees = Rc::new(RefCell::new(Vec::new()));
+    let served = Rc::new(RefCell::new(Vec::new()));
+    let (tx, mut rx) = mpsc::unbounded();
+    let _accept = host.update(|cx| {
+        let online = online.clone();
+        let tree_pipe = tree_pipe.clone();
+        let file_tree_seen = file_tree_seen.clone();
+        let held_trees = held_trees.clone();
+        let served = served.clone();
+        kernel::spawn(cx, async move |cx| {
+            while let Some(mut pipe) = rx.next().await {
+                if !online.get() {
+                    continue;
+                }
+                let tree_pipe = tree_pipe.clone();
+                let file_tree_seen = file_tree_seen.clone();
+                let held_trees = held_trees.clone();
+                let task = cx.update(|cx| {
+                    kernel::spawn(cx, async move |cx| {
+                        let Some(first) = pipe.rx.next().await else {
+                            return;
+                        };
+                        let needle: &[u8] = b"\"call\":{\"fileTree\"";
+                        if first.windows(needle.len()).any(|w| w == needle) {
+                            file_tree_seen.set(file_tree_seen.get() + 1);
+                            match tree_pipe.get() {
+                                TreePipe::Fail => return,
+                                TreePipe::Hold => {
+                                    held_trees.borrow_mut().push((pipe, first));
+                                    return;
+                                }
+                                TreePipe::Pass => {}
+                            }
+                        }
+                        forward_pipe(cx, pipe, first).await;
+                    })
+                });
+                served.borrow_mut().push(task);
+            }
+        })
+    });
+    let link = client.update(|_, cx| {
+        let online = online.clone();
+        let r = Remote::connect(
+            "studio-key".into(),
+            ws1,
+            move || {
+                let pipe = if online.get() {
+                    open_test_pipe(&tx)
+                } else {
+                    Err(Error::Other("Test link is down".into()))
+                };
+                std::future::ready(pipe)
+            },
+            cx,
+        );
+        remote::register_host("Studio".into(), r.clone(), cx);
+        r
+    });
+    let scope = client.update(|_, cx| link.read(cx).scope().clone());
+    let scope_id = scope.id().clone();
+    client.workspace(|w, cx| w.open_scope(scope, cx));
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| Workspace::get(cx).scope().id() == &scope_id)
+    });
+    client.click("sessions.row.main");
+    wait_until(&mut client, |cx| cx.find("tree.empty").is_some());
+
+    // Focus the empty tree before the first snapshot; focus must survive into tree.rows.
+    client.click("tree.empty");
+    assert_eq!(
+        client.find("tree.empty").and_then(|e| e.focused()),
+        Some(true)
+    );
+    online.set(true);
+    client.update(|_, cx| link.read(cx).retry());
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| link.read(cx).state() == &LinkState::Online)
+            && label(cx, ("tree.row", 0usize)).as_deref() == Some("README.md")
+            && label(cx, ("tree.row", 1usize)).as_deref() == Some("z_other.txt")
+    });
+    assert_eq!(
+        client.find("tree.rows").and_then(|e| e.focused()),
+        Some(true)
+    );
+    // Select README.md via keyboard (root, then first file) so no center tab opens.
+    client.press("down");
+    client.press("down");
+    assert_eq!(
+        client.find(("tree.row", 0usize)).and_then(|e| e.selected()),
+        Some(true)
+    );
+
+    // Fail one reconnect tree reload so listed.error is set alongside cached listed.value.
+    online.set(false);
+    served.borrow_mut().clear();
+    wait_until(&mut client, |cx| {
+        cx.find("shell.linkBanner.retry").is_some()
+    });
+    tree_pipe.set(TreePipe::Fail);
+    let before_fail = file_tree_seen.get();
+    let fail_snapshot = client.update(|_, cx| link.read(cx).snapshot_gen());
+    online.set(true);
+    client.update(|_, cx| link.read(cx).retry());
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| {
+            let link = link.read(cx);
+            link.state() == &LinkState::Online && link.snapshot_gen() > fail_snapshot
+        }) && file_tree_seen.get() > before_fail
+            && cx.find(("tree.error", 0usize)).is_some()
+    });
+
+    // Drop offline: cached rows return while listed.error remains set.
+    online.set(false);
+    served.borrow_mut().clear();
+    wait_until(&mut client, |cx| {
+        cx.find("shell.linkBanner.retry").is_some()
+            && label(cx, ("tree.row", 0usize)).as_deref() == Some("README.md")
+    });
+    assert_eq!(
+        client.find("tree.rows").and_then(|e| e.focused()),
+        Some(true)
+    );
+    assert_eq!(
+        client.find(("tree.row", 0usize)).and_then(|e| e.selected()),
+        Some(true)
+    );
+
+    // Hold the reconnect FileTree RPC in flight (connected && listed.loading() with stale error).
+    tree_pipe.set(TreePipe::Hold);
+    let before_hold = file_tree_seen.get();
+    let previous_snapshot = client.update(|_, cx| link.read(cx).snapshot_gen());
+    online.set(true);
+    client.update(|_, cx| link.read(cx).retry());
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| {
+            let link = link.read(cx);
+            link.state() == &LinkState::Online && link.snapshot_gen() > previous_snapshot
+        }) && file_tree_seen.get() > before_hold
+    });
+    settle(&client);
+
+    // While the reconnect listing is still loading, cached rows, focus and selection survive.
+    assert!(client.find(("tree.error", 0usize)).is_none());
+    assert_eq!(
+        label(&mut client, ("tree.row", 0usize)).as_deref(),
+        Some("README.md")
+    );
+    assert_eq!(
+        client.find("tree.rows").and_then(|e| e.focused()),
+        Some(true)
+    );
+    assert_eq!(
+        client.find(("tree.row", 0usize)).and_then(|e| e.selected()),
+        Some(true)
+    );
+    client.press("space");
+    wait_until(&mut client, |cx| cx.find("ql.markdown").is_some());
+    client.press("escape");
+    client.press("down");
+    assert_eq!(
+        client.find(("tree.row", 1usize)).and_then(|e| e.selected()),
+        Some(true)
+    );
+
+    // Release the held listing reload; selection and focus survive its completion too.
+    tree_pipe.set(TreePipe::Pass);
+    host.update(|cx| {
+        for (pipe, first) in held_trees.borrow_mut().drain(..) {
+            served.borrow_mut().push(kernel::spawn(cx, async move |cx| {
+                forward_pipe(cx, pipe, first).await;
+            }));
+        }
+    });
+    settle(&client);
+    assert_eq!(
+        client.find("tree.rows").and_then(|e| e.focused()),
+        Some(true)
+    );
+    assert_eq!(
+        client.find(("tree.row", 1usize)).and_then(|e| e.selected()),
+        Some(true)
+    );
 }

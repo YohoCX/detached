@@ -47,17 +47,20 @@ pub struct Listener {
     pub command: Option<String>,
 }
 
-/// Listening TCP sockets on Linux (`/proc`) and macOS (`lsof`); blocking.
+/// Listening TCP sockets on Linux (`/proc`), macOS (`lsof`), and Windows (`GetExtendedTcpTable`);
+/// blocking.
 pub fn listening() -> Result<Vec<Listener>> {
     #[cfg(target_os = "linux")]
     return linux::listening();
     #[cfg(target_os = "macos")]
     return mac::listening();
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "windows")]
+    return win::listening();
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     Ok(Vec::new())
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", test))]
 fn finish(mut listeners: Vec<Listener>) -> Vec<Listener> {
     listeners.sort_by_key(|l| (l.port, l.addr, l.pid));
     listeners.dedup_by_key(|l| (l.port, l.addr, l.pid));
@@ -272,6 +275,181 @@ mod mac {
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
+mod win {
+    #[cfg(target_os = "windows")]
+    use std::collections::HashMap;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    #[cfg(target_os = "windows")]
+    use super::{Listener, finish};
+    #[cfg(target_os = "windows")]
+    use crate::error::{Error, Result};
+
+    const MIB_TCP_STATE_LISTEN: u32 = 2;
+    #[cfg(target_os = "windows")]
+    const AF_INET: u32 = 2;
+    #[cfg(target_os = "windows")]
+    const AF_INET6: u32 = 23;
+    #[cfg(target_os = "windows")]
+    const TCP_TABLE_OWNER_PID_LISTENER: i32 = 3;
+    #[cfg(target_os = "windows")]
+    const NO_ERROR: u32 = 0;
+    #[cfg(target_os = "windows")]
+    const ERROR_NOT_SUPPORTED: u32 = 50;
+    #[cfg(target_os = "windows")]
+    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+    #[cfg(target_os = "windows")]
+    const ERROR_NO_DATA: u32 = 232;
+
+    #[cfg(target_os = "windows")]
+    #[link(name = "iphlpapi")]
+    unsafe extern "system" {
+        fn GetExtendedTcpTable(
+            tcp_table: *mut std::ffi::c_void,
+            size: *mut u32,
+            order: i32,
+            af: u32,
+            table_class: i32,
+            reserved: u32,
+        ) -> u32;
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(super) fn listening() -> Result<Vec<Listener>> {
+        let mut sockets = parse_tcp4_table(&query_table(AF_INET)?);
+        sockets.extend(parse_tcp6_table(&query_table(AF_INET6)?));
+        let mut comms: HashMap<u32, Option<String>> = HashMap::new();
+        let listeners = sockets
+            .into_iter()
+            .map(|(addr, port, pid)| {
+                let command = pid.and_then(|pid| {
+                    comms
+                        .entry(pid)
+                        .or_insert_with(|| read_command(pid))
+                        .clone()
+                });
+                Listener {
+                    port,
+                    addr,
+                    pid,
+                    command,
+                }
+            })
+            .collect();
+        Ok(finish(listeners))
+    }
+
+    #[cfg(target_os = "windows")]
+    fn query_table(af: u32) -> Result<Vec<u8>> {
+        let mut buf = Vec::new();
+        let mut size = 0u32;
+        for _ in 0..4 {
+            let ptr = if buf.is_empty() {
+                std::ptr::null_mut()
+            } else {
+                buf.as_mut_ptr().cast()
+            };
+            let status = unsafe {
+                GetExtendedTcpTable(ptr, &mut size, 0, af, TCP_TABLE_OWNER_PID_LISTENER, 0)
+            };
+            match status {
+                NO_ERROR => {
+                    buf.truncate(size as usize);
+                    return Ok(buf);
+                }
+                ERROR_INSUFFICIENT_BUFFER => {
+                    let target = (size as usize).saturating_add(256);
+                    size = u32::try_from(target).unwrap_or(u32::MAX);
+                    buf.resize(size as usize, 0);
+                }
+                ERROR_NO_DATA => return Ok(Vec::new()),
+                ERROR_NOT_SUPPORTED if af == AF_INET6 => return Ok(Vec::new()),
+                code => return Err(std::io::Error::from_raw_os_error(code as i32).into()),
+            }
+        }
+        Err(Error::Other("TCP listener table kept growing".into()))
+    }
+
+    pub(super) fn parse_tcp4_table(bytes: &[u8]) -> Vec<(IpAddr, u16, Option<u32>)> {
+        let Some((head, rest)) = bytes.split_at_checked(4) else {
+            return Vec::new();
+        };
+        let count = u32::from_ne_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        let (rows, _) = rest.as_chunks::<24>();
+        rows.iter()
+            .take(count)
+            .filter_map(|row| {
+                let state = u32::from_ne_bytes([row[0], row[1], row[2], row[3]]);
+                if state != MIB_TCP_STATE_LISTEN {
+                    return None;
+                }
+                let addr = IpAddr::V4(Ipv4Addr::from([row[4], row[5], row[6], row[7]]));
+                let port =
+                    u16::from_be(u32::from_ne_bytes([row[8], row[9], row[10], row[11]]) as u16);
+                let pid = u32::from_ne_bytes([row[20], row[21], row[22], row[23]]);
+                Some((addr, port, (pid > 0).then_some(pid)))
+            })
+            .collect()
+    }
+
+    pub(super) fn parse_tcp6_table(bytes: &[u8]) -> Vec<(IpAddr, u16, Option<u32>)> {
+        let Some((head, rest)) = bytes.split_at_checked(4) else {
+            return Vec::new();
+        };
+        let count = u32::from_ne_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        let (rows, _) = rest.as_chunks::<56>();
+        rows.iter()
+            .take(count)
+            .filter_map(|row| {
+                let state = u32::from_ne_bytes([row[48], row[49], row[50], row[51]]);
+                if state != MIB_TCP_STATE_LISTEN {
+                    return None;
+                }
+                let addr: [u8; 16] = row[..16].try_into().ok()?;
+                let port =
+                    u16::from_be(u32::from_ne_bytes([row[20], row[21], row[22], row[23]]) as u16);
+                let pid = u32::from_ne_bytes([row[52], row[53], row[54], row[55]]);
+                Some((
+                    IpAddr::V6(Ipv6Addr::from(addr)),
+                    port,
+                    (pid > 0).then_some(pid),
+                ))
+            })
+            .collect()
+    }
+
+    #[cfg(target_os = "windows")]
+    fn read_command(pid: u32) -> Option<String> {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+        use std::path::Path;
+
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+        };
+
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) };
+        unsafe { CloseHandle(handle) };
+        if ok == 0 || len == 0 {
+            return None;
+        }
+        let path = OsString::from_wide(&buf[..(len as usize).min(buf.len())]);
+        let name = Path::new(&path)
+            .file_stem()
+            .or_else(|| Path::new(&path).file_name())?
+            .to_string_lossy();
+        (!name.is_empty()).then(|| name.into_owned())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -364,7 +542,68 @@ TST=LISTEN
         );
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn parses_windows_tcp_table_listen_entries() {
+        let port_dword = |port: u16, upper: u16| {
+            let low = port.to_be();
+            (u32::from(upper) << 16) | u32::from(low)
+        };
+        let mut v4 = Vec::new();
+        v4.extend_from_slice(&3u32.to_ne_bytes());
+        for (state, addr, port, pid) in [
+            (2u32, [127, 0, 0, 1], port_dword(8080, 0xABCD), 42u32),
+            (5u32, [192, 168, 1, 5], port_dword(80, 0), 99u32),
+            (2u32, [0, 0, 0, 0], port_dword(5432, 0), 0u32),
+        ] {
+            v4.extend_from_slice(&state.to_ne_bytes());
+            v4.extend_from_slice(&addr);
+            v4.extend_from_slice(&port.to_ne_bytes());
+            v4.extend_from_slice(&0u32.to_ne_bytes());
+            v4.extend_from_slice(&0u32.to_ne_bytes());
+            v4.extend_from_slice(&pid.to_ne_bytes());
+        }
+        assert_eq!(
+            win::parse_tcp4_table(&v4),
+            vec![
+                (IpAddr::V4(Ipv4Addr::LOCALHOST), 8080, Some(42)),
+                (IpAddr::V4(Ipv4Addr::UNSPECIFIED), 5432, None),
+            ]
+        );
+        assert!(win::parse_tcp4_table(&[]).is_empty());
+
+        let mut v6 = Vec::new();
+        v6.extend_from_slice(&2u32.to_ne_bytes());
+        for (state, addr, port, pid) in [
+            (
+                2u32,
+                Ipv6Addr::LOCALHOST.octets(),
+                port_dword(5173, 0x1234),
+                77u32,
+            ),
+            (
+                5u32,
+                Ipv6Addr::UNSPECIFIED.octets(),
+                port_dword(443, 0),
+                88u32,
+            ),
+        ] {
+            v6.extend_from_slice(&addr);
+            v6.extend_from_slice(&0u32.to_ne_bytes());
+            v6.extend_from_slice(&port.to_ne_bytes());
+            v6.extend_from_slice(&[0u8; 16]);
+            v6.extend_from_slice(&0u32.to_ne_bytes());
+            v6.extend_from_slice(&0u32.to_ne_bytes());
+            v6.extend_from_slice(&state.to_ne_bytes());
+            v6.extend_from_slice(&pid.to_ne_bytes());
+        }
+        assert_eq!(
+            win::parse_tcp6_table(&v6),
+            vec![(IpAddr::V6(Ipv6Addr::LOCALHOST), 5173, Some(77))]
+        );
+        assert!(win::parse_tcp6_table(&[1, 0]).is_empty());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     #[test]
     fn lists_a_bound_tcp_listener_with_this_pid() {
         use std::net::TcpListener;
@@ -380,7 +619,7 @@ TST=LISTEN
         assert!(found.command.as_deref().is_some_and(|c| !c.is_empty()));
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     #[test]
     fn fake_pg_listen_prints_its_port_and_echoes() {
         use std::io::{BufRead, BufReader, Read, Write};

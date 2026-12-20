@@ -778,17 +778,20 @@ fn two_grouped_sessions_finish_one_change_by_messages_and_one_stop_ends_both(
     assert!(c.read_with(cx, |s, _| s.items.contains(&Item::Note(HELD.into()))));
 }
 
-#[cfg(unix)]
 #[gpui::test]
 fn a_process_becoming_ready_puts_one_message_into_the_watcher_s_inbox(cx: &mut TestAppContext) {
     use detached_core::processes::{self, Agents, Definition};
     let f = boot(cx);
     f.list(cx);
     let (chat, watcher) = open(&f, "auto", "fake: say ready\nfake-wake: say awake", cx);
+    let command = if cfg!(windows) {
+        "powershell -NoProfile -Command \"while (-not (Test-Path go)) { Start-Sleep -Milliseconds 50 }; Write-Output listening; Write-Output listening; Start-Sleep -Seconds 30\""
+    } else {
+        "while [ ! -f go ]; do sleep 0.05; done; echo listening; echo listening; sleep 30"
+    };
     let def = Definition {
         name: "dev".into(),
-        command: "while [ ! -f go ]; do sleep 0.05; done; echo listening; echo listening; sleep 30"
-            .into(),
+        command: command.into(),
         ready: Some("listening".into()),
         agents: Agents::Read,
         ..Default::default()

@@ -516,8 +516,10 @@ impl Tree {
         let Some(listed) = listing.listed(cx) else {
             return vec![];
         };
+        // Keep cached rows during reconnect reloads so a stale offline error does not wipe them.
+        let connected = Workspace::get(cx).scope().is_connected();
         if let Some(error) = &listed.error
-            && (listed.value.is_none() || Workspace::get(cx).scope().is_connected())
+            && (listed.value.is_none() || (connected && !listed.loading()))
         {
             return vec![Row {
                 path: String::new(),
@@ -546,9 +548,7 @@ impl Tree {
             .filter_map(|(path, interest)| {
                 let r = interest.loaded(cx)?;
                 let dir = match &r.error {
-                    Some(e) if r.value.is_none() || Workspace::get(cx).scope().is_connected() => {
-                        Err(e.as_str())
-                    }
+                    Some(e) if r.value.is_none() || (connected && !r.loading()) => Err(e.as_str()),
                     _ => Ok(directory(r.value.as_ref()?, path)?),
                 };
                 Some((path.as_str(), dir))
@@ -761,40 +761,40 @@ impl Tree {
         path: &str,
         expand: Option<bool>,
         keep: bool,
+        w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        w.focus(&self.focus, cx);
         self.sel = Some((repo.into(), path.into()));
-        if path.is_empty() {
-            if let Some(open) = expand {
+        if let Some(open) = expand {
+            if path.is_empty() || self.roots.contains_key(repo) {
                 self.expand(repo, path, !open, cx);
             }
-        } else if let Some(listing) = self.roots.get(repo) {
-            let rev = listing.rev.clone();
-            if let Some(open) = expand {
-                self.expand(repo, path, !open, cx);
-            } else {
-                let loc = Location {
-                    repo: repo.into(),
-                    rev,
-                    path: path.into(),
-                    line: None,
-                    doc: None,
-                };
-                kernel::nav::visit(cx, &loc);
-                Workspace::global(cx).update(cx, |w, cx| w.show_tab(loc.into(), keep, cx));
-            }
+        } else if !path.is_empty()
+            && let Some(listing) = self.roots.get(repo)
+        {
+            let loc = Location {
+                repo: repo.into(),
+                rev: listing.rev.clone(),
+                path: path.into(),
+                line: None,
+                doc: None,
+            };
+            kernel::nav::visit(cx, &loc);
+            Workspace::global(cx).update(cx, |w, cx| w.show_tab(loc.into(), keep, cx));
         }
         cx.notify();
     }
 
-    fn open_change(&mut self, repo: &str, change: &FileChange, cx: &mut Context<Self>) {
-        self.sel = Some((repo.into(), change.path.clone()));
+    fn open_change(&mut self, repo: &str, c: &FileChange, w: &mut Window, cx: &mut Context<Self>) {
+        w.focus(&self.focus, cx);
+        self.sel = Some((repo.into(), c.path.clone()));
         show_diff(
             cx,
             DiffDoc {
                 repo: repo.into(),
-                path: change.path.clone(),
-                orig_path: change.orig_path.clone(),
+                path: c.path.clone(),
+                orig_path: c.orig_path.clone(),
                 left: Side::Head,
                 right: Side::Worktree,
             },
@@ -874,10 +874,10 @@ impl Tree {
             }
             ("enter", Some(r)) => match &r.kind {
                 TreeRowKind::File(row) => {
-                    self.activate(&r.repo, r.path(), row.dir.then_some(row.open), true, cx)
+                    self.activate(&r.repo, r.path(), row.dir.then_some(row.open), true, w, cx)
                 }
-                TreeRowKind::Change(change) => self.open_change(&r.repo, change, cx),
-                _ => self.activate(&r.repo, r.path(), r.expandable(), true, cx),
+                TreeRowKind::Change(change) => self.open_change(&r.repo, change, w, cx),
+                _ => self.activate(&r.repo, r.path(), r.expandable(), true, w, cx),
             },
             _ => return,
         }
@@ -1262,8 +1262,8 @@ impl Tree {
                     .gap(space::SM)
                     .text_size(text::small())
                     .text_color(t.muted)
-                    .on_hint_click(cx.listener(move |this, _, _, cx| {
-                        this.activate("", "", Some(open), false, cx)
+                    .on_hint_click(cx.listener(move |this, _, w, cx| {
+                        this.activate("", "", Some(open), false, w, cx)
                     }))
                     .child(
                         div().w(theme::control::SMALL_ICON).flex_none().child(
@@ -1302,7 +1302,7 @@ impl Tree {
                     ))
                     .on_aux_click(entry.context_menu())
                     .on_hint_click(
-                        cx.listener(move |this, _, _, cx| this.open_change(&repo, &change, cx)),
+                        cx.listener(move |this, _, w, cx| this.open_change(&repo, &change, w, cx)),
                     )
                     .into_any_element();
             }
@@ -1316,8 +1316,8 @@ impl Tree {
                 available,
                 clean,
             } => {
-                let (repo, open, available, clean) =
-                    (entry.repo.clone(), *open, *available, *clean);
+                let (open, available, clean) = (*open, *available, *clean);
+                let (repo, expand) = (entry.repo.clone(), (available && !clean).then_some(open));
                 let reset_repo = entry.repo.clone();
                 let tip = if detail.is_empty() {
                     name.clone()
@@ -1343,8 +1343,8 @@ impl Tree {
                     })
                     .when(!clean, |d| d.px(space::MD))
                     .gap(space::SM)
-                    .on_hint_click(cx.listener(move |this, _, _, cx| {
-                        this.activate(&repo, "", (available && !clean).then_some(open), false, cx)
+                    .on_hint_click(cx.listener(move |this, _, w, cx| {
+                        this.activate(&repo, "", expand, false, w, cx)
                     }))
                     .when(!clean, |d| {
                         d.child(
@@ -1505,7 +1505,7 @@ impl Tree {
                     kernel::nav::visit(cx, &loc);
                     crate::dock::open_beside(loc.into(), true, e.click_count() > 1, w, cx);
                 } else {
-                    this.activate(&repo, &path, expand, e.click_count() > 1, cx);
+                    this.activate(&repo, &path, expand, e.click_count() > 1, w, cx);
                 }
             }))
             .children((0..r.depth).map(|d| {
@@ -1613,12 +1613,21 @@ impl Render for Tree {
         if children_changed {
             self.rows = None;
         }
+        // Keep focus on empty frames so reconnect rebuilds do not drop keys.
+        let body = div()
+            .id(if rows.is_empty() {
+                "tree.empty"
+            } else {
+                "tree.rows"
+            })
+            .test_support()
+            .track_focus(&self.focus)
+            .flex_1()
+            .min_h_0()
+            .on_key_down(cx.listener(Self::key_down));
         let body = if rows.is_empty() {
             let message = "No repositories";
-            div()
-                .id("tree.empty")
-                .test_support()
-                .aria_label(message)
+            body.aria_label(message)
                 .p(space::LG)
                 .text_color(theme(cx).muted)
                 .child(message)
@@ -1637,16 +1646,7 @@ impl Render for Tree {
             .track_scroll(&self.scroll)
             .size_full()
             .px(space::SM);
-            div()
-                .id("tree.rows")
-                .test_support()
-                .role(Role::Tree)
-                .track_focus(&self.focus)
-                .flex_1()
-                .min_h_0()
-                .on_key_down(cx.listener(Self::key_down))
-                .child(list)
-                .into_any_element()
+            body.role(Role::Tree).child(list).into_any_element()
         };
         let session_notice = {
             let w = Workspace::get(cx);
