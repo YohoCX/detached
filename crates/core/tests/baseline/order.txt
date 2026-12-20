@@ -51,7 +51,7 @@ search sessions 6
 search shell 4
 search waiting 5
 sessions shell 29
-settings remote 5
+settings remote 1
 settings repos 3
 settings sessions 1
 settings shell 11
