@@ -181,6 +181,7 @@ pub fn save_plugin(
         }
     };
     if changed {
+        state.plugin_rpc.stop(scope, plugin_id);
         state.plugin_mcp.stop(scope, plugin_id);
         crate::plugins::mcp::clear_cache(state, scope, plugin_id);
     }

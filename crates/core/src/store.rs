@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use ignore::gitignore::Gitignore;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -11,6 +11,7 @@ use crate::hash::Sha256;
 use crate::state::AppState;
 
 mod tiers;
+mod tracked;
 pub use tiers::Tiers;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -450,29 +451,26 @@ fn walk_all(path: &Path, out: bool, cap: Option<u64>, unignored: bool) -> Result
         links: Links,
         total: u64,
         subfolders: BTreeMap<String, u64>,
+        out: bool,
+        cap: Option<u64>,
         unignored: bool,
         ignores: Vec<Gitignore>,
+        tracked: tracked::Tracked,
     }
 
-    fn ignored(ignores: &[Gitignore], path: &Path, is_dir: bool) -> bool {
-        ignores
-            .iter()
-            .rev()
-            .map(|g| g.matched(path, is_dir))
-            .find(|m| !m.is_none())
-            .is_some_and(|m| m.is_ignore())
-    }
-
-    fn walk(root: &Path, path: &Path, out: bool, cap: Option<u64>, all: &mut Walk) -> Result<()> {
+    fn walk(root: &Path, path: &Path, parent_ignored: bool, all: &mut Walk) -> Result<()> {
         // Past the cap the walk only unwinds: the error names the subfolders seen so far.
-        if cap.is_some_and(|max| all.total > max) {
+        if all.cap.is_some_and(|max| all.total > max) {
             return Ok(());
         }
         let meta = fs::symlink_metadata(path)?;
         let rel = path.strip_prefix(root).unwrap_or(path).to_path_buf();
-        if cap.is_some()
+        let entry_ignored = !rel.as_os_str().is_empty()
+            && (parent_ignored || tracked::ignored(&all.ignores, path, meta.is_dir()));
+        if all.cap.is_some()
             && !rel.as_os_str().is_empty()
-            && (rel == Path::new(".git") || ignored(&all.ignores, path, meta.is_dir()))
+            && (rel == Path::new(".git")
+                || (entry_ignored && !all.tracked.contains(&rel, meta.is_dir())))
         {
             return Ok(());
         }
@@ -488,7 +486,7 @@ fn walk_all(path: &Path, out: bool, cap: Option<u64>, unignored: bool) -> Result
             };
             let res = (|| -> Result<()> {
                 for entry in fs::read_dir(path)? {
-                    walk(root, &entry?.path(), out, cap, all)?;
+                    walk(root, &entry?.path(), entry_ignored, all)?;
                 }
                 Ok(())
             })();
@@ -499,7 +497,7 @@ fn walk_all(path: &Path, out: bool, cap: Option<u64>, unignored: bool) -> Result
         } else if meta.is_file() {
             let len = meta.len();
             all.total = all.total.saturating_add(len);
-            if cap.is_some() {
+            if all.cap.is_some() {
                 let mut comps = rel.components();
                 if let (Some(Component::Normal(dir)), Some(_)) = (comps.next(), comps.next()) {
                     *all.subfolders
@@ -507,12 +505,12 @@ fn walk_all(path: &Path, out: bool, cap: Option<u64>, unignored: bool) -> Result
                         .or_default() += len;
                 }
             }
-            if !cap.is_some_and(|max| all.total > max) {
+            if !all.cap.is_some_and(|max| all.total > max) {
                 all.files.insert(rel, fs::read(path)?);
             }
         } else if meta.is_symlink() {
             let target = fs::read_link(path)?;
-            let inside = path.canonicalize().is_ok_and(|p| p.starts_with(root));
+            let inside = crate::os::canonical(path).is_ok_and(|p| p.starts_with(root));
             // Only `..`s up to the root, then names: any other path may resolve elsewhere once the
             // item is moved or copied.
             let up = (target
@@ -520,7 +518,7 @@ fn walk_all(path: &Path, out: bool, cap: Option<u64>, unignored: bool) -> Result
                 .take_while(|c| *c == Component::ParentDir))
             .count();
             let down = (target.components().skip(up)).all(|c| matches!(c, Component::Normal(_)));
-            if !out && !(inside && up < rel.components().count() && down) {
+            if !all.out && !(inside && up < rel.components().count() && down) {
                 return Err(Error::Other(
                     "A link in an item must lead inside its folder by a relative path".into(),
                 ));
@@ -533,22 +531,19 @@ fn walk_all(path: &Path, out: bool, cap: Option<u64>, unignored: bool) -> Result
     }
 
     no_links(path)?;
-    let root = path.canonicalize()?;
+    let root = crate::os::canonical(path)?;
     let mut all = Walk {
+        out,
+        cap,
         unignored,
         ..Walk::default()
     };
     if unignored {
-        let exclude = root.join(".git").join("info").join("exclude");
-        if fs::symlink_metadata(&exclude).is_ok_and(|m| m.is_file()) {
-            let mut b = GitignoreBuilder::new(&root);
-            b.add(&exclude);
-            if let Ok(g) = b.build() {
-                all.ignores.push(g);
-            }
-        }
+        let (ignores, tracked) = tracked::source_filters(&root);
+        all.ignores = ignores;
+        all.tracked = tracked;
     }
-    walk(&root, &root, out, cap, &mut all)?;
+    walk(&root, &root, false, &mut all)?;
     if let Some(max) = cap.filter(|max| all.total > *max) {
         return Err(Error::Other(over_cap_error(max, &all.subfolders)));
     }
@@ -561,7 +556,7 @@ fn walk_all(path: &Path, out: bool, cap: Option<u64>, unignored: bool) -> Result
             .chain(links.keys())
             .any(|k| root.join(k).starts_with(t))
     };
-    let held = |k: &PathBuf| root.join(k).canonicalize().is_ok_and(|t| kept(&t));
+    let held = |k: &PathBuf| crate::os::canonical(&root.join(k)).is_ok_and(|t| kept(&t));
     if !out && !links.keys().all(held) {
         return Err(Error::Other(
             "A link in an item cannot lead to an empty folder".into(),

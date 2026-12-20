@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::{Cmd, MAX, Plugin, Scope, with_spec};
+use super::run::with_spec_redacted;
+use super::{Cmd, MAX, Plugin, Scope};
 use crate::error::{Error, Result};
 use crate::proc::{self, Proc};
 use crate::state::AppState;
@@ -89,7 +90,7 @@ impl Pool {
         key: &Key,
     ) -> Result<Arc<Daemon>> {
         // Re-verify consent and enabled state even on reuse; serialize spawn under the plugin lock.
-        with_spec(state, plugin, cmd, &plugin.dir, |spec| {
+        with_spec_redacted(state, plugin, cmd, &plugin.dir, |spec, redact| {
             let stale = {
                 let mut map = self.daemons.lock().unwrap();
                 match map.get(key) {
@@ -101,7 +102,7 @@ impl Pool {
             if let Some(d) = stale {
                 d.stop();
             }
-            let daemon = Arc::new(Daemon::spawn(&spec, plugin.hash.clone())?);
+            let daemon = Arc::new(Daemon::spawn(&spec, plugin.hash.clone(), redact)?);
             let prev = self
                 .daemons
                 .lock()
@@ -128,8 +129,9 @@ impl Drop for Pool {
     }
 }
 
-struct Daemon {
+pub(super) struct Daemon {
     hash: String,
+    redact: Vec<String>,
     stdin: Mutex<Option<ChildStdin>>,
     proc: Mutex<Proc>,
     pending: Pending,
@@ -138,7 +140,7 @@ struct Daemon {
 }
 
 impl Daemon {
-    fn spawn(spec: &proc::Spec, hash: String) -> Result<Self> {
+    pub(super) fn spawn(spec: &proc::Spec, hash: String, redact: Vec<String>) -> Result<Self> {
         let mut proc = Proc::spawn(spec)?;
         let (Some(stdin), Some(stdout)) = (proc.stdin.take(), proc.stdout.take()) else {
             proc.kill();
@@ -151,6 +153,7 @@ impl Daemon {
         thread::spawn(move || read_loop(stdout, &p_read, &d_read));
         Ok(Self {
             hash,
+            redact,
             stdin: Mutex::new(Some(stdin)),
             proc: Mutex::new(proc),
             pending,
@@ -163,7 +166,7 @@ impl Daemon {
         !self.dead.load(Ordering::SeqCst)
     }
 
-    fn call(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
+    pub(super) fn call(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
         if !self.alive() {
             return Err(self.closed_error(method));
         }
@@ -221,13 +224,19 @@ impl Daemon {
     fn closed_error(&self, method: &str) -> Error {
         let proc = self.proc.lock().unwrap();
         let _ = proc.wait(STOP_GRACE);
-        let tail = proc.stderr_after_exit();
+        let tail = crate::processes::redact_str(&proc.stderr_after_exit(), &self.redact);
         let tail = tail.trim();
         if tail.is_empty() {
             Error::Other(format!("Plugin exited during {method}"))
         } else {
             Error::Other(format!("Plugin exited during {method}: {tail}"))
         }
+    }
+
+    pub(super) fn finish(self) -> String {
+        self.stop();
+        let proc = self.proc.lock().unwrap();
+        crate::processes::redact_str(&proc.stderr_after_exit(), &self.redact)
     }
 
     fn stop(&self) {
@@ -317,7 +326,7 @@ mod tests {
     use crate::git::testutil::Sandbox;
     use crate::plugins;
 
-    fn install_fake_tracker(sb: &Sandbox, id: &str) -> Plugin {
+    fn install_fake_tracker(sb: &Sandbox, id: &str, extra: &str) -> Plugin {
         let dir = sb.path(&format!("src-{id}"));
         fs::create_dir_all(&dir).unwrap();
         let bin = format!("fake_tracker{EXE_SUFFIX}");
@@ -325,7 +334,7 @@ mod tests {
         fs::write(
             dir.join("plugin.toml"),
             format!(
-                "detached = 2\nid = \"{id}\"\nname = \"Fake\"\nversion = \"0.1.0\"\n\n[tracker]\nrun = [\"./{bin}\"]\n"
+                "detached = 2\nid = \"{id}\"\nname = \"Fake\"\nversion = \"0.1.0\"\n\n[tracker]\nrun = [\"./{bin}\"]\n{extra}"
             ),
         )
         .unwrap();
@@ -342,7 +351,7 @@ mod tests {
     #[test]
     fn concurrent_first_calls_share_one_daemon() {
         let sb = Sandbox::new();
-        let plugin = install_fake_tracker(&sb, "concurrent");
+        let plugin = install_fake_tracker(&sb, "concurrent", "");
         let pool = Pool::default();
         let key = (plugin.scope.clone(), plugin.manifest.id.clone());
         let barrier = Barrier::new(4);
@@ -368,9 +377,9 @@ mod tests {
     #[test]
     fn call_fails_immediately_after_pending_is_closed() {
         let sb = Sandbox::new();
-        let plugin = install_fake_tracker(&sb, "closed");
+        let plugin = install_fake_tracker(&sb, "closed", "");
         let spec = plugins::spec(&sb.state, &plugin, Cmd::Tracker, &plugin.dir).unwrap();
-        let daemon = Daemon::spawn(&spec, plugin.hash.clone()).unwrap();
+        let daemon = Daemon::spawn(&spec, plugin.hash.clone(), Vec::new()).unwrap();
         // Simulate read_loop closing pending just before dead is observed by call().
         fail_all(&daemon.pending, "Plugin closed stdout");
         let started = Instant::now();
@@ -383,7 +392,7 @@ mod tests {
     #[test]
     fn timed_out_call_kills_and_evicts_daemon_and_stop_all_stops_pool() {
         let sb = Sandbox::new();
-        let plugin = install_fake_tracker(&sb, "hang");
+        let plugin = install_fake_tracker(&sb, "hang", "");
         let pool = Pool::default();
         let pid = || {
             pool.call(&sb.state, &plugin, Cmd::Tracker, "tracker/pid", json!({}))
@@ -415,5 +424,104 @@ mod tests {
         crate::testutil::eventually("tracker stopped by stop_all", || {
             !crate::testutil::alive(pid2)
         });
+    }
+
+    #[test]
+    fn secret_rotation_stops_pooled_tracker_daemon() {
+        let sb = Sandbox::new();
+        let plugin = install_fake_tracker(
+            &sb,
+            "rot",
+            "\n[[secrets]]\nname = \"API_TOKEN\"\ntitle = \"Token\"\ndefault = \"initial\"\n",
+        );
+        let pid = || {
+            sb.state
+                .plugin_rpc
+                .call(&sb.state, &plugin, Cmd::Tracker, "tracker/pid", json!({}))
+                .unwrap()["pid"]
+                .as_u64()
+                .unwrap() as u32
+        };
+
+        let pid1 = pid();
+        crate::secrets::save_plugin(
+            &sb.state,
+            &plugin.scope,
+            &plugin.manifest.id,
+            &[("API_TOKEN".into(), Some("rotated-token".into()))],
+        )
+        .unwrap();
+        crate::testutil::eventually("tracker stopped on secret rotation", || {
+            !crate::testutil::alive(pid1)
+        });
+
+        let pid2 = pid();
+        assert_ne!(pid2, pid1);
+
+        crate::secrets::save_plugin(
+            &sb.state,
+            &plugin.scope,
+            &plugin.manifest.id,
+            &[("API_TOKEN".into(), Some(String::new()))],
+        )
+        .unwrap();
+        assert_eq!(pid(), pid2);
+    }
+
+    #[test]
+    fn closed_error_and_finish_redact_secrets_from_stderr() {
+        let sb = Sandbox::new();
+        let secret = "super-secret-token-xyz";
+        let dir = sb.path("src-leak");
+        fs::create_dir_all(&dir).unwrap();
+        let bin = format!("fake_hook{EXE_SUFFIX}");
+        fs::copy(crate::testutil::fake_hook(), dir.join(&bin)).unwrap();
+        fs::write(
+            dir.join("plugin.toml"),
+            format!(
+                "detached = 2\nid = \"leak\"\nname = \"Leak\"\nversion = \"0.1.0\"\n\n\
+                 [tracker]\nrun = [\"./{bin}\", \"boom\", \"{secret}\"]\n\n\
+                 [[secrets]]\nname = \"API_TOKEN\"\ntitle = \"Token\"\nrequired = true\n"
+            ),
+        )
+        .unwrap();
+        let installed = plugins::install(&sb.state, &dir, &Scope::Global).unwrap();
+        plugins::set_on(&sb.state, &installed, true).unwrap();
+        plugins::accept(&sb.state, &installed).unwrap();
+        crate::secrets::save_plugin(
+            &sb.state,
+            &installed.scope,
+            &installed.manifest.id,
+            &[("API_TOKEN".into(), Some(secret.into()))],
+        )
+        .unwrap();
+        let plugin = plugins::list(&sb.state, None)
+            .unwrap()
+            .into_iter()
+            .find(|p| p.manifest.id == "leak")
+            .unwrap();
+
+        let pool = Pool::default();
+        let key = (plugin.scope.clone(), plugin.manifest.id.clone());
+        let daemon = pool.ensure(&sb.state, &plugin, Cmd::Tracker, &key).unwrap();
+        crate::testutil::eventually("crashed tracker exited", || !daemon.alive());
+        let err = daemon
+            .call("tracker/verify", json!({}), CALL_TIMEOUT)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("[redacted]"), "{err}");
+        assert!(!err.contains(secret), "{err}");
+
+        let spec = plugins::spec(&sb.state, &plugin, Cmd::Tracker, &plugin.dir).unwrap();
+        let direct = Daemon::spawn(
+            &spec,
+            plugin.hash.clone(),
+            crate::processes::redactions([secret]),
+        )
+        .unwrap();
+        crate::testutil::eventually("direct tracker exited", || !direct.alive());
+        let stderr = direct.finish();
+        assert!(stderr.contains("[redacted]"), "{stderr}");
+        assert!(!stderr.contains(secret), "{stderr}");
     }
 }

@@ -23,15 +23,15 @@ use serde_json::Value;
 
 const USAGE: &str = "usage: detached-cli q <query>
        detached-cli env run <profile> -- <command> [args...]
-       detached-cli plugin new <id> --template <mcp|table>
+       detached-cli plugin new <id> --template <mcp|table|hook|skills|tracker>
        detached-cli plugin check [dir]
-       detached-cli plugin test [dir] [--env K=V]... [--call <tool> <json>] [--hook <event>]
+       detached-cli plugin test [dir] [--env K=V]... [--call <tool> <json> | --hook <event> | --tracker-smoke]
        detached-cli plugin dev <dir>
        detached-cli --version";
 
-const PLUGIN_USAGE: &str = "usage: detached-cli plugin new <id> --template <mcp|table>
+const PLUGIN_USAGE: &str = "usage: detached-cli plugin new <id> --template <mcp|table|hook|skills|tracker>
        detached-cli plugin check [dir]
-       detached-cli plugin test [dir] [--env K=V]... [--call <tool> <json>] [--hook <event>]
+       detached-cli plugin test [dir] [--env K=V]... [--call <tool> <json> | --hook <event> | --tracker-smoke]
        detached-cli plugin dev <dir>";
 
 #[cfg(unix)]
@@ -122,7 +122,6 @@ fn main() -> ExitCode {
         }),
         _ => {
             eprintln!("{USAGE}");
-            eprintln!("       {}", plugin_check::SKIPPED_TEMPLATES_NOTE);
             #[cfg(target_os = "macos")]
             eprintln!("       detached-cli host start|stop|status");
             #[cfg(unix)]
@@ -376,7 +375,7 @@ fn run(profile: &str, cmd: &str, args: &[&str]) -> Result<ExitCode> {
 fn plugin_cmd(args: &[&str]) -> ExitCode {
     match args {
         ["--help"] | ["-h"] | ["new" | "check" | "test" | "dev", "--help" | "-h"] => {
-            println!("{PLUGIN_USAGE}\n{}", plugin_check::SKIPPED_TEMPLATES_NOTE);
+            println!("{PLUGIN_USAGE}");
             ExitCode::SUCCESS
         }
         ["new", rest @ ..] => plugin_new(rest),
@@ -388,7 +387,7 @@ fn plugin_cmd(args: &[&str]) -> ExitCode {
             ExitCode::FAILURE
         }),
         _ => {
-            eprintln!("{PLUGIN_USAGE}\n{}", plugin_check::SKIPPED_TEMPLATES_NOTE);
+            eprintln!("{PLUGIN_USAGE}");
             ExitCode::from(2)
         }
     }
@@ -427,8 +426,7 @@ fn plugin_new(args: &[&str]) -> ExitCode {
         }
     }
     let (Some(id), Some(tpl)) = (id, template) else {
-        eprintln!("usage: detached-cli plugin new <id> --template <mcp|table>");
-        eprintln!("{}", plugin_check::SKIPPED_TEMPLATES_NOTE);
+        eprintln!("usage: detached-cli plugin new <id> --template <mcp|table|hook|skills|tracker>");
         return ExitCode::from(2);
     };
     let result = (|| -> Result<PathBuf> {
@@ -461,52 +459,54 @@ fn plugin_check_cmd(dir: &Path) -> ExitCode {
 }
 
 fn plugin_test(args: &[&str]) -> ExitCode {
-    let mut dir: Option<&str> = None;
+    let (dir, opts) = match parse_plugin_test_args(args) {
+        Ok(parsed) => parsed,
+        Err(msg) => {
+            eprintln!("detached-cli: {msg}");
+            return ExitCode::from(2);
+        }
+    };
+    let report = match plugin_check::test_plugin(Path::new(dir), &opts, &Cancel::default()) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("detached-cli: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    print_plugin_test_report(&report)
+}
+
+fn parse_plugin_test_args<'a>(
+    args: &[&'a str],
+) -> std::result::Result<(&'a str, TestOptions), String> {
+    let mut dir: Option<&'a str> = None;
     let mut opts = TestOptions::default();
     let mut i = 0;
     while i < args.len() {
         match args[i] {
             "--env" => {
-                let Some(pair) = args.get(i + 1) else {
-                    eprintln!("detached-cli: --env requires K=V");
-                    return ExitCode::from(2);
-                };
-                let Some((k, v)) = pair.split_once('=') else {
-                    eprintln!("detached-cli: --env must be K=V");
-                    return ExitCode::from(2);
-                };
+                let pair = args.get(i + 1).ok_or("--env requires K=V")?;
+                let (k, v) = pair.split_once('=').ok_or("--env must be K=V")?;
                 opts.env.push((k.into(), v.into()));
                 i += 2;
             }
             arg if arg.starts_with("--env=") => {
                 let pair = &arg["--env=".len()..];
-                let Some((k, v)) = pair.split_once('=') else {
-                    eprintln!("detached-cli: --env must be K=V");
-                    return ExitCode::from(2);
-                };
+                let (k, v) = pair.split_once('=').ok_or("--env must be K=V")?;
                 opts.env.push((k.into(), v.into()));
                 i += 1;
             }
             "--call" => {
                 let (Some(tool), Some(raw_json)) = (args.get(i + 1), args.get(i + 2)) else {
-                    eprintln!("detached-cli: --call requires <tool> '<json>'");
-                    return ExitCode::from(2);
+                    return Err("--call requires <tool> '<json>'".into());
                 };
-                let parsed: Value = match serde_json::from_str(raw_json) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        eprintln!("detached-cli: invalid JSON for --call: {e}");
-                        return ExitCode::from(2);
-                    }
-                };
+                let parsed: Value = serde_json::from_str(raw_json)
+                    .map_err(|e| format!("invalid JSON for --call: {e}"))?;
                 opts.call = Some(((*tool).into(), parsed));
                 i += 3;
             }
             "--hook" => {
-                let Some(event) = args.get(i + 1) else {
-                    eprintln!("detached-cli: --hook requires <event>");
-                    return ExitCode::from(2);
-                };
+                let event = args.get(i + 1).ok_or("--hook requires <event>")?;
                 opts.hook = Some((*event).into());
                 i += 2;
             }
@@ -514,32 +514,35 @@ fn plugin_test(args: &[&str]) -> ExitCode {
                 opts.hook = Some(arg["--hook=".len()..].into());
                 i += 1;
             }
-            arg if arg.starts_with('-') => {
-                eprintln!("detached-cli: unknown option {arg}");
-                return ExitCode::from(2);
+            "--tracker-smoke" => {
+                opts.tracker_smoke = true;
+                i += 1;
             }
+            arg if arg.starts_with('-') => return Err(format!("unknown option {arg}")),
             arg if dir.is_none() => {
                 dir = Some(arg);
                 i += 1;
             }
-            arg => {
-                eprintln!("detached-cli: unexpected argument {arg}");
-                return ExitCode::from(2);
-            }
+            arg => return Err(format!("unexpected argument {arg}")),
         }
     }
-    if opts.call.is_some() && opts.hook.is_some() {
-        eprintln!("detached-cli: --call and --hook cannot be used together");
-        return ExitCode::from(2);
+    let modes = usize::from(opts.call.is_some())
+        + usize::from(opts.hook.is_some())
+        + usize::from(opts.tracker_smoke);
+    if modes > 1 {
+        return Err("--call, --hook, and --tracker-smoke cannot be used together".into());
     }
-    let dir = Path::new(dir.unwrap_or("."));
-    let report = match plugin_check::test_plugin(dir, &opts, &Cancel::default()) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("detached-cli: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
+    Ok((dir.unwrap_or("."), opts))
+}
+
+fn print_plugin_test_report(report: &plugin_check::TestReport) -> ExitCode {
+    if let Some(hook) = &report.hook {
+        return print_hook_report(hook, report.total_latency);
+    }
+    if let Some(tracker) = &report.tracker {
+        return print_tracker_report(tracker, report);
+    }
+    let mut exit = ExitCode::SUCCESS;
     let server = match (&report.server_name, &report.server_version) {
         (Some(n), Some(v)) => format!("{n} {v}, "),
         (Some(n), None) => format!("{n}, "),
@@ -549,7 +552,6 @@ fn plugin_test(args: &[&str]) -> ExitCode {
         "initialize: ok ({server}{} ms)",
         report.init_latency.as_millis()
     );
-    let mut exit = ExitCode::SUCCESS;
     if let Some(call) = &report.call {
         let status = if call.is_error {
             exit = ExitCode::FAILURE;
@@ -594,4 +596,66 @@ fn plugin_test(args: &[&str]) -> ExitCode {
         println!("stderr:\n{}", report.stderr.trim_end());
     }
     exit
+}
+
+fn print_hook_report(
+    hook: &plugin_check::HookTestReport,
+    total_latency: std::time::Duration,
+) -> ExitCode {
+    let mut exit = ExitCode::SUCCESS;
+    println!("hook {}: {} run(s)", hook.event, hook.runs.len());
+    for run in &hook.runs {
+        let status = match run.code {
+            Some(0) => "ok".to_string(),
+            Some(code) => {
+                exit = ExitCode::FAILURE;
+                format!("exit {code}")
+            }
+            None => {
+                exit = ExitCode::FAILURE;
+                "stopped".to_string()
+            }
+        };
+        println!("  {}: {status} ({} ms)", run.id, run.latency.as_millis());
+        if let Some(notice) = &run.notice {
+            println!("    notice: {}", notice.title);
+        }
+        if let Some(inbox) = &run.inbox {
+            println!("    inbox [{}]: {}", inbox.session, inbox.text);
+        }
+        if run.notice.is_none() && run.inbox.is_none() && !run.stdout.trim().is_empty() {
+            println!("    stdout: {}", run.stdout.trim_end());
+        }
+        if !run.stderr.trim().is_empty() {
+            println!("    stderr:\n{}", run.stderr.trim_end());
+        }
+    }
+    println!("total: {} ms", total_latency.as_millis());
+    exit
+}
+
+fn print_tracker_report(
+    tracker: &plugin_check::TrackerSmokeReport,
+    report: &plugin_check::TestReport,
+) -> ExitCode {
+    println!(
+        "tracker/verify: ok ({}, {} ms)",
+        tracker.user,
+        report.init_latency.as_millis()
+    );
+    println!(
+        "tracker/projects: {} · tracker/search: {} · tracker/boards: {} ({} ms)",
+        tracker.projects,
+        tracker.issues,
+        tracker.boards,
+        report.op_latency.as_millis()
+    );
+    if let Some(key) = &tracker.sample_issue {
+        println!("tracker/issue {key}: ok");
+    }
+    println!("total: {} ms", report.total_latency.as_millis());
+    if !report.stderr.trim().is_empty() {
+        println!("stderr:\n{}", report.stderr.trim_end());
+    }
+    ExitCode::SUCCESS
 }

@@ -1,3 +1,5 @@
+mod output;
+
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -14,7 +16,7 @@ use futures::channel::oneshot;
 use gpui::{App, Entity, Global, Task};
 use serde::{Deserialize, Serialize};
 
-use crate::activity::{Activity, Level, Notice, ToastAction};
+use crate::activity::Activity;
 use crate::blocking;
 use crate::calls::{
     Call, HostedPty, Machine, Reply, Scope, ScopeId, WriteOutcome, invalid, written,
@@ -167,6 +169,10 @@ pub struct ActionResult {
     pub output: plugins::ActionOutput,
     pub stdout: String,
     pub notice: Option<plugins::PluginNotice>,
+    #[serde(default)]
+    pub inbox_routed: bool,
+    #[serde(default)]
+    pub inbox_warning: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -980,9 +986,11 @@ fn trigger_schedule(key: &ScheduleKey, cx: &mut App) -> bool {
         plugins::Scope::Global => Workspace::get(cx).local_id().clone(),
         plugins::Scope::Workspace(id) => ScopeId::local(id.clone()),
     };
+    let scope_ws = scope.workspace.clone();
     let schedule_id = key.schedule.clone();
     let label = format!("{} · {}", plugin.manifest.name, schedule_id);
     let repo = cwd.to_string_lossy().into_owned();
+    let repo_route = repo.clone();
     let (done, wait) = oneshot::channel();
     let (op_id, task) = Activity::global(cx).update(cx, |activity, cx| {
         let schedule = schedule_id.clone();
@@ -1002,7 +1010,7 @@ fn trigger_schedule(key: &ScheduleKey, cx: &mut App) -> bool {
                         cancel,
                     )?;
                     let stdout = out.success()?;
-                    Ok(plugins::parse_notice(&stdout))
+                    Ok(plugins::parse_output(&stdout))
                 });
                 let _ = done.send(());
                 result
@@ -1036,17 +1044,8 @@ fn trigger_schedule(key: &ScheduleKey, cx: &mut App) -> bool {
                     entry.running_op = None;
                 }
             }
-            match result {
-                Ok(Some(notice)) => {
-                    crate::activity::notify(plugin_notice(notice, &label), cx);
-                }
-                Ok(None) | Err(Error::Cancelled) => {}
-                Err(error) => {
-                    Activity::global(cx).update(cx, |a, cx| {
-                        a.record(Level::Error, format!("{label}: {error}"), cx);
-                    });
-                    sync_schedules(true, cx);
-                }
+            if output::finish_schedule(&scope_ws, &repo_route, &key.plugin, &label, result, cx) {
+                sync_schedules(true, cx);
             }
         });
     })
@@ -1091,30 +1090,6 @@ fn stop_all_schedules(cx: &mut App) -> Vec<oneshot::Receiver<()>> {
         Activity::cancel_op(op, cx);
     }
     waits
-}
-
-fn plugin_notice(n: plugins::PluginNotice, fallback_title: &str) -> Notice {
-    let level = match n.level {
-        plugins::NoticeLevel::Info => Level::Info,
-        plugins::NoticeLevel::Warn => Level::Warn,
-        plugins::NoticeLevel::Error => Level::Error,
-    };
-    let title = if n.title.trim().is_empty() {
-        fallback_title.to_owned()
-    } else {
-        n.title
-    };
-    let action = n
-        .url
-        .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
-        .map(|u| ("Open".into(), ToastAction::Url(u)));
-    Notice {
-        level,
-        title,
-        body: n.body.filter(|b| !b.is_empty()),
-        action,
-        ..Notice::default()
-    }
 }
 
 /// Links a local dev plugin directly in memory and arms directory watching (for the owner socket).
@@ -1414,9 +1389,12 @@ pub(crate) fn run_global(
     preview: Option<CommandPreview>,
 ) -> Task<Result<Reply>> {
     let workspace = scope.workspace.clone();
+    let ws_route = workspace.clone();
+    let repo_route = target.repo.clone().filter(|r| !r.is_empty());
+    let plugin_id = target.install.id.clone();
     let op_repo = target.repo.clone().unwrap_or_default();
     let label = preview.as_ref().map_or(title, |p| p.title.clone());
-    Activity::global(cx).update(cx, |activity, cx| {
+    let task = Activity::global(cx).update(cx, |activity, cx| {
         activity.run_op_in(
             scope.clone(),
             &op_repo,
@@ -1447,18 +1425,34 @@ pub(crate) fn run_global(
                         cancel,
                     )?
                     .success()?;
-                    let notice = plugins::parse_notice(&stdout);
-                    Ok(Reply::PluginActionOutput(ActionResult {
-                        title: action.title.clone(),
-                        output: action.output,
-                        stdout: String::from_utf8_lossy(&stdout).into_owned(),
-                        notice,
-                    }))
+                    Ok(output::action_output(
+                        action.title.clone(),
+                        action.output,
+                        &stdout,
+                    ))
                 })
             },
             cx,
         )
-    })
+    });
+    crate::spawn_or(
+        cx,
+        || Err(crate::app_closed()),
+        async move |cx| {
+            let (mut out, inbox) = task.await?;
+            cx.update(|cx| {
+                output::route_action_inbox(
+                    &ws_route,
+                    repo_route.as_deref(),
+                    &plugin_id,
+                    &mut out,
+                    inbox,
+                    cx,
+                );
+            });
+            Ok(Reply::PluginActionOutput(out))
+        },
+    )
 }
 
 pub(crate) fn run(

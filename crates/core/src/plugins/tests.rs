@@ -1963,3 +1963,174 @@ fn execute_kills_command_past_timeout() {
     assert_eq!(cmd_timeout(Cmd::Install), WORKTREE_CMD_TIMEOUT);
     assert_eq!(cmd_timeout(Cmd::Teardown), WORKTREE_CMD_TIMEOUT);
 }
+
+#[test]
+fn secrets_reach_every_plugin_command_and_enforce_required() {
+    let sb = sandbox();
+    let src = sb.path("src/all-cmds");
+    put(
+        &src.join("plugin.toml"),
+        "detached = 2\n\
+         id = \"all-cmds\"\n\
+         name = \"All Cmds\"\n\
+         \n\
+         [tracker]\n\
+         run = [\"pg-dev\", \"env\"]\n\
+         \n\
+         [[hooks]]\n\
+         id = \"on-branch\"\n\
+         on = [\"branch.created\"]\n\
+         run = [\"pg-dev\", \"env\"]\n\
+         \n\
+         [[tabs]]\n\
+         id = \"items\"\n\
+         title = \"Items\"\n\
+         source = [\"pg-dev\", \"env\"]\n\
+         \n\
+         [[tabs.actions]]\n\
+         id = \"act\"\n\
+         title = \"Act\"\n\
+         run = [\"pg-dev\", \"env\"]\n\
+         \n\
+         [[tabs]]\n\
+         id = \"term\"\n\
+         title = \"Term\"\n\
+         tui = [\"pg-dev\", \"tui\"]\n\
+         \n\
+         [[actions]]\n\
+         id = \"gact\"\n\
+         title = \"Global\"\n\
+         run = [\"pg-dev\", \"env\"]\n\
+         \n\
+         [[schedules]]\n\
+         id = \"tick\"\n\
+         every_secs = 60\n\
+         run = [\"pg-dev\", \"env\"]\n\
+         \n\
+         [worktree]\n\
+         install = [\"pg-dev\", \"env\"]\n\
+         teardown = [\"pg-dev\", \"env\"]\n\
+         \n\
+         [[secrets]]\n\
+         name = \"API_TOKEN\"\n\
+         title = \"Token\"\n\
+         required = true\n\
+         \n\
+         [[secrets]]\n\
+         name = \"API_URL\"\n\
+         title = \"URL\"\n\
+         default = \"https://default.example\"\n",
+    );
+    let p = ready(&sb, &src);
+    let ctx = ActionContext::default();
+    let cmds = [
+        Cmd::Tracker,
+        Cmd::Hook("on-branch"),
+        Cmd::Source("items"),
+        Cmd::Tui("term"),
+        Cmd::Action("items", "act", None),
+        Cmd::GlobalAction("gact", &ctx),
+        Cmd::Schedule("tick"),
+        Cmd::Install,
+        Cmd::Teardown,
+    ];
+    for cmd in cmds {
+        let msg = err(spec(&sb.state, &p, cmd, sb.dir.path()));
+        assert!(msg.contains("requires secret API_TOKEN"), "{cmd:?}: {msg}");
+    }
+    crate::secrets::save_plugin(
+        &sb.state,
+        &p.scope,
+        &p.manifest.id,
+        &[("API_TOKEN".into(), Some("secret-value-42".into()))],
+    )
+    .unwrap();
+    for cmd in cmds {
+        let s = spec(&sb.state, &p, cmd, sb.dir.path()).unwrap();
+        let get = |key: &str| {
+            s.env
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.to_string_lossy().into_owned())
+        };
+        assert_eq!(
+            get("API_TOKEN").as_deref(),
+            Some("secret-value-42"),
+            "{cmd:?}"
+        );
+        assert_eq!(
+            get("API_URL").as_deref(),
+            Some("https://default.example"),
+            "{cmd:?}"
+        );
+    }
+}
+
+#[test]
+fn parse_output_reads_notice_and_inbox() {
+    let both = br#"{"notice":{"level":"info","title":"Done"},"inbox":{"session":"current","text":"Check logs"}}"#;
+    assert_eq!(
+        parse_output(both),
+        PluginOutput {
+            notice: Some(PluginNotice {
+                level: NoticeLevel::Info,
+                title: "Done".into(),
+                body: None,
+                url: None,
+            }),
+            inbox: Some(PluginInbox {
+                session: "current".into(),
+                text: "Check logs".into(),
+            }),
+        }
+    );
+    let inbox_only = br#"{"inbox":{"session":"sess-9","text":"Ping"}}"#;
+    assert_eq!(
+        parse_output(inbox_only),
+        PluginOutput {
+            notice: None,
+            inbox: Some(PluginInbox {
+                session: "sess-9".into(),
+                text: "Ping".into(),
+            }),
+        }
+    );
+    assert_eq!(
+        parse_output(br#"{"inbox":{"session":"sess-9","text":"   "}}"#),
+        PluginOutput::default()
+    );
+    assert_eq!(parse_output(b"plain text"), PluginOutput::default());
+}
+
+#[test]
+fn plugin_lists_skill_and_playbook_files_for_consent() {
+    let sb = sandbox();
+    let src = sb.path("src/with-docs");
+    put(
+        &src.join("plugin.toml"),
+        "detached = 2\nid = \"with-docs\"\nname = \"With Docs\"\n\
+         [[secrets]]\nname = \"API_KEY\"\nrequired = true\n\
+         [[secrets]]\nname = \"BASE_URL\"\ndefault = \"https://api.example\"\n",
+    );
+    put(
+        &src.join("skills/triage/SKILL.md"),
+        "---\nname: triage\ndescription: \"Triage\"\n---\n",
+    );
+    put(&src.join("skills/triage/run.py"), "print('hi')\n");
+    put(&src.join("playbooks/incident.md"), "# Incident\n");
+
+    let p = install(&sb.state, &src, &Scope::Global).unwrap();
+    assert_eq!(
+        p.skills,
+        vec![
+            "skills/triage/SKILL.md".to_string(),
+            "skills/triage/run.py".to_string(),
+        ]
+    );
+    assert_eq!(p.playbooks, vec!["playbooks/incident.md".to_string()]);
+    assert_eq!(p.manifest.secrets[0].summary(), "API_KEY (required)");
+    assert_eq!(
+        p.manifest.secrets[1].summary(),
+        "BASE_URL (default: https://api.example)"
+    );
+}

@@ -547,7 +547,13 @@ fn plugin_new_check_and_test_work_headlessly() {
     use std::env::consts::EXE_SUFFIX;
 
     let tmp = tempfile::tempdir().unwrap();
-    for (id, template) in [("demo-mcp", "mcp"), ("demo-table", "table")] {
+    for (id, template) in [
+        ("demo-mcp", "mcp"),
+        ("demo-table", "table"),
+        ("demo-hook", "hook"),
+        ("demo-skills", "skills"),
+        ("demo-tracker", "tracker"),
+    ] {
         let created = Command::new(cli())
             .args(["plugin", "new", id, "--template", template])
             .current_dir(tmp.path())
@@ -588,7 +594,7 @@ fn plugin_new_check_and_test_work_headlessly() {
     let stderr = String::from_utf8_lossy(&failed.stderr);
     assert!(stderr.contains("unknown_flag"), "{stderr}");
 
-    // Help notes the templates skipped on this branch.
+    // Help lists all five templates and --tracker-smoke.
     let help = Command::new(cli())
         .args(["plugin", "--help"])
         .env_remove(SOCKET_VAR)
@@ -596,21 +602,11 @@ fn plugin_new_check_and_test_work_headlessly() {
         .unwrap();
     assert!(help.status.success());
     let help_out = String::from_utf8_lossy(&help.stdout);
-    assert!(help_out.contains("hook, skills, tracker"), "{help_out}");
-
-    // Skipped templates report clearly.
-    let skipped = Command::new(cli())
-        .args(["plugin", "new", "hook-demo", "--template", "hook"])
-        .current_dir(tmp.path())
-        .env_remove(SOCKET_VAR)
-        .output()
-        .unwrap();
-    assert!(!skipped.status.success());
-    let skipped_err = String::from_utf8_lossy(&skipped.stderr);
     assert!(
-        skipped_err.contains("not available on this branch"),
-        "{skipped_err}"
+        help_out.contains("mcp|table|hook|skills|tracker"),
+        "{help_out}"
     );
+    assert!(help_out.contains("--tracker-smoke"), "{help_out}");
 
     // plugin test runs fake-mcp headlessly with --env and --call, printing latency and redacted stderr.
     let bin = tmp.path().join("bin");
@@ -618,6 +614,16 @@ fn plugin_new_check_and_test_work_headlessly() {
     std::fs::copy(
         detached_core::testutil::fake_mcp(),
         bin.join(format!("fake-mcp{EXE_SUFFIX}")),
+    )
+    .unwrap();
+    std::fs::copy(
+        detached_core::testutil::fake_hook(),
+        bin.join(format!("fake-hook{EXE_SUFFIX}")),
+    )
+    .unwrap();
+    std::fs::copy(
+        detached_core::testutil::fake_tracker(),
+        bin.join(format!("fake-tracker{EXE_SUFFIX}")),
     )
     .unwrap();
     let mcp_dir = tmp.path().join("fake-demo");
@@ -650,4 +656,74 @@ fn plugin_new_check_and_test_work_headlessly() {
     assert!(stdout.contains("total:"), "{stdout}");
     assert!(stdout.contains("leaked: [redacted]"), "{stdout}");
     assert!(!stdout.contains(secret), "{stdout}");
+
+    // plugin test --hook runs matching hooks headlessly.
+    let hook_dir = tmp.path().join("fake-hook-plug");
+    std::fs::create_dir_all(&hook_dir).unwrap();
+    let hook_log = tmp.path().join("hook-events.jsonl");
+    let hook_reply = tmp.path().join("hook-reply.json");
+    std::fs::write(&hook_reply, r#"{"notice":{"title":"Red CI"}}"#).unwrap();
+    std::fs::write(
+        hook_dir.join("plugin.toml"),
+        format!(
+            "detached = 2\nid = \"fake-hook-plug\"\nname = \"Fake Hook\"\n\
+             [[hooks]]\nid = \"red-ci\"\non = [\"pipeline.failed\"]\n\
+             run = [\"fake-hook\", \"record\", {:?}, {:?}]\n",
+            hook_log.display().to_string(),
+            hook_reply.display().to_string(),
+        ),
+    )
+    .unwrap();
+    let hook_out = Command::new(cli())
+        .args(["plugin", "test"])
+        .arg(&hook_dir)
+        .args(["--env", &format!("PATH={}", bin.display())])
+        .args(["--hook", "pipeline.failed"])
+        .env_remove(SOCKET_VAR)
+        .output()
+        .unwrap();
+    assert!(
+        hook_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&hook_out.stderr)
+    );
+    let hook_stdout = String::from_utf8_lossy(&hook_out.stdout);
+    assert!(
+        hook_stdout.contains("hook pipeline.failed: 1 run(s)"),
+        "{hook_stdout}"
+    );
+    assert!(hook_stdout.contains("red-ci: ok"), "{hook_stdout}");
+    assert!(hook_stdout.contains("notice: Red CI"), "{hook_stdout}");
+
+    // plugin test --tracker-smoke runs the tracker RPC smoke suite headlessly.
+    let tracker_dir = tmp.path().join("fake-tracker-plug");
+    std::fs::create_dir_all(&tracker_dir).unwrap();
+    std::fs::write(
+        tracker_dir.join("plugin.toml"),
+        "detached = 2\nid = \"fake-tracker-plug\"\nname = \"Fake Tracker\"\n\
+         [tracker]\nrun = [\"fake-tracker\"]\n",
+    )
+    .unwrap();
+    let tracker_out = Command::new(cli())
+        .args(["plugin", "test"])
+        .arg(&tracker_dir)
+        .args(["--env", &format!("PATH={}", bin.display())])
+        .arg("--tracker-smoke")
+        .env_remove(SOCKET_VAR)
+        .output()
+        .unwrap();
+    assert!(
+        tracker_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tracker_out.stderr)
+    );
+    let tracker_stdout = String::from_utf8_lossy(&tracker_out.stdout);
+    assert!(
+        tracker_stdout.contains("tracker/verify: ok (Alice Dev"),
+        "{tracker_stdout}"
+    );
+    assert!(
+        tracker_stdout.contains("tracker/issue ENG-1: ok"),
+        "{tracker_stdout}"
+    );
 }

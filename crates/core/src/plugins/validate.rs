@@ -20,6 +20,36 @@ pub(super) fn needs_consent(m: &Manifest, files: &Files, links: &Links) -> bool 
         })
 }
 
+pub(super) fn consent_files(files: &Files, links: &Links) -> (Vec<String>, Vec<String>) {
+    let mut skills = BTreeSet::new();
+    let mut playbooks = BTreeSet::new();
+    for path in files.keys().chain(links.keys()) {
+        let Some(Component::Normal(first)) = path.components().next() else {
+            continue;
+        };
+        let target = if first.eq_ignore_ascii_case("skills") {
+            &mut skills
+        } else if first.eq_ignore_ascii_case("playbooks") {
+            &mut playbooks
+        } else {
+            continue;
+        };
+        let rel = path
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("/");
+        target.insert(rel);
+    }
+    (
+        skills.into_iter().collect(),
+        playbooks.into_iter().collect(),
+    )
+}
+
 pub(super) fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
     let text = files.get(Path::new("plugin.toml"));
     let text = text.ok_or_else(|| other("No plugin.toml in the folder"))?;

@@ -41,9 +41,10 @@ use schema::setting_values;
 pub use schema::{
     Action, ActionContext, ActionOutput, Binary, DaemonDef, Docs, Exposure, GlobalAction,
     HOOK_EVENTS, Hook, MIN_POLL_SECS, MIN_SCHEDULE_SECS, Manifest, Mcp, NoticeLevel, PluginFilter,
-    PluginNotice, Schedule, Secret, SettingDef, SettingKind, SettingValue, Tab, Worktree,
+    PluginInbox, PluginNotice, PluginOutput, Schedule, Secret, SettingDef, SettingKind,
+    SettingValue, Tab, Worktree,
 };
-use validate::{bare, check_runner, inside, manifest, needs_consent};
+use validate::{bare, check_runner, consent_files, inside, manifest, needs_consent};
 pub(crate) use validate::{id, setting_key, valid};
 
 pub const BLOCK: &str = "plugins";
@@ -95,6 +96,10 @@ pub struct Plugin {
     pub has_source: bool,
     #[serde(default)]
     pub settings: BTreeMap<String, SettingValue>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub playbooks: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -344,12 +349,15 @@ pub fn accept(state: &AppState, p: &Plugin) -> Result<()> {
     let dir = home(state, p)?;
     let lock = state.locks.get(&dir);
     let _guard = lock.lock().unwrap();
-    let (m, hash, _) = load(&dir)?;
-    if hash != p.hash {
-        return Err(other(format!("{} changed: review it again", m.name)));
+    let loaded = load(&dir)?;
+    if loaded.hash != p.hash {
+        return Err(other(format!(
+            "{} changed: review it again",
+            loaded.manifest.name
+        )));
     }
-    change(&settings, &p.scope, &m.id, |e| {
-        e.get_or_insert_default().hash = Some(hash)
+    change(&settings, &p.scope, &loaded.manifest.id, |e| {
+        e.get_or_insert_default().hash = Some(loaded.hash)
     })
 }
 
@@ -387,7 +395,7 @@ pub fn set_setting(state: &AppState, p: &Plugin, key: &str, value: SettingValue)
     if let Some(dev) = state.plugin_dev.get(&p.scope, &p.manifest.id) {
         let lock = state.locks.get(&dev.dir);
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let (m, _) = load_dev(&dev.dir, &p.manifest.id)?;
+        let m = load_dev(&dev.dir, &p.manifest.id)?.manifest;
         let def = m
             .settings
             .iter()
@@ -414,7 +422,7 @@ pub fn set_setting(state: &AppState, p: &Plugin, key: &str, value: SettingValue)
         let dir = home(state, p)?;
         let lock = state.locks.get(&dir);
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let (m, _, _) = load(&dir)?;
+        let m = load(&dir)?.manifest;
         let def = m
             .settings
             .iter()
@@ -505,20 +513,34 @@ pub fn resolve_context(state: &AppState, repo: Option<&Path>) -> ActionContext {
 }
 
 #[derive(Deserialize)]
-struct NoticeEnvelope {
-    notice: PluginNotice,
+struct OutputEnvelope {
+    #[serde(default)]
+    notice: Option<PluginNotice>,
+    #[serde(default)]
+    inbox: Option<PluginInbox>,
+}
+
+/// Parses optional `{"notice": ..., "inbox": ...}` JSON from stdout.
+pub fn parse_output(stdout: &[u8]) -> PluginOutput {
+    let Some(text) = std::str::from_utf8(stdout).ok().map(str::trim) else {
+        return PluginOutput::default();
+    };
+    if !text.starts_with('{') {
+        return PluginOutput::default();
+    }
+    let Ok(env) = serde_json::from_str::<OutputEnvelope>(text) else {
+        return PluginOutput::default();
+    };
+    let notice = env.notice.filter(|n| {
+        !n.title.trim().is_empty() || n.body.as_deref().is_some_and(|b| !b.trim().is_empty())
+    });
+    let inbox = env.inbox.filter(|i| !i.text.trim().is_empty());
+    PluginOutput { notice, inbox }
 }
 
 /// Parses an optional `{"notice": ...}` JSON object from stdout.
 pub fn parse_notice(stdout: &[u8]) -> Option<PluginNotice> {
-    let text = std::str::from_utf8(stdout).ok()?.trim();
-    if !text.starts_with('{') {
-        return None;
-    }
-    let notice = serde_json::from_str::<NoticeEnvelope>(text).ok()?.notice;
-    let has_text = !notice.title.trim().is_empty()
-        || notice.body.as_deref().is_some_and(|b| !b.trim().is_empty());
-    has_text.then_some(notice)
+    parse_output(stdout).notice
 }
 
 pub struct HookRun<'a> {
@@ -641,21 +663,27 @@ fn scan(state: &AppState, scope: &Scope) -> Result<Vec<Plugin>> {
 fn plugin(state: &AppState, scope: &Scope, root: &Path, name: &str) -> Plugin {
     let dir = root.join(name);
     let entry = entry(state, scope, name);
-    let (manifest, hash, state) = match load(&dir) {
-        Ok((m, hash, consent)) => {
+    let (manifest, hash, state, skills, playbooks) = match load(&dir) {
+        Ok(l) => {
             let state = match entry.on {
                 false => State::Off,
-                true if consent && entry.hash.as_ref() != Some(&hash) => State::Consent,
+                true if l.consent && entry.hash.as_ref() != Some(&l.hash) => State::Consent,
                 true => State::On,
             };
-            (m, hash, state)
+            (l.manifest, l.hash, state, l.skills, l.playbooks)
         }
         Err(e) => {
             let m = Manifest {
                 id: name.into(),
                 ..Default::default()
             };
-            (m, String::new(), State::Broken(e.to_string()))
+            (
+                m,
+                String::new(),
+                State::Broken(e.to_string()),
+                Vec::new(),
+                Vec::new(),
+            )
         }
     };
     Plugin {
@@ -673,6 +701,8 @@ fn plugin(state: &AppState, scope: &Scope, root: &Path, name: &str) -> Plugin {
         from_catalog: matches!(&entry.source, Some(Source::Folder(s)) if s == catalog::CATALOG_SOURCE),
         has_source: entry.source.is_some(),
         settings: setting_values(&entry.settings),
+        skills,
+        playbooks,
     }
 }
 
@@ -704,13 +734,28 @@ fn change(
     settings.change_block(BLOCK, apply).map(drop)
 }
 
+struct Loaded {
+    manifest: Manifest,
+    hash: String,
+    consent: bool,
+    skills: Vec<String>,
+    playbooks: Vec<String>,
+}
+
 /// The folder's manifest, hash and whether it needs consent; refused if its folder is not named by its id.
-fn load(dir: &Path) -> Result<(Manifest, String, bool)> {
+fn load(dir: &Path) -> Result<Loaded> {
     let (files, links) = store::read_capped(dir, MAX)?;
     let m = manifest(&files, &links)?;
     if dir.file_name() != Some(m.id.as_ref()) {
         return Err(other(format!("Its folder is not named {}", m.id)));
     }
     let consent = needs_consent(&m, &files, &links);
-    Ok((m, store::hash(&files, &links), consent))
+    let (skills, playbooks) = consent_files(&files, &links);
+    Ok(Loaded {
+        manifest: m,
+        hash: store::hash(&files, &links),
+        consent,
+        skills,
+        playbooks,
+    })
 }

@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use super::schema::SettingValue;
-use super::{MAX, Manifest, Plugin, Scope, State, log, manifest, mcp, other, root};
+use super::{
+    Loaded, MAX, Manifest, Plugin, Scope, State, consent_files, log, manifest, mcp, other, root,
+};
 use crate::error::Result;
 use crate::state::{AppState, Cancel};
 use crate::store;
@@ -78,6 +80,7 @@ pub fn add_dev(state: &AppState, from: &Path, scope: &Scope) -> Result<Plugin> {
     let (files, links) = store::read_source(&from, MAX)?;
     let m = manifest(&files, &links)?;
     let hash = store::hash(&files, &links);
+    let (skills, playbooks) = consent_files(&files, &links);
     if root.join(&m.id).try_exists()? {
         return Err(other(format!("{} is already installed", m.id)));
     }
@@ -125,6 +128,8 @@ pub fn add_dev(state: &AppState, from: &Path, scope: &Scope) -> Result<Plugin> {
         from_catalog: false,
         has_source: false,
         settings: BTreeMap::new(),
+        skills,
+        playbooks,
     })
 }
 
@@ -153,7 +158,7 @@ pub fn reload_dev(state: &AppState, changed_dirs: &BTreeSet<String>) -> bool {
     for (scope, id, prev) in targets {
         let loaded = load_dev(&prev.dir, &id);
         let (new_hash, new_err) = match &loaded {
-            Ok((_, hash)) => (hash.clone(), None),
+            Ok(l) => (l.hash.clone(), None),
             Err(e) => (String::new(), Some(e.to_string())),
         };
         if new_hash == prev.hash && new_err == prev.error {
@@ -176,14 +181,15 @@ pub fn reload_dev(state: &AppState, changed_dirs: &BTreeSet<String>) -> bool {
         state.plugin_mcp.stop(&scope, &id);
         mcp::clear_cache(state, &scope, &id);
         match loaded {
-            Ok((m, hash)) => {
+            Ok(loaded) => {
+                let m = loaded.manifest;
                 log::line(state, &scope, &id, &format!("dev reload: {}", m.name), &[]);
                 if was_running && prev.on && m.mcp.is_some() {
                     let plugin = Plugin {
                         manifest: m,
                         scope: scope.clone(),
                         dir: prev.dir,
-                        hash,
+                        hash: loaded.hash,
                         state: State::On,
                         shadowed: false,
                         git: None,
@@ -191,6 +197,8 @@ pub fn reload_dev(state: &AppState, changed_dirs: &BTreeSet<String>) -> bool {
                         from_catalog: false,
                         has_source: false,
                         settings: prev.settings,
+                        skills: loaded.skills,
+                        playbooks: loaded.playbooks,
                     };
                     match mcp::test(state, &plugin, &Cancel::default()) {
                         Ok(tools) => log::line(
@@ -222,10 +230,10 @@ pub fn reload_dev(state: &AppState, changed_dirs: &BTreeSet<String>) -> bool {
 }
 
 pub(super) fn dev_plugin(scope: &Scope, id: &str, entry: &DevEntry) -> Plugin {
-    let (manifest, hash, state) = match load_dev(&entry.dir, id) {
-        Ok((m, hash)) => {
+    let (manifest, hash, state, skills, playbooks) = match load_dev(&entry.dir, id) {
+        Ok(l) => {
             let state = if entry.on { State::On } else { State::Off };
-            (m, hash, state)
+            (l.manifest, l.hash, state, l.skills, l.playbooks)
         }
         Err(e) => (
             Manifest {
@@ -234,6 +242,8 @@ pub(super) fn dev_plugin(scope: &Scope, id: &str, entry: &DevEntry) -> Plugin {
             },
             String::new(),
             State::Broken(e.to_string()),
+            Vec::new(),
+            Vec::new(),
         ),
     };
     Plugin {
@@ -248,10 +258,12 @@ pub(super) fn dev_plugin(scope: &Scope, id: &str, entry: &DevEntry) -> Plugin {
         from_catalog: false,
         has_source: false,
         settings: entry.settings.clone(),
+        skills,
+        playbooks,
     }
 }
 
-pub(super) fn load_dev(dir: &Path, expected_id: &str) -> Result<(Manifest, String)> {
+pub(super) fn load_dev(dir: &Path, expected_id: &str) -> Result<Loaded> {
     let (files, links) = store::read_source(dir, MAX)?;
     let m = manifest(&files, &links)?;
     if m.id != expected_id {
@@ -260,5 +272,12 @@ pub(super) fn load_dev(dir: &Path, expected_id: &str) -> Result<(Manifest, Strin
             m.id
         )));
     }
-    Ok((m, store::hash(&files, &links)))
+    let (skills, playbooks) = consent_files(&files, &links);
+    Ok(Loaded {
+        manifest: m,
+        hash: store::hash(&files, &links),
+        consent: false,
+        skills,
+        playbooks,
+    })
 }

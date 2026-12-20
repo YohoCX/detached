@@ -1,3 +1,4 @@
+mod consent;
 mod section;
 
 use std::collections::{HashMap, HashSet};
@@ -513,60 +514,7 @@ impl Page {
         page: &WeakEntity<Self>,
         cx: &mut AsyncWindowContext,
     ) -> Result<()> {
-        let mut commands = plugin
-            .manifest
-            .commands()
-            .map(|c| format!("{c:?}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        if let Some(mcp) = &plugin.manifest.mcp {
-            if scope.id().is_local() {
-                if let Some(bin) = detached_core::plugins::catalog::select_binary(&mcp.binary) {
-                    commands.push_str(&format!("\nBinary: {}", bin.url));
-                }
-            } else {
-                for (target, bin) in &mcp.binary {
-                    commands.push_str(&format!("\nBinary ({target}): {}", bin.url));
-                }
-            }
-        }
-        let title = if commands.is_empty() {
-            format!("Allow {}'s skills and playbooks?", plugin.manifest.name)
-        } else {
-            format!("Allow {} to run code?", plugin.manifest.name)
-        };
-        let machine = if scope.id().is_local() {
-            "this machine"
-        } else {
-            "the host"
-        };
-        let scope_label = match plugin.scope {
-            Scope::Global => "global",
-            Scope::Workspace(_) => "workspace",
-        };
-        let detail = if commands.is_empty() {
-            format!(
-                "{} ({scope_label}) provides agent skills or playbooks on {machine}. Review its files before allowing agents to load them.",
-                plugin.manifest.id,
-            )
-        } else {
-            let hooks = if plugin.manifest.hooks.is_empty() {
-                String::new()
-            } else {
-                let list = plugin
-                    .manifest
-                    .hooks
-                    .iter()
-                    .map(|h| format!("{}: {}", h.id, h.on.join(", ")))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                format!("\n\nHooks:\n{list}")
-            };
-            format!(
-                "{} ({scope_label}) runs code as you on {machine}. It can read, change and send anything your account can.\n\n{commands}{hooks}\n\nPrograms on PATH can change independently of these files.",
-                plugin.manifest.id,
-            )
-        };
+        let (title, detail) = consent::prompt(&plugin, scope.id().is_local());
         let prompt = page.update_in(cx, |p, w, cx| {
             p.list.refresh(cx);
             w.prompt(

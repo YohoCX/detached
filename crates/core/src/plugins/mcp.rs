@@ -984,12 +984,12 @@ source = ["pg-dev", "env"]
         });
         assert!(!fs::read_to_string(&log).unwrap().contains(secret));
 
-        // Alpha's tab command does NOT receive API_TOKEN or API_URL.
+        // Alpha's tab command also receives API_TOKEN and API_URL.
         let tab_spec = spec(&sb.state, &a, Cmd::Source("t"), sb.dir.path()).unwrap();
         let tab_out = plugins::run(&tab_spec, &cancel).unwrap();
         let names: Vec<String> = serde_json::from_slice(&tab_out.stdout).unwrap();
-        assert!(!names.iter().any(|n| n == "API_TOKEN"), "{names:?}");
-        assert!(!names.iter().any(|n| n == "API_URL"), "{names:?}");
+        assert!(names.iter().any(|n| n == "API_TOKEN"), "{names:?}");
+        assert!(names.iter().any(|n| n == "API_URL"), "{names:?}");
 
         // Beta's MCP server does NOT receive alpha's secret.
         let beta_tok = call_tool(
