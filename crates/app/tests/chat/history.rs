@@ -221,7 +221,7 @@ fn message_group_and_wake_survive_closing_and_reopening_a_chat(cx: &mut TestAppC
     let repo = cx.sb.solo().display().to_string();
     cx.update(|_, cx| chat::resume(repo.clone(), &CLAUDE, "old1".into(), cx));
     wait_for_item(cx, "fixed");
-    pick(cx, "chat.more", "New group: Group 1");
+    cx.update(|_, cx| kernel::inbox::join(cx, "old1", Some("Group 1".into())));
     pick(cx, "chat.more", "Wake on messages");
     wait_until(cx, |cx| {
         cx.update(|_, cx| {
@@ -250,8 +250,15 @@ fn message_group_and_wake_survive_closing_and_reopening_a_chat(cx: &mut TestAppC
     cx.update(|_, cx| kernel::chat::close(&open, cx));
     cx.update(|_, cx| chat::resume(repo, &CLAUDE, "old1".into(), cx));
     wait_for_item(cx, "said hello");
+    cx.update(|_, cx| {
+        assert!(
+            kernel::inbox::Messages::get(cx)
+                .group("old1")
+                .is_some_and(|g| g.name == "Group 1")
+        );
+    });
     cx.click("chat.more");
-    assert!(menu_item(cx, "Leave Group 1").is_some());
+    assert!(menu_item(cx, "Leave Group 1").is_none());
     let wake = menu_item(cx, "Wake on messages").unwrap();
     assert_eq!(
         cx.find(("menu.item", wake)).and_then(|e| e.checked()),

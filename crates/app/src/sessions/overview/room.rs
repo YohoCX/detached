@@ -1,5 +1,5 @@
 //! Data feeds and views for the Session Room: turn cards (snapshots + restore),
-//! Group (inbox + watches), Commits ahead of base, and shared data builders for room screens.
+//! reports & messages (inboxes + watches), commits ahead of base, and shared data builders for room screens.
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -16,7 +16,7 @@ use gpui_kit::{
     prelude::FluentBuilder, relative,
 };
 use kernel::doc::{DiffDoc, Doc};
-use kernel::inbox::{DETACHED, Messages, Watch};
+use kernel::inbox::{DETACHED, Messages, Watch, workers};
 use kernel::proc::{self as procs, State as ProcState};
 use kernel::resource::Interest;
 use kernel::session::plan_loop::{self, StepView};
@@ -198,22 +198,18 @@ pub(super) struct GroupMessage {
 }
 
 pub(super) struct SessionGroup {
-    pub name: Option<String>,
-    pub members: Vec<String>,
     pub messages: Vec<GroupMessage>,
     pub inbox_total: usize,
     pub watches: Vec<Watch>,
     pub plans: Vec<StepView>,
 }
 
-/// Reads the saved groups and inboxes of the room's conversations.
+/// Reads the inboxes and watches of the room's chats and workers.
 pub(super) fn session_group(cx: &App) -> SessionGroup {
     let w = Workspace::get(cx);
     let scope = w.scope().id();
     let (Some(ws), Some(inbox)) = (w.id(), Messages::in_scope(scope, cx)) else {
         return SessionGroup {
-            name: None,
-            members: vec![],
             messages: vec![],
             inbox_total: 0,
             watches: vec![],
@@ -222,23 +218,35 @@ pub(super) fn session_group(cx: &App) -> SessionGroup {
     };
     let sid = w.session_id();
     let repo_paths: HashSet<&str> = w.session_repos().iter().map(|r| r.path.as_str()).collect();
-    let conv_ids: Vec<String> = chat::open(cx)
+    let mut member_ids: Vec<String> = chat::open(cx)
         .into_iter()
         .filter(|(.., c)| c.read(cx).owned_by(ws, sid))
         .filter_map(|(.., c)| c.read(cx).conversation(cx).map(String::from))
         .collect();
-
-    let group = conv_ids.iter().find_map(|id| inbox.group(id));
-    let mut member_ids: Vec<String> = match group {
-        Some(g) => g.members.clone(),
-        None => conv_ids.clone(),
-    };
-    for id in &conv_ids {
-        if !member_ids.contains(id) {
+    for worker in workers(scope, cx) {
+        let run = worker.read(cx);
+        if run.workspace() == scope
+            && run
+                .who
+                .workset
+                .as_ref()
+                .is_some_and(|(w_id, id)| w_id.as_str() == ws && id.as_str() == sid)
+            && let Some(id) = run.id.as_ref()
+            && !member_ids.contains(id)
+        {
             member_ids.push(id.clone());
         }
     }
-    let members = member_ids.iter().map(|id| chat::name_of(id, cx)).collect();
+    let seeds = member_ids.clone();
+    for id in &seeds {
+        if let Some(group) = inbox.group(id) {
+            for member in &group.members {
+                if !member_ids.contains(member) {
+                    member_ids.push(member.clone());
+                }
+            }
+        }
+    }
 
     let mut messages = Vec::new();
     for to_id in &member_ids {
@@ -276,8 +284,6 @@ pub(super) fn session_group(cx: &App) -> SessionGroup {
         .collect();
     plans.sort_by(|a, b| a.step.plan.cmp(&b.step.plan));
     SessionGroup {
-        name: group.map(|g| g.name.clone()),
-        members,
         messages,
         inbox_total,
         watches,
@@ -774,10 +780,6 @@ fn snapshot_bar(
 
 pub(super) fn group_section(group: &SessionGroup, cx: &App) -> AnyElement {
     let t = theme(cx);
-    let head_label = match &group.name {
-        Some(name) => format!("Group · {name}"),
-        None => "Group · inbox & watches".into(),
-    };
     let watch_count = match group.watches.len() {
         0 => None,
         1 => Some("1 watch".to_string()),
@@ -799,7 +801,7 @@ pub(super) fn group_section(group: &SessionGroup, cx: &App) -> AnyElement {
                 .items_center()
                 .justify_between()
                 .gap(space::SM)
-                .child(section_label("room.group.head", head_label, cx))
+                .child(section_label("room.group.head", "Reports & messages", cx))
                 .when_some(watch_count, |d, count| {
                     d.child(
                         div()
@@ -817,11 +819,7 @@ pub(super) fn group_section(group: &SessionGroup, cx: &App) -> AnyElement {
                     .test_support()
                     .text_size(text::small())
                     .text_color(t.muted)
-                    .child(if group.members.is_empty() {
-                        "No group messages or watches.".to_string()
-                    } else {
-                        format!("{} in group · no messages yet.", group.members.join(", "))
-                    }),
+                    .child("No messages or watches."),
             )
         })
         .children(

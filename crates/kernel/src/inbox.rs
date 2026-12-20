@@ -2,6 +2,7 @@
 //! group's Stop, and `watch`. A message is data the receiver reads with `detached_read`; the wake
 //! prompt carries none of it.
 
+mod prune;
 mod store;
 
 use std::any::Any;
@@ -78,6 +79,7 @@ pub struct Messages {
     woken: HashMap<String, Budget>,
     next: u64,
     watches: HashMap<u64, Box<dyn Any>>,
+    prune: Option<Interest<()>>,
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -311,10 +313,11 @@ pub(super) fn join_worker(
     worker: String,
     wake: bool,
 ) -> Task<Result<()>> {
+    let session_group = prune::workset_group(cx, &conductor);
     write(
         cx,
         move |saved| {
-            group_worker(saved, conductor, worker, wake);
+            prune::group_worker(saved, conductor, worker, wake, session_group);
             Ok(true)
         },
         None,
@@ -322,6 +325,7 @@ pub(super) fn join_worker(
 }
 
 pub(crate) fn dispatch(cx: &App, worker: String, dispatch: Dispatch) -> Task<Result<()>> {
+    let session_group = prune::workset_group(cx, &dispatch.conductor);
     write(
         cx,
         move |saved| {
@@ -335,7 +339,13 @@ pub(crate) fn dispatch(cx: &App, worker: String, dispatch: Dispatch) -> Task<Res
                     "The provider reused an earlier worker conversation.".into(),
                 ));
             }
-            group_worker(saved, dispatch.conductor.clone(), worker.clone(), true);
+            prune::group_worker(
+                saved,
+                dispatch.conductor.clone(),
+                worker.clone(),
+                true,
+                session_group,
+            );
             saved.dispatches.insert(worker, dispatch);
             Ok(true)
         },
@@ -363,27 +373,6 @@ pub(crate) fn record_activity(cx: &App, worker: String, title: String) -> Task<R
         dispatch.activity = Some(ObservedActivity { title, at });
         Ok(true)
     })
-}
-
-fn group_worker(saved: &mut Saved, conductor: String, worker: String, wake: bool) {
-    leave(saved, &worker);
-    // The conductor waits for the report, so the report wakes it.
-    if wake {
-        saved.wake.insert(conductor.clone());
-    }
-    if let Some(g) = saved
-        .groups
-        .iter_mut()
-        .find(|g| g.members.contains(&conductor))
-    {
-        g.members.push(worker);
-    } else {
-        let name = fresh_name(saved);
-        saved.groups.push(Group {
-            name,
-            members: vec![conductor, worker],
-        });
-    }
 }
 
 pub(crate) fn action(cx: &App, id: &str, action: MessageAction) -> Task<Result<()>> {
@@ -747,19 +736,23 @@ fn deliver_checked(
                     "{to} is not another session of this one's group: `group` lists those `send` reaches."
                 )));
             }
+            let mut worker_finished = false;
             if message.report
-                && message.id == format!("report:{from}")
+                && message.id.strip_prefix("report:") == Some(from.as_str())
                 && saved
                     .dispatches
                     .get(from)
                     .is_some_and(|d| d.conductor == to)
                 && let Some(dispatch) = saved.dispatches.remove(from)
-                && let Some(worker) = &mut message.worker
             {
-                worker.brief = dispatch.brief;
-                worker.wake_suppressed = dispatch
-                    .stop
-                    .is_some_and(|stop| stop.initiator == FINISH_WORK);
+                leave(saved, from);
+                worker_finished = true;
+                if let Some(worker) = &mut message.worker {
+                    worker.brief = dispatch.brief;
+                    worker.wake_suppressed = dispatch
+                        .stop
+                        .is_some_and(|stop| stop.initiator == FINISH_WORK);
+                }
             }
             let mut untracked = false;
             if message.report
@@ -781,7 +774,7 @@ fn deliver_checked(
                 && let Some(kept) = inbox.messages.iter().find(|m| m.id == message.id)
             {
                 return if kept.text == message.text {
-                    Ok(untracked)
+                    Ok(untracked || worker_finished)
                 } else {
                     Err(Error::Other("This worker's report is already kept.".into()))
                 };

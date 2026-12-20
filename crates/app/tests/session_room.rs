@@ -521,6 +521,10 @@ fn the_room_nests_turns_in_chats_and_shortens_group_ids(cx: &mut TestAppContext)
         inbox::send(cx, worker, &act).detach();
     });
     wait_until(app, |cx| cx.find(("room.group.msg", 0usize)).is_some());
+    assert_eq!(
+        label(app, "room.group.head").as_deref(),
+        Some("Reports & messages")
+    );
     let msg = label(app, ("room.group.msg", 0usize)).unwrap();
     assert!(msg.starts_with("f5f6c665 → "), "{msg}");
     assert!(

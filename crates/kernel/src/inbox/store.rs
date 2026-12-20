@@ -84,11 +84,13 @@ pub(crate) fn init(cx: &mut App) {
         tx,
         _quit,
     });
+    super::prune::attach(cx, &m);
     let core = crate::core(cx).clone();
     let load = blocking::run(cx, move || {
         let store = Store::open(&core)?;
         let mut saved = store.load()?;
-        if saved.prune_read() {
+        let pruned = super::prune::saved(&core, &mut saved) | saved.prune_read();
+        if pruned {
             store.save(&saved)?;
         }
         Ok::<_, Error>((saved, store))

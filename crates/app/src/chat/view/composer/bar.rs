@@ -565,7 +565,7 @@ impl ChatView {
             .into_any_element()
     }
 
-    /// The groups this chat's agent can message, and whether new messages wake it, in `menu`.
+    /// Whether new messages wake this chat's agent, in `menu`.
     fn messages(&self, menu: DrawnMenu, cx: &App) -> DrawnMenu {
         let chat = self.session.read(cx);
         let menu = menu.section("Messages between agents");
@@ -574,46 +574,24 @@ impl ChatView {
         };
         let run = chat.current().map(|s| s.read(cx));
         let id = run.and_then(|s| s.id.as_deref());
-        let mine = id.and_then(|id| m.group(id));
         let wake = id.is_some_and(|id| m.saved.wake.contains(id));
-        let on = id.is_some() && crate::chat::connected(chat, cx);
+        let on = id.is_some() && crate::chat::connected(chat, cx) && chat.live(cx).is_some();
         let entry = run.map(|s| s.entry_id().to_owned()).unwrap_or_default();
-        let edit = |action: MessageAction| {
-            let (entry, chat, me) = (entry.clone(), self.session.clone(), self.me.clone());
+        let (chat, me) = (self.session.clone(), self.me.clone());
+        menu.item_if(
+            on,
+            "Wake on messages",
             move |window: &mut Window, cx: &mut App| {
                 crate::chat::command(
                     &chat,
                     ChatAction::Messages {
                         entry: entry.clone(),
-                        action: action.clone(),
+                        action: MessageAction::Wake(!wake),
                     },
                     cx,
                 );
                 me.update(cx, |this, cx| this.focus(window, cx)).ok();
-            }
-        };
-        let mut menu = menu;
-        for g in m.saved.groups.iter().filter(|g| Some(*g) != mine) {
-            let label = format!("Join {} ({})", g.name, g.members.len());
-            menu = menu.item_if(on, label, edit(MessageAction::Join(Some(g.name.clone()))));
-        }
-        let fresh = m.fresh_name();
-        menu = menu.item_if(
-            on,
-            format!("New group: {fresh}"),
-            edit(MessageAction::NewGroup),
-        );
-        if let Some(g) = mine {
-            menu = menu.item_if(
-                on,
-                format!("Leave {}", g.name),
-                edit(MessageAction::Join(None)),
-            );
-        }
-        menu.item_if(
-            on && chat.live(cx).is_some(),
-            "Wake on messages",
-            edit(MessageAction::Wake(!wake)),
+            },
         )
         .checked(wake)
     }
