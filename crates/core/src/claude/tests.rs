@@ -1326,3 +1326,52 @@ fn turn_usage_reports_per_turn_cost_increments_and_restarts_on_drop() {
         );
     }
 }
+
+fn flags(spec: &Spec, id: &str, resume: bool, off: BTreeSet<String>) -> Result<Vec<String>> {
+    flags_in(spec, &[], id, resume, off)
+}
+
+#[test]
+fn wsl_paths_translate_via_wslpath_without_assuming_mnt() {
+    let run = boot();
+    let mut spec = chat(&run);
+    let win = Path::new(r"C:\Users\me\AppData\Local\detached\plugin");
+    assert_eq!(
+        wsl::mounted_with(&spec, win, |_, _| panic!("no WSL")).unwrap(),
+        r"C:\Users\me\AppData\Local\detached\plugin"
+    );
+
+    spec.wsl = Some("Ubuntu".into());
+    let posix = Path::new("/home/me/repo");
+    assert_eq!(
+        wsl::mounted_with(&spec, posix, |_, _| panic!("already posix")).unwrap(),
+        "/home/me/repo"
+    );
+
+    let got = wsl::mounted_with(&spec, win, |distro, raw| {
+        assert_eq!(distro, "Ubuntu");
+        assert_eq!(raw, r"C:\Users\me\AppData\Local\detached\plugin");
+        Ok("/drives/c/Users/me/AppData/Local/detached/plugin\r\n".into())
+    })
+    .unwrap();
+    assert_eq!(got, "/drives/c/Users/me/AppData/Local/detached/plugin");
+
+    let verbatim = Path::new(r"\\?\D:\work\my repo");
+    let got = wsl::mounted_with(&spec, verbatim, |_, raw| {
+        assert_eq!(raw, r"D:\work\my repo");
+        Ok("/d/work/my repo\n".into())
+    })
+    .unwrap();
+    assert_eq!(got, "/d/work/my repo");
+
+    let unc = Path::new(r"\\?\UNC\server\share\dir");
+    let got = wsl::mounted_with(&spec, unc, |_, raw| {
+        assert_eq!(raw, r"\\server\share\dir");
+        Ok("/mnt/share/dir\n".into())
+    })
+    .unwrap();
+    assert_eq!(got, "/mnt/share/dir");
+
+    assert!(wsl::mounted_with(&spec, win, |_, _| Ok("\n".into())).is_err());
+    assert!(wsl::mounted_with(&spec, win, |_, _| Err(Error::Other("boom".into()))).is_err());
+}

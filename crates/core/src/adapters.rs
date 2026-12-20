@@ -28,6 +28,7 @@ mod providers;
 mod reach;
 #[cfg(any(test, feature = "testutil"))]
 pub mod testutil;
+mod verify;
 
 pub use probe::{
     LoginStatus, antigravity_usage, cli_version, cli_version_until, installer, login, login_probe,
@@ -252,22 +253,24 @@ pub fn fetch(url: &str, key: &str, data: &Path) -> Result<Catalog> {
     let signature = update::get(&format!("{url}.minisig"))?;
     update::verify(&json, &String::from_utf8_lossy(&signature), key)?;
     let catalog: Catalog = serde_json::from_slice(&json)?;
-    if let Some(last) = stored(data).filter(|c| c.serial > catalog.serial) {
+    if let Some(last) = stored_with_key(data, key).filter(|c| c.serial > catalog.serial) {
         return Err(Error::Other(format!(
             "The adapters catalog's serial {} is older than {}",
             catalog.serial, last.serial
         )));
     }
-    let dir = data.join("adapters");
-    fs::create_dir_all(&dir)?;
-    crate::store::atomic(&dir.join("catalog.json"), &json)?;
+    verify::save_catalog(data, key, &json, &signature)?;
     Ok(catalog)
 }
 
-/// The last catalog `fetch` accepted.
+/// The last catalog `fetch` accepted, once its signature holds.
 pub fn stored(data: &Path) -> Option<Catalog> {
-    let json = fs::read(data.join("adapters/catalog.json")).ok()?;
-    serde_json::from_slice(&json).ok()
+    verify::stored(data)
+}
+
+/// The stored catalog once its signature by `key` holds.
+pub fn stored_with_key(data: &Path, key: &str) -> Option<Catalog> {
+    verify::stored_with_key(data, key)
 }
 
 /// The version in use and the one kept for rollback.
@@ -277,15 +280,16 @@ pub struct Installed {
     pub previous: Option<Version>,
 }
 
+fn root(data: &Path) -> Result<PathBuf> {
+    Ok(crate::store::real_root(data)?.join("adapters"))
+}
+
 fn folder(data: &Path, name: &str) -> PathBuf {
     data.join("adapters").join(name)
 }
 
 pub fn installed(data: &Path, name: &str) -> Installed {
-    let json = fs::read(folder(data, name).join("installed.json"));
-    json.ok()
-        .and_then(|j| serde_json::from_slice(&j).ok())
-        .unwrap_or_default()
+    verify::read_record(&folder(data, name)).summary()
 }
 
 /// The adapter's executable in its version's folder.
@@ -327,9 +331,10 @@ fn install_with(
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);
     }
-    let dir = folder(data, name);
+    let dir = root(data)?.join(name);
     let to = dir.join(entry.version.to_string());
-    let downloaded = if to.is_dir() {
+    let record = verify::read_record(&dir);
+    let downloaded = if verify::folder_valid(&to, &record, &entry.version, &artifact.sha256) {
         None
     } else {
         let mut file = tempfile::tempfile()?;
@@ -346,7 +351,8 @@ fn install_with(
         return Err(Error::Cancelled);
     }
     fs::create_dir_all(&dir)?;
-    if !to.is_dir() {
+    let mut record = verify::read_record(&dir);
+    if !verify::folder_valid(&to, &record, &entry.version, &artifact.sha256) {
         let file = match downloaded {
             Some(file) => file,
             None => {
@@ -364,13 +370,15 @@ fn install_with(
         if !unpacked.path().join(&exe).is_file() {
             return Err(Error::Other(format!("The archive has no {exe}")));
         }
-        fs::rename(unpacked.path(), &to)?;
+        verify::record_version(
+            &mut record,
+            unpacked.path(),
+            &to,
+            &entry.version,
+            &artifact.sha256,
+        )?;
     }
-    let mut kept = installed(data, name);
-    if kept.current.as_ref() != Some(&entry.version) {
-        kept.previous = kept.current.replace(entry.version.clone());
-    }
-    save(&dir, &kept)?;
+    let kept = verify::finalize_install(&dir, record, &entry.version)?;
     prune(&dir, &kept);
     Ok(kept)
 }
@@ -383,24 +391,12 @@ pub fn rollback(data: &Path, name: &str) -> Result<Installed> {
 fn rollback_with(data: &Path, name: &str, on_lock: impl FnOnce()) -> Result<Installed> {
     let _lock = lock(data, name)?;
     on_lock();
-    let mut kept = installed(data, name);
-    let Some(previous) = kept.previous.take() else {
-        return Err(Error::Other(format!(
-            "{name} has no version to roll back to"
-        )));
-    };
-    kept.previous = kept.current.replace(previous);
-    save(&folder(data, name), &kept)?;
-    Ok(kept)
+    verify::rollback_record(&root(data)?.join(name), name)
 }
 
 fn lock(data: &Path, name: &str) -> Result<File> {
     // Sibling of `adapters/<name>/` so `prune` and version listings never see it.
-    crate::store::file_lock(&data.join("adapters").join(format!(".{name}.lock")))
-}
-
-fn save(dir: &Path, kept: &Installed) -> Result<()> {
-    crate::store::atomic(&dir.join("installed.json"), &serde_json::to_vec(kept)?)
+    crate::store::file_lock(&root(data)?.join(format!(".{name}.lock")))
 }
 
 /// Removes all but the kept versions, a quit's leftovers too; on Windows a version a session still

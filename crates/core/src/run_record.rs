@@ -1,4 +1,5 @@
 mod retention;
+pub(crate) mod summary;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -220,6 +221,7 @@ pub enum GateResult {
 pub struct Store {
     runs: PathBuf,
     loops: Option<PathBuf>,
+    usage: Option<summary::Mirror>,
 }
 
 impl Store {
@@ -227,14 +229,17 @@ impl Store {
         Ok(Self {
             runs: store::real_root(&core.data_dir)?.join("runs"),
             loops: None,
+            usage: None,
         })
     }
 
-    fn from_repo(repo: RepoStore) -> Self {
-        Self {
+    fn from_repo(core: &AppState, repo: RepoStore) -> Result<Self> {
+        let usage = Some(summary::Mirror::for_repo(core, &repo)?);
+        Ok(Self {
             runs: repo.local.join("runs"),
             loops: Some(repo.local.join("loop")),
-        }
+            usage,
+        })
     }
 
     pub fn open(core: &AppState, cwd: &Path) -> Result<Self> {
@@ -242,7 +247,7 @@ impl Store {
             return Self::open_global(core);
         }
         match RepoStore::open(core, cwd) {
-            Ok(repo) => Ok(Self::from_repo(repo)),
+            Ok(repo) => Self::from_repo(core, repo),
             Err(Error::Git { .. }) => Self::open_global(core),
             Err(Error::Io(e)) if e.kind() == ErrorKind::NotFound => Self::open_global(core),
             Err(e) => Err(e),
@@ -250,7 +255,11 @@ impl Store {
     }
 
     pub fn save_turn(&self, turn: &TurnRecord) -> Result<()> {
-        self.save("turns", &turn.id, turn)
+        self.save("turns", &turn.id, turn)?;
+        if let Some(usage) = &self.usage {
+            usage.save(turn)?;
+        }
+        Ok(())
     }
 
     pub fn save_step(&self, step: &StepRecord) -> Result<()> {

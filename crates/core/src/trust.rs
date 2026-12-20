@@ -17,6 +17,8 @@ use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::runner::{Kind, out};
 
+mod links;
+
 const FILE: &str = "agent-trust.json";
 const SETTINGS: &[&str] = &[".claude/settings.json", ".claude/settings.local.json"];
 const MARKDOWN: &[&str] = &[".claude/skills", ".claude/agents", ".claude/commands"];
@@ -79,25 +81,7 @@ fn refuse_link(p: impl std::fmt::Display) -> String {
 
 /// Reads what loading `repo`'s own settings would bring in.
 pub fn project(env: &Env, repo: &Path) -> Result<Project> {
-    let mut files: Vec<String> = SETTINGS
-        .iter()
-        .chain(&[".mcp.json"])
-        .filter(|p| repo.join(p).is_file())
-        .map(|p| p.to_string())
-        .collect();
-    for dir in MARKDOWN {
-        markdown(repo, &repo.join(dir), &mut files);
-    }
-    let size = |f: &String| fs::metadata(repo.join(f)).map_or(0, |m| m.len());
-    let mut refused = vec![];
-    for dir in OPAQUE {
-        let mut found = vec![];
-        match layer(repo, &repo.join(dir), &mut found) {
-            Err(e) => refused.push(e),
-            Ok(()) if found.iter().map(size).sum::<u64>() > 1 << 20 => refused.push(over(dir)),
-            Ok(()) => files.extend(found),
-        }
-    }
+    let (mut files, refused) = links::scan_disk(repo)?;
     files.sort();
     let read = || -> Vec<String> {
         let text = |f: &String| fs::read_to_string(repo.join(f)).unwrap_or_default();
@@ -138,8 +122,8 @@ fn over(dir: &str) -> String {
     format!("{dir} is over 1 MiB: the scan refuses it")
 }
 
-/// What `repo`'s trust files at `sha` would bring in, read as raw blobs: a link among them or more
-/// than 1 MiB of them refuses the scan.
+/// What `repo`'s trust files at `sha` would bring in, read as raw blobs: in-repo links are
+/// followed and links leaving the repo or over 1 MiB refuse the scan.
 pub fn at(env: &Env, repo: &Path, sha: &str) -> Result<Project> {
     use crate::council::tree;
     let roots = [
@@ -153,49 +137,46 @@ pub fn at(env: &Env, repo: &Path, sha: &str) -> Result<Project> {
     ];
     let opaque = |p: &str| OPAQUE.iter().any(|d| has_dir(p, d));
     let all = tree::entries(env, repo, sha, &roots)?;
-    let wanted = |p: &str| {
-        SETTINGS.contains(&p)
-            || p == ".mcp.json"
-            || opaque(p)
-            || (MARKDOWN.iter().any(|d| has_dir(p, d)) && p.ends_with(".md"))
-    };
-    let link = |p: &str| {
-        roots.contains(&p)
-            || MARKDOWN
-                .iter()
-                .any(|d| d.starts_with(p) || p.starts_with(d))
-            || wanted(p)
-    };
-    let links = all.iter().filter(|e| e.mode == "120000" && link(&e.path));
-    let (theirs, links): (Vec<_>, Vec<_>) = links.partition(|e| opaque(&e.path));
-    if let Some(e) = links.first() {
-        return Err(Error::Other(refuse_link(&e.path)));
-    }
-    let mut files: Vec<&tree::Entry> = all.iter().filter(|e| wanted(&e.path)).collect();
-    let mut refused = vec![];
-    for d in OPAQUE {
-        if let Some(e) = theirs.iter().find(|e| has_dir(&e.path, d)) {
-            refused.push(refuse_link(&e.path));
-            continue;
-        }
-        let total: u64 = files
-            .iter()
-            .filter(|e| has_dir(&e.path, d))
-            .map(|e| e.size)
-            .sum();
-        if total > 1 << 20 {
-            refused.push(over(d));
-        }
-    }
-    if !refused.is_empty() {
-        files.retain(|e| {
-            !refused.iter().any(|why| {
-                OPAQUE
-                    .iter()
-                    .any(|d| has_dir(why, d) && has_dir(&e.path, d))
+    let (mut files, refused) = if all.iter().any(|e| e.mode == "120000") {
+        links::scan_tree(env, repo, sha)?
+    } else {
+        let wanted = |p: &str| {
+            SETTINGS.contains(&p)
+                || p == ".mcp.json"
+                || opaque(p)
+                || (MARKDOWN.iter().any(|d| has_dir(p, d)) && p.ends_with(".md"))
+        };
+        let mut files: Vec<links::TreeFile> = all
+            .into_iter()
+            .filter(|e| wanted(&e.path))
+            .map(|e| links::TreeFile {
+                path: e.path,
+                oid: e.oid,
+                size: e.size,
             })
-        });
-    }
+            .collect();
+        let mut refused = vec![];
+        for d in OPAQUE {
+            let total: u64 = files
+                .iter()
+                .filter(|e| has_dir(&e.path, d))
+                .map(|e| e.size)
+                .sum();
+            if total > 1 << 20 {
+                refused.push(over(d));
+            }
+        }
+        if !refused.is_empty() {
+            files.retain(|e| {
+                !refused.iter().any(|why| {
+                    OPAQUE
+                        .iter()
+                        .any(|d| has_dir(why, d) && has_dir(&e.path, d))
+                })
+            });
+        }
+        (files, refused)
+    };
     files.sort_by(|a, b| a.path.cmp(&b.path));
     if files.iter().map(|e| e.size).sum::<u64>() > 1 << 20 {
         return Err(Error::Other(
@@ -249,17 +230,12 @@ pub fn trusted(config_dir: &Path, repo: &str, p: &Project) -> bool {
     p.items.is_empty() || load(config_dir).get(repo) == Some(&p.fingerprint)
 }
 
-/// Accepts in this process queue on a lock; another process can still lose one by writing last.
+/// Persists the accepted fingerprint under a cross-process file lock.
 pub fn trust(config_dir: &Path, repo: &str, p: &Project) -> Result<()> {
-    static SAVE: Mutex<()> = Mutex::new(());
-    let _held = SAVE.lock().unwrap_or_else(|e| e.into_inner());
+    let _lock = crate::store::file_lock(&config_dir.join(format!(".{FILE}.lock")))?;
     let mut all = load(config_dir);
     all.insert(repo.into(), p.fingerprint.clone());
-    fs::create_dir_all(config_dir)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(config_dir)?;
-    std::io::Write::write_all(&mut tmp, &serde_json::to_vec_pretty(&all)?)?;
-    tmp.persist(config_dir.join(FILE)).map_err(|e| e.error)?;
-    Ok(())
+    crate::store::atomic(&config_dir.join(FILE), &serde_json::to_vec_pretty(&all)?)
 }
 
 fn load(config_dir: &Path) -> BTreeMap<String, String> {
@@ -267,50 +243,6 @@ fn load(config_dir: &Path) -> BTreeMap<String, String> {
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
-}
-
-fn rel_display(repo: &Path, path: &Path) -> String {
-    path.strip_prefix(repo)
-        .ok()
-        .and_then(Path::to_str)
-        .map(crate::git::files::slashed)
-        .unwrap_or_else(|| path.display().to_string())
-}
-
-fn layer(repo: &Path, dir: &Path, files: &mut Vec<String>) -> std::result::Result<(), String> {
-    let Ok(m) = dir.symlink_metadata() else {
-        return Ok(());
-    };
-    if m.file_type().is_symlink() {
-        return Err(refuse_link(rel_display(repo, dir)));
-    }
-    for e in fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
-        let (path, kind) = (e.path(), e.file_type().map_err(|e| e.to_string())?);
-        if kind.is_symlink() {
-            return Err(refuse_link(rel_display(repo, &path)));
-        } else if kind.is_dir() {
-            layer(repo, &path, files)?;
-        } else if let Some(rel) = path.strip_prefix(repo).ok().and_then(|p| p.to_str()) {
-            files.push(crate::git::files::slashed(rel));
-        }
-    }
-    Ok(())
-}
-
-fn markdown(repo: &Path, dir: &Path, files: &mut Vec<String>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for e in entries.flatten() {
-        let path: PathBuf = e.path();
-        if path.is_dir() {
-            markdown(repo, &path, files);
-        } else if path.extension().is_some_and(|x| x == "md")
-            && let Some(rel) = path.strip_prefix(repo).ok().and_then(|p| p.to_str())
-        {
-            files.push(crate::git::files::slashed(rel));
-        }
-    }
 }
 
 /// One file's share of `Project::key`: its path and what the file may run or grant, in full.

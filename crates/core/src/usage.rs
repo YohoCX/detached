@@ -2,8 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
-use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -17,6 +15,8 @@ use crate::error::{Error, Result};
 use crate::run_record::{Metrics, TurnKind, TurnRecord};
 use crate::state::AppState;
 use crate::store::{self, RepoStore};
+
+mod global;
 
 /// Settings block for per-model token prices.
 pub const BLOCK: &str = "usage";
@@ -526,78 +526,13 @@ fn csv_cell(s: &str) -> String {
 struct CachedTurn {
     mtime: SystemTime,
     len: u64,
+    repo: Option<(String, String)>,
     record: TurnRecord,
 }
 
 #[derive(Default)]
 pub struct Cache {
     entries: Mutex<HashMap<PathBuf, CachedTurn>>,
-}
-
-impl Cache {
-    fn read_dir(&self, dir: &Path, out: &mut Vec<TurnRecord>) -> Result<()> {
-        if store::no_links(dir).is_err() {
-            return Ok(());
-        }
-        let entries = match fs::read_dir(dir) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                self.entries
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .retain(|path, _| path.parent() != Some(dir));
-                return Ok(());
-            }
-            Err(e) => return Err(e.into()),
-        };
-        let mut scanned = Vec::new();
-        for entry in entries {
-            let Ok(entry) = entry else { continue };
-            let path = entry.path();
-            if path.extension().is_none_or(|ext| ext != "json") {
-                continue;
-            }
-            let Ok(meta) = entry.metadata() else { continue };
-            if !meta.is_file() {
-                continue;
-            }
-            let Ok(mtime) = meta.modified() else { continue };
-            scanned.push((path, mtime, meta.len()));
-        }
-
-        let mut keep = HashSet::with_capacity(scanned.len());
-        let mut misses = Vec::new();
-        {
-            let cache = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-            for (path, mtime, len) in scanned {
-                if let Some(hit) = cache.get(&path)
-                    && hit.mtime == mtime
-                    && hit.len == len
-                {
-                    out.push(hit.record.clone());
-                    keep.insert(path);
-                } else {
-                    misses.push((path, mtime, len));
-                }
-            }
-        }
-
-        let mut loaded = Vec::with_capacity(misses.len());
-        for (path, mtime, len) in misses {
-            let Ok(bytes) = fs::read(&path) else { continue };
-            let Ok(record) = serde_json::from_slice::<TurnRecord>(&bytes) else {
-                continue;
-            };
-            out.push(record.clone());
-            keep.insert(path.clone());
-            loaded.push((path, CachedTurn { mtime, len, record }));
-        }
-
-        let mut cache = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        cache.retain(|path, _| path.parent() != Some(dir) || keep.contains(path));
-        cache.extend(loaded);
-        Ok(())
-    }
 }
 
 struct Source {
@@ -655,13 +590,9 @@ pub fn provider_label(id: &str) -> String {
 
 pub fn seen_models(core: &AppState) -> Result<Vec<String>> {
     let mut models = BTreeSet::new();
-    for src in sources(core)? {
-        let mut records = Vec::new();
-        core.usage.read_dir(&src.turns_dir, &mut records)?;
-        for rec in records {
-            if let Some(m) = rec.metrics.model.filter(|m| !m.trim().is_empty()) {
-                models.insert(m);
-            }
+    for (_, rec) in global::load_all(core)?.1 {
+        if let Some(m) = rec.metrics.model.filter(|m| !m.trim().is_empty()) {
+            models.insert(m);
         }
     }
     Ok(models.into_iter().collect())
@@ -682,20 +613,8 @@ pub fn report_at(core: &AppState, period: Period, now_ms: i64) -> Result<Report>
     let mut kinds = BTreeMap::<TurnKind, Totals>::new();
     let mut sessions = HashMap::<String, SessionRow>::new();
     let mut days = BTreeMap::<String, DayRow>::new();
-    let mut seen_turns = HashSet::<String>::new();
 
-    let srcs = sources(core)?;
-    let mut loaded: Vec<(usize, TurnRecord)> = Vec::new();
-    for (src_idx, src) in srcs.iter().enumerate() {
-        let mut records = Vec::new();
-        core.usage.read_dir(&src.turns_dir, &mut records)?;
-        for rec in records {
-            if seen_turns.insert(rec.id.clone()) {
-                loaded.push((src_idx, rec));
-            }
-        }
-    }
-    loaded.sort_by(|(_, a), (_, b)| (a.finished_at_ms, &a.id).cmp(&(b.finished_at_ms, &b.id)));
+    let (srcs, loaded) = global::load_all(core)?;
 
     let mut last_legacy_cost = HashMap::<String, f64>::new();
     for (src_idx, rec) in loaded {
@@ -876,6 +795,8 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use crate::backend::StopReason;
     use crate::git::testutil::Sandbox;

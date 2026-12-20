@@ -147,7 +147,12 @@ pub fn state(env: &Env, tree: &Path) -> Result<String> {
 }
 
 /// git with hooks, global and system config off, for reading a hostile subject.
-fn bare(env: &Env, repo: &Path, args: &[&str], input: Option<Vec<u8>>) -> Result<Vec<u8>> {
+pub(crate) fn bare(
+    env: &Env,
+    repo: &Path,
+    args: &[&str],
+    input: Option<Vec<u8>>,
+) -> Result<Vec<u8>> {
     bare_limited(env, repo, args, input, None)
 }
 
@@ -159,13 +164,14 @@ fn bare_limited(
     max_stdout: Option<usize>,
 ) -> Result<Vec<u8>> {
     let none = tempfile::tempdir()?;
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
     let cred = Cred {
         args: vec![
             "-c".into(),
             format!("core.hooksPath={}", none.path().display()),
         ],
         env: vec![
-            ("GIT_CONFIG_GLOBAL".into(), null()),
+            ("GIT_CONFIG_GLOBAL".into(), null.into()),
             ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
             ("GIT_LFS_SKIP_SMUDGE".into(), "1".into()),
         ],
@@ -179,13 +185,6 @@ fn bare_limited(
     Ok(runner::run(env, repo, args, Kind::Write, opts)?
         .ok()?
         .stdout)
-}
-
-fn null() -> String {
-    match cfg!(windows) {
-        true => "NUL".into(),
-        false => "/dev/null".into(),
-    }
 }
 
 const DIFF_LIMIT: usize = 16 * 1024 * 1024;
