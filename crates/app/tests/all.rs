@@ -45,6 +45,7 @@ mod shell_overview;
 mod skills;
 mod terminal;
 mod terminal_broker;
+mod terminal_shell;
 mod theme;
 mod tour;
 mod tracker;

@@ -49,6 +49,12 @@ const size_t *detached_ghostty_layout(size_t index) {
           O(GhosttyClipboardReadReply, result), O(GhosttyClipboardReadReply, contents),
           O(GhosttyClipboardReadReply, contents_len), O(GhosttyClipboardReadReply, available),
           O(GhosttyClipboardReadReply, available_len), O(GhosttyClipboardReadReply, remember) },
+        { L(GhosttyTerminalSemanticPrompt), O(GhosttyTerminalSemanticPrompt, kind),
+          O(GhosttyTerminalSemanticPrompt, prompt_kind),
+          O(GhosttyTerminalSemanticPrompt, has_exit_code),
+          O(GhosttyTerminalSemanticPrompt, exit_code),
+          O(GhosttyTerminalSemanticPrompt, command),
+          O(GhosttyTerminalSemanticPrompt, error) },
     };
     return index < sizeof(layouts) / sizeof(layouts[0]) ? layouts[index] : NULL;
 }

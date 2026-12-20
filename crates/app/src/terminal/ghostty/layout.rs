@@ -68,6 +68,15 @@ fn handwritten_layouts_match_the_linked_ghostty_headers() {
             available_len,
             remember
         ),
+        layout!(
+            SemanticPrompt,
+            kind,
+            prompt_kind,
+            has_exit_code,
+            exit_code,
+            command,
+            error
+        ),
     ];
     for (i, &(name, rust)) in layouts.iter().enumerate() {
         let c = unsafe { detached_ghostty_layout(i) };

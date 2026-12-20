@@ -2,17 +2,26 @@
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::io;
+use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::time::Instant;
 
 use futures::channel::mpsc;
 use kernel::pty::{self, Change, Input};
 
-use super::session::{Event, GRID, Grid, SCROLLBACK};
+use super::session::{Event, GRID, Grid};
 
 mod clipboard;
 #[cfg(test)]
 mod layout;
+mod pwd;
+mod shell;
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+use shell::SemanticPrompt;
+use shell::{PROMPT_REDRAW, PromptStep};
 
 pub(super) use clipboard::osc52_reply;
 #[cfg(test)]
@@ -222,11 +231,15 @@ mod opt {
     pub const COLOR_BACKGROUND: c_int = 13;
     pub const COLOR_PALETTE: c_int = 15;
     pub const SELECTION: c_int = 22;
+    pub const PWD_CHANGED: c_int = 26;
     pub const CLIPBOARD_WRITE: c_int = 27;
+    pub const SCROLLBACK_MAX_BYTES: c_int = 28;
     pub const SCROLLBACK_MAX_LINES: c_int = 29;
     pub const CONTINUATION_MAX_BYTES: c_int = 32;
     pub const MODE_DEFAULT: c_int = 34;
     pub const CLIPBOARD_READ: c_int = 39;
+    pub const SEMANTIC_PROMPT: c_int = 43;
+    pub const RESET: c_int = 44;
 }
 
 mod data {
@@ -236,8 +249,14 @@ mod data {
     pub const ACTIVE_SCREEN: c_int = 6;
     pub const KITTY_KEYBOARD_FLAGS: c_int = 8;
     pub const TITLE: c_int = 12;
+    pub const PWD: c_int = 13;
     pub const SELECTION: c_int = 31;
+    #[cfg(test)]
+    pub const SCROLLBACK_MAX_BYTES: c_int = 34;
+    #[cfg(test)]
+    pub const SCROLLBACK_MAX_LINES: c_int = 35;
     pub const MODE: c_int = 37;
+    pub const CURSOR_AT_PROMPT: c_int = 39;
     pub const ROW_ITERATOR: c_int = 4;
     pub const CURSOR: c_int = 18;
     pub const ROW_CELLS: c_int = 3;
@@ -337,6 +356,8 @@ struct Listener {
     replaying: std::cell::Cell<bool>,
     suppress_reply: std::cell::Cell<bool>,
     dark: std::cell::Cell<Option<bool>>,
+    prompt: std::cell::Cell<Option<PromptStep>>,
+    pwd_touched: std::cell::Cell<bool>,
 }
 
 pub struct Term {
@@ -350,6 +371,8 @@ pub struct Term {
     mode: Mode,
     colors: Option<([Rgb; 16], Rgb, Rgb)>,
     grid: Grid,
+    hostname: String,
+    cwd: Option<PathBuf>,
     epoch: Instant,
     /// A wakeup is on its way to the UI, which has not drawn since.
     woken: bool,
@@ -365,12 +388,15 @@ impl Term {
         events: Option<mpsc::UnboundedSender<Event>>,
     ) -> io::Result<Term> {
         let grid = GRID;
+        let hostname = shell::initial_hostname(input.is_some());
         let listener = Box::new(Listener {
             input,
             events,
             replaying: std::cell::Cell::new(false),
             suppress_reply: std::cell::Cell::new(false),
             dark: std::cell::Cell::new(None),
+            prompt: std::cell::Cell::new(None),
+            pwd_touched: std::cell::Cell::new(false),
         });
         let mut term = Term {
             t: null_mut(),
@@ -382,6 +408,8 @@ impl Term {
             mode: Mode::default(),
             colors: None,
             grid,
+            hostname,
+            cwd: None,
             epoch: Instant::now(),
             woken: false,
         };
@@ -401,6 +429,7 @@ impl Term {
             ))?;
             check(ghostty_render_state_row_cells_new(null(), &mut term.cells))?;
             check(ghostty_selection_gesture_new(null(), &mut term.gesture))?;
+            ghostty_terminal_vt_write(term.t, PROMPT_REDRAW.as_ptr(), PROMPT_REDRAW.len());
         }
         term.install_callbacks();
         // SAFETY: the terminal is live and retains the option values by copy.
@@ -448,8 +477,8 @@ impl Term {
                     ghostty_terminal_set(t, opt::TITLE_CHANGED, title_changed as *const c_void);
                 }
             }
-            ghostty_terminal_set(t, opt::SCROLLBACK_MAX_LINES, ptr(&SCROLLBACK));
         }
+        self.install_shell_options();
     }
 
     fn snapshot(&self) -> io::Result<Vec<u8>> {
@@ -495,6 +524,7 @@ impl Term {
             ));
         }
         replacement.install_callbacks();
+        replacement.sync_restored_shell(self.hostname.clone());
         replacement.grid = Grid {
             cols: cols.into(),
             rows: rows.into(),
@@ -532,9 +562,11 @@ impl Term {
 
     /// Parses what the shell wrote; true when the UI needs a wakeup to draw it.
     pub fn advance(&mut self, bytes: &[u8]) -> bool {
+        let prev_running = self.shell_running();
         // SAFETY: a live handle and a slice for the length of the call.
         unsafe { ghostty_terminal_vt_write(self.t, bytes.as_ptr(), bytes.len()) };
         self.mode = self.modes();
+        self.notify_shell_changes(prev_running);
         !std::mem::replace(&mut self.woken, true)
     }
 
@@ -941,37 +973,4 @@ pub(super) fn snapshot_version() -> String {
     unsafe { CStr::from_ptr(ghostty_version()) }
         .to_string_lossy()
         .into_owned()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn snapshot_restores_cells_modes_and_unfinished_sequences() {
-        let mut host = Term::new(Some(pty::Io::new().input()), None).unwrap();
-        host.advance(b"history\x1b[?1049h\x1b[?2004h\x1b[2;4Hrestored\x1b[5;");
-        let snapshot = host.snapshot().unwrap();
-        let mut viewer = Term::new(None, None).unwrap();
-        viewer.restore(&snapshot, pty::INITIAL_SIZE.into()).unwrap();
-        assert!(viewer.mode().alt_screen && viewer.mode().bracketed_paste);
-        viewer.advance(b"9HX");
-        let mut restored = false;
-        let mut cursor_move = false;
-        viewer.screen(|cell| {
-            restored |= cell.row == 1 && cell.col == 3 && cell.text == "r";
-            cursor_move |= cell.row == 4 && cell.col == 8 && cell.text == "X";
-        });
-        assert!(restored && cursor_move);
-    }
-
-    #[test]
-    fn write_pty_ignores_null_and_empty_slices() {
-        let term = Term::new(Some(pty::Io::new().input()), None).unwrap();
-        let ud = (&*term.listener as *const Listener).cast_mut().cast();
-        write_pty(null_mut(), null_mut(), null(), 0);
-        write_pty(null_mut(), ud, null(), 0);
-        write_pty(null_mut(), ud, null(), 4);
-        write_pty(null_mut(), ud, b"x".as_ptr(), 0);
-    }
 }

@@ -23,6 +23,11 @@ use crate::calls::Pipe;
 
 #[cfg(target_os = "linux")]
 mod broker;
+mod shell;
+#[cfg(all(test, unix))]
+mod tests;
+
+pub use shell::{ShellScripts, hostname};
 
 const BROKER_ID: u64 = 1 << 63;
 
@@ -114,6 +119,8 @@ pub enum Event {
     },
     Ready {
         next: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<String>,
     },
     Exited,
     InputRefused(String),
@@ -336,6 +343,8 @@ struct State {
     socket: Option<(PathBuf, Arc<Tabs>)>,
     emulator: Option<EmulatorFactory>,
     snapshot_version: Option<String>,
+    #[cfg(unix)]
+    shell_scripts: Option<ShellScripts>,
     closing: bool,
     #[cfg(target_os = "linux")]
     broker: Option<broker::Broker>,
@@ -367,13 +376,19 @@ const HISTORY_BYTES: usize = 8 * 1024 * 1024;
 const HISTORY_EVENTS: usize = 8192;
 pub(crate) const SNAPSHOT_BYTES: usize = (crate::calls::MAX_FRAME - 1024) / 4;
 
+struct Reader {
+    id: u64,
+    wake: mpsc::Sender<()>,
+    size: Option<Size>,
+}
+
 #[derive(Default)]
 struct Journal {
     changes: VecDeque<Change>,
     next: u64,
     bytes: usize,
     closed: bool,
-    readers: VecDeque<(u64, mpsc::Sender<()>)>,
+    readers: VecDeque<Reader>,
     next_reader: u64,
     size: Option<Size>,
     emulator: Option<Emulator>,
@@ -403,15 +418,26 @@ impl Journal {
 
     fn wake_readers(&mut self) {
         self.readers
-            .retain_mut(|(_, wake)| wake.try_send(()).is_ok() || !wake.is_closed());
+            .retain_mut(|r| r.wake.try_send(()).is_ok() || !r.wake.is_closed());
     }
 
     fn leader(&self, viewer: u64) -> bool {
-        self.readers.front().is_some_and(|(id, _)| *id == viewer)
+        self.readers.front().is_some_and(|r| r.id == viewer)
+    }
+
+    fn remember_size(&mut self, viewer: u64, size: Size) {
+        if let Some(reader) = self.readers.iter_mut().find(|r| r.id == viewer) {
+            reader.size = Some(size);
+        }
+    }
+
+    fn leader_pending_size(&self) -> Option<Size> {
+        let size = self.readers.front()?.size?;
+        (self.size != Some(size)).then_some(size)
     }
 
     fn take_control(&mut self, viewer: u64) {
-        if let Some(index) = self.readers.iter().position(|(id, _)| *id == viewer)
+        if let Some(index) = self.readers.iter().position(|r| r.id == viewer)
             && index > 0
             && let Some(reader) = self.readers.remove(index)
         {
@@ -440,11 +466,13 @@ fn output_len(change: &Change) -> usize {
 
 struct Feed {
     journal: Arc<Mutex<Journal>>,
+    input: Input,
     wake: mpsc::Receiver<()>,
     offset: u64,
     replay_end: u64,
     viewer: u64,
     leadership: Option<bool>,
+    deferred_resize: bool,
 }
 
 impl Feed {
@@ -480,7 +508,11 @@ impl Feed {
 impl Drop for Feed {
     fn drop(&mut self) {
         let mut journal = self.journal.lock().unwrap();
-        journal.readers.retain(|(id, _)| *id != self.viewer);
+        let was_leader = journal.leader(self.viewer);
+        journal.readers.retain(|r| r.id != self.viewer);
+        if was_leader && let Some(size) = journal.leader_pending_size() {
+            let _ = self.input.send(Control::Resize(size));
+        }
         journal.wake_readers();
     }
 }
@@ -598,6 +630,15 @@ impl Ptys {
 
     pub fn set_snapshot_version(&self, version: String) {
         self.0.lock().unwrap().snapshot_version = Some(version);
+    }
+
+    pub fn set_shell_scripts(&self, scripts: ShellScripts) {
+        #[cfg(unix)]
+        {
+            self.0.lock().unwrap().shell_scripts = Some(scripts);
+        }
+        #[cfg(not(unix))]
+        let _ = scripts;
     }
 
     pub(crate) fn snapshot_version(&self) -> Option<String> {
@@ -791,7 +832,7 @@ impl Ptys {
         self.spawn_plugin(workspace, spec, None).map(|(id, _)| id)
     }
 
-    pub(crate) fn open_shell(
+    pub fn open_shell(
         &self,
         workspace: String,
         cwd: PathBuf,
@@ -871,6 +912,12 @@ impl Ptys {
                 self.0.lock().unwrap().durable.remove(&id);
             }
             return Ok((id, oneshot::channel().1));
+        }
+        #[cfg(unix)]
+        if let Some(scripts) = self.0.lock().unwrap().shell_scripts
+            && let Ok(dir) = shell::stage(scripts)
+        {
+            shell::integrate(&mut cmd, &dir);
         }
         self.spawn(workspace, cwd, cmd, tabs, io, None)
     }
@@ -1083,66 +1130,106 @@ impl Ptys {
         state.broker.clone().ok_or_else(missing)
     }
 
-    fn subscribe(
-        &self,
-        workspace: &str,
-        id: Id,
-        offset: u64,
-        snapshot_version: Option<&str>,
-    ) -> Result<(Input, Feed, Option<Event>)> {
-        let (input, journal, compatible) = {
+    fn subscribe(&self, attach: &Attach) -> Result<(Input, Feed, Option<Event>)> {
+        let attach_size = attach.size.filter(|_| attach.controls);
+        if let Some(size) = attach_size
+            && !size.valid()
+        {
+            return Err(Error::Other("Invalid PTY grid size".into()));
+        }
+        let (input, master, journal, compatible) = {
             let state = self.0.lock().unwrap();
             let run = state
                 .runs
-                .get(&id)
-                .filter(|r| r.workspace == workspace)
+                .get(&attach.id)
+                .filter(|r| r.workspace == attach.workspace)
                 .ok_or_else(missing)?;
             let journal = run.journal.clone().ok_or_else(missing)?;
+            let advertised = attach
+                .snapshot_version
+                .as_deref()
+                .filter(|_| attach.controls);
             (
                 run.input.clone(),
+                run.master.clone(),
                 journal,
-                snapshot_version.is_some() && state.snapshot_version.as_deref() == snapshot_version,
+                advertised.is_some() && state.snapshot_version.as_deref() == advertised,
             )
         };
         let (tx, wake) = mpsc::channel(0);
         let mut log = journal.lock().unwrap();
+        let needs_snapshot = match log.index(attach.offset) {
+            Ok(_) => false,
+            Err(error) => {
+                let has_snapshot = log
+                    .emulator
+                    .as_ref()
+                    .is_some_and(|emulator| emulator.snapshot.is_some());
+                if compatible && attach.offset < log.next && has_snapshot {
+                    true
+                } else {
+                    return Err(error);
+                }
+            }
+        };
+        let first = log.next - log.changes.len() as u64;
+        let would_evict =
+            !needs_snapshot && log.changes.len() >= HISTORY_EVENTS && attach.offset == first;
+        let mut deferred_resize = false;
+        if log.readers.is_empty()
+            && !log.closed
+            && let Some(size) = attach_size
+            && log.size != Some(size)
+        {
+            if would_evict {
+                deferred_resize = true;
+            } else if master.lock().unwrap().resize(size.into()).is_ok() {
+                log.record(Change::Resize(size));
+            }
+        }
         let mut snapshot = None;
-        if let Err(error) = log.index(offset) {
-            let encode = log
+        if needs_snapshot {
+            let Some(encode) = log
                 .emulator
                 .as_ref()
-                .and_then(|emulator| emulator.snapshot.as_ref());
-            if compatible
-                && offset < log.next
-                && let Some(encode) = encode
-            {
-                let bytes = encode()?;
-                if bytes.len() > SNAPSHOT_BYTES {
-                    return Err(Error::Other(
-                        "Terminal snapshot exceeds the connection limit".into(),
-                    ));
-                }
-                snapshot = Some(Event::Snapshot {
-                    next: log.next,
-                    size: log.size.unwrap_or_else(|| INITIAL_SIZE.into()),
-                    bytes,
-                });
-            } else {
-                return Err(error);
+                .and_then(|emulator| emulator.snapshot.as_ref())
+            else {
+                return Err(missing());
+            };
+            let bytes = encode()?;
+            if bytes.len() > SNAPSHOT_BYTES {
+                return Err(Error::Other(
+                    "Terminal snapshot exceeds the connection limit".into(),
+                ));
             }
+            snapshot = Some(Event::Snapshot {
+                next: log.next,
+                size: log.size.unwrap_or_else(|| INITIAL_SIZE.into()),
+                bytes,
+            });
         }
         let viewer = log.next_reader;
         log.next_reader += 1;
-        log.readers.push_back((viewer, tx));
+        log.readers.push_back(Reader {
+            id: viewer,
+            wake: tx,
+            size: attach_size,
+        });
         Ok((
-            input,
+            input.clone(),
             Feed {
                 journal: journal.clone(),
+                input,
                 wake,
-                offset: if snapshot.is_some() { log.next } else { offset },
+                offset: if snapshot.is_some() {
+                    log.next
+                } else {
+                    attach.offset
+                },
                 replay_end: log.next,
                 viewer,
                 leadership: None,
+                deferred_resize,
             },
             snapshot,
         ))
@@ -1222,22 +1309,26 @@ pub fn run_broker(dir: PathBuf, cx: &mut App, palette: impl Fn(&[u8]) + 'static)
     broker::run(dir, cx, palette);
 }
 
-pub(crate) async fn serve(
-    mut pipe: Pipe,
-    workspace: String,
-    id: Id,
-    offset: u64,
-    snapshot_version: Option<String>,
-    controls: bool,
-    cx: &AsyncApp,
-) -> Result<()> {
+pub(crate) struct Attach {
+    pub workspace: String,
+    pub id: Id,
+    pub offset: u64,
+    pub snapshot_version: Option<String>,
+    pub controls: bool,
+    pub size: Option<Size>,
+}
+
+pub(crate) async fn serve(mut pipe: Pipe, attach: Attach, cx: &AsyncApp) -> Result<()> {
     #[cfg(target_os = "linux")]
-    if id.durable() {
+    if attach.id.durable() {
         let request = broker::Request::Attach {
-            offset,
-            snapshot_version,
-            controls,
+            offset: attach.offset,
+            snapshot_version: attach.snapshot_version,
+            controls: attach.controls,
+            size: attach.size,
         };
+        let workspace = attach.workspace;
+        let id = attach.id;
         let socket = cx
             .update(|cx| {
                 let ptys = Ptys::get(cx);
@@ -1251,12 +1342,10 @@ pub(crate) async fn serve(
             Err(error) => pipe.send(&Err::<(), _>(error.to_string())).await,
         };
     }
+    let controls = attach.controls;
     let subscription = cx.update(|cx| {
         let ptys = Ptys::get(cx);
-        crate::blocking::run(cx, move || {
-            let advertised = snapshot_version.as_deref().filter(|_| controls);
-            ptys.subscribe(&workspace, id, offset, advertised)
-        })
+        crate::blocking::run(cx, move || ptys.subscribe(&attach))
     });
     let (input, mut feed, snapshot) = match subscription.await {
         Ok(subscription) => subscription,
@@ -1270,7 +1359,19 @@ pub(crate) async fn serve(
     while feed.offset < feed.replay_end {
         pipe.send(&feed.recv().await?).await?;
     }
-    pipe.send(&Event::Ready { next: feed.offset }).await?;
+    if feed.deferred_resize {
+        let log = feed.journal.lock().unwrap();
+        if log.leader(feed.viewer)
+            && let Some(size) = log.leader_pending_size()
+        {
+            let _ = input.send(Control::Resize(size));
+        }
+    }
+    pipe.send(&Event::Ready {
+        next: feed.offset,
+        host: hostname(),
+    })
+    .await?;
     let Pipe { mut tx, mut rx } = pipe;
     let (mut refusals, mut refused) = mpsc::channel(0);
     let journal = feed.journal.clone();
@@ -1283,22 +1384,7 @@ pub(crate) async fn serve(
             {
                 return Err(Error::Other("Invalid PTY grid size".into()));
             }
-            let submitted = {
-                let mut journal = journal.lock().unwrap();
-                match control {
-                    Control::TakeControl => {
-                        journal.take_control(viewer);
-                        Ok(None)
-                    }
-                    control if journal.leader(viewer) => input.submit(control),
-                    Control::Resize(_) => Ok(None),
-                    Control::Input(_) => Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "Another viewer controls this terminal",
-                    )
-                    .into()),
-                }
-            };
+            let submitted = apply_control(&journal, &input, viewer, control);
             match submitted {
                 Ok(Some(resized)) => resized.await.map_err(|_| missing())??,
                 Err(Error::Io(error))
@@ -1342,149 +1428,34 @@ pub(crate) async fn serve(
     select(control, send).await.factor_first().0
 }
 
-#[cfg(all(test, unix))]
-mod tests {
-    use std::cell::RefCell;
-
-    use futures::FutureExt;
-    use gpui::TestAppContext;
-
-    use super::*;
-
-    #[test]
-    fn the_pty_starts_the_selected_shell_in_login_mode() {
-        let command = shell();
-        let selected = os::login_shell();
-        assert!(command.is_default_prog());
-        assert_eq!(command.get_env("SHELL"), Some(selected.as_ref()));
-        assert_eq!(command.get_shell(), selected);
-    }
-
-    #[test]
-    fn input_budget_keeps_replies_and_resizes_available() {
-        let input = Io::new().input();
-        let payload = || Control::Input(vec![b'a'; INPUT_BYTES]);
-        input.send(payload()).unwrap();
-        let refused = input.send(Control::Input(vec![b'b'])).unwrap_err();
-        assert!(matches!(refused, Error::Io(error) if error.kind() == io::ErrorKind::WouldBlock));
-
-        input.reply(vec![b'r'; REPLY_BYTES]).unwrap();
-        assert!(input.reply(vec![b'r']).is_err());
-        input.send(INITIAL_SIZE.into()).unwrap();
-        assert_eq!(input.next_size().unwrap().0, INITIAL_SIZE.into());
-
-        let (reply, reply_charge) = input.next_write().unwrap();
-        assert_eq!(&*reply, vec![b'r'; REPLY_BYTES]);
-        assert!(input.reply(vec![b'r']).is_err());
-        drop(reply_charge);
-        input.reply(vec![b's']).unwrap();
-        assert_eq!(&*input.next_write().unwrap().0, b"s");
-
-        let (bytes, write_charge) = input.next_write().unwrap();
-        assert_eq!(&*bytes, vec![b'a'; INPUT_BYTES]);
-        assert!(input.send(payload()).is_err());
-        drop(write_charge);
-        input.send(payload()).unwrap();
-
-        input.close();
-        assert!(input.next_write().is_none());
-        assert!(input.next_size().is_none());
-        assert!(input.send(payload()).is_err());
-    }
-
-    #[test]
-    fn history_keeps_only_offsets_inside_both_retention_limits() {
-        let mut log = Journal::default();
-        log.record(Change::Output(vec![0; HISTORY_BYTES]));
-        log.record(Change::Output(vec![1]));
-        assert_eq!(log.bytes, 1);
-        assert!(log.index(0).is_err());
-        assert_eq!(log.index(1).unwrap(), 0);
-
-        for _ in 0..HISTORY_EVENTS {
-            log.record(Change::Resize(INITIAL_SIZE.into()));
+fn apply_control(
+    journal: &Mutex<Journal>,
+    input: &Input,
+    viewer: u64,
+    control: Control,
+) -> Result<Option<oneshot::Receiver<io::Result<()>>>> {
+    let mut journal = journal.lock().unwrap();
+    match control {
+        Control::TakeControl => {
+            journal.take_control(viewer);
+            match journal.leader_pending_size() {
+                Some(size) => input.submit(Control::Resize(size)),
+                None => Ok(None),
+            }
         }
-        assert_eq!(log.changes.len(), HISTORY_EVENTS);
-        assert_eq!(log.bytes, 0);
-        assert!(log.index(1).is_err());
-        assert_eq!(log.index(2).unwrap(), 0);
-        assert_eq!(log.index(log.next).unwrap(), HISTORY_EVENTS);
-        assert!(log.index(log.next + 1).is_err());
-    }
-
-    #[gpui::test]
-    fn a_hosted_plugin_uses_its_spec_and_releases_its_id_on_exit(cx: &mut TestAppContext) {
-        let dir = crate::boot(cx);
-        let ptys = cx.read(Ptys::get);
-        ptys.set_snapshot_version("fixture-v1".into());
-        ptys.set_emulator(|_| {
-            Ok(crate::pty::Emulator {
-                change: Box::new(|_| {}),
-                snapshot: Some(Box::new(|| Ok(b"snapshot".to_vec()))),
-            })
-        });
-        ptys.set_socket(dir.path().join("owner.sock"), Arc::new(Tabs::default()));
-        let host = ptys.clone();
-        let cwd = dir.path().to_path_buf();
-        let launch = cx.read(|cx| {
-            crate::blocking::run(cx, move || {
-                host.open_plugin(
-                    "workspace".into(),
-                    Spec {
-                        program: "/bin/sh".into(),
-                        args: [
-                            "-c",
-                            "read line; printf 'plugin %s/%s\\n' \"$MARKER\" \"${DETACHED_SOCKET:-none}\"",
-                        ]
-                        .map(Into::into)
-                        .to_vec(),
-                        cwd,
-                        env: vec![("MARKER".into(), "approved".into())],
-                        temporary_dir: None,
-                    },
-                )
-            })
-        });
-        let id = cx.foreground_executor().block_test(launch).unwrap();
-        let (_, mut behind, _) = ptys.subscribe("workspace", id, 0, None).unwrap();
-        let next = {
-            let mut log = behind.journal.lock().unwrap();
-            for _ in 0..=HISTORY_EVENTS {
-                log.record(Change::Resize(INITIAL_SIZE.into()));
+        Control::Resize(size) => {
+            journal.remember_size(viewer, size);
+            if journal.leader(viewer) {
+                input.submit(Control::Resize(size))
+            } else {
+                Ok(None)
             }
-            log.next
-        };
-        assert!(behind.recv().now_or_never().unwrap().is_err());
-        drop(behind);
-        assert!(
-            ptys.subscribe("workspace", id, 0, Some("fixture-v2"))
-                .is_err()
-        );
-        let (input, feed, snapshot) = ptys
-            .subscribe("workspace", id, 0, Some("fixture-v1"))
-            .unwrap();
-        assert!(
-            matches!(snapshot, Some(Event::Snapshot { next: base, bytes, .. })
-            if base == next && bytes == b"snapshot")
-        );
-        assert_eq!(feed.offset, next);
-        input.send(Control::Input(b"go\n".to_vec())).unwrap();
-        let received = RefCell::new((feed, Vec::new()));
-        crate::wait_until(cx, |_| {
-            let (feed, output) = &mut *received.borrow_mut();
-            while let Some(event) = feed.recv().now_or_never() {
-                match event.unwrap() {
-                    Event::Changed {
-                        change: Change::Output(bytes),
-                        ..
-                    } => output.extend(bytes),
-                    Event::Exited => return true,
-                    _ => {}
-                }
-            }
-            false
-        });
-        assert!(String::from_utf8_lossy(&received.into_inner().1).contains("plugin approved/none"));
-        assert!(ptys.cwd(id.as_u64()).is_none());
+        }
+        control @ Control::Input(_) if journal.leader(viewer) => input.submit(control),
+        Control::Input(_) => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Another viewer controls this terminal",
+        )
+        .into()),
     }
 }

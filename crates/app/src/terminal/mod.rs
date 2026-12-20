@@ -7,6 +7,7 @@ mod input;
 mod keys;
 mod resize;
 mod session;
+mod shell;
 mod view;
 
 use std::collections::HashMap;
@@ -23,7 +24,7 @@ use gpui_kit::{
 };
 
 pub use ghostty::Rgb;
-pub use session::Session;
+pub use session::{Grid, Session};
 pub(crate) use session::{Started, start_plugin};
 
 pub(crate) fn plugin(started: Started, cx: &mut App) -> Entity<Session> {
@@ -229,7 +230,9 @@ pub(crate) fn open_tab(cwd: String, window: &mut Window, cx: &mut App) {
 
 pub(crate) fn open_current(cwd: Option<String>, window: &mut Window, cx: &mut App) {
     let scope = Workspace::get(cx).scope().clone();
-    let cwd = cwd.or_else(|| dock::active_repo(cx));
+    let cwd = cwd
+        .or_else(|| focused_cwd(Some(scope.id()), window, cx))
+        .or_else(|| dock::active_repo(cx));
     if scope.id().is_local() {
         if let Some(cwd) = local_shell_folder(cwd, false, cx) {
             if Ptys::get(cx).broker_available() {
@@ -245,6 +248,10 @@ pub(crate) fn open_current(cwd: Option<String>, window: &mut Window, cx: &mut Ap
 }
 
 fn open_default(window: &mut Window, cx: &mut App) {
+    let local = Workspace::get(cx).scope().id().is_local();
+    if !local && let Some(cwd) = focused_cwd(Some(Workspace::get(cx).scope().id()), window, cx) {
+        return open_current(Some(cwd), window, cx);
+    }
     if dock::repo_ambiguous(cx) {
         crate::search::choose_checkout(
             "Choose checkout for terminal",
@@ -258,7 +265,7 @@ fn open_default(window: &mut Window, cx: &mut App) {
             window,
             cx,
         );
-    } else if Workspace::get(cx).scope().id().is_local() {
+    } else if local {
         dock::terminal_below(window, cx);
     } else {
         open_current(None, window, cx);
@@ -266,6 +273,9 @@ fn open_default(window: &mut Window, cx: &mut App) {
 }
 
 pub(crate) fn open_local(window: &mut Window, cx: &mut App) {
+    if let Some(cwd) = focused_cwd(None, window, cx) {
+        return open_local_in(Some(cwd), window, cx);
+    }
     let local = Workspace::get(cx).scope().id().is_local();
     if local && dock::repo_ambiguous(cx) {
         crate::search::choose_checkout(
@@ -458,6 +468,7 @@ fn register_emulator(cx: &mut App) -> Palette {
     if let Some(ptys) = cx.try_global::<Ptys>().cloned() {
         let active = colors.clone();
         ptys.set_snapshot_version(ghostty::snapshot_version());
+        ptys.set_shell_scripts(shell::SCRIPTS);
         ptys.set_emulator(move |input| ghostty::host_emulator(input, active.clone()));
     }
     colors
@@ -694,6 +705,16 @@ impl Render for UnavailableTerminal {
 /// None without a reading; a small shell reads as 1 MB.
 pub(super) fn memory_mb(bytes: u64) -> Option<u64> {
     (bytes > 0).then(|| ((bytes + (1 << 19)) >> 20).max(1))
+}
+
+fn focused_cwd(scope: Option<&ScopeId>, window: &Window, cx: &App) -> Option<String> {
+    let t = cx.try_global::<Global_>()?.0.read(cx);
+    t.docked
+        .iter()
+        .map(|s| s.read(cx))
+        .find(|s| s.focus.is_focused(window) && s.same_scope(scope))
+        .map(|s| s.cwd.display().to_string())
+        .filter(|cwd| !cwd.is_empty())
 }
 
 pub(crate) fn is_focused(window: &Window, cx: &App) -> bool {
