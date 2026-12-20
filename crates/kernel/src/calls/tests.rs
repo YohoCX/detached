@@ -90,7 +90,7 @@ fn a_host_pty_keeps_its_shell_and_size_when_the_client_leaves(cx: &mut TestAppCo
     );
     assert!(matches!(
         foreground.block_test(link.recv()).unwrap(),
-        pty::Event::Ready { next: 0 }
+        pty::Event::Ready { next: 0, .. }
     ));
     assert!(matches!(
         foreground.block_test(link.recv()).unwrap(),
@@ -106,7 +106,7 @@ fn a_host_pty_keeps_its_shell_and_size_when_the_client_leaves(cx: &mut TestAppCo
     let mut viewer = attach(cx, &scope, 0);
     assert!(matches!(
         foreground.block_test(viewer.recv()).unwrap(),
-        pty::Event::Ready { next: 0 }
+        pty::Event::Ready { next: 0, .. }
     ));
     assert!(matches!(
         foreground.block_test(viewer.recv()).unwrap(),
@@ -144,6 +144,7 @@ fn a_host_pty_keeps_its_shell_and_size_when_the_client_leaves(cx: &mut TestAppCo
         offset: 0,
         snapshot_version: None,
         controls: false,
+        size: None,
     };
     foreground.block_test(legacy.send(&request)).unwrap();
     foreground
@@ -152,7 +153,7 @@ fn a_host_pty_keeps_its_shell_and_size_when_the_client_leaves(cx: &mut TestAppCo
         .unwrap();
     assert!(matches!(
         foreground.block_test(legacy.recv::<pty::Event>()).unwrap(),
-        pty::Event::Ready { next: 0 }
+        pty::Event::Ready { next: 0, .. }
     ));
     let size = PtySize {
         rows: 31,
@@ -236,7 +237,9 @@ fn a_host_pty_keeps_its_shell_and_size_when_the_client_leaves(cx: &mut TestAppCo
     let mut link = attach(cx, &scope, next);
     loop {
         match foreground.block_test(link.recv()).unwrap() {
-            pty::Event::Ready { next: replay_end } => {
+            pty::Event::Ready {
+                next: replay_end, ..
+            } => {
                 assert!(replay_end >= next);
                 break;
             }

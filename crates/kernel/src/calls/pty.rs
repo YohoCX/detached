@@ -158,7 +158,9 @@ impl PtyLink {
                 self.next = *next;
                 self.restored = true;
             }
-            pty::Event::Ready { next } if !self.ready && *next == self.next => self.ready = true,
+            pty::Event::Ready { next, .. } if !self.ready && *next == self.next => {
+                self.ready = true
+            }
             pty::Event::Exited | pty::Event::InputRefused(_) | pty::Event::Leader(_)
                 if self.ready => {}
             _ => return Err(invalid()),
@@ -204,17 +206,31 @@ impl Scope {
         pty: &HostedPty,
         offset: u64,
     ) -> Task<std::result::Result<PtyLink, AttachError>> {
+        self.attach_pty_sized(cx, pty, offset, None)
+    }
+
+    pub fn attach_pty_sized(
+        &self,
+        cx: &App,
+        pty: &HostedPty,
+        offset: u64,
+        size: Option<pty::Size>,
+    ) -> Task<std::result::Result<PtyLink, AttachError>> {
         let snapshot_version = pty::Ptys::get(cx).snapshot_version();
         if self.id.is_local() {
             let (client, server) = Pipe::pair();
-            let workspace = self.id.workspace.clone();
-            let id = pty.id;
+            let attach = pty::Attach {
+                workspace: self.id.workspace.clone(),
+                id: pty.id,
+                offset,
+                snapshot_version,
+                controls: true,
+                size,
+            };
             let serve = crate::spawn_or(
                 cx,
                 || Err(crate::app_closed()),
-                async move |cx| {
-                    pty::serve(server, workspace, id, offset, snapshot_version, true, cx).await
-                },
+                async move |cx| pty::serve(server, attach, cx).await,
             );
             return crate::spawn_or(
                 cx,
@@ -239,6 +255,7 @@ impl Scope {
             offset,
             snapshot_version,
             controls: true,
+            size,
         };
         crate::spawn_or(
             cx,

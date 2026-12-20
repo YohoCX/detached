@@ -1,5 +1,7 @@
 //! Terminal emulator and input for one PTY.
 
+mod host;
+
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -12,14 +14,14 @@ use futures::channel::{mpsc, oneshot};
 use futures::future::Shared;
 use futures::{FutureExt, StreamExt};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, AsyncApp, Bounds, ClipboardItem, Context, Entity,
-    EventEmitter, FocusHandle, Pixels, Subscription, Task, WeakEntity, Window, WindowId,
+    AnyWindowHandle, App, AppContext, Bounds, ClipboardItem, Context, Entity, EventEmitter,
+    FocusHandle, Pixels, Subscription, Task, Window, WindowId,
 };
 
 use super::ghostty::{Mode, Term};
 use super::ime::Composition;
 use super::keys;
-use kernel::calls::{AttachError, HostedPty, PtyInput, Scope};
+use kernel::calls::{HostedPty, PtyInput, Scope, ScopeId};
 use kernel::pty::{self, Control, Input, Io, Local, Ptys};
 use kernel::remote::{LinkState, Remote, devices::Access};
 use kernel::workspace::Workspace;
@@ -32,11 +34,13 @@ pub enum Event {
     /// None resets it to the shell's name.
     Title(Option<String>),
     Clipboard(String),
+    Pwd(PathBuf),
+    Running(Option<bool>),
     Wakeup,
 }
 
 /// Columns and rows of the screen.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Grid {
     pub cols: usize,
     pub rows: usize,
@@ -54,7 +58,8 @@ pub struct Session {
     pub(super) durable_doc: Option<u64>,
     shell: String,
     command: bool,
-    /// Where it started, for a new shell in its place after a restart.
+    shell_running: Option<bool>,
+    /// Live working directory (starts at launch dir, follows OSC 7).
     pub cwd: PathBuf,
     pub title: Option<String>,
     pub memory: Option<u64>,
@@ -81,7 +86,9 @@ pub struct Session {
 struct Hosted {
     input: Option<PtyInput>,
     leader: bool,
+    wanted: Option<pty::Size>,
     requested: Option<pty::Size>,
+    sized: Option<oneshot::Sender<()>>,
     error: Option<String>,
 }
 
@@ -208,8 +215,9 @@ impl Session {
             }
             let term = screen.term.clone();
             let (route, terminal) = (scope.clone(), pty.clone());
+            let (sized_tx, sized_rx) = oneshot::channel();
             let lifecycle = kernel::spawn_entity(cx, async move |this, cx| {
-                follow_host(this, term, route, terminal, cx).await;
+                host::follow_host(this, term, route, terminal, sized_rx, cx).await;
             });
             let mut session = Self::with_screen(screen, cwd, None, None, lifecycle, cx);
             session.shell = if scope.id().is_local() {
@@ -219,7 +227,10 @@ impl Session {
             };
             session.durable_doc =
                 (scope.id().is_local() && pty.id.durable()).then(|| pty.id.as_u64());
-            session.hosted = Some(Hosted::default());
+            session.hosted = Some(Hosted {
+                sized: Some(sized_tx),
+                ..Hosted::default()
+            });
             session.host_target = Some((scope, pty));
             session
         }))
@@ -250,6 +261,7 @@ impl Session {
             host_target: None,
             durable_doc: None,
             command: program.is_some(),
+            shell_running: None,
             shell: program.unwrap_or_else(|| {
                 if cfg!(windows) {
                     "powershell"
@@ -325,7 +337,22 @@ impl Session {
     }
 
     pub fn running(&self) -> bool {
-        self.command || self.run.as_ref().is_some_and(Local::foreground)
+        if self.command {
+            return true;
+        }
+        match self.shell_running {
+            Some(running) => running,
+            None => self.run.as_ref().is_some_and(Local::foreground),
+        }
+    }
+
+    pub(super) fn same_scope(&self, scope: Option<&ScopeId>) -> bool {
+        match (scope, self.host_target()) {
+            (None, None) => true,
+            (None, Some((s, _))) => s.id().is_local(),
+            (Some(want), None) => want.is_local(),
+            (Some(want), Some((s, _))) => s.id() == want,
+        }
     }
 
     pub fn title(&self) -> &str {
@@ -421,8 +448,11 @@ impl Session {
         let size = pty_size(grid, cell);
         if let Some(hosted) = &mut self.hosted {
             let size = pty::Size::from(size);
-            if hosted.leader
-                && hosted.requested != Some(size)
+            hosted.wanted = Some(size);
+            if let Some(sized) = hosted.sized.take() {
+                let _ = sized.send(());
+            }
+            if hosted.requested != Some(size)
                 && let Some(input) = &mut hosted.input
                 && input.try_send(Control::Resize(size)).is_ok()
             {
@@ -504,6 +534,8 @@ impl Session {
         match e {
             Event::Title(t) => self.title = t,
             Event::Clipboard(s) => cx.write_to_clipboard(ClipboardItem::new_string(s)),
+            Event::Pwd(cwd) => self.cwd = cwd,
+            Event::Running(running) => self.shell_running = running,
             Event::Wakeup => {}
         }
         self.redraw_on_frame(cx);
@@ -516,136 +548,6 @@ impl Session {
             hosted.error = Some("Host terminal ended".into());
         }
         cx.emit(Exited);
-    }
-}
-
-async fn follow_host(
-    this: WeakEntity<Session>,
-    term: Arc<Mutex<Term>>,
-    scope: Scope,
-    pty: HostedPty,
-    cx: &mut AsyncApp,
-) {
-    let mut offset = 0;
-    loop {
-        let attach = cx.update(|cx| scope.attach_pty(cx, &pty, offset));
-        match attach.await {
-            Ok(mut link) => {
-                let mut replaying = true;
-                while let Ok(first) = link.recv().await {
-                    let mut batch = vec![first];
-                    while batch.len() < 16 {
-                        let Some(Ok(event)) = link.recv().now_or_never() else {
-                            break;
-                        };
-                        batch.push(event);
-                    }
-                    let term = term.clone();
-                    let restored = cx
-                        .background_executor()
-                        .spawn(async move {
-                            let mut next = offset;
-                            let mut refusal = None;
-                            let mut leader = None;
-                            let (mut ready, mut exited) = (false, false);
-                            let mut term = super::lock(&term);
-                            for event in batch {
-                                match event {
-                                    pty::Event::Changed { offset, change } => {
-                                        term.apply(&change, replaying && !ready);
-                                        next = offset + 1;
-                                    }
-                                    pty::Event::Snapshot {
-                                        next: cursor,
-                                        size,
-                                        bytes,
-                                    } => {
-                                        term.restore(&bytes, size)?;
-                                        next = cursor;
-                                    }
-                                    pty::Event::Ready { .. } => ready = true,
-                                    pty::Event::Exited => exited = true,
-                                    pty::Event::InputRefused(error) => refusal = Some(error),
-                                    pty::Event::Leader(owns) => leader = Some(owns),
-                                }
-                            }
-                            Ok::<_, io::Error>((
-                                next,
-                                term.grid(),
-                                term.title(),
-                                ready,
-                                exited,
-                                refusal,
-                                leader,
-                            ))
-                        })
-                        .await;
-                    let (next, grid, title, ready, exited, refusal, leader) = match restored {
-                        Ok(state) => state,
-                        Err(error) => {
-                            let _ = this.update(cx, |s, cx| {
-                                if let Some(hosted) = &mut s.hosted {
-                                    hosted.error =
-                                        Some(format!("Cannot restore host terminal: {error}"));
-                                }
-                                cx.notify();
-                            });
-                            return;
-                        }
-                    };
-                    offset = next;
-                    let shown = this.update(cx, |s, cx| {
-                        s.grid = grid;
-                        s.title = title;
-                        if let Some(error) = refusal {
-                            kernel::activity::say(error, true, cx);
-                        }
-                        if let Some(hosted) = &mut s.hosted
-                            && let Some(leader) =
-                                leader.or_else(|| (ready && !link.reports_leader()).then_some(true))
-                        {
-                            hosted.input = link.input();
-                            hosted.leader = leader;
-                            hosted.requested = None;
-                        }
-                        if exited {
-                            s.exited(cx);
-                        }
-                        if ready || exited || leader.is_some() {
-                            cx.notify();
-                        } else {
-                            s.redraw_on_frame(cx);
-                        }
-                    });
-                    if shown.is_err() || exited {
-                        return;
-                    }
-                    replaying &= !ready;
-                }
-            }
-            Err(AttachError::Unavailable(error)) => {
-                let _ = this.update(cx, |s, cx| {
-                    if let Some(hosted) = &mut s.hosted {
-                        hosted.error = Some(error);
-                    }
-                    cx.notify();
-                });
-                return;
-            }
-            Err(AttachError::Disconnected) => {}
-        }
-        let shown = this.update(cx, |s, cx| {
-            if let Some(hosted) = &mut s.hosted {
-                hosted.input = None;
-                hosted.leader = false;
-                hosted.requested = None;
-            }
-            cx.notify();
-        });
-        if shown.is_err() {
-            return;
-        }
-        cx.background_executor().timer(Duration::from_secs(1)).await;
     }
 }
 

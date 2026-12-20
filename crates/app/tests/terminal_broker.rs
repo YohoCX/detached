@@ -201,3 +201,154 @@ fn a_local_terminal_reattaches_through_a_new_owner_registry(cx: &mut gpui_kit::T
     ));
     while !matches!(executor.block_test(link.recv()).unwrap(), Event::Exited) {}
 }
+
+#[gpui_kit::test]
+fn a_newer_app_talks_to_an_older_broker_wire_format(cx: &mut gpui_kit::TestAppContext) {
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::DirBuilderExt as _;
+    use std::os::unix::net::UnixListener;
+    use std::sync::Arc;
+
+    use detached_core::git::testutil::Sandbox;
+    use kernel::calls::{HostedPty, Scope, WriteOutcome};
+    use kernel::pty::{Id, Ptys, Size};
+    use kernel::workspace::Workspace;
+
+    let runtime = tempfile::Builder::new()
+        .prefix("dt-old-broker-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let sandbox = Sandbox::new();
+    let cwd = sandbox.dir.path().to_owned();
+    let config = sandbox.state.config_dir.clone();
+    let core = Arc::new(sandbox.state);
+
+    let app = cx.new_app();
+    let workspace = app.update(|cx| {
+        kernel::init(core.clone(), cx);
+        Workspace::get(cx).local_id().workspace.clone()
+    });
+
+    // Compute the broker socket directory matching `Broker::new`.
+    let hash = config
+        .as_os_str()
+        .as_bytes()
+        .iter()
+        .fold(0xcbf29ce484222325u64, |h, &b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+        });
+    let id = Id::from_durable_id((1u64 << 63) | 0x2a).unwrap();
+    let root = runtime.path().join(format!("dt-pty-{hash:016x}"));
+    let dir = root.join(format!("{:016x}", id.as_u64()));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    std::fs::write(
+        dir.join("info.json"),
+        serde_json::to_vec(&json!({
+            "workspace": workspace,
+            "cwd": cwd,
+            "pid": std::process::id(),
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let listener = UnixListener::bind(dir.join("io")).unwrap();
+    let server = std::thread::spawn(move || {
+        let mut watchers = Vec::new();
+        let mut attached: Option<UnixStream> = None;
+        while let Ok((mut stream, _)) = listener.accept() {
+            stream.set_read_timeout(Some(LIMIT)).unwrap();
+            let req: serde_json::Value = recv(&mut stream);
+            if req == json!("Watch") {
+                watchers.push(stream);
+            } else if let Some(attach) = req.get("Attach") {
+                assert_eq!(attach["size"]["cols"], 100);
+                // Simulate an older broker that ignores `size` and emits `Ready` without `host`.
+                send(&mut stream, &Ok::<Option<bool>, String>(Some(true)));
+                send(
+                    &mut stream,
+                    &json!({"Changed": {"offset": 0, "change": {"Output": b"old-broker".to_vec()}}}),
+                );
+                send(&mut stream, &json!({"Ready": {"next": 1}}));
+                send(&mut stream, &json!({"Leader": true}));
+                let input: Control = recv(&mut stream);
+                assert!(matches!(input, Control::Input(ref b) if b == b"hi"));
+                send(
+                    &mut stream,
+                    &json!({"Changed": {"offset": 1, "change": {"Output": b"pong".to_vec()}}}),
+                );
+                attached = Some(stream);
+            } else if req == json!("Close") {
+                send(&mut stream, &Ok::<(), String>(()));
+                if let Some(mut client) = attached.take() {
+                    send(&mut client, &json!("Exited"));
+                }
+                break;
+            }
+        }
+        drop(watchers);
+    });
+
+    app.update(|cx| {
+        Ptys::get(cx)
+            .configure_broker(
+                runtime.path().into(),
+                config,
+                env!("CARGO_BIN_EXE_detached").into(),
+                false,
+            )
+            .unwrap();
+        assert!(Ptys::get(cx).can_restore(&workspace, id));
+    });
+
+    let scope = Scope::local(workspace);
+    let pty = HostedPty::local(id);
+    cx.executor().allow_parking();
+    let executor = cx.foreground_executor().clone();
+    let size = Size {
+        cols: 100,
+        rows: 30,
+        pixel_width: 800,
+        pixel_height: 480,
+    };
+    let attached = app.read(|cx| scope.attach_pty_sized(cx, &pty, 0, Some(size)));
+    let mut link = executor.block_test(attached).unwrap();
+
+    assert!(matches!(
+        executor.block_test(link.recv()).unwrap(),
+        Event::Changed { offset: 0, change: Change::Output(ref b) } if b == b"old-broker"
+    ));
+    assert!(matches!(
+        executor.block_test(link.recv()).unwrap(),
+        Event::Ready {
+            next: 1,
+            host: None
+        }
+    ));
+    assert!(matches!(
+        executor.block_test(link.recv()).unwrap(),
+        Event::Leader(true)
+    ));
+    executor
+        .block_test(link.send(Control::Input(b"hi".to_vec())))
+        .unwrap();
+    assert!(matches!(
+        executor.block_test(link.recv()).unwrap(),
+        Event::Changed { offset: 1, change: Change::Output(ref b) } if b == b"pong"
+    ));
+
+    let closed = app.read(|cx| scope.close_pty(cx, &pty));
+    assert!(matches!(
+        executor.block_test(closed),
+        WriteOutcome::Confirmed(())
+    ));
+    assert!(matches!(
+        executor.block_test(link.recv()).unwrap(),
+        Event::Exited
+    ));
+    server.join().unwrap();
+}

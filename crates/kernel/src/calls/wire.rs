@@ -510,6 +510,8 @@ pub(crate) enum Request {
         snapshot_version: Option<String>,
         #[serde(default)]
         controls: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<pty::Size>,
     },
 }
 

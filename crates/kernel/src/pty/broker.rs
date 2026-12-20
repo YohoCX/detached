@@ -58,6 +58,8 @@ pub(super) enum Request {
         offset: u64,
         snapshot_version: Option<String>,
         controls: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<super::Size>,
     },
     Input(Vec<u8>),
     Palette(Vec<u8>),
@@ -441,6 +443,7 @@ pub(super) fn run(dir: PathBuf, cx: &mut App, palette: impl Fn(&[u8]) + 'static)
                 offset,
                 snapshot_version,
                 controls,
+                size,
             } = request
             {
                 let (local, remote) = Pipe::pair();
@@ -450,19 +453,17 @@ pub(super) fn run(dir: PathBuf, cx: &mut App, palette: impl Fn(&[u8]) + 'static)
                     continue;
                 };
                 let leases = leases.clone();
-                let workspace = workspace.clone();
+                let attach = super::Attach {
+                    workspace: workspace.clone(),
+                    id,
+                    offset,
+                    snapshot_version,
+                    controls,
+                    size,
+                };
                 cx.update(|cx| {
                     crate::spawn(cx, async move |cx| {
-                        let _ = super::serve(
-                            local,
-                            workspace,
-                            id,
-                            offset,
-                            snapshot_version,
-                            controls,
-                            cx,
-                        )
-                        .await;
+                        let _ = super::serve(local, attach, cx).await;
                         bridge.flush().await;
                         leases.fetch_sub(1, Ordering::Release);
                     })
@@ -510,4 +511,192 @@ pub(super) fn run(dir: PathBuf, cx: &mut App, palette: impl Fn(&[u8]) + 'static)
         cx.update(|cx| cx.quit());
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Frozen representation of an older broker before optional `size` and `host` fields existed.
+    #[derive(Deserialize, Serialize)]
+    enum OlderRequest {
+        Attach {
+            offset: u64,
+            snapshot_version: Option<String>,
+            controls: bool,
+        },
+        Input(Vec<u8>),
+        Palette(Vec<u8>),
+        Watch,
+        Close,
+    }
+
+    #[derive(Deserialize, Serialize)]
+    enum OlderEvent {
+        Changed {
+            offset: u64,
+            change: super::super::Change,
+        },
+        Ready {
+            next: u64,
+        },
+        Exited,
+        InputRefused(String),
+        Leader(bool),
+        Snapshot {
+            next: u64,
+            size: super::super::Size,
+            bytes: Vec<u8>,
+        },
+    }
+
+    #[test]
+    fn broker_wire_format_stays_compatible_with_older_brokers() {
+        let size = super::super::Size {
+            cols: 120,
+            rows: 40,
+            pixel_width: 960,
+            pixel_height: 640,
+        };
+        // A newer app attaching with `size` is still accepted by an older broker.
+        let newer_attach = serde_json::to_vec(&Request::Attach {
+            offset: 12,
+            snapshot_version: Some("1.0.2".into()),
+            controls: true,
+            size: Some(size),
+        })
+        .unwrap();
+        let seen_by_old: OlderRequest = serde_json::from_slice(&newer_attach).unwrap();
+        assert!(matches!(
+            seen_by_old,
+            OlderRequest::Attach {
+                offset: 12,
+                snapshot_version: Some(ref v),
+                controls: true
+            } if v == "1.0.2"
+        ));
+
+        // Older app requests (all variants, without `size`) decode into the newer broker's `Request`.
+        for (old, check) in [
+            (
+                OlderRequest::Attach {
+                    offset: 0,
+                    snapshot_version: None,
+                    controls: true,
+                },
+                (|r: &Request| {
+                    matches!(
+                        r,
+                        Request::Attach {
+                            offset: 0,
+                            snapshot_version: None,
+                            controls: true,
+                            size: None
+                        }
+                    )
+                }) as fn(&Request) -> bool,
+            ),
+            (
+                OlderRequest::Input(b"hi".to_vec()),
+                |r| matches!(r, Request::Input(b) if b == b"hi"),
+            ),
+            (
+                OlderRequest::Palette(vec![1, 2]),
+                |r| matches!(r, Request::Palette(b) if b == [1, 2]),
+            ),
+            (OlderRequest::Watch, |r| matches!(r, Request::Watch)),
+            (OlderRequest::Close, |r| matches!(r, Request::Close)),
+        ] {
+            let bytes = serde_json::to_vec(&old).unwrap();
+            let decoded: Request = serde_json::from_slice(&bytes).unwrap();
+            assert!(check(&decoded));
+        }
+
+        // Older broker events (all variants, `Ready` without `host`) decode into newer `Event`.
+        for (old, check) in [
+            (
+                OlderEvent::Changed {
+                    offset: 0,
+                    change: super::super::Change::Output(b"x".to_vec()),
+                },
+                (|e: &super::super::Event| {
+                    matches!(
+                        e,
+                        super::super::Event::Changed {
+                            offset: 0,
+                            change: super::super::Change::Output(b)
+                        } if b == b"x"
+                    )
+                }) as fn(&super::super::Event) -> bool,
+            ),
+            (OlderEvent::Ready { next: 5 }, |e| {
+                matches!(
+                    e,
+                    super::super::Event::Ready {
+                        next: 5,
+                        host: None
+                    }
+                )
+            }),
+            (OlderEvent::Exited, |e| {
+                matches!(e, super::super::Event::Exited)
+            }),
+            (
+                OlderEvent::InputRefused("full".into()),
+                |e| matches!(e, super::super::Event::InputRefused(s) if s == "full"),
+            ),
+            (OlderEvent::Leader(true), |e| {
+                matches!(e, super::super::Event::Leader(true))
+            }),
+            (
+                OlderEvent::Snapshot {
+                    next: 9,
+                    size,
+                    bytes: vec![3, 4],
+                },
+                |e| {
+                    matches!(
+                        e,
+                        super::super::Event::Snapshot {
+                            next: 9,
+                            bytes,
+                            ..
+                        } if bytes == [3, 4]
+                    )
+                },
+            ),
+        ] {
+            let bytes = serde_json::to_vec(&old).unwrap();
+            let decoded: super::super::Event = serde_json::from_slice(&bytes).unwrap();
+            assert!(check(&decoded));
+        }
+
+        // Newer `Ready` with `host` is still accepted by an older client/broker decoder.
+        let newer_ready = serde_json::to_vec(&super::super::Event::Ready {
+            next: 5,
+            host: Some("dev-box".into()),
+        })
+        .unwrap();
+        let old_ready: OlderEvent = serde_json::from_slice(&newer_ready).unwrap();
+        assert!(matches!(old_ready, OlderEvent::Ready { next: 5 }));
+
+        // Frozen `Launch`, `Metadata`, and control requests round-trip cleanly.
+        let old_launch =
+            br#"{"workspace":"w","cwd":"/tmp","argv":[],"env":[],"controlling_tty":true}"#;
+        let launch: Launch = serde_json::from_slice(old_launch).unwrap();
+        assert_eq!(launch.workspace, "w");
+        assert!(launch.palette.is_empty());
+
+        let meta_json = br#"{"workspace":"w","cwd":"/tmp","pid":42}"#;
+        let meta: Metadata = serde_json::from_slice(meta_json).unwrap();
+        assert_eq!(meta.pid, 42);
+        assert_eq!(
+            serde_json::to_string(&Request::Watch).unwrap(),
+            r#""Watch""#
+        );
+        assert_eq!(
+            serde_json::to_string(&Request::Close).unwrap(),
+            r#""Close""#
+        );
+    }
 }

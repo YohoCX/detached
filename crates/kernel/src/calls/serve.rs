@@ -73,6 +73,7 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
             offset,
             snapshot_version,
             controls,
+            size,
         } => {
             let scope = ScopeId::local(workspace.clone());
             if let Err(access) = check() {
@@ -84,8 +85,15 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
             if let Some(connection) = connection
                 && version.compatible()
             {
-                let attachment =
-                    pty::serve(pipe, workspace, pty, offset, snapshot_version, controls, cx);
+                let attach = pty::Attach {
+                    workspace,
+                    id: pty,
+                    offset,
+                    snapshot_version,
+                    controls,
+                    size,
+                };
+                let attachment = pty::serve(pipe, attach, cx);
                 return until_disconnect(Some(&connection), attachment).await?;
             }
             return Err(offline());

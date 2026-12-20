@@ -40,6 +40,12 @@ const size_t *detached_ghostty_layout(size_t index) {
         { L(GhosttySelectionGestureGeometry), O(GhosttySelectionGestureGeometry, columns),
           O(GhosttySelectionGestureGeometry, cell_width), O(GhosttySelectionGestureGeometry, padding_left),
           O(GhosttySelectionGestureGeometry, screen_height) },
+        { L(GhosttyTerminalSemanticPrompt), O(GhosttyTerminalSemanticPrompt, kind),
+          O(GhosttyTerminalSemanticPrompt, prompt_kind),
+          O(GhosttyTerminalSemanticPrompt, has_exit_code),
+          O(GhosttyTerminalSemanticPrompt, exit_code),
+          O(GhosttyTerminalSemanticPrompt, command),
+          O(GhosttyTerminalSemanticPrompt, error) },
     };
     return index < sizeof(layouts) / sizeof(layouts[0]) ? layouts[index] : NULL;
 }
