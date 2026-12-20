@@ -1,35 +1,34 @@
 //! Shell watchers, column layout, overview keyboard handling and window rendering.
 
-use std::collections::{HashMap, HashSet};
+mod panes;
+
+use std::collections::HashSet;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, Context, Entity, EntityId, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Pixels, Render, Styled, Subscription, Window, div,
-    prelude::FluentBuilder, px, relative,
+    AnyElement, App, Context, Entity, EntityId, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Pixels, Render, Styled, Window, div, prelude::FluentBuilder, px,
+    relative,
 };
 use kernel::council::{self as kernel_council, fixes, live};
 use kernel::repo::Repo;
 use kernel::resource::Interest;
-use kernel::waiting::Waiting;
+use kernel::waiting::{Entry, Waiting};
 use kernel::workspace::Workspace;
 use kernel::{forge as kernel_forge, session, ui_state};
 
-use super::{
-    Shell, ShellView, Side, close_overlay, data, overview, popups, rails, remote_state,
-    right_rail_allowed,
-};
+use super::{Shell, ShellView, Side, data, popups, rails, remote_state, right_rail_allowed};
 use crate::actions;
 use crate::{chat, dock, keymap, sessions};
 use ui::key_hints;
 use ui::theme::rail;
 use ui::{self, space, text, theme};
 
-struct SessionRowFocus {
-    row: FocusHandle,
-    rename: FocusHandle,
-    chat: FocusHandle,
-    _subscriptions: [Subscription; 6],
+struct ShellInput<'a> {
+    columns: [Option<Pixels>; 3],
+    waiting: &'a [Entry],
+    attention: &'a [sessions::attention::MissionAttention],
+    live_turns: usize,
 }
 
 fn session_summary(s: &session::Session) -> (bool, bool, bool, bool) {
@@ -358,23 +357,43 @@ impl Shell {
             .and_then(|room| Side::Right.open_width(right_size.read(cx), room, fit(Side::Right)));
         [list, files, right]
     }
-}
 
-impl Render for Shell {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn prepare_render(
+        &mut self,
+        columns: [Option<Pixels>; 3],
+        cx: &mut Context<Self>,
+    ) -> (Option<AnyElement>, Option<AnyElement>, Vec<data::LiveTurn>) {
         let review = self.view == ShellView::Review;
         if !review && self.review.read(cx).active() {
             self.review.update(cx, |r, cx| r.release(cx));
         }
-        let creating = sessions::provision::page(cx).is_some();
-        let [list, files, right_col] = self.columns(window, cx, dock::minimum_width(cx));
+        let [list, _, right_col] = columns;
         let right_open = right_col.is_some();
         if self.synced_right_open != Some(right_open) {
             self.synced_right_open = Some(right_open);
             self.sync_watchers(right_open, cx);
         }
         let chat_only = self.view == ShellView::ChatOnly;
-        let need_cards = self.view == ShellView::Overview || list.is_some();
+        let active_host = crate::remote::active_host(cx);
+        let link_banner = active_host
+            .as_ref()
+            .and_then(|h| remote_state::link_banner(h, cx));
+        let blocking = active_host
+            .as_ref()
+            .and_then(|h| remote_state::blocking_view(h, cx));
+        self.blocked = blocking.is_some();
+        self.sync_caches(list.is_some(), right_open, self.blocked, cx);
+        let turns = if !chat_only && !review {
+            data::live_turns(cx)
+        } else {
+            vec![]
+        };
+        (link_banner, blocking, turns)
+    }
+
+    fn sync_caches(&mut self, list_open: bool, right_open: bool, blocked: bool, cx: &App) {
+        let chat_only = self.view == ShellView::ChatOnly;
+        let need_cards = self.view == ShellView::Overview || list_open;
         if self
             .cached_cards
             .as_ref()
@@ -389,15 +408,6 @@ impl Render for Shell {
             };
             self.cached_cards = Some((need_cards, ready, working, ready_count));
         }
-        let active_host = crate::remote::active_host(cx);
-        let link_banner = active_host
-            .as_ref()
-            .and_then(|h| remote_state::link_banner(h, cx));
-        let blocking = active_host
-            .as_ref()
-            .and_then(|h| remote_state::blocking_view(h, cx));
-        let blocked = blocking.is_some();
-        self.blocked = blocked;
         if !chat_only && !blocked && right_open {
             if self
                 .cached_events
@@ -409,94 +419,27 @@ impl Render for Shell {
         } else {
             self.cached_events = None;
         }
-        let turns = if !chat_only && !review {
-            data::live_turns(cx)
-        } else {
-            vec![]
-        };
+    }
 
-        let [list_size, files_size, right_size] = &self.side_sizes;
-        let t = theme(cx);
-        let waiting = Waiting::get(cx).entries().cloned().collect::<Vec<_>>();
-        let attention = sessions::attention::pending(cx);
-        let waiting_count = waiting.len() + attention.len();
-        let (ready_cards, working_cards, ready_count) = match &self.cached_cards {
-            Some((_, ready, working, count)) => (ready.as_slice(), working.as_slice(), *count),
-            None => (&[][..], &[][..], 0),
-        };
-        let live_turns_count = turns.len();
-        let slim_zone = (!chat_only && list.is_none()).then(|| {
-            div()
-                .flex_none()
-                .h_full()
-                .mr(space::MD)
-                .child(rails::slim_left(
-                    self.view,
-                    waiting_count,
-                    ready_count,
-                    !creating
-                        && !review
-                        && files.is_none()
-                        && !Workspace::get(cx).session_tab_only(),
-                    cx,
-                ))
-        });
-
-        let left_pane = (!chat_only).then(|| {
+    fn left_pane(
+        &self,
+        input: &ShellInput<'_>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<impl IntoElement + use<>> {
+        if self.view == ShellView::ChatOnly {
+            return None;
+        }
+        let [list, files, _] = input.columns;
+        let ready_count = self
+            .cached_cards
+            .as_ref()
+            .map_or(0, |(_, _, _, count)| *count);
+        Some(
             Side::Sessions
-                .pane(list_size, list)
+                .pane(&self.side_sizes[0], list)
                 .when(list.is_some(), |pane| {
-                    let workspace = Workspace::get(cx);
-                    let scope = workspace.scope().id();
-                    let focus_keys = std::iter::once(detached_core::sessions::MAIN)
-                        .chain(
-                            workspace
-                                .sessions()
-                                .iter()
-                                .filter(|s| s.visible())
-                                .map(|s| s.id.as_str()),
-                        )
-                        .map(|id| (id.to_owned(), scope.ui_key("rail.session.focus", &[id])))
-                        .collect::<Vec<_>>();
-                    let row_focus = focus_keys
-                        .into_iter()
-                        .map(|(id, key)| {
-                            let state = window.use_keyed_state(key, cx, |window, cx| {
-                                let mut make = |cx: &mut Context<SessionRowFocus>| {
-                                    let handle = cx.focus_handle().tab_index(0).tab_stop(true);
-                                    let subs = [
-                                        cx.on_focus_in(&handle, window, |_, window, cx| {
-                                            window.refresh();
-                                            cx.notify();
-                                        }),
-                                        cx.on_focus_out(&handle, window, |_, _, window, cx| {
-                                            window.refresh();
-                                            cx.notify();
-                                        }),
-                                    ];
-                                    (handle, subs)
-                                };
-                                let (row, [r1, r2]) = make(cx);
-                                let (rename, [n1, n2]) = make(cx);
-                                let (chat, [c1, c2]) = make(cx);
-                                SessionRowFocus {
-                                    row,
-                                    rename,
-                                    chat,
-                                    _subscriptions: [r1, r2, n1, n2, c1, c2],
-                                }
-                            });
-                            let s = state.read(cx);
-                            let focus = rails::SessionFocus {
-                                row: s.row.clone(),
-                                rename: s.rename.clone(),
-                                chat: s.chat.clone(),
-                                action_focused: s.rename.is_focused(window)
-                                    || s.chat.is_focused(window),
-                            };
-                            (id, focus)
-                        })
-                        .collect::<HashMap<_, _>>();
+                    let row_focus = panes::session_row_focus(window, cx);
                     let keyboard_row = window
                         .last_input_was_keyboard()
                         .then(|| {
@@ -517,9 +460,9 @@ impl Render for Shell {
                             view: self.view,
                             explorer_open: files.is_some(),
                             narrow: list.is_some_and(|width| width < theme::scale(px(245.))),
-                            waiting_count,
-                            waiting: &waiting,
-                            attention: &attention,
+                            waiting_count: input.waiting.len() + input.attention.len(),
+                            waiting: input.waiting,
+                            attention: input.attention,
                             overview: &self.overview_state,
                             row_focus: &row_focus,
                             keyboard_row,
@@ -529,125 +472,38 @@ impl Render for Shell {
                         },
                         cx,
                     ))
-                })
-        });
+                }),
+        )
+    }
+}
 
-        if review && !blocked && self.focus.is_focused(window) {
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let creating = sessions::provision::page(cx).is_some();
+        let columns = self.columns(window, cx, dock::minimum_width(cx));
+        let [_, files, right_col] = columns;
+        let right_open = right_col.is_some();
+        let (link_banner, blocking, turns) = self.prepare_render(columns, cx);
+
+        let t = theme(cx);
+        let waiting = Waiting::get(cx).entries().cloned().collect::<Vec<_>>();
+        let attention = sessions::attention::pending(cx);
+        let waiting_count = waiting.len() + attention.len();
+        let input = ShellInput {
+            columns,
+            waiting: &waiting,
+            attention: &attention,
+            live_turns: turns.len(),
+        };
+        let slim_zone = self.slim_zone(columns, waiting_count, creating, cx);
+        let left_pane = self.left_pane(&input, window, cx);
+        if self.view == ShellView::Review && !self.blocked && self.focus.is_focused(window) {
             let focus = self.review_focus.clone();
             window.defer(cx, move |window, cx| window.focus(&focus, cx));
         }
-
-        let explorer =
-            (!blocked && !creating && !review && self.view != ShellView::Overview).then(|| {
-                Side::Explorer
-                    .pane(files_size, files)
-                    .when(files.is_some(), |pane| {
-                        pane.mr(space::MD).child(
-                            div()
-                                .id("session.explorer")
-                                .test_support()
-                                .size_full()
-                                .child(
-                                    ui::panel(div(), cx)
-                                        .size_full()
-                                        .overflow_hidden()
-                                        .child(self.explorer.clone()),
-                                ),
-                        )
-                    })
-            });
-
-        let center_body: gpui_kit::AnyElement = match blocking {
-            Some(view) => view,
-            None => match self.view {
-                ShellView::Review => div()
-                    .key_context(keymap::REVIEW)
-                    .track_focus(&self.review_focus)
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .child(self.review.clone())
-                    .into_any_element(),
-                ShellView::Overview => {
-                    let center_w = window.viewport_size().width
-                        - list.unwrap_or(rail::WIDTH)
-                        - right_col.unwrap_or_default();
-                    overview::render(
-                        &waiting,
-                        &attention,
-                        (ready_cards, working_cards),
-                        live_turns_count,
-                        center_w >= rail::TWO_COL,
-                        &self.overview_state,
-                        cx,
-                    )
-                }
-                ShellView::ChatOnly => {
-                    let chat_view = self.chat_only.as_ref().map(|(_, v)| v.clone());
-                    div()
-                        .id("chat.only")
-                        .test_support()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_h_0()
-                        .min_w_0()
-                        .children(chat_view)
-                        .into_any_element()
-                }
-                ShellView::Session => {
-                    let dock = dock::area(window, cx);
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .min_w_0()
-                        .child(dock)
-                        .into_any_element()
-                }
-            },
-        };
-
-        let event_popover_open =
-            self.overlay_layer.read(cx).active() == Some(popups::event_popover::ID);
-        let empty_events = data::RailEvents {
-            recent: vec![],
-            older: vec![],
-        };
-        let right_zone = (!chat_only && !blocked).then(|| {
-            let events = if right_open {
-                self.cached_events
-                    .as_ref()
-                    .map_or(&empty_events, |(_, e)| e)
-            } else {
-                &empty_events
-            };
-            let overview = self.overview_state.read(cx);
-            let anchored = overview.anchored_event.clone();
-            let show_all_events = overview.show_all_events;
-            if event_popover_open
-                && (!right_open
-                    || anchored
-                        .as_deref()
-                        .is_some_and(|id| !events.contains_id(id, show_all_events)))
-            {
-                window.defer(cx, close_overlay);
-            }
-            Side::Right
-                .pane(right_size, right_col)
-                .when_some(right_col, |pane, w| {
-                    pane.ml(space::MD).child(rails::right_rail(
-                        &turns,
-                        events,
-                        show_all_events,
-                        anchored.as_deref(),
-                        w,
-                        window,
-                        cx,
-                    ))
-                })
-        });
+        let explorer = self.explorer_pane(files, creating, cx);
+        let center_body = self.center_body(blocking, &input, window, cx);
+        let right_zone = self.right_zone(right_col, &turns, window, cx);
 
         if std::mem::take(&mut self.labels_after_palette) {
             // Wait for the underlying controls to paint after the palette closes.
@@ -687,7 +543,7 @@ impl Render for Shell {
             .child(self.title_bar(
                 waiting_count,
                 [files.is_some(), right_open],
-                live_turns_count,
+                input.live_turns,
                 window,
                 cx,
             ))
