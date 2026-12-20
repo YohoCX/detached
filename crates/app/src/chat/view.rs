@@ -4,6 +4,7 @@ mod ask;
 mod changes;
 mod composer;
 mod format;
+mod layout;
 mod outgoing;
 mod queue;
 #[cfg(test)]
@@ -18,10 +19,9 @@ use detached_core::limits::Snapshot;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{
-    App, AppContext, Context, Div, Entity, EntityId, ExternalPaths, FocusHandle,
-    InteractiveElement, IntoElement, KeyDownEvent, ListAlignment, ListState, MouseButton,
-    ParentElement, Pixels, Render, Role, StatefulInteractiveElement, Styled, Subscription, Task,
-    WeakEntity, Window, canvas, div, list, prelude::FluentBuilder, px, relative,
+    App, AppContext, Context, Div, Entity, EntityId, FocusHandle, InteractiveElement, IntoElement,
+    ListAlignment, ListState, ParentElement, Pixels, Render, Styled, Subscription, Task,
+    WeakEntity, Window, canvas, div, px,
 };
 use kernel::agents::Agents;
 use kernel::calls::ChatQuery;
@@ -30,9 +30,8 @@ use kernel::inbox::Messages;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
-use ui::key_hints::HintClick;
 use ui::theme::chat as size;
-use ui::{self, radius, space, theme};
+use ui::{space, theme};
 
 pub(crate) use format::{
     ask_diff_in, ask_input, diff_text, render_diff, tool_summary_in, tool_title_in,
@@ -41,7 +40,6 @@ pub(super) use outgoing::Outgoing;
 
 use super::Chat;
 use super::state::{Attached, Composer, Draft, HostDrafts};
-use crate::files::DragFile;
 use ask::Choice;
 use composer::{Suggest, placeholder};
 use format::model_label;
@@ -375,187 +373,28 @@ impl Render for ChatView {
         let t = theme(cx);
         self.follow(window, cx);
         let transcript = self.transcript(cx);
-        let rows = &transcript.rows;
+        let row_count = transcript.rows.len();
         let had = self.list.item_count();
-        match rows.len().cmp(&had) {
-            std::cmp::Ordering::Greater => self.list.splice(had..had, rows.len() - had),
-            std::cmp::Ordering::Less => self.list.splice(rows.len()..had, 0),
+        match row_count.cmp(&had) {
+            std::cmp::Ordering::Greater => self.list.splice(had..had, row_count - had),
+            std::cmp::Ordering::Less => self.list.splice(row_count..had, 0),
             std::cmp::Ordering::Equal => {}
         }
-        let has_rows = !rows.is_empty();
-        let row_count = rows.len();
-        let empty = (!has_rows).then(|| self.empty(cx));
-        let working = self.working_overlay(cx);
-        let working_clearance = working.is_some();
-        let clearance = if working_clearance {
-            size::status() + space::MD
-        } else {
-            Pixels::ZERO
-        };
-        let list_h = self.list.viewport_bounds().size.height;
-        let ask_pane_h = if list_h > Pixels::ZERO {
-            (list_h - clearance).max(Pixels::ZERO)
-        } else if self.transcript_height > Pixels::ZERO {
-            (self.transcript_height - size::PAD - size::GAP - clearance).max(Pixels::ZERO)
-        } else {
-            Pixels::ZERO
-        };
         let panel_w = if self.panel_width > Pixels::ZERO {
             self.panel_width
         } else {
             window.viewport_size().width
+        };
+        let panel_h = if self.panel_height > Pixels::ZERO {
+            self.panel_height
+        } else {
+            window.viewport_size().height
         };
         let inset = if panel_w < size::CONVERSATION {
             space::LG
         } else {
             size::INSET
         };
-        let me = self.me.clone();
-        let rows = list(self.list.clone(), move |ix, window, cx| {
-            let row = transcript.rows.get(ix).cloned();
-            let el = row.zip(me.upgrade()).map(|(row, me)| {
-                me.update(cx, |v, cx| {
-                    v.transcript_row(row, &transcript.items, ask_pane_h, window, cx)
-                })
-            });
-            div()
-                .w_full()
-                .flex()
-                .justify_center()
-                .px(inset)
-                .when(working_clearance && ix + 1 == row_count, |d| {
-                    d.pb(size::status() + space::MD)
-                })
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(size::CONVERSATION)
-                        .min_w_0()
-                        .children(el),
-                )
-                .into_any_element()
-        });
-        let latest = (!self.stick && empty.is_none()).then(|| {
-            let label = if self.session.read(cx).busy(cx) {
-                "↓ Streaming…"
-            } else {
-                "↓ Latest"
-            };
-            ui::pill("chat.latest", label)
-                .test_support()
-                .role(Role::Button)
-                .aria_label(label)
-                .min_w(size::latest_min())
-                .justify_center()
-                .bg(t.popover_bg)
-                .border_color(t.panel_edge)
-                .text_color(t.fg)
-                .shadow(t.shadow.clone())
-                .hover(|s| s.bg(t.popover_bg.blend(t.hover)))
-                .on_hint_click(cx.listener(|this, _, _, cx| {
-                    this.stick = true;
-                    this.list.scroll_to_end();
-                    cx.notify();
-                }))
-        });
-        let removed = self.queue_removed_toasts(cx);
-        let bottom_row = match (working, latest) {
-            (Some(working), Some(latest)) => Some(
-                div()
-                    .w_full()
-                    .max_w(size::CONVERSATION)
-                    .min_w_0()
-                    .flex()
-                    .items_end()
-                    .gap(space::SM)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .child(working),
-                    )
-                    .child(latest.flex_none())
-                    .child(div().flex_1().min_w_0()),
-            ),
-            (Some(working), None) => Some(
-                div()
-                    .w_full()
-                    .max_w(size::CONVERSATION)
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .child(working),
-            ),
-            (None, Some(latest)) => Some(
-                div()
-                    .w_full()
-                    .max_w(size::CONVERSATION)
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(latest),
-            ),
-            (None, None) => None,
-        };
-        let overlays = (bottom_row.is_some() || removed.is_some()).then(|| {
-            div()
-                .absolute()
-                .bottom(space::MD)
-                .left_0()
-                .right_0()
-                .px(inset)
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(space::XS)
-                .children(bottom_row)
-                .children(removed)
-        });
-        let me_transcript = self.me.clone();
-        let measure_transcript = canvas(
-            move |bounds, _, cx| {
-                let h = bounds.size.height;
-                me_transcript
-                    .update(cx, |this, cx| {
-                        if (this.transcript_height - h).abs() > px(0.5) {
-                            this.transcript_height = h;
-                            cx.notify();
-                        }
-                    })
-                    .ok();
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size_full();
-        let transcript = div()
-            .id("chat.items")
-            .test_support()
-            .relative()
-            .flex()
-            .flex_col()
-            .items_center()
-            .flex_1()
-            .min_h_0()
-            .pt(size::PAD)
-            .pb(size::GAP)
-            .child(measure_transcript)
-            .map(|d| match empty {
-                Some(empty) => d.px(inset).overflow_y_scroll().child(div().flex_1()).child(
-                    div()
-                        .flex_none()
-                        .w_full()
-                        .max_w(size::CONVERSATION)
-                        .min_w_0()
-                        .when(working_clearance, |d| d.pb(size::status() + space::MD))
-                        .child(empty),
-                ),
-                None => d.child(rows.size_full()),
-            })
-            .children(overlays);
         let me_panel = self.me.clone();
         let measure_panel = canvas(
             move |bounds, _, cx| {
@@ -576,7 +415,9 @@ impl Render for ChatView {
         )
         .absolute()
         .size_full();
-        let panel = div()
+        let transcript = self.transcript_pane(transcript, inset, cx);
+        let composer = self.composer_section(panel_h, inset, window, cx);
+        div()
             .id("chat")
             .test_support()
             .relative()
@@ -585,163 +426,9 @@ impl Render for ChatView {
             .size_full()
             .bg(t.panel_bg)
             .child(measure_panel)
-            .child(transcript);
-        let panel_h = if self.panel_height > Pixels::ZERO {
-            self.panel_height
-        } else {
-            window.viewport_size().height
-        };
-        let has_review = self.session.read(cx).review.is_some();
-        let footer = self.footer(cx);
-        let suggestions = self.suggestions(cx);
-        let queue_rows = self.queue_rows(cx);
-        let chips = self.chips(window, cx);
-        let only_review =
-            has_review && footer.is_none() && suggestions.is_none() && queue_rows.is_none();
-        let has_stack =
-            has_review || footer.is_some() || suggestions.is_some() || queue_rows.is_some();
-        let review_cap = panel_h * 0.25;
-        let stack_cap = if only_review {
-            review_cap
-        } else if chips.is_some() {
-            panel_h * 0.36
-        } else {
-            panel_h * 0.45
-        };
-        let chips_cap = if has_stack {
-            panel_h * 0.09
-        } else {
-            panel_h * 0.22
-        };
-        let review = self.review(review_cap.min(stack_cap), only_review, cx);
-        let stack = has_stack.then(|| {
-            div()
-                .id("chat.composer.stack")
-                .flex()
-                .flex_1()
-                .flex_col()
-                .min_h_0()
-                .max_h(stack_cap)
-                .map(|d| match only_review {
-                    true => d.overflow_hidden(),
-                    false => d.overflow_y_scroll(),
-                })
-                .gap(size::PAD)
-                .children(review)
-                .children(footer)
-                .children(suggestions)
-                .children(queue_rows)
-        });
-        let chips = chips.map(|chips| {
-            div()
-                .id("chat.composer.chips")
-                .flex_none()
-                .min_h_0()
-                .max_h(chips_cap)
-                .overflow_y_scroll()
-                .child(chips)
-        });
-        if !self.session.read(cx).is_new(cx) {
-            self.menu = None;
-        }
-        let bar = self.bar(window, cx);
-        let me = self.me.clone();
-        let measure = canvas(
-            move |bounds, _, cx| {
-                let w = bounds.size.width;
-                me.update(cx, |this, cx| {
-                    if (this.bar_width - w).abs() > px(0.5) {
-                        this.bar_width = w;
-                        cx.notify();
-                    }
-                })
-                .ok();
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size_full();
-        let composer = div()
-            .flex()
-            .justify_center()
-            .flex_none()
-            .min_h_0()
-            .max_h(relative(0.88))
-            .overflow_hidden()
-            .px(inset)
-            .pt(size::PAD)
-            .pb(ui::GAP)
-            .child(
-                div()
-                    .id("chat.input")
-                    .test_support()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .w_full()
-                    .max_w(size::CONVERSATION)
-                    .min_w_0()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .gap(size::PAD)
-                    .children(stack)
-                    .children(self.checkout_label(window, cx))
-                    .child(
-                        div()
-                            .id("chat.composer")
-                            .test_support()
-                            .relative()
-                            .flex_none()
-                            .child(ui::anchor("chat.composer"))
-                            .track_focus(&self.composer_focus)
-                            // A click beside the text puts the caret in it.
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    if !window.default_prevented() {
-                                        window.prevent_default();
-                                        this.focus(window, cx);
-                                    }
-                                }),
-                            )
-                            .bg(t.header_bg)
-                            .rounded(radius::FIELD)
-                            .border_1()
-                            .border_color(match self.composer_focus.contains_focused(window, cx) {
-                                true => t.selected_ring,
-                                false => t.line,
-                            })
-                            .drag_over::<ExternalPaths>({
-                                let (ring, hover) = (t.selected_ring, t.hover);
-                                move |d, _, _, _| d.border_color(ring).bg(hover)
-                            })
-                            .on_drop(cx.listener(|this, p: &ExternalPaths, _, cx| {
-                                this.attach(p.paths().to_vec(), false, cx)
-                            }))
-                            .drag_over::<DragFile>({
-                                let (ring, hover) = (t.selected_ring, t.hover);
-                                move |d, _, _, _| d.border_color(ring).bg(hover)
-                            })
-                            .on_drop(cx.listener(|this, f: &DragFile, _, cx| {
-                                this.attach(vec![f.0.clone()], true, cx)
-                            }))
-                            .flex()
-                            .flex_col()
-                            .p(size::PAD)
-                            .gap(size::GAP)
-                            .child(measure)
-                            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
-                                if e.keystroke.key == "escape" && this.menu.take().is_some() {
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }
-                            }))
-                            .children(chips)
-                            .child(div().flex_none().child(self.textarea(cx)))
-                            .child(div().flex_none().child(bar)),
-                    ),
-            );
-        panel.child(composer).into_any_element()
+            .child(transcript)
+            .child(composer)
+            .into_any_element()
     }
 }
 

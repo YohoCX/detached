@@ -6,6 +6,7 @@ use detached_core::sessions::{MAIN, Workset};
 use gpui_kit::App;
 use kernel::calls::ScopeId;
 use kernel::council::live as council;
+use kernel::inbox::View as InboxView;
 use kernel::session::plan_loop::{StepState, plans};
 use kernel::session::{Answer, Item, Session, State};
 use kernel::workset::{self, AssignmentKind, MissionStage};
@@ -168,20 +169,43 @@ fn last_tool_title(worker: &Session, checkout: &str) -> Option<(String, String)>
     })
 }
 
+struct BoardCtx<'a> {
+    scope: &'a ScopeId,
+    set: Option<&'a Workset>,
+}
+
 pub fn cards(scope: &ScopeId, workset: &str, cx: &App) -> Vec<Card> {
     let w = Workspace::get(cx);
-    let set = w.sessions_in(scope).iter().find(|s| s.id == workset);
+    let ctx = BoardCtx {
+        scope,
+        set: w.sessions_in(scope).iter().find(|s| s.id == workset),
+    };
     let chats = super::chats_of(scope, workset, cx);
     let messages = kernel::inbox::Messages::in_scope(scope, cx);
-    let reports = super::worker_reports(scope, &chats, cx);
-    let workset_plans: Vec<_> = plans(scope, cx)
-        .filter(|plan| plan.workset == workset)
-        .collect();
     let chat_keys: HashSet<String> = chats.iter().map(|c| c.key(cx)).collect();
     let primary_conductor = chats.iter().find(|c| c.conductor).map(|c| c.key(cx));
-    let mut cards: BTreeMap<String, Card> = BTreeMap::new();
+    let mut cards = worker_cards(&ctx, &chats, messages, cx);
+    apply_plan_cards(&ctx, &mut cards, workset, cx);
+    apply_report_cards(&ctx, &mut cards, &chats, messages, cx);
+    let mut out: Vec<Card> = cards.into_values().collect();
+    out.extend(council_cards(&ctx, workset, &chat_keys, cx));
+    out.extend(planned_cards(
+        &ctx,
+        workset,
+        primary_conductor.as_deref(),
+        cx,
+    ));
+    out
+}
 
-    for chat in &chats {
+fn worker_cards(
+    ctx: &BoardCtx<'_>,
+    chats: &[SessionChat],
+    messages: Option<&InboxView>,
+    cx: &App,
+) -> BTreeMap<String, Card> {
+    let mut cards = BTreeMap::new();
+    for chat in chats {
         let id = chat.key(cx);
         let Some(worker_entity) = &chat.worker else {
             continue;
@@ -239,7 +263,7 @@ pub fn cards(scope: &ScopeId, workset: &str, cx: &App) -> Vec<Card> {
                 lane,
                 title: chat.title(cx),
                 status,
-                repo: Some(repo_label(repo_path, scope, set, cx)),
+                repo: Some(repo_label(repo_path, ctx.scope, ctx.set, cx)),
                 step,
                 ask,
                 detail_shown,
@@ -253,8 +277,16 @@ pub fn cards(scope: &ScopeId, workset: &str, cx: &App) -> Vec<Card> {
             },
         );
     }
+    cards
+}
 
-    for plan in &workset_plans {
+fn apply_plan_cards(
+    ctx: &BoardCtx<'_>,
+    cards: &mut BTreeMap<String, Card>,
+    workset: &str,
+    cx: &App,
+) {
+    for plan in plans(ctx.scope, cx).filter(|plan| plan.workset == workset) {
         let Some(id) = &plan.step.worker else {
             continue;
         };
@@ -295,7 +327,7 @@ pub fn cards(scope: &ScopeId, workset: &str, cx: &App) -> Vec<Card> {
             lane: Lane::Working,
             title: crate::util::short_text_paths(&plan.step.item, Some(&plan.repo), None),
             status: String::new(),
-            repo: Some(repo_label(&plan.repo, scope, set, cx)),
+            repo: Some(repo_label(&plan.repo, ctx.scope, ctx.set, cx)),
             step: None,
             ask: None,
             detail_shown: None,
@@ -312,7 +344,7 @@ pub fn cards(scope: &ScopeId, workset: &str, cx: &App) -> Vec<Card> {
             card.conductor = Some(plan.conductor.clone());
         }
         if card.repo.is_none() {
-            card.repo = Some(repo_label(&plan.repo, scope, set, cx));
+            card.repo = Some(repo_label(&plan.repo, ctx.scope, ctx.set, cx));
         }
         if let Some((lane, status, step, detail_shown)) = update {
             card.lane = lane;
@@ -329,7 +361,16 @@ pub fn cards(scope: &ScopeId, workset: &str, cx: &App) -> Vec<Card> {
             }
         }
     }
+}
 
+fn apply_report_cards(
+    ctx: &BoardCtx<'_>,
+    cards: &mut BTreeMap<String, Card>,
+    chats: &[SessionChat],
+    messages: Option<&InboxView>,
+    cx: &App,
+) {
+    let reports = super::worker_reports(ctx.scope, chats, cx);
     let report_conductor = |worker_id: &str| {
         messages.and_then(|m| {
             m.saved
@@ -359,11 +400,11 @@ pub fn cards(scope: &ScopeId, workset: &str, cx: &App) -> Vec<Card> {
                 .as_ref()
                 .map_or_else(|| format!("Worker {}", report.from), |chat| chat.title(cx));
             let repo = dispatch
-                .map(|d| repo_label(&d.checkout, scope, set, cx))
+                .map(|d| repo_label(&d.checkout, ctx.scope, ctx.set, cx))
                 .or_else(|| {
                     conversation
                         .as_ref()
-                        .map(|c| repo_label(&c.tab.repo, scope, set, cx))
+                        .map(|c| repo_label(&c.tab.repo, ctx.scope, ctx.set, cx))
                 });
             Card {
                 key: id.clone(),
@@ -406,19 +447,26 @@ pub fn cards(scope: &ScopeId, workset: &str, cx: &App) -> Vec<Card> {
         }
         card.report = Some(report.text.clone());
     }
+}
 
-    let member_repos: HashSet<&str> = set
+fn council_cards(
+    ctx: &BoardCtx<'_>,
+    workset: &str,
+    chat_keys: &HashSet<String>,
+    cx: &App,
+) -> Vec<Card> {
+    let w = Workspace::get(cx);
+    let member_repos: HashSet<&str> = ctx
+        .set
         .map(|s| s.members.iter().map(|m| m.path.as_str()).collect())
         .unwrap_or_default();
-    let mut out: Vec<Card> = cards.into_values().collect();
-
-    let mut councils: Vec<Card> = council::all_in(scope, cx)
+    let mut councils: Vec<Card> = council::all_in(ctx.scope, cx)
         .into_iter()
         .filter_map(|run| {
             let c = run.read(cx);
             let belongs = c.askers.iter().any(|a| chat_keys.contains(a))
                 || member_repos.contains(c.repo.as_str())
-                || (workset == MAIN && w.repos_in(scope).iter().any(|r| r.path == c.repo));
+                || (workset == MAIN && w.repos_in(ctx.scope).iter().any(|r| r.path == c.repo));
             if !belongs {
                 return None;
             }
@@ -488,7 +536,7 @@ pub fn cards(scope: &ScopeId, workset: &str, cx: &App) -> Vec<Card> {
                 lane,
                 title: c.title(),
                 status,
-                repo: Some(repo_label(&c.repo, scope, set, cx)),
+                repo: Some(repo_label(&c.repo, ctx.scope, ctx.set, cx)),
                 step: Some(step),
                 ask,
                 detail_shown,
@@ -503,9 +551,17 @@ pub fn cards(scope: &ScopeId, workset: &str, cx: &App) -> Vec<Card> {
         })
         .collect();
     councils.sort_by(|a, b| a.key.cmp(&b.key));
-    out.extend(councils);
+    councils
+}
 
-    if let Some(mission) = workset::mission_view(cx, scope, workset)
+fn planned_cards(
+    ctx: &BoardCtx<'_>,
+    workset: &str,
+    primary_conductor: Option<&str>,
+    cx: &App,
+) -> Vec<Card> {
+    let mut out = Vec::new();
+    if let Some(mission) = workset::mission_view(cx, ctx.scope, workset)
         && matches!(mission.stage, MissionStage::Approved(_))
     {
         for (idx, assignment) in mission.planned.iter().enumerate() {
@@ -518,7 +574,7 @@ pub fn cards(scope: &ScopeId, workset: &str, cx: &App) -> Vec<Card> {
                 repo: assignment
                     .repo
                     .as_deref()
-                    .map(|r| repo_label(r, scope, set, cx)),
+                    .map(|r| repo_label(r, ctx.scope, ctx.set, cx)),
                 step: None,
                 ask: None,
                 detail_shown: None,
@@ -528,11 +584,10 @@ pub fn cards(scope: &ScopeId, workset: &str, cx: &App) -> Vec<Card> {
                 report: None,
                 outcome: None,
                 conversation: None,
-                conductor: primary_conductor.clone(),
+                conductor: primary_conductor.map(str::to_owned),
             });
         }
     }
-
     out
 }
 
