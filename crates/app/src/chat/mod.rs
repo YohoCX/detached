@@ -130,15 +130,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             actions::Group::View,
             choose_repo_chat,
         ),
-        actions::register(
-            cx,
-            "panel.chats",
-            "Find chats",
-            actions::Group::View,
-            |w, cx| {
-                actions::dispatch(w, cx, "session.switch");
-            },
-        ),
         actions::register_when(
             cx,
             "chat.stop",

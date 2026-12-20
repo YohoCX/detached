@@ -452,9 +452,7 @@ fn global_vcs_and_panel_chords_target_focused_view_repo_without_changing_current
 }
 
 #[gpui_kit::test]
-fn bare_override_stays_out_of_composer_leader_works_there_and_old_alias_runs_find_action(
-    cx: &mut TestAppContext,
-) {
+fn bare_override_stays_out_of_composer_and_leader_opens_find_action(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| {
         repo(sb, "api");
         claude(sb, &detached_core::testutil::claude::fake());
@@ -483,7 +481,7 @@ fn bare_override_stays_out_of_composer_leader_works_there_and_old_alias_runs_fin
     app.press("o");
     wait_until(app, |cx| cx.find("overview.page").is_some());
 
-    // Leader + Space, leader twice, and hidden alias Cmd+Shift+A all open Find Action.
+    // Leader + Space opens Find Action; removed legacy aliases do not.
     app.press("secondary-shift-space");
     app.press("space");
     assert!(app.find("palette.query").is_some());
@@ -491,12 +489,10 @@ fn bare_override_stays_out_of_composer_leader_works_there_and_old_alias_runs_fin
     assert!(app.find("palette.query").is_none());
     app.press("secondary-shift-space");
     app.press("secondary-shift-space");
-    assert!(app.find("palette.query").is_some());
-    app.press("escape");
     assert!(app.find("palette.query").is_none());
-    app.press("secondary-shift-a");
-    assert!(app.find("palette.query").is_some());
     app.press("escape");
+    app.press("secondary-shift-a");
+    assert!(app.find("palette.query").is_none());
 }
 
 #[gpui_kit::test]

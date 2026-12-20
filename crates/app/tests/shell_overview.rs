@@ -727,11 +727,7 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
     assert!(app.workspace(|w, _| w.session_id() == id));
     app.click("sessions.row.main");
     assert!(app.workspace(|w, _| w.session_id() == sessions::MAIN));
-    app.press(if cfg!(target_os = "macos") {
-        "cmd-k"
-    } else {
-        "ctrl-shift-k"
-    });
+    app.press("secondary-k");
     wait_until(app, |app| {
         app.find(("palette.row", 0usize))
             .is_some_and(|r| r.label() == Some("New mission") && r.description() == r.label())
@@ -1155,6 +1151,15 @@ fn the_conductor_names_its_mission_once(cx: &mut TestAppContext) {
     );
 }
 
+fn trigger_right_rail(cx: &mut VisualTestContext) {
+    if cfg!(target_os = "windows") {
+        cx.update(|w, cx| actions::dispatch(w, cx, "panel.rightRail"));
+        settle(cx);
+    } else {
+        cx.press("secondary-alt-b");
+    }
+}
+
 #[gpui_kit::test]
 fn title_bar_right_rail_button_and_hotkey_toggle_rail_with_live_turn_count(
     cx: &mut TestAppContext,
@@ -1169,9 +1174,9 @@ fn title_bar_right_rail_button_and_hotkey_toggle_rail_with_live_turn_count(
 
     app.click("title.rightRail");
     assert!(app.find("shell.right").is_some());
-    app.press("secondary-alt-b");
+    trigger_right_rail(app);
     assert!(app.find("shell.right").is_none());
-    app.press("secondary-alt-b");
+    trigger_right_rail(app);
     assert!(app.find("shell.right").is_some());
     app.click("title.rightRail");
     assert!(app.find("shell.right").is_none());
@@ -1201,7 +1206,7 @@ fn right_rail_hidden_and_hotkey_ignored_in_review_chat_only_and_new_session(
 
     app.click("rail.review");
     assert!(app.find("title.rightRail").is_none());
-    app.press("secondary-alt-b");
+    trigger_right_rail(app);
     assert!(app.find("shell.right").is_none());
     app.click("sessions.row.main");
     assert!(app.find("shell.right").is_none());
@@ -1209,14 +1214,14 @@ fn right_rail_hidden_and_hotkey_ignored_in_review_chat_only_and_new_session(
     app.click("title.chatOnly");
     wait_until(app, |cx| cx.find("chat.only").is_some());
     assert!(app.find("title.rightRail").is_none());
-    app.press("secondary-alt-b");
+    trigger_right_rail(app);
     assert!(app.find("shell.right").is_none());
     app.click("title.sessionRoom");
     assert!(app.find("shell.right").is_none());
 
     app.click("sessions.new");
     wait_until(app, |cx| cx.find("title.rightRail").is_none());
-    app.press("secondary-alt-b");
+    trigger_right_rail(app);
     assert!(app.find("shell.right").is_none());
     app.click("rail.session.main");
     assert!(app.find("shell.right").is_none());

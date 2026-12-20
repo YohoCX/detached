@@ -14,8 +14,7 @@ Record chords in Settings → Keymap. To edit by action id, open `keymap.json` i
 `DETACHED_CONFIG_DIR`) and choose Reload in Keymap to apply changes. For example,
 `{"file.goto": "Cmd+Shift+N"}` changes Go to File. An empty or invalid override unbinds the action;
 an unknown id is ignored. An override to a key without Cmd, Ctrl or Alt (other than function keys)
-applies only from navigation. Cmd+Alt+Z is kept free of defaults for rollback, which is not an
-action yet. The Owner column names the vertical that owns an action
+applies only from navigation. The Owner column names the vertical that owns an action
 ([verticals](decisions/2026-12-07-vertical-contracts.md)). On macOS the menu keeps Cmd+Q, Cmd+H,
 Alt+Cmd+H and Cmd+M; they cannot be overridden.
 
@@ -23,20 +22,15 @@ Alt+Cmd+H and Cmd+M; they cannot be overridden.
 Windows, where Ctrl+Alt is AltGr). **Layouts:** non-Latin layouts (such as Russian ЙЦУКЕН) match by
 physical key; French AZERTY and Czech add Shift to digits (`Mod+Shift+1…9`).
 
-**Changed in this version:** Find Action moved to Mod+Shift+P, Go to File to Mod+P, Places to Mod+O,
-Switch Session or Tab to Mod+K, and Git operations to Mod+Shift+G; Linux arrows, tabs and panes
-moved off OS-reserved chords. Old chords ⌘⇧A, ⌘⇧O, ⌘⇧H (and Linux Ctrl+Shift+K) stay bound as hidden
-second defaults for one release.
-
 Plugin tabs use `plugin.<id>.<tab>`. A tab's commands use `plugin.<id>.<tab>.<action>` while the
 tab is active. Bind either form in `keymap.json` and reload. Installed plugins supply no default
 chords.
 
-Press Cmd+Shift+Space (Ctrl+Shift+Space on Linux) to see the which-key hint. Follow it with O for
+Press Cmd+Shift+Space (Ctrl+Shift+Space on Linux and Windows) to see the which-key hint. Follow it with O for
 Overview, R for Review, S for Switch Session or Tab, T for Terminal, F for navigation labels, H for
 Places, J for Needs you, N for New chat, C for Changes, V for Preview, K for Council Findings, I for CI, X for
 Processes & Files, W for Workers, E for Events, B for Branches, M for Merge Requests, G for Pipelines, U for
-Council, D for Docs, A for Session Archive, P for Ports, L for Jira, Q for Usage, Space (or the leader again) for Find Action, Z to
+Council, D for Docs, A for Session Archive, P for Ports, L for Jira, Q for Usage, Space for Find Action, Z to
 maximize the pane, ? for Keyboard Shortcuts, or Right / Down to split. Esc dismisses the hint.
 An override can be a sequence of chords separated by spaces, such as `"panel.review": "Ctrl+G R"`.
 Each override replaces all default chords for its action. The leader works everywhere, terminals and
@@ -60,9 +54,6 @@ scrolling or a focus change dismisses the labels.
 | `file.reveal` | Reveal focused file or chat row in Finder / Show in Folder | Cmd+Shift+R | 0.9.0 | F |
 | `nav.back` / `nav.forward` | Back / forward | Cmd+[ / Cmd+] (Alt+Left / Alt+Right on Linux) | M1 | F |
 | `panel.project` | Session files | Cmd+1 | M1 | F |
-| `panel.chats` | Chats app | — | 0.7.1 | H11 |
-| `panel.compare` | Compare Changes | — | 0.7.1 | V2 |
-| `panel.projectTab` | Project app | — | 0.7.1 | V2 |
 | `panel.events` | Events | Cmd+8, Cmd+Shift+Space E | 0.7.1 | F |
 | `panel.repositories` | Repositories app | — | 0.7.1 | V1 |
 | `mission.new` | New mission | Cmd+N | 0.8.0 | M1 |
@@ -86,7 +77,7 @@ scrolling or a focus change dismisses the labels.
 | `diff.show` | Show diff | Cmd+D | M1 | V2 |
 | `diff.next` / `diff.prev` | Next / previous change | F7 / Shift+F7, N / P in a diff | M1 | V2 |
 | `app.settings` | Settings (accounts, removed repos, git) | Cmd+, | M1 | V1 |
-| `app.quit` | Quit | Ctrl+Q on Linux (Cmd+Q menu on macOS) | 0.9.0 | F |
+| `app.quit` | Quit | Ctrl+Q on Linux and Windows (Cmd+Q menu on macOS) | 0.9.0 | F |
 | `panel.mergeRequests` | Merge Requests app | Cmd+Shift+Space M | M2 | V5 |
 | `panel.pipelines` | Pipelines app | Cmd+Shift+Space G | M2 | F |
 | `vcs.fileHistory` | History of the open file | — | M2 | V4 |

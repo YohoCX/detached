@@ -21,16 +21,37 @@ use gpui_kit::{
 };
 
 use crate::actions::{self, Run};
-use chord::{conflict, format_key, strokes};
+use chord::format_key;
 use kernel::blocking;
 use terminal::{action_allowed_in_terminal, is_navigation_only, shifted_for_terminal};
 
-pub use chord::{Chord, Keys, bindings, format, parse};
+pub use chord::{Chord, Keys, bindings_for, format, parse};
 pub use page::page;
 pub use sheet::open_sheet;
 pub(crate) use terminal::{TerminalKey, terminal_key};
 
-const MAC: bool = cfg!(target_os = "macos");
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    Mac,
+    Linux,
+    Windows,
+}
+
+impl Platform {
+    pub const CURRENT: Self = if cfg!(target_os = "macos") {
+        Self::Mac
+    } else if cfg!(target_os = "windows") {
+        Self::Windows
+    } else {
+        Self::Linux
+    };
+
+    pub const fn is_mac(self) -> bool {
+        matches!(self, Self::Mac)
+    }
+}
+
+const MAC: bool = Platform::CURRENT.is_mac();
 
 /// The shell's key context; it holds focus whenever nothing inside it does.
 pub const CONTEXT: &str = "Detached";
@@ -176,54 +197,47 @@ const LEADER_DEFAULTS: &[(&str, &str)] = &[
     ("panel.usage", "Q"),
 ];
 
-/// Hidden aliases kept for one release; not shown in the palette, tooltips or KEYMAP rows.
-fn hidden_defaults(mac: bool) -> Vec<(&'static str, Chord)> {
-    let mut raw = vec![
-        ("action.find", "Cmd+Shift+A"),
-        ("file.goto", "Cmd+Shift+O"),
-        ("workspace.switch", "Cmd+Shift+H"),
-        ("action.find", "Cmd+Shift+Space Cmd+Shift+Space"),
-    ];
-    if !mac {
-        raw.push(("session.switch", "Ctrl+Shift+K"));
+fn has_ctrl_alt(chord: Chord) -> bool {
+    match chord {
+        Chord::Keys(k) => k.ctrl && k.alt,
+        Chord::Sequence(keys) => keys.iter().any(|k| k.ctrl && k.alt),
+        Chord::DoubleShift => false,
     }
-    raw.into_iter()
-        .filter_map(|(id, s)| Some((id, parse(s, mac)?)))
-        .collect()
 }
 
-/// Chords kept free for actions that do not exist yet.
-pub const RESERVED: &[(&str, &str)] = &[("vcs.rollback", "Cmd+Alt+Z")];
-
-pub fn defaults(mac: bool) -> impl Iterator<Item = (&'static str, &'static str)> {
+pub fn defaults_for(platform: Platform) -> impl Iterator<Item = (&'static str, &'static str)> {
     DEFAULTS
         .iter()
-        .filter_map(move |&(id, s)| {
-            if mac {
-                return Some((id, s));
-            }
-            match id {
-                "nav.back" => Some((id, "Alt+Left")),
-                "nav.forward" => Some((id, "Alt+Right")),
-                "tabs.prev" => Some((id, "Ctrl+PgUp")),
-                "tabs.next" => Some((id, "Ctrl+PgDn")),
-                "tab.moveLeft" => Some((id, "Ctrl+Shift+PgUp")),
-                "tab.moveRight" => Some((id, "Ctrl+Shift+PgDn")),
-                "tab.moveUp" | "tab.moveDown" | "pane.splitRight" | "pane.splitDown" => None,
-                "pane.focusLeft" => Some((id, "Ctrl+Shift+Left")),
-                "pane.focusRight" => Some((id, "Ctrl+Shift+Right")),
-                "pane.focusUp" => Some((id, "Ctrl+Shift+Up")),
-                "pane.focusDown" => Some((id, "Ctrl+Shift+Down")),
-                "pane.resizeLeft" => Some((id, "Alt+Shift+Left")),
-                "pane.resizeRight" => Some((id, "Alt+Shift+Right")),
-                "pane.resizeUp" => Some((id, "Alt+Shift+Up")),
-                "pane.resizeDown" => Some((id, "Alt+Shift+Down")),
-                "pane.next" => Some((id, "F6")),
-                "pane.prev" => Some((id, "Shift+F6")),
-                _ => Some((id, s)),
+        .filter_map(move |&(id, s)| match platform {
+            Platform::Mac => Some((id, s)),
+            Platform::Linux | Platform::Windows => {
+                let mapped = match id {
+                    "nav.back" => Some("Alt+Left"),
+                    "nav.forward" => Some("Alt+Right"),
+                    "tabs.prev" => Some("Ctrl+PgUp"),
+                    "tabs.next" => Some("Ctrl+PgDn"),
+                    "tab.moveLeft" => Some("Ctrl+Shift+PgUp"),
+                    "tab.moveRight" => Some("Ctrl+Shift+PgDn"),
+                    "tab.moveUp" | "tab.moveDown" | "pane.splitRight" | "pane.splitDown" => None,
+                    "pane.focusLeft" => Some("Ctrl+Shift+Left"),
+                    "pane.focusRight" => Some("Ctrl+Shift+Right"),
+                    "pane.focusUp" => Some("Ctrl+Shift+Up"),
+                    "pane.focusDown" => Some("Ctrl+Shift+Down"),
+                    "pane.resizeLeft" => Some("Alt+Shift+Left"),
+                    "pane.resizeRight" => Some("Alt+Shift+Right"),
+                    "pane.resizeUp" => Some("Alt+Shift+Up"),
+                    "pane.resizeDown" => Some("Alt+Shift+Down"),
+                    "pane.next" => Some("F6"),
+                    "pane.prev" => Some("Shift+F6"),
+                    _ => Some(s),
+                }?;
+                if platform == Platform::Windows && parse(mapped, false).is_some_and(has_ctrl_alt) {
+                    return None;
+                }
+                Some((id, mapped))
             }
         })
-        .chain((!mac).then_some(("app.quit", "Ctrl+Q")))
+        .chain((platform != Platform::Mac).then_some(("app.quit", "Ctrl+Q")))
 }
 
 const DOUBLE: Duration = Duration::from_millis(300);
@@ -255,7 +269,6 @@ impl Global for DoubleShift {}
 
 struct Bound {
     visible: Vec<(&'static str, Chord)>,
-    hidden: Vec<(&'static str, Chord)>,
     config: Keymap,
 }
 
@@ -267,26 +280,17 @@ fn matches_keys(c: &Keys, k: &Keystroke) -> bool {
 }
 
 impl Bound {
-    fn key_in(list: &[(&'static str, Chord)], k: &Keystroke) -> Option<&'static str> {
-        list.iter().find_map(|(id, c)| {
+    fn visible_action(&self, k: &Keystroke) -> Option<&'static str> {
+        self.visible.iter().find_map(|(id, c)| {
             let Chord::Keys(c) = c else { return None };
             matches_keys(c, k).then_some(*id)
         })
-    }
-
-    fn visible_action(&self, k: &Keystroke) -> Option<&'static str> {
-        Self::key_in(&self.visible, k)
-    }
-
-    fn hidden_action(&self, k: &Keystroke) -> Option<&'static str> {
-        Self::key_in(&self.hidden, k)
     }
 }
 
 /// The action bound to `k`, if any.
 pub fn action_of(k: &Keystroke, cx: &App) -> Option<&'static str> {
-    let bound = cx.try_global::<Bound>()?;
-    bound.visible_action(k).or_else(|| bound.hidden_action(k))
+    cx.try_global::<Bound>()?.visible_action(k)
 }
 
 /// A tooltip: the title, and the action's chord when it has one.
@@ -348,40 +352,11 @@ pub(crate) fn continuations(
     };
     let os = cx.platform_info().os;
     let available = actions::all(cx);
-    let hidden: Vec<Vec<String>> = cx
-        .try_global::<Bound>()
-        .map(|b| b.hidden.iter().map(|(_, c)| strokes(c)).collect())
-        .unwrap_or_default();
     let mut rows = Vec::new();
     for binding in window.possible_bindings_for_input(prefix) {
         let Some(run) = binding.action().as_any().downcast_ref::<Run>() else {
             continue;
         };
-        let seq: Vec<String> = binding
-            .keystrokes()
-            .iter()
-            .map(|k| {
-                let m = k.modifiers();
-                let mut s = String::new();
-                if m.control {
-                    s.push_str("ctrl-");
-                }
-                if m.alt {
-                    s.push_str("alt-");
-                }
-                if m.shift {
-                    s.push_str("shift-");
-                }
-                if m.platform {
-                    s.push_str("cmd-");
-                }
-                s.push_str(k.key());
-                s
-            })
-            .collect();
-        if hidden.contains(&seq) {
-            continue;
-        }
         let Some((action, _)) = available.iter().find(|(a, on)| a.id == run.0 && *on) else {
             continue;
         };
@@ -471,13 +446,7 @@ pub fn bind(overrides: &BTreeMap<String, String>, cx: &mut App) {
 
 pub fn bind_config(config: &Keymap, cx: &mut App) {
     ui::set_key_tips(Tips, cx);
-    let visible = bindings(&config.overrides, MAC);
-    let hidden: Vec<_> = hidden_defaults(MAC)
-        .into_iter()
-        .filter(|(id, c)| {
-            !config.overrides.contains_key(*id) && !visible.iter().any(|(_, v)| conflict(c, v))
-        })
-        .collect();
+    let visible = bindings_for(&config.overrides, Platform::CURRENT);
     let reloading = cx.try_global::<Bound>().is_some();
     if reloading {
         let other: Vec<_> = cx
@@ -517,9 +486,9 @@ pub fn bind_config(config: &Keymap, cx: &mut App) {
     let navigation = [KeyBindingContextPredicate::parse(NAVIGATION)
         .ok()
         .map(Rc::new)];
-    // GPUI tries the latest binding of a chord first: hidden first, then visible in reverse.
+    // GPUI tries the latest binding of a chord first: bind in reverse order.
     let mut keys = vec![];
-    for (id, c) in hidden.iter().rev().chain(visible.iter().rev()) {
+    for (id, c) in visible.iter().rev() {
         let keystroke = match c {
             Chord::DoubleShift => continue,
             Chord::Keys(k) => k.keystroke(),
@@ -589,7 +558,6 @@ pub fn bind_config(config: &Keymap, cx: &mut App) {
     cx.bind_keys(keys);
     cx.set_global(Bound {
         visible,
-        hidden,
         config: config.clone(),
     });
 }

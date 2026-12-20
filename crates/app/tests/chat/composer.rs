@@ -860,7 +860,7 @@ fn opening_past_conversations_keeps_the_recovered_draft_in_its_chat(cx: &mut Tes
     cx.workspace(|w, cx| w.show(original.clone(), cx));
     assert_eq!(composer(cx).value(), Some("hello"));
 
-    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "panel.chats"));
+    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "session.switch"));
     cx.input("Older");
     wait_until(cx, |cx| {
         label(cx, ("palette.row", 0usize)).as_deref() == Some("Older")

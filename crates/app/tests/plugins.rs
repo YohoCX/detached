@@ -824,12 +824,12 @@ run = ["pg-dev", "args", "pong"]
     let mut overrides = BTreeMap::new();
     overrides.insert("plugin.toolkit.copy-ref".into(), "Ctrl+Alt+K".into());
     assert!(
-        detached_app::keymap::bindings(&BTreeMap::new(), false)
+        detached_app::keymap::bindings_for(&BTreeMap::new(), detached_app::keymap::Platform::Linux)
             .iter()
             .all(|(id, _)| *id != "plugin.toolkit.copy-ref")
     );
     assert!(
-        detached_app::keymap::bindings(&overrides, false)
+        detached_app::keymap::bindings_for(&overrides, detached_app::keymap::Platform::Linux)
             .iter()
             .any(|(id, _)| *id == "plugin.toolkit.copy-ref")
     );

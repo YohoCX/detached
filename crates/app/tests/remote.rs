@@ -214,7 +214,7 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
         cx.find("ql.markdown").is_some()
     });
     client.press("escape");
-    client.press("secondary-shift-h");
+    client.press("secondary-o");
     client.click(("places.row", 0usize));
     wait_until(&mut client, |cx| {
         cx.find("workspaces")

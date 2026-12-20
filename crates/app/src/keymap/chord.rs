@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{LEADER, LEADER_DEFAULTS, defaults};
+use super::{LEADER, LEADER_DEFAULTS, Platform, defaults_for};
 use crate::actions;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -151,9 +151,14 @@ pub(super) fn format_recorded(k: &Keys, mac: bool) -> String {
 
 /// Defaults with overrides applied, in default order, then overrides of other actions; an override
 /// that does not parse, an empty one included, unbinds its action. Unknown ids are dropped.
-pub fn bindings(overrides: &BTreeMap<String, String>, mac: bool) -> Vec<(&'static str, Chord)> {
-    let mut out: Vec<(&'static str, Option<Chord>)> =
-        defaults(mac).map(|(id, s)| (id, parse(s, mac))).collect();
+pub fn bindings_for(
+    overrides: &BTreeMap<String, String>,
+    platform: Platform,
+) -> Vec<(&'static str, Chord)> {
+    let mac = platform.is_mac();
+    let mut out: Vec<(&'static str, Option<Chord>)> = defaults_for(platform)
+        .map(|(id, s)| (id, parse(s, mac)))
+        .collect();
     for (id, s) in overrides {
         let Some(id) = actions::find(id)
             .map(|a| a.id)

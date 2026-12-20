@@ -571,7 +571,7 @@ fn fetch_update_and_prune_run_on_the_current_repo_and_say_how_it_went(cx: &mut T
     cx.click(id);
     assert!(cx.update(|w, cx| actions::run(w, cx, "vcs.fetch")));
     says(cx, "app: Fetched", false);
-    cx.press("secondary-shift-a");
+    cx.press("secondary-shift-p");
     cx.input("update project");
     wait_until(cx, |cx| {
         cx.find(("palette.row", 0usize))

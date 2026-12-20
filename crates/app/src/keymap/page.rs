@@ -15,7 +15,9 @@ use kernel::blocking;
 
 use super::chord::{conflict, disjoint_scopes, format_recorded, key_name, matches_chord, strokes};
 use super::terminal::{reaches_terminal, toggle_terminal_keys};
-use super::{Bound, DoubleShift, Keys, MAC, bind_config, bindings, chord_for, format, parse};
+use super::{
+    Bound, DoubleShift, Keys, MAC, Platform, bind_config, bindings_for, chord_for, format, parse,
+};
 use crate::actions;
 use ui::key_hints::HintClick;
 use ui::page::{button, card, item, layout, path};
@@ -228,12 +230,11 @@ impl Page {
                 cx.notify();
                 return;
             }
-            if let Some((other, other_chord)) =
-                bindings(&current.overrides, MAC)
-                    .into_iter()
-                    .find(|(other, keys)| {
-                        *other != id && !disjoint_scopes(id, other) && conflict(&candidate, keys)
-                    })
+            if let Some((other, other_chord)) = bindings_for(&current.overrides, Platform::CURRENT)
+                .into_iter()
+                .find(|(other, keys)| {
+                    *other != id && !disjoint_scopes(id, other) && conflict(&candidate, keys)
+                })
             {
                 let title = actions::find(other).map_or(other, |a| a.title);
                 self.error = Some(format!(
@@ -261,8 +262,8 @@ impl Page {
         if !current.overrides.contains_key(id) {
             return;
         }
-        let active = bindings(&current.overrides, MAC);
-        let restored = bindings(&BTreeMap::new(), MAC);
+        let active = bindings_for(&current.overrides, Platform::CURRENT);
+        let restored = bindings_for(&BTreeMap::new(), Platform::CURRENT);
         if let Some((other, other_chord)) = restored
             .iter()
             .filter(|(action, _)| *action == id)

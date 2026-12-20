@@ -235,17 +235,22 @@ fn former_zone_apps_open_as_center_tabs_from_new_tab_and_the_palette(cx: &mut Te
     let app = &mut open_app_with(cx, |sb| drop(repo(sb, "only")));
     app.simulate_resize(gpui_kit::size(px(2200.), px(900.)));
     let tools = [
-        ("Council", "Council", "tab.council", "tool"),
-        ("Compare changes", "Compare Changes", "tool.Changes", "tool"),
-        ("Project", "Project", "tool.Project", "tool"),
-        ("Merge requests", "Merge Requests", "tool.MRs", "tool"),
-        ("Pipelines", "Pipelines", "bottom.Pipelines", "tool"),
-        ("Log", "Git Log", "bottom.Log", "log"),
-        ("Events", "Events", "bottom.Events", "tool"),
-        ("Terminal", "Terminal", "", "terminal"),
-        ("Processes", "Processes", "bottom.Processes", "process"),
-        ("Docs", "Docs", "tab.docs", "tool"),
-        ("Repositories", "Repositories", "tab.repos", "tool"),
+        ("Council", Some("Council"), "tab.council", "tool"),
+        ("Compare changes", None, "tool.Changes", "tool"),
+        ("Project", None, "tool.Project", "tool"),
+        ("Merge requests", Some("Merge Requests"), "tool.MRs", "tool"),
+        ("Pipelines", Some("Pipelines"), "bottom.Pipelines", "tool"),
+        ("Log", Some("Git Log"), "bottom.Log", "log"),
+        ("Events", Some("Events"), "bottom.Events", "tool"),
+        ("Terminal", Some("Terminal"), "", "terminal"),
+        (
+            "Processes",
+            Some("Processes"),
+            "bottom.Processes",
+            "process",
+        ),
+        ("Docs", Some("Docs"), "tab.docs", "tool"),
+        ("Repositories", Some("Repositories"), "tab.repos", "tool"),
     ];
     let assert_center = |app: &mut VisualTestContext, label, id: &str, kind| {
         let shown = app.workspace(|w, _| w.shown().cloned()).unwrap();
@@ -276,6 +281,9 @@ fn former_zone_apps_open_as_center_tabs_from_new_tab_and_the_palette(cx: &mut Te
         assert_center(app, label, id, kind);
     }
     for (_, title, id, kind) in tools {
+        let Some(title) = title else {
+            continue;
+        };
         run(app, "action.find");
         app.input(title);
         let row = (0usize..10)
@@ -297,13 +305,6 @@ fn former_zone_apps_open_as_center_tabs_from_new_tab_and_the_palette(cx: &mut Te
         }
         assert_center(app, title, id, kind);
     }
-    run(app, "action.find");
-    app.input("Find chats");
-    app.press("enter");
-    assert_eq!(
-        app.find("palette").unwrap().label(),
-        Some("Switch Session or Tab")
-    );
 }
 
 #[gpui_kit::test]

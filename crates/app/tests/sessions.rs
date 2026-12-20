@@ -405,7 +405,7 @@ fn the_list_switches_the_tree_go_to_file_and_find_to_the_session_members(cx: &mu
             .as_deref(),
         Some(id.as_str())
     );
-    cx.press("secondary-shift-o");
+    cx.press("secondary-p");
     cx.input("topic.txt");
     wait_until(cx, |cx| {
         label(cx, ("palette.row", 0usize)).as_deref() == Some("api-topic.txt")
@@ -437,7 +437,7 @@ fn the_list_switches_the_tree_go_to_file_and_find_to_the_session_members(cx: &mu
     );
     cx.press("escape");
     cx.click("sessions.row.main");
-    cx.press("secondary-shift-o");
+    cx.press("secondary-p");
     cx.input("main.txt");
     wait_until(cx, |cx| cx.find(("palette.row", 1usize)).is_some());
     assert!(cx.find(("palette.row", 2usize)).is_none());
@@ -949,7 +949,7 @@ fn archive_keeps_legacy_tabs_and_opens_the_transcript_read_only(cx: &mut TestApp
         sb.state.set_block("future", json!({"option": 7})).unwrap();
     });
     assert!(cx.find("doc.file.README.md").is_none());
-    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "panel.chats"));
+    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "session.switch"));
     cx.input("Release history");
     assert!(
         !(0..8usize).any(|i| label(cx, ("palette.row", i)).as_deref() == Some("Release history"))
@@ -2336,7 +2336,7 @@ fn session_palette_action(
     app: &mut VisualTestContext,
     text: &str,
 ) -> gpui_kit::base::test_support::ElementSnapshot {
-    app.press("secondary-shift-a");
+    app.press("secondary-shift-p");
     assert_eq!(app.find("palette.query").unwrap().focused(), Some(true));
     app.input(text);
     let row = ("palette.row", 0usize);
