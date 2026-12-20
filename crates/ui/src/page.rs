@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use gpui_kit::base::{ObservedElement, TestSupportExt, TestTextExt};
+use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::component::Theme as Kit;
 use gpui_kit::component::select::{Select, SelectItem, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -161,10 +161,8 @@ pub fn empty_section(
         .aria_label(format!("{title} · {note}"))
         .when_some(tip, |d, tip| {
             let tip = SharedString::from(tip);
-            d.aria_description(tip.clone()).tooltip(move |window, cx| {
-                let tip = tip.clone();
-                Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(window, cx)
-            })
+            d.aria_description(tip.clone())
+                .tooltip(super::tooltip::for_text(tip))
         })
         .flex()
         .flex_wrap()

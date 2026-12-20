@@ -10,7 +10,6 @@ use gpui_kit::{
     IntoElement, KeyDownEvent, ParentElement, Pixels, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
 };
-use kernel::activity::Activity;
 use kernel::session::Answer;
 use kernel::waiting::{Entry, Kind as WaitingKind, Waiting};
 use kernel::workspace::Workspace;
@@ -1096,7 +1095,7 @@ pub(crate) fn toggle(window: &mut Window, cx: &mut App) {
         return;
     }
     if Waiting::get(cx).entries().next().is_none() && attention::pending(cx).is_empty() {
-        Activity::global(cx).update(cx, |a, cx| a.say("Nothing waiting for you", false, cx));
+        kernel::activity::say("Nothing waiting for you", false, cx);
         return;
     }
     open(None, window, cx);

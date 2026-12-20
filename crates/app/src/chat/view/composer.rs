@@ -9,10 +9,9 @@ use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, Textarea};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, AnyView, App, ClipboardEntry, Context, Div, ImageFormat, InteractiveElement,
-    IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    AnyElement, App, ClipboardEntry, Context, Div, ImageFormat, InteractiveElement, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
 };
-use kernel::activity::Activity;
 use kernel::blocking;
 use kernel::calls::Attachment;
 use kernel::workspace::Workspace;
@@ -79,7 +78,7 @@ impl ChatView {
         let local_upload = chat.is_mirror() && !host_paths;
         let scope = if chat.is_mirror() && host_paths {
             let Some(scope) = crate::chat::route(chat.scope(), cx) else {
-                crate::chat::say("Host workspace is unavailable", cx);
+                kernel::activity::say("Host workspace is unavailable", true, cx);
                 return;
             };
             Some(scope)
@@ -527,7 +526,7 @@ impl ChatView {
                 .test_support()
                 .aria_label(name.clone())
                 .aria_description(path.clone())
-                .tooltip(move |window, cx| tooltip(path.clone(), window, cx))
+                .tooltip(ui::tooltip::for_text(path))
                 .flex()
                 .flex_none()
                 .min_w_0()
@@ -609,7 +608,7 @@ impl ChatView {
                         }
                         if skipped {
                             let note = "This image format is not supported; paste a PNG";
-                            Activity::global(cx).update(cx, |a, cx| a.say(note, false, cx));
+                            kernel::activity::say(note, false, cx);
                             return true;
                         }
                         let long = |t: &String| Self::is_long(t) && !t.trim().is_empty();
@@ -652,8 +651,4 @@ impl ChatView {
 
 pub(super) fn placeholder(name: &str) -> String {
     format!("Message {name}…")
-}
-
-fn tooltip(tip: SharedString, window: &mut Window, cx: &mut App) -> AnyView {
-    Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(window, cx)
 }

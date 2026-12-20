@@ -250,9 +250,7 @@ fn edits(path: &str, run: &Run, full: bool, cx: &App) -> AnyElement {
                         } else {
                             "proposed edits"
                         };
-                        kernel::activity::Activity::global(cx).update(cx, |a, cx| {
-                            a.say(format!("Copied {count} {edits}"), false, cx);
-                        });
+                        kernel::activity::say(format!("Copied {count} {edits}"), false, cx);
                     }),
             )
         });

@@ -52,7 +52,7 @@ pub fn timestamp(s: &str) -> Option<i64> {
         .map(|t| t.timestamp_millis())
 }
 
-fn tokens(title: &str) -> BTreeSet<String> {
+fn title_words(title: &str) -> BTreeSet<String> {
     title
         .split(|c: char| !c.is_alphanumeric())
         .filter(|s| s.len() > 2)
@@ -65,7 +65,9 @@ fn title_matches(a: &BTreeSet<String>, b: &BTreeSet<String>) -> bool {
 }
 
 pub fn same_finding(a: &Finding, b: &Finding) -> bool {
-    !a.file.is_empty() && a.file == b.file && title_matches(&tokens(&a.title), &tokens(&b.title))
+    !a.file.is_empty()
+        && a.file == b.file
+        && title_matches(&title_words(&a.title), &title_words(&b.title))
 }
 
 fn matching(raw: &Finding, findings: &[Finding]) -> Option<usize> {

@@ -351,7 +351,7 @@ pub(crate) fn archive_now(id: String, cx: &mut App) {
     let task = scope.edit_session(cx, EditSession::Archive(id));
     kernel::spawn(cx, async move |cx| {
         if let Err(e) = task.await {
-            cx.update(|cx| Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx)));
+            cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
         }
     })
     .detach();
@@ -374,9 +374,7 @@ pub(crate) fn drop_members_now(id: String, repos: Vec<String>, cx: &mut App) {
                 )
             });
             if let Err(e) = task.await {
-                cx.update(|cx| {
-                    Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx))
-                });
+                cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
                 break;
             }
         }
@@ -1042,9 +1040,7 @@ fn valid(f: &Form, name: &str, branch: &str) -> bool {
 }
 
 fn resumed(scope: &Scope, set: &Workset, window: &mut Window, cx: &mut App) {
-    Activity::global(cx).update(cx, |a, cx| {
-        a.say(format!("Resumed {} as you left it.", set.name), false, cx)
-    });
+    kernel::activity::say(format!("Resumed {} as you left it.", set.name), false, cx);
     select(scope, &set.id, cx);
     let scope = scope.id().clone();
     window.defer(cx, move |window, cx| {

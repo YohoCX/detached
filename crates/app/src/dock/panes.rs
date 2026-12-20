@@ -10,7 +10,7 @@ use gpui_kit::{
     AnyView, App, AppContext, Axis, Bounds, Context, Entity, Global, IntoElement, ParentElement,
     Pixels, Point, PromptLevel, Render, SharedString, Styled, Window, div, px,
 };
-use kernel::{activity::Activity, doc::Doc, workspace::Workspace};
+use kernel::{doc::Doc, workspace::Workspace};
 use ui::{self, DrawnMenu, theme};
 
 use super::{DocKind, DocTab};
@@ -367,13 +367,11 @@ fn room(
     {
         return true;
     }
-    Activity::global(cx).update(cx, |a, cx| {
-        a.say(
-            "No room to split: fold the explorer or close a pane",
-            false,
-            cx,
-        )
-    });
+    kernel::activity::say(
+        "No room to split: fold the explorer or close a pane",
+        false,
+        cx,
+    );
     false
 }
 

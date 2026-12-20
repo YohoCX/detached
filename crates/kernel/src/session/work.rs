@@ -15,7 +15,6 @@ use gpui::{App, AsyncApp, Entity, Subscription, Task};
 use serde_json::{Value, json};
 
 use super::{End, Item, OpenOpts, Session, State, Worker};
-use crate::activity::Activity;
 use crate::calls::ScopeId;
 use crate::resource::On;
 use crate::settings::Settings;
@@ -279,11 +278,8 @@ pub(super) fn start(
             });
             let (checkout, estimate) = checkout.await.map_err(|e| e.to_string())?;
             let estimate = estimate.unwrap_or_else(|e| {
-                cx.update(|cx| {
-                    Activity::global(cx).update(cx, |a, cx| {
-                        a.say(format!("Could not read the worker estimate: {e}"), true, cx);
-                    });
-                });
+                let msg = format!("Could not read the worker estimate: {e}");
+                cx.update(|cx| crate::activity::say(msg, true, cx));
                 None
             });
             let answer = cx.update(|cx| {

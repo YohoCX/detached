@@ -17,7 +17,7 @@ use gpui_kit::{
 };
 
 use super::mr::{bare_title, location, number};
-use super::{color, glyph, name, note, now, setup_note, tooltip};
+use super::{color, glyph, name, note, now, setup_note};
 use crate::repos::{self, RepoScope};
 use crate::util::{ago, fuzzy};
 use kernel::calls::ScopeId;
@@ -373,7 +373,7 @@ impl MrList {
             } else {
                 transparent_black()
             })
-            .tooltip(move |window, cx| tooltip(tip_text.clone(), window, cx))
+            .tooltip(ui::tooltip::for_text(tip_text))
             .on_hint_click(move |_, w, cx| open_mr(repo.clone(), n, w, cx))
             .children(repo_chip.map(|r| ui::repo_chip(r, cx)))
             .child(

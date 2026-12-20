@@ -217,15 +217,16 @@ pub(crate) fn refresh(cx: &mut App) {
                 }
                 let file = crate::core(cx).config_dir.join("settings.json");
                 for name in issues {
-                    Activity::global(cx).update(cx, |a, cx| {
-                        a.notify(Notice {
+                    crate::activity::notify(
+                        Notice {
                             level: Level::Warn,
                             title: format!("Could not read \"{name}\" in settings.json"),
                             body: Some("Using defaults for this block. Its saved value is kept until the block is edited.".into()),
                             reveal: Some(file.clone()),
                             ..Notice::default()
-                        }, cx);
-                    });
+                        },
+                        cx,
+                    );
                 }
             }
             let before = &snapshot.read(cx).mr_remotes;

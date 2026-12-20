@@ -6,12 +6,11 @@ use std::path::PathBuf;
 
 use detached_core::error::Result;
 use detached_core::os;
-use gpui_kit::base::{SelectableText, TestSupportExt, TestTextExt};
-use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::base::{SelectableText, TestSupportExt};
 use gpui_kit::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, SystemNotification, Task, Window, div, prelude::FluentBuilder, relative,
+    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription,
+    SystemNotification, Task, Window, div, prelude::FluentBuilder, relative,
 };
 use kernel::activity::{Activity, Level, Notice, NoticeTick, ToastAction, ToastSignal};
 use kernel::blocking;
@@ -308,8 +307,8 @@ fn toast(
         .when(!has_action, |c| {
             c.aria_description(status_text).tooltip(move |w, cx| {
                 let a = Activity::global(cx).read(cx);
-                let tip = SharedString::from(notice_status(a.remaining(id), a.is_paused(id)));
-                Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(w, cx)
+                let tip = notice_status(a.remaining(id), a.is_paused(id));
+                ui::tooltip::text(tip, w, cx)
             })
         })
         .children(details)
@@ -347,13 +346,11 @@ fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
             use kernel::remote::{LinkState, Remote};
 
             if host.is_some() && crate::remote::client_id(cx).as_ref() == Some(&endpoint) {
-                Activity::global(cx).update(cx, |a, cx| {
-                    a.say(
-                        "Confirm revoking this device in Settings › Remote",
-                        true,
-                        cx,
-                    );
-                });
+                kernel::activity::say(
+                    "Confirm revoking this device in Settings › Remote",
+                    true,
+                    cx,
+                );
                 return;
             }
             let cmd = Command::Revoke { endpoint };
@@ -364,8 +361,7 @@ fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
                         r.state() == &LinkState::Online
                             && matches!(&r.scope().id().machine, Machine::Host(host) if *host == id)
                     }) else {
-                        Activity::global(cx)
-                            .update(cx, |a, cx| a.say("Host is unavailable", true, cx));
+                        kernel::activity::say("Host is unavailable", true, cx);
                         return;
                     };
                     let task = remote.read(cx).manage(cmd, cx);
@@ -381,11 +377,9 @@ fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
             };
             kernel::spawn(cx, async move |cx| {
                 let result = task.await;
-                cx.update(|cx| {
-                    Activity::global(cx).update(cx, |a, cx| match result {
-                        Ok(_) => a.say(format!("Revoked {name}"), false, cx),
-                        Err(err) => a.say(err.to_string(), true, cx),
-                    });
+                cx.update(|cx| match result {
+                    Ok(_) => kernel::activity::say(format!("Revoked {name}"), false, cx),
+                    Err(err) => kernel::activity::say(err.to_string(), true, cx),
                 });
             })
             .detach();
@@ -400,7 +394,7 @@ fn open_file(file: PathBuf, cx: &mut App) {
 fn say_error(opened: Task<Result<()>>, cx: &mut App) {
     kernel::spawn(cx, async move |cx| {
         if let Err(e) = opened.await {
-            cx.update(|cx| Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx)));
+            cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
         }
     })
     .detach();

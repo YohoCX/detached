@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::time::Duration;
 
 use detached_core::types::FindQuery;
-use gpui_kit::base::{TestSupportExt, TestTextExt};
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
@@ -517,11 +517,7 @@ impl Render for Find {
                 .truncate()
                 .text_size(text::small())
                 .text_color(t.muted)
-                .tooltip(move |window, cx| {
-                    let tip = tip.clone();
-                    Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
-                        .build(window, cx)
-                })
+                .tooltip(ui::tooltip::for_text(tip))
                 .child(scope)
         });
         let head = div()

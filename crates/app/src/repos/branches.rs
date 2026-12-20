@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 
 use super::api::{branch_before, checkout_in, finish_checkout};
-use super::{CheckoutTarget, RepoScope, State, caret, repo_picker, say, sync, widget};
+use super::{CheckoutTarget, RepoScope, State, caret, repo_picker, sync, widget};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::calls::{BranchEdit, BranchResult, Scope};
 use kernel::invalidate;
@@ -59,7 +59,7 @@ pub fn open_for(intent: Intent, repo: Option<String>, window: &mut Window, cx: &
     let target = repo.as_deref().or_else(|| w.session_current());
     if let Some(path) = target.filter(|p| w.is_read_only(p)) {
         let name = w.name_of(path).to_owned();
-        say(
+        kernel::activity::say(
             format!("{name} is a read-only knowledge base repository."),
             true,
             cx,
@@ -107,7 +107,7 @@ impl Render for Widget {
             .then(|| current.map(|p| w.name_of(p).to_owned()))
             .flatten();
         let label = st.map_or("—".to_string(), |st| {
-            let head = st.head.as_deref().map_or("?", |h| h.get(..8).unwrap_or(h));
+            let head = st.head.as_deref().map_or("?", |h| ui::fmt::short_sha(h, 8));
             st.branch.clone().unwrap_or(format!("{head} (detached)"))
         });
         let counts: Vec<_> = st.map_or(vec![], |st| {
@@ -560,7 +560,7 @@ fn build_picker(state: Entity<BranchState>, cx: &mut App) -> Screen {
 
 fn actions_screen(state: Entity<BranchState>, b: Branch, _cx: &mut App) -> Screen {
     let last = b.last();
-    let sha = last.sha.get(..8).unwrap_or(&last.sha);
+    let sha = ui::fmt::short_sha(&last.sha, 8);
     let summary = format!("{sha} {}", last.subject);
     let title = b.full().to_string();
     let rows_state = state.clone();
@@ -802,7 +802,7 @@ fn delete_local(
                 open_not_merged(st, name, commits, window, cx);
             }
             BranchResult::Deleted(DeleteResult::Deleted) => {
-                say(format!("Deleted branch {name}"), false, cx);
+                kernel::activity::say(format!("Deleted branch {name}"), false, cx);
                 return_to_picker(&st, window, cx);
             }
             _ => return_to_picker(&st, window, cx),
@@ -918,7 +918,7 @@ impl NewBranchForm {
         let from = branch_before(cx, &scope_id, &repo);
         let and_checkout = self.and_checkout;
         if and_checkout {
-            say(format!("Creating and checking out {name}…"), false, cx);
+            kernel::activity::say(format!("Creating and checking out {name}…"), false, cx);
         }
         run_edit(
             self.state.clone(),
@@ -928,7 +928,7 @@ impl NewBranchForm {
                 checkout: and_checkout,
             },
             move |result, window, cx| {
-                say(format!("Created branch {name}"), false, cx);
+                kernel::activity::say(format!("Created branch {name}"), false, cx);
                 if let BranchResult::Created(Some(result)) = result {
                     finish_checkout(
                         cx,
@@ -1074,7 +1074,7 @@ fn open_not_merged(
         move |_, cx| {
             let t = theme(cx);
             let rows = commits.iter().enumerate().map(|(i, c)| {
-                let sha = c.sha.get(..8).unwrap_or(&c.sha);
+                let sha = ui::fmt::short_sha(&c.sha, 8);
                 let subject_tip: SharedString = c.subject.clone().into();
                 let author_tip: SharedString = c.author.clone().into();
                 div()

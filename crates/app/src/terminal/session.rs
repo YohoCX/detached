@@ -19,7 +19,6 @@ use gpui_kit::{
 use super::ghostty::{Mode, Term};
 use super::ime::Composition;
 use super::keys;
-use kernel::activity::Activity;
 use kernel::calls::{AttachError, HostedPty, PtyInput, Scope};
 use kernel::pty::{self, Control, Input, Io, Local, Ptys};
 use kernel::remote::{LinkState, Remote, devices::Access};
@@ -355,7 +354,7 @@ impl Session {
             return false;
         };
         if let Err(error) = result {
-            Activity::global(cx).update(cx, |a, cx| a.say(error.to_string(), true, cx));
+            kernel::activity::say(error.to_string(), true, cx);
             return false;
         }
         true
@@ -391,7 +390,7 @@ impl Session {
             .and_then(|hosted| hosted.input.as_mut())
             && let Err(error) = input.try_send(Control::TakeControl)
         {
-            Activity::global(cx).update(cx, |a, cx| a.say(error.to_string(), true, cx));
+            kernel::activity::say(error.to_string(), true, cx);
         }
     }
 
@@ -599,7 +598,7 @@ async fn follow_host(
                         s.grid = grid;
                         s.title = title;
                         if let Some(error) = refusal {
-                            Activity::global(cx).update(cx, |a, cx| a.say(error, true, cx));
+                            kernel::activity::say(error, true, cx);
                         }
                         if let Some(hosted) = &mut s.hosted
                             && let Some(leader) =
@@ -667,8 +666,7 @@ fn lifecycle(launch: Task<io::Result<Launch>>, cx: &mut Context<Session>) -> Tas
             }
             Err(e) => {
                 cx.update(|cx| {
-                    let message = format!("Cannot start the shell: {e}");
-                    Activity::global(cx).update(cx, |a, cx| a.say(message, true, cx));
+                    kernel::activity::say(format!("Cannot start the shell: {e}"), true, cx);
                 });
             }
         }

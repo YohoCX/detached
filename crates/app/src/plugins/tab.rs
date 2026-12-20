@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use detached_core::error::Error;
 use detached_core::plugins::{Plugin, Row, State, Tab};
-use gpui_kit::base::{TestSupportExt, TestTextExt};
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, ParentElement, PromptLevel, Role, SharedString, StatefulInteractiveElement,
@@ -317,7 +317,7 @@ impl View {
                                 if v.shown(cx) {
                                     v.act(&id, window, cx);
                                 } else {
-                                    super::say("Open the plugin tab first".into(), false, cx);
+                                    kernel::activity::say("Open the plugin tab first", false, cx);
                                 }
                             });
                         },
@@ -335,7 +335,7 @@ impl View {
                             if v.shown(cx) {
                                 v.open_selected_url(true, cx);
                             } else {
-                                super::say("Open the plugin tab first".into(), false, cx);
+                                kernel::activity::say("Open the plugin tab first", false, cx);
                             }
                         });
                     },
@@ -544,7 +544,7 @@ impl View {
         }
         let row = self.selected(cx).cloned();
         if action.needs_row() && row.is_none() {
-            super::say("Select a row first".into(), false, cx);
+            kernel::activity::say("Select a row first", false, cx);
             return;
         }
         let target = row
@@ -602,7 +602,7 @@ impl View {
                 }
                 v.list.refresh(cx);
                 if let Err(e) = result {
-                    super::say(e.to_string(), true, cx);
+                    kernel::activity::say(e.to_string(), true, cx);
                 }
                 cx.notify();
             });
@@ -853,9 +853,4 @@ impl gpui_kit::Render for View {
                 ),
         )
     }
-}
-
-fn row_tooltip(tip: SharedString, window: &mut Window, cx: &mut App) -> AnyView {
-    gpui_kit::component::tooltip::Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
-        .build(window, cx)
 }

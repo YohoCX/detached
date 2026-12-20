@@ -52,9 +52,7 @@ pub(crate) fn repo_counts(repos: &[RepoInfo]) -> (usize, usize) {
     (main, repos.len() - main)
 }
 
-pub(crate) fn count_label(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
-}
+pub(crate) use ui::fmt::count as count_label;
 
 /// Unix seconds as local "Nov 4, 2026, 3:05 PM".
 pub fn when(t: i64) -> String {

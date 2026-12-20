@@ -12,7 +12,6 @@ use detached_core::types::{
     Content, Job, MergeRequest, MrState, Pipeline, PipelineStatus, RepoInfo, Side, Stage,
 };
 use gpui_kit::base::{TestSupportExt, TestTextExt};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EntityId, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
@@ -540,13 +539,7 @@ impl CouncilState {
                                             .test_support()
                                             .min_w_0()
                                             .truncate()
-                                            .tooltip(move |w, cx| {
-                                                let tip = title_tip.clone();
-                                                Tooltip::element(move |_, _| {
-                                                    tip.clone().test_text(tip.clone())
-                                                })
-                                                .build(w, cx)
-                                            })
+                                            .tooltip(ui::tooltip::for_text(title_tip))
                                             .text_size(text::title())
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(t.fg)
@@ -1053,7 +1046,7 @@ impl CiState {
                 self.ensure_jobs(repo, &p, cx);
                 let stages = self.stages_for(repo, pid, cx);
                 let repo_name = Workspace::get(cx).name_of(repo).to_string();
-                let short_sha = p.sha.get(..8).unwrap_or(&p.sha).to_string();
+                let short_sha = ui::fmt::short_sha(&p.sha, 8).to_owned();
                 let job_row = |stage_name: &str, inline_stage: bool, job: Job| {
                     let doc = Doc::Job {
                         repo: repo.to_owned(),
@@ -1081,11 +1074,7 @@ impl CiState {
                         .test_support()
                         .role(Role::Button)
                         .aria_label(tip.clone())
-                        .tooltip(move |w, cx| {
-                            let tip = tip.clone();
-                            Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
-                                .build(w, cx)
-                        })
+                        .tooltip(ui::tooltip::for_text(tip))
                         .h(room_size::row())
                         .gap(space::SM)
                         .on_hint_click(move |_, window, cx| {
@@ -1687,13 +1676,7 @@ impl ProcessesState {
                                             .test_support()
                                             .min_w_0()
                                             .truncate()
-                                            .tooltip(move |w, cx| {
-                                                let tip = name_tip.clone();
-                                                Tooltip::element(move |_, _| {
-                                                    tip.clone().test_text(tip.clone())
-                                                })
-                                                .build(w, cx)
-                                            })
+                                            .tooltip(ui::tooltip::for_text(name_tip))
                                             .text_size(text::title())
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(t.fg)
@@ -1806,13 +1789,7 @@ impl ProcessesState {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .tooltip(move |w, cx| {
-                                        let tip = path_tip.clone();
-                                        Tooltip::element(move |_, _| {
-                                            tip.clone().test_text(tip.clone())
-                                        })
-                                        .build(w, cx)
-                                    })
+                                    .tooltip(ui::tooltip::for_text(path_tip))
                                     .font_family(mono(cx))
                                     .text_size(text::title())
                                     .font_weight(FontWeight::SEMIBOLD)

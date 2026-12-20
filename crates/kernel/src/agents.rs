@@ -14,7 +14,6 @@ use detached_core::update::Progress;
 use gpui::{App, AppContext, Context, Entity, Global, Task};
 use serde::{Deserialize, Serialize};
 
-use crate::activity::Activity;
 use crate::blocking;
 use crate::calls::{Call, HostedPty, Reply, Scope, ScopeId, WriteOutcome, invalid, written};
 use crate::pty::Ptys;
@@ -682,9 +681,7 @@ pub fn set_council(cx: &App, start: CouncilStart) -> Task<bool> {
         || false,
         async move |cx| {
             let Err(e) = saved.await else { return true };
-            let say = |cx: &mut App| {
-                Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx))
-            };
+            let say = |cx: &mut App| crate::activity::say(e.to_string(), true, cx);
             cx.update(say);
             false
         },

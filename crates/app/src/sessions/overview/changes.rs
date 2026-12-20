@@ -4,8 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use detached_core::sessions::ComparisonBase;
 use detached_core::types::{FileChange, InProgress, RepoInfo, RepoStatus, WorkingLineCounts};
-use gpui_kit::base::{TestSupportExt, TestTextExt};
-use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
@@ -256,7 +255,7 @@ impl WorkingChanges {
             None => status
                 .head
                 .as_deref()
-                .map(|sha| format!("Detached at {}", sha.get(..8).unwrap_or(sha))),
+                .map(|sha| format!("Detached at {}", ui::fmt::short_sha(sha, 8))),
             _ => None,
         }
     }
@@ -390,9 +389,9 @@ impl WorkingChanges {
                     )))
                     .test_support()
                     .aria_label(format!(
-                        "{added} {}, {deleted} {}",
-                        plural(added, "addition", "additions"),
-                        plural(deleted, "deletion", "deletions"),
+                        "{}, {}",
+                        ui::fmt::count(added, "addition", "additions"),
+                        ui::fmt::count(deleted, "deletion", "deletions"),
                     ))
                     .flex()
                     .flex_none()
@@ -433,12 +432,6 @@ impl WorkingChanges {
                 let branch = Self::repo_branch(st, shared);
                 self.state_line(0, st, &branch, cx)
             });
-            let tip_el = |tip: SharedString| {
-                move |w: &mut Window, cx: &mut App| {
-                    let tip = tip.clone();
-                    Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(w, cx)
-                }
-            };
             let base_tip: SharedString = base.clone().into();
             let bar = div()
                 .id("room.changes.bar")
@@ -475,7 +468,7 @@ impl WorkingChanges {
                                 .truncate()
                                 .text_size(text::small())
                                 .text_color(t.muted)
-                                .tooltip(tip_el(path_tip.clone()))
+                                .tooltip(ui::tooltip::for_text(path_tip.clone()))
                                 .child(repo_name),
                         )
                         .child(
@@ -489,7 +482,7 @@ impl WorkingChanges {
                                 .text_size(text::small())
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(t.fg)
-                                .tooltip(tip_el(path_tip.clone()))
+                                .tooltip(ui::tooltip::for_text(path_tip.clone()))
                                 .child(name),
                         )
                         .when(!dir.is_empty(), |d| {
@@ -504,7 +497,7 @@ impl WorkingChanges {
                                     .truncate()
                                     .text_size(text::label())
                                     .text_color(t.muted)
-                                    .tooltip(tip_el(path_tip.clone()))
+                                    .tooltip(ui::tooltip::for_text(path_tip.clone()))
                                     .child(dir),
                             )
                         })
@@ -522,7 +515,7 @@ impl WorkingChanges {
                                 .font_family(mono(cx))
                                 .text_size(text::label())
                                 .text_color(t.muted)
-                                .tooltip(tip_el(base_tip))
+                                .tooltip(ui::tooltip::for_text(base_tip))
                                 .child(base),
                         )
                         .children(stats),
@@ -720,8 +713,4 @@ fn diff_doc(repo: &str, change: &FileChange, left: &Side) -> DiffDoc {
         left: left.clone(),
         right: Side::Worktree,
     }
-}
-
-fn plural(n: usize, one: &'static str, many: &'static str) -> &'static str {
-    if n == 1 { one } else { many }
 }

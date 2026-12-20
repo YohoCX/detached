@@ -1188,7 +1188,7 @@ fn the_stats_page_shows_dispositions(cx: &mut TestAppContext) {
         "0 deferred",
         "0 open",
         "0 set aside",
-        "1.5 M tokens per fix",
+        "1.5M tokens per fix",
         "1 confirmed by verify and then dismissed",
     ]
     .into_iter()
@@ -3442,7 +3442,7 @@ fn live_participants_render_as_one_line_rows_hiding_empty_tokens_with_tooltip_de
     );
     let tip = description(&mut app, ("council.participant.live", 0usize));
     assert!(
-        tip.contains("4.2 K") && tip.contains("Reading watch.rs"),
+        tip.contains("4.2k") && tip.contains("Reading watch.rs"),
         "{tip}"
     );
 }

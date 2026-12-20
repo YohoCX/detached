@@ -173,12 +173,12 @@ fn report_result(
     match result {
         Ok(()) => {
             if let Some(message) = success {
-                Activity::global(cx).update(cx, |a, cx| a.say(message, false, cx));
+                kernel::activity::say(message, false, cx);
             }
             true
         }
         Err(e) => {
-            Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx));
+            kernel::activity::say(e.to_string(), true, cx);
             false
         }
     }
@@ -396,7 +396,7 @@ fn stop_agent(scope: &ScopeId, entry: &str, cx: &App) {
     let done = scope.stop_agent(cx, entry.into());
     kernel::spawn(cx, async move |cx| {
         if let Err(error) = done.await {
-            cx.update(|cx| chat::say(error, cx));
+            cx.update(|cx| kernel::activity::say(error.to_string(), true, cx));
         }
     })
     .detach();

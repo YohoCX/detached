@@ -48,7 +48,7 @@ fn level_signal(level: Level) -> (Signal, &'static str) {
 
 fn copy_event(text: String, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(text));
-    Activity::global(cx).update(cx, |a, cx| a.say("Copied event", false, cx));
+    kernel::activity::say("Copied event", false, cx);
 }
 
 fn event_detail_screen(level: Level, body: String) -> Screen {

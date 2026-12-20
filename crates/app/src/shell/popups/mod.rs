@@ -60,13 +60,11 @@ pub(super) fn can_peek(window: &Window, cx: &App) -> bool {
 /// currently shown file/diff.
 pub(crate) fn peek_toggle(window: &mut Window, cx: &mut App) {
     if !can_peek(window, cx) {
-        kernel::activity::Activity::global(cx).update(cx, |activity, cx| {
-            activity.say(
-                "Select a mission on Overview or open a file or diff to preview it",
-                false,
-                cx,
-            );
-        });
+        kernel::activity::say(
+            "Select a mission on Overview or open a file or diff to preview it",
+            false,
+            cx,
+        );
         return;
     }
     if let Some(active) = crate::shell::overlay_active(window, cx)

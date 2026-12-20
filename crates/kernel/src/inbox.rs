@@ -20,7 +20,6 @@ pub use detached_core::inbox::{Group, Inbox, Message};
 use gpui::{App, AsyncApp, Entity, Task};
 use serde::{Deserialize, Serialize};
 
-use crate::activity::Activity;
 use crate::blocking;
 use crate::calls::ScopeId;
 use crate::forge;
@@ -99,7 +98,7 @@ pub enum MessageAction {
 }
 
 fn problem(cx: &mut App, why: &str) {
-    Activity::global(cx).update(cx, |a, cx| a.say(why, true, cx));
+    crate::activity::say(why, true, cx);
 }
 
 impl Messages {

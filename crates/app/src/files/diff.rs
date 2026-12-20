@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use detached_core::git::patch::FilePatch;
 use detached_core::types::{Content, DiffSide as PatchSide, FileDiff};
-use gpui_kit::base::{TestSupportExt, TestTextExt};
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::diff::{
     Diff, DiffAnnotation, DiffEvent, DiffFile, DiffGutterMarker, DiffHunkSeparator,
     DiffLinePosition, DiffMode, DiffState,
@@ -488,10 +488,7 @@ impl DiffView {
                 .whitespace_nowrap()
                 .text_size(text::label())
                 .text_color(t.muted)
-                .tooltip(move |w, cx| {
-                    let tip = tip.clone();
-                    Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(w, cx)
-                })
+                .tooltip(ui::tooltip::for_text(tip))
                 .child(short)
                 .into_any_element()
         } else {
@@ -902,7 +899,7 @@ fn side_name(s: &Side) -> String {
         Side::Rev { rev }
             if rev.len() == 40 && rev.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
         {
-            rev[..10].into()
+            ui::fmt::short_sha(rev, 10).into()
         }
         Side::Rev { rev } => rev.clone(),
     }
@@ -916,7 +913,7 @@ pub(super) fn describe(c: &Content) -> String {
         }
         Content::Missing => "No file here".into(),
         Content::Submodule { commit } => {
-            format!("Submodule at {}", commit.get(..10).unwrap_or(commit))
+            format!("Submodule at {}", ui::fmt::short_sha(commit, 10))
         }
         _ => "Text".into(),
     }

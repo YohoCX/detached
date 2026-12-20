@@ -9,7 +9,7 @@ use detached_core::tracker::{
     Issue, StatusCategory, TrackerSource, Transition, branch_name, issue_brief,
 };
 use gpui_kit::{App, AppContext, ClipboardItem, Global, Hsla, Window};
-use kernel::activity::{Activity, Level, Notice};
+use kernel::activity::{Level, Notice};
 use kernel::calls::{BranchEdit, BranchResult, JiraEdit, Scope};
 use kernel::invalidate;
 use kernel::workspace::Workspace;
@@ -182,7 +182,7 @@ pub(crate) fn open_in_browser(url: String, cx: &mut App) {
 
 pub(crate) fn copy_issue_key(key: String, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(key.clone()));
-    Activity::global(cx).update(cx, |a, cx| a.say(format!("Copied {key}"), false, cx));
+    kernel::activity::say(format!("Copied {key}"), false, cx);
 }
 
 pub(crate) fn transition_target(source: Option<&TrackerSource>, tr: &Transition) -> String {
@@ -213,21 +213,19 @@ pub(crate) fn apply_transition(
     );
     kernel::spawn(cx, async move |cx| {
         let result = done.await;
-        cx.update(|cx| {
-            Activity::global(cx).update(cx, |a, cx| match result {
-                Ok(()) => a.say(format!("Moved {key} to {transition_name}"), false, cx),
-                Err(e) => {
-                    a.notify(
-                        Notice {
-                            level: Level::Error,
-                            title: format!("Could not move {key}"),
-                            body: Some(e.to_string()),
-                            ..Notice::default()
-                        },
-                        cx,
-                    );
-                }
-            });
+        cx.update(|cx| match result {
+            Ok(()) => kernel::activity::say(format!("Moved {key} to {transition_name}"), false, cx),
+            Err(e) => {
+                kernel::activity::notify(
+                    Notice {
+                        level: Level::Error,
+                        title: format!("Could not move {key}"),
+                        body: Some(e.to_string()),
+                        ..Notice::default()
+                    },
+                    cx,
+                );
+            }
         });
     })
     .detach();
@@ -255,12 +253,12 @@ pub(crate) fn create_branch_for_issue(issue: Issue, window: &mut Window, cx: &mu
                 let result = done.await;
                 cx.update(|cx| {
                     invalidate::status_in(cx, &scope_id, &repo).detach();
-                    Activity::global(cx).update(cx, |a, cx| match result {
+                    match result {
                         Ok(BranchResult::Created(_)) | Ok(_) => {
-                            a.say(format!("Created branch {branch}"), false, cx)
+                            kernel::activity::say(format!("Created branch {branch}"), false, cx);
                         }
                         Err(e) => {
-                            a.notify(
+                            kernel::activity::notify(
                                 Notice {
                                     level: Level::Error,
                                     title: format!("Could not create branch {branch}"),
@@ -270,7 +268,7 @@ pub(crate) fn create_branch_for_issue(issue: Issue, window: &mut Window, cx: &mu
                                 cx,
                             );
                         }
-                    });
+                    }
                 });
             })
             .detach();
@@ -292,9 +290,7 @@ pub(crate) fn ask_agent_for_issue(issue: Issue, window: &mut Window, cx: &mut Ap
     let brief = issue_brief(&issue);
     let w = Workspace::get(cx);
     if w.session_repos().is_empty() {
-        Activity::global(cx).update(cx, |a, cx| {
-            a.say("Select a repository to chat about", false, cx)
-        });
+        kernel::activity::say("Select a repository to chat about", false, cx);
         return;
     }
     if w.session_id() != MAIN

@@ -16,7 +16,6 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
     relative,
 };
-use kernel::activity::Activity;
 use kernel::blocking;
 use kernel::settings::Settings;
 use ui::key_hints::HintClick;
@@ -221,15 +220,13 @@ impl UsageView {
             let write_path = path.clone();
             let done = cx.update(|cx| blocking::run(cx, move || std::fs::write(&write_path, csv)));
             let result = done.await;
-            cx.update(|cx| {
-                Activity::global(cx).update(cx, |a, cx| match result {
-                    Ok(()) => a.say(
-                        format!("Exported usage CSV to {}", path.display()),
-                        false,
-                        cx,
-                    ),
-                    Err(e) => a.say(format!("Could not export CSV: {e}"), true, cx),
-                });
+            cx.update(|cx| match result {
+                Ok(()) => kernel::activity::say(
+                    format!("Exported usage CSV to {}", path.display()),
+                    false,
+                    cx,
+                ),
+                Err(e) => kernel::activity::say(format!("Could not export CSV: {e}"), true, cx),
             });
         })
         .detach();
@@ -237,15 +234,11 @@ impl UsageView {
 
     fn open_session(&self, row: &SessionRow, window: &mut Window, cx: &mut App) {
         let Some(provider) = PROVIDERS.iter().find(|p| p.id == row.provider).copied() else {
-            Activity::global(cx).update(cx, |a, cx| {
-                a.say(format!("Unknown provider {}", row.provider), true, cx);
-            });
+            kernel::activity::say(format!("Unknown provider {}", row.provider), true, cx);
             return;
         };
         let Some(cwd) = row.cwd.clone().filter(|s| !s.is_empty()) else {
-            Activity::global(cx).update(cx, |a, cx| {
-                a.say("This session has no directory to reopen.", false, cx);
-            });
+            kernel::activity::say("This session has no directory to reopen.", false, cx);
             return;
         };
         if self.in_overlay {

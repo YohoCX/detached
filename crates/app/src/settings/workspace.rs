@@ -8,7 +8,6 @@ use gpui_kit::{
     AnyView, App, AppContext, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Render, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
-use kernel::activity::Activity;
 use kernel::calls::{Machine, WorkspaceEdit};
 use kernel::settings::Settings;
 use kernel::sharing::{SharingEdit, TrustEdit, TrustTarget};
@@ -52,7 +51,7 @@ impl Page {
             _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 if let Err(e) = result {
-                    Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx));
+                    kernel::activity::say(e.to_string(), true, cx);
                 }
                 cx.notify();
             });

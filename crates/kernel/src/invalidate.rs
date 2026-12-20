@@ -903,7 +903,7 @@ fn watch_notice(body: String, cx: &mut App) {
         body: Some(body),
         ..Notice::default()
     };
-    Activity::global(cx).update(cx, |a, cx| a.notify(notice, cx));
+    crate::activity::notify(notice, cx);
 }
 
 #[cfg(test)]

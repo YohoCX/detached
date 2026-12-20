@@ -479,7 +479,7 @@ impl Page {
         }
         for b in p.branches.iter().filter(|b| b.repo == *repo) {
             let (repo, branch) = (b.repo.clone(), b.branch.clone());
-            let at = format!("Trusted by you at {}", &b.head[..b.head.len().min(8)]);
+            let at = format!("Trusted by you at {}", ui::fmt::short_sha(&b.head, 8));
             rows.push(
                 item(format!("Branch {}", b.branch), Some(at.into()), cx)
                     .child(state("trusted", Tone::Good, cx))

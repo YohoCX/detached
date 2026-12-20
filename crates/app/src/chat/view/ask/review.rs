@@ -47,9 +47,11 @@ impl ChatView {
         let branch = Repo::get_in(cx, chat.scope(), &chat.repo)
             .and_then(Repo::status)
             .and_then(|s| {
-                s.branch
-                    .clone()
-                    .or_else(|| s.head.as_deref().map(|h| h.chars().take(7).collect()))
+                s.branch.clone().or_else(|| {
+                    s.head
+                        .as_deref()
+                        .map(|h| ui::fmt::short_sha(h, 7).to_string())
+                })
             });
         let checkout = match branch {
             Some(branch) => format!("{checkout} ({branch})"),
@@ -184,7 +186,7 @@ impl ChatView {
         if let Some(run) = run.filter(|s| chat.read(cx).sessions.contains(s)) {
             crate::chat::answer(&run, id.into(), answer, cx);
         } else {
-            crate::chat::say("The ask is no longer waiting.", cx);
+            kernel::activity::say("The ask is no longer waiting.", true, cx);
         }
     }
 

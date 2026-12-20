@@ -608,7 +608,7 @@ impl Form {
         let estimate = self
             .estimate(cx)
             .map_or("No estimate: no earlier run of this mode".into(), |e| {
-                format!("About {} tokens, from earlier runs", tokens(e))
+                format!("About {} tokens, from earlier runs", ui::fmt::tokens(e))
             });
         let ready = !self.busy
             && self.budget_of(cx).is_ok()
@@ -768,14 +768,6 @@ fn budget(s: &str) -> Result<Option<u64>, String> {
         .ok_or("Budget: a number of tokens, like 500000, 50k or 1.5m".into())
 }
 
-pub fn tokens(n: u64) -> String {
-    match n {
-        1_000_000.. => format!("{:.1} M", n as f64 / 1e6),
-        1000.. => format!("{:.1} K", n as f64 / 1e3),
-        n => n.to_string(),
-    }
-}
-
 pub(crate) fn stage_counts(p: &Council, s: Stage) -> (usize, usize) {
     let (done, all) = p.state.reported(s);
     let queued = p.live.iter().filter(|l| l.stage == s).count();
@@ -832,9 +824,13 @@ fn status_summary(p: &Council, cx: &App) -> String {
     }
 }
 
-/// "Review `feature/x`: verify 3/7, 2.1 M".
+/// "Review `feature/x`: verify 3/7, 2.1M".
 pub fn line(p: &Council, cx: &App) -> String {
-    format!("{}, {}", status_summary(p, cx), tokens(p.tokens(cx)))
+    format!(
+        "{}, {}",
+        status_summary(p, cx),
+        ui::fmt::tokens(p.tokens(cx))
+    )
 }
 
 /// A live run's stage rail with Cancel, its limits, and Resume or how it ended.
@@ -955,7 +951,7 @@ pub(super) fn participants(council: &Entity<Council>, cx: &App) -> AnyElement {
         let label = format!(
             "{} · {model} · {state} · {raised} found · {} · attempt {}",
             l.name,
-            self::tokens(tokens),
+            ui::fmt::tokens(tokens),
             l.attempt
         );
         let activity = recorded
@@ -963,9 +959,9 @@ pub(super) fn participants(council: &Entity<Council>, cx: &App) -> AnyElement {
             .filter(|a| !a.is_empty());
         let detail = activity.clone().or_else(|| match (raised, tokens) {
             (0, 0) => None,
-            (0, n) => Some(self::tokens(n)),
+            (0, n) => Some(ui::fmt::tokens(n)),
             (r, 0) => Some(format!("{r} found")),
-            (r, n) => Some(format!("{r} found · {}", self::tokens(n))),
+            (r, n) => Some(format!("{r} found · {}", ui::fmt::tokens(n))),
         });
         let tip = SharedString::from(match &activity {
             Some(a) => format!("{label}\n{a}"),
@@ -1190,7 +1186,7 @@ pub fn status(cx: &App) -> Vec<AnyElement> {
             };
             let summary = status_summary(p, cx);
             let warn = p.offline.is_some() || p.state.paused.is_some() || remote_stale(p, cx);
-            let count = tokens(p.tokens(cx));
+            let count = ui::fmt::tokens(p.tokens(cx));
             let label = SharedString::from(format!("{summary}, {count}"));
             let tip = label.clone();
             let cancel = council.clone();
@@ -1248,10 +1244,7 @@ pub use live::ticking;
 pub(super) fn report(t: Task<detached_core::error::Result<()>>, cx: &mut App) {
     kernel::spawn(cx, async move |cx| {
         if let Err(e) = t.await {
-            cx.update(|cx| {
-                let a = kernel::activity::Activity::global(cx);
-                a.update(cx, |a, cx| a.say(e.to_string(), true, cx));
-            });
+            cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
         }
     })
     .detach();

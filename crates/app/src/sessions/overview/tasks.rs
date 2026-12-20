@@ -156,7 +156,7 @@ impl TaskList {
             async move |cx| match done.await {
                 Ok(()) => true,
                 Err(e) => {
-                    cx.update(|cx| chat::say(e, cx));
+                    cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
                     false
                 }
             },

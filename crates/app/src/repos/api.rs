@@ -30,12 +30,12 @@ pub(crate) fn checkout_in(
 ) -> Task<()> {
     let from = branch_before(cx, scope.id(), repo);
     let (name, rev) = match &target {
-        CheckoutTarget::Rev { sha } => (sha.get(..10).unwrap_or(sha).to_string(), true),
+        CheckoutTarget::Rev { sha } => (ui::fmt::short_sha(sha, 10).to_string(), true),
         CheckoutTarget::Local { name } | CheckoutTarget::Remote { name, .. } => {
             (name.clone(), false)
         }
     };
-    super::say(format!("Checking out {name}…"), false, cx);
+    kernel::activity::say(format!("Checking out {name}…"), false, cx);
     let repo = repo.to_string();
     let done = scope.edit_branch(cx, repo.clone(), BranchEdit::Checkout(target));
     let scope = scope.id().clone();
@@ -147,7 +147,7 @@ fn checkout_notice(repo: &str, name: &str, r: CheckoutResult) -> (Notice, Option
                 body: Some(format!(
                     "{}\nStash kept: {stash_message} ({}){}",
                     error_summary(&error),
-                    stash.get(..10).unwrap_or(&stash),
+                    ui::fmt::short_sha(&stash, 10),
                     if conflicts.is_empty() {
                         ""
                     } else {

@@ -7,8 +7,6 @@ use std::sync::{LazyLock, Mutex};
 
 use gpui_kit::{App, Global, Window};
 
-use kernel::activity::Activity;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
     Navigate,
@@ -396,8 +394,7 @@ pub fn run(window: &mut Window, cx: &mut App, id: &str) -> bool {
 pub fn dispatch(window: &mut Window, cx: &mut App, id: &str) {
     if !run(window, cx, id) {
         let title = find(id).map_or(id, |a| a.title);
-        let text = format!("{title} is not available yet");
-        Activity::global(cx).update(cx, |a, cx| a.say(text, false, cx));
+        kernel::activity::say(format!("{title} is not available yet"), false, cx);
     }
 }
 

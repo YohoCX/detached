@@ -122,11 +122,7 @@ fn show(
     )
     .fixed()
     .watch(&view);
-    if crate::shell::overlay_active(window, cx).is_some() {
-        crate::shell::replace_overlay(layer, window, cx);
-    } else {
-        crate::shell::open_overlay(layer, window, cx);
-    }
+    crate::window::show_overlay(layer, window, cx);
 }
 
 const FIELDS: [&str; 4] = [

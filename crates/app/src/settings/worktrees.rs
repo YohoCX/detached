@@ -9,7 +9,6 @@ use gpui_kit::{
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
     div, prelude::FluentBuilder,
 };
-use kernel::activity::Activity;
 use kernel::calls::{ScopeId, WorktreeEdit, WorktreeRecipe, WriteOutcome};
 use kernel::repo::Repo;
 use kernel::resource::{self, Interest, On, Policy};
@@ -117,7 +116,7 @@ impl Page {
                 let same = this.target == Some((id, repo));
                 match result {
                     WriteOutcome::Confirmed(said) => {
-                        Activity::global(cx).update(cx, |a, cx| a.say(said, false, cx));
+                        kernel::activity::say(said, false, cx);
                     }
                     WriteOutcome::Refused(e) if same && !matches!(e, Error::Cancelled) => {
                         this.error = Some((label, e.to_string()));

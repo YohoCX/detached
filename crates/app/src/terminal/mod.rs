@@ -50,7 +50,6 @@ fn track_plugin(session: &Entity<Session>, cx: &mut App) {
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, DocKind};
 use crate::keymap;
-use kernel::activity::Activity;
 use kernel::calls::{HostedPty, Machine, Scope, ScopeId, WriteOutcome};
 use kernel::doc::Doc;
 use kernel::pty::Ptys;
@@ -90,8 +89,7 @@ impl Terminals {
         let session = match Session::open(cwd, cx) {
             Ok(session) => session,
             Err(e) => {
-                let e = format!("Cannot start the shell: {e}");
-                Activity::global(cx).update(cx, |a, cx| a.say(e, true, cx));
+                kernel::activity::say(format!("Cannot start the shell: {e}"), true, cx);
                 return None;
             }
         };
@@ -217,9 +215,7 @@ fn open_hosted_at(
         if let Err(error) = result
             && !matches!(error, Error::Cancelled)
         {
-            cx.update(|cx| {
-                Activity::global(cx).update(cx, |a, cx| a.say(error.to_string(), true, cx));
-            });
+            cx.update(|cx| kernel::activity::say(error.to_string(), true, cx));
         }
     })
     .detach();
@@ -321,9 +317,7 @@ pub(crate) fn local_shell_folder(
                 .map(|folder| (folder, "home folder"))
         });
     let Some((folder, source)) = folder else {
-        Activity::global(cx).update(cx, |a, cx| {
-            a.say("No available local terminal folder", true, cx)
-        });
+        kernel::activity::say("No available local terminal folder", true, cx);
         return None;
     };
     let reason = match (preferred, remote) {
@@ -331,13 +325,11 @@ pub(crate) fn local_shell_folder(
         (None, true) => "The selected workspace is remote".into(),
         (None, false) => "No checkout is selected".into(),
     };
-    Activity::global(cx).update(cx, |a, cx| {
-        a.say(
-            format!("{reason}. Terminal will use the {source} {folder}."),
-            false,
-            cx,
-        )
-    });
+    kernel::activity::say(
+        format!("{reason}. Terminal will use the {source} {folder}."),
+        false,
+        cx,
+    );
     Some(folder)
 }
 

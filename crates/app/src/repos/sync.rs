@@ -46,13 +46,14 @@ async fn pool<T, R, F: Future<Output = R>>(
 
 /// A fetch's result is None.
 fn describe(r: Option<&PullResult>) -> String {
-    let short = |sha: &str| sha.get(..7).unwrap_or(sha).to_string();
     match r {
         None => "Fetched".into(),
         Some(PullResult::UpToDate) => "Up to date".into(),
-        Some(PullResult::FastForwarded { from, to }) => {
-            format!("Fast-forwarded {}..{}", short(from), short(to))
-        }
+        Some(PullResult::FastForwarded { from, to }) => format!(
+            "Fast-forwarded {}..{}",
+            ui::fmt::short_sha(from, 7),
+            ui::fmt::short_sha(to, 7)
+        ),
         Some(PullResult::Diverged { ahead, behind }) => {
             format!("Diverged (↑{ahead} ↓{behind}), not updated")
         }
@@ -147,7 +148,7 @@ fn sync(scope: Scope, kind: Kind, repo: String, expected: Option<RepoStatus>, cx
         cx.update(|cx| {
             show_outcome(scope.id(), &repo, &o, cx);
             if o.ok {
-                super::say(format!("{name}: {}", o.text), false, cx);
+                kernel::activity::say(format!("{name}: {}", o.text), false, cx);
             } else {
                 let operation = match kind {
                     Kind::Fetch => "Fetch",
@@ -240,7 +241,7 @@ fn sync_batch(
             let n = results.len();
             let said = format!("{verb} {} of {n} repositories", n - failed.len());
             if failed.is_empty() {
-                super::say(said, false, cx);
+                kernel::activity::say(said, false, cx);
                 return;
             }
             let w = Workspace::get(cx);
@@ -282,7 +283,9 @@ pub(super) fn prune_in(scope: Scope, repo: String, cx: &mut App) {
     kernel::spawn(cx, async move |cx| {
         let pruned = done.await;
         cx.update(|cx| match pruned {
-            Ok(_) => super::say(format!("{name}: pruned stale remote branches"), false, cx),
+            Ok(_) => {
+                kernel::activity::say(format!("{name}: pruned stale remote branches"), false, cx)
+            }
             Err(e) => failure("Prune", &name, e.to_string(), cx),
         });
     })
@@ -316,7 +319,7 @@ pub fn prune_repos(cx: &mut App) {
             let n = results.len();
             let said = format!("Pruned {} of {n} repositories", n - failed.len());
             if failed.is_empty() {
-                super::say(said, false, cx);
+                kernel::activity::say(said, false, cx);
                 return;
             }
             let w = Workspace::get(cx);

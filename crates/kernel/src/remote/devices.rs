@@ -644,7 +644,7 @@ async fn knock_on_host(
             expire(cx, code.to_owned(), deadline);
             publish(cx, change, None);
             if let Err(error) = synced {
-                Activity::global(cx).update(cx, |a, cx| a.say(error.to_string(), true, cx));
+                crate::activity::say(error.to_string(), true, cx);
             }
         });
         let _ = send.send(Ok(()));

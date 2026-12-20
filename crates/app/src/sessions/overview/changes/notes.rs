@@ -1,15 +1,13 @@
 use std::rc::Rc;
 
 use detached_core::types::DiffSide as PatchSide;
-use gpui_kit::base::{TestSupportExt, TestTextExt};
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, AppContext, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     WeakEntity, Window, div,
 };
-use kernel::activity::Activity;
 use kernel::diff_notes::{Anchor, Note};
 use kernel::workspace::Workspace;
 
@@ -193,9 +191,7 @@ impl WorkingChanges {
             ui::overlay::close(window, cx);
             chat::show_chat(&chat, cx);
         } else {
-            Activity::global(cx).update(cx, |a, cx| {
-                a.say("This chat could not take the Diff Notes", true, cx)
-            });
+            kernel::activity::say("This chat could not take the Diff Notes", true, cx);
         }
     }
 
@@ -388,11 +384,7 @@ impl WorkingChanges {
                         .aria_label(label)
                         .aria_description(toggle_tip.clone())
                         .aria_expanded(self.notes_open)
-                        .tooltip(move |w, cx| {
-                            let tip = toggle_tip.clone();
-                            Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
-                                .build(w, cx)
-                        })
+                        .tooltip(ui::tooltip::for_text(toggle_tip))
                         .on_hint_click(cx.listener(|this, _, _, cx| {
                             this.notes_open = !this.notes_open;
                             cx.notify();
@@ -410,11 +402,7 @@ impl WorkingChanges {
                         .font_family(mono(cx))
                         .text_size(text::label())
                         .text_color(theme(cx).muted)
-                        .tooltip(move |w, cx| {
-                            let tip = place_tip.clone();
-                            Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
-                                .build(w, cx)
-                        })
+                        .tooltip(ui::tooltip::for_text(place_tip))
                         .child(place),
                 )
                 .child(
@@ -556,11 +544,7 @@ impl NoteCard {
                             .gap(space::XS)
                             .text_size(text::label())
                             .text_color(t.muted)
-                            .tooltip(move |w, cx| {
-                                let tip = tip.clone();
-                                Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
-                                    .build(w, cx)
-                            })
+                            .tooltip(ui::tooltip::for_text(tip))
                             .child(ui::signal_dot(Signal::Wait, cx))
                             .child(
                                 div()

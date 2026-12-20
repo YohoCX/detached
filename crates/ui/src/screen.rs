@@ -8,7 +8,6 @@ use gpui_kit::component::input::{
     Enter as InputEnter, InputEvent, InputState, MoveDown as InputMoveDown,
     MoveLeft as InputMoveLeft, MoveRight as InputMoveRight, MoveUp as InputMoveUp,
 };
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight,
     Global, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, Keystroke, ParentElement,
@@ -1203,15 +1202,7 @@ impl Render for ScreenView {
                             .when_some(row.detail.clone(), |el, d| el.aria_description(d))
                             .when_some(
                                 row.signal.and_then(|_| row.signal_label.clone()),
-                                |el, tip| {
-                                    el.tooltip(move |window, cx| {
-                                        let tip = tip.clone();
-                                        Tooltip::element(move |_, _| {
-                                            tip.clone().test_text(tip.clone())
-                                        })
-                                        .build(window, cx)
-                                    })
-                                },
+                                |el, tip| el.tooltip(super::tooltip::for_text(tip)),
                             )
                             .aria_selected(sel)
                             .h(row_h)

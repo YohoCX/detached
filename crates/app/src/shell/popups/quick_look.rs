@@ -86,7 +86,7 @@ impl QuickLookItem {
                 sha,
                 subject,
                 ..
-            } => format!("{repo_name} · {} — {subject}", short_sha(sha)),
+            } => format!("{repo_name} · {} — {subject}", ui::fmt::short_sha(sha, 7)),
             Self::Loose { name, .. } => name.clone(),
             Self::Note { title, .. } => title.clone(),
         }
@@ -408,9 +408,11 @@ impl QuickLook {
         match &self.loaded {
             Loaded::Loading => "Loading…".into(),
             Loaded::Diff(_) => "Diff".into(),
-            Loaded::Code { lang, bytes, .. } => format!("{lang} · {}", human_bytes(*bytes)),
+            Loaded::Code { lang, bytes, .. } => {
+                format!("{lang} · {}", ui::fmt::human_bytes(*bytes))
+            }
             Loaded::Markdown { bytes, .. } => {
-                format!("Markdown · rendered · {}", human_bytes(*bytes))
+                format!("Markdown · rendered · {}", ui::fmt::human_bytes(*bytes))
             }
             Loaded::Image { ext, .. } => format!("Image · {}", ext.to_ascii_uppercase()),
             Loaded::Commit(preview) => {
@@ -447,7 +449,7 @@ impl QuickLook {
                     .font_family(mono(cx))
                     .text_size(text::label())
                     .text_color(t.muted)
-                    .child(short_sha(sha).to_string())
+                    .child(ui::fmt::short_sha(sha, 7).to_string())
                     .into_any_element(),
             ),
             _ => item
@@ -635,10 +637,11 @@ impl Render for QuickLook {
                     _ => String::new(),
                 };
                 let scope = self.scope.id();
+                let sha = ui::fmt::short_sha(&details.sha, 7);
                 div()
                     .id("ql.commit")
                     .test_support()
-                    .aria_label(format!("{} {first_line}", short_sha(&details.sha)))
+                    .aria_label(format!("{sha} {first_line}"))
                     .flex()
                     .flex_col()
                     .flex_1()
@@ -669,10 +672,8 @@ impl Render for QuickLook {
                                     .text_size(text::label())
                                     .text_color(t.muted)
                                     .child(format!(
-                                        "{} · {} <{}> · {when}",
-                                        short_sha(&details.sha),
-                                        details.author,
-                                        details.author_email
+                                        "{sha} · {} <{}> · {when}",
+                                        details.author, details.author_email
                                     )),
                             ),
                     )
@@ -933,15 +934,15 @@ fn load_file(scope: &Scope, cx: &App, source: FileSource) -> Task<RawLoaded> {
                 Ok(FileData::Content(Content::TooLarge { size })) => {
                     RawLoaded::Placeholder(format!(
                         "File too large to preview ({}).",
-                        human_bytes(size as usize)
+                        ui::fmt::human_bytes(size as usize)
                     ))
                 }
                 Ok(FileData::Content(Content::Missing)) => {
                     RawLoaded::Placeholder("File is no longer present.".into())
                 }
-                Ok(FileData::Content(Content::Submodule { commit })) => {
-                    RawLoaded::Placeholder(format!("Submodule at {}", short_sha(&commit)))
-                }
+                Ok(FileData::Content(Content::Submodule { commit })) => RawLoaded::Placeholder(
+                    format!("Submodule at {}", ui::fmt::short_sha(&commit, 7)),
+                ),
                 Err(e) => RawLoaded::Placeholder(e.to_string()),
             }
         },
@@ -953,19 +954,5 @@ fn image_ext(path: &str) -> Option<&str> {
     match ext.to_ascii_lowercase().as_str() {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "svg" | "ico" | "bmp" => Some(ext),
         _ => None,
-    }
-}
-
-fn short_sha(sha: &str) -> &str {
-    &sha[..sha.len().min(7)]
-}
-
-fn human_bytes(n: usize) -> String {
-    if n < 1024 {
-        format!("{n} B")
-    } else if n < 1024 * 1024 {
-        format!("{:.1} KB", n as f64 / 1024.0)
-    } else {
-        format!("{:.1} MB", n as f64 / (1024.0 * 1024.0))
     }
 }

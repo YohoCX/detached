@@ -11,7 +11,7 @@ use std::str::Chars;
 use detached_core::git::files::TreeSettings;
 use detached_core::sessions::MemberState;
 use detached_core::types::{FileChange, FileEntry};
-use gpui_kit::base::{TestSupportExt, TestTextExt};
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
@@ -1252,11 +1252,7 @@ impl Tree {
                     .role(Role::TreeItem)
                     .aria_label(label.clone())
                     .aria_expanded(open)
-                    .tooltip(move |w, cx| {
-                        let tip = tip.clone();
-                        Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
-                            .build(w, cx)
-                    })
+                    .tooltip(ui::tooltip::for_text(tip))
                     .test_support()
                     .w_full()
                     .min_w_0()

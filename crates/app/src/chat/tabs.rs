@@ -14,7 +14,7 @@ use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 use ui::{self, Icon, theme};
 
-use super::open::{fresh_session_chat, say, tab_session};
+use super::open::{fresh_session_chat, tab_session};
 use super::{session, view};
 use crate::dock::{self, DocKind};
 use crate::util::first_line;
@@ -268,7 +268,7 @@ pub(crate) fn attach_external_doc(
     };
     match view {
         Some(view) => view.update(cx, |v, cx| v.attach_part(part, window, cx)),
-        None => say("Open a repository or session chat first", cx),
+        None => kernel::activity::say("Open a repository or session chat first", true, cx),
     }
 }
 

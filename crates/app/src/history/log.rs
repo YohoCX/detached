@@ -83,9 +83,7 @@ fn file_history(window: &mut Window, cx: &mut App) {
         Some(Doc::File(l)) => (l.repo.clone(), l.path.clone()),
         Some(Doc::Diff(d)) => (d.repo.clone(), d.path.clone()),
         _ => {
-            return Activity::global(cx).update(cx, |a, cx| {
-                a.say("Open a file to show its history", false, cx)
-            });
+            return kernel::activity::say("Open a file to show its history", false, cx);
         }
     };
     super::open_file_history(repo, path, window, cx);
@@ -123,10 +121,6 @@ fn head(cx: &App, scope: &ScopeId, repo: &str) -> Head {
     Repo::get_in(cx, scope, repo)?
         .status()
         .map(|st| (st.head.clone(), st.branch.clone(), st.behind))
-}
-
-fn say(cx: &mut App, text: impl Into<String>, error: bool) {
-    Activity::global(cx).update(cx, |a, cx| a.say(text, error, cx));
 }
 
 struct NewBranch {
@@ -589,7 +583,7 @@ impl Log {
             self.choose(i, Pick::One, false, cx);
         }
         let sha = sha.to_string();
-        let short: String = sha.chars().take(8).collect();
+        let short = ui::fmt::short_sha(&sha, 8).to_owned();
         let scope = self.scope.id().clone();
         let log = cx.weak_entity();
         let item = move |f: Item| {
@@ -621,7 +615,7 @@ impl Log {
 
     fn copy(&mut self, _: &str, sha: &str, _: &mut Window, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(sha.into()));
-        say(cx, format!("Copied {sha}"), false);
+        kernel::activity::say(format!("Copied {sha}"), false, cx);
     }
 
     fn new_branch(&mut self, _: &str, sha: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -665,8 +659,10 @@ impl Log {
             let url = url.await;
             cx.update(|cx| match url {
                 Ok(Some(url)) => cx.open_url(&url),
-                Ok(None) => say(cx, "No web page is known for this repository", true),
-                Err(e) => say(cx, e.to_string(), true),
+                Ok(None) => {
+                    kernel::activity::say("No web page is known for this repository", true, cx)
+                }
+                Err(e) => kernel::activity::say(e.to_string(), true, cx),
             })
         })
         .detach();
@@ -701,7 +697,7 @@ impl Log {
             });
             cx.update(|cx| match made {
                 Ok(checkout) => {
-                    say(cx, format!("Created branch {name}"), false);
+                    kernel::activity::say(format!("Created branch {name}"), false, cx);
                     if let Some(result) = checkout {
                         repos::finish_checkout(
                             cx,
@@ -746,7 +742,7 @@ impl Log {
 
     fn bar(&self, b: &NewBranch, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
-        let short = b.sha[..10].to_string();
+        let short = ui::fmt::short_sha(&b.sha, 10).to_string();
         let blank = self.name.read(cx).value().trim().is_empty();
         div()
             .id("log.newBar")
@@ -1007,19 +1003,6 @@ fn field<E: Styled + Sizable>(e: E, cx: &App) -> E {
         .text_size(text::small())
 }
 
-/// `1234567` as "1,234,567".
-fn thousands(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
-
 impl Render for Log {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
@@ -1028,7 +1011,7 @@ impl Render for Log {
         }
         let status = match self.loading {
             true => "Loading…".to_string(),
-            false => format!("{} commits", thousands(self.rows.len())),
+            false => format!("{} commits", ui::fmt::thousands(self.rows.len())),
         };
         let repo_picker = self
             .own
@@ -1289,16 +1272,5 @@ impl Render for Log {
             .children(branch)
             .child(div().flex().flex_1().min_h_0().child(body).children(side))
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn separates_thousands() {
-        let n = [0, 999, 1_000, 1_234, 100_000, 1_234_567].map(thousands);
-        assert_eq!(n, ["0", "999", "1,000", "1,234", "100,000", "1,234,567"]);
     }
 }

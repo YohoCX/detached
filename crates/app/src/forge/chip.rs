@@ -19,7 +19,7 @@ use super::action_notice;
 use super::mr::show_mr;
 use crate::actions::{self, Group, Registration};
 use crate::dock;
-use kernel::activity::{Activity, Notice, ToastAction, ToastSignal};
+use kernel::activity::{Notice, ToastAction, ToastSignal};
 use kernel::calls::{ForgeRead, ForgeView, JiraEdit, Scope};
 use kernel::forge;
 use kernel::repo::Repo;
@@ -191,7 +191,7 @@ impl MrChip {
         }
         let Some(repo) = repo else {
             let text = "Create Merge Request needs a branch with an upstream";
-            return Activity::global(cx).update(cx, |a, cx| a.say(text, false, cx));
+            return kernel::activity::say(text, false, cx);
         };
         if self.form.is_none()
             && self.repo.as_deref() == Some(repo.as_str())
@@ -226,7 +226,7 @@ impl MrChip {
                 f.error = Some(text.into());
                 cx.notify();
             } else {
-                Activity::global(cx).update(cx, |a, cx| a.say(text, false, cx));
+                kernel::activity::say(text, false, cx);
             }
             return;
         }
@@ -259,7 +259,7 @@ impl MrChip {
                             f.error = Some(hint);
                             cx.notify();
                         } else {
-                            Activity::global(cx).update(cx, |a, cx| a.say(hint, false, cx));
+                            kernel::activity::say(hint, false, cx);
                         }
                     }
                     Err(e) => {
@@ -267,7 +267,7 @@ impl MrChip {
                             f.error = Some(e.to_string());
                             cx.notify();
                         } else {
-                            Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx));
+                            kernel::activity::say(e.to_string(), true, cx);
                         }
                     }
                 }
@@ -391,21 +391,19 @@ impl MrChip {
                         );
                     }
                     let number = super::mr::number(mr);
-                    Activity::global(cx).update(cx, |a, cx| {
-                        a.notify(
-                            Notice {
-                                title: format!("Merge request {number} created"),
-                                body: Some(mr.title.clone()),
-                                signal: Some(ToastSignal::Ready),
-                                action: Some((
-                                    format!("Open {number}"),
-                                    ToastAction::Url(mr.web_url.clone()),
-                                )),
-                                ..Notice::default()
-                            },
-                            cx,
-                        )
-                    });
+                    kernel::activity::notify(
+                        Notice {
+                            title: format!("Merge request {number} created"),
+                            body: Some(mr.title.clone()),
+                            signal: Some(ToastSignal::Ready),
+                            action: Some((
+                                format!("Open {number}"),
+                                ToastAction::Url(mr.web_url.clone()),
+                            )),
+                            ..Notice::default()
+                        },
+                        cx,
+                    );
                 }
                 Err(_) => action_notice(
                     &done,

@@ -20,7 +20,7 @@ use gpui::{App, Global};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::activity::{Activity, Level, Notice, ToastAction, ToastSignal};
+use crate::activity::{Level, Notice, ToastAction, ToastSignal};
 use crate::blocking;
 use crate::calls::{ForgeView, ScopeId};
 use crate::forge::Listed;
@@ -384,13 +384,11 @@ async fn run_matches(
         if let Err(e) = logged {
             let plugin_id = plugin.manifest.id.clone();
             cx.update(|cx| {
-                Activity::global(cx).update(cx, |a, cx| {
-                    a.say(
-                        format!("Could not write {plugin_id} hook log: {e}"),
-                        true,
-                        cx,
-                    )
-                });
+                crate::activity::say(
+                    format!("Could not write {plugin_id} hook log: {e}"),
+                    true,
+                    cx,
+                );
             });
         }
         cx.update(|cx| match &plugin.scope {
@@ -484,19 +482,17 @@ fn route_notice(n: HookNotice, cx: &mut App) {
         .url
         .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
         .map(|u| ("Open".into(), ToastAction::Url(u)));
-    Activity::global(cx).update(cx, |a, cx| {
-        a.notify(
-            Notice {
-                level,
-                signal,
-                title: n.title,
-                body: n.body.filter(|b| !b.is_empty()),
-                action,
-                ..Notice::default()
-            },
-            cx,
-        );
-    });
+    crate::activity::notify(
+        Notice {
+            level,
+            signal,
+            title: n.title,
+            body: n.body.filter(|b| !b.is_empty()),
+            action,
+            ..Notice::default()
+        },
+        cx,
+    );
 }
 
 fn route_inbox(
@@ -524,13 +520,11 @@ fn route_inbox(
     crate::spawn(cx, async move |cx| {
         if let Err(e) = done.await {
             cx.update(|cx| {
-                Activity::global(cx).update(cx, |a, cx| {
-                    a.say(
-                        format!("Plugin {plugin_id} inbox delivery failed: {e}"),
-                        true,
-                        cx,
-                    )
-                });
+                crate::activity::say(
+                    format!("Plugin {plugin_id} inbox delivery failed: {e}"),
+                    true,
+                    cx,
+                );
             });
         }
     })
@@ -1214,6 +1208,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::activity::Activity;
     use crate::inbox::{CAP, Messages, Wake};
     use crate::resource::Interest;
     use crate::{forge, wait_until};

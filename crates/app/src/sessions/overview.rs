@@ -88,9 +88,7 @@ pub(crate) fn open_workers(
     let target = session.unwrap_or_else(|| w.session_id().to_owned());
     let tab_only = w.sessions().iter().any(|s| s.id == target && s.tab_only());
     if target == MAIN || tab_only {
-        Activity::global(cx).update(cx, |a, cx| {
-            a.say("Open a session to view the workers board", false, cx)
-        });
+        kernel::activity::say("Open a session to view the workers board", false, cx);
         return;
     }
     let scope = w.scope().id().clone();
@@ -326,13 +324,14 @@ impl Overview {
                             }
                             Ok((_, PromptState::Unconfirmed)) => {
                                 named.quick_prompt = None;
-                                chat::say("The host could not confirm prompt delivery", cx);
+                                let msg = "The host could not confirm prompt delivery";
+                                kernel::activity::say(msg, true, cx);
                             }
                             Ok(_) => {
                                 named.quick_prompt = None;
-                                chat::say("The host returned the prompt", cx);
+                                kernel::activity::say("The host returned the prompt", true, cx);
                             }
-                            Err(e) => chat::say(e, cx),
+                            Err(e) => kernel::activity::say(e.to_string(), true, cx),
                         }
                         cx.notify();
                     }

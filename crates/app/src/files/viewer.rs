@@ -3,8 +3,7 @@
 use std::path::PathBuf;
 
 use detached_core::drafts::Draft;
-use gpui_kit::base::{ObservedElement, TestSupportExt, TestTextExt};
-use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Div, Entity, FontWeight, Global,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, Stateful,
@@ -175,12 +174,6 @@ pub(super) fn header(
     } else {
         format!("{repo} / {path}").into()
     };
-    let tip = |text: SharedString| {
-        move |window: &mut Window, cx: &mut App| {
-            let t = text.clone();
-            Tooltip::element(move |_, _| t.clone().test_text(t.clone())).build(window, cx)
-        }
-    };
     let sep = || div().flex_none().text_color(t.muted).child("/");
     let muted = |id: &'static str, s: SharedString, hint: SharedString| {
         div()
@@ -194,7 +187,7 @@ pub(super) fn header(
             })
             .truncate()
             .text_color(t.muted)
-            .tooltip(tip(hint))
+            .tooltip(ui::tooltip::for_text(hint))
             .test_support()
             .child(s)
     };
@@ -236,7 +229,7 @@ pub(super) fn header(
                         .min_w_0()
                         .truncate()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .tooltip(tip(name_tip))
+                        .tooltip(ui::tooltip::for_text(name_tip))
                         .test_support()
                         .child(name),
                 )

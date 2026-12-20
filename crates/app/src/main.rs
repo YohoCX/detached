@@ -157,13 +157,11 @@ fn main() {
         #[cfg(target_os = "linux")]
         match terminal_broker {
             Ok(Some(ptys)) => cx.set_global(ptys),
-            Err(problem) => kernel::activity::Activity::global(cx).update(cx, |a, cx| {
-                a.say(
-                    format!("Persistent terminal setup failed: {problem}"),
-                    true,
-                    cx,
-                );
-            }),
+            Err(problem) => kernel::activity::say(
+                format!("Persistent terminal setup failed: {problem}"),
+                true,
+                cx,
+            ),
             Ok(None) => {}
         }
         if let Some(problem) = ui_problem {

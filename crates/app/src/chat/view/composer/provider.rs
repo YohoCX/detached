@@ -13,7 +13,6 @@ use ui::theme::chat as size;
 use ui::{self, DrawnMenu, Icon, radius, theme};
 
 use super::super::ChatView;
-use super::tooltip;
 
 impl ChatView {
     pub(super) fn provider(
@@ -50,7 +49,7 @@ impl ChatView {
                     None => a.plan.clone(),
                 });
                 d.aria_label(SharedString::from(a.plan.clone()))
-                    .tooltip(move |window, cx| tooltip(tip.clone(), window, cx))
+                    .tooltip(ui::tooltip::for_text(tip))
             })
             .child(name);
         if chat.is_mirror() {

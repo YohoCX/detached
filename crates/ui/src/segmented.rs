@@ -1,7 +1,6 @@
 use std::rc::Rc;
 
 use gpui_kit::base::{TestSupportExt, TestTextExt};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     Animation, AnimationExt, App, BoxShadow, Div, ElementId, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Role, SharedString, Stateful,
@@ -55,8 +54,7 @@ fn tipped(
     b.role(Role::Button)
         .aria_label(title)
         .tooltip(move |window, cx| {
-            let tip = tip(window, cx);
-            Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
+            super::tooltip::text_box(tip(window, cx))
                 .mt(segment::TIP_RISE)
                 .build(window, cx)
         })

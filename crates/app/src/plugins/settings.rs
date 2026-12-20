@@ -25,6 +25,7 @@ use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 
+use ui::fmt::short_sha;
 use ui::key_hints::HintClick;
 use ui::page::{
     Opt, Pick, button, card, error, heading, item, item_actions, labeled, layout, muted, primary,
@@ -90,10 +91,6 @@ struct TestResult {
     plugin_id: String,
     plugin_name: String,
     tools: Vec<ToolInfo>,
-}
-
-fn short(s: &str) -> &str {
-    s.char_indices().nth(7).map_or(s, |(i, _)| &s[..i])
 }
 
 struct GitForm {
@@ -698,7 +695,7 @@ impl Page {
                     Ok(()) => {
                         page.secrets = None;
                         page.tested = None;
-                        super::say("Plugin secrets saved.".into(), false, cx);
+                        kernel::activity::say("Plugin secrets saved.", false, cx);
                     }
                     Err(e) => page.error = Some(e.to_string()),
                 }
@@ -991,9 +988,9 @@ impl Page {
                 let mut summary = format!(
                     "Update available: {} ({}) → {} ({})",
                     upd.current_rev,
-                    short(&upd.current_commit),
+                    short_sha(&upd.current_commit, 7),
                     upd.next_rev,
-                    short(&upd.next_commit),
+                    short_sha(&upd.next_commit, 7),
                 );
                 if upd.diff.old_version != upd.diff.new_version {
                     summary.push_str(&format!(
@@ -1739,7 +1736,7 @@ impl Page {
                             });
                             kernel::spawn(cx, async move |cx| {
                                 if let Err(e) = task.await {
-                                    cx.update(|cx| super::say(e.to_string(), true, cx));
+                                    cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
                                 }
                             })
                             .detach();
@@ -1750,7 +1747,7 @@ impl Page {
             }
             let mut block = div().flex().flex_col().min_w_0().child(row);
             if let Some(git) = &p.git {
-                let mut src = format!("{} · {} ({})", git.url, git.rev, short(&git.commit));
+                let mut src = format!("{} · {} ({})", git.url, git.rev, short_sha(&git.commit, 7));
                 if let Some(sub) = &git.subdir {
                     src.push_str(&format!(" · {sub}"));
                 }
@@ -2025,18 +2022,5 @@ impl gpui_kit::Render for Page {
                     .or(self.list.read(cx).error.as_ref())
                     .map(|e| error("plugins.error", e.clone(), cx)),
             )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::short;
-
-    #[test]
-    fn short_slices_on_char_boundaries() {
-        assert_eq!(short("abcdef0123456789"), "abcdef0");
-        assert_eq!(short("abc"), "abc");
-        assert_eq!(short("abcdefé0"), "abcdefé");
-        assert_eq!(short("éééééééé"), "ééééééé");
     }
 }

@@ -12,10 +12,6 @@ use super::Overview;
 use ui::key_hints::HintClick;
 use ui::{self, space, text, theme, tree};
 
-fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
-}
-
 fn toggle(
     id: impl Into<ElementId>,
     label: String,
@@ -53,8 +49,8 @@ pub(super) fn block(
     let sessions = overlaps.iter().map(|o| &o.session).collect::<BTreeSet<_>>();
     let summary = format!(
         "Overlapping changes · {} with {}",
-        plural(files, "file", "files"),
-        plural(sessions.len(), "session", "sessions")
+        ui::fmt::count(files, "file", "files"),
+        ui::fmt::count(sessions.len(), "session", "sessions")
     );
     let w = Workspace::get(cx);
     let rows = overlaps.iter().enumerate().map(|(i, o)| {
@@ -64,7 +60,7 @@ pub(super) fn block(
             "{} · {} · {}",
             w.name_of(&o.repo),
             o.session,
-            plural(o.paths.len(), "file", "files")
+            ui::fmt::count(o.paths.len(), "file", "files")
         );
         div()
             .flex()

@@ -12,13 +12,13 @@ use kernel::inbox::{MessageAction, Messages};
 use kernel::session::{SendMode, State};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
+use ui::fmt::tokens;
 use ui::key_hints::HintClick;
 use ui::theme::chat as size;
 use ui::{self, DrawnMenu, Icon, space, text, theme};
 
 use super::super::ChatView;
-use super::super::format::{model_label, tokens};
-use super::tooltip;
+use super::super::format::model_label;
 
 impl ChatView {
     /// One row under the text: provider (before turn 1), Model, Effort, Permissions, More, compact context,
@@ -277,7 +277,7 @@ impl ChatView {
                 .test_support()
                 .aria_label(full)
                 .aria_description(tip.clone())
-                .tooltip(move |window, cx| tooltip(tip.clone(), window, cx))
+                .tooltip(ui::tooltip::for_text(tip))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -335,7 +335,7 @@ impl ChatView {
                     .id(("chat.usage.part", i))
                     .test_support()
                     .aria_label(tip.clone())
-                    .tooltip(move |window, cx| tooltip(tip.clone(), window, cx))
+                    .tooltip(ui::tooltip::for_text(tip))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -397,7 +397,7 @@ impl ChatView {
                 .test_support()
                 .aria_label(SharedString::from(aria))
                 .aria_description(tip.clone())
-                .tooltip(move |window, cx| tooltip(tip.clone(), window, cx))
+                .tooltip(ui::tooltip::for_text(tip))
                 .min_w_0()
                 .w_full()
                 .truncate()
@@ -674,7 +674,7 @@ fn picker(
         .role(Role::Button)
         .aria_label(title)
         .aria_description(SharedString::from(value))
-        .tooltip(move |window, cx| tooltip(hover.clone(), window, cx))
+        .tooltip(ui::tooltip::for_text(hover))
         .h(size::control())
         .px(size::CONTROL_PAD)
         .whitespace_nowrap()

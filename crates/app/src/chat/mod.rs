@@ -174,7 +174,7 @@ fn notification_response(r: gpui_kit::SystemNotificationResponse, cx: &mut App) 
         let result = shown.await;
         cx.update(|cx| {
             if let Err(err) = result {
-                say(err, cx);
+                kernel::activity::say(err.to_string(), true, cx);
                 return;
             }
             let chat = match host {

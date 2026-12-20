@@ -1038,9 +1038,7 @@ fn trigger_schedule(key: &ScheduleKey, cx: &mut App) -> bool {
             }
             match result {
                 Ok(Some(notice)) => {
-                    Activity::global(cx).update(cx, |a, cx| {
-                        a.notify(plugin_notice(notice, &label), cx);
-                    });
+                    crate::activity::notify(plugin_notice(notice, &label), cx);
                 }
                 Ok(None) | Err(Error::Cancelled) => {}
                 Err(error) => {

@@ -4,7 +4,6 @@ use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     Role, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
-use kernel::activity::Activity;
 use kernel::calls::{ChatAction, Scope as HostScope, WriteOutcome};
 use kernel::chat::Chat;
 use kernel::session::PromptState;
@@ -12,7 +11,7 @@ use ui::{self, space, text, theme};
 
 use super::ChatView;
 use crate::chat::state::{Attached, Draft};
-use crate::chat::{connected, route, say};
+use crate::chat::{connected, route};
 
 struct Delivery {
     receipt: String,
@@ -207,7 +206,7 @@ impl ChatView {
         ) {
             Ok(Some(prompt)) => prompt,
             Ok(None) => return,
-            Err(note) => return Activity::global(cx).update(cx, |a, cx| a.say(note, false, cx)),
+            Err(note) => return kernel::activity::say(note, false, cx),
         };
         if !chat.is_mirror() {
             if self.session.update(cx, |s, cx| s.send(prompt, cx)) {
@@ -319,7 +318,11 @@ impl ChatView {
                             }
                             Ok(_) => {}
                             Err(reason) => {
-                                say(format!("Could not check delivery: {reason}"), cx);
+                                kernel::activity::say(
+                                    format!("Could not check delivery: {reason}"),
+                                    true,
+                                    cx,
+                                );
                             }
                         }
                     });
@@ -327,7 +330,7 @@ impl ChatView {
                 .detach();
             }
             Ok(None) => {}
-            Err(note) => Activity::global(cx).update(cx, |a, cx| a.say(note, false, cx)),
+            Err(note) => kernel::activity::say(note, false, cx),
         }
     }
 

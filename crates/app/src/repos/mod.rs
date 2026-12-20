@@ -31,7 +31,6 @@ use crate::dock::{self, AppSpec};
 use crate::settings;
 use crate::shell::{self, TopBar};
 use branches::Intent;
-use kernel::activity::Activity;
 use kernel::calls::{Scope, ScopeId, WorkspaceEdit};
 use kernel::remote::Remote;
 use kernel::workspace::Workspace;
@@ -368,7 +367,7 @@ fn add_folders(read_only: bool, window: &mut Window, cx: &mut App) {
         let mut scope = scope;
         let paths = match picked.await {
             Ok(Ok(Some(paths))) => paths,
-            Ok(Err(e)) => return cx.update(|cx| say(e.to_string(), true, cx)),
+            Ok(Err(e)) => return cx.update(|cx| kernel::activity::say(e.to_string(), true, cx)),
             _ => return,
         };
         for path in paths {
@@ -382,7 +381,7 @@ fn add_folders(read_only: bool, window: &mut Window, cx: &mut App) {
             match done.await {
                 Ok(Some(id)) => scope = Scope::local(id),
                 Ok(None) => {}
-                Err(error) => cx.update(|cx| say(error.to_string(), true, cx)),
+                Err(error) => cx.update(|cx| kernel::activity::say(error.to_string(), true, cx)),
             }
         }
     })
@@ -400,7 +399,7 @@ pub(crate) fn workspace_then(
         let result = done.await;
         cx.update(|cx| match result {
             Ok(id) => then(id, cx),
-            Err(error) => say(error.to_string(), true, cx),
+            Err(error) => kernel::activity::say(error.to_string(), true, cx),
         });
     })
 }
@@ -432,10 +431,6 @@ fn select_workspace(scope: &Scope, workspace: String, cx: &mut App) {
         workspace,
     };
     places::switch_only(target, cx);
-}
-
-fn say(text: String, error: bool, cx: &mut App) {
-    Activity::global(cx).update(cx, |a, cx| a.say(text, error, cx));
 }
 
 fn feedback_name<'a>(workspace: &'a Workspace, scope: &ScopeId, repo: &'a str) -> &'a str {

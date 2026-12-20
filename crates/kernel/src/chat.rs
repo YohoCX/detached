@@ -24,7 +24,6 @@ use gpui::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::activity::Activity;
 use crate::blocking;
 use crate::calls::ScopeId;
 use crate::session::{self, Answer, End, Item, PromptState, Session, State as Run, Submission};
@@ -435,16 +434,14 @@ impl Chat {
                 return false;
             }
             if !provider_config(cx).shows(self.provider) {
-                Activity::global(cx).update(cx, |a, cx| {
-                    a.say(
-                        format!(
-                            "{} is disabled. Select an enabled provider to send this message.",
-                            self.provider.name
-                        ),
-                        false,
-                        cx,
-                    )
-                });
+                crate::activity::say(
+                    format!(
+                        "{} is disabled. Select an enabled provider to send this message.",
+                        self.provider.name
+                    ),
+                    false,
+                    cx,
+                );
                 return false;
             }
         }
@@ -515,9 +512,7 @@ impl Chat {
         crate::spawn(cx, async move |cx| {
             if let Err(e) = write.await {
                 cx.update(|cx| {
-                    Activity::global(cx).update(cx, |a, cx| {
-                        a.say(format!("Could not save chat attachment: {e}"), true, cx)
-                    });
+                    crate::activity::say(format!("Could not save chat attachment: {e}"), true, cx);
                 });
             }
         })
@@ -753,9 +748,7 @@ impl Chat {
             cx.notify();
         } else if !self.gone_notified {
             self.gone_notified = true;
-            Activity::global(cx).update(cx, |a, cx| {
-                a.say("Folder is gone; cannot start a chat there.", false, cx)
-            });
+            crate::activity::say("Folder is gone; cannot start a chat there.", false, cx);
             cx.notify();
         }
         true
@@ -1483,9 +1476,7 @@ fn update_index(
             let (all, real_cwds) = match result {
                 Ok(pair) => pair,
                 Err(e) => {
-                    Activity::global(cx).update(cx, |a, cx| {
-                        a.say(format!("Could not save the chat's place: {e}"), true, cx)
-                    });
+                    crate::activity::say(format!("Could not save the chat's place: {e}"), true, cx);
                     return;
                 }
             };
@@ -1866,7 +1857,7 @@ pub fn can_start(cx: &mut App) -> bool {
     } else {
         "Agent settings are loading"
     };
-    Activity::global(cx).update(cx, |a, cx| a.say(message, false, cx));
+    crate::activity::say(message, false, cx);
     false
 }
 

@@ -6,7 +6,6 @@ use detached_core::sessions::tasks::{self, Edit, Item, Task as Entry};
 use detached_core::state::AppState;
 use gpui::{App, Entity, Task};
 
-use crate::activity::Activity;
 use crate::calls::{Scope, ScopeId};
 use crate::resource::{self, On, Policy, Resource};
 use crate::workspace::Workspace;
@@ -156,9 +155,7 @@ fn logged(
             Ok(tasks) => Some(tasks),
             Err(e) => {
                 cx.update(|cx| {
-                    Activity::global(cx).update(cx, |a, cx| {
-                        a.say(format!("Could not update the task list. {e}"), true, cx)
-                    })
+                    crate::activity::say(format!("Could not update the task list. {e}"), true, cx)
                 });
                 None
             }

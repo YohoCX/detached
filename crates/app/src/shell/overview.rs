@@ -1,10 +1,9 @@
 use std::collections::HashMap;
 
 use detached_core::backend::Question;
-use gpui_kit::base::{TestSupportExt, TestTextExt};
-use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, AnyView, App, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    AnyElement, App, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder,
 };
@@ -81,7 +80,7 @@ pub(super) fn render(
         .text_color(t.muted)
         .hover(|s| s.bg(t.card_hover).text_color(t.fg))
         .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
-        .tooltip(tip("Find a session, chat, tab, or !123…"))
+        .tooltip(ui::tooltip::for_text("Find a session, chat, tab, or !123…"))
         .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "session.switch"))
         .child(Icon::Search.size(control::ICON))
         .child("Jump…")
@@ -114,7 +113,7 @@ pub(super) fn render(
                         .text_size(text::page())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.fg)
-                        .tooltip(tip(heading.clone()))
+                        .tooltip(ui::tooltip::for_text(heading.clone()))
                         .child(heading),
                 )
                 .when_some(summary, |row, summary| {
@@ -127,7 +126,7 @@ pub(super) fn render(
                             .truncate()
                             .text_size(text::small())
                             .text_color(t.muted)
-                            .tooltip(tip(summary.clone()))
+                            .tooltip(ui::tooltip::for_text(summary.clone()))
                             .child(summary),
                     )
                 }),
@@ -929,12 +928,4 @@ fn mission_card(
                 }),
         )
         .into_any_element()
-}
-
-fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
-    let text = text.into();
-    move |w, cx| {
-        let text = text.clone();
-        Tooltip::element(move |_, _| text.clone().test_text(text.clone())).build(w, cx)
-    }
 }
