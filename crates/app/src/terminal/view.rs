@@ -2,12 +2,12 @@
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, Bounds, Context, Element, ElementId, ElementInputHandler, Font, FontFallbacks, FontStyle,
-    FontWeight, GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement,
-    LayoutId, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
-    Pixels, Point, Render, Rgba, Role, ScrollEvent, StatefulInteractiveElement, StrikethroughStyle,
-    Styled, StyledText, TextRun, UnderlineStyle, Window, accesskit, canvas, div, font,
-    prelude::FluentBuilder, px, rgb, size, transparent_black,
+    AnyElement, App, Bounds, Context, Element, ElementId, ElementInputHandler, Font, FontFallbacks,
+    FontStyle, FontWeight, GlobalElementId, Hsla, InspectorElementId, InteractiveElement,
+    IntoElement, LayoutId, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, Rgba, Role, ScrollEvent, StatefulInteractiveElement,
+    StrikethroughStyle, Styled, StyledText, TextRun, UnderlineStyle, Window, accesskit, canvas,
+    div, font, prelude::FluentBuilder, px, rgb, size, transparent_black,
 };
 use kernel::calls::Machine;
 use kernel::remote::LinkState;
@@ -15,6 +15,7 @@ use kernel::remote::LinkState;
 use ui::key_hints::HintClick;
 
 use super::ghostty::{Cell, Gesture, Rgb, Term};
+use super::links;
 use super::session::{Grid, Session};
 use ui::theme::{Theme, mono};
 use ui::{radius, space, text, theme};
@@ -41,15 +42,34 @@ impl Render for Session {
             line,
         );
         let theme = theme(cx);
-        let (rows, cursor) = rows(
+        let (rows, cursor, detected) = screen_data(
             &mut super::lock(&self.term),
             self.focus.is_focused(window),
             &theme,
         );
+        self.links = detected;
+        if let Some(hovered) = &self.hovered_link
+            && !self.links.contains(hovered)
+        {
+            self.hovered_link = None;
+        }
+        let row_count = rows.len();
+        let link_overlays = links::render_overlays(
+            &self.links,
+            self.hovered_link.as_ref(),
+            cell,
+            line,
+            theme.fg,
+        );
+        let hover_plate = self
+            .hovered_link
+            .as_ref()
+            .map(|link| links::render_hover_plate(link, row_count, cx));
         let row_labels = row_labels(&rows, window.is_a11y_active() || cx.is_test());
         let accessible = row_labels.as_ref().map(|labels| labels.join("\n"));
         let mut row_labels = row_labels.map(Vec::into_iter);
-        let host = self.host_link(cx);
+        let host_bar = self.host_bar(&theme, cx);
+        let host_status = self.host_status_overlay(&theme);
         let cwd = self.cwd.display().to_string();
         let title = format!("Terminal started in {cwd}. Copy folder path.");
         let path = ui::titled(
@@ -111,50 +131,11 @@ impl Render for Session {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
+            .on_hover(cx.listener(Self::hover_changed))
             .on_key_up(cx.listener(Self::key_up))
             .on_scroll(cx.listener(Self::wheel))
             .child(div().flex().min_w_0().child(path))
-            .children(host.as_ref().map(|(pty, link)| {
-                let label = format!("{pty} · {link}");
-                div()
-                    .flex()
-                    .flex_none()
-                    .min_w_0()
-                    .items_center()
-                    .gap(space::MD)
-                    .pb(space::XS)
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .id("terminal.link")
-                            .test_support()
-                            .aria_label(label.clone())
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(text::label())
-                            .line_height(text::body())
-                            .text_color(theme.muted)
-                            .child(label),
-                    )
-                    .when(self.viewing_host(), |row| {
-                        row.child(
-                            div()
-                                .id("terminal.take-control")
-                                .test_support()
-                                .role(Role::Button)
-                                .aria_label("Take terminal control")
-                                .flex_none()
-                                .whitespace_nowrap()
-                                .cursor_pointer()
-                                .text_color(theme.fg)
-                                .text_size(text::label())
-                                .line_height(text::body())
-                                .child("Take terminal control")
-                                .on_hint_click(cx.listener(|s, _, _, cx| s.take_control(cx))),
-                        )
-                    })
-            }))
+            .children(host_bar)
             .child(
                 div()
                     .relative()
@@ -180,6 +161,7 @@ impl Render for Session {
                                     .child(StyledText::new(p.text).with_runs(runs))
                             }))
                     }))
+                    .children(link_overlays)
                     .when_some(
                         cursor.filter(|_| !self.ime.text.is_empty()),
                         |view, (row, col)| {
@@ -195,27 +177,8 @@ impl Render for Session {
                             )
                         },
                     )
-                    .children(self.host_status().map(|status| {
-                        let status = format!("{status} Terminal input is paused.");
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .id("terminal.host-status")
-                                    .test_support()
-                                    .aria_label(status.clone())
-                                    .px(space::LG)
-                                    .py(space::MD)
-                                    .rounded(radius::ITEM)
-                                    .bg(theme.card)
-                                    .text_color(theme.fg)
-                                    .child(status),
-                            )
-                    })),
+                    .children(hover_plate)
+                    .children(host_status),
             )
     }
 }
@@ -294,6 +257,77 @@ impl Element for AccessibleText {
 }
 
 impl Session {
+    fn host_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (pty, link) = self.host_link(cx)?;
+        let label = format!("{pty} · {link}");
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .min_w_0()
+                .items_center()
+                .gap(space::MD)
+                .pb(space::XS)
+                .overflow_hidden()
+                .child(
+                    div()
+                        .id("terminal.link")
+                        .test_support()
+                        .aria_label(label.clone())
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(text::label())
+                        .line_height(text::body())
+                        .text_color(theme.muted)
+                        .child(label),
+                )
+                .when(self.viewing_host(), |row| {
+                    row.child(
+                        div()
+                            .id("terminal.take-control")
+                            .test_support()
+                            .role(Role::Button)
+                            .aria_label("Take terminal control")
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .cursor_pointer()
+                            .text_color(theme.fg)
+                            .text_size(text::label())
+                            .line_height(text::body())
+                            .child("Take terminal control")
+                            .on_hint_click(cx.listener(|s, _, _, cx| s.take_control(cx))),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn host_status_overlay(&self, theme: &Theme) -> Option<AnyElement> {
+        let status = format!("{} Terminal input is paused.", self.host_status()?);
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .id("terminal.host-status")
+                        .test_support()
+                        .aria_label(status.clone())
+                        .px(space::LG)
+                        .py(space::MD)
+                        .rounded(radius::ITEM)
+                        .bg(theme.card)
+                        .text_color(theme.fg)
+                        .child(status),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn host_link(&self, cx: &App) -> Option<(String, String)> {
         let (scope, pty) = self.host_target()?;
         let Machine::Host(id) = &scope.id().machine else {
@@ -359,6 +393,17 @@ impl Session {
         self.write(bytes, cx);
     }
 
+    /// The link covering `pos` when `pos` lies inside the viewport and input is not paused.
+    fn link_at(&self, pos: Point<Pixels>) -> Option<links::TerminalLink> {
+        let (b, cell) = self.layout?;
+        if !b.contains(&pos) || self.host_status().is_some() {
+            return None;
+        }
+        let col = (f32::from(pos.x - b.origin.x) / f32::from(cell.width)) as usize;
+        let row = (f32::from(pos.y - b.origin.y) / f32::from(cell.height)) as usize;
+        links::at_cell(&self.links, row, col).cloned()
+    }
+
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.focus.is_focused(window) {
             window.focus(&self.focus, cx);
@@ -366,6 +411,14 @@ impl Session {
             return;
         }
         self.focus_click = None;
+        self.pressed_link = None;
+        if e.button == MouseButton::Left
+            && is_mod_click(&e.modifiers, cx)
+            && let Some(link) = self.link_at(e.position)
+        {
+            self.pressed_link = Some(link);
+            return;
+        }
         let Some(at) = self.cell_at(e.position) else {
             return;
         };
@@ -381,7 +434,15 @@ impl Session {
     }
 
     fn mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if e.pressed_button.is_some() && self.focus_click == e.pressed_button {
+        if e.pressed_button.is_none() {
+            let hovered = self.link_at(e.position);
+            if self.hovered_link != hovered {
+                self.hovered_link = hovered;
+                cx.notify();
+            }
+            return;
+        }
+        if self.focus_click == e.pressed_button || self.pressed_link.is_some() {
             return;
         }
         let (Some(pressed), Some(at)) = (e.pressed_button, self.cell_at(e.position)) else {
@@ -402,6 +463,12 @@ impl Session {
             self.focus_click = None;
             return;
         }
+        if let Some(link) = self.pressed_link.take() {
+            if e.button == MouseButton::Left && self.link_at(e.position).as_ref() == Some(&link) {
+                links::open(&link, cx);
+            }
+            return;
+        }
         if std::mem::take(&mut self.pressed) {
             self.select(Gesture::Release, e.position);
         }
@@ -409,6 +476,12 @@ impl Session {
             && self.reports(&e.modifiers)
         {
             self.report(button(e.button), at, false, &e.modifiers, cx);
+        }
+    }
+
+    fn hover_changed(&mut self, hovered: &bool, _: &mut Window, cx: &mut Context<Self>) {
+        if !*hovered && self.hovered_link.take().is_some() {
+            cx.notify();
         }
     }
 
@@ -443,10 +516,15 @@ impl Session {
             };
             self.write(key.repeat(lines.unsigned_abs() as usize).into_bytes(), cx);
         } else {
+            self.hovered_link = None;
             super::lock(&self.term).scroll(lines as isize);
             cx.notify();
         }
     }
+}
+
+fn is_mod_click(m: &Modifiers, cx: &App) -> bool {
+    m.secondary(cx) && !m.alt && !m.shift && !m.function && (m.control ^ m.platform)
 }
 
 /// A button's number in mouse reports.
@@ -537,6 +615,25 @@ fn row_labels(rows: &[Vec<Piece>], active: bool) -> Option<Vec<String>> {
             })
             .collect()
     })
+}
+
+type ScreenData = (
+    Vec<Vec<Piece>>,
+    Option<(usize, usize)>,
+    Vec<links::TerminalLink>,
+);
+
+/// The screen's rows, cursor position, and detected links (OSC 8 and visible text).
+fn screen_data(term: &mut Term, focused: bool, t: &Theme) -> ScreenData {
+    let (rows, cursor) = rows(term, focused, t);
+    let row_texts: Vec<String> = rows
+        .iter()
+        .map(|pieces| pieces.iter().map(|p| p.text.as_str()).collect())
+        .collect();
+    let meta = term.viewport_link_meta();
+    let cols = u16::try_from(term.grid().cols).unwrap_or(u16::MAX);
+    let detected = links::collect(&row_texts, meta, cols);
+    (rows, cursor, detected)
 }
 
 /// The screen's rows, wide characters at their columns.

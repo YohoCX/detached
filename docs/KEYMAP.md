@@ -155,6 +155,7 @@ scrolling or a focus change dismisses the labels.
 | `terminal.fontIncrease` | Increase font size in the focused terminal | — | 0.10.0 | V7 |
 | `terminal.fontDecrease` | Decrease font size in the focused terminal | — | 0.10.0 | V7 |
 | `terminal.fontReset` | Reset font size in the focused terminal | — | 0.10.0 | V7 |
+| `terminal.rename` | Rename the active terminal tab | — | 0.10.0 | V7 |
 
 Chords are bound in the window's context, so a focused text field or editor keeps its own binding of
 a chord: Cmd+[ and Cmd+] (outdent, indent) in an editable multi-line field, and on macOS Cmd+Shift+F

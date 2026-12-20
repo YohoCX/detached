@@ -14,6 +14,7 @@ use super::session::{Event, GRID, Grid};
 mod clipboard;
 #[cfg(test)]
 mod layout;
+mod links;
 mod pwd;
 mod shell;
 #[cfg(test)]
@@ -26,6 +27,9 @@ use shell::{PROMPT_REDRAW, PromptStep};
 pub(super) use clipboard::osc52_reply;
 #[cfg(test)]
 use clipboard::{ClipboardRead, ClipboardReadReply, ClipboardReply, ClipboardWrite, Content};
+pub(super) use links::ViewportLinkMeta;
+#[cfg(test)]
+pub(super) use links::{Osc8Link, Osc8Span};
 
 type Handle = *mut c_void;
 

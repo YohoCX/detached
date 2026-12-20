@@ -85,7 +85,7 @@ pub fn apps(cx: &App) -> Vec<AppSpec> {
 pub fn register(cx: &mut App) -> Vec<Registration> {
     register_doc(cx, "tool", ToolDocs);
     let mut all = tabs::register(cx);
-    all.extend(panes::register(cx));
+    all.extend(panes::register(cx).into_iter().chain([skin::register(cx)]));
     cx.on_window_closed(|cx, id| {
         if cx.try_global::<Layouts>().and_then(|z| z.window) == Some(id) {
             save_current(cx);

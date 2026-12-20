@@ -189,6 +189,7 @@ pub const ACTIONS: &[Action] = &[
         "Reset Terminal Font Size",
         Group::View,
     ),
+    a("terminal.rename", "Rename Terminal Tab", Group::View),
 ];
 
 pub fn find(id: &str) -> Option<&'static Action> {
