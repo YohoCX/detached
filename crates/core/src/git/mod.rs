@@ -7,6 +7,7 @@ pub mod discovery;
 pub mod files;
 pub mod graph;
 pub mod log;
+pub mod merge_tree;
 pub mod patch;
 pub mod pull;
 pub mod remotes;

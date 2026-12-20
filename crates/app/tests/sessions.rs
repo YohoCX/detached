@@ -90,27 +90,102 @@ fn overview_warns_about_overlapping_commits_in_clean_worktrees(cx: &mut TestAppC
     app.click(SharedString::from(format!("sessions.row.{id}")));
     wait_until(app, |app| {
         label(app, "overview.overlaps").as_deref()
-            == Some("Overlapping changes · 2 files with 2 sessions")
+            == Some("Merge conflicts · 2 conflicts with 2 sessions")
     });
     assert!(app.find(("overview.overlap", 0usize)).is_none());
+    assert!(app.find(("overview.mergeOrder", 0usize)).is_none());
 
     app.click("overview.overlaps");
     let mut rows: Vec<_> = (0usize..2)
         .map(|i| label(app, ("overview.overlap", i)).unwrap())
         .collect();
     rows.sort();
-    assert_eq!(rows, ["api · Docs · 1 file", "api · Review · 1 file"]);
+    assert_eq!(
+        rows,
+        ["api · Docs · 1 conflict", "api · Review · 1 conflict"]
+    );
+    assert_eq!(
+        label(app, ("overview.mergeOrder", 0usize)).as_deref(),
+        Some("Merge order: Docs → Feature → Review")
+    );
     assert!(app.find(("overview.overlapFiles", 0usize)).is_none());
 
     app.click(("overview.overlap", 0usize));
     assert_eq!(
         label(app, ("overview.overlapFiles", 0usize)).as_deref(),
-        Some("README.md")
+        Some("README.md:1")
     );
     assert!(app.find(("overview.overlapFiles", 1usize)).is_none());
 
     wait_until(app, |app| app.find("overview.start").is_some());
     app.workspace(|w, cx| w.switch_session(sessions::MAIN, cx));
+    assert!(app.find("overview.overlaps").is_none());
+}
+
+#[gpui_kit::test]
+fn overview_ignores_same_file_clean_edits_and_shows_exact_conflict_line_and_merge_order(
+    cx: &mut TestAppContext,
+) {
+    let lines = |edits: &[(usize, &str)]| {
+        let mut rows: Vec<String> = (1..=20).map(|n| format!("line {n}")).collect();
+        for &(line, value) in edits {
+            rows[line - 1] = value.into();
+        }
+        format!("{}\n", rows.join("\n"))
+    };
+    let mut alpha_id = None;
+    let mut same_id = None;
+    let app = &mut open_app_with(cx, |sb| {
+        let repo = repo(sb, "api");
+        sb.commit(&repo, "shared.txt", &lines(&[]), "base");
+        for (branch, name, edits) in [
+            ("alpha", "Alpha", [(2usize, "line 2 alpha")]),
+            ("same-file", "SameFile", [(19usize, "line 19 same")]),
+            ("conflict", "Conflict", [(2usize, "line 2 conflict")]),
+        ] {
+            let path = sb.path(&format!("api-{branch}"));
+            let checkout = path.display().to_string();
+            sb.git(&repo, &["worktree", "add", "-qb", branch, &checkout]);
+            sb.commit(&path, "shared.txt", &lines(&edits), name);
+            let set = sessions::adopt(&sb.state, &workspace(sb), name, &[checkout]).unwrap();
+            if branch == "alpha" {
+                alpha_id = Some(set.id);
+            } else if branch == "same-file" {
+                same_id = Some(set.id);
+            }
+        }
+    });
+    let alpha = alpha_id.unwrap();
+    let same = same_id.unwrap();
+    app.click(SharedString::from(format!("sessions.row.{alpha}")));
+    wait_until(app, |app| {
+        label(app, "overview.overlaps").as_deref()
+            == Some("Merge conflicts · 1 conflict with 1 session")
+    });
+    app.click("overview.overlaps");
+    assert_eq!(
+        label(app, ("overview.overlap", 0usize)).as_deref(),
+        Some("api · Conflict · 1 conflict")
+    );
+    assert!(app.find(("overview.overlap", 1usize)).is_none());
+    assert_eq!(
+        label(app, ("overview.mergeOrder", 0usize)).as_deref(),
+        Some("Merge order: SameFile → Alpha → Conflict")
+    );
+    app.click(("overview.overlap", 0usize));
+    assert_eq!(
+        label(app, ("overview.overlapFiles", 0usize)).as_deref(),
+        Some("shared.txt:2")
+    );
+
+    app.click(SharedString::from(format!("sessions.row.{same}")));
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            let res = kernel::workset::overlaps(cx, &same);
+            let r = res.read(cx);
+            !r.loading() && r.value.is_some()
+        })
+    });
     assert!(app.find("overview.overlaps").is_none());
 }
 

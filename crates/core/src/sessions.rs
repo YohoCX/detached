@@ -790,7 +790,7 @@ pub mod tasks;
 pub use candidates::candidates;
 use candidates::candidates_for;
 pub use delete::{Plan, Row, Tree, delete_checkouts, delete_preview, delete_record, older_than};
-pub use overlap::{Overlap, overlaps};
+pub use overlap::{Conflict, Overlap, overlaps, suggest_merge_order};
 pub use provision::*;
 
 #[cfg(test)]
