@@ -646,10 +646,16 @@ fn disabling_the_selected_provider_keeps_the_first_message_in_the_composer(
 
 /// A catalog whose floor for `claude` is `min`, as the last fetch stored it.
 fn floor(sb: &Sandbox, min: &str) {
-    let catalog = json!({"serial": 1, "adapters": [], "cli": [{"name": "claude", "min_cli": min}]});
-    let file = sb.state.data_dir.join("adapters/catalog.json");
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(file, catalog.to_string()).unwrap();
+    let fixture = detached_core::adapters::testutil::Fixture::new();
+    fixture.publish_cli(
+        1,
+        &[detached_core::adapters::CliRule {
+            name: CLAUDE.cli.into(),
+            min_cli: Some(min.parse().unwrap()),
+            blocked_cli: vec![],
+        }],
+    );
+    detached_core::adapters::fetch(&fixture.url(), &fixture.key, &sb.state.data_dir).unwrap();
 }
 
 #[gpui_kit::test]

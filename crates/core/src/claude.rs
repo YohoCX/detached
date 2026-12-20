@@ -31,6 +31,7 @@ mod history;
 mod probe;
 pub(crate) mod responder;
 pub(crate) mod tool;
+mod wsl;
 use history::Place;
 use tool::tool;
 #[cfg(test)]
@@ -373,20 +374,20 @@ fn start_in(
     let history = resume.map(|id| place(spec, env.clone()).read(id, false));
     let (pass, off) = skills(spec, &env);
     let plugin = plugin(core, &id, &pass)?;
-    let mut flags = flags(spec, &id, resume.is_some(), off)?;
+    let mut flags = flags_in(spec, &env, &id, resume.is_some(), off)?;
     let replay = has >= REPLAY;
     if replay {
         flags.insert(BASE.len(), "--replay-user-messages".into());
     }
     if let Some(dir) = &plugin {
-        flags.extend(["--plugin-dir".into(), mounted(spec, dir.path())]);
+        flags.extend(["--plugin-dir".into(), wsl::mounted(spec, &env, dir.path())?]);
     }
     let temp = spec.agent_temp(core, &mut env, true)?;
     if let Some(gradle) = temp
         .as_ref()
         .and_then(proc::AgentTemp::writable_gradle_home)
     {
-        flags.extend(["--add-dir".into(), mounted(spec, gradle)]);
+        flags.extend(["--add-dir".into(), wsl::mounted(spec, &env, gradle)?]);
     }
     let (program, args) = command(spec, cli, flags);
     let cwd = match spec.wsl {
@@ -589,17 +590,6 @@ fn plugin(core: &AppState, id: &str, skills: &[&Skill]) -> Result<Option<TempDir
     Ok(Some(dir))
 }
 
-/// `path` as the CLI sees it: in a distro, the Windows path under WSL's default `/mnt`.
-fn mounted(spec: &Spec, path: &Path) -> String {
-    let p = path.to_string_lossy();
-    match (&spec.wsl, p.split_once(":\\")) {
-        (Some(_), Some((drive, rest))) => {
-            format!("/mnt/{}/{}", drive.to_lowercase(), rest.replace('\\', "/"))
-        }
-        _ => p.into_owned(),
-    }
-}
-
 /// The CLI's setting sources under the kind and the repo's trust.
 fn sources(spec: &Spec) -> &'static str {
     match spec.kind {
@@ -631,7 +621,13 @@ fn start_mode(spec: &Spec) -> Result<&'static str> {
 
 /// `spec` as flags, all of them again on a resume: the CLI keeps none of them. `off` are the skills
 /// it would read itself that must not load.
-fn flags(spec: &Spec, id: &str, resume: bool, off: BTreeSet<String>) -> Result<Vec<String>> {
+fn flags_in(
+    spec: &Spec,
+    env: &[(String, OsString)],
+    id: &str,
+    resume: bool,
+    off: BTreeSet<String>,
+) -> Result<Vec<String>> {
     let mut a: Vec<String> = BASE.iter().map(|s| s.to_string()).collect();
     let mode = start_mode(spec)?;
     a.extend(
@@ -649,13 +645,13 @@ fn flags(spec: &Spec, id: &str, resume: bool, off: BTreeSet<String>) -> Result<V
     }
     if spec.trusted {
         for dir in &spec.extra_dirs {
-            a.extend(["--add-dir".into(), mounted(spec, Path::new(dir))]);
+            a.extend(["--add-dir".into(), wsl::mounted(spec, env, Path::new(dir))?]);
         }
     }
     let mut denied: Vec<String> = DENIED.iter().map(|d| d.to_string()).collect();
     if spec.kind == Kind::Chat {
         for k in &spec.knowledge {
-            let dir = mounted(spec, Path::new(&k.path));
+            let dir = wsl::mounted(spec, env, Path::new(&k.path))?;
             if k.path != spec.repo && !spec.extra_dirs.iter().any(|d| d == &k.path) {
                 a.extend(["--add-dir".into(), dir.clone()]);
             }

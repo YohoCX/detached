@@ -1,9 +1,7 @@
 //! Defined processes: a repo's definitions, a store kind, and their runs on a PTY with the login
 //! environment and their env profile, the log plain text with the profile's values redacted.
 
-use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -17,6 +15,7 @@ use crate::state::{AppState, Cancel};
 use crate::store::{self, Item, Kind, RepoStore, Scope};
 
 pub mod gate;
+mod run;
 pub mod scripts;
 
 const EXT: &str = ".toml";
@@ -165,8 +164,22 @@ pub fn save(state: &AppState, repo: &Path, def: &Definition) -> Result<()> {
 pub fn remove(state: &AppState, repo: &Path, name: &str) -> Result<()> {
     crate::knowledge::require_writable(state, repo)?;
     let store = RepoStore::open(state, repo)?;
+    let lock = state.locks.get(&store.local);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     match find(state, &store, name)? {
-        Some(item) => Ok(std::fs::remove_file(item.path)?),
+        Some(item) if !item.trusted => Err(Error::Other(format!(
+            "Accept {} on the Sharing page before removing it.",
+            item.path.display()
+        ))),
+        Some(item) => {
+            store::no_links(&item.path)?;
+            if std::fs::symlink_metadata(&item.path)?.is_dir() {
+                std::fs::remove_dir_all(&item.path)?;
+            } else {
+                std::fs::remove_file(&item.path)?;
+            }
+            store::revoke(state, &item.path.to_string_lossy())
+        }
         None => Err(Error::Other(format!("No process \"{name}\"."))),
     }
 }
@@ -214,7 +227,7 @@ pub enum Output {
 
 /// A process running on its PTY; dropped, it hangs up on it.
 pub struct Run {
-    pty: Pty,
+    pty: Arc<Mutex<Option<Pty>>>,
     stopper: Stopper,
     /// The batch file cmd reads the command from while it runs.
     #[cfg(windows)]
@@ -279,7 +292,7 @@ fn start_run(
             "@chcp 65001 >nul\r\n@cd /d \"{folder}\"\r\n@echo off\r\n{}\r\n",
             def.command
         );
-        f.write_all(text.as_bytes())?;
+        std::io::Write::write_all(&mut f, text.as_bytes())?;
         f.into_temp_path()
     };
     #[cfg(windows)]
@@ -336,87 +349,21 @@ fn start_run(
     if let Some(cancel) = cancel {
         crate::git::worktree::cancelled(cancel)?;
     }
-    let pty::Spawned {
-        pty,
-        mut reader,
-        mut writer,
-        mut child,
-    } = pty::spawn(cmd, size)?;
-    let pid = child.process_id().unwrap_or(0);
-    #[cfg(unix)]
-    if pid == 0 || pid > i32::MAX as u32 {
-        let _ = child.kill();
-        return Err(Error::Other("No process id.".into()));
-    }
-    #[cfg(windows)]
-    let job = {
-        let handle = child
-            .as_raw_handle()
-            .ok_or_else(|| Error::Other("No process".into()));
-        Arc::new(crate::proc::job::Job::new(handle?)?)
-    };
+    let spawned = pty::spawn(cmd, size)?;
     let out: Arc<dyn Fn(Output) + Send + Sync> = Arc::new(out);
-    let mut lines = Lines {
+    let lines = Lines {
         pending: vec![],
         skipping: false,
         redact: redactions(values.iter().map(|(_, v)| v.as_str())),
         ready,
     };
-    let (read, done) = mpsc::channel::<()>();
-    let sink = out.clone();
-    thread("process read", move || {
-        let mut buf = [0; 8192];
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    // ConPTY prints nothing until told its cursor, and ends once this input closes.
-                    if buf[..n].windows(4).any(|w| w == b"\x1b[6n") {
-                        _ = writer.write_all(b"\x1b[1;1R");
-                    }
-                    lines.feed(&buf[..n], &*sink)
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => break,
-            }
-        }
-        lines.flush(&*sink);
-        drop(read);
-    })?;
-    let ended = Arc::new((Mutex::new(false), Condvar::new()));
-    let flag = ended.clone();
-    #[cfg(windows)]
-    let held = job.clone();
-    thread("process wait", move || {
-        let status = child.wait();
-        // What it started outlives it in its group or job, which Stop still reaches meanwhile.
-        #[cfg(unix)]
-        // SAFETY: signal 0 only checks that the group has a process.
-        let alive = || unsafe { libc::killpg(pid as i32, 0) } == 0;
+    run::drive(
+        spawned,
+        lines,
+        out,
         #[cfg(windows)]
-        let alive = || held.active();
-        while alive() {
-            std::thread::sleep(Duration::from_millis(250));
-        }
-        // A process outside the group may hold the PTY open: the lines already in it, then the exit.
-        _ = done.recv_timeout(Duration::from_secs(1));
-        let code = status.ok().filter(|s| s.signal().is_none());
-        out(Output::Exit(code.map(|s| s.exit_code() as i32)));
-        *flag.0.lock().unwrap() = true;
-        flag.1.notify_all();
-    })?;
-    let stopper = Stopper {
-        pid,
-        ended,
-        #[cfg(windows)]
-        job,
-    };
-    Ok(Run {
-        pty,
-        stopper,
-        #[cfg(windows)]
-        _script: script,
-    })
+        script,
+    )
 }
 
 impl Run {
@@ -464,13 +411,10 @@ impl Stopper {
 
 impl Drop for Run {
     fn drop(&mut self) {
-        self.pty.hangup();
+        if let Some(pty) = self.pty.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            pty.hangup();
+        }
     }
-}
-
-fn thread(name: &str, f: impl FnOnce() + Send + 'static) -> Result<()> {
-    std::thread::Builder::new().name(name.into()).spawn(f)?;
-    Ok(())
 }
 
 /// Each line of each value long enough, longest first.
@@ -605,6 +549,8 @@ fn tidy(line: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
     use super::*;
     use crate::git::testutil::Sandbox;
 
@@ -712,8 +658,7 @@ mod tests {
         );
     }
 
-    /// What `def` prints in `repo`, empty lines left out, to its exit; ConPTY's reader ends only
-    /// once the run is dropped.
+    /// What `def` prints in `repo`, empty lines left out, to its exit.
     fn printed(sb: &Sandbox, repo: &Path, def: &Definition) -> Vec<Output> {
         let (tx, rx) = mpsc::channel();
         let _run = start(&sb.state, repo, def, move |o| _ = tx.send(o)).unwrap();
@@ -1024,5 +969,45 @@ mod tests {
         };
         let got = printed(&sb, &repo, &def);
         assert_eq!(got[0], Output::Line("got-from-zprofile".into()));
+    }
+
+    #[test]
+    fn remove_enforces_trust_and_deletes_folder_definitions() {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("repo");
+        let store = RepoStore::open(&sb.state, &repo).unwrap();
+
+        let shared_file = repo.join(".detached/processes/team.toml");
+        std::fs::create_dir_all(shared_file.parent().unwrap()).unwrap();
+        std::fs::write(&shared_file, "command = \"echo team\"\n").unwrap();
+        let err = remove(&sb.state, &repo, "team").unwrap_err().to_string();
+        assert!(err.contains("Accept"), "{err}");
+        assert!(shared_file.is_file());
+
+        let item = store
+            .item(&sb.state, Kind::Processes, Scope::Shared, "team.toml")
+            .unwrap();
+        store.accept(&sb.state, &item).unwrap();
+        remove(&sb.state, &repo, "team").unwrap();
+        assert!(!shared_file.exists());
+        assert!(
+            !store::accepted_items(&sb.state.get_settings())
+                .contains_key(item.path.to_string_lossy().as_ref())
+        );
+
+        let folder = repo.join(".detached/processes/grouped.toml");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("child.toml"), "command = \"echo group\"\n").unwrap();
+        let err = remove(&sb.state, &repo, "grouped").unwrap_err().to_string();
+        assert!(err.contains("Accept"), "{err}");
+        assert!(folder.is_dir());
+
+        let item = store
+            .item(&sb.state, Kind::Processes, Scope::Shared, "grouped.toml")
+            .unwrap();
+        store.accept(&sb.state, &item).unwrap();
+        remove(&sb.state, &repo, "grouped").unwrap();
+        assert!(!folder.exists());
+        assert!(list(&sb.state, &repo).unwrap().is_empty());
     }
 }

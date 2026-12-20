@@ -36,18 +36,27 @@ impl Store {
 
     /// Deletes every turn record belonging to `session`.
     pub fn delete_session_turns(&self, session: &str) -> Result<usize> {
+        let mut removed = BTreeSet::new();
+        self.delete_session_turn_ids(session, &mut removed)?;
+        if let Some(usage) = &self.usage {
+            usage.delete_session(session, &mut removed)?;
+        }
+        Ok(removed.len())
+    }
+
+    fn delete_session_turn_ids(&self, session: &str, removed: &mut BTreeSet<String>) -> Result<()> {
         #[derive(Deserialize)]
-        struct SessionOnly {
+        struct TurnMeta {
+            id: String,
             session: String,
         }
         let dir = self.runs.join("turns");
         store::no_links(&dir)?;
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(0),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e.into()),
         };
-        let mut deleted = 0;
         for entry in entries {
             let entry = entry?;
             let path = entry.path();
@@ -57,34 +66,33 @@ impl Store {
             let Ok(bytes) = fs::read(&path) else {
                 continue;
             };
-            let Ok(rec) = serde_json::from_slice::<SessionOnly>(&bytes) else {
+            let Ok(rec) = serde_json::from_slice::<TurnMeta>(&bytes) else {
                 continue;
             };
             if rec.session == session {
                 match fs::remove_file(&path) {
-                    Ok(()) => deleted += 1,
+                    Ok(()) => {
+                        removed.insert(rec.id);
+                    }
                     Err(e) if e.kind() == ErrorKind::NotFound => {}
                     Err(e) => return Err(e.into()),
                 }
             }
         }
-        Ok(deleted)
+        Ok(())
     }
 }
 
 /// Deletes every turn record for `session` across `repos` and the global store.
 pub fn delete_chat_turns(core: &AppState, session: &str, repos: &[&Path]) -> Result<usize> {
     let mut seen = BTreeSet::new();
-    let mut deleted = 0;
+    let mut removed = BTreeSet::new();
     let mut first_err = None;
     let mut sweep = |store: Store| {
-        if seen.insert(store.runs.clone()) {
-            match store.delete_session_turns(session) {
-                Ok(n) => deleted += n,
-                Err(e) => {
-                    first_err.get_or_insert(e);
-                }
-            }
+        if seen.insert(store.runs.clone())
+            && let Err(e) = store.delete_session_turn_ids(session, &mut removed)
+        {
+            first_err.get_or_insert(e);
         }
     };
     let mut unresolved = false;
@@ -92,25 +100,30 @@ pub fn delete_chat_turns(core: &AppState, session: &str, repos: &[&Path]) -> Res
         if repo.as_os_str().is_empty() {
             continue;
         }
-        match RepoStore::open(core, repo) {
-            Ok(repo) => sweep(Store::from_repo(repo)),
+        match RepoStore::open(core, repo).and_then(|r| Store::from_repo(core, r)) {
+            Ok(store) => sweep(store),
             Err(_) => unresolved = true,
         }
     }
     if unresolved {
         for repo in core.all_repos() {
-            if let Ok(repo) = RepoStore::open(core, Path::new(&repo.path)) {
-                sweep(Store::from_repo(repo));
+            if let Ok(store) =
+                RepoStore::open(core, Path::new(&repo.path)).and_then(|r| Store::from_repo(core, r))
+            {
+                sweep(store);
             }
         }
     }
     if let Ok(global) = Store::open_global(core) {
         sweep(global);
     }
+    if let Err(e) = super::summary::delete_session_summaries(core, session, &mut removed) {
+        first_err.get_or_insert(e);
+    }
     if let Some(err) = first_err {
         return Err(err);
     }
-    Ok(deleted)
+    Ok(removed.len())
 }
 
 #[cfg(test)]
@@ -200,5 +213,28 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["w2"]
         );
+    }
+
+    #[test]
+    fn delete_session_turns_removes_mirrored_usage_summaries_for_that_repo() {
+        let sb = Sandbox::new();
+        let repo_a = sb.clone_pair("repo-a");
+        let repo_b = sb.clone_pair("repo-b");
+        let store_a = Store::open(&sb.state, &repo_a).unwrap();
+        let store_b = Store::open(&sb.state, &repo_b).unwrap();
+
+        let mut a1 = chat_turn("a1", "chat-a");
+        a1.metrics.model = Some("model-a".into());
+        let mut b1 = chat_turn("b1", "chat-a");
+        b1.metrics.model = Some("model-b".into());
+        store_a.save_turn(&a1).unwrap();
+        store_b.save_turn(&b1).unwrap();
+
+        assert_eq!(store_a.delete_session_turns("chat-a").unwrap(), 1);
+        assert!(store_a.turns().unwrap().is_empty());
+        assert_eq!(store_b.turns().unwrap().len(), 1);
+        let report = crate::usage::report_at(&sb.state, crate::usage::Period::All, 1000).unwrap();
+        assert_eq!(report.totals.turns, 1);
+        assert_eq!(crate::usage::seen_models(&sb.state).unwrap(), ["model-b"]);
     }
 }
