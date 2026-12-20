@@ -5,8 +5,9 @@ use std::path::{Component, Path, PathBuf};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    BoxShadow, Context, FontWeight, InteractiveElement, IntoElement, MouseMoveEvent, ParentElement,
-    Role, SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+    AnyElement, App, BoxShadow, Context, Div, FontWeight, InteractiveElement, IntoElement,
+    MouseMoveEvent, ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement,
+    Styled, div, prelude::FluentBuilder, px,
 };
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
@@ -20,51 +21,120 @@ use crate::keymap;
 use ui::key_hints::HintClick;
 use ui::{self, Icon, radius, space, text, theme};
 
-impl Palette {
-    pub(super) fn row(
-        &self,
-        i: usize,
-        row: &Row,
-        mixed_history_roles: Option<bool>,
-        cx: &mut Context<Self>,
-    ) -> gpui_kit::AnyElement {
-        let t = theme(cx);
-        if let Item::SectionHeader(title) = &row.item {
-            return div()
-                .id(("palette.group", i))
+struct RowMeta<'a> {
+    label: &'a str,
+    detail: String,
+    off: bool,
+    chat_row: bool,
+    on: bool,
+}
+
+fn section_header_row(i: usize, title: &str, cx: &App) -> AnyElement {
+    let t = theme(cx);
+    div()
+        .id(("palette.group", i))
+        .test_support()
+        .aria_label(title.to_owned())
+        .w_full()
+        .h(theme::scale(ROW))
+        .px(space::MD)
+        .flex()
+        .items_center()
+        .when(i > 0, |d| d.border_t_1().border_color(t.line))
+        .text_size(text::small())
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(t.muted)
+        .child(title.to_owned())
+        .into_any_element()
+}
+
+fn row_name(s: &str, hits: &[usize], cx: &App) -> Div {
+    div()
+        .whitespace_nowrap()
+        .font_weight(FontWeight::MEDIUM)
+        .child(ui::highlighted(s.to_string(), hits, cx))
+}
+
+fn row_icon(icon: Icon, cx: &App) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .text_color(theme(cx).muted)
+        .child(icon.size(theme::control::ICON))
+}
+
+fn row_small_detail(i: usize, detail: String, chat_row: bool, cx: &App) -> AnyElement {
+    let t = theme(cx);
+    let empty = detail.is_empty();
+    div()
+        .id(("palette.row.detail", i))
+        .test_support()
+        .min_w_0()
+        .max_w(gpui_kit::relative(0.4))
+        .truncate()
+        .when(chat_row, |s| s.text_ellipsis_middle())
+        .when(empty, |s| s.hidden())
+        .text_size(text::small())
+        .text_color(t.muted)
+        .child(detail)
+        .into_any_element()
+}
+
+fn item_icon(item: &Item) -> Icon {
+    match item {
+        Item::Session(id, _) if id == detached_core::sessions::MAIN => Icon::Home,
+        Item::Session(..) => Icon::Folder,
+        Item::Archived(..) => Icon::Archive,
+        Item::Chat(..) => Icon::Chat,
+        Item::Recent(tab) if matches!(tab.doc, Doc::Chat { .. }) => Icon::Chat,
+        Item::Recent(tab) if matches!(tab.doc, Doc::Terminal { .. }) => Icon::Terminal,
+        Item::Recent(_) => Icon::PanelBottom,
+        Item::Tab(..) => Icon::File,
+        Item::NewSession { .. } => Icon::Plus,
+        _ => Icon::Branch,
+    }
+}
+
+fn action_row(
+    base: Stateful<Div>,
+    i: usize,
+    row: &Row,
+    off_reason: Option<&'static str>,
+    meta: RowMeta<'_>,
+    cx: &App,
+) -> Stateful<Div> {
+    let t = theme(cx);
+    base.when_some(off_reason, |d, reason| {
+        d.tooltip(move |w, cx| Tooltip::new(reason).build(w, cx))
+    })
+    .child(div().flex_none().w(px(14.)))
+    .child(
+        row_name(meta.label, &row.indices, cx)
+            .id(("palette.row.title", i))
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .when(meta.off, |d| d.text_color(t.muted)),
+    )
+    .when(!meta.detail.is_empty(), |r| {
+        r.child(
+            ui::kbd(meta.detail, cx)
+                .id(("palette.row.kbd", i))
                 .test_support()
-                .aria_label(title.clone())
-                .w_full()
-                .h(theme::scale(ROW))
-                .px(space::MD)
-                .flex()
-                .items_center()
-                .when(i > 0, |d| d.border_t_1().border_color(t.line))
-                .text_size(text::small())
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.muted)
-                .child(title.clone())
-                .into_any_element();
-        }
-        let chat_row = matches!(
-            row.item,
-            Item::Chat(..)
-                | Item::Recent(RecentTab {
-                    doc: Doc::Chat { .. },
-                    ..
-                })
-        );
-        let label = if chat_row {
-            row.item
-                .text()
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .to_owned()
-        } else {
-            row.item.text().to_owned()
-        };
-        let (detail, off) = match &row.item {
+                .text_color(t.muted),
+        )
+    })
+}
+
+impl Palette {
+    fn row_detail(
+        &self,
+        item: &Item,
+        mixed_history_roles: Option<bool>,
+        cx: &App,
+    ) -> (String, bool) {
+        match item {
             Item::File(l) => {
                 let name = Workspace::get(cx).name_of(&l.repo);
                 let at = |rev| format!("{name} @ {rev}");
@@ -117,45 +187,36 @@ impl Palette {
                     .unwrap_or_else(|| "App tab".into()),
                 false,
             ),
-        };
-        let on = i == self.sel;
-        let ring = BoxShadow::new(px(0.), px(0.), t.selected_ring)
-            .spread_radius(px(1.))
-            .inset();
-        let name = |s: &str, hits: &[usize]| {
-            div()
-                .whitespace_nowrap()
-                .font_weight(FontWeight::MEDIUM)
-                .child(ui::highlighted(s.to_string(), hits, cx))
-        };
-        let icon = |i: Icon| {
-            div()
-                .flex()
-                .flex_none()
-                .text_color(t.muted)
-                .child(i.size(theme::control::ICON))
-        };
-        let small = div()
-            .id(("palette.row.detail", i))
-            .test_support()
-            .min_w_0()
-            .max_w(gpui_kit::relative(0.4))
-            .truncate()
-            .when(chat_row, |s| s.text_ellipsis_middle())
-            .when(detail.is_empty(), |s| s.hidden())
-            .text_size(text::small())
-            .text_color(t.muted);
-        let jump = (i < 9
-            && matches!(row.item, Item::Waiting(..) | Item::Recent(_))
-            && self.input.read(cx).value().trim().is_empty())
-        .then(|| {
+        }
+    }
+
+    fn row_jump(&self, i: usize, item: &Item, cx: &App) -> Option<AnyElement> {
+        let show = i < 9
+            && matches!(item, Item::Waiting(..) | Item::Recent(_))
+            && self.input.read(cx).value().trim().is_empty();
+        show.then(|| {
             let prefix = if cx.platform_info().is_mac() {
                 "⌘"
             } else {
                 "Ctrl+"
             };
-            ui::kbd(format!("{prefix}{}", i + 1), cx).text_color(t.muted)
-        });
+            ui::kbd(format!("{prefix}{}", i + 1), cx)
+                .text_color(theme(cx).muted)
+                .into_any_element()
+        })
+    }
+
+    fn row_base(
+        &self,
+        i: usize,
+        row: &Row,
+        meta: &RowMeta<'_>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let t = theme(cx);
+        let ring = BoxShadow::new(px(0.), px(0.), t.selected_ring)
+            .spread_radius(px(1.))
+            .inset();
         let off_reason = match &row.item {
             Item::Action(_, reason) => *reason,
             _ => None,
@@ -164,10 +225,10 @@ impl Palette {
         let base = div()
             .id(("palette.row", i))
             .map(|d| {
-                if chat_row {
-                    ui::titled(d, label.clone())
+                if meta.chat_row {
+                    ui::titled(d, meta.label.to_owned())
                 } else {
-                    d.aria_label(label.clone())
+                    d.aria_label(meta.label.to_owned())
                 }
             })
             .role(Role::ListBoxOption)
@@ -177,9 +238,9 @@ impl Palette {
                         .to_string()
                 }
                 Some(reason) => reason.to_string(),
-                None => detail.clone(),
+                None => meta.detail.clone(),
             })
-            .aria_selected(on)
+            .aria_selected(meta.on)
             .w_full()
             .min_w_0()
             .overflow_hidden()
@@ -189,7 +250,7 @@ impl Palette {
             .h(theme::scale(ROW))
             .px(space::MD)
             .rounded(radius::ITEM)
-            .when(on, |r| r.bg(t.popover_selected).shadow(vec![ring]))
+            .when(meta.on, |r| r.bg(t.popover_selected).shadow(vec![ring]))
             .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
                 if this.mouse.replace(e.position) != Some(e.position) && this.sel != i {
                     this.sel = i;
@@ -204,7 +265,7 @@ impl Palette {
                 this.choose_item(item.clone(), window, cx);
             }));
         let scoped = self.in_chat_history(cx);
-        let base = match &row.item {
+        match &row.item {
             Item::Chat(_, _, chat) if scoped => {
                 let key = history::ChatKey::new(chat, cx);
                 base.on_aux_click(cx.listener(
@@ -229,13 +290,80 @@ impl Palette {
                 ))
             }
             _ => base,
+        }
+    }
+
+    fn standard_row(
+        &self,
+        base: Stateful<Div>,
+        i: usize,
+        row: &Row,
+        meta: RowMeta<'_>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let scoped = self.in_chat_history(cx);
+        let branch_chip = match &row.item {
+            Item::Branch { repo, .. } => {
+                let w = Workspace::get(cx);
+                (w.session_repos().len() > 1).then(|| w.name_of(repo).to_owned())
+            }
+            _ => None,
         };
-        let row = match &row.item {
+        let jump = self.row_jump(i, &row.item, cx);
+        base.child(row_icon(item_icon(&row.item), cx))
+            .child(if meta.chat_row {
+                ui::chat_title(meta.label, &row.indices, cx).flex_1()
+            } else {
+                row_name(meta.label, &row.indices, cx)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+            })
+            .children(branch_chip.map(|r| ui::repo_chip(r, cx)))
+            .child(row_small_detail(i, meta.detail, meta.chat_row, cx))
+            .children(jump)
+            .when(scoped, |d| {
+                let Some(key) = row.item.chat_key(cx) else {
+                    return d;
+                };
+                d.child(
+                    ui::titled(
+                        ui::icon_button(
+                            ("palette.chat.actions", i),
+                            Icon::More.size(theme::control::SMALL_ICON),
+                            cx,
+                        ),
+                        format!("Actions for {} (Shift+F10)", meta.label),
+                    )
+                    .test_support()
+                    .tab_index(0)
+                    .tab_stop(meta.on)
+                    .when(meta.on, |b| b.track_focus(&self.history_action_focus))
+                    .on_hint_click(cx.listener(
+                        move |this, e: &gpui_kit::ClickEvent, window, cx| {
+                            this.open_history_actions(&key, e.is_keyboard(), window, cx);
+                            cx.stop_propagation();
+                        },
+                    )),
+                )
+            })
+    }
+
+    fn row_body(
+        &self,
+        base: Stateful<Div>,
+        i: usize,
+        row: &Row,
+        meta: RowMeta<'_>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let t = theme(cx);
+        match &row.item {
             Item::File(_) => {
-                let [(file, file_hits), (dir, dir_hits)] = split(&label, &row.indices);
-                base.child(icon(Icon::File))
+                let [(file, file_hits), (dir, dir_hits)] = split(meta.label, &row.indices);
+                base.child(row_icon(Icon::File, cx))
                     .child(
-                        name(file, &file_hits)
+                        row_name(file, &file_hits, cx)
                             .max_w(gpui_kit::relative(0.55))
                             .min_w_0()
                             .truncate(),
@@ -249,7 +377,7 @@ impl Palette {
                             .text_color(t.muted)
                             .child(ui::highlighted(dir.to_string(), &dir_hits, cx)),
                     )
-                    .child(small.child(detail))
+                    .child(row_small_detail(i, meta.detail, meta.chat_row, cx))
             }
             Item::Branch { .. }
             | Item::Session(..)
@@ -257,71 +385,23 @@ impl Palette {
             | Item::Tab(..)
             | Item::Chat(..)
             | Item::Recent(_)
-            | Item::NewSession { .. } => {
-                let branch_chip = match &row.item {
-                    Item::Branch { repo, .. } => {
-                        let w = Workspace::get(cx);
-                        (w.session_repos().len() > 1).then(|| w.name_of(repo).to_owned())
-                    }
-                    _ => None,
-                };
-                base.child(icon(match &row.item {
-                    Item::Session(id, _) if id == detached_core::sessions::MAIN => Icon::Home,
-                    Item::Session(..) => Icon::Folder,
-                    Item::Archived(..) => Icon::Archive,
-                    Item::Chat(..) => Icon::Chat,
-                    Item::Recent(tab) if matches!(tab.doc, Doc::Chat { .. }) => Icon::Chat,
-                    Item::Recent(tab) if matches!(tab.doc, Doc::Terminal { .. }) => Icon::Terminal,
-                    Item::Recent(_) => Icon::PanelBottom,
-                    Item::Tab(..) => Icon::File,
-                    Item::NewSession { .. } => Icon::Plus,
-                    _ => Icon::Branch,
-                }))
-                .child(if chat_row {
-                    ui::chat_title(&label, &row.indices, cx).flex_1()
-                } else {
-                    name(&label, &row.indices).flex_1().min_w_0().truncate()
-                })
-                .children(branch_chip.map(|r| ui::repo_chip(r, cx)))
-                .child(small.child(detail))
-                .children(jump)
-                .when(scoped, |d| {
-                    let Some(key) = row.item.chat_key(cx) else {
-                        return d;
-                    };
-                    d.child(
-                        ui::titled(
-                            ui::icon_button(
-                                ("palette.chat.actions", i),
-                                Icon::More.size(theme::control::SMALL_ICON),
-                                cx,
-                            ),
-                            format!("Actions for {label} (Shift+F10)"),
-                        )
-                        .test_support()
-                        .tab_index(0)
-                        .tab_stop(on)
-                        .when(on, |b| b.track_focus(&self.history_action_focus))
-                        .on_hint_click(cx.listener(
-                            move |this, e: &gpui_kit::ClickEvent, window, cx| {
-                                this.open_history_actions(&key, e.is_keyboard(), window, cx);
-                                cx.stop_propagation();
-                            },
-                        )),
-                    )
-                })
-            }
+            | Item::NewSession { .. } => self.standard_row(base, i, row, meta, cx),
             Item::Waiting(_, entry) => base
                 .child(ui::signal_dot(crate::waiting::label(entry, cx).2, cx))
-                .child(name(&label, &row.indices).flex_1().min_w_0().truncate())
-                .child(small.child(detail))
-                .children(jump),
+                .child(
+                    row_name(meta.label, &row.indices, cx)
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
+                )
+                .child(row_small_detail(i, meta.detail, meta.chat_row, cx))
+                .children(self.row_jump(i, &row.item, cx)),
             Item::Checkout { path, .. } => {
                 let full = SharedString::from(path.clone());
                 base.tooltip(ui::tooltip::for_text(full))
-                    .child(icon(Icon::Tree))
+                    .child(row_icon(Icon::Tree, cx))
                     .child(
-                        name(&label, &row.indices)
+                        row_name(meta.label, &row.indices, cx)
                             .max_w(gpui_kit::relative(0.55))
                             .min_w_0()
                             .truncate(),
@@ -335,14 +415,19 @@ impl Palette {
                             .truncate()
                             .text_size(text::small())
                             .text_color(t.muted)
-                            .child(detail),
+                            .child(meta.detail),
                     )
             }
             Item::ExternalDoc(hit) => {
                 let attach_hit = hit.clone();
-                base.child(icon(Icon::Book))
-                    .child(name(&label, &row.indices).flex_1().min_w_0().truncate())
-                    .child(small.child(detail))
+                base.child(row_icon(Icon::Book, cx))
+                    .child(
+                        row_name(meta.label, &row.indices, cx)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .child(row_small_detail(i, meta.detail, meta.chat_row, cx))
                     .child(
                         ui::titled(
                             ui::icon_button(
@@ -362,30 +447,50 @@ impl Palette {
                     )
             }
             Item::SectionHeader(_) => unreachable!(),
-            Item::Action(..) | Item::DockApp { .. } => base
-                .when_some(off_reason, |d, reason| {
-                    d.tooltip(move |w, cx| Tooltip::new(reason).build(w, cx))
+            Item::Action(_, off_reason) => action_row(base, i, row, *off_reason, meta, cx),
+            Item::DockApp { .. } => action_row(base, i, row, None, meta, cx),
+        }
+    }
+
+    pub(super) fn row(
+        &self,
+        i: usize,
+        row: &Row,
+        mixed_history_roles: Option<bool>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if let Item::SectionHeader(title) = &row.item {
+            return section_header_row(i, title, cx);
+        }
+        let chat_row = matches!(
+            row.item,
+            Item::Chat(..)
+                | Item::Recent(RecentTab {
+                    doc: Doc::Chat { .. },
+                    ..
                 })
-                .child(div().flex_none().w(px(14.)))
-                .child(
-                    name(&label, &row.indices)
-                        .id(("palette.row.title", i))
-                        .test_support()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .when(off, |d| d.text_color(t.muted)),
-                )
-                .when(!detail.is_empty(), |r| {
-                    r.child(
-                        ui::kbd(detail, cx)
-                            .id(("palette.row.kbd", i))
-                            .test_support()
-                            .text_color(t.muted),
-                    )
-                }),
+        );
+        let label = if chat_row {
+            row.item
+                .text()
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        } else {
+            row.item.text().to_owned()
         };
-        ui::disabled(row, off).test_support().into_any_element()
+        let (detail, off) = self.row_detail(&row.item, mixed_history_roles, cx);
+        let meta = RowMeta {
+            label: &label,
+            detail,
+            off,
+            chat_row,
+            on: i == self.sel,
+        };
+        let base = self.row_base(i, row, &meta, cx);
+        let el = self.row_body(base, i, row, meta, cx);
+        ui::disabled(el, off).test_support().into_any_element()
     }
 }
 

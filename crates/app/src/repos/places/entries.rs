@@ -43,17 +43,19 @@ pub(super) struct PlacesRow {
     pub(super) menu: Option<MenuFn>,
 }
 
+pub(super) struct MachineHeader {
+    pub(super) id: SharedString,
+    pub(super) more_id: SharedString,
+    pub(super) name: SharedString,
+    pub(super) signal: Option<Signal>,
+    pub(super) status: Option<SharedString>,
+    pub(super) tooltip: Option<SharedString>,
+    pub(super) aria_desc: Option<SharedString>,
+    pub(super) menu: MenuFn,
+}
+
 pub(super) enum Entry {
-    MachineHeader {
-        id: SharedString,
-        more_id: SharedString,
-        name: SharedString,
-        signal: Option<Signal>,
-        status: Option<SharedString>,
-        tooltip: Option<SharedString>,
-        aria_desc: Option<SharedString>,
-        menu: MenuFn,
-    },
+    MachineHeader(MachineHeader),
     GroupHeader {
         id: SharedString,
         title: SharedString,
@@ -235,64 +237,114 @@ fn host_header_aria_desc(host: &HostView, forwards: usize) -> SharedString {
     parts.join(" · ").into()
 }
 
-pub(super) fn build_entries(raw_query: &str, cx: &App) -> (Vec<Entry>, usize) {
-    let q = raw_query.trim();
-    let filtering = !q.is_empty();
-    let now = crate::util::now();
-    let active = Workspace::get(cx).scope().id().clone();
-    let active_session = Workspace::get(cx).session_id().to_owned();
-    let mut entries = Vec::new();
-    let mut next_ix = 0usize;
+struct QueryCtx<'a> {
+    query: &'a str,
+    filtering: bool,
+    active: ScopeId,
+    active_session: String,
+}
 
-    // 1. This machine + its workspaces.
+impl QueryCtx<'_> {
+    fn indices(&self, text: &str) -> Vec<usize> {
+        if self.filtering {
+            fuzzy_indices(text, self.query).unwrap_or_default()
+        } else {
+            vec![]
+        }
+    }
+}
+
+struct EntryList {
+    entries: Vec<Entry>,
+    next_ix: usize,
+}
+
+impl EntryList {
+    fn push(&mut self, entry: Entry) {
+        self.entries.push(entry);
+    }
+
+    fn push_row(&mut self, mut row: PlacesRow) {
+        row.row_ix = self.next_ix;
+        self.next_ix += 1;
+        self.entries.push(Entry::Item(row));
+    }
+
+    fn push_rows(&mut self, rows: Vec<PlacesRow>) {
+        for row in rows {
+            self.push_row(row);
+        }
+    }
+}
+
+fn workspace_row(
+    machine: Machine,
+    ws_id: String,
+    ws_name: String,
+    folders: Option<&[String]>,
+    ctx: &QueryCtx<'_>,
+    cx: &App,
+) -> PlacesRow {
+    let indices = ctx.indices(&ws_name);
+    let target = ScopeId {
+        machine: machine.clone(),
+        workspace: ws_id.clone(),
+    };
+    let current = ctx.active == target;
+    let asks = asks_for_scope(&target, cx);
+    let detail = workspace_row_detail(folders, &target, asks, cx);
+    let open_t = target;
+    let drill_m = machine.clone();
+    let drill_id = ws_id.clone();
+    let rename_m = machine.clone();
+    let rename_id = ws_id.clone();
+    PlacesRow {
+        row_ix: 0,
+        label: ws_name.into(),
+        indices,
+        aria_desc: detail.clone().map(Into::into),
+        detail: detail.map(Into::into),
+        current,
+        dimmed: false,
+        signal: (asks > 0).then_some(Signal::Wait),
+        icon: None,
+        open: Rc::new(move |win, cx| open(open_t.clone(), None, win, cx)),
+        drill: Some(Rc::new(move |win, cx| {
+            screen::open(
+                sessions_screen(drill_m.clone(), drill_id.clone(), String::new(), cx),
+                win,
+                cx,
+            );
+        })),
+        rename: Some(Rc::new(move |win, cx| {
+            open_rename_workspace(rename_m.clone(), rename_id.clone(), win, cx);
+        })),
+        menu: Some(workspace_menu(machine, ws_id)),
+    }
+}
+
+fn push_local_section(ctx: &QueryCtx<'_>, out: &mut EntryList, cx: &App) {
     let local_asks = asks_for_machine(&Machine::Local, cx);
-    let local_machine_hit =
-        !filtering || fuzzy_indices(LOCAL_NAME, q).is_some() || fuzzy_indices("local", q).is_some();
+    let local_machine_hit = !ctx.filtering
+        || fuzzy_indices(LOCAL_NAME, ctx.query).is_some()
+        || fuzzy_indices("local", ctx.query).is_some();
     let mut local_rows = Vec::new();
     for w in &Settings::get(cx).workspaces {
         let hay = format!("{LOCAL_NAME} {}", w.name);
-        if filtering && !local_machine_hit && fuzzy_indices(&hay, q).is_none() {
+        if ctx.filtering && !local_machine_hit && fuzzy_indices(&hay, ctx.query).is_none() {
             continue;
         }
-        let indices = if filtering {
-            fuzzy_indices(&w.name, q).unwrap_or_default()
-        } else {
-            vec![]
-        };
-        let target = ScopeId::local(w.id.clone());
-        let current = active == target;
-        let asks = asks_for_scope(&target, cx);
-        let detail = workspace_row_detail(Some(&w.folders), &target, asks, cx);
-        let ws_id = w.id.clone();
-        let open_t = target.clone();
-        let drill_id = ws_id.clone();
-        let rename_id = ws_id.clone();
-        local_rows.push(PlacesRow {
-            row_ix: 0,
-            label: w.name.clone().into(),
-            indices,
-            aria_desc: detail.clone().map(Into::into),
-            detail: detail.map(Into::into),
-            current,
-            dimmed: false,
-            signal: (asks > 0).then_some(Signal::Wait),
-            icon: None,
-            open: Rc::new(move |win, cx| open(open_t.clone(), None, win, cx)),
-            drill: Some(Rc::new(move |win, cx| {
-                screen::open(
-                    sessions_screen(Machine::Local, drill_id.clone(), String::new(), cx),
-                    win,
-                    cx,
-                );
-            })),
-            rename: Some(Rc::new(move |win, cx| {
-                open_rename_workspace(Machine::Local, rename_id.clone(), win, cx);
-            })),
-            menu: Some(workspace_menu(Machine::Local, ws_id)),
-        });
+        local_rows.push(workspace_row(
+            Machine::Local,
+            w.id.clone(),
+            w.name.clone(),
+            Some(&w.folders),
+            ctx,
+            cx,
+        ));
     }
-    if !local_rows.is_empty() || !filtering {
-        entries.push(Entry::MachineHeader {
+    if !local_rows.is_empty() || !ctx.filtering {
+        out.push(Entry::MachineHeader(MachineHeader {
             id: "places.machine.local".into(),
             more_id: "places.machine.more.local".into(),
             name: LOCAL_NAME.into(),
@@ -301,201 +353,170 @@ pub(super) fn build_entries(raw_query: &str, cx: &App) -> (Vec<Entry>, usize) {
             tooltip: None,
             aria_desc: Some("local".into()),
             menu: Rc::new(local_machine_menu),
-        });
-        for mut row in local_rows {
-            row.row_ix = next_ix;
-            next_ix += 1;
-            entries.push(Entry::Item(row));
-        }
+        }));
+        out.push_rows(local_rows);
     }
+}
 
-    // 2. Paired remote hosts + their workspaces.
-    let all_hosts = remote::hosts(cx);
+fn offline_host_rows(host: &HostView, host_hit: bool, ctx: &QueryCtx<'_>) -> Vec<PlacesRow> {
+    let is_down = host.state == LinkState::Down;
+    let state_word = if is_down {
+        "offline"
+    } else if host.state == LinkState::Reconnecting {
+        "reconnecting…"
+    } else {
+        "connecting…"
+    };
+    let mut rows = Vec::new();
+    if !host.workspaces.is_empty() {
+        for (ws_id, ws_name) in &host.workspaces {
+            let hay = format!("{} {ws_name}", host.name);
+            if ctx.filtering && !host_hit && fuzzy_indices(&hay, ctx.query).is_none() {
+                continue;
+            }
+            let target = ScopeId {
+                machine: Machine::Host(host.id.clone()),
+                workspace: ws_id.clone(),
+            };
+            let current = ctx.active == target;
+            let open_t = target.clone();
+            rows.push(PlacesRow {
+                row_ix: 0,
+                label: ws_name.clone().into(),
+                indices: ctx.indices(ws_name),
+                detail: Some(state_word.into()),
+                aria_desc: Some(state_word.into()),
+                current,
+                dimmed: true,
+                signal: None,
+                icon: None,
+                open: Rc::new(move |win, cx| open(open_t.clone(), None, win, cx)),
+                drill: None,
+                rename: None,
+                menu: Some(offline_workspace_menu(host, target)),
+            });
+        }
+    } else if host_hit {
+        let remote = host.remote.clone();
+        let label = if is_down {
+            "Offline — Retry".into()
+        } else {
+            host.chip_meta().into()
+        };
+        rows.push(PlacesRow {
+            row_ix: 0,
+            label,
+            indices: vec![],
+            detail: None,
+            aria_desc: Some(host.chip_meta().into()),
+            current: false,
+            dimmed: true,
+            signal: None,
+            icon: None,
+            open: Rc::new(move |win, cx| {
+                if is_down {
+                    remote.read(cx).retry();
+                }
+                overlay::close(win, cx);
+                remote::switch_to_host(remote.clone(), cx);
+            }),
+            drill: None,
+            rename: None,
+            menu: Some(remote_machine_menu(host)),
+        });
+    }
+    rows
+}
+
+fn host_rows(host: &HostView, host_hit: bool, ctx: &QueryCtx<'_>, cx: &App) -> Vec<PlacesRow> {
+    match &host.state {
+        LinkState::Online => {
+            let mut rows = Vec::new();
+            for (ws_id, ws_name, folders) in host_workspaces(host, cx) {
+                let hay = format!("{} {ws_name}", host.name);
+                if ctx.filtering && !host_hit && fuzzy_indices(&hay, ctx.query).is_none() {
+                    continue;
+                }
+                rows.push(workspace_row(
+                    Machine::Host(host.id.clone()),
+                    ws_id,
+                    ws_name,
+                    folders.as_deref(),
+                    ctx,
+                    cx,
+                ));
+            }
+            rows
+        }
+        LinkState::Down | LinkState::Connecting | LinkState::Reconnecting => {
+            offline_host_rows(host, host_hit, ctx)
+        }
+        LinkState::Refused(Access::Revoked) if host_hit => {
+            let rid = host.id.clone();
+            let rname = host.name.clone();
+            vec![PlacesRow {
+                row_ix: 0,
+                label: "Revoked — Remove host…".into(),
+                indices: vec![],
+                detail: None,
+                aria_desc: Some("revoked".into()),
+                current: false,
+                dimmed: true,
+                signal: None,
+                icon: None,
+                open: Rc::new(move |win, cx| {
+                    open_remove_host(rid.clone(), rname.clone(), win, cx);
+                }),
+                drill: None,
+                rename: None,
+                menu: Some(remote_machine_menu(host)),
+            }]
+        }
+        LinkState::Refused(Access::Off) | LinkState::Incompatible { .. } if host_hit => {
+            let remote = host.remote.clone();
+            let meta: SharedString = host.chip_meta().into();
+            vec![PlacesRow {
+                row_ix: 0,
+                label: meta.clone(),
+                indices: vec![],
+                detail: None,
+                aria_desc: Some(meta),
+                current: false,
+                dimmed: true,
+                signal: None,
+                icon: None,
+                open: Rc::new(move |win, cx| {
+                    overlay::close(win, cx);
+                    remote::switch_to_host(remote.clone(), cx);
+                }),
+                drill: None,
+                rename: None,
+                menu: Some(remote_machine_menu(host)),
+            }]
+        }
+        LinkState::Refused(_) | LinkState::Incompatible { .. } => vec![],
+    }
+}
+
+fn push_remote_sections(
+    all_hosts: &[HostView],
+    now: i64,
+    ctx: &QueryCtx<'_>,
+    out: &mut EntryList,
+    cx: &App,
+) -> Vec<HostView> {
     let mut unpaired_hosts = Vec::new();
-    for host in &all_hosts {
+    for host in all_hosts {
         if matches!(host.state, LinkState::Refused(Access::Unknown)) {
             unpaired_hosts.push(host.clone());
             continue;
         }
-        let host_hit = !filtering || fuzzy_indices(&host.name, q).is_some();
+        let host_hit = !ctx.filtering || fuzzy_indices(&host.name, ctx.query).is_some();
         let asks = asks_for_machine(&host.scope.machine, cx);
         let forwards = remote::ports::host_count(&host.id, cx);
-        let mut host_rows = Vec::new();
-
-        match &host.state {
-            LinkState::Online => {
-                for (ws_id, ws_name, folders) in host_workspaces(host, cx) {
-                    let hay = format!("{} {ws_name}", host.name);
-                    if filtering && !host_hit && fuzzy_indices(&hay, q).is_none() {
-                        continue;
-                    }
-                    let indices = if filtering {
-                        fuzzy_indices(&ws_name, q).unwrap_or_default()
-                    } else {
-                        vec![]
-                    };
-                    let target = ScopeId {
-                        machine: Machine::Host(host.id.clone()),
-                        workspace: ws_id.clone(),
-                    };
-                    let current = active == target;
-                    let ws_asks = asks_for_scope(&target, cx);
-                    let detail = workspace_row_detail(folders.as_deref(), &target, ws_asks, cx);
-                    let open_t = target.clone();
-                    let dm = Machine::Host(host.id.clone());
-                    let dw = ws_id.clone();
-                    let rm = Machine::Host(host.id.clone());
-                    let rw = ws_id.clone();
-                    host_rows.push(PlacesRow {
-                        row_ix: 0,
-                        label: ws_name.into(),
-                        indices,
-                        aria_desc: detail.clone().map(Into::into),
-                        detail: detail.map(Into::into),
-                        current,
-                        dimmed: false,
-                        signal: (ws_asks > 0).then_some(Signal::Wait),
-                        icon: None,
-                        open: Rc::new(move |win, cx| open(open_t.clone(), None, win, cx)),
-                        drill: Some(Rc::new(move |win, cx| {
-                            screen::open(
-                                sessions_screen(dm.clone(), dw.clone(), String::new(), cx),
-                                win,
-                                cx,
-                            );
-                        })),
-                        rename: Some(Rc::new(move |win, cx| {
-                            open_rename_workspace(rm.clone(), rw.clone(), win, cx);
-                        })),
-                        menu: Some(workspace_menu(Machine::Host(host.id.clone()), ws_id)),
-                    });
-                }
-            }
-            LinkState::Down | LinkState::Connecting | LinkState::Reconnecting => {
-                let is_down = host.state == LinkState::Down;
-                let state_word = if is_down {
-                    "offline"
-                } else if host.state == LinkState::Reconnecting {
-                    "reconnecting…"
-                } else {
-                    "connecting…"
-                };
-                if !host.workspaces.is_empty() {
-                    for (ws_id, ws_name) in &host.workspaces {
-                        let hay = format!("{} {ws_name}", host.name);
-                        if filtering && !host_hit && fuzzy_indices(&hay, q).is_none() {
-                            continue;
-                        }
-                        let indices = if filtering {
-                            fuzzy_indices(ws_name, q).unwrap_or_default()
-                        } else {
-                            vec![]
-                        };
-                        let target = ScopeId {
-                            machine: Machine::Host(host.id.clone()),
-                            workspace: ws_id.clone(),
-                        };
-                        let current = active == target;
-                        let open_t = target.clone();
-                        host_rows.push(PlacesRow {
-                            row_ix: 0,
-                            label: ws_name.clone().into(),
-                            indices,
-                            detail: Some(state_word.into()),
-                            aria_desc: Some(state_word.into()),
-                            current,
-                            dimmed: true,
-                            signal: None,
-                            icon: None,
-                            open: Rc::new(move |win, cx| open(open_t.clone(), None, win, cx)),
-                            drill: None,
-                            rename: None,
-                            menu: Some(offline_workspace_menu(host, target)),
-                        });
-                    }
-                } else if host_hit {
-                    let remote = host.remote.clone();
-                    let retry = is_down;
-                    let label = if is_down {
-                        "Offline — Retry".into()
-                    } else {
-                        host.chip_meta().into()
-                    };
-                    host_rows.push(PlacesRow {
-                        row_ix: 0,
-                        label,
-                        indices: vec![],
-                        detail: None,
-                        aria_desc: Some(host.chip_meta().into()),
-                        current: false,
-                        dimmed: true,
-                        signal: None,
-                        icon: None,
-                        open: Rc::new(move |win, cx| {
-                            if retry {
-                                remote.read(cx).retry();
-                            }
-                            overlay::close(win, cx);
-                            remote::switch_to_host(remote.clone(), cx);
-                        }),
-                        drill: None,
-                        rename: None,
-                        menu: Some(remote_machine_menu(host)),
-                    });
-                }
-            }
-            LinkState::Refused(Access::Revoked) => {
-                if host_hit {
-                    let rid = host.id.clone();
-                    let rname = host.name.clone();
-                    host_rows.push(PlacesRow {
-                        row_ix: 0,
-                        label: "Revoked — Remove host…".into(),
-                        indices: vec![],
-                        detail: None,
-                        aria_desc: Some("revoked".into()),
-                        current: false,
-                        dimmed: true,
-                        signal: None,
-                        icon: None,
-                        open: Rc::new(move |win, cx| {
-                            open_remove_host(rid.clone(), rname.clone(), win, cx);
-                        }),
-                        drill: None,
-                        rename: None,
-                        menu: Some(remote_machine_menu(host)),
-                    });
-                }
-            }
-            LinkState::Refused(Access::Off) | LinkState::Incompatible { .. } => {
-                if host_hit {
-                    let remote = host.remote.clone();
-                    let meta: SharedString = host.chip_meta().into();
-                    host_rows.push(PlacesRow {
-                        row_ix: 0,
-                        label: meta.clone(),
-                        indices: vec![],
-                        detail: None,
-                        aria_desc: Some(meta),
-                        current: false,
-                        dimmed: true,
-                        signal: None,
-                        icon: None,
-                        open: Rc::new(move |win, cx| {
-                            overlay::close(win, cx);
-                            remote::switch_to_host(remote.clone(), cx);
-                        }),
-                        drill: None,
-                        rename: None,
-                        menu: Some(remote_machine_menu(host)),
-                    });
-                }
-            }
-            LinkState::Refused(Access::Unknown) => {}
-        }
-
-        if !host_rows.is_empty() || !filtering {
-            entries.push(Entry::MachineHeader {
+        let rows = host_rows(host, host_hit, ctx, cx);
+        if !rows.is_empty() || !ctx.filtering {
+            out.push(Entry::MachineHeader(MachineHeader {
                 id: format!("places.machine.host.{}", host.id).into(),
                 more_id: format!("places.machine.more.{}", host.id).into(),
                 name: host.name.clone().into(),
@@ -504,80 +525,82 @@ pub(super) fn build_entries(raw_query: &str, cx: &App) -> (Vec<Entry>, usize) {
                 tooltip: Some(host_link_state(host, now).into()),
                 aria_desc: Some(host_header_aria_desc(host, forwards)),
                 menu: remote_machine_menu(host),
-            });
-            for mut row in host_rows {
-                row.row_ix = next_ix;
-                next_ix += 1;
-                entries.push(Entry::Item(row));
-            }
+            }));
+            out.push_rows(rows);
         }
     }
+    unpaired_hosts
+}
 
-    // 3. Matching sessions as a separate group when the filter has text.
-    if filtering {
-        let mut session_rows = Vec::new();
-        for ws in &Settings::get(cx).workspaces {
-            let target = ScopeId::local(ws.id.clone());
+fn push_sessions_section(
+    all_hosts: &[HostView],
+    ctx: &QueryCtx<'_>,
+    out: &mut EntryList,
+    cx: &App,
+) {
+    if !ctx.filtering {
+        return;
+    }
+    let mut session_rows = Vec::new();
+    for ws in &Settings::get(cx).workspaces {
+        let target = ScopeId::local(ws.id.clone());
+        collect_matching_sessions(
+            &target,
+            LOCAL_NAME,
+            &ws.name,
+            ctx.query,
+            &ctx.active,
+            &ctx.active_session,
+            cx,
+            &mut session_rows,
+        );
+    }
+    for host in all_hosts {
+        if matches!(host.state, LinkState::Refused(_)) || host.state == LinkState::Down {
+            continue;
+        }
+        for (ws_id, ws_name, _) in host_workspaces(host, cx) {
+            let target = ScopeId {
+                machine: Machine::Host(host.id.clone()),
+                workspace: ws_id,
+            };
             collect_matching_sessions(
                 &target,
-                LOCAL_NAME,
-                &ws.name,
-                q,
-                &active,
-                &active_session,
+                &host.name,
+                &ws_name,
+                ctx.query,
+                &ctx.active,
+                &ctx.active_session,
                 cx,
                 &mut session_rows,
             );
         }
-        for host in &all_hosts {
-            if matches!(host.state, LinkState::Refused(_)) || host.state == LinkState::Down {
-                continue;
-            }
-            for (ws_id, ws_name, _) in host_workspaces(host, cx) {
-                let target = ScopeId {
-                    machine: Machine::Host(host.id.clone()),
-                    workspace: ws_id,
-                };
-                collect_matching_sessions(
-                    &target,
-                    &host.name,
-                    &ws_name,
-                    q,
-                    &active,
-                    &active_session,
-                    cx,
-                    &mut session_rows,
-                );
-            }
-        }
-        if !session_rows.is_empty() {
-            entries.push(Entry::GroupHeader {
-                id: "places.group.sessions".into(),
-                title: "Sessions".into(),
-            });
-            for mut row in session_rows {
-                row.row_ix = next_ix;
-                next_ix += 1;
-                entries.push(Entry::Item(row));
-            }
-        }
     }
+    if !session_rows.is_empty() {
+        out.push(Entry::GroupHeader {
+            id: "places.group.sessions".into(),
+            title: "Sessions".into(),
+        });
+        out.push_rows(session_rows);
+    }
+}
 
-    // 4. Unpaired/available devices and "Connect a device…".
+fn push_connect_section(
+    unpaired_hosts: Vec<HostView>,
+    ctx: &QueryCtx<'_>,
+    out: &mut EntryList,
+    cx: &App,
+) {
     let pending_knocks: Vec<Knock> = devices::snapshot(cx).map(|d| d.pending).unwrap_or_default();
-    let connect_hit = !filtering
-        || fuzzy_indices("Connect a device", q).is_some()
-        || fuzzy_indices("pair remote", q).is_some();
+    let connect_hit = !ctx.filtering
+        || fuzzy_indices("Connect a device", ctx.query).is_some()
+        || fuzzy_indices("pair remote", ctx.query).is_some();
     let mut connect_rows = Vec::new();
     for knock in pending_knocks {
-        if filtering && fuzzy_indices(&knock.name, q).is_none() && !connect_hit {
+        if ctx.filtering && fuzzy_indices(&knock.name, ctx.query).is_none() && !connect_hit {
             continue;
         }
-        let indices = if filtering {
-            fuzzy_indices(&knock.name, q).unwrap_or_default()
-        } else {
-            vec![]
-        };
+        let indices = ctx.indices(&knock.name);
         let knock_open = knock.clone();
         connect_rows.push(PlacesRow {
             row_ix: 0,
@@ -603,14 +626,10 @@ pub(super) fn build_entries(raw_query: &str, cx: &App) -> (Vec<Entry>, usize) {
         });
     }
     for host in unpaired_hosts {
-        if filtering && fuzzy_indices(&host.name, q).is_none() && !connect_hit {
+        if ctx.filtering && fuzzy_indices(&host.name, ctx.query).is_none() && !connect_hit {
             continue;
         }
-        let indices = if filtering {
-            fuzzy_indices(&host.name, q).unwrap_or_default()
-        } else {
-            vec![]
-        };
+        let indices = ctx.indices(&host.name);
         let remote = host.remote.clone();
         connect_rows.push(PlacesRow {
             row_ix: 0,
@@ -631,49 +650,62 @@ pub(super) fn build_entries(raw_query: &str, cx: &App) -> (Vec<Entry>, usize) {
             menu: Some(remote_machine_menu(&host)),
         });
     }
-    if connect_hit || !connect_rows.is_empty() {
-        if !entries.is_empty() {
-            entries.push(Entry::Divider);
-        }
-        if !connect_rows.is_empty() {
-            entries.push(Entry::GroupHeader {
-                id: "places.group.connect".into(),
-                title: "Connect a device…".into(),
-            });
-            for mut row in connect_rows {
-                row.row_ix = next_ix;
-                next_ix += 1;
-                entries.push(Entry::Item(row));
-            }
-        }
-        if connect_hit {
-            entries.push(Entry::Item(PlacesRow {
-                row_ix: next_ix,
-                label: "Connect a device…".into(),
-                indices: if filtering {
-                    fuzzy_indices("Connect a device…", q).unwrap_or_default()
-                } else {
-                    vec![]
-                },
-                detail: None,
-                aria_desc: None,
-                current: false,
-                dimmed: false,
-                signal: None,
-                icon: Some(Icon::Plus),
-                open: Rc::new(|win, cx| {
-                    overlay::close(win, cx);
-                    actions::dispatch(win, cx, "remote.connect");
-                }),
-                drill: None,
-                rename: None,
-                menu: Some(Rc::new(connect_row_menu)),
-            }));
-            next_ix += 1;
-        }
+    if !connect_hit && connect_rows.is_empty() {
+        return;
     }
+    if !out.entries.is_empty() {
+        out.push(Entry::Divider);
+    }
+    if !connect_rows.is_empty() {
+        out.push(Entry::GroupHeader {
+            id: "places.group.connect".into(),
+            title: "Connect a device…".into(),
+        });
+        out.push_rows(connect_rows);
+    }
+    if connect_hit {
+        out.push_row(PlacesRow {
+            row_ix: 0,
+            label: "Connect a device…".into(),
+            indices: ctx.indices("Connect a device…"),
+            detail: None,
+            aria_desc: None,
+            current: false,
+            dimmed: false,
+            signal: None,
+            icon: Some(Icon::Plus),
+            open: Rc::new(|win, cx| {
+                overlay::close(win, cx);
+                actions::dispatch(win, cx, "remote.connect");
+            }),
+            drill: None,
+            rename: None,
+            menu: Some(Rc::new(connect_row_menu)),
+        });
+    }
+}
 
-    (entries, next_ix)
+pub(super) fn build_entries(raw_query: &str, cx: &App) -> (Vec<Entry>, usize) {
+    let q = raw_query.trim();
+    let ctx = QueryCtx {
+        query: q,
+        filtering: !q.is_empty(),
+        active: Workspace::get(cx).scope().id().clone(),
+        active_session: Workspace::get(cx).session_id().to_owned(),
+    };
+    let now = crate::util::now();
+    let all_hosts = remote::hosts(cx);
+    let mut out = EntryList {
+        entries: Vec::new(),
+        next_ix: 0,
+    };
+
+    push_local_section(&ctx, &mut out, cx);
+    let unpaired_hosts = push_remote_sections(&all_hosts, now, &ctx, &mut out, cx);
+    push_sessions_section(&all_hosts, &ctx, &mut out, cx);
+    push_connect_section(unpaired_hosts, &ctx, &mut out, cx);
+
+    (out.entries, out.next_ix)
 }
 
 #[allow(clippy::too_many_arguments)]
