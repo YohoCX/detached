@@ -16,14 +16,13 @@ use detached_core::types::{
     FileChange, Issue, MergeRequest, MrState, Pipeline, PipelineStatus, Project, Provider,
     RepoInfo, RepoStatus, Thread,
 };
-use graphql_parser::Pos;
-use graphql_parser::query::{
-    Definition, Document, OperationDefinition, Selection, SelectionSet, Value as Gql, parse_query,
-};
-use graphql_parser::schema::{self, ObjectType, Type, TypeDefinition, parse_schema};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+use super::gql::{
+    Definition, Document, FieldDef, ObjectType, Operation, Pos, Schema, Selection, Type,
+    Value as Gql, parse_query, parse_schema,
+};
 use crate::inbox::{Inbox, Message};
 
 const SDL: &str = include_str!("schema.graphql");
@@ -34,7 +33,7 @@ const JOB_LOG_LINES: usize = 200;
 const PAGE_BYTES: usize = 32 * 1024;
 const DIFF_MAX_BYTES: usize = 128 * 1024;
 
-static SCHEMA: LazyLock<schema::Document<'static, &'static str>> =
+static SCHEMA: LazyLock<Schema<'static>> =
     LazyLock::new(|| parse_schema(SDL).expect("the SDL parses"));
 
 /// A scoped snapshot with the backend handles for git and repo store reads.
@@ -91,9 +90,8 @@ pub struct FindingSnap {
     pub verdict: Option<String>,
 }
 
-fn load_disk_councils<'a>(snap: &Snap, set: &SelectionSet<'a, &'a str>) -> Vec<CouncilSnap> {
+fn load_disk_councils(snap: &Snap, set: &[Selection<'_>]) -> Vec<CouncilSnap> {
     let fields: Vec<_> = set
-        .items
         .iter()
         .filter_map(|s| match s {
             Selection::Field(f) if f.name == "councils" => Some(f.arguments.as_slice()),
@@ -221,7 +219,7 @@ pub enum Need {
 type ReadOffsets = HashMap<String, usize>;
 
 pub fn run(snap: &Snap, query: &str) -> Result<(Value, Vec<Need>, ReadOffsets), String> {
-    let doc = parse_query::<&str>(query).map_err(|e| format!("The query does not parse: {e}"))?;
+    let doc = parse_query(query).map_err(|e| format!("The query does not parse: {e}"))?;
     let mut shadowed = HashSet::new();
     let set = check(&doc, &mut shadowed)?;
     let disk_councils = load_disk_councils(snap, set);
@@ -310,7 +308,7 @@ enum Out<'a> {
     Rows(Vec<Value>),
 }
 
-type Args<'q> = [(&'q str, Gql<'q, &'q str>)];
+type Args<'q> = [(&'q str, Gql<'q>)];
 type Resolve = for<'a, 'q> fn(&Ctx<'a>, Node<'a>, &Args<'q>) -> Result<Out<'a>, String>;
 
 /// Every SDL field's resolver, by type and field.
@@ -2320,7 +2318,7 @@ fn cap_tail(s: &str, limit: usize) -> String {
     s[start..].to_string()
 }
 
-fn arg<'v, 'q>(args: &'v Args<'q>, name: &str) -> Option<&'v Gql<'q, &'q str>> {
+fn arg<'v, 'q>(args: &'v Args<'q>, name: &str) -> Option<&'v Gql<'q>> {
     args.iter().find(|(n, _)| *n == name).map(|(_, v)| v)
 }
 
@@ -2347,21 +2345,21 @@ fn boolean(args: &Args<'_>, name: &str) -> Option<bool> {
 
 fn int(args: &Args<'_>, name: &str) -> Option<i64> {
     match arg(args, name)? {
-        Gql::Int(n) => n.as_i64(),
+        Gql::Int(n) => Some(*n),
         _ => None,
     }
 }
 
-fn object<'a, 'q>(
+fn object<'a>(
     c: &Ctx<'a>,
     ty: &str,
     node: Node<'a>,
-    set: &SelectionSet<'q, &'q str>,
+    set: &[Selection<'_>],
     path: &mut Vec<Value>,
 ) -> Value {
     let mut out = Map::new();
     c.charge("{},".len());
-    for f in set.items.iter().filter_map(|s| match s {
+    for f in set.iter().filter_map(|s| match s {
         Selection::Field(f) => Some(f),
         _ => None,
     }) {
@@ -2431,62 +2429,50 @@ fn resolver(ty: &str, name: &str) -> Option<Resolve> {
     Some(r.2)
 }
 
-fn types() -> impl Iterator<Item = &'static TypeDefinition<'static, &'static str>> {
-    SCHEMA.definitions.iter().filter_map(|d| match d {
-        schema::Definition::TypeDefinition(t) => Some(t),
-        _ => None,
-    })
+fn objects() -> &'static [ObjectType<'static>] {
+    &SCHEMA.objects
 }
 
-fn objects() -> impl Iterator<Item = &'static ObjectType<'static, &'static str>> {
-    types().filter_map(|t| match t {
-        TypeDefinition::Object(o) => Some(o),
-        _ => None,
-    })
-}
-
-fn field(ty: &str, name: &str) -> Option<&'static schema::Field<'static, &'static str>> {
-    let o = objects().find(|o| o.name == ty)?;
+fn field(ty: &str, name: &str) -> Option<&'static FieldDef<'static>> {
+    let o = objects().iter().find(|o| o.name == ty)?;
     o.fields.iter().find(|f| f.name == name)
 }
 
-fn values(ty: &str) -> Option<Vec<&'static str>> {
-    types().find_map(|t| match t {
-        TypeDefinition::Enum(e) if e.name == ty => Some(e.values.iter().map(|v| v.name).collect()),
-        _ => None,
-    })
+fn values(ty: &str) -> Option<&'static [&'static str]> {
+    SCHEMA
+        .enums
+        .iter()
+        .find(|e| e.name == ty)
+        .map(|e| e.values.as_slice())
 }
 
-fn named<'t>(t: &Type<'t, &'t str>) -> &'t str {
+fn named<'t>(t: &Type<'t>) -> &'t str {
     match t {
-        Type::NamedType(n) => n,
-        Type::ListType(t) | Type::NonNullType(t) => named(t),
+        Type::Named(n) => n,
+        Type::List(t) | Type::NonNull(t) => named(t),
     }
 }
 
 /// The query's selection, once it is in the subset and fits the SDL.
-fn check<'d>(
-    doc: &'d Document<'d, &'d str>,
+fn check<'d, 'q>(
+    doc: &'d Document<'q>,
     shadowed: &mut HashSet<Pos>,
-) -> Result<&'d SelectionSet<'d, &'d str>, String> {
+) -> Result<&'d [Selection<'q>], String> {
     let no = |what: &str| Err(format!("{what} are not supported: queries only."));
     let set = match &doc.definitions[..] {
         _ if doc
             .definitions
             .iter()
-            .any(|d| matches!(d, Definition::Fragment(_))) =>
+            .any(|d| matches!(d, Definition::Fragment)) =>
         {
             return no("Fragments");
         }
         [Definition::Operation(op)] => match op {
-            OperationDefinition::SelectionSet(s) => s,
-            OperationDefinition::Query(q) if !q.variable_definitions.is_empty() => {
-                return no("Variables");
-            }
-            OperationDefinition::Query(q) if !q.directives.is_empty() => return no("Directives"),
-            OperationDefinition::Query(q) => &q.selection_set,
-            OperationDefinition::Mutation(_) => return no("Mutations"),
-            OperationDefinition::Subscription(_) => return no("Subscriptions"),
+            Operation::Query(q) if q.has_variables => return no("Variables"),
+            Operation::Query(q) if q.has_directives => return no("Directives"),
+            Operation::Query(q) => q.selection_set.as_slice(),
+            Operation::Mutation => return no("Mutations"),
+            Operation::Subscription => return no("Subscriptions"),
         },
         _ => return Err("One query at a time.".into()),
     };
@@ -2497,23 +2483,19 @@ fn check<'d>(
     Ok(set)
 }
 
-fn depth<'q>(set: &SelectionSet<'q, &'q str>) -> usize {
-    let inner = set.items.iter().map(|s| match s {
+fn depth(set: &[Selection<'_>]) -> usize {
+    let inner = set.iter().map(|s| match s {
         Selection::Field(f) => depth(&f.selection_set),
-        Selection::InlineFragment(f) => depth(&f.selection_set),
-        Selection::FragmentSpread(_) => 0,
+        Selection::InlineFragment(set) => depth(set),
+        Selection::FragmentSpread => 0,
     });
     inner.max().map_or(0, |d| d + 1)
 }
 
-fn check_set<'q>(
-    set: &SelectionSet<'q, &'q str>,
-    ty: &str,
-    shadowed: &mut HashSet<Pos>,
-) -> Result<(), String> {
+fn check_set(set: &[Selection<'_>], ty: &str, shadowed: &mut HashSet<Pos>) -> Result<(), String> {
     let no = |what: &str| Err(format!("{what} are not supported: queries only."));
     let mut keys = HashMap::new();
-    for s in &set.items {
+    for s in set {
         let f = match s {
             Selection::Field(f) => f,
             _ => return no("Fragments"),
@@ -2522,7 +2504,7 @@ fn check_set<'q>(
         if let Some(previous) = keys.insert(f.alias.unwrap_or(f.name), f.position) {
             shadowed.insert(previous);
         }
-        if !f.directives.is_empty() {
+        if f.has_directives {
             return no("Directives");
         }
         if f.name.starts_with("__") {
@@ -2541,14 +2523,14 @@ fn check_set<'q>(
         }
         for a in &field.arguments {
             let given = f.arguments.iter().any(|(n, _)| *n == a.name);
-            if matches!(a.value_type, Type::NonNullType(_)) && !given {
+            if matches!(a.value_type, Type::NonNull(_)) && !given {
                 return Err(format!("`{}` needs `{}`.", f.name, a.name));
             }
         }
         let inner = named(&field.field_type);
         match (
-            objects().any(|o| o.name == inner),
-            f.selection_set.items.is_empty(),
+            objects().iter().any(|o| o.name == inner),
+            f.selection_set.is_empty(),
         ) {
             (true, true) => {
                 return Err(format!(
@@ -2566,15 +2548,15 @@ fn check_set<'q>(
     Ok(())
 }
 
-fn fits<'q, 't>(v: &Gql<'q, &'q str>, ty: &Type<'t, &'t str>) -> bool {
+fn fits(v: &Gql<'_>, ty: &Type<'_>) -> bool {
     match (v, ty) {
-        (Gql::Null, t) => !matches!(t, Type::NonNullType(_)),
-        (v, Type::NonNullType(t)) => fits(v, t),
-        (Gql::List(l), Type::ListType(t)) => l.iter().all(|v| fits(v, t)),
-        (Gql::String(_), Type::NamedType("String" | "ID"))
-        | (Gql::Int(_), Type::NamedType("Int"))
-        | (Gql::Boolean(_), Type::NamedType("Boolean")) => true,
-        (Gql::Enum(e), Type::NamedType(n)) => values(n).is_some_and(|v| v.contains(e)),
+        (Gql::Null, t) => !matches!(t, Type::NonNull(_)),
+        (v, Type::NonNull(t)) => fits(v, t),
+        (Gql::List(l), Type::List(t)) => l.iter().all(|v| fits(v, t)),
+        (Gql::String(_), Type::Named("String" | "ID"))
+        | (Gql::Int(_), Type::Named("Int"))
+        | (Gql::Boolean(_), Type::Named("Boolean")) => true,
+        (Gql::Enum(e), Type::Named(n)) => values(n).is_some_and(|v| v.iter().any(|&val| val == *e)),
         _ => false,
     }
 }
