@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use detached_core::adapters::CODEX;
+use detached_core::adapters::Provider;
 use detached_core::backend::{self, Cause, Kind, Probe, Sandbox, Spec, Tool};
 use detached_core::council::brief;
 use detached_core::council::marks;
@@ -33,7 +33,11 @@ use crate::session::{self, Answer, Item, Seat, Session};
 use crate::workspace::Workspace;
 
 mod mirror;
+mod reach;
 pub(crate) use mirror::{Patch, Projection};
+use reach::{Reach, default_reach, offline_since, probe_providers};
+#[cfg(test)]
+pub(crate) use reach::{set_reach, set_reach_for};
 
 const TICK: Duration = Duration::from_secs(5);
 const REPROBE: Duration = Duration::from_secs(30);
@@ -48,40 +52,25 @@ pub(crate) struct Councils {
     all: Vec<Entity<Council>>,
     mirrors: HashMap<ScopeId, BTreeMap<String, Entity<Council>>>,
     history: HashMap<ScopeId, BTreeMap<String, u64>>,
-    reach: Arc<dyn Fn() -> bool + Send + Sync>,
+    reach: Reach,
     wall: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
 impl Global for Councils {}
 
 pub(crate) fn init(cx: &mut App) {
+    let core = crate::core(cx).clone();
     cx.set_global(Councils {
         all: vec![],
         mirrors: HashMap::new(),
         history: HashMap::new(),
-        reach: Arc::new(reachable),
+        reach: default_reach(core.clone()),
         wall: Arc::new(record::now),
     });
-    let core = crate::core(cx).clone();
     blocking::run(cx, move || {
         detached_core::council::root::clean_if_free(&detached_core::council::root::root(&core))
     })
     .detach();
-}
-
-/// Whether Anthropic's API answers a connection: the host's own probe, never the agent's word.
-fn reachable() -> bool {
-    use std::net::ToSocketAddrs;
-    let addr = ("api.anthropic.com", 443)
-        .to_socket_addrs()
-        .ok()
-        .and_then(|mut a| a.next());
-    addr.is_some_and(|a| std::net::TcpStream::connect_timeout(&a, Duration::from_secs(5)).is_ok())
-}
-
-#[cfg(test)]
-pub(crate) fn set_reach(cx: &mut App, reach: impl Fn() -> bool + Send + Sync + 'static) {
-    cx.global_mut::<Councils>().reach = Arc::new(reach);
 }
 
 #[cfg(test)]
@@ -335,6 +324,7 @@ pub struct Council {
     pub live: Vec<Live>,
     /// Since when the network is unreachable, in ms.
     pub offline: Option<i64>,
+    offline_providers: Vec<&'static Provider>,
     prepared: Option<Arc<Prepared>>,
     /// Trusted verifiers run in the sandbox.
     sandboxed: bool,
@@ -495,6 +485,7 @@ impl Council {
             views: 0,
             _observe: None,
             offline: None,
+            offline_providers: vec![],
             prepared: None,
             sandboxed: false,
             at: 0,
@@ -819,9 +810,7 @@ impl Council {
         }
         .into();
         spec.sandbox = match kind {
-            // Codex's profile is the shared tree's project layer, the same for each of its
-            // participants: it denies every temp dir, its own Codex home in its own among them.
-            Kind::Untrusted if provider.id == CODEX.id => Some(Sandbox {
+            Kind::Untrusted if provider.shared_sandbox_tmp => Some(Sandbox {
                 deny_read: p
                     .deny
                     .iter()
@@ -1075,7 +1064,8 @@ impl Council {
             }) => self.back_off(Some(resets), cx),
             Some(f) if f.cause == Some(Cause::OutOfExtraUsage) => {
                 self.until = None;
-                self.pause(session::OUT_OF_EXTRA_USAGE.into(), cx);
+                let (provider, _) = mode::provider(&self.live[i].model);
+                self.pause(provider.out_of_extra_usage(), cx);
             }
             Some(f) if limited(&f.text) => self.back_off(None, cx),
             Some(f) => self.fail(name, format!("The turn failed: {}", f.text), cx),
@@ -1287,19 +1277,31 @@ impl Council {
         if self.sandboxed && cause.contains("sandbox") {
             self.reprobe(cx);
         }
+        let (provider, _) = mode::provider(&self.live[i].model);
         let reach = cx.global::<Councils>().reach.clone();
-        let up = blocking::run(cx, move || reach());
+        let up = blocking::run(cx, move || reach(provider));
         let name = name.to_string();
         self.task(cx, async move |this, cx| {
             let up = up.await;
-            this.update(cx, |p, cx| p.failed(&name, cause, up, cx)).ok();
+            this.update(cx, |p, cx| p.failed(&name, provider, cause, up, cx))
+                .ok();
         });
     }
 
-    fn failed(&mut self, name: &str, cause: String, up: bool, cx: &mut Context<Self>) {
+    fn failed(
+        &mut self,
+        name: &str,
+        provider: &'static Provider,
+        cause: String,
+        up: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(i) = self.find(name) else { return };
         if !up {
             self.live[i].status = Status::Queued;
+            if !self.offline_providers.iter().any(|p| p.id == provider.id) {
+                self.offline_providers.push(provider);
+            }
             cx.notify();
             if self.offline.is_none() {
                 self.offline = Some(record::now());
@@ -1493,12 +1495,14 @@ impl Council {
         self.walled = wall;
         if self.offline.is_some() && now.saturating_duration_since(self.probed) >= REPROBE {
             self.probed = now;
+            let providers = probe_providers(&self.offline_providers, &self.live);
             let reach = cx.global::<Councils>().reach.clone();
-            let up = blocking::run(cx, move || reach());
+            let up = blocking::run(cx, move || providers.iter().all(|p| reach(p)));
             self.task(cx, async move |this, cx| {
                 if up.await {
                     this.update(cx, |p, cx| {
                         if p.offline.take().is_some() {
+                            p.offline_providers.clear();
                             p.resume(cx);
                         }
                     })
@@ -2035,14 +2039,6 @@ pub(crate) fn last_sentence(text: &str) -> String {
 fn limited(text: &str) -> bool {
     let t = text.to_lowercase();
     t.contains("rate limit") || t.contains("rate_limit") || t.contains("429")
-}
-
-fn offline_since(ms: i64) -> String {
-    let t = detached_core::os::local(ms / 1000);
-    format!(
-        "network unreachable since {:02}:{:02}, paused",
-        t.tm_hour, t.tm_min
-    )
 }
 
 fn clock(d: Duration) -> String {

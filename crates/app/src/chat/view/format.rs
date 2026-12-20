@@ -4,7 +4,8 @@ mod tests;
 
 use std::path::Path;
 
-use detached_core::backend::{AgentChoice, Model, Tool, TurnConfig, effort_label, tool_label};
+pub(super) use detached_core::backend::model_label;
+use detached_core::backend::{AgentChoice, Model, Tool, TurnConfig, effort_label};
 use detached_core::run_record::{Estimate, MIN_ESTIMATE_RUNS, Scope};
 use detached_core::sessions::mission::Brief;
 use gpui_kit::App;
@@ -39,41 +40,8 @@ pub(super) fn turn_labels(
     (model, effort)
 }
 
-pub(super) fn model_label(id: &str, models: &[Model]) -> String {
-    Model::find(models, id).map_or_else(|| friendly_model_id(id), |m| m.label.clone())
-}
-
-fn friendly_model_id(id: &str) -> String {
-    if id.contains('-') && !id.starts_with("claude-") {
-        return id.to_string();
-    }
-    let (id, wide) = match id.strip_suffix("[1m]") {
-        Some(id) => (id, " (1M)"),
-        None => (id, ""),
-    };
-    let mut parts = id.trim_start_matches("claude-").split('-');
-    let mut name = parts.next().unwrap_or_default().chars();
-    let Some(first) = name.next() else {
-        return id.to_string();
-    };
-    let version: Vec<_> = parts.take_while(|p| p.len() <= 2).collect();
-    let mut name = first.to_uppercase().to_string() + name.as_str();
-    if !version.is_empty() {
-        name = format!("{name} {}", version.join("."));
-    }
-    name + wide
-}
-
 pub(super) fn kind(t: &Tool) -> String {
-    t.kind
-        .as_deref()
-        .map(tool_label)
-        .unwrap_or_default()
-        .to_string()
-}
-
-pub(super) fn is_command_tool(t: &Tool) -> bool {
-    matches!(t.kind.as_deref(), Some("Bash" | "execute"))
+    t.label().to_string()
 }
 
 pub(super) fn title(t: &Tool) -> String {
@@ -90,7 +58,7 @@ pub(crate) fn tool_title_in(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())?;
-    Some(if is_command_tool(t) {
+    Some(if t.is_command() {
         raw.to_owned()
     } else {
         crate::util::short_text_paths(raw, checkout, max_chars)
@@ -105,7 +73,7 @@ pub(crate) fn tool_summary_in(
 ) -> String {
     let k = kind(t);
     let first = title(t).lines().next().unwrap_or_default().to_owned();
-    let target = if is_command_tool(t) {
+    let target = if t.is_command() {
         first
     } else {
         let budget = max_chars.map(|m| {
@@ -182,17 +150,12 @@ pub(crate) fn ask_input(tool: &Tool) -> Option<(String, bool)> {
         );
         return Some((lines.join("\n"), true));
     }
-    let bash = matches!(tool.kind.as_deref(), Some("Bash" | "execute"));
-    if bash
-        && let Some(obj) = input.as_object()
-        && let Some(cmd) = obj.get("command").and_then(Value::as_str)
-    {
-        let mut text = cmd.to_string();
-        for (k, v) in obj {
-            if k != "command" {
-                text.push('\n');
-                text.push_str(&format_field(k, v));
-            }
+    let is_cmd = tool.is_command();
+    if let Some(cmd) = tool.command() {
+        let mut text = cmd.command;
+        for (k, v) in &cmd.extra {
+            text.push('\n');
+            text.push_str(&format_field(k, v));
         }
         return (!text.is_empty()).then_some((text, true));
     }
@@ -207,7 +170,7 @@ pub(crate) fn ask_input(tool: &Tool) -> Option<(String, bool)> {
     };
     let define = tool.kind.as_deref() == Some(kernel::proc::DEFINE);
     let forge = tool.kind.as_deref() == Some(kernel::forge::ACT_KIND);
-    (!text.is_empty()).then_some((text, bash || work || define || forge))
+    (!text.is_empty()).then_some((text, is_cmd || work || define || forge))
 }
 
 fn jira_ask_input(input: &Value) -> Option<String> {
@@ -660,10 +623,7 @@ pub(super) fn council_lines(t: &Tool, shown_repo: Option<&str>) -> Vec<String> {
             "Its agent settings are not accepted: accept them in the Council form first.".into(),
         );
     } else if on("unaccepted") {
-        lines.push(
-            "Its agent settings are not accepted: Claude stands in where Codex would load them."
-                .into(),
-        );
+        lines.push(detached_core::council::mode::UNACCEPTED_STANDIN.into());
     }
     lines
 }

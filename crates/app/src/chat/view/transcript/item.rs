@@ -19,9 +19,7 @@ use ui::menu::ContextMenu;
 use ui::theme::{chat as size, control};
 use ui::{self, Icon, radius, space, text, theme};
 
-use super::super::format::{
-    is_command_tool, is_streaming_thought, kind, output, resolve_file, thought_tail, title,
-};
+use super::super::format::{is_streaming_thought, kind, output, resolve_file, thought_tail, title};
 use super::super::{At, ChatView};
 use super::RowCtx;
 use crate::files;
@@ -235,13 +233,13 @@ impl ChatView {
             }
             Item::Tool(tool) => {
                 let (name, raw_detail, output) = (kind(tool), title(tool), output(tool));
-                let file = self.file_of(&name, &raw_detail, tool, cx);
+                let file = self.file_of(tool, cx);
                 let line_detail = first_line(raw_detail);
                 let checkout = file
                     .as_ref()
                     .map(|loc| loc.repo.as_str())
                     .unwrap_or_else(|| self.session.read(cx).repo.as_str());
-                let (full_detail, shown_detail) = if is_command_tool(tool) {
+                let (full_detail, shown_detail) = if tool.is_command() {
                     (line_detail.clone(), line_detail)
                 } else {
                     let full = crate::util::short_text_paths(&line_detail, Some(checkout), None);
@@ -599,50 +597,12 @@ impl ChatView {
     }
 
     /// The file a file tool worked on, resolved across all repos in the session.
-    pub(in crate::chat::view) fn file_of(
-        &self,
-        name: &str,
-        detail: &str,
-        tool: &Tool,
-        cx: &App,
-    ) -> Option<Location> {
+    pub(in crate::chat::view) fn file_of(&self, tool: &Tool, cx: &App) -> Option<Location> {
         let chat = self.session.read(cx);
-        if (chat.is_mirror() && !crate::chat::connected(chat, cx))
-            || !matches!(
-                name,
-                "Read" | "Edit" | "MultiEdit" | "Write" | "NotebookEdit"
-            )
-        {
+        if chat.is_mirror() && !crate::chat::connected(chat, cx) {
             return None;
         }
-        let (raw, allow_relative) = match tool.input.as_ref() {
-            Some(v) => {
-                if let Some(p) = [
-                    "file_path",
-                    "notebook_path",
-                    "Path",
-                    "path",
-                    "TargetFile",
-                    "AbsolutePath",
-                ]
-                .into_iter()
-                .find_map(|k| v[k].as_str().filter(|s| !s.is_empty()))
-                {
-                    (p, true)
-                } else if let Some(changes) = v.as_array().or_else(|| v["changes"].as_array()) {
-                    let [only] = changes.as_slice() else {
-                        return None;
-                    };
-                    (only["path"].as_str().filter(|s| !s.is_empty())?, true)
-                } else {
-                    (detail, false)
-                }
-            }
-            None => (detail, false),
-        };
-        if raw.is_empty() {
-            return None;
-        }
+        let (raw, allow_relative) = tool.file_path()?;
         let repos = chat_repos(chat, cx);
         resolve_file(&repos, &chat.repo, raw, allow_relative)
     }

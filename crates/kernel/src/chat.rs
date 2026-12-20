@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use detached_core::adapters::{self, CLAUDE, Config, PROVIDERS, Provider};
+use detached_core::adapters::{self, Config, PROVIDERS, Provider, default_provider};
 use detached_core::backend::{
     Chip, Kind, Model, Part, Prompt, Setting, SlashCommand, Spec, StopReason, Update, random,
 };
@@ -769,7 +769,7 @@ impl Chat {
         let project = |key: &str| Vec::deserialize(cached?.get(key)?).ok();
         project(&self.command_key())
             .or_else(|| {
-                if self.provider.id == CLAUDE.id {
+                if self.provider.id == default_provider().id {
                     project(&self.repo)
                 } else {
                     None
@@ -1395,7 +1395,7 @@ pub fn local(
         .or_default();
     *next = (*next).max(n.saturating_add(1));
     let owner = (!workspace.is_empty()).then_some((workspace, workset));
-    let (provider, choices) = defaults(cx).unwrap_or((&CLAUDE, Choices::default()));
+    let (provider, choices) = defaults(cx).unwrap_or((default_provider(), Choices::default()));
     let chat = cx.new(|_| Chat::new(scope.clone(), repo, n, owner, checkouts, provider, choices));
     let mut last = chat.read(cx).summary(cx);
     cx.observe(&chat, move |chat, cx| {
@@ -1880,7 +1880,7 @@ pub fn provider(id: &str) -> &'static Provider {
     PROVIDERS
         .into_iter()
         .find(|p| p.id == id)
-        .unwrap_or(&CLAUDE)
+        .unwrap_or_else(default_provider)
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]

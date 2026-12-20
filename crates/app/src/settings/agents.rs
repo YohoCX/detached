@@ -1,7 +1,7 @@
 //! The Agents page: each provider's own CLI, found, checked and logged in from a terminal tab, and an
 //! ACP provider's adapter, installed from the catalog, updated and rolled back.
 
-use detached_core::adapters::{self, CODEX, Cli, Config, CouncilStart, LoginStatus, PROVIDERS};
+use detached_core::adapters::{self, Cli, Config, CouncilStart, LoginStatus, PROVIDERS};
 use detached_core::os::KeepAwake;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::InputState;
@@ -263,9 +263,7 @@ impl Page {
                 labeled(el("name"), p.name)
                     .font_weight(FontWeight::SEMIBOLD)
                     .relative()
-                    .when(id == "antigravity", |d| {
-                        d.child(ui::anchor("agents.antigravity.name"))
-                    }),
+                    .when_some(p.name_anchor, |d, anchor| d.child(ui::anchor(anchor))),
             )
             .children(version.map(|v| {
                 div()
@@ -347,16 +345,18 @@ impl Page {
             _ => ui::page::item_actions(cli_head, cli_actions),
         };
         let mut rows = vec![header.into_any_element()];
-        if id == CODEX.id {
+        if let Some(alt) = p.alt_adapter() {
             let scope = self.scope.clone();
             rows.push(
                 item("Backend", None, cx)
                     .child(
                         ui::segmented(
-                            "agents.codex.backend",
-                            &[(false, "Direct"), (true, "codex-acp")],
-                            config.codex_acp,
-                            move |enabled, _, cx| send(&scope, Edit::CodexAdapter(enabled), cx),
+                            el("backend"),
+                            &[(false, "Direct"), (true, alt)],
+                            config.uses_alt_adapter(p),
+                            move |enabled, _, cx| {
+                                send(&scope, Edit::AltAdapter(id.into(), enabled), cx)
+                            },
                             cx,
                         )
                         .test_support(),

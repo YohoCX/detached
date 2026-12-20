@@ -69,10 +69,6 @@ use transcript::{ItemChange, Transcript};
 /// The mode that `set` takes back after a model without it.
 pub const AUTO: &str = Mode::Auto.as_str();
 
-pub const OUT_OF_EXTRA_USAGE: &str = "Claude Agent is out of extra usage: past the plan's limits \
-    this session drew from extra usage, and that has run out. Claude in a terminal tab (`claude`) \
-    stays on the plan's limits.";
-
 pub const HISTORY_UNAVAILABLE: &str = "History unavailable: the session goes on without it.";
 
 const TRUST_CHANGED: &str = "The repo's agent settings changed, so the session ended. A new one \
@@ -3767,7 +3763,7 @@ impl Session {
         let stop = match r {
             Ok(t) => Some(t.stop),
             Err(f) if f.cause == Some(Cause::OutOfExtraUsage) => {
-                self.note(OUT_OF_EXTRA_USAGE.into());
+                self.note(self.spec.provider.out_of_extra_usage());
                 None
             }
             Err(f) => {

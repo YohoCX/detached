@@ -6,7 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, Write};
 use std::sync::Arc;
 
-use detached_core::adapters::CLAUDE;
+use detached_core::adapters;
 use detached_core::backend::{Kind, Setting, Spec, Tool};
 use detached_core::state::AppState;
 use futures::StreamExt;
@@ -60,7 +60,7 @@ pub fn run(core: Arc<AppState>, args: &[String]) -> ! {
         exit(USAGE, 2)
     }
     let repo = std::path::absolute(repo).map_or(repo.clone(), |p| p.display().to_string());
-    let spec = Spec::new(&CLAUDE, &repo, Kind::Chat);
+    let spec = Spec::new(adapters::default_provider(), &repo, Kind::Chat);
     let app = gpui_kit::application().with_windowing(WindowingRequest::Headless);
     app.run(move |cx: &mut App| {
         kernel::init(core, cx);
@@ -208,7 +208,7 @@ fn command(s: &Entity<Session>, line: &str, cx: &mut App) -> bool {
     };
     let session = s.read(cx);
     let setting = match cmd {
-        "/mode" => match CLAUDE.mode(arg) {
+        "/mode" => match session.spec.provider.mode(arg) {
             Some(m) => Ok(Setting::Mode(m.mode.as_str().into())),
             None => Err(format!("no mode {arg}")),
         },

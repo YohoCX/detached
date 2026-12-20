@@ -3,8 +3,7 @@
 
 use std::time::Duration;
 
-use detached_core::adapters::{CLAUDE, CODEX};
-use detached_core::council::mode::Stage;
+use detached_core::council::mode::{self, Stage};
 use detached_core::council::record::State;
 use detached_core::council::run::{Over, Preview, Start};
 use gpui_kit::base::{TestSupportExt, TestTextExt};
@@ -192,8 +191,7 @@ impl Form {
             mode: self.mode.into(),
             untrusted: self.untrusted,
             budget: budget(&text(&self.budget)).ok().flatten(),
-            codex: providers.shows(&CODEX)
-                && (self.codex && self.verifies() || !providers.shows(&CLAUDE)),
+            codex: mode::use_secondary(&providers, self.codex, self.verifies()),
             roles: vec![],
             over,
             head: None,
@@ -409,14 +407,7 @@ impl Form {
     /// Step 3: who finds and who verifies, and under "change" the verifier and the budget.
     fn who(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let providers = kernel::chat::provider_config_in(self.scope.id(), cx);
-        let (claude, codex) = (providers.shows(&CLAUDE), providers.shows(&CODEX));
-        let who = match (claude, codex, self.verifies()) {
-            (true, true, true) if self.codex => "Claude finds, Codex verifies",
-            (false, true, true) => "Codex finds and verifies",
-            (_, _, true) => "Claude finds and verifies",
-            (false, true, false) => "Codex takes part",
-            _ => "Claude takes part",
-        };
+        let who = mode::who_summary(&providers, self.codex, self.verifies());
         let me = cx.entity().downgrade();
         ui::step("council.form.step.3", 3, "Who", cx)
             .child(
@@ -446,21 +437,24 @@ impl Form {
                             })),
                     ),
             )
-            .when(self.change && claude && codex && self.verifies(), |s| {
-                s.child(ui::segmented(
-                    "council.form.verifier",
-                    &[(false, "Claude verifies"), (true, "Codex verifies")],
-                    self.codex,
-                    move |codex, _, cx| {
-                        me.update(cx, |f, cx| {
-                            f.codex = codex;
-                            cx.notify();
-                        })
-                        .ok();
-                    },
-                    cx,
-                ))
-            })
+            .when(
+                self.change && mode::can_switch_verifier(&providers) && self.verifies(),
+                |s| {
+                    s.child(ui::segmented(
+                        "council.form.verifier",
+                        &mode::VERIFIER_OPTIONS,
+                        self.codex,
+                        move |codex, _, cx| {
+                            me.update(cx, |f, cx| {
+                                f.codex = codex;
+                                cx.notify();
+                            })
+                            .ok();
+                        },
+                        cx,
+                    ))
+                },
+            )
             .when(self.change, |s| {
                 s.child(
                     div()

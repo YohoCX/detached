@@ -30,7 +30,9 @@ use crate::state::AppState;
 mod history;
 mod probe;
 pub(crate) mod responder;
+pub(crate) mod tool;
 use history::Place;
+use tool::tool;
 #[cfg(test)]
 mod tests;
 
@@ -1836,46 +1838,6 @@ fn limits(r: &Value) -> Vec<Limit> {
     let models = r["model_scoped"].as_array().into_iter().flatten();
     let models = models.map(|m| window(text(&m["display_name"]), m));
     named.into_iter().chain(models).flatten().collect()
-}
-
-/// A tool call as the feed shows it: its name, the first line of what it acts on, its input.
-fn tool(id: &str, name: &str, input: &Value) -> Tool {
-    let on = ["file_path", "command", "pattern", "description", "url"];
-    let on = on
-        .iter()
-        .find_map(|k| input[k].as_str())
-        .unwrap_or_default();
-    let count = |v: &Value| v.as_str().map_or(0, |s| s.lines().count());
-    let lines = match name {
-        "Edit" => Some((count(&input["new_string"]), count(&input["old_string"]))),
-        "MultiEdit" => Some(
-            input["edits"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .fold((0, 0), |(a, r), e| {
-                    (a + count(&e["new_string"]), r + count(&e["old_string"]))
-                }),
-        ),
-        "Write" => Some((count(&input["content"]), 0)),
-        _ => None,
-    };
-    Tool {
-        id: id.into(),
-        title: Some(
-            on.lines()
-                .next()
-                .unwrap_or_default()
-                .chars()
-                .take(200)
-                .collect(),
-        ),
-        kind: Some(name.into()),
-        status: Some("in_progress".into()),
-        input: Some(input.clone()),
-        output: None,
-        lines,
-    }
 }
 
 /// A tool call's result: its status, and the end of what it printed for a command.

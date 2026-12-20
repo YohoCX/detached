@@ -1,7 +1,7 @@
-use detached_core::backend::Tool;
+use detached_core::backend::{Tool, format_model_id as friendly_model_id};
 use serde_json::json;
 
-use super::{ask_input, fold_input, friendly_model_id};
+use super::{ask_input, fold_input};
 
 #[test]
 fn a_model_id_reads_as_its_family_and_version() {

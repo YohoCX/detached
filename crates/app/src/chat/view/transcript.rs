@@ -18,7 +18,7 @@ use ui::{self, Icon, space, theme};
 
 pub(super) use item::chat_scoped_repos;
 
-use super::format::{is_streaming_thought, kind, title};
+use super::format::is_streaming_thought;
 use super::outgoing::{Outgoing, Status};
 use super::{At, ChatView};
 use crate::files::{self, Links, RevealTarget, markdown_options_in};
@@ -433,7 +433,7 @@ impl ChatView {
         };
         match item {
             Item::Tool(tool) if tool.status.as_deref() != Some("denied") => {
-                if let Some(loc) = self.file_of(&kind(tool), &title(tool), tool, cx) {
+                if let Some(loc) = self.file_of(tool, cx) {
                     specs.push(FocusSpec {
                         key: format!("chat.tool.focus.{session_id:?}.{}", at.1),
                         tab: true,
@@ -442,7 +442,7 @@ impl ChatView {
                 }
             }
             Item::Ask { id, tool, .. } => {
-                if let Some(loc) = self.file_of(&kind(tool), &title(tool), tool, cx) {
+                if let Some(loc) = self.file_of(tool, cx) {
                     specs.push(FocusSpec {
                         key: format!("chat.ask.focus.{id}"),
                         tab: false,

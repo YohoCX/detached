@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use detached_core::adapters::CLAUDE;
+use detached_core::adapters;
 use detached_core::backend::{Kind, Spec};
 use detached_core::council::fix;
 use detached_core::council::record::{self, Event, State};
@@ -357,7 +357,7 @@ impl Fix {
     fn made(&mut self, m: fix::Made, brief: String, cx: &mut Context<Self>) {
         self.branch = m.branch.clone();
         let tree = m.tree.display().to_string();
-        let mut spec = Spec::new(&CLAUDE, &tree, Kind::Chat);
+        let mut spec = Spec::new(adapters::default_provider(), &tree, Kind::Chat);
         spec.mode = detached_core::backend::Mode::Full.as_str().into();
         let seat = Seat {
             who: Identity::fix(),

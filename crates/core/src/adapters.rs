@@ -24,12 +24,18 @@ use crate::state::{AppState, Cancel};
 use crate::update::{self, Progress};
 
 mod probe;
+mod providers;
+mod reach;
 #[cfg(any(test, feature = "testutil"))]
 pub mod testutil;
 
 pub use probe::{
     LoginStatus, antigravity_usage, cli_version, cli_version_until, installer, login, login_probe,
     login_status, parse_antigravity_limits,
+};
+pub use providers::{
+    ANTIGRAVITY, CLAUDE, CODEX, DeletePolicy, FullMode, HostToolMatch, Launch, ModeSpec, PROVIDERS,
+    Provider, QUOTA_PROVIDERS, RepoTrust, default_provider,
 };
 
 /// The asset of the rolling `adapters` release that adapters.yml publishes.
@@ -116,299 +122,17 @@ impl Config {
             _ => {}
         }
     }
-}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Launch {
-    Direct,
-    AcpAdapter {
-        name: &'static str,
-        cli_var: &'static str,
-    },
-    AcpCli {
-        args: &'static [&'static str],
-    },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RepoTrust {
-    /// Skips untrusted repo settings and runs with user settings until trusted.
-    IsolateUntrusted,
-    /// Self-loads repo settings, so a chat runs only once the repo is trusted.
-    RequireTrust,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DeletePolicy {
-    Remove,
-    KeepExternal,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FullMode {
-    Wire(&'static str),
-    CliFlag(&'static str),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HostToolMatch {
-    None,
-    InputServer,
-    NamePrefix,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ModeSpec {
-    pub mode: backend::Mode,
-    pub wire: &'static str,
-    pub about: &'static str,
-}
-
-pub struct Provider {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub launch: Launch,
-    pub repo_trust: RepoTrust,
-    pub delete: DeletePolicy,
-    pub cli: &'static str,
-    /// A floor; the catalog entry in use may raise it.
-    pub min_cli: Version,
-    /// Run in a terminal tab, the CLI's name first.
-    pub login: &'static [&'static str],
-    /// The vendor's installer as typed in a shell: Unix, then Windows.
-    pub installer: Option<[&'static str; 2]>,
-    /// Passed from the app's env when set: the login, cloud and proxy variables the provider
-    /// documents.
-    pub env: &'static [&'static str],
-    /// The files a session loads only once their items are trusted, as globs from a tree's root.
-    pub trust: &'static [&'static str],
-    pub modes: &'static [ModeSpec],
-    pub full: FullMode,
-    pub host_tool: HostToolMatch,
-}
-
-impl Provider {
-    pub const fn backend(&self) -> backend::Name {
-        match self.launch {
-            Launch::Direct => backend::Name::Direct,
-            Launch::AcpAdapter { .. } | Launch::AcpCli { .. } => backend::Name::Acp,
-        }
+    pub fn uses_alt_adapter(&self, provider: &Provider) -> bool {
+        provider.id == CODEX.id && self.codex_acp
     }
 
-    pub const fn adapter(&self) -> Option<&'static str> {
-        match self.launch {
-            Launch::AcpAdapter { name, .. } => Some(name),
-            Launch::Direct | Launch::AcpCli { .. } => None,
+    pub fn set_alt_adapter(&mut self, provider: &Provider, enabled: bool) {
+        if provider.id == CODEX.id {
+            self.codex_acp = enabled;
         }
-    }
-
-    pub const fn has_adapter(&self) -> bool {
-        self.adapter().is_some()
-    }
-
-    pub const fn cli_var(&self) -> Option<&'static str> {
-        match self.launch {
-            Launch::AcpAdapter { cli_var, .. } => Some(cli_var),
-            Launch::Direct | Launch::AcpCli { .. } => None,
-        }
-    }
-
-    pub const fn acp_args(&self) -> &'static [&'static str] {
-        match self.launch {
-            Launch::AcpCli { args } => args,
-            Launch::Direct | Launch::AcpAdapter { .. } => &[],
-        }
-    }
-
-    pub const fn full_flag(&self) -> Option<&'static str> {
-        match self.full {
-            FullMode::CliFlag(flag) => Some(flag),
-            FullMode::Wire(_) => None,
-        }
-    }
-
-    pub fn mode(&self, id: &str) -> Option<&'static ModeSpec> {
-        let want = backend::Mode::parse(id)?;
-        self.modes.iter().find(|m| m.mode == want)
-    }
-
-    pub fn wire_mode(&self, id: &str) -> Option<&'static str> {
-        let want = backend::Mode::parse(id)?;
-        if let Some(m) = self.modes.iter().find(|m| m.mode == want) {
-            return Some(m.wire);
-        }
-        match (want, self.full) {
-            (backend::Mode::Full, FullMode::Wire(wire)) => Some(wire),
-            _ => None,
-        }
-    }
-
-    pub fn canonical_mode(&self, wire: &str) -> String {
-        if let Some(m) = self.modes.iter().find(|m| m.wire == wire) {
-            return m.mode.as_str().into();
-        }
-        if matches!(self.full, FullMode::Wire(w) if w == wire) {
-            return backend::Mode::Full.as_str().into();
-        }
-        backend::Mode::parse(wire).map_or_else(|| wire.into(), |m| m.as_str().into())
     }
 }
-
-pub static CLAUDE: Provider = Provider {
-    id: "claude",
-    name: "Claude Agent",
-    launch: Launch::Direct,
-    repo_trust: RepoTrust::IsolateUntrusted,
-    delete: DeletePolicy::Remove,
-    cli: "claude",
-    min_cli: Version::new(2, 1, 322),
-    login: &["claude", "/login"],
-    installer: Some([
-        "curl -fsSL https://claude.ai/install.sh | bash",
-        "irm https://claude.ai/install.ps1 | iex",
-    ]),
-    env: &[
-        "CLAUDE_CONFIG_DIR",
-        "CLAUDE_CODE_TMPDIR",
-        "ANTHROPIC_API_KEY",
-        "ANTHROPIC_AUTH_TOKEN",
-        "ANTHROPIC_BASE_URL",
-        "CLAUDE_CODE_USE_BEDROCK",
-        "CLAUDE_CODE_USE_VERTEX",
-        "AWS_PROFILE",
-        "AWS_REGION",
-        "CLOUD_ML_REGION",
-        "ANTHROPIC_VERTEX_PROJECT_ID",
-        "CLAUDE_CODE_USE_FOUNDRY",
-        "ANTHROPIC_FOUNDRY_RESOURCE",
-        "ANTHROPIC_FOUNDRY_BASE_URL",
-        "ANTHROPIC_FOUNDRY_API_KEY",
-        "ANTHROPIC_FOUNDRY_AUTH_TOKEN",
-        "HTTPS_PROXY",
-        "NO_PROXY",
-        "NODE_EXTRA_CA_CERTS",
-    ],
-    trust: &[
-        ".claude/settings.json",
-        ".claude/settings.local.json",
-        ".claude/skills/*/SKILL.md",
-        ".claude/commands/**",
-        ".claude/agents/**",
-        ".mcp.json",
-    ],
-    modes: &[
-        ModeSpec {
-            mode: backend::Mode::Auto,
-            wire: "auto",
-            about: "A classifier approves or blocks each action, and asks you when it can't tell",
-        },
-        ModeSpec {
-            mode: backend::Mode::Edits,
-            wire: "acceptEdits",
-            about: "File edits run; other actions that need approval ask you",
-        },
-        ModeSpec {
-            mode: backend::Mode::Plan,
-            wire: "plan",
-            about: "Explores and plans without changing files",
-        },
-        ModeSpec {
-            mode: backend::Mode::Ask,
-            wire: "default",
-            about: "Anything that needs approval asks you",
-        },
-    ],
-    full: FullMode::Wire("bypassPermissions"),
-    host_tool: HostToolMatch::None,
-};
-
-pub static CODEX: Provider = Provider {
-    id: "codex",
-    name: "Codex",
-    launch: Launch::AcpAdapter {
-        name: "codex-acp",
-        cli_var: "CODEX_PATH",
-    },
-    repo_trust: RepoTrust::RequireTrust,
-    delete: DeletePolicy::KeepExternal,
-    cli: "codex",
-    min_cli: Version::new(0, 166, 0),
-    login: &["codex", "login"],
-    installer: None,
-    env: &["CODEX_HOME"],
-    trust: &[".codex/**", ".agents/skills/*/SKILL.md"],
-    modes: &[
-        ModeSpec {
-            mode: backend::Mode::Auto,
-            wire: "agent",
-            about: "Edits the workspace; asks only for actions detected as potentially unsafe",
-        },
-        ModeSpec {
-            mode: backend::Mode::Edits,
-            wire: "workspace-write",
-            about: "Edits the workspace; asks before writing outside it or using the network",
-        },
-        ModeSpec {
-            mode: backend::Mode::Ask,
-            wire: "read-only",
-            about: "Asks before editing files or using the network",
-        },
-        ModeSpec {
-            mode: backend::Mode::Full,
-            wire: "agent-full-access",
-            about: "Any file and the network, without asking",
-        },
-    ],
-    full: FullMode::Wire("agent-full-access"),
-    host_tool: HostToolMatch::InputServer,
-};
-
-pub static ANTIGRAVITY: Provider = Provider {
-    id: "antigravity",
-    name: "Antigravity",
-    launch: Launch::AcpCli { args: &["acp"] },
-    repo_trust: RepoTrust::RequireTrust,
-    delete: DeletePolicy::KeepExternal,
-    cli: "agy",
-    min_cli: Version::new(1, 5, 0),
-    login: &["agy", "acp", "--login"],
-    installer: None,
-    env: &[
-        "GEMINI_API_KEY",
-        "GOOGLE_API_KEY",
-        "GOOGLE_CLOUD_PROJECT",
-        "GOOGLE_APPLICATION_CREDENTIALS",
-        "HTTPS_PROXY",
-        "NO_PROXY",
-    ],
-    trust: &[".agents/**", ".agent/**", "_agents/**", "_agent/**"],
-    modes: &[
-        ModeSpec {
-            mode: backend::Mode::Auto,
-            wire: "auto",
-            about: "Approves edits and safe commands; asks before irreversible actions",
-        },
-        ModeSpec {
-            mode: backend::Mode::Edits,
-            wire: "accept-edits",
-            about: "File edits in the workspace run; other actions ask you",
-        },
-        ModeSpec {
-            mode: backend::Mode::Plan,
-            wire: "plan",
-            about: "Explores and plans without changing files",
-        },
-        ModeSpec {
-            mode: backend::Mode::Ask,
-            wire: "default",
-            about: "Asks before edits and commands, per your permission settings",
-        },
-    ],
-    full: FullMode::CliFlag("--dangerously-skip-permissions"),
-    host_tool: HostToolMatch::NamePrefix,
-};
-
-pub static PROVIDERS: [&Provider; 3] = [&CLAUDE, &CODEX, &ANTIGRAVITY];
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Catalog {
