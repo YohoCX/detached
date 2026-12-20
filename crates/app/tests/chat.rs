@@ -422,7 +422,7 @@ fn menu_item(cx: &mut VisualTestContext, label: &str) -> Option<usize> {
 fn menu_labels(cx: &mut VisualTestContext) -> Vec<String> {
     cx.update(|w, cx| {
         w.render_frame(cx);
-        (0..64)
+        (0..64usize)
             .filter_map(|n| w.try_find(("menu.item", n))?.label().map(str::to_owned))
             .collect()
     })

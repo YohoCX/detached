@@ -61,7 +61,7 @@ pub(super) struct ClipboardReadReply {
 }
 
 /// Formats an OSC 52 clipboard read reply, returning an empty reply when unset or over the cap.
-pub(super) fn osc52_reply(text: Option<&str>) -> Vec<u8> {
+pub(in crate::terminal) fn osc52_reply(text: Option<&str>) -> Vec<u8> {
     match text.filter(|t| t.len() <= MAX_CLIPBOARD_READ_BYTES) {
         Some(text) => {
             let encoded = detached_core::base64::encode(text.as_bytes());

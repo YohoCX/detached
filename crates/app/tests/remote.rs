@@ -1123,7 +1123,7 @@ fn a_key_pressed_right_after_a_remote_reconnect_keeps_tree_selection_and_focus(
     let file_tree_seen = Rc::new(Cell::new(0usize));
     let held_trees = Rc::new(RefCell::new(Vec::new()));
     let served = Rc::new(RefCell::new(Vec::new()));
-    let (tx, mut rx) = mpsc::unbounded();
+    let (tx, mut rx) = mpsc::unbounded::<calls::Pipe>();
     let _accept = host.update(|cx| {
         let online = online.clone();
         let tree_pipe = tree_pipe.clone();

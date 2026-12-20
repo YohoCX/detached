@@ -166,6 +166,6 @@ fn terminal_pwd(t: Handle) -> Option<Vec<u8>> {
 fn cursor_at_prompt(t: Handle) -> bool {
     let mut at_prompt = false;
     // SAFETY: `CURSOR_AT_PROMPT` writes a `bool`.
-    unsafe { ghostty_terminal_get(t, data::CURSOR_AT_PROMPT, out(&mut at_prompt)) == OK }
-    &&at_prompt
+    let ok = unsafe { ghostty_terminal_get(t, data::CURSOR_AT_PROMPT, out(&mut at_prompt)) == OK };
+    ok && at_prompt
 }
