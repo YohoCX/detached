@@ -44,11 +44,6 @@ crates/app/src/shell/popups/quick_look.rs src 958
 crates/app/src/shell/review.rs src 1801
 crates/app/src/terminal/ghostty.rs src 990
 crates/app/src/usage/view.rs src 1289
-crates/app/tests/chat.rs test 9076
-crates/app/tests/council.rs test 3830
-crates/app/tests/files.rs test 3640
-crates/app/tests/forge.rs test 3326
-crates/app/tests/session_room.rs test 4306
 crates/core/src/adapters.rs src 1263
 crates/core/src/backend.rs src 1401
 crates/core/src/claude.rs src 1881
@@ -88,7 +83,6 @@ crates/kernel/src/proc.rs src 1546
 crates/kernel/src/pty.rs src 1490
 crates/kernel/src/remote/devices.rs src 892
 crates/kernel/src/resource.rs src 843
-crates/kernel/src/session/tests.rs test 5581
 crates/kernel/src/workset.rs src 915
 crates/kernel/src/workspace.rs src 1896
 crates/render/src/markdown.rs src 960
