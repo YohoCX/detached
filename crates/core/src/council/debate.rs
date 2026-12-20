@@ -148,10 +148,11 @@ fn used_providers(mode: &Mode) -> Vec<&'static Provider> {
     for v in &mode.verifiers {
         push(mode::provider(v).0);
     }
-    for one in [&mode.merge, &mode.synthesizer, &mode.cluster, &mode.rank] {
-        if let Some(m) = one {
-            push(mode::provider(m).0);
-        }
+    for m in [&mode.merge, &mode.synthesizer, &mode.cluster, &mode.rank]
+        .into_iter()
+        .flatten()
+    {
+        push(mode::provider(m).0);
     }
     out
 }

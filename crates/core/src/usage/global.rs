@@ -113,7 +113,9 @@ impl Cache {
     }
 }
 
-pub(super) fn load_all(core: &AppState) -> Result<(Vec<Source>, Vec<(usize, TurnRecord)>)> {
+type Loaded = (Vec<Source>, Vec<(usize, TurnRecord)>);
+
+pub(super) fn load_all(core: &AppState) -> Result<Loaded> {
     let mut srcs = super::sources(core)?;
     let mut seen_turns = HashSet::new();
     let mut loaded = Vec::new();
