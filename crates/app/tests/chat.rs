@@ -172,14 +172,6 @@ fn a_host_chat_shows_the_full_permission_card_and_opens_host_files(cx: &mut Test
     });
 
     let conductor = host.read(|cx| chat.read(cx).conversation(cx).unwrap().to_owned());
-    pick(app, "chat.more", "New group: Group 1");
-    wait_until(app, |app| {
-        app.update(|_, cx| {
-            kernel::inbox::Messages::in_scope(&scope, cx)
-                .and_then(|view| view.group(&conductor))
-                .is_some_and(|group| group.name == "Group 1")
-        })
-    });
     pick(app, "chat.more", "Wake on messages");
     wait_until(app, |app| {
         app.update(|_, cx| {
@@ -187,7 +179,14 @@ fn a_host_chat_shows_the_full_permission_card_and_opens_host_files(cx: &mut Test
                 .is_some_and(|view| view.saved.wake.contains(&conductor))
         })
     });
-    app.update(|_, cx| assert!(kernel::inbox::Messages::get(cx).group(&conductor).is_none()));
+    app.update(|_, cx| {
+        assert!(
+            !kernel::inbox::Messages::get(cx)
+                .saved
+                .wake
+                .contains(&conductor)
+        )
+    });
     host.read(|cx| {
         assert!(
             kernel::inbox::Messages::get(cx)
@@ -417,6 +416,15 @@ fn menu_item(cx: &mut VisualTestContext, label: &str) -> Option<usize> {
         w.render_frame(cx);
         let item = |n: usize| w.try_find(("menu.item", n));
         (0..64).find(|&n| item(n).is_some_and(|e| e.label() == Some(label)))
+    })
+}
+
+fn menu_labels(cx: &mut VisualTestContext) -> Vec<String> {
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        (0..64)
+            .filter_map(|n| w.try_find(("menu.item", n))?.label().map(str::to_owned))
+            .collect()
     })
 }
 
@@ -1311,6 +1319,7 @@ fn chats_in_one_group_message_each_other_and_a_message_wakes_the_one_with_wake_o
     });
     wait_for_item(cx, "ready");
     idle(cx);
+    let first = id(cx, 0);
     let second = id(cx, 1);
     let checked = |cx: &mut VisualTestContext, label: &str| {
         let n = menu_item(cx, label)?;
@@ -1318,9 +1327,7 @@ fn chats_in_one_group_message_each_other_and_a_message_wakes_the_one_with_wake_o
     };
     cx.click("chat.more");
     assert_eq!(checked(cx, "Wake on messages"), Some(false));
-    assert!(menu_item(cx, "Leave Group 1").is_none(), "in no group");
     cx.press("escape");
-    pick(cx, "chat.more", "New group: Group 1");
     pick(cx, "chat.more", "Wake on messages");
     wait_until(cx, |cx| {
         cx.update(|_, cx| {
@@ -1332,12 +1339,22 @@ fn chats_in_one_group_message_each_other_and_a_message_wakes_the_one_with_wake_o
     });
     cx.click("chat.more");
     assert_eq!(checked(cx, "Wake on messages"), Some(true));
-    assert!(menu_item(cx, "Leave Group 1").is_some());
     cx.press("escape");
+
+    cx.update(|_, cx| {
+        kernel::inbox::join(cx, &second, Some("Group 1".into()));
+        kernel::inbox::join(cx, &first, Some("Group 1".into()));
+    });
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            kernel::inbox::Messages::get(cx)
+                .group(&first)
+                .is_some_and(|g| g.members.contains(&second))
+        })
+    });
 
     let repo = solo.clone();
     cx.workspace(|w, cx| w.show(Doc::Chat { repo, n: 0 }, cx));
-    pick(cx, "chat.more", "Join Group 1 (1)");
     let args = json!({"action": "send", "args": {"to": second, "text": "hello there"}});
     say(cx, &format!("act {args}"));
     wait_for_item(cx, ": hello there");
@@ -1359,6 +1376,33 @@ fn chats_in_one_group_message_each_other_and_a_message_wakes_the_one_with_wake_o
             .iter()
             .any(|i| i.starts_with("You:") && i.contains("hello"))
     );
+}
+
+#[gpui_kit::test]
+fn composer_menu_has_no_join_or_new_group_items(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    say(cx, "say ready");
+    wait_for_item(cx, "ready");
+    idle(cx);
+    let conv = id(cx, 0);
+    cx.update(|_, cx| {
+        kernel::inbox::join(cx, "peer", Some("Group 1".into()));
+        kernel::inbox::join(cx, &conv, Some("Group 2".into()));
+    });
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| kernel::inbox::Messages::get(cx).group(&conv).is_some())
+    });
+
+    cx.click("chat.more");
+    let labels = menu_labels(cx);
+    assert!(labels.iter().any(|l| l == "Wake on messages"), "{labels:?}");
+    assert!(
+        labels.iter().all(|l| !l.starts_with("Join ")
+            && !l.starts_with("New group")
+            && !l.starts_with("Leave ")),
+        "unexpected group items in menu: {labels:?}"
+    );
+    cx.press("escape");
 }
 
 /// Codex on, `fake_acp` its adapter and CLI beside `fake_claude`, its sessions in a Codex home.

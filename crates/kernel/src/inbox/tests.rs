@@ -1434,3 +1434,249 @@ fn record_activity_debounces_disk_writes_until_timer_fires(cx: &mut TestAppConte
     finish(cx, regular).unwrap();
     assert_eq!(disk_title(cx), Some("step 3".into()));
 }
+
+#[gpui::test]
+fn a_finished_worker_leaves_its_group(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    for w in ["w1", "w2"] {
+        let started = cx.update(|cx| {
+            dispatch(
+                cx,
+                w.into(),
+                Dispatch {
+                    conductor: "conductor".into(),
+                    checkout: "/repo".into(),
+                    brief: format!("task {w}"),
+                    ..Dispatch::default()
+                },
+            )
+        });
+        finish(cx, started).unwrap();
+    }
+    cx.read(|cx| {
+        assert_eq!(
+            Messages::get(cx).group("conductor").unwrap().members,
+            ["conductor", "w1", "w2"]
+        );
+    });
+
+    let done = cx.update(|cx| {
+        cx.spawn(async move |cx| {
+            save_report(
+                cx,
+                "w1",
+                "conductor",
+                "w1 done".into(),
+                WorkerOutcome::Completed,
+            )
+            .await;
+        })
+    });
+    finish(cx, done);
+    cx.read(|cx| {
+        assert!(Messages::get(cx).group("w1").is_none());
+        assert_eq!(
+            Messages::get(cx).group("conductor").unwrap().members,
+            ["conductor", "w2"]
+        );
+    });
+
+    let done = cx.update(|cx| {
+        cx.spawn(async move |cx| {
+            save_report(
+                cx,
+                "w2",
+                "conductor",
+                "w2 done".into(),
+                WorkerOutcome::Completed,
+            )
+            .await;
+        })
+    });
+    finish(cx, done);
+    cx.read(|cx| {
+        assert!(Messages::get(cx).group("w2").is_none());
+        assert_eq!(
+            Messages::get(cx).group("conductor").unwrap().members,
+            ["conductor"]
+        );
+    });
+
+    let gone = cx.update(|cx| forget(cx, "conductor".into()));
+    finish(cx, gone).unwrap();
+    assert!(cx.read(|cx| Messages::get(cx).saved.groups.is_empty()));
+    let on_disk = Store::open(&cx.read(|cx| crate::core(cx).clone()))
+        .unwrap()
+        .load()
+        .unwrap();
+    assert!(on_disk.groups.is_empty());
+}
+
+#[gpui::test]
+fn an_archived_session_removes_its_group(cx: &mut TestAppContext) {
+    use crate::calls::{EditSession, Scope};
+    use detached_core::sessions;
+
+    let f = boot(cx);
+    let ws = cx.read(|cx| Workspace::get(cx).id().unwrap().to_string());
+    let (_, set) = sessions::new_mission(&f.core, Some(&ws)).unwrap();
+    cx.update(|cx| crate::workset::publish(&ScopeId::local(ws.clone()), Some(&set), cx));
+    let spec = Spec::new(&CLAUDE, &f.repo, Kind::Chat);
+    let chat = cx.update(|cx| {
+        Session::open_in_workset(spec, None, vec![], (ws.clone(), set.id.clone()), cx)
+    });
+    wait_for(cx, Duration::from_secs(60), |cx| {
+        chat.read(cx).state == State::Idle
+    });
+    turn(&chat, "say ready", cx);
+    let conductor = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+
+    let started = cx.update(|cx| {
+        dispatch(
+            cx,
+            "w1".into(),
+            Dispatch {
+                conductor: conductor.clone(),
+                checkout: f.repo.clone(),
+                brief: "work".into(),
+                ..Dispatch::default()
+            },
+        )
+    });
+    finish(cx, started).unwrap();
+    cx.read(|cx| {
+        let g = Messages::get(cx).group(&conductor).unwrap();
+        assert_eq!(g.name, format!("session:{ws}:{}", set.id));
+        assert_eq!(g.members, [conductor.as_str(), "w1"]);
+    });
+
+    let off = cx.update(|cx| action(cx, &conductor, MessageAction::Wake(false)));
+    finish(cx, off).unwrap();
+    let saved = cx.update(|cx| {
+        let conductor = conductor.clone();
+        cx.spawn(async move |cx| {
+            save_report(
+                cx,
+                "w1",
+                &conductor,
+                "done".into(),
+                WorkerOutcome::Completed,
+            )
+            .await;
+        })
+    });
+    finish(cx, saved);
+    chat.update(cx, Session::end);
+    let archive = cx
+        .read(|cx| Scope::local(ws.clone()).edit_session(cx, EditSession::Archive(set.id.clone())));
+    finish(cx, archive).unwrap();
+    wait_until(cx, |cx| {
+        Messages::get(cx).group(&conductor).is_none() && Messages::get(cx).saved.groups.is_empty()
+    });
+    let on_disk = Store::open(&f.core).unwrap().load().unwrap();
+    assert!(on_disk.groups.is_empty());
+
+    let (standalone, solo_id) = open(&f, "default", "say ready", cx);
+    let started = cx.update(|cx| {
+        dispatch(
+            cx,
+            "w2".into(),
+            Dispatch {
+                conductor: solo_id.clone(),
+                checkout: f.repo.clone(),
+                brief: "solo".into(),
+                ..Dispatch::default()
+            },
+        )
+    });
+    finish(cx, started).unwrap();
+    let off = cx.update(|cx| action(cx, &solo_id, MessageAction::Wake(false)));
+    finish(cx, off).unwrap();
+    let saved = cx.update(|cx| {
+        let solo_id = solo_id.clone();
+        cx.spawn(async move |cx| {
+            save_report(cx, "w2", &solo_id, "done".into(), WorkerOutcome::Completed).await;
+        })
+    });
+    finish(cx, saved);
+    standalone.update(cx, Session::end);
+    let archived = cx.read(|cx| session::archive(solo_id.clone(), true, cx));
+    finish(cx, archived).unwrap();
+    wait_until(cx, |cx| Messages::get(cx).group(&solo_id).is_none());
+    let on_disk = Store::open(&f.core).unwrap().load().unwrap();
+    assert!(on_disk.groups.is_empty());
+}
+
+#[gpui::test]
+fn loading_messages_prunes_empty_and_dead_groups(cx: &mut TestAppContext) {
+    use detached_core::{chat_index, sessions};
+
+    let _dir = crate::boot(cx);
+    let core = cx.read(|cx| crate::core(cx).clone());
+    let ws = cx.read(|cx| Workspace::get(cx).id().unwrap().to_string());
+    let (_, archived_set) = sessions::new_mission(&core, Some(&ws)).unwrap();
+    sessions::archive(&core, &ws, &archived_set.id).unwrap();
+    chat_index::archive(&core, "archived-chat", true).unwrap();
+
+    let mut seeded = Saved::default();
+    seeded.groups.push(Group {
+        name: "Group 1".into(),
+        members: vec![],
+    });
+    seeded.groups.push(Group {
+        name: "Group 2".into(),
+        members: vec!["archived-chat".into()],
+    });
+    seeded.groups.push(Group {
+        name: format!("session:{ws}:{}", archived_set.id),
+        members: vec!["ghost-conductor".into()],
+    });
+    seeded.groups.push(Group {
+        name: "Group 3".into(),
+        members: vec![
+            "live-chat".into(),
+            "archived-chat".into(),
+            "old-worker".into(),
+        ],
+    });
+    let inbox = Arc::make_mut(seeded.inboxes.entry("live-chat".into()).or_default());
+    inbox.messages.push(Message {
+        id: "report:old-worker".into(),
+        from: "old-worker".into(),
+        text: "finished".into(),
+        reply_to: None,
+        read: true,
+        read_bytes: 8,
+        report: true,
+        worker: None,
+    });
+    for i in 0..detached_core::inbox::READ_CAP {
+        inbox.messages.push(Message {
+            id: format!("m-{i}"),
+            from: "other".into(),
+            text: "hi".into(),
+            reply_to: None,
+            read: true,
+            read_bytes: 2,
+            report: false,
+            worker: None,
+        });
+    }
+    let store = Store::open(&core).unwrap();
+    store.save(&seeded).unwrap();
+
+    cx.update(init);
+    wait_until(cx, |cx| Messages::global(cx).read(cx).loaded);
+    let expected = vec![Group {
+        name: "Group 3".into(),
+        members: vec!["live-chat".into()],
+    }];
+    cx.read(|cx| {
+        assert_eq!(Messages::get(cx).saved.groups, expected);
+        assert_eq!(
+            Messages::get(cx).inbox("live-chat").len(),
+            detached_core::inbox::READ_CAP
+        );
+    });
+    assert_eq!(store.load().unwrap().groups, expected);
+}
