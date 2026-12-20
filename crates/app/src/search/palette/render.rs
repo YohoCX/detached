@@ -18,6 +18,7 @@ use super::{
     PaletteMoveUp, PrevSection, ROW, Row, Search, close, hits,
 };
 use crate::actions;
+use crate::keymap;
 use crate::repos::{self, RepoScope};
 use ui::key_hints::HintClick;
 use ui::{self, Icon, radius, space, text, theme};
@@ -319,12 +320,15 @@ impl Palette {
         parts: DialogParts,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let key_ctx = if mode == Mode::Session && !scoped {
-            "Palette SessionPalette"
-        } else if has_sections {
-            "Palette PaletteSections"
-        } else {
-            "Palette"
+        // Yield ctrl-p to file.goto in Go to File / Recent Files on Linux/Windows.
+        let ctrl_p_moves = !(matches!(mode, Mode::File | Mode::Recent)
+            && keymap::keystroke_for("file.goto", cx).as_deref() == Some("ctrl-p"));
+        let key_ctx = match (mode == Mode::Session && !scoped, has_sections, ctrl_p_moves) {
+            (true, _, _) => "Palette PaletteCtrlP SessionPalette",
+            (false, true, true) => "Palette PaletteCtrlP PaletteSections",
+            (false, true, false) => "Palette PaletteSections",
+            (false, false, true) => "Palette PaletteCtrlP",
+            (false, false, false) => "Palette",
         };
         div()
             .id("palette")
