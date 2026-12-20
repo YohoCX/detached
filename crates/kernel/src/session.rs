@@ -1600,6 +1600,65 @@ impl Session {
         self.reindex_tools(0);
     }
 
+    fn open_identity(
+        spec: &Spec,
+        seat: Option<&Seat>,
+        has_workset: bool,
+        worker: Option<&Worker>,
+    ) -> Identity {
+        let mut who = seat.map_or_else(|| Identity::of(spec.kind, &spec.repo), |s| s.who.clone());
+        if let Some(worker) = worker {
+            who = Identity::fix();
+            if matches!(worker, Worker::Step(_)) {
+                who.can = &["proc", "report_step"];
+            }
+        } else if has_workset {
+            who.can = match spec.session_chat {
+                true => &[
+                    "proc",
+                    "define",
+                    "gate",
+                    "send",
+                    "watch",
+                    "council",
+                    "assemble",
+                    "work",
+                    "loop",
+                    "resume_loop",
+                    "stop_loop",
+                    "track",
+                    "name",
+                    "mission",
+                    "finish",
+                    "finish_session",
+                    "title",
+                    "jira",
+                    "tracker",
+                    "forge",
+                ],
+                false => &[
+                    "proc",
+                    "define",
+                    "gate",
+                    "send",
+                    "watch",
+                    "council",
+                    "assemble",
+                    "work",
+                    "loop",
+                    "resume_loop",
+                    "stop_loop",
+                    "finish_session",
+                    "title",
+                    "jira",
+                    "tracker",
+                    "forge",
+                ],
+            };
+        }
+        who
+    }
+
     fn open_with(
         mut spec: Spec,
         past: Option<String>,
@@ -1620,58 +1679,8 @@ impl Session {
                 |(ws, _)| ScopeId::local(ws.clone()),
             );
             let workset = workset.filter(|(_, id)| id != sessions::MAIN);
-            let mut who = seat
-                .as_ref()
-                .map_or_else(|| Identity::of(spec.kind, &spec.repo), |s| s.who.clone());
-            if let Some(worker) = &worker {
-                who = Identity::fix();
-                if matches!(worker, Worker::Step(_)) {
-                    who.can = &["proc", "report_step"];
-                }
-            } else if workset.is_some() {
-                who.can = match spec.session_chat {
-                    true => &[
-                        "proc",
-                        "define",
-                        "gate",
-                        "send",
-                        "watch",
-                        "council",
-                        "assemble",
-                        "work",
-                        "loop",
-                        "resume_loop",
-                        "stop_loop",
-                        "track",
-                        "name",
-                        "mission",
-                        "finish",
-                        "finish_session",
-                        "title",
-                        "jira",
-                        "tracker",
-                        "forge",
-                    ],
-                    false => &[
-                        "proc",
-                        "define",
-                        "gate",
-                        "send",
-                        "watch",
-                        "council",
-                        "assemble",
-                        "work",
-                        "loop",
-                        "resume_loop",
-                        "stop_loop",
-                        "finish_session",
-                        "title",
-                        "jira",
-                        "tracker",
-                        "forge",
-                    ],
-                };
-            }
+            let mut who =
+                Self::open_identity(&spec, seat.as_ref(), workset.is_some(), worker.as_ref());
             let core = (workset.is_some() && worker.is_none()).then(|| crate::core(cx).clone());
             let repos = if spec.session_chat {
                 vec![]
@@ -3914,55 +3923,7 @@ impl Session {
                     Some(end) => s.close(end, cx),
                     None if trust_moved && !s.finishing => s.close(End::Trust, cx),
                     None if s.state == State::Running => {
-                        s.state = State::Idle;
-                        s.reset_plugin_cancel();
-                        let id = s.id.clone();
-                        let transient = transient
-                            && !s.cancelled
-                            && s.seat.is_none()
-                            && s.spec.kind == backend::Kind::Chat;
-                        if !transient {
-                            s.retries = 0;
-                        }
-                        if transient && s.woken && take(&mut s.wake_counted) {
-                            inbox::refund(cx, id.as_deref().unwrap_or_default());
-                        }
-                        let exhausted = transient && s.retries >= RETRY_AFTER.len();
-                        if exhausted {
-                            s.retries = 0;
-                            s.note(format!(
-                                "The provider's API failed {} times in a row, so the turn stays stopped.",
-                                RETRY_AFTER.len() + 1
-                            ));
-                        }
-                        let report = id.as_deref().is_some_and(|id| inbox::pending_report(cx, id));
-                        let unread = id.as_deref().is_some_and(|id| inbox::unread(cx, id));
-                        let retry_wake = stop.is_none()
-                            && s.woken
-                            && !s.cancelled
-                            && !exhausted
-                            && (report || transient && unread);
-                        if retry_wake {
-                            s.wake_due
-                                .get_or_insert(if report { Wake::Retry } else { Wake::Message });
-                        }
-                        if let Some(at) = reset.filter(|_| !s.cancelled) {
-                            s.wait_for_reset(at, retry_wake, cx);
-                        } else if transient && !exhausted && s.queue.is_empty() && s.steering.is_none() {
-                            s.retry_later(retry_wake, cx);
-                        } else {
-                            let keep_queue = transient
-                                || stop == Some(StopReason::EndTurn)
-                                || s.unattended()
-                                    && matches!(
-                                        stop,
-                                        Some(StopReason::MaxTokens | StopReason::MaxTurnRequests)
-                                    );
-                            if !keep_queue {
-                                s.return_queue();
-                            }
-                            s.next_turn(cx);
-                        }
+                        s.finish_running_turn(stop, transient, reset, cx);
                     }
                     None => {}
                 }
@@ -3971,6 +3932,66 @@ impl Session {
             })
             .ok();
         });
+    }
+
+    fn finish_running_turn(
+        &mut self,
+        stop: Option<StopReason>,
+        transient: bool,
+        reset: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        self.state = State::Idle;
+        self.reset_plugin_cancel();
+        let id = self.id.clone();
+        let transient = transient
+            && !self.cancelled
+            && self.seat.is_none()
+            && self.spec.kind == backend::Kind::Chat;
+        if !transient {
+            self.retries = 0;
+        }
+        if transient && self.woken && take(&mut self.wake_counted) {
+            inbox::refund(cx, id.as_deref().unwrap_or_default());
+        }
+        let exhausted = transient && self.retries >= RETRY_AFTER.len();
+        if exhausted {
+            self.retries = 0;
+            self.note(format!(
+                "The provider's API failed {} times in a row, so the turn stays stopped.",
+                RETRY_AFTER.len() + 1
+            ));
+        }
+        let report = id
+            .as_deref()
+            .is_some_and(|id| inbox::pending_report(cx, id));
+        let unread = id.as_deref().is_some_and(|id| inbox::unread(cx, id));
+        let retry_wake = stop.is_none()
+            && self.woken
+            && !self.cancelled
+            && !exhausted
+            && (report || transient && unread);
+        if retry_wake {
+            self.wake_due
+                .get_or_insert(if report { Wake::Retry } else { Wake::Message });
+        }
+        if let Some(at) = reset.filter(|_| !self.cancelled) {
+            self.wait_for_reset(at, retry_wake, cx);
+        } else if transient && !exhausted && self.queue.is_empty() && self.steering.is_none() {
+            self.retry_later(retry_wake, cx);
+        } else {
+            let keep_queue = transient
+                || stop == Some(StopReason::EndTurn)
+                || self.unattended()
+                    && matches!(
+                        stop,
+                        Some(StopReason::MaxTokens | StopReason::MaxTurnRequests)
+                    );
+            if !keep_queue {
+                self.return_queue();
+            }
+            self.next_turn(cx);
+        }
     }
 
     fn next_turn(&mut self, cx: &mut Context<Self>) {

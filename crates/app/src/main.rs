@@ -195,23 +195,7 @@ fn main() {
         owner::sync_display(cx);
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(signals) = signals {
-            let (tx, rx) = futures::channel::oneshot::channel();
-            std::thread::Builder::new()
-                .name("sigterm".into())
-                .spawn(move || {
-                    if signals.wait().is_ok() {
-                        let _ = tx.send(());
-                    }
-                })
-                .unwrap_or_else(|e| fail(e));
-            kernel::spawn(cx, async move |cx| {
-                if rx.await.is_ok() {
-                    cx.update(|cx| cx.quit());
-                }
-            })
-            .detach();
-            #[cfg(target_os = "linux")]
-            owner::service::start(cx);
+            watch_sigterm(signals, cx);
         }
         if !headless {
             if let Err(e) = shell::open(cx) {
@@ -247,6 +231,27 @@ fn install_panic_hook() {
             detached_core::crash::save(&dir, info);
         }));
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn watch_sigterm(signals: detached_core::os::Sigterm, cx: &mut App) {
+    let (tx, rx) = futures::channel::oneshot::channel();
+    std::thread::Builder::new()
+        .name("sigterm".into())
+        .spawn(move || {
+            if signals.wait().is_ok() {
+                let _ = tx.send(());
+            }
+        })
+        .unwrap_or_else(|e| fail(e));
+    kernel::spawn(cx, async move |cx| {
+        if rx.await.is_ok() {
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
+    #[cfg(target_os = "linux")]
+    owner::service::start(cx);
 }
 
 fn run_startup_chores(cx: &mut App) {
