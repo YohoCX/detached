@@ -1,5 +1,7 @@
 //! Turn usage, turn kind persistence, and limit-share attribution.
 
+use detached_core::run_record::TurnKind;
+
 use super::*;
 
 #[gpui::test]

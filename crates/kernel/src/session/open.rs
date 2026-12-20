@@ -1,0 +1,712 @@
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::mem::take;
+use std::path::Path;
+use std::sync::{Arc, Mutex, RwLock};
+
+use detached_core::backend::{self, Backend, Event, Prompt, Spec, Update};
+use detached_core::chat_index;
+use detached_core::error::Result;
+use detached_core::host as tools;
+use detached_core::limits as quota;
+use detached_core::plugins::PluginFilter;
+use detached_core::run_record::LimitShare;
+use detached_core::sessions;
+use detached_core::state::Cancel;
+use detached_core::trust;
+use detached_core::types::RepoInfo;
+use futures::StreamExt;
+use futures::channel::mpsc;
+use gpui::{App, AppContext, Context, Entity};
+
+use super::access::{Access, OpenOpts, Started, Worker, access, start};
+use super::events::{events, record, wake};
+use super::tools::{SessionPlugins, host_tools};
+use super::{
+    CONTINUE_ASSEMBLY, End, Item, Seat, Session, Sessions, State, backend_for, configured,
+    prompt_rows, resources, transcript,
+};
+use crate::blocking;
+use crate::calls::ScopeId;
+use crate::host::Identity;
+use crate::inbox::{self, Wake};
+use crate::waiting;
+use crate::workspace::Workspace;
+
+impl Session {
+    /// Starts a session, or resumes the past session `past`, with its kind's host tools.
+    pub fn open(spec: Spec, past: Option<String>, cx: &mut App) -> Entity<Session> {
+        Session::open_as(spec, past, None, cx)
+    }
+
+    pub fn open_scoped(
+        spec: Spec,
+        past: Option<String>,
+        repos: Vec<RepoInfo>,
+        cx: &mut App,
+    ) -> Entity<Session> {
+        Self::open_scoped_with_plugins(spec, past, repos, PluginFilter::default(), cx)
+    }
+
+    pub(crate) fn open_scoped_with_plugins(
+        spec: Spec,
+        past: Option<String>,
+        repos: Vec<RepoInfo>,
+        plugins: PluginFilter,
+        cx: &mut App,
+    ) -> Entity<Session> {
+        Self::open_with(
+            spec,
+            past,
+            OpenOpts {
+                repos: Some(repos),
+                plugins,
+                ..OpenOpts::default()
+            },
+            cx,
+        )
+    }
+
+    pub fn open_in_workset(
+        spec: Spec,
+        past: Option<String>,
+        repos: Vec<RepoInfo>,
+        owner: (String, String),
+        cx: &mut App,
+    ) -> Entity<Session> {
+        Self::open_in_workset_with_plugins(spec, past, repos, owner, PluginFilter::default(), cx)
+    }
+
+    pub(crate) fn open_in_workset_with_plugins(
+        mut spec: Spec,
+        past: Option<String>,
+        repos: Vec<RepoInfo>,
+        owner: (String, String),
+        plugins: PluginFilter,
+        cx: &mut App,
+    ) -> Entity<Session> {
+        let workset = (spec.kind == backend::Kind::Chat).then_some(owner);
+        spec.session_chat = workset.as_ref().is_some_and(|(ws, id)| {
+            sessions::chat_owner(crate::core(cx), &spec.repo) == Some((ws.as_str(), id.as_str()))
+        });
+        Self::open_with(
+            spec,
+            past,
+            OpenOpts {
+                repos: Some(repos),
+                workset,
+                plugins,
+                ..OpenOpts::default()
+            },
+            cx,
+        )
+    }
+
+    /// `open` for a council participant in its seat.
+    pub fn open_as(
+        spec: Spec,
+        past: Option<String>,
+        seat: Option<Seat>,
+        cx: &mut App,
+    ) -> Entity<Session> {
+        Self::open_with(
+            spec,
+            past,
+            OpenOpts {
+                seat,
+                ..OpenOpts::default()
+            },
+            cx,
+        )
+    }
+
+    pub(crate) fn open_council(
+        spec: Spec,
+        past: Option<String>,
+        seat: Seat,
+        scope: &ScopeId,
+        cx: &mut App,
+    ) -> Entity<Session> {
+        let owner = (scope.workspace.clone(), sessions::MAIN.to_owned());
+        Self::open_with(
+            spec,
+            past,
+            OpenOpts {
+                seat: Some(seat),
+                workset: Some(owner),
+                ..OpenOpts::default()
+            },
+            cx,
+        )
+    }
+
+    /// Stays closed and notifies when its transcript or read error is ready.
+    pub fn past(mut spec: Spec, id: String, cx: &mut App) -> Entity<Session> {
+        spec.tools = None;
+        let read = transcript(
+            spec.provider,
+            spec.repo.clone(),
+            id.clone(),
+            |updates| {
+                let (mut items, mut whole, mut tools) = (vec![], 0, HashMap::new());
+                for update in updates {
+                    record(&mut items, &mut whole, &mut tools, update);
+                }
+                items
+            },
+            cx,
+        );
+        cx.new(|cx| {
+            let who = Identity::of(spec.kind, &spec.repo);
+            let workspace = Workspace::get(cx).local_id().clone();
+            let backend = configured(spec.provider, cx);
+            let mut s = Self::new(spec, Some(id), who, None, workspace, backend);
+            s.state = State::Ended(End::Closed);
+            s.task(cx, async move |this, cx| {
+                let read = read.await;
+                this.update(cx, |s, cx| {
+                    match read {
+                        Ok(items) => {
+                            s.history = items.len();
+                            prompt_rows::splice(&mut s.prompt_rows, 0, 0, items.len());
+                            s.items.splice(0..0, items);
+                            s.structure_rev += 1;
+                            s.reindex_tools(0);
+                        }
+                        Err(e) => s.fail(e.to_string()),
+                    }
+                    cx.notify();
+                })
+                .ok();
+            });
+            s
+        })
+    }
+
+    #[cfg(any(test, feature = "testutil"))]
+    pub fn test_session(spec: Spec, cx: &mut App) -> Entity<Session> {
+        cx.new(|cx| {
+            let who = Identity::of(spec.kind, &spec.repo);
+            let workspace = Workspace::get(cx).local_id().clone();
+            let backend = configured(spec.provider, cx);
+            let mut s = Self::new(spec, None, who, None, workspace, backend);
+            s.state = State::Running;
+            s
+        })
+    }
+
+    fn open_identity(
+        spec: &Spec,
+        seat: Option<&Seat>,
+        has_workset: bool,
+        worker: Option<&Worker>,
+    ) -> Identity {
+        let mut who = seat.map_or_else(|| Identity::of(spec.kind, &spec.repo), |s| s.who.clone());
+        if let Some(worker) = worker {
+            who = Identity::fix();
+            if matches!(worker, Worker::Step(_)) {
+                who.can = &["proc", "report_step"];
+            }
+        } else if has_workset {
+            who.can = match spec.session_chat {
+                true => &[
+                    "proc",
+                    "define",
+                    "gate",
+                    "send",
+                    "watch",
+                    "council",
+                    "assemble",
+                    "work",
+                    "loop",
+                    "resume_loop",
+                    "stop_loop",
+                    "track",
+                    "name",
+                    "mission",
+                    "finish",
+                    "finish_session",
+                    "title",
+                    "jira",
+                    "tracker",
+                    "forge",
+                ],
+                false => &[
+                    "proc",
+                    "define",
+                    "gate",
+                    "send",
+                    "watch",
+                    "council",
+                    "assemble",
+                    "work",
+                    "loop",
+                    "resume_loop",
+                    "stop_loop",
+                    "finish_session",
+                    "title",
+                    "jira",
+                    "tracker",
+                    "forge",
+                ],
+            };
+        }
+        who
+    }
+
+    pub(super) fn open_with(
+        mut spec: Spec,
+        past: Option<String>,
+        opts: OpenOpts,
+        cx: &mut App,
+    ) -> Entity<Session> {
+        let OpenOpts {
+            seat,
+            repos,
+            workset,
+            worker,
+            plugins: plugin_filter,
+        } = opts;
+        let s = cx.new(|cx| {
+            let workspace = Workspace::global(cx);
+            let scope = workset.as_ref().map_or_else(
+                || workspace.read(cx).local_id().clone(),
+                |(ws, _)| ScopeId::local(ws.clone()),
+            );
+            let workset = workset.filter(|(_, id)| id != sessions::MAIN);
+            let mut who =
+                Self::open_identity(&spec, seat.as_ref(), workset.is_some(), worker.as_ref());
+            let core = (workset.is_some() && worker.is_none()).then(|| crate::core(cx).clone());
+            let repos = if spec.session_chat {
+                vec![]
+            } else {
+                repos.unwrap_or_else(|| who.repos_in(&scope, cx).to_vec())
+            };
+            workspace.update(cx, |w, cx| {
+                for repo in &repos {
+                    w.hold_in(&scope, &repo.path, cx);
+                }
+            });
+            let entity_id = cx.entity_id();
+            let held = cx.on_release(move |s: &mut Session, cx| {
+                crate::keep_awake::session_active(cx, entity_id, false);
+                s.cancel_plugins();
+                s.interrupt_run(cx);
+                if !s.replies.is_empty() {
+                    waiting::asks_removed(cx, s.replies.keys().map(String::as_str));
+                }
+                let repos = s.who.repos.take().unwrap_or_default();
+                workspace.update(cx, |w, _| {
+                    for repo in &repos {
+                        w.release_in(&s.workspace, &repo.path);
+                    }
+                });
+            });
+            who.repos = Some(repos);
+            who.workset = workset;
+            let allow_plugins =
+                spec.kind == backend::Kind::Chat && who.council.is_none() && who.subject.is_none();
+            let plugin_filter = Arc::new(RwLock::new(plugin_filter));
+            let plugin_cancel = Arc::new(Mutex::new(Cancel::default()));
+            let tx = cx.global::<Sessions>().tx.clone();
+            let plugins = allow_plugins.then(|| {
+                let workspace = (!scope.workspace.is_empty()).then(|| scope.workspace.clone());
+                Arc::new(SessionPlugins {
+                    core: crate::core(cx).clone(),
+                    workspace,
+                    filter: plugin_filter.clone(),
+                    cancel: plugin_cancel.clone(),
+                    me: cx.weak_entity(),
+                    tx: tx.clone(),
+                }) as Arc<dyn tools::PluginHost>
+            });
+            spec.tools = Some(host_tools(who.clone(), cx.weak_entity(), tx, core, plugins));
+            let backend = configured(spec.provider, cx);
+            let mut s = Self::new(spec, past, who, seat, scope, backend);
+            s.plugin_filter = plugin_filter;
+            s.plugin_cancel = plugin_cancel;
+            s.worker = worker;
+            if matches!(s.worker, Some(Worker::Step(_))) {
+                cx.observe(&crate::settings::Settings::global(cx), |s, _, _| {
+                    _ = s.changed.unbounded_send(());
+                })
+                .detach();
+            }
+            s._held = Some(held);
+            s.start(cx);
+            s
+        });
+        let all = &mut cx.global_mut::<Sessions>().all;
+        all.retain(|s| s.upgrade().is_some());
+        all.push(s.downgrade());
+        cx.observe(&s, |s, cx| {
+            let live = s.read(cx);
+            let active =
+                !matches!(live.state, State::Ended(_)) && (live.busy() || !live.replies.is_empty());
+            let sampling = live.is_working() && live.process_tree().is_some();
+            let worker = live.is_worker();
+            crate::keep_awake::session_active(cx, s.entity_id(), active);
+            if worker {
+                inbox::changed(cx);
+            }
+            if sampling {
+                resources::watch(cx);
+            }
+        })
+        .detach();
+        s
+    }
+
+    pub(super) fn new(
+        spec: Spec,
+        id: Option<String>,
+        who: Identity,
+        seat: Option<Seat>,
+        workspace: ScopeId,
+        backend: &'static dyn Backend,
+    ) -> Self {
+        let (changed, changes) = mpsc::unbounded();
+        Self {
+            entry_id: backend::random(),
+            runtime_generation: None,
+            mirrored_revision: 0,
+            mirrored_queue: vec![],
+            mirrored_worker: false,
+            mirrored_turn_began_ms: None,
+            mirrored_metrics: None,
+            mirrored_resources: None,
+            mirrored_limits_support: false,
+            mirrored_recovering: false,
+            blocks: backend.caps().blocks,
+            backend,
+            workspace,
+            spec,
+            who,
+            seat,
+            worker: None,
+            worker_scope: None,
+            plugin_filter: Arc::new(RwLock::new(PluginFilter::default())),
+            plugin_cancel: Arc::new(Mutex::new(Cancel::default())),
+            step_tree: None,
+            tokens: 0,
+            failure: None,
+            state: State::Starting,
+            items: vec![],
+            structure_rev: 0,
+            last_item_rev: 0,
+            id,
+            config: vec![],
+            usage: None,
+            cost: None,
+            version: None,
+            models: vec![],
+            commands: None,
+            account: None,
+            tasks: vec![],
+            parts: vec![],
+            limits: None,
+            lacks: vec![],
+            history: 0,
+            queue: VecDeque::new(),
+            steering: None,
+            prompt_states: BTreeMap::new(),
+            prompt_rows: BTreeMap::new(),
+            kept: vec![],
+            images: false,
+            unsent: None,
+            returned: None,
+            refused: false,
+            picked: vec![],
+            open: None,
+            access: Access::default(),
+            rules: vec![],
+            replies: HashMap::new(),
+            assembly: None,
+            assembly_resume: None,
+            gate_op: None,
+            turn: None,
+            last_run: None,
+            ending: None,
+            finishing: false,
+            cancelled: false,
+            whole: 0,
+            tools: HashMap::new(),
+            done: false,
+            woken: false,
+            wake_pending: false,
+            wake_due: None,
+            restarts: vec![],
+            restart_at: None,
+            resume: false,
+            resume_at: None,
+            retry_at: None,
+            retries: 0,
+            wake_counted: false,
+            changed,
+            changes: Some(changes),
+            _watch: vec![],
+            _held: None,
+            _tasks: vec![],
+            hidden: false,
+            hibernation: None,
+            wake_retry: None,
+            wake_retries: 0,
+        }
+    }
+
+    /// Starts or resumes the session; a resume of an id still loading or open waits for that to
+    /// end, so no earlier close can follow it.
+    pub(super) fn start(&mut self, cx: &mut Context<Self>) {
+        if self.state != State::Starting {
+            return;
+        }
+        let (core, me, past) = (crate::core(cx).clone(), cx.weak_entity(), self.id.clone());
+        let g = cx.global_mut::<Sessions>();
+        if let Some(id) = &past
+            && (g.open.contains(id) || g.terminal.contains_key(id) || !g.loading.insert(id.clone()))
+        {
+            return g.waiting.push(me);
+        }
+        let spec = Spec {
+            exit_guard: self.spec.exit_guard.take(),
+            ..self.spec.clone()
+        };
+        let (tx, changed) = (g.tx.clone(), self.changed.clone());
+        let accept = self.accept();
+        let room = self.room();
+        let workspace = (self.workspace.is_local() && !self.workspace.workspace.is_empty())
+            .then(|| self.workspace.workspace.clone());
+        let plugin_skills = self.who.allows_plugin_skills() && spec.kind == backend::Kind::Chat;
+        blocking::run(cx, move || {
+            let backend = backend_for(&core, spec.provider);
+            let starting = me.clone();
+            let _ = tx.unbounded_send(Box::new(move |cx| {
+                let _ = starting.update(cx, |s, _| s.backend = backend);
+            }));
+            let mut events = events(me.clone(), past.clone(), tx.clone());
+            let provider = spec.provider.id;
+            let mut account = None;
+            let quota_tx = tx.clone();
+            let owner = (past.is_none() && spec.kind == backend::Kind::Chat).then_some(provider);
+            let repo = spec.repo.clone();
+            let state = core.clone();
+            let share_me = me.clone();
+            let events = Box::new(move |mut event| {
+                let mut share = None;
+                let saved = match &event {
+                    Event::Opened(opened) if backend.caps_for(spec.provider).limits => {
+                        account.clone_from(&opened.account);
+                        Some(quota::select(&state, provider, account.as_ref()))
+                    }
+                    Event::Update(Update::Limits {
+                        windows,
+                        before_turn,
+                    }) if !windows.is_empty() => {
+                        match quota::record(&state, provider, account.as_ref(), windows) {
+                            Ok(previous) => {
+                                if !before_turn {
+                                    share = Some(LimitShare::between(&previous, windows));
+                                }
+                                Some(Ok(()))
+                            }
+                            Err(error) => Some(Err(error)),
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(saved) = saved {
+                    let _ = quota_tx.unbounded_send(Box::new(move |cx| match saved {
+                        Ok(()) => crate::invalidate::limits_changed(cx),
+                        Err(error) => crate::activity::say(
+                            format!("Could not save {provider} limits: {error}"),
+                            true,
+                            cx,
+                        ),
+                    }));
+                }
+                if let Some(share) = share {
+                    let session = share_me.clone();
+                    let _ = quota_tx.unbounded_send(Box::new(move |cx| {
+                        let _ = session.update(cx, |s, _| {
+                            if let Some(turn) = &mut s.turn {
+                                for entry in share {
+                                    turn.metrics.add_limit_share(entry);
+                                }
+                            }
+                        });
+                    }));
+                }
+                if let (Some(provider), Event::Opened(o)) = (owner, &mut event)
+                    && let Err(error) = chat_index::created_in(&state, &o.id, provider, Some(&repo))
+                {
+                    let note = format!("Could not save chat ownership: {error}");
+                    o.note = Some(
+                        o.note
+                            .take()
+                            .map_or_else(|| note.clone(), |was| format!("{was}\n{note}")),
+                    );
+                }
+                events(event);
+            });
+            let started = start(
+                &core,
+                backend,
+                spec.clone(),
+                past.as_deref(),
+                events,
+                accept,
+                (room, workspace, plugin_skills),
+            );
+            let started = started.map(|mut s| {
+                s.watch = s
+                    .access
+                    .trees
+                    .iter()
+                    .filter_map(|tree| {
+                        let changed = changed.clone();
+                        trust::watch(Path::new(&tree.path), spec.provider.trust, move || {
+                            let _ = changed.unbounded_send(());
+                        })
+                        .ok()
+                    })
+                    .collect();
+                s
+            });
+            let _ = tx.unbounded_send(Box::new(move |cx| {
+                // A gone session drops `started` here, which sends its close before the id is free.
+                me.update(cx, |s, cx| s.started(started, cx)).ok();
+                if let Some(id) = past {
+                    cx.global_mut::<Sessions>().loading.remove(&id);
+                    wake(cx);
+                }
+            }));
+        })
+        .detach();
+    }
+
+    /// Takes the started session in, unless it ended meanwhile: dropped, it closes.
+    fn started(&mut self, started: Result<Started>, cx: &mut Context<Self>) {
+        if self.state != State::Starting {
+            return;
+        }
+        let s = match started {
+            Ok(s) => s,
+            Err(e) => {
+                let why = e.to_string();
+                self.fail(why.clone());
+                return self.close(End::Failed(why), cx);
+            }
+        };
+        self.backend = s.backend;
+        self.blocks = s.backend.caps().blocks;
+        self.open = Some(s.session);
+        self.spec.trusted = s.access.trusted;
+        self.spec.extra_dirs.clone_from(&s.access.dirs);
+        if let Some(repos) = &s.access.repos {
+            self.scope(repos.clone(), cx);
+        }
+        self.access = s.access;
+        // Its `Opened` may come before this or after.
+        if self.version.is_some() {
+            self.ready(cx);
+        }
+        cx.notify();
+        if matches!(self.state, State::Ended(_)) {
+            return;
+        }
+        self._watch = s.watch;
+        let Some(mut changes) = self.changes.take() else {
+            return;
+        };
+        // One recheck at a time, for every change that came while one ran.
+        self.task(cx, async move |this, cx| {
+            while changes.next().await.is_some() {
+                while changes.try_recv().is_ok() {}
+                let Ok(found) = this.update(cx, |s, cx| {
+                    let (core, spec) = (crate::core(cx).clone(), s.spec.clone());
+                    let (accept, room) = (s.accept(), s.room());
+                    blocking::run(cx, move || {
+                        access(&core, &spec, accept.as_deref(), room.as_ref())
+                    })
+                }) else {
+                    return;
+                };
+                let found = found.await;
+                if this.update(cx, |s, cx| s.recheck(found.ok(), cx)).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Started: idle, its history before it, the settings picked meanwhile applied and a queued
+    /// prompt sent.
+    pub(super) fn ready(&mut self, cx: &mut Context<Self>) {
+        (self.state, self.history) = (State::Idle, self.items.len());
+        if self.workspace.is_local() && self.who.council.is_none() {
+            crate::hooks::session_started(
+                &self.workspace.workspace,
+                &self.spec.repo,
+                self.id.as_deref(),
+                self.who.workset.as_ref().map(|(_, id)| id.as_str()),
+                self.spec.provider.id,
+                self.is_worker(),
+                cx,
+            );
+        }
+        for setting in std::mem::take(&mut self.picked) {
+            let _ = self.set(setting);
+        }
+        let resume = take(&mut self.resume);
+        let assembly = self.assembly_resume.take();
+        if assembly
+            .as_ref()
+            .is_some_and(|expected| expected != &self.access)
+        {
+            self.return_queue();
+            self.close(End::Trust, cx);
+            return;
+        }
+        if let Some(at) = self.resume_at {
+            self.wait_for_reset(at, self.wake_due == Some(Wake::Retry), cx);
+        } else if let Some(p) = self.queue.pop_front() {
+            self.submit(p, cx);
+        } else if assembly.is_some() {
+            self.push_item(Item::User(CONTINUE_ASSEMBLY.into()));
+            self.prepare_prompt(Prompt::from(CONTINUE_ASSEMBLY).into(), true, cx);
+        } else if resume {
+            self.go_on(cx);
+        }
+        if self.wake_due != Some(Wake::Retry)
+            && self
+                .id
+                .as_deref()
+                .is_some_and(|id| inbox::pending_report(cx, id))
+        {
+            self.wake_due = Some(Wake::Report);
+        }
+        if let Some(why) = self.wake_due.take() {
+            self.wake(why, cx);
+        }
+        self.arm_hibernation(cx);
+    }
+
+    /// The repos the session snapshots: its own, or each one of its workspace in its folder.
+    pub fn repos(&self, cx: &App) -> Vec<String> {
+        let all = self.who.repos_in(&self.workspace, cx);
+        if self.spec.session_chat || !self.spec.session_repos.is_empty() {
+            return all.iter().map(|r| r.path.clone()).collect();
+        }
+        if all.iter().any(|r| r.path == self.spec.repo) {
+            return vec![self.spec.repo.clone()];
+        }
+        let folder = Path::new(&self.spec.repo);
+        let inside = all
+            .iter()
+            .filter(|r| Path::new(&r.path).starts_with(folder));
+        let inside: Vec<String> = inside.map(|r| r.path.clone()).collect();
+        match inside.is_empty() {
+            true => vec![self.spec.repo.clone()],
+            false => inside,
+        }
+    }
+}

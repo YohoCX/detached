@@ -1,0 +1,544 @@
+use std::future::pending;
+use std::sync::atomic::Ordering;
+
+use detached_core::error::{Error, Result};
+use detached_core::{api, state::AppState};
+use futures::channel::mpsc;
+use futures::future::{AbortHandle, AbortRegistration, Abortable, Either, select};
+use futures::{SinkExt, Stream, StreamExt, stream};
+use gpui::{App, Task};
+
+#[cfg(test)]
+use super::tests;
+use super::{
+    BUFFER, Call, Reply, ScopeId, chat, council, files, forge, git, history, invalid, jira, repos,
+    review, settings, worksets,
+};
+use crate::activity::Activity;
+use crate::blocking::{self, QueryId};
+use crate::proc;
+use crate::pty::Ptys;
+use crate::remote;
+use crate::update;
+use crate::workspace::Workspace;
+
+pub(super) fn dispatch_write(
+    call: Call,
+    scope: &ScopeId,
+    remote: bool,
+    cx: &mut App,
+) -> Task<Result<Reply>> {
+    match call {
+        Call::SaveFile { source, text, base } => files::save(source, text, Some(base), scope, cx),
+        Call::EditFileSettings(edit) => files::edit_settings(edit, cx),
+        Call::EditSettings(edit) => settings::edit(edit, cx),
+        Call::EditSkills(edit) => {
+            let core = crate::core(cx).clone();
+            blocking::run(cx, move || {
+                core.change_block(
+                    detached_core::skills::BLOCK,
+                    |c: &mut detached_core::skills::Config| match edit {
+                        crate::skills::Edit::Agents(agents) => c.agents = agents,
+                        crate::skills::Edit::Toggle { key, on } => {
+                            if on {
+                                c.disabled.remove(&key);
+                            } else {
+                                c.disabled.insert(key);
+                            }
+                        }
+                    },
+                )?;
+                Ok(Reply::Written)
+            })
+        }
+        Call::EditPlugin(edit) => crate::plugins::change(edit, scope, remote, cx),
+        Call::SavePluginSecrets {
+            scope: target,
+            id,
+            vars,
+        } => crate::plugins::save_secrets(&scope.workspace, target, &id, vars, cx),
+        Call::RunPluginAction {
+            tab,
+            action,
+            row,
+            preview,
+        } => crate::plugins::run(cx, scope, tab, action, row, preview),
+        Call::RunPluginGlobalAction {
+            target,
+            title,
+            preview,
+        } => crate::plugins::run_global(cx, scope, target, title, preview),
+        Call::OpenPluginTui(tab) => crate::plugins::open_tui(tab, scope, cx),
+        Call::EditAgents(edit) => crate::agents::edit(edit, cx),
+        Call::OpenAgentTerminal { cwd, id, install } => {
+            crate::agents::open_terminal(cwd, id, install, scope, cx)
+        }
+        Call::EditEnv(edit) => {
+            let core = crate::core(cx).clone();
+            blocking::run(cx, move || {
+                crate::secrets::edit(&core, edit).map(|()| Reply::Written)
+            })
+        }
+        Call::EditFinish(edit) => {
+            let core = crate::core(cx).clone();
+            let workspace = scope.workspace.clone();
+            let done = blocking::run(cx, move || {
+                detached_core::sessions::finish::edit(&core, &workspace, edit)
+            });
+            let ws = scope.workspace.clone();
+            crate::spawn_or(
+                cx,
+                || Err(crate::app_closed()),
+                async move |cx| {
+                    let record = done.await?;
+                    if record.completed.is_some() {
+                        cx.update(|cx| crate::hooks::finish_completed(&ws, &record, cx));
+                    }
+                    Ok(Reply::FinishRecord(record))
+                },
+            )
+        }
+        Call::StopFinishAgent {
+            session: workset,
+            entry,
+        } => {
+            let ready = crate::session::all(cx).find(|agent| {
+                let run = agent.read(cx);
+                run.workspace() == scope
+                    && run.entry_id() == entry
+                    && run
+                        .who
+                        .workset
+                        .as_ref()
+                        .map_or(workset == detached_core::sessions::MAIN, |(ws, id)| {
+                            ws == &scope.workspace && id == &workset
+                        })
+            });
+            if let Some(agent) = ready {
+                crate::inbox::stop_for_finish(cx, &agent);
+            }
+            Task::ready(Ok(Reply::Written))
+        }
+        Call::EditProcess { repo, edit } => {
+            let done = proc::edit(cx, scope, repo, edit);
+            cx.spawn(async move |_| done.await.map(|()| Reply::Written))
+        }
+        Call::EditSharing(edit) => {
+            let repo = edit.repo().map(str::to_owned);
+            let core = crate::core(cx).clone();
+            let done = blocking::run(cx, move || crate::sharing::edit(&core, edit));
+            let scope = scope.clone();
+            crate::spawn_or(
+                cx,
+                || Err(crate::app_closed()),
+                async move |cx| {
+                    let result = done.await;
+                    if let Some(repo) = repo {
+                        cx.update(|cx| crate::invalidate::status_in(cx, &scope, &repo).detach());
+                    }
+                    result.map(|()| Reply::Written)
+                },
+            )
+        }
+        Call::EditWorkspace(edit) => repos::edit_workspace(edit, scope, cx),
+        Call::EditBranch { repo, edit } => repos::edit_branch(repo, edit, scope, cx),
+        Call::Sync { repo, op } => git::sync(repo, op, scope, cx),
+        Call::EditWorktree { repo, edit } => git::edit_worktree(repo, edit, scope, cx),
+        Call::AcceptSession { id, rows, action } => {
+            let done = crate::workset::acceptance::start(cx, scope.clone(), id, rows, action);
+            cx.spawn(async move |_| done.await.map(|()| Reply::Written))
+        }
+        Call::DraftAcceptance { id, draft } => review::draft(scope.clone(), id, draft, cx),
+        Call::FixAction { finding, action } => review::fix(finding, action, scope, remote, cx),
+        Call::EditSession(edit) => worksets::edit(edit, scope, cx),
+        Call::RunWorkset { tag, run } => worksets::run(run, tag, scope, cx),
+        Call::OpenChat(open) => chat::open(open, scope, cx),
+        Call::StopAgent(entry) => chat::stop_agent(entry, scope, cx),
+        Call::ChatAction { chat, action } => chat::action(chat, action, scope, cx),
+        Call::AnswerAsk { entry, id, answer } => chat::answer(entry, id, answer, scope, cx),
+        Call::EditChatHistory(edit) => chat::history_edit(edit, scope, cx),
+        Call::RetitleChat { id, title } => {
+            let done = crate::session::retitle(id, title, cx);
+            cx.spawn(async move |_| done.await.map(|_| Reply::Written))
+        }
+        call @ (Call::StartCouncil(_)
+        | Call::PreviewCouncil(_)
+        | Call::AcceptCouncil(_)
+        | Call::MarkCouncilBranch(_)
+        | Call::CouncilAction { .. }) => council::edit(call, scope, remote, cx),
+        Call::CreateMr {
+            repo,
+            input,
+            source,
+        } => forge::create(repo, input, *source, scope, cx),
+        Call::EditForge { repo, edit } => forge::edit(repo, edit, scope, cx),
+        Call::JiraEdit(edit) => jira::edit(edit, scope, cx),
+        Call::FetchMr {
+            repo,
+            project,
+            number,
+        } => forge::fetch(repo, project, number, scope, cx),
+        Call::CancelOp { op } => {
+            if Activity::global(cx)
+                .read(cx)
+                .ops_in(scope)
+                .any(|current| current.id == op)
+            {
+                Activity::cancel_op(op, cx);
+                Task::ready(Ok(Reply::Written))
+            } else {
+                Task::ready(Err(Error::Other("host operation has ended".into())))
+            }
+        }
+        Call::OpenPty { cwd } => {
+            let ptys = Ptys::get(cx);
+            let core = crate::core(cx).clone();
+            let workspace = scope.workspace.clone();
+            blocking::run(cx, move || {
+                let id = ptys.open_shell(workspace, cwd, None, core.display())?;
+                Ok(Reply::PtyOpened(id))
+            })
+        }
+        Call::ClosePty { pty } => {
+            let ptys = Ptys::get(cx);
+            let workspace = scope.workspace.clone();
+            blocking::run(cx, move || {
+                ptys.close(&workspace, pty).map(|()| Reply::Written)
+            })
+        }
+        Call::HostUpdate { action } => {
+            let done = update::host_action(scope.clone(), action, cx);
+            cx.spawn(async move |_| done.await.map(|()| Reply::Written))
+        }
+        Call::EnrollRelay { url, id, code } => {
+            let done = remote::enroll_relay(cx, url, id, code);
+            cx.spawn(async move |_| done.await.map(|()| Reply::Written))
+        }
+        #[cfg(test)]
+        Call::TestWrite => {
+            let done = tests::test_write(cx, scope);
+            cx.spawn(async move |_| done.await.map(|()| Reply::Written))
+        }
+        _ => unreachable!("a write call was checked before dispatch"),
+    }
+}
+
+pub(super) fn dispatch(
+    cx: &App,
+    scope: &ScopeId,
+    call: Call,
+    cancelled: bool,
+) -> (QueryId, impl Stream<Item = Reply> + use<>) {
+    let (wake, stop) = AbortHandle::new_pair();
+    let op = QueryId::local(cx, Some(wake));
+    if cancelled {
+        op.cancel();
+    }
+    let core = crate::core(cx).clone();
+    let id = op.id;
+    let (tx, rx) = mpsc::channel(BUFFER);
+    if matches!(&call, Call::CheckNetwork) {
+        core.ops.finish(id);
+        let check = if cancelled {
+            Task::ready(Err(Error::Cancelled))
+        } else {
+            remote::check_network(cx)
+        };
+        let done = cx.spawn(async move |_| match Abortable::new(check, stop).await {
+            Ok(Ok(network)) => Reply::NetworkReport(network),
+            Ok(Err(error)) => error.into(),
+            Err(_) => Reply::Cancelled,
+        });
+        return (op, rx.chain(stream::once(done)));
+    }
+    if let Call::PromptReceipt { chat, receipt } = &call {
+        core.ops.finish(id);
+        let reply = if cancelled {
+            Reply::Cancelled
+        } else if let Some(chat) = crate::chat::by_id(scope, chat, cx) {
+            Reply::PromptReceipt(chat.read(cx).prompt_state(receipt, cx))
+        } else {
+            Reply::Refused("The conversation is no longer open on the host".into())
+        };
+        return (op, rx.chain(stream::once(Task::ready(reply))));
+    }
+    let cancel = core.ops.start(id);
+    let host_status = matches!(&call, Call::HostUpdateStatus).then(|| update::host_status(cx));
+    let remote_info = matches!(&call, Call::RemoteInfo).then(|| remote::host_info(cx));
+    let sessions = match call {
+        Call::SessionsForMr { .. } => Workspace::get(cx).sessions_in(scope).to_vec(),
+        _ => vec![],
+    };
+    let log = match &call {
+        Call::ProcessLog { repo, name } if !cancelled => proc::log_tail(cx, scope, repo, name),
+        _ => vec![],
+    };
+    let ports =
+        (matches!(&call, Call::Ports) && !cancelled).then(|| crate::ports::Snapshot::capture(cx));
+    let session_counts = match &call {
+        Call::Sessions { workspace } if !cancelled => Some(crate::places::Counts::capture(
+            &ScopeId::local(workspace.clone()),
+            cx,
+        )),
+        _ => None,
+    };
+    let forge_obs = match &call {
+        Call::Forge {
+            repo,
+            read: forge::ForgeRead::Mrs(filter),
+        } => Some((repo.clone(), Some(filter.clone()))),
+        Call::Forge {
+            repo,
+            read:
+                forge::ForgeRead::Pipelines { .. }
+                | forge::ForgeRead::CurrentMr
+                | forge::ForgeRead::Mr(_),
+        } => Some((repo.clone(), None)),
+        _ => None,
+    };
+    let catalog_source = matches!(&call, Call::PluginCatalog { .. }).then(|| {
+        cx.try_global::<crate::plugins::CatalogSource>()
+            .cloned()
+            .unwrap_or_default()
+    });
+    let workspace = scope.workspace.clone();
+    let forge_ws = workspace.clone();
+    let done = blocking::run(cx, move || {
+        let result = if cancel.load(Ordering::SeqCst) {
+            Err(Error::Cancelled)
+        } else {
+            match call {
+                Call::Status { repo } => api::repo_status(&core, &repo).map(Reply::Status),
+                Call::WorkingLineCounts { repo, base } => match base {
+                    Some(base) => api::compare_line_counts(&core, &repo, &base),
+                    None => api::working_line_counts(&core, &repo),
+                }
+                .map(Reply::WorkingLineCounts),
+                Call::Log { repo, query } => {
+                    history::log(&repo, &query, StreamOutput::new(&core, id, tx, stop))
+                }
+                Call::CommitDetails {
+                    repo,
+                    shas,
+                    comparison,
+                } => history::details(&core, &repo, &shas, comparison),
+                Call::CommitSubjects { repo, shas } => {
+                    api::commit_subjects(&core, &repo, &shas).map(Reply::CommitSubjects)
+                }
+                Call::BranchesContaining { repo, sha } => {
+                    api::branches_containing(&core, &repo, &sha).map(Reply::BranchesContaining)
+                }
+                Call::CommitUrl { repo, sha } => {
+                    api::commit_url(&core, &repo, &sha).map(Reply::CommitUrl)
+                }
+                Call::Find { repos, rev, query } => history::find(
+                    &repos,
+                    rev.as_deref(),
+                    &query,
+                    StreamOutput::new(&core, id, tx, stop),
+                ),
+                Call::QuickOpen {
+                    repos,
+                    rev,
+                    query,
+                    limit,
+                } => api::quick_open(&core, &repos, rev.as_deref(), &query, limit)
+                    .map(Reply::QuickOpen),
+                Call::FileTree { repo, rev, dir } => {
+                    files::tree(&core, &repo, rev.as_deref(), dir.as_deref())
+                }
+                Call::ReadFile { source, image } => files::read(&core, source, image),
+                Call::PreviewDocs(repo) => files::preview_docs(&repo),
+                Call::InlineImage { root, rev, path } => {
+                    files::inline_image(&core, &root, rev.as_deref(), &path)
+                }
+                Call::FilePatch(doc) => files::patch(&core, doc),
+                Call::CompareFiles { repo, base } => files::compare(&core, &repo, &base),
+                Call::ResolveFiles { paths, places } => Ok(Reply::OpenedFiles(
+                    paths
+                        .iter()
+                        .filter_map(|path| files::resolve(path, &places))
+                        .collect(),
+                )),
+                Call::AvailableFiles(mut files) => {
+                    files.retain(crate::nav::file_available);
+                    Ok(Reply::AvailableFiles(files))
+                }
+                Call::Forge { repo, read } => forge::read(&core, &repo, read),
+                Call::JiraRead(read) => jira::read(&core, &workspace, read),
+                Call::SessionsForMr { number } => Ok(Reply::SessionsForMr(api::sessions_for_mr(
+                    &core, &sessions, number, id,
+                ))),
+                Call::ReadSettings { repo } => Ok(settings::read(&core, repo.as_deref())),
+                Call::Skills { repo } => {
+                    let ws = (!workspace.is_empty()).then_some(workspace.as_str());
+                    detached_core::skills::Skills::load_in(&core, ws, repo.as_deref())
+                        .map(Reply::Skills)
+                }
+                Call::Plugins => crate::plugins::read(&core, &workspace),
+                Call::PluginCatalog { fetch } => {
+                    crate::plugins::read_catalog(&core, &catalog_source.unwrap_or_default(), fetch)
+                }
+                Call::PluginRows(tab) => crate::plugins::read_rows(&core, &workspace, tab, &cancel),
+                Call::PluginActionPreview { tab, action, row } => {
+                    crate::plugins::preview(&core, &workspace, tab, action, row)
+                }
+                Call::PluginSecrets { scope, id } => {
+                    crate::plugins::read_secrets(&core, &workspace, scope, &id)
+                }
+                Call::PluginLog { scope, id } => {
+                    crate::plugins::read_log(&core, &workspace, scope, &id)
+                }
+                Call::TestPluginMcp(install) => {
+                    crate::plugins::test_mcp(&core, &workspace, install, &cancel)
+                }
+                Call::PluginGlobalActionPreview(target) => {
+                    crate::plugins::preview_global(&core, &workspace, target)
+                }
+                Call::CheckPluginUpdate(target) => {
+                    crate::plugins::check_update(&core, &workspace, target, &cancel)
+                }
+                Call::PluginExtDocsSearch {
+                    query,
+                    provider,
+                    limit,
+                } => crate::plugins::search_ext_docs(
+                    &core,
+                    &workspace,
+                    &query,
+                    provider.as_deref(),
+                    limit,
+                    &cancel,
+                ),
+                Call::PluginExtDocGet { provider, id } => {
+                    crate::plugins::get_ext_doc(&core, &workspace, &provider, &id, &cancel)
+                }
+                Call::EnvOverrides { checkout } => {
+                    detached_core::secrets::overrides(&core, checkout.as_ref())
+                        .map(Reply::EnvOverrides)
+                }
+                Call::ProcessDefinitions { repo } => {
+                    detached_core::processes::list(&core, repo.as_ref())
+                        .map(Reply::ProcessDefinitions)
+                }
+                Call::CheckScripts { repo } => {
+                    detached_core::processes::scripts::candidates(repo.as_ref())
+                        .map(Reply::CheckScripts)
+                }
+                Call::ProcessLog { .. } => Ok(Reply::ProcessLog(log)),
+                Call::Ports => match ports {
+                    Some(ports) => ports.collect().map(Reply::Ports),
+                    None => Err(Error::Cancelled),
+                },
+                Call::Sessions { workspace } => match session_counts {
+                    Some(counts) => {
+                        crate::places::list(&core, &workspace, counts).map(Reply::Sessions)
+                    }
+                    None => Err(Error::Cancelled),
+                },
+                Call::ReadSharing { repo } => {
+                    crate::sharing::read(&core, &repo).map(Reply::Sharing)
+                }
+                Call::WorkHistory => {
+                    detached_core::sessions::finish::list(&core, &workspace).map(Reply::WorkHistory)
+                }
+                Call::ReportManifest(report) => {
+                    detached_core::report::manifest(&core, &workspace, &report)
+                        .map(Reply::ReportManifest)
+                }
+                Call::ReportChunk {
+                    report,
+                    part,
+                    offset,
+                } => detached_core::report::chunk(&core, &workspace, &report, &part, offset)
+                    .map(Reply::ReportChunk),
+                Call::PreviewSharing { repo, item } => {
+                    if item.scope == detached_core::store::Scope::Personal {
+                        Err(Error::Other("This item does not need acceptance.".into()))
+                    } else {
+                        detached_core::store::RepoStore::open(&core, repo.as_ref())
+                            .and_then(|store| store.preview(&core, &item))
+                            .map(Reply::SharingPreview)
+                    }
+                }
+                Call::VerifyAccount(id) => {
+                    api::verify_account(&core, &id).map(Reply::AccountVerified)
+                }
+                Call::Folders { path } => api::browse_folders(&core, path).map(Reply::Folders),
+                Call::Branches { repo } => api::list_branches(&core, &repo).map(Reply::Branches),
+                Call::WorktreeRecipe { repo } => git::worktree_recipe(&core, &repo),
+                Call::HostUpdateStatus => {
+                    host_status.expect("host status request")().map(Reply::HostUpdateStatus)
+                }
+                Call::RemoteInfo => {
+                    Ok(Reply::RemoteInfo(remote_info.expect("remote info request")))
+                }
+                Call::PreviewAcceptance(id) => review::preview(&core, &workspace, &id),
+                Call::ReadLimits => detached_core::limits::Snapshot::load(&core).map(Reply::Limits),
+                Call::WorksetQuery(query) => worksets::query(&core, &workspace, query),
+                Call::ChatQuery(query) => chat::query(&core, &workspace, query),
+                Call::CouncilHistory { repo, read_only } => {
+                    crate::council::history(&core, &repo, read_only)
+                        .map(|rounds| Reply::CouncilHistory(Box::new(rounds)))
+                }
+                _ => unreachable!("a query call was checked before dispatch"),
+            }
+        };
+        core.ops.finish(id);
+        if cancel.load(Ordering::SeqCst) {
+            Reply::Cancelled
+        } else {
+            result.unwrap_or_else(Reply::from)
+        }
+    });
+    let done = if let Some((repo, filter)) = forge_obs {
+        crate::spawn_or(
+            cx,
+            || Reply::Cancelled,
+            async move |cx| {
+                let reply = done.await;
+                if let Reply::Forge(view) = &reply {
+                    cx.update(|cx| {
+                        crate::hooks::observe_forge(&forge_ws, &repo, filter.as_ref(), view, cx)
+                    });
+                }
+                reply
+            },
+        )
+    } else {
+        done
+    };
+    (op, rx.chain(stream::once(done)))
+}
+
+pub(super) struct StreamOutput<'a> {
+    pub(super) core: &'a AppState,
+    pub(super) id: u64,
+    tx: mpsc::Sender<Reply>,
+    stop: Abortable<std::future::Pending<()>>,
+    pub(super) result: Result<Reply>,
+}
+
+impl<'a> StreamOutput<'a> {
+    pub(super) fn new(
+        core: &'a AppState,
+        id: u64,
+        tx: mpsc::Sender<Reply>,
+        stop: AbortRegistration,
+    ) -> Self {
+        Self {
+            core,
+            id,
+            tx,
+            stop: Abortable::new(pending(), stop),
+            result: Err(invalid()),
+        }
+    }
+
+    pub(super) fn send(&mut self, chunk: Reply) {
+        let sent = futures::executor::block_on(select(&mut self.stop, self.tx.send(chunk)));
+        if !matches!(sent, Either::Right((Ok(()), _))) {
+            self.core.ops.cancel(self.id);
+        }
+    }
+}

@@ -1,0 +1,669 @@
+use std::path::PathBuf;
+
+use detached_core::error::{Error, Result};
+use detached_core::git::diff::TextWrite;
+use detached_core::types::{
+    FileMatch, FindQuery, Folders, LogQuery, LogRow, PullResult, RepoStatus, WorkingLineCounts,
+};
+use futures::channel::mpsc;
+use futures::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use super::chat::{
+    ArchiveHistory, AskAnswer, Attachment, ChatAction, ChatQuery, ChatRef, HistoryEdit, OpenChat,
+};
+use super::council::{CouncilAction, CouncilRef};
+use super::files::{FileRead, FileSettingsEdit, FileSource, OpenedFile, PreviewDocs};
+use super::forge::{ForgeEdit, ForgeRead, ForgeView};
+use super::git::{SyncOp, WorktreeEdit, WorktreeRecipe};
+use super::history::{CommitComparison, CommitView, FindMatch};
+use super::jira::{JiraEdit, JiraRead, JiraView};
+use super::repos::{BranchEdit, BranchResult, WorkspaceEdit};
+use super::review::{self, FindingRef, FixAction};
+use super::settings::{SettingsEdit, SettingsPage};
+use super::worksets::{EditSession, RunWorkset, WorksetQuery, WorksetReply};
+use crate::doc::{DiffDoc, Location};
+use crate::proc;
+use crate::pty;
+use crate::remote::devices;
+use crate::remote::{self, Ticket, Version};
+use crate::secrets::EnvEdit;
+use crate::sharing::{Sharing, SharingEdit};
+use crate::update::{HostAction, HostStatus};
+
+pub(super) const BUFFER: usize = 4;
+pub const MAX_FRAME: usize = 32 * 1024 * 1024;
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Call {
+    Status {
+        repo: String,
+    },
+    WorkingLineCounts {
+        repo: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
+    },
+    Log {
+        repo: String,
+        query: LogQuery,
+    },
+    CommitDetails {
+        repo: String,
+        shas: Vec<String>,
+        comparison: CommitComparison,
+    },
+    CommitSubjects {
+        repo: String,
+        shas: Vec<String>,
+    },
+    BranchesContaining {
+        repo: String,
+        sha: String,
+    },
+    CommitUrl {
+        repo: String,
+        sha: String,
+    },
+    Find {
+        repos: Vec<String>,
+        rev: Option<String>,
+        query: FindQuery,
+    },
+    QuickOpen {
+        repos: Vec<String>,
+        rev: Option<String>,
+        query: String,
+        limit: u32,
+    },
+    AvailableFiles(Vec<Location>),
+    FileTree {
+        repo: String,
+        rev: Option<String>,
+        dir: Option<String>,
+    },
+    ReadFile {
+        source: FileSource,
+        image: bool,
+    },
+    PreviewDocs(String),
+    InlineImage {
+        root: String,
+        rev: Option<String>,
+        path: String,
+    },
+    FilePatch(DiffDoc),
+    CompareFiles {
+        repo: String,
+        base: String,
+    },
+    ResolveFiles {
+        paths: Vec<PathBuf>,
+        places: Vec<(String, String)>,
+    },
+    Forge {
+        repo: String,
+        read: ForgeRead,
+    },
+    JiraRead(JiraRead),
+    JiraEdit(JiraEdit),
+    SessionsForMr {
+        number: u64,
+    },
+    ReadSettings {
+        repo: Option<String>,
+    },
+    Skills {
+        repo: Option<String>,
+    },
+    Plugins,
+    PluginCatalog {
+        fetch: bool,
+    },
+    PluginRows(crate::plugins::TabRef),
+    PluginActionPreview {
+        tab: crate::plugins::TabRef,
+        action: String,
+        row: Option<detached_core::plugins::Row>,
+    },
+    PluginSecrets {
+        scope: detached_core::plugins::Scope,
+        id: String,
+    },
+    PluginLog {
+        scope: detached_core::plugins::Scope,
+        id: String,
+    },
+    TestPluginMcp(crate::plugins::InstallRef),
+    PluginGlobalActionPreview(crate::plugins::GlobalActionRef),
+    CheckPluginUpdate(crate::plugins::InstallRef),
+    PluginExtDocsSearch {
+        query: String,
+        provider: Option<String>,
+        limit: usize,
+    },
+    PluginExtDocGet {
+        provider: String,
+        id: String,
+    },
+    EnvOverrides {
+        checkout: String,
+    },
+    ProcessDefinitions {
+        repo: String,
+    },
+    CheckScripts {
+        repo: String,
+    },
+    ProcessLog {
+        repo: String,
+        name: String,
+    },
+    Ports,
+    Sessions {
+        workspace: String,
+    },
+    ReadSharing {
+        repo: String,
+    },
+    WorkHistory,
+    ReportManifest(detached_core::report::Source),
+    ReportChunk {
+        report: detached_core::report::Source,
+        part: detached_core::report::Part,
+        offset: u64,
+    },
+    PreviewSharing {
+        repo: String,
+        item: detached_core::store::Item,
+    },
+    VerifyAccount(String),
+    Folders {
+        path: Option<String>,
+    },
+    Branches {
+        repo: String,
+    },
+    WorktreeRecipe {
+        repo: String,
+    },
+    SaveFile {
+        source: FileSource,
+        text: String,
+        base: Option<[u8; 32]>,
+    },
+    EditFileSettings(FileSettingsEdit),
+    EditFinish(detached_core::sessions::finish::Edit),
+    StopFinishAgent {
+        session: String,
+        entry: String,
+    },
+    EditSettings(SettingsEdit),
+    EditSkills(crate::skills::Edit),
+    EditPlugin(crate::plugins::Edit),
+    SavePluginSecrets {
+        scope: detached_core::plugins::Scope,
+        id: String,
+        vars: Vec<(String, Option<String>)>,
+    },
+    RunPluginAction {
+        tab: crate::plugins::TabRef,
+        action: String,
+        row: Option<detached_core::plugins::Row>,
+        preview: crate::plugins::CommandPreview,
+    },
+    RunPluginGlobalAction {
+        target: crate::plugins::GlobalActionRef,
+        title: String,
+        preview: Option<crate::plugins::CommandPreview>,
+    },
+    OpenPluginTui(crate::plugins::TabRef),
+    EditAgents(crate::agents::Edit),
+    OpenAgentTerminal {
+        cwd: PathBuf,
+        id: String,
+        install: bool,
+    },
+    EditEnv(EnvEdit),
+    EditProcess {
+        repo: String,
+        edit: proc::Edit,
+    },
+    EditSharing(SharingEdit),
+    EditWorkspace(WorkspaceEdit),
+    EditBranch {
+        repo: String,
+        edit: BranchEdit,
+    },
+    Sync {
+        repo: String,
+        op: SyncOp,
+    },
+    EditWorktree {
+        repo: String,
+        edit: WorktreeEdit,
+    },
+    WorksetQuery(WorksetQuery),
+    ReadLimits,
+    PreviewAcceptance(String),
+    AcceptSession {
+        id: String,
+        rows: Vec<detached_core::sessions::acceptance::Selection>,
+        action: detached_core::sessions::acceptance::Action,
+    },
+    DraftAcceptance {
+        id: String,
+        draft: review::DraftEdit,
+    },
+    FixAction {
+        finding: FindingRef,
+        action: FixAction,
+    },
+    EditSession(EditSession),
+    RunWorkset {
+        tag: String,
+        run: RunWorkset,
+    },
+    ChatQuery(ChatQuery),
+    PromptReceipt {
+        chat: String,
+        receipt: String,
+    },
+    OpenChat(OpenChat),
+    StopAgent(String),
+    ChatAction {
+        chat: String,
+        action: ChatAction,
+    },
+    AnswerAsk {
+        entry: String,
+        id: String,
+        answer: AskAnswer,
+    },
+    EditChatHistory(HistoryEdit),
+    RetitleChat {
+        id: String,
+        title: String,
+    },
+    CouncilHistory {
+        repo: String,
+        read_only: bool,
+    },
+    PreviewCouncil(detached_core::council::run::Start),
+    StartCouncil(detached_core::council::run::Start),
+    AcceptCouncil(Box<detached_core::council::run::Preview>),
+    MarkCouncilBranch(detached_core::council::marks::Branch),
+    CouncilAction {
+        run: CouncilRef,
+        action: CouncilAction,
+    },
+    CreateMr {
+        repo: String,
+        input: detached_core::types::CreateMr,
+        source: Box<detached_core::types::NewMr>,
+    },
+    EditForge {
+        repo: String,
+        edit: ForgeEdit,
+    },
+    FetchMr {
+        repo: String,
+        project: detached_core::types::Project,
+        number: u64,
+    },
+    CancelOp {
+        op: u64,
+    },
+    OpenPty {
+        cwd: PathBuf,
+    },
+    ClosePty {
+        pty: pty::Id,
+    },
+    HostUpdateStatus,
+    HostUpdate {
+        action: HostAction,
+    },
+    RemoteInfo,
+    CheckNetwork,
+    EnrollRelay {
+        url: String,
+        id: String,
+        code: String,
+    },
+    #[cfg(test)]
+    TestWrite,
+}
+
+impl Call {
+    pub(super) fn is_write(&self) -> bool {
+        match self {
+            Self::Status { .. }
+            | Self::WorkingLineCounts { .. }
+            | Self::Log { .. }
+            | Self::CommitDetails { .. }
+            | Self::CommitSubjects { .. }
+            | Self::BranchesContaining { .. }
+            | Self::CommitUrl { .. }
+            | Self::Find { .. }
+            | Self::QuickOpen { .. }
+            | Self::AvailableFiles(_)
+            | Self::FileTree { .. }
+            | Self::ReadFile { .. }
+            | Self::PreviewDocs(_)
+            | Self::InlineImage { .. }
+            | Self::FilePatch(_)
+            | Self::CompareFiles { .. }
+            | Self::ResolveFiles { .. }
+            | Self::Forge { .. }
+            | Self::JiraRead(_)
+            | Self::SessionsForMr { .. }
+            | Self::ReadSettings { .. }
+            | Self::Skills { .. }
+            | Self::Plugins
+            | Self::PluginCatalog { .. }
+            | Self::PluginRows(_)
+            | Self::PluginActionPreview { .. }
+            | Self::PluginSecrets { .. }
+            | Self::PluginLog { .. }
+            | Self::TestPluginMcp(_)
+            | Self::PluginGlobalActionPreview(_)
+            | Self::CheckPluginUpdate(_)
+            | Self::PluginExtDocsSearch { .. }
+            | Self::PluginExtDocGet { .. }
+            | Self::EnvOverrides { .. }
+            | Self::ProcessDefinitions { .. }
+            | Self::CheckScripts { .. }
+            | Self::ProcessLog { .. }
+            | Self::Ports
+            | Self::Sessions { .. }
+            | Self::ReadSharing { .. }
+            | Self::PreviewSharing { .. }
+            | Self::WorkHistory
+            | Self::ReportManifest(_)
+            | Self::ReportChunk { .. }
+            | Self::VerifyAccount(_)
+            | Self::Folders { .. }
+            | Self::Branches { .. }
+            | Self::WorktreeRecipe { .. }
+            | Self::HostUpdateStatus
+            | Self::RemoteInfo
+            | Self::CheckNetwork
+            | Self::ReadLimits
+            | Self::PreviewAcceptance(_)
+            | Self::WorksetQuery(_)
+            | Self::ChatQuery(_)
+            | Self::PromptReceipt { .. }
+            | Self::CouncilHistory { .. } => false,
+            Self::SaveFile { .. }
+            | Self::EditFileSettings(_)
+            | Self::EditFinish(_)
+            | Self::StopFinishAgent { .. }
+            | Self::EditSettings(_)
+            | Self::EditSkills(_)
+            | Self::EditPlugin(_)
+            | Self::SavePluginSecrets { .. }
+            | Self::RunPluginAction { .. }
+            | Self::RunPluginGlobalAction { .. }
+            | Self::OpenPluginTui(_)
+            | Self::EditAgents(_)
+            | Self::OpenAgentTerminal { .. }
+            | Self::EditEnv(_)
+            | Self::EditProcess { .. }
+            | Self::EditSharing(_)
+            | Self::EditWorkspace(_)
+            | Self::EditBranch { .. }
+            | Self::Sync { .. }
+            | Self::EditWorktree { .. }
+            | Self::AcceptSession { .. }
+            | Self::DraftAcceptance { .. }
+            | Self::FixAction { .. }
+            | Self::EditSession(_)
+            | Self::RunWorkset { .. }
+            | Self::OpenChat(_)
+            | Self::StopAgent(_)
+            | Self::ChatAction { .. }
+            | Self::AnswerAsk { .. }
+            | Self::EditChatHistory(_)
+            | Self::RetitleChat { .. }
+            | Self::StartCouncil(_)
+            | Self::PreviewCouncil(_)
+            | Self::AcceptCouncil(_)
+            | Self::MarkCouncilBranch(_)
+            | Self::CouncilAction { .. }
+            | Self::CreateMr { .. }
+            | Self::EditForge { .. }
+            | Self::JiraEdit(_)
+            | Self::FetchMr { .. }
+            | Self::CancelOp { .. }
+            | Self::OpenPty { .. }
+            | Self::ClosePty { .. }
+            | Self::HostUpdate { .. }
+            | Self::EnrollRelay { .. } => true,
+            #[cfg(test)]
+            Self::TestWrite => true,
+        }
+    }
+}
+
+/// The two directions of an ordered byte stream, carrying complete frames.
+pub struct Pipe {
+    pub tx: mpsc::Sender<Vec<u8>>,
+    pub rx: mpsc::Receiver<Vec<u8>>,
+}
+
+impl Pipe {
+    pub fn pair() -> (Self, Self) {
+        let (a_tx, a_rx) = mpsc::channel(BUFFER);
+        let (b_tx, b_rx) = mpsc::channel(BUFFER);
+        (Self { tx: a_tx, rx: b_rx }, Self { tx: b_tx, rx: a_rx })
+    }
+
+    pub(crate) async fn send(&mut self, value: &impl Serialize) -> Result<()> {
+        send(&mut self.tx, value).await
+    }
+
+    pub(crate) async fn recv<T: DeserializeOwned>(&mut self) -> Result<T> {
+        decode(&self.rx.next().await.ok_or_else(closed)?)
+    }
+}
+
+pub(crate) async fn send(tx: &mut mpsc::Sender<Vec<u8>>, value: &impl Serialize) -> Result<()> {
+    tx.send(encode(value)?).await.map_err(|_| closed())
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Request {
+    Start {
+        id: u64,
+        workspace: String,
+        version: Version,
+        ticket: Option<Ticket>,
+        call: Box<Call>,
+        cancelled: bool,
+    },
+    Cancel {
+        id: u64,
+    },
+    Subscribe {
+        workspace: String,
+        version: Version,
+    },
+    Devices {
+        version: Version,
+        command: devices::Command,
+    },
+    Knock {
+        version: Version,
+        code: String,
+        name: String,
+    },
+    AttachPty {
+        workspace: String,
+        version: Version,
+        ticket: Ticket,
+        pty: pty::Id,
+        offset: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        snapshot_version: Option<String>,
+        #[serde(default)]
+        controls: bool,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Response {
+    pub(super) id: u64,
+    pub(super) reply: Reply,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Reply {
+    Rows(Vec<LogRow>),
+    Matches(Vec<FindMatch>),
+    Status(RepoStatus),
+    WorkingLineCounts(WorkingLineCounts),
+    StreamDone {
+        truncated: bool,
+    },
+    CommitDetails(Box<CommitView>),
+    CommitSubjects(Vec<(String, String)>),
+    BranchesContaining(Vec<String>),
+    CommitUrl(Option<String>),
+    QuickOpen(Vec<FileMatch>),
+    FileTree(Vec<detached_core::types::FileEntry>),
+    PreviewDocs(PreviewDocs),
+    FileRead(FileRead),
+    InlineImage(Option<String>),
+    FilePatch(detached_core::git::patch::FilePatch),
+    ComparedFiles(
+        detached_core::types::CompareBase,
+        Vec<detached_core::types::FileChange>,
+    ),
+    OpenedFiles(Vec<OpenedFile>),
+    AvailableFiles(Vec<Location>),
+    Forge(Box<ForgeView>),
+    JiraRead(Box<JiraView>),
+    JiraAccountSaved(detached_core::jira::JiraAccount),
+    MrCreated(Box<detached_core::types::MergeRequest>),
+    MrFetched(String),
+    SessionsForMr(Vec<String>),
+    Folders(Folders),
+    Branches(detached_core::types::Branches),
+    WorktreeRecipe(Option<WorktreeRecipe>),
+    SettingsPage(Box<SettingsPage>),
+    Skills(detached_core::skills::Skills),
+    Plugins(Vec<detached_core::plugins::Plugin>),
+    PluginCatalog(Option<detached_core::plugins::catalog::Catalog>),
+    PluginRows(Vec<detached_core::plugins::Row>),
+    PluginActionPreview(crate::plugins::CommandPreview),
+    PluginActionOutput(crate::plugins::ActionResult),
+    PluginConsent(Option<Box<detached_core::plugins::Plugin>>),
+    PluginSecrets(Vec<String>),
+    PluginLog(String),
+    PluginMcpTools(Vec<detached_core::plugins::mcp::ToolInfo>),
+    PluginUpdate(Option<Box<detached_core::plugins::GitUpdate>>),
+    PluginExtDocsSearch(Vec<detached_core::ext_docs::ProviderHits>),
+    PluginExtDocGet(Box<detached_core::ext_docs::ExternalDoc>),
+    EnvOverrides([detached_core::secrets::Profiles; 2]),
+    ProcessDefinitions(Vec<detached_core::processes::Entry>),
+    ProcessExists(String),
+    CheckScripts(Vec<detached_core::processes::scripts::Candidate>),
+    ProcessLog(Vec<String>),
+    Ports(Vec<crate::ports::Port>),
+    Sessions(Vec<crate::places::SessionPlace>),
+    Sharing(Sharing),
+    SharingPreview(detached_core::store::ItemPreview),
+    WorkHistory(Vec<detached_core::sessions::finish::Record>),
+    FinishRecord(detached_core::sessions::finish::Record),
+    ReportManifest(detached_core::report::Manifest),
+    ReportChunk(Vec<u8>),
+    AccountSaved(detached_core::types::Account),
+    AccountVerified(detached_core::types::VerifyResult),
+    FileSaved(TextWrite),
+    WorkspaceEdited(Option<String>),
+    BranchEdited(BranchResult),
+    Synced(Option<PullResult>),
+    WorktreeEdited(String),
+    Workset(WorksetReply),
+    AcceptanceRows(Vec<detached_core::sessions::acceptance::Row>),
+    Limits(detached_core::limits::Snapshot),
+    FixPreview(Box<(detached_core::council::run::Preview, String)>),
+    ChatOpened(ChatRef),
+    ChatHistory(Vec<detached_core::backend::Past>),
+    PromptReceipt(Option<crate::session::PromptState>),
+    ChatArchive(ArchiveHistory),
+    ChatTranscript(Vec<detached_core::backend::Update>),
+    ChatAttachments(Vec<std::result::Result<Attachment, String>>),
+    CouncilHistory(Box<crate::council::Rounds>),
+    CouncilPreview(Box<detached_core::council::run::Preview>),
+    CouncilStarted(CouncilRef),
+    Accepted,
+    Written,
+    PtyOpened(pty::Id),
+    HostUpdateStatus(HostStatus),
+    RemoteInfo(remote::HostInfo),
+    NetworkReport(remote::NetEndpoint),
+    Cancelled,
+    Refused(String),
+    DirtyWorktree(String),
+    PartialWorktreeRemoval(String),
+}
+
+impl From<Error> for Reply {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Cancelled => Self::Cancelled,
+            Error::ProcessExists(name) => Self::ProcessExists(name),
+            Error::DirtyWorktree(error) => Self::DirtyWorktree(error),
+            Error::PartialWorktreeRemoval(error) => Self::PartialWorktreeRemoval(error),
+            error => Self::Refused(error.to_string()),
+        }
+    }
+}
+
+pub(crate) fn closed() -> Error {
+    Error::Other("call pipe closed".into())
+}
+
+pub(super) fn offline() -> Error {
+    Error::Other("host workspace is disconnected".into())
+}
+
+pub(super) fn response(id: u64, response: Response) -> Result<Reply> {
+    if response.id == id {
+        Ok(response.reply)
+    } else {
+        Err(invalid())
+    }
+}
+
+pub(crate) fn invalid() -> Error {
+    Error::Other("invalid call frame".into())
+}
+
+pub(crate) fn encode(value: &impl Serialize) -> Result<Vec<u8>> {
+    let mut bytes = vec![0; 4];
+    serde_json::to_writer(&mut bytes, value)?;
+    let len = bytes.len() - 4;
+    if len > MAX_FRAME {
+        return Err(Error::Other("call frame is too large".into()));
+    }
+    bytes[..4].copy_from_slice(&(len as u32).to_be_bytes());
+    Ok(bytes)
+}
+
+pub(super) fn payload(bytes: &[u8]) -> Result<&[u8]> {
+    let (len, body) = bytes.split_first_chunk::<4>().ok_or_else(invalid)?;
+    if body.len() != u32::from_be_bytes(*len) as usize || body.len() > MAX_FRAME {
+        return Err(invalid());
+    }
+    Ok(body)
+}
+
+pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+    serde_json::from_slice(payload(bytes)?).map_err(|_| invalid())
+}

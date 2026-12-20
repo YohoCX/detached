@@ -1,0 +1,257 @@
+use std::cell::OnceCell;
+use std::collections::BTreeMap;
+
+use detached_core::backend::StopReason;
+use detached_core::error::{Error, Result};
+use gpui::{App, Context, Entity, EntityId};
+
+use super::index::title_of;
+use super::{Chat, State};
+use crate::session::{self, Answer, End, Item, PromptState, Session, State as Run};
+
+#[derive(PartialEq, Eq)]
+pub(super) struct Summary {
+    state: State,
+    busy: bool,
+    is_new: bool,
+    has_archived_redirect: bool,
+    provider: &'static str,
+    owner: Option<(String, String)>,
+    conversation: Option<String>,
+    topic: Option<String>,
+    title: Option<String>,
+    current: Option<EntityId>,
+}
+
+impl Chat {
+    pub fn prompt_state(&self, receipt: &str, cx: &App) -> Option<PromptState> {
+        self.sessions
+            .iter()
+            .rev()
+            .find_map(|s| s.read(cx).prompt_state(receipt))
+    }
+
+    pub fn busy(&self, cx: &App) -> bool {
+        self.current().is_some_and(|s| s.read(cx).busy())
+    }
+
+    pub fn can_stop(&self, cx: &App) -> bool {
+        if self.busy(cx) {
+            return true;
+        }
+        let Some(id) = self.current().and_then(|s| s.read(cx).id.as_deref()) else {
+            return false;
+        };
+        let messages = crate::inbox::Messages::in_scope(&self.scope, cx);
+        let group = messages.and_then(|m| m.group(id));
+        let includes = |member: &str| {
+            member == id || group.is_some_and(|g| g.members.iter().any(|m| m == member))
+        };
+        session::plan_loop::plans(&self.scope, cx).any(|p| {
+            p.state != session::plan_loop::StepState::Stopping
+                && (includes(&p.conductor) || p.step.worker.as_deref().is_some_and(includes))
+        }) || messages.is_some_and(|m| m.has_worker(id, &self.scope, cx))
+    }
+
+    /// Stops the group's turns, returns queued prompts, and closes sessions without per-task stop.
+    pub fn stop(&self, cx: &mut Context<Self>) {
+        if self.is_mirror() {
+            return;
+        }
+        if let Some(s) = self.current() {
+            crate::inbox::stop(cx, s);
+        }
+    }
+
+    pub fn answer(&self, id: &str, answer: Answer, cx: &mut Context<Self>) -> Result<()> {
+        let Some(s) = self.ask_session(id, cx) else {
+            return Err(Error::Other("The ask is no longer waiting.".into()));
+        };
+        s.update(cx, |s, cx| s.answer(id, answer, cx))
+    }
+
+    pub fn answer_questions(
+        &self,
+        id: &str,
+        answers: BTreeMap<String, String>,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let Some(s) = self.ask_session(id, cx) else {
+            return Err(Error::Other("The ask is no longer waiting.".into()));
+        };
+        s.update(cx, |s, cx| s.answer_questions(id, answers, cx))
+    }
+
+    fn ask_session(&self, id: &str, cx: &App) -> Option<Entity<Session>> {
+        self.sessions
+            .iter()
+            .rev()
+            .find(|s| {
+                s.read(cx)
+                    .items
+                    .iter()
+                    .rev()
+                    .any(|i| matches!(i, Item::Ask { id: ask_id, .. } if ask_id == id))
+            })
+            .cloned()
+    }
+
+    pub fn feed<'a>(
+        &'a self,
+        cx: &'a App,
+    ) -> impl DoubleEndedIterator<Item = ((usize, usize), &'a Item)> + 'a {
+        self.sessions.iter().enumerate().flat_map(move |(k, s)| {
+            let s = s.read(cx);
+            let history = if s.history == 0 && s.state == Run::Starting {
+                s.items.len()
+            } else {
+                s.history
+            };
+            let earlier = OnceCell::new();
+            s.items.iter().enumerate().filter_map(move |(i, it)| {
+                let shown = k == 0
+                    || i >= history
+                    || matches!(it, Item::Note(_) | Item::Error(_))
+                    || !earlier.get_or_init(|| {
+                        self.sessions[..k]
+                            .iter()
+                            .any(|s| has_messages(&s.read(cx).items))
+                    });
+                (shown && !matches!(it, Item::Text(t) | Item::Thought(t) if t.trim().is_empty()))
+                    .then_some(((k, i), it))
+            })
+        })
+    }
+
+    /// Where in `feed` the agent last cleared its context: a `/clear` its session lists, whose
+    /// turn ended well.
+    pub fn cleared(&self, feed: &[((usize, usize), &Item)], cx: &App) -> Option<usize> {
+        let lists = |k: usize| {
+            self.sessions
+                .get(k)
+                .and_then(|s| s.read(cx).commands.as_deref())
+                .is_some_and(|commands| commands.iter().any(|c| c.name == "clear"))
+        };
+        let ended = |i: usize| {
+            let end = feed[i + 1..].iter().find_map(|(_, it)| match it {
+                Item::End { stop, .. } => Some(*stop == Some(StopReason::EndTurn)),
+                Item::User(_) => Some(false),
+                _ => None,
+            });
+            end.unwrap_or(false)
+        };
+        (0..feed.len()).rev().find(|&i| {
+            let ((k, _), it) = feed[i];
+            matches!(it, Item::User(t) if t.trim() == "/clear") && lists(k) && ended(i)
+        })
+    }
+
+    /// Where the chat stands, for its icon in the lists.
+    pub fn state(&self, cx: &App) -> State {
+        let Some(s) = self.current() else {
+            return State::Idle;
+        };
+        if s.read(cx).is_waiting() {
+            return State::Waiting;
+        }
+        let s = s.read(cx);
+        // A background task can wake the agent again, so the chat is not done while one runs.
+        if s.busy() || !s.tasks.is_empty() {
+            return State::Working;
+        }
+        match &s.state {
+            Run::Ended(End::Crashed(_) | End::Failed(_)) => return State::Failed,
+            Run::Ended(End::Trust) if !s.spec.session_chat => return State::Failed,
+            _ => {}
+        }
+        let mut all = (self.sessions.iter().rev()).flat_map(|s| s.read(cx).items.iter().rev());
+        match all.find_map(|i| match i {
+            Item::End { stop, .. } => Some(*stop),
+            _ => None,
+        }) {
+            Some(Some(StopReason::Cancelled)) => State::Stopped,
+            Some(Some(_)) => State::Done,
+            Some(None) => State::Failed,
+            None => State::Idle,
+        }
+    }
+
+    pub fn shows(&self, id: &str, cx: &App) -> bool {
+        self.conversation(cx) == Some(id)
+    }
+
+    /// The conversation this chat shows or goes on with: once something was said or a past one
+    /// opened.
+    pub fn conversation<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
+        let said = self.sessions.iter().any(|s| {
+            let s = s.read(cx);
+            s.history > 0 || s.items.iter().any(|i| matches!(i, Item::User(_)))
+        });
+        let id = self
+            .sessions
+            .iter()
+            .rev()
+            .find_map(|s| s.read(cx).id.as_deref());
+        id.filter(|_| said || self.resumed)
+    }
+
+    /// Nothing said and nothing loaded yet.
+    pub fn is_new(&self, cx: &App) -> bool {
+        !self.resumed
+            && self.topic(cx).is_none()
+            && !self.busy(cx)
+            && self.conversation(cx).is_none()
+    }
+
+    pub fn untouched(&self, cx: &App) -> bool {
+        !self.configured && self.is_new(cx)
+    }
+
+    /// Its title, else the first thing the user said, to tell chats apart.
+    pub fn topic<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
+        self.title(cx)
+            .or(self.first_user(cx))
+            .or(self.topic.as_deref())
+    }
+
+    /// The title its owner or its agent gave it.
+    pub fn title<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
+        self.title
+            .as_deref()
+            .or_else(|| title_of(self.conversation(cx)?, cx))
+    }
+
+    pub(super) fn first_user<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
+        self.feed(cx).find_map(|(_, i)| match i {
+            Item::User(t) => Some(t.as_str()),
+            _ => None,
+        })
+    }
+
+    pub(super) fn summary(&self, cx: &App) -> Summary {
+        Summary {
+            state: self.state(cx),
+            busy: self.busy(cx),
+            is_new: self.is_new(cx),
+            has_archived_redirect: self.archived_redirect.is_some(),
+            provider: self.provider.id,
+            owner: self.owner.clone(),
+            conversation: self.conversation(cx).map(str::to_owned),
+            topic: self.topic(cx).map(str::to_owned),
+            title: self.title(cx).map(str::to_owned),
+            current: self.current().map(Entity::entity_id),
+        }
+    }
+}
+
+pub fn done(stop: Option<StopReason>) -> bool {
+    stop.is_some_and(|s| s != StopReason::Cancelled)
+}
+
+pub(super) fn has_messages(items: &[Item]) -> bool {
+    items.iter().any(|it| match it {
+        Item::Note(_) | Item::Error(_) => false,
+        Item::Text(t) | Item::Thought(t) => !t.trim().is_empty(),
+        _ => true,
+    })
+}

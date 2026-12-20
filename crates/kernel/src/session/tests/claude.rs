@@ -1,6 +1,7 @@
 //! Claude's own, on `fake_claude`: what the host spawns it with, its rule keys and what it blocks.
 
 use detached_core::backend::{Chip, Part, Prompt};
+use detached_core::chat_index;
 use detached_core::store::{Kind as StoreKind, RepoStore};
 
 use super::*;

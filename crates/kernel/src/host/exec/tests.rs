@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use super::validate::objects;
 use super::*;
 
 fn snap() -> Snap {

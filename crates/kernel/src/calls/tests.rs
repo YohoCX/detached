@@ -1,0 +1,702 @@
+use std::cell::RefCell;
+use std::fmt::Write;
+use std::path::PathBuf;
+use std::sync::{Arc, mpsc as sync};
+
+use detached_core::git::runner::{self, Kind, Opts};
+use detached_core::git::testutil::Sandbox;
+use detached_core::types::LogRefs;
+use gpui::{Global, TestAppContext};
+
+use super::serve::check_cancel;
+use super::*;
+use crate::activity::Activity;
+#[cfg(unix)]
+use crate::pty::{self, Ptys};
+use crate::remote::{LinkState, Remote};
+use crate::update::{self, HostAction};
+use crate::workspace::Workspace;
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_host_pty_keeps_its_shell_and_size_when_the_client_leaves(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+
+    use detached_core::proc::pty::{CommandBuilder, PtySize};
+
+    let mut host = cx.new_app();
+    let host_dir = crate::boot(&mut host);
+    let _client = crate::boot(cx);
+    let workspace = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+    let connect = |cx: &mut TestAppContext| {
+        let remote = host.read(|host| {
+            cx.update(|cx| Remote::loopback("home".into(), workspace.clone(), host, cx))
+        });
+        crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+        let scope = cx.read(|cx| remote.read(cx).scope().clone());
+        (remote, scope)
+    };
+    let (remote, scope) = connect(cx);
+    let started = host.read(|cx| {
+        let ptys = Ptys::get(cx);
+        ptys.set_emulator(|_| {
+            Ok(crate::pty::Emulator {
+                change: Box::new(|_| {}),
+                snapshot: None,
+            })
+        });
+        let workspace = workspace.clone();
+        let cwd = host_dir.path().to_path_buf();
+        blocking::run(cx, move || {
+            let mut command = CommandBuilder::new("/bin/sh");
+            command.args([
+                "-c",
+                "stty -echo
+                 n=0
+                 while IFS= read -r line; do
+                     n=$((n+1))
+                     printf 'reply %s %s %s\\n' \"$n\" \"$line\" \"$(stty size)\"
+                 done",
+            ]);
+            ptys.open_shell(workspace, cwd, Some(command), None)
+        })
+    });
+    let foreground = cx.foreground_executor().clone();
+    let pty = HostedPty {
+        id: foreground.block_test(started).unwrap(),
+        boot: scope.stamp().flatten().unwrap().boot,
+    };
+    assert_eq!(
+        host.read(|cx| Ptys::get(cx).cwd(pty.id.as_u64()))
+            .as_deref(),
+        Some(host_dir.path())
+    );
+    assert!(cx.read(|cx| Ptys::get(cx).cwd(pty.id.as_u64())).is_none());
+    assert!(
+        host.read(|cx| Ptys::get(cx).close("other", pty.id))
+            .is_err()
+    );
+
+    let attach = |cx: &TestAppContext, scope: &Scope, offset| {
+        let task = cx.read(|cx| scope.attach_pty(cx, &pty, offset));
+        foreground.block_test(task).unwrap()
+    };
+    let mut link = attach(cx, &scope, 0);
+    assert!(link.input().is_none());
+    assert!(
+        foreground
+            .block_test(link.send(pty::Control::Input(vec![b'x'])))
+            .is_err()
+    );
+    assert!(matches!(
+        foreground.block_test(link.recv()).unwrap(),
+        pty::Event::Ready { next: 0 }
+    ));
+    assert!(matches!(
+        foreground.block_test(link.recv()).unwrap(),
+        pty::Event::Leader(true)
+    ));
+    let oversized = || pty::Control::Input(vec![b'x'; pty::INPUT_BYTES + 1]);
+    assert!(link.input().unwrap().try_send(oversized()).is_err());
+    foreground.block_test(link.send(oversized())).unwrap();
+    assert!(matches!(
+        foreground.block_test(link.recv()).unwrap(),
+        pty::Event::InputRefused(error) if error.contains("input queue is full")
+    ));
+    let mut viewer = attach(cx, &scope, 0);
+    assert!(matches!(
+        foreground.block_test(viewer.recv()).unwrap(),
+        pty::Event::Ready { next: 0 }
+    ));
+    assert!(matches!(
+        foreground.block_test(viewer.recv()).unwrap(),
+        pty::Event::Leader(false)
+    ));
+    foreground
+        .block_test(viewer.send(pty::Control::Input(b"observer\n".to_vec())))
+        .unwrap();
+    assert!(matches!(
+        foreground.block_test(viewer.recv()).unwrap(),
+        pty::Event::InputRefused(error) if error.contains("Another viewer")
+    ));
+    foreground
+        .block_test(viewer.send(pty::Control::TakeControl))
+        .unwrap();
+    assert!(matches!(
+        foreground.block_test(viewer.recv()).unwrap(),
+        pty::Event::Leader(true)
+    ));
+    assert!(matches!(
+        foreground.block_test(link.recv()).unwrap(),
+        pty::Event::Leader(false)
+    ));
+    drop(viewer);
+    assert!(matches!(
+        foreground.block_test(link.recv()).unwrap(),
+        pty::Event::Leader(true)
+    ));
+    let mut legacy = foreground.block_test(scope.open()).unwrap();
+    let request = Request::AttachPty {
+        workspace: workspace.clone(),
+        version: Version::current(),
+        ticket: scope.connection().unwrap().unwrap().ticket,
+        pty: pty.id,
+        offset: 0,
+        snapshot_version: None,
+        controls: false,
+    };
+    foreground.block_test(legacy.send(&request)).unwrap();
+    foreground
+        .block_test(legacy.recv::<std::result::Result<(), String>>())
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        foreground.block_test(legacy.recv::<pty::Event>()).unwrap(),
+        pty::Event::Ready { next: 0 }
+    ));
+    let size = PtySize {
+        rows: 31,
+        cols: 92,
+        pixel_width: 736,
+        pixel_height: 496,
+    };
+    foreground.block_test(link.send(size.into())).unwrap();
+    assert!(matches!(
+        foreground.block_test(legacy.recv::<pty::Event>()).unwrap(),
+        pty::Event::Changed { offset: 0, .. }
+    ));
+    drop(legacy);
+    let send_and_read = |cx: &mut TestAppContext,
+                         mut link: PtyLink,
+                         input: &'static str,
+                         expected: &'static str| {
+        let mut writer = link.input().unwrap();
+        for byte in input.bytes() {
+            writer.try_send(pty::Control::Input(vec![byte])).unwrap();
+        }
+        let done = Rc::new(Cell::new(false));
+        let finished = done.clone();
+        let reply = cx.read(|cx| {
+            cx.spawn(async move |_| {
+                let result: Result<()> = async {
+                    let mut output = Vec::new();
+                    loop {
+                        match link.recv().await? {
+                            pty::Event::Changed {
+                                change: pty::Change::Output(bytes),
+                                ..
+                            } => {
+                                output.extend(bytes);
+                                if String::from_utf8_lossy(&output).contains(expected) {
+                                    return Ok(());
+                                }
+                            }
+                            pty::Event::Exited => {
+                                return Err(Error::Other(format!(
+                                    "PTY exited before printing {expected}"
+                                )));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                .await;
+                finished.set(true);
+                result.map(|()| link)
+            })
+        });
+        crate::wait_until(cx, |_| done.get());
+        foreground.block_test(reply).unwrap()
+    };
+    let link = send_and_read(cx, link, "alpha\n", "reply 1 alpha 31 92");
+    let next = link.next;
+    drop(link);
+    drop(remote);
+    cx.update(|_| ());
+    cx.run_until_parked();
+    let offline = cx.read(|cx| scope.close_pty(cx, &pty));
+    assert!(matches!(
+        foreground.block_test(offline),
+        WriteOutcome::Refused(_)
+    ));
+
+    let (_remote, scope) = connect(cx);
+    let unavailable = cx.read(|cx| scope.attach_pty(cx, &pty, u64::MAX));
+    assert!(matches!(
+        foreground.block_test(unavailable),
+        Err(AttachError::Unavailable(_))
+    ));
+    let mut fresh = attach(cx, &scope, 0);
+    assert!(matches!(
+        foreground.block_test(fresh.recv()).unwrap(),
+        pty::Event::Changed { offset: 0, change: pty::Change::Resize(recorded) }
+            if recorded == pty::Size::from(size)
+    ));
+    drop(fresh);
+    let mut link = attach(cx, &scope, next);
+    loop {
+        match foreground.block_test(link.recv()).unwrap() {
+            pty::Event::Ready { next: replay_end } => {
+                assert!(replay_end >= next);
+                break;
+            }
+            pty::Event::Changed { offset, .. } => assert!(offset >= next),
+            pty::Event::Exited => panic!("PTY exited during replay"),
+            pty::Event::InputRefused(error) => panic!("{error}"),
+            pty::Event::Leader(_) => {}
+            pty::Event::Snapshot { .. } => panic!("unexpected snapshot"),
+        }
+    }
+    let mut link = send_and_read(cx, link, "beta\n", "reply 2 beta 31 92");
+    let close = cx.read(|cx| scope.close_pty(cx, &pty));
+    assert!(matches!(
+        foreground.block_test(close),
+        WriteOutcome::Confirmed(())
+    ));
+    loop {
+        match foreground.block_test(link.recv()).unwrap() {
+            pty::Event::Exited => break,
+            pty::Event::Changed { .. } => {}
+            pty::Event::Ready { .. } => panic!("unexpected replay boundary"),
+            pty::Event::InputRefused(error) => panic!("{error}"),
+            pty::Event::Leader(_) => {}
+            pty::Event::Snapshot { .. } => panic!("unexpected snapshot"),
+        }
+    }
+    let invalid = cx.read(|cx| scope.open_pty(cx, host_dir.path().join("missing")));
+    assert!(matches!(
+        foreground.block_test(invalid),
+        WriteOutcome::Refused(_)
+    ));
+}
+
+struct TestWrite {
+    started: usize,
+    release: Option<sync::Receiver<()>>,
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Global for TestWrite {}
+
+pub(super) fn test_write(cx: &mut App, scope: &ScopeId) -> Task<Result<()>> {
+    let fixture = cx.global_mut::<TestWrite>();
+    fixture.started += 1;
+    let release = fixture.release.take().unwrap();
+    let cancelled = fixture.cancelled.clone();
+    let done = Activity::global(cx).update(cx, |activity, cx| {
+        activity.run_op_in(
+            scope.clone(),
+            "/repo",
+            "Write",
+            move |core, id, _| {
+                let flag = core.ops.start(id);
+                let _ = release.recv();
+                cancelled.store(flag.load(Ordering::SeqCst), Ordering::SeqCst);
+            },
+            cx,
+        )
+    });
+    cx.spawn(async move |_| {
+        done.await;
+        Ok(())
+    })
+}
+
+#[gpui::test]
+fn an_accepted_write_survives_a_lost_ack_and_reconnect_without_replay(cx: &mut TestAppContext) {
+    let mut host = cx.new_app();
+    let _host = crate::boot(&mut host);
+    let _client = crate::boot(cx);
+    let workspace = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+    let (release, wait) = sync::channel();
+    let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    host.update(|cx| {
+        cx.set_global(TestWrite {
+            started: 0,
+            release: Some(wait),
+            cancelled: cancelled.clone(),
+        });
+    });
+    let (tx, mut pipes) = mpsc::unbounded();
+    let remote = cx.update(|cx| {
+        Remote::connect(
+            "host".into(),
+            workspace,
+            move || {
+                let (client, host) = Pipe::pair();
+                tx.unbounded_send(host).unwrap();
+                std::future::ready(Ok(client))
+            },
+            cx,
+        )
+    });
+    let foreground = cx.foreground_executor();
+    let pipe = foreground.block_test(pipes.next()).unwrap();
+    let feed = host.update(|cx| serve_local(cx, pipe));
+    cx.run_until_parked();
+    let (scope, boot) = cx.read(|cx| {
+        let route = remote.read(cx);
+        assert_eq!(route.state(), &LinkState::Online);
+        let scope = route.scope().clone();
+        let activity = Activity::global(cx);
+        let (boot, ops) = activity.read(cx).host_ops(scope.id()).unwrap();
+        assert!(ops.is_empty());
+        (scope, boot.to_owned())
+    });
+    let old_ticket = scope.stamp().flatten().unwrap();
+    let write = cx.read(|cx| scope.write_call(cx, Some(&boot), Call::TestWrite, written));
+    let pipe = foreground.block_test(pipes.next()).unwrap();
+    let ack = host.update(|cx| serve_local(cx, pipe));
+    cx.run_until_parked();
+    let id = host.read(|cx| {
+        assert_eq!(cx.global::<TestWrite>().started, 1);
+        Activity::global(cx).read(cx).ops[0].id
+    });
+    drop(ack);
+    drop(feed);
+    assert!(matches!(
+        foreground.block_test(write),
+        WriteOutcome::Unknown
+    ));
+    cx.run_until_parked();
+    cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Reconnecting));
+    let offline = cx.read(|cx| scope.write_call(cx, Some(&boot), Call::TestWrite, written));
+    assert!(matches!(
+        foreground.block_test(offline),
+        WriteOutcome::Refused(_)
+    ));
+
+    cx.executor().advance_clock(Duration::from_secs(1));
+    let pipe = foreground.block_test(pipes.next()).unwrap();
+    let _feed = host.update(|cx| serve_local(cx, pipe));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(remote.read(cx).state(), &LinkState::Online);
+        let activity = Activity::global(cx);
+        let (seen, ops) = activity.read(cx).host_ops(scope.id()).unwrap();
+        assert_eq!((seen, ops[0].id), (boot.as_str(), id));
+        assert!(activity.read(cx).ops.is_empty());
+    });
+
+    let (mut stale, pipe) = Pipe::pair();
+    let _stale = host.update(|cx| serve_local(cx, pipe));
+    let outcome = foreground.block_test(async {
+        stale
+            .send(&Request::Start {
+                id: request_id(),
+                workspace: scope.id().workspace.clone(),
+                version: Version::current(),
+                ticket: Some(old_ticket),
+                call: Box::new(Call::CancelOp { op: id }),
+                cancelled: false,
+            })
+            .await
+            .unwrap();
+        stale.recv::<Response>().await.unwrap()
+    });
+    assert!(matches!(outcome.reply, Reply::Refused(_)));
+
+    let cancel = cx.read(|cx| Activity::cancel_host_op(&scope, &boot, id, cx));
+    let pipe = foreground.block_test(pipes.next()).unwrap();
+    let _ack = host.update(|cx| serve_local(cx, pipe));
+    assert!(matches!(
+        foreground.block_test(cancel),
+        WriteOutcome::Confirmed(())
+    ));
+    release.send(()).unwrap();
+    crate::wait_until(&mut host, |cx| Activity::global(cx).read(cx).ops.is_empty());
+    assert!(cancelled.load(Ordering::SeqCst));
+    assert_eq!(host.read(|cx| cx.global::<TestWrite>().started), 1);
+    cx.executor().advance_clock(blocking::FRAME);
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert!(
+            Activity::global(cx)
+                .read(cx)
+                .host_ops(scope.id())
+                .unwrap()
+                .1
+                .is_empty()
+        );
+    });
+}
+
+#[gpui::test]
+fn dropping_app_during_in_flight_writes_resolves_to_unknown(cx: &mut TestAppContext) {
+    let mut local = cx.new_app();
+    let _local_dir = crate::boot(&mut local);
+    let (release, wait) = sync::channel();
+    local.update(|cx| {
+        cx.set_global(TestWrite {
+            started: 0,
+            release: Some(wait),
+            cancelled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        });
+    });
+    let local_write = local.read(|cx| {
+        let scope = Workspace::get(cx).scope().clone();
+        scope.write_call(cx, None, Call::TestWrite, written)
+    });
+    local.run_until_parked();
+    drop(local);
+    assert!(matches!(
+        cx.foreground_executor().block_test(local_write),
+        WriteOutcome::Unknown
+    ));
+    let _ = release.send(());
+
+    let mut host = cx.new_app();
+    let _host_dir = crate::boot(&mut host);
+    let mut client = cx.new_app();
+    let _client_dir = crate::boot(&mut client);
+    let workspace = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+    let (tx, mut pipes) = mpsc::unbounded();
+    let remote = client.update(|cx| {
+        Remote::connect(
+            "host".into(),
+            workspace,
+            move || {
+                let (c, h) = Pipe::pair();
+                tx.unbounded_send(h).unwrap();
+                std::future::ready(Ok(c))
+            },
+            cx,
+        )
+    });
+    let foreground = cx.foreground_executor();
+    let pipe = foreground.block_test(pipes.next()).unwrap();
+    let _feed = host.update(|cx| serve_local(cx, pipe));
+    client.run_until_parked();
+    let remote_write = client.read(|cx| {
+        let scope = remote.read(cx).scope().clone();
+        let boot = Activity::global(cx)
+            .read(cx)
+            .host_ops(scope.id())
+            .unwrap()
+            .0
+            .to_owned();
+        scope.write_call(cx, Some(&boot), Call::TestWrite, written)
+    });
+    client.run_until_parked();
+    drop(remote);
+    drop(client);
+    assert!(matches!(
+        foreground.block_test(remote_write),
+        WriteOutcome::Unknown
+    ));
+}
+
+#[gpui::test]
+fn dropping_app_during_local_host_update_resolves_to_unknown(cx: &mut TestAppContext) {
+    struct HoldRestart {
+        started: std::sync::Mutex<Option<sync::Sender<()>>>,
+        release: std::sync::Mutex<Option<sync::Receiver<()>>>,
+    }
+    impl update::HostInstaller for HoldRestart {
+        fn install(&self, _: &str, _: &detached_core::state::Cancel) -> Result<()> {
+            Ok(())
+        }
+        fn restart(&self) -> Result<()> {
+            if let Some(tx) = self.started.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = self.release.lock().unwrap().take() {
+                let _ = rx.recv();
+            }
+            Ok(())
+        }
+    }
+
+    let mut local = cx.new_app();
+    let _dir = crate::boot(&mut local);
+    let (started_tx, started_rx) = sync::channel();
+    let (release_tx, release_rx) = sync::channel();
+    local.update(|cx| {
+        update::serve_host(
+            HoldRestart {
+                started: std::sync::Mutex::new(Some(started_tx)),
+                release: std::sync::Mutex::new(Some(release_rx)),
+            },
+            cx,
+        );
+    });
+    let target = local.read(|cx| HostUpdateTarget {
+        scope: Workspace::get(cx).scope().clone(),
+        boot: None,
+    });
+    let task = local.update(|cx| target.confirm(cx, HostAction::Restart));
+    local.run_until_parked();
+    started_rx
+        .recv_timeout(detached_core::testutil::scaled(Duration::from_secs(10)))
+        .unwrap();
+    drop(local);
+    assert!(matches!(
+        cx.foreground_executor().block_test(task),
+        WriteOutcome::Unknown
+    ));
+    let _ = release_tx.send(());
+}
+
+fn boot(cx: &mut TestAppContext, sb: Sandbox) -> tempfile::TempDir {
+    cx.update(|cx| crate::init(Arc::new(sb.state), cx));
+    crate::wait_until(cx, |cx| {
+        crate::settings::loaded(cx) && !crate::invalidate::rescanning(cx)
+    });
+    sb.dir
+}
+
+fn history(sb: &Sandbox, count: usize) -> PathBuf {
+    sb.git(sb.dir.path(), &["init", "-q", "repo"]);
+    let repo = sb.path("repo");
+    let mut import = String::new();
+    for n in 1..=count {
+        let subject = format!("host {n}");
+        writeln!(
+            import,
+            "commit refs/heads/main\nmark :{n}\ncommitter Test <t@e> {} +0000\ndata {}\n{subject}",
+            1_000_000_000 + n,
+            subject.len()
+        )
+        .unwrap();
+        if n > 1 {
+            writeln!(import, "from :{}", n - 1).unwrap();
+        }
+        import.push('\n');
+    }
+    runner::run(
+        &sb.state.env(),
+        &repo,
+        &["fast-import", "--quiet"],
+        Kind::Write,
+        Opts {
+            input: Some(import.into_bytes()),
+            ..Opts::default()
+        },
+    )
+    .unwrap()
+    .ok()
+    .unwrap();
+    repo
+}
+
+fn head() -> LogQuery {
+    LogQuery {
+        refs: LogRefs::Head,
+        path: None,
+        text: None,
+        author: None,
+    }
+}
+
+#[gpui::test]
+fn loopback_reads_the_host_and_streams_in_order(cx: &mut TestAppContext) {
+    const COMMITS: usize = 503;
+    let host = Sandbox::new();
+    let repo = history(&host, COMMITS);
+    let host_head = host.git(&repo, &["rev-parse", "HEAD"]);
+    std::fs::write(repo.join("host.txt"), "host").unwrap();
+    let mut host_cx = cx.new_app();
+    let host_dir = boot(&mut host_cx, host);
+    let scope = host_cx.update(|cx| Scope::loopback("host".into(), "workspace".into(), cx));
+
+    let mut client = Sandbox::new();
+    client.git(client.dir.path(), &["init", "-q", "repo"]);
+    let client_repo = client.path("repo");
+    let client_head = client.commit(&client_repo, "client.txt", "client", "client");
+    client.state.env.get_mut().unwrap().vars.extend([
+        (
+            "GIT_DIR".into(),
+            client_repo.join(".git").display().to_string(),
+        ),
+        ("GIT_WORK_TREE".into(), client_repo.display().to_string()),
+    ]);
+    let client_config = client.state.config_dir.clone();
+    let _client = boot(cx, client);
+    let repo = repo.display().to_string();
+
+    cx.executor().allow_parking();
+    let local = Scope::local("client".into());
+    let status = cx.update(|cx| local.status(cx, repo.clone()));
+    assert_eq!(
+        cx.foreground_executor().block_test(status).unwrap().head,
+        Some(client_head)
+    );
+    let status = cx.update(|cx| scope.status(cx, repo.clone()));
+    let status = cx.foreground_executor().block_test(status).unwrap();
+    assert_eq!(status.head, Some(host_head));
+    assert_eq!(status.changes[0].path, "host.txt");
+
+    let subjects = Rc::new(RefCell::new(Vec::new()));
+    let sink = subjects.clone();
+    let (_query, task) = cx.update(|cx| {
+        scope.log(cx, repo.clone(), head(), move |batch, cx| {
+            assert_eq!(crate::core(cx).config_dir, client_config);
+            sink.borrow_mut()
+                .extend(batch.into_iter().map(|row| row.subject));
+        })
+    });
+    assert!(!cx.foreground_executor().block_test(task).unwrap());
+    let expected: Vec<_> = (1..=COMMITS).rev().map(|n| format!("host {n}")).collect();
+    assert_eq!(*subjects.borrow(), expected);
+
+    let (query, task) = cx.update(|cx| {
+        scope.log(cx, repo, head(), |_, _| {
+            panic!("cancelled log emitted rows")
+        })
+    });
+    drop(query);
+    assert!(matches!(
+        cx.foreground_executor().block_test(task),
+        Err(Error::Cancelled)
+    ));
+
+    let missing = host_dir.path().join("missing").display().to_string();
+    let (_query, task) = cx.update(|cx| {
+        scope.log(cx, missing, head(), |_, _| {
+            panic!("failed log emitted rows")
+        })
+    });
+    assert!(matches!(
+        cx.foreground_executor().block_test(task),
+        Err(Error::Other(message)) if message.contains("missing")
+    ));
+}
+
+#[gpui::test]
+fn dropping_a_started_query_sends_its_request_id(cx: &mut TestAppContext) {
+    let (client, mut host) = Pipe::pair();
+    let pipe = RefCell::new(Some(client));
+    let scope = Scope::remote("host".into(), "workspace".into(), move || {
+        std::future::ready(Ok(pipe.borrow_mut().take().unwrap()))
+    });
+    let (query, task) = cx.update(|cx| scope.log(cx, "repo".into(), head(), |_, _| {}));
+    let foreground = cx.foreground_executor();
+    let request = foreground.block_test(host.rx.next()).unwrap();
+    assert!(matches!(
+        decode::<Request>(&request).unwrap(),
+        Request::Start { id, workspace, cancelled: false, .. }
+            if id == query.id && workspace == "workspace"
+    ));
+    let id = query.id;
+    drop(query);
+    let cancel = foreground.block_test(host.rx.next()).unwrap();
+    check_cancel(&cancel, id).unwrap();
+    let reply = Response {
+        id,
+        reply: Reply::Cancelled,
+    };
+    foreground
+        .block_test(host.tx.send(encode(&reply).unwrap()))
+        .unwrap();
+    assert!(matches!(foreground.block_test(task), Err(Error::Cancelled)));
+}
+
+#[test]
+fn frames_require_one_complete_payload() {
+    let mut bytes = encode(&Request::Cancel { id: 7 }).unwrap();
+    check_cancel(&bytes, 7).unwrap();
+    assert!(check_cancel(&bytes, 8).is_err());
+    assert!(decode::<Request>(&bytes[..bytes.len() - 1]).is_err());
+    bytes.push(0);
+    assert!(decode::<Request>(&bytes).is_err());
+}

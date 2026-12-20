@@ -1,0 +1,428 @@
+use std::mem::take;
+use std::time::Duration;
+
+use detached_core::api;
+use detached_core::backend::{self, Prompt};
+use detached_core::council::record as council_record;
+use detached_core::error::{Error, Result};
+use gpui::{Context, Entity, Task};
+
+use super::{Back, CONTINUE, End, Item, PromptState, RestoreAction, Session, State};
+use crate::blocking;
+
+const TRUST_CHANGED: &str = "The repo's agent settings changed, so the session ended. A new one \
+    loads them only once you trust them.";
+
+/// Restarts after crashes within `RESTART_WINDOW`; past them the session stays ended.
+const RESTARTS: usize = 3;
+const RESTART_WINDOW: Duration = Duration::from_secs(10 * 60);
+/// The waits before the retries of a turn that failed on a passing API error.
+pub(super) const RETRY_AFTER: [Duration; 3] = [
+    Duration::from_secs(30),
+    Duration::from_secs(120),
+    Duration::from_secs(600),
+];
+
+const RESTORE_STALE: &str =
+    "The files changed since that list, so nothing was restored. Check the new one.";
+
+impl Session {
+    pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.is_mirror() {
+            return;
+        }
+        self.hidden = !visible;
+        self.arm_hibernation(cx);
+    }
+
+    pub(super) fn arm_hibernation(&mut self, cx: &mut Context<Self>) {
+        if !self.hidden || self.state != State::Idle || self.id.is_none() || !self.quiet() {
+            self.hibernation = None;
+        } else if self.hibernation.is_none() {
+            self.hibernation = Some(crate::spawn_entity(cx, async |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_secs(30 * 60))
+                    .await;
+                this.update(cx, |s, cx| s.close(End::Hibernated, cx)).ok();
+            }));
+        }
+    }
+
+    pub fn wake_requested(&self) -> bool {
+        self.wakeable_end() && self.wake_due.is_some() && self.restart_at.is_none()
+    }
+
+    pub(super) fn wakeable_end(&self) -> bool {
+        matches!(
+            self.state,
+            State::Ended(End::Hibernated | End::Failed(_) | End::Crashed(_))
+        )
+    }
+
+    /// Goes on from the ended `previous`: a wake it got meanwhile, its restarts and, when it
+    /// was to restart, its queue and cut turn.
+    pub fn take_over(&mut self, previous: &Entity<Self>, cx: &mut Context<Self>) {
+        if self.is_mirror() {
+            return;
+        }
+        previous.update(cx, |s, cx| {
+            if s.wakeable_end() {
+                self.wake_due = s.wake_due.take();
+            }
+            self.restarts = take(&mut s.restarts);
+            if s.restart_at.take().is_some() {
+                self.queue.append(&mut s.queue);
+                self.resume = take(&mut s.resume);
+                self.assembly_resume = s.assembly_resume.take();
+                self.resume_at = s.resume_at.take();
+            }
+            cx.notify();
+        });
+    }
+
+    /// Waits for the limit's reset at `at` on the wall clock, which goes on while the host
+    /// sleeps, then goes on with the turn.
+    pub(super) fn wait_for_reset(&mut self, at: u64, retry_wake: bool, cx: &mut Context<Self>) {
+        self.unwake();
+        self.resume_at = Some(at);
+        self.note(format!(
+            "The turn will continue when the limit resets at {}.",
+            detached_core::limits::reset_time(at)
+        ));
+        self.task(cx, async move |this, cx| {
+            loop {
+                let left = at.saturating_sub(council_record::now().max(0) as u64);
+                if left == 0 {
+                    break;
+                }
+                let wait = Duration::from_millis(left).min(Duration::from_secs(60));
+                cx.background_executor().timer(wait).await;
+                if this
+                    .read_with(cx, |s, _| s.resume_at != Some(at))
+                    .unwrap_or(true)
+                {
+                    return;
+                }
+            }
+            this.update(cx, |s, cx| {
+                if s.resume_at == Some(at) && s.state == State::Idle {
+                    s.resume_at = None;
+                    if retry_wake {
+                        s.next_turn(cx);
+                        s.arm_hibernation(cx);
+                    } else {
+                        s.go_on(cx);
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+    }
+
+    /// Tries a turn that failed on a passing API error again after a growing wait: the wake of a
+    /// woken turn, else a go-on. An owner's prompt in the meantime replaces it.
+    pub(super) fn retry_later(&mut self, wake: bool, cx: &mut Context<Self>) {
+        let delay = RETRY_AFTER[self.retries];
+        self.retries += 1;
+        let at = cx.background_executor().now() + delay;
+        self.retry_at = Some(at);
+        let when = council_record::now().max(0) as u64 + delay.as_millis() as u64;
+        self.note(format!(
+            "The provider's API failed. The turn is tried again at {}.",
+            detached_core::limits::reset_time(when)
+        ));
+        self.task(cx, async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            this.update(cx, |s, cx| {
+                if s.retry_at != Some(at) || s.state != State::Idle {
+                    return;
+                }
+                s.retry_at = None;
+                if wake {
+                    s.next_turn(cx);
+                    s.arm_hibernation(cx);
+                } else {
+                    s.go_on(cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+        cx.notify();
+    }
+
+    /// Starts a turn by itself to go on after a crash or a limit's reset.
+    pub(super) fn go_on(&mut self, cx: &mut Context<Self>) {
+        self.push_item(Item::User(CONTINUE.into()));
+        self.begin(Prompt::from(CONTINUE).into(), cx);
+    }
+
+    /// After a crash in Auto or Full, a chat or worker gets a new session on its conversation
+    /// after a backoff, up to `RESTARTS` times in `RESTART_WINDOW`.
+    pub(super) fn restart_later(&mut self, cut: bool, cx: &mut Context<Self>) {
+        if !self.unattended() || self.id.is_none() || self.cancelled || self.ending.is_some() {
+            return;
+        }
+        let now = cx.background_executor().now();
+        self.restarts
+            .retain(|at| now.duration_since(*at) < RESTART_WINDOW);
+        if self.restarts.len() >= RESTARTS {
+            return self.note(format!(
+                "The agent exited {RESTARTS} times in {} minutes, so it stays stopped.",
+                RESTART_WINDOW.as_secs() / 60
+            ));
+        }
+        self.restarts.push(now);
+        let delay = Duration::from_secs(5 << (self.restarts.len() - 1));
+        (self.restart_at, self.resume) = (Some(now + delay), cut);
+        self.note(format!("The agent restarts in {} s.", delay.as_secs()));
+        self.task(cx, async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        });
+    }
+
+    /// Ends the session and the CLI it ran on.
+    pub fn end(&mut self, cx: &mut Context<Self>) {
+        if self.is_mirror() {
+            return;
+        }
+        self.close(End::Closed, cx);
+    }
+
+    /// Cancels the running turn and ends the session once the turn has listed its changes; at
+    /// once when idle.
+    pub fn cancel_and_end(&mut self, cx: &mut Context<Self>) {
+        if self.is_mirror() {
+            return;
+        }
+        if self.is_worker() && self.restart_at.is_some() {
+            self.cancelled = true;
+        }
+        self.wind_up(End::Closed, cx);
+    }
+
+    pub(crate) fn set_finishing(&mut self, finishing: bool) {
+        self.finishing = finishing;
+        if !finishing {
+            let _ = self.changed.unbounded_send(());
+        }
+    }
+
+    pub(crate) fn end_after_turn(&mut self, cx: &mut Context<Self>) {
+        self.finishing = false;
+        if self.state == State::Running {
+            self.ending = Some(End::Closed);
+        } else {
+            self.close(End::Closed, cx);
+        }
+    }
+
+    pub(super) fn wind_up(&mut self, end: End, cx: &mut Context<Self>) {
+        if self.state == State::Running {
+            self.ending = Some(end);
+            self.cancel(cx);
+        } else {
+            self.close(end, cx);
+        }
+    }
+
+    pub(super) fn close(&mut self, end: End, cx: &mut Context<Self>) {
+        if matches!(self.state, State::Ended(_)) {
+            if self.restart_at.take().is_some() {
+                self.assembly_resume = None;
+                self.resume = false;
+                self.resume_at = None;
+                self.wake_due = None;
+                self.return_queue();
+                cx.notify();
+            }
+            return;
+        }
+        if self.state == State::Starting && self.version.is_some() {
+            // An opened backend can replay before startup finishes.
+            self.items
+                .retain(|i| matches!(i, Item::Note(_) | Item::Error(_)));
+            self.tools.clear();
+            self.prompt_rows.clear();
+            self.whole = 0;
+        }
+        if end == End::Trust && self.assembly_resume.is_none() {
+            let note = if self.spec.session_chat {
+                "The session's checkouts or agent settings changed. The next turn will reopen the chat."
+            } else {
+                TRUST_CHANGED
+            };
+            self.note(note.into());
+        }
+        if let Some(pending) = &mut self.steering {
+            pending.return_on_rejection = true;
+        }
+        self.cancel_plugins();
+        self.drop_replies(cx);
+        self.assembly = None;
+        drop(self.spec.exit_guard.take());
+        self.wake_pending = false;
+        if self.restart_at.is_none() {
+            self.assembly_resume = None;
+            self.wake_due = None;
+            self.resume_at = None;
+            self.retry_at = None;
+            self.resume = false;
+        }
+        if let Some(o) = self.open.take()
+            && self.turn.is_some()
+        {
+            o.cancel();
+        }
+        match end {
+            End::Trust if self.assembly_resume.is_some() => {}
+            End::Closed | End::Trust => {
+                if self.unsent.is_none() {
+                    while let Some(p) = self.queue.pop_front() {
+                        if let Some(p) = self.return_prompt(p) {
+                            (self.unsent, self.kept) = (Some(p.text), p.parts);
+                            break;
+                        }
+                    }
+                }
+                self.queue.retain(|p| {
+                    if let Some(id) = &p.receipt {
+                        self.prompt_states.insert(id.clone(), PromptState::Returned);
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+            _ if self.restart_at.is_some() => {}
+            _ => self.return_queue(),
+        }
+        self.interrupt_run(cx);
+        self._watch.clear();
+        let finishing = self.finishing;
+        self.ending = None;
+        self.finishing = false;
+        self.tasks.clear();
+        self.hibernation = None;
+        let reason = match &end {
+            End::Closed => Some("closed"),
+            End::Failed(_) => Some("failed"),
+            End::Crashed(_) => Some("crashed"),
+            _ => None,
+        };
+        self.state = State::Ended(end);
+        if self.workspace.is_local()
+            && self.who.council.is_none()
+            && !finishing
+            && let Some(reason) = reason
+        {
+            crate::hooks::session_finished(
+                &self.workspace.workspace,
+                Some(&self.spec.repo),
+                self.id.as_deref(),
+                self.who.workset.as_ref().map(|(_, id)| id.as_str()),
+                Some(reason),
+                None,
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    /// Lists what going back to before the turn of the `Changes` at `item` would change, or what
+    /// undoing its restore would.
+    pub fn restore(
+        &mut self,
+        id: &str,
+        action: RestoreAction,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let stale =
+            || Error::Other("The restore preview changed. Review the current preview.".into());
+        if self.is_mirror() || self.busy() {
+            return Task::ready(Err(stale()));
+        }
+        let Some(Item::Changes {
+            repo,
+            start,
+            end,
+            back,
+            ..
+        }) = self
+            .items
+            .iter_mut()
+            .find(|i| matches!(i, Item::Changes { id: at, .. } if at == id))
+        else {
+            return Task::ready(Err(stale()));
+        };
+        let (to, end, approved) = match (&action, &*back) {
+            (RestoreAction::Plan, Back::Idle | Back::Failed(_)) => {
+                (start.clone(), end.clone(), None)
+            }
+            (RestoreAction::Plan, Back::Done { undo, after }) => {
+                (undo.clone(), after.clone(), None)
+            }
+            (RestoreAction::Confirm(expected), Back::Planned { id, plan }) if expected == id => {
+                (plan.to.clone(), plan.end.clone(), Some(plan.clone()))
+            }
+            (RestoreAction::Cancel(expected), Back::Planned { id, .. }) if expected == id => {
+                *back = Back::Idle;
+                cx.notify();
+                return Task::ready(Ok(()));
+            }
+            _ => return Task::ready(Err(stale())),
+        };
+        *back = Back::Working;
+        let (core, repo) = (crate::core(cx).clone(), repo.clone());
+        let confirmed = approved.is_some();
+        let done = blocking::run(cx, move || -> Result<Back> {
+            if let Some(plan) = approved
+                && let Some(after) = api::restore(&core, &repo, &plan)?
+            {
+                return Ok(Back::Done {
+                    undo: plan.undo,
+                    after,
+                });
+            }
+            let plan = api::plan_restore(&core, &repo, &to, &end)?;
+            Ok(Back::Planned {
+                id: backend::random(),
+                plan,
+            })
+        });
+        let id = id.to_owned();
+        cx.notify();
+        crate::spawn_entity_or(
+            cx,
+            || Err(crate::app_closed()),
+            async move |this, cx| {
+                let done = done.await;
+                let result = match &done {
+                    Ok(Back::Planned { .. }) if confirmed => {
+                        Err(Error::Other(RESTORE_STALE.into()))
+                    }
+                    Err(e) => Err(Error::Other(e.to_string())),
+                    _ => Ok(()),
+                };
+                this.update(cx, |s, cx| {
+                    if confirmed && matches!(done, Ok(Back::Planned { .. })) {
+                        s.note(RESTORE_STALE.into());
+                    }
+                    if let Some(Item::Changes { back, repo, .. }) = s
+                        .items
+                        .iter_mut()
+                        .find(|i| matches!(i, Item::Changes { id: at, .. } if at == &id))
+                    {
+                        *back = done.unwrap_or_else(|e| Back::Failed(e.to_string()));
+                        crate::invalidate::status_in(cx, &s.workspace, repo).detach();
+                    }
+                    cx.notify();
+                })
+                .ok();
+                result
+            },
+        )
+    }
+}

@@ -1,0 +1,520 @@
+use std::sync::Arc;
+
+use detached_core::backend::{self, Cause, Kind, Sandbox, Spec, Tool};
+use detached_core::council::brief;
+use detached_core::council::mode::{self, Stage};
+use detached_core::council::record::Event;
+use detached_core::host::Act;
+use detached_core::run_record::TurnRecord;
+use gpui::{Context, Entity};
+
+use super::{Council, Status, write_pointer};
+use crate::blocking;
+use crate::host::{Identity, Scope};
+use crate::session::{self, Answer, Item, Seat, Session};
+
+const CONTINUE: &str = "You were interrupted. Go on where you left off: report what you have not \
+    reported yet through the tools, then call `done`.";
+
+impl Council {
+    pub(super) fn open(&mut self, name: &str, cx: &mut Context<Self>) {
+        let (Some(i), Some(p)) = (self.find(name), self.prepared.clone()) else {
+            return;
+        };
+        let trusted = p.trust.trusted;
+        let l = &self.live[i];
+        let kind = match (trusted, l.stage) {
+            (false, _) => Kind::Untrusted,
+            (true, Stage::Find) => Kind::Chat,
+            (true, _) => Kind::Verifier,
+        };
+        let (provider, model) = mode::provider(&l.model);
+        let mut spec = Spec::new(provider, &l.cwd.display().to_string(), kind);
+        (spec.model, spec.effort) = (model.map(String::from), Some(l.effort.clone()));
+        spec.mode = match trusted {
+            true => detached_core::backend::Mode::Full.as_str(),
+            false => detached_core::backend::Mode::Ask.as_str(),
+        }
+        .into();
+        spec.sandbox = match kind {
+            Kind::Untrusted if provider.shared_sandbox_tmp => Some(Sandbox {
+                deny_read: p
+                    .deny
+                    .iter()
+                    .cloned()
+                    .chain(p.dir.as_ref().map(|d| d.join("tmp")))
+                    .collect(),
+                deny_write: vec![],
+                tmp: p.dir.as_ref().map(|d| d.join("tmp").join(&l.name)),
+            }),
+            Kind::Untrusted => {
+                let tmp = p.dir.as_ref().map(|d| d.join("tmp"));
+                let peers = (self.live.iter())
+                    .filter(|o| o.name != l.name)
+                    .filter_map(|o| Some(tmp.as_ref()?.join(&o.name)));
+                Some(Sandbox {
+                    deny_read: p.deny.iter().cloned().chain(peers).collect(),
+                    deny_write: vec![],
+                    tmp: tmp.map(|t| t.join(&l.name)),
+                })
+            }
+            Kind::Verifier if self.sandboxed => Some(Sandbox {
+                deny_write: vec![p.pinned.clone(), p.common.clone()],
+                ..Sandbox::default()
+            }),
+            _ => None,
+        };
+        let can: &'static [&'static str] = match l.stage {
+            Stage::Find if p.mode.ideas() => &["report_idea", "done"],
+            Stage::Find => &["report_finding", "done"],
+            Stage::Merge | Stage::Cluster => &["report_group", "done"],
+            Stage::Synthesize if p.mode.debate() => &["report_synthesis", "done"],
+            Stage::Synthesize => &["report_outcome", "done"],
+            Stage::Rebut => &["done"],
+            Stage::Rank => &["report_rank", "done"],
+            Stage::Verify | Stage::Gate => &["report_verdict", "done"],
+        };
+        let scope = Scope {
+            run: self.run.clone(),
+            participant: l.name.clone(),
+            finding: l.finding.clone(),
+        };
+        let seat = Seat {
+            who: Identity::participant(&self.repo, scope, can),
+            accept: (kind == Kind::Chat).then(|| self.repo.clone()),
+        };
+        let past = l.sid.clone().filter(|_| !l.restart);
+        let resumed = past.is_some();
+        let started = Event::ParticipantStarted {
+            participant: l.name.clone(),
+            role: l.role.clone(),
+            lenses: vec![],
+            stage: l.stage,
+            model: l.model.clone(),
+            actual: None,
+            attempt: l.attempt,
+            session: past.clone(),
+        };
+        let (guard, exit) = futures::channel::oneshot::channel();
+        spec.exit_guard = Some(Arc::new(guard));
+        self.exits.push(exit);
+        let s = Session::open_council(spec, past, seat, &self.scope, cx);
+        let watched = name.to_string();
+        let watch = cx.observe(&s, move |p, s, cx| p.watch(&watched, s, cx));
+        let now = Self::now(cx);
+        let l = &mut self.live[i];
+        (l.session, l._watch, l.status, l.last) = (Some(s), Some(watch), Status::Running, now);
+        (l.read, l.prompted, l.counted, l.pulse) = (0, false, 0, (0, 0));
+        l.resumed = resumed;
+        l.recorded = None;
+        l.reported = false;
+        self.emit(started, cx);
+    }
+
+    /// What the participant's session did since it was last read.
+    pub(super) fn watch(&mut self, name: &str, s: Entity<Session>, cx: &mut Context<Self>) {
+        let Some(i) = self
+            .find(name)
+            .filter(|i| self.live[*i].session.as_ref() == Some(&s))
+        else {
+            return;
+        };
+        let read = self.live[i].read;
+        let (state, id, record, failure, items, pulse, text) = {
+            let s = s.read(cx);
+            let new: Vec<Item> = s.items.iter().skip(read).cloned().collect();
+            let text = s.items.iter().rev().find_map(|i| match i {
+                Item::Text(t) => Some(t.clone()),
+                _ => None,
+            });
+            let pulse = (s.items.len(), s.items.last().map_or(0, size));
+            (
+                s.state.clone(),
+                s.id.clone(),
+                s.last_run().cloned(),
+                s.failure.clone(),
+                new,
+                pulse,
+                text,
+            )
+        };
+        cx.notify();
+        let now = Self::now(cx);
+        let l = &mut self.live[i];
+        l.read += items.len();
+        if pulse != l.pulse {
+            (l.pulse, l.last) = (pulse, now);
+        }
+        if l.sid.is_none()
+            && let Some(id) = id.clone()
+        {
+            l.sid = Some(id.clone());
+            self.pointer(name, &id, cx);
+        }
+        let mut ended = false;
+        for item in items {
+            match item {
+                Item::Act(a) => self.act(name, a, cx),
+                Item::Ask {
+                    id,
+                    tool,
+                    answer: Answer::Waiting,
+                    ..
+                } => {
+                    let _ = s.update(cx, |s, cx| s.answer(&id, Answer::Rejected, cx));
+                    let title = tool.title.unwrap_or_default();
+                    let text = format!("Denied a permission request: {title}");
+                    self.emit(
+                        Event::Activity {
+                            participant: name.into(),
+                            text,
+                        },
+                        cx,
+                    );
+                }
+                Item::Tool(t) => {
+                    let title = t.title.clone().unwrap_or_default();
+                    self.emit(
+                        Event::ToolCall {
+                            participant: name.into(),
+                            title,
+                        },
+                        cx,
+                    );
+                    let text = last_sentence(text.as_deref().unwrap_or_default());
+                    if !text.is_empty()
+                        && self
+                            .state
+                            .participants
+                            .iter()
+                            .any(|p| p.name == name && p.activity != text)
+                    {
+                        self.emit(
+                            Event::Activity {
+                                participant: name.into(),
+                                text,
+                            },
+                            cx,
+                        );
+                    }
+                }
+                Item::End { .. } => ended = true,
+                _ => {}
+            }
+        }
+        let Some(i) = self.find(name) else { return };
+        if self.live[i].status != Status::Running {
+            return;
+        }
+        self.record_turn(i, record, cx);
+        if ended {
+            return self.turn_ended(name, failure, cx);
+        }
+        match state {
+            session::State::Idle if !self.live[i].prompted && self.state.paused.is_none() => {
+                let so_far = self.reported_so_far(name);
+                let l = &mut self.live[i];
+                (l.prompted, l.last) = (true, now);
+                let text = match (l.resumed, l.restart) {
+                    (true, _) => CONTINUE.to_string(),
+                    (_, true) => format!("{}\n\n{so_far}", l.brief),
+                    _ => l.brief.clone(),
+                };
+                s.update(cx, |s, cx| s.prompt(text, cx));
+            }
+            session::State::Ended(end) => {
+                let cause = match end {
+                    session::End::Crashed(e) => e,
+                    session::End::Trust => "Its tree's agent settings changed.".into(),
+                    session::End::Failed(e) => {
+                        // A resume that cannot start starts over with the brief.
+                        if self.live[i].sid.is_some() && !self.live[i].restart {
+                            self.live[i].restart = true;
+                        }
+                        e
+                    }
+                    session::End::Closed | session::End::Hibernated => "Its session closed.".into(),
+                };
+                self.fail(name, cause, cx);
+            }
+            _ => {}
+        }
+    }
+
+    /// The findings and ideas a restarted participant reported before, so it does not report them
+    /// again.
+    fn reported_so_far(&self, name: &str) -> String {
+        let findings = (self.state.findings.iter())
+            .filter(|f| f.participant == name)
+            .map(|f| {
+                format!(
+                    "- {}:{} {}",
+                    f.finding.file, f.finding.line, f.finding.title
+                )
+            });
+        let ideas = (self.state.ideas.iter())
+            .filter(|i| i.participant == name)
+            .map(|i| format!("- {}", i.idea.title));
+        let mine: Vec<String> = findings.chain(ideas).collect();
+        match mine.is_empty() {
+            true => String::new(),
+            false => format!(
+                "You reported these before you were interrupted; do not report them again:\n{}",
+                mine.join("\n")
+            ),
+        }
+    }
+
+    fn turn_ended(
+        &mut self,
+        name: &str,
+        failure: Option<backend::Failure>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(i) = self.find(name) else { return };
+        if self.live[i].reported
+            && let Some(what) = self.missing(i)
+        {
+            return self.fail(name, format!("It called `done` without {what}."), cx);
+        }
+        if self.live[i].reported {
+            self.backoffs = 0;
+            self.live[i].status = Status::Done;
+            self.close(i, cx);
+            return self.schedule(cx);
+        }
+        self.live[i].prompted = false;
+        match failure {
+            Some(backend::Failure {
+                cause: Some(Cause::RateLimited { resets }),
+                ..
+            }) => self.back_off(Some(resets), cx),
+            Some(f) if f.cause == Some(Cause::OutOfExtraUsage) => {
+                self.until = None;
+                let (provider, _) = mode::provider(&self.live[i].model);
+                self.pause(provider.out_of_extra_usage(), cx);
+            }
+            Some(f) if limited(&f.text) => self.back_off(None, cx),
+            Some(f) => self.fail(name, format!("The turn failed: {}", f.text), cx),
+            None => self.fail(name, session::NO_DONE.into(), cx),
+        }
+    }
+
+    /// What the participant's stage needed from it before `done` and did not get.
+    fn missing(&self, i: usize) -> Option<&'static str> {
+        let l = &self.live[i];
+        let debate = self.prepared.as_ref().is_some_and(|p| p.mode.debate());
+        let judged = (l.finding.as_ref())
+            .is_none_or(|f| self.state.found(f).is_some_and(|f| f.verdict.is_some()));
+        let noted = (self.state.participants.iter())
+            .any(|p| p.name == l.name && p.note.as_ref().is_some_and(|n| !n.trim().is_empty()));
+        let unranked = || (self.state.clusters().iter()).any(|(c, _)| c.rank.is_none());
+        match l.stage {
+            _ if !judged => Some("a verdict"),
+            Stage::Synthesize if debate && self.state.synthesis.is_none() => Some("a synthesis"),
+            Stage::Synthesize if !debate && self.state.outcome.is_none() => Some("an outcome"),
+            Stage::Rebut if !noted => Some("a rebuttal"),
+            Stage::Rank if unranked() => Some("ranking every idea"),
+            _ => None,
+        }
+    }
+
+    fn act(&mut self, name: &str, act: Act, cx: &mut Context<Self>) {
+        let Some(i) = self.find(name) else { return };
+        match act {
+            Act::Done(d) => {
+                self.live[i].reported = true;
+                let e = Event::Reported {
+                    participant: name.into(),
+                    nothing_found: d.nothing_found,
+                    note: d.note,
+                };
+                self.emit(e, cx);
+            }
+            Act::ReportFinding(f) => {
+                let Some(p) = self.prepared.clone() else {
+                    return;
+                };
+                self.live[i].raised += 1;
+                let id = format!("{name}-{}", self.live[i].raised);
+                self.checking += 1;
+                let (core, name) = (crate::core(cx).clone(), name.to_string());
+                let check = blocking::run(cx, move || {
+                    let s = &p.subject;
+                    let repo = std::path::Path::new(&s.repo);
+                    let checked = brief::quote(
+                        &core.env(),
+                        repo,
+                        &s.head_sha,
+                        &f.file,
+                        f.line,
+                        f.end_line,
+                        &f.quote,
+                    );
+                    (f, checked.err())
+                });
+                self.task(cx, async move |this, cx| {
+                    let (finding, unverified) = check.await;
+                    this.update(cx, |p, cx| {
+                        p.checking -= 1;
+                        p.emit(
+                            Event::Finding {
+                                participant: name,
+                                id,
+                                finding,
+                                unverified,
+                            },
+                            cx,
+                        );
+                        p.schedule(cx);
+                    })
+                    .ok();
+                });
+            }
+            Act::ReportVerdict(verdict) => {
+                let (model, earlier) = (self.live[i].model.clone(), self.live[i].earlier.clone());
+                self.emit(
+                    Event::Verdict {
+                        participant: name.into(),
+                        model,
+                        verdict,
+                        earlier,
+                    },
+                    cx,
+                );
+            }
+            Act::ReportGroup(g) => self.emit(
+                Event::Group {
+                    participant: name.into(),
+                    ids: g.ids,
+                },
+                cx,
+            ),
+            Act::ReportOutcome(outcome) => self.emit(
+                Event::Outcome {
+                    participant: name.into(),
+                    outcome,
+                },
+                cx,
+            ),
+            Act::ReportSynthesis(synthesis) => self.emit(
+                Event::Synthesis {
+                    participant: name.into(),
+                    synthesis,
+                },
+                cx,
+            ),
+            Act::ReportIdea(idea) => {
+                self.live[i].raised += 1;
+                let id = format!("{name}-{}", self.live[i].raised);
+                let participant = name.into();
+                self.emit(
+                    Event::Idea {
+                        participant,
+                        id,
+                        idea,
+                    },
+                    cx,
+                );
+            }
+            Act::ReportRank(rank) => self.emit(
+                Event::Rank {
+                    participant: name.into(),
+                    rank,
+                },
+                cx,
+            ),
+            Act::Proc(_)
+            | Act::Define(_)
+            | Act::Gate(_)
+            | Act::Send(_)
+            | Act::Watch(_)
+            | Act::Council(_)
+            | Act::Mission(_)
+            | Act::Finish(_)
+            | Act::FinishSession(_)
+            | Act::Assemble(_)
+            | Act::Work(_)
+            | Act::Loop(_)
+            | Act::ResumeLoop(_)
+            | Act::StopLoop(_)
+            | Act::ReportStep(_)
+            | Act::Track(_)
+            | Act::Name(_)
+            | Act::Title(_)
+            | Act::Jira(_)
+            | Act::Tracker(_)
+            | Act::Forge(_) => {}
+        }
+    }
+
+    /// Writes where the participant's transcript is.
+    fn pointer(&mut self, name: &str, id: &str, cx: &mut Context<Self>) {
+        let Some(p) = self.prepared.clone() else {
+            return;
+        };
+        let (file, text) = (
+            p.record.dir.join("transcripts").join(name),
+            format!("{id}\n"),
+        );
+        write_pointer(file, name.to_string(), text, cx);
+    }
+
+    fn record_turn(&mut self, i: usize, record: Option<TurnRecord>, cx: &mut Context<Self>) {
+        let l = &mut self.live[i];
+        let Some(record) = record.filter(|r| l.recorded.as_ref() != Some(&r.id)) else {
+            return;
+        };
+        l.counted = l.counted.saturating_add(record.metrics.total_tokens());
+        l.recorded = Some(record.id.clone());
+        let event = Event::TurnFinished {
+            participant: l.name.clone(),
+            attempt: l.attempt,
+            record,
+        };
+        self.emit(event, cx);
+    }
+
+    pub(super) fn close(&mut self, i: usize, cx: &mut Context<Self>) {
+        let l = &mut self.live[i];
+        l._watch = None;
+        if let Some(s) = l.session.take() {
+            let record = s.update(cx, |s, cx| {
+                s.end(cx);
+                s.last_run().cloned()
+            });
+            self.record_turn(i, record, cx);
+        }
+    }
+}
+
+/// A tool call is still out in the running turn.
+pub(super) fn in_tool(items: &[Item]) -> bool {
+    let turn = items
+        .iter()
+        .rposition(|i| matches!(i, Item::User(_)))
+        .unwrap_or(0);
+    items[turn..].iter().any(|i| matches!(i, Item::Tool(Tool { status, .. }) if status.as_deref().is_none_or(|s| s == "pending" || s == "in_progress")))
+}
+
+/// How big an item is, so a growing text counts as a sign of life.
+fn size(i: &Item) -> usize {
+    match i {
+        Item::Text(t) | Item::Thought(t) => t.len(),
+        Item::Tool(t) => t.status.as_deref().map_or(1, str::len) + 1,
+        _ => 1,
+    }
+}
+
+pub(crate) fn last_sentence(text: &str) -> String {
+    let t = text.trim();
+    let end = t.char_indices().last().map_or(0, |(i, _)| i);
+    let cut = t[..end].rfind(['.', '!', '?', '\n']).map_or(0, |i| i + 1);
+    t[cut..].trim().chars().take(160).collect()
+}
+
+/// A failure that reads as a rate limit.
+fn limited(text: &str) -> bool {
+    let t = text.to_lowercase();
+    t.contains("rate limit") || t.contains("rate_limit") || t.contains("429")
+}

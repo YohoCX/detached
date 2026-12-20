@@ -1,7 +1,7 @@
 //! Crashes, failed turns and limits in chats and workers left to run by themselves.
 
 use detached_core::adapters::CouncilStart;
-use detached_core::backend::Setting;
+use detached_core::backend::{Exit, Setting};
 use detached_core::council::marks;
 use detached_core::git::runner::{Kind as Git, out};
 
