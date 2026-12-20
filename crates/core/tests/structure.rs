@@ -148,7 +148,10 @@ fn path_components(path: &Path) -> Vec<String> {
 
 fn is_test_file(rel: &Path) -> bool {
     let parts = path_components(rel);
-    if parts.len() >= 2 && parts[0] == "crates" && parts[1] == "forge-fake" {
+    if parts.len() >= 2
+        && parts[0] == "crates"
+        && matches!(parts[1].as_str(), "forge-fake" | "fakes")
+    {
         return true;
     }
     if parts
@@ -1545,13 +1548,15 @@ pub fn prod_three() {}
     assert!(is_test_file(Path::new("crates/app/tests/chat.rs")));
     assert!(is_test_file(Path::new("crates/core/src/testutil/api.rs")));
     assert!(is_test_file(Path::new(
-        "crates/core/src/bin/fake_claude.rs"
+        "crates/core/src/bin/fake_agent_host.rs"
     )));
+    assert!(is_test_file(Path::new(
+        "crates/fakes/src/bin/fake_claude.rs"
+    )));
+    assert!(is_test_file(Path::new("crates/fakes/src/lib.rs")));
     assert!(is_test_file(Path::new("crates/forge-fake/src/lib.rs")));
     assert!(!is_test_file(Path::new("crates/app/src/chat/view.rs")));
-    assert!(!is_test_file(Path::new(
-        "crates/app/src/bin/detached-cli.rs"
-    )));
+    assert!(!is_test_file(Path::new("crates/cli/src/main.rs")));
 }
 
 #[test]

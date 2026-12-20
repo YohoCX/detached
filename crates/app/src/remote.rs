@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use detached_core::error::{Error, Result};
 use detached_remote::{
     BytePipe, EndpointAddr, EndpointId, Incoming, Link, NetworkReport, OwnedRelay, PathKind,
-    RelayUrl, Relays, Roster, SecretKey, TransportAddr, fingerprint,
+    RelayUrl, Relays, Roster, SecretKey, TransportAddr,
 };
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
@@ -687,12 +687,7 @@ pub fn set_browse_cached(host_id: &str, on: bool, cx: &mut App) {
     });
 }
 
-pub fn fingerprint_for(id: &str) -> [String; 4] {
-    match id.parse::<EndpointId>() {
-        Ok(endpoint) => fingerprint(endpoint.as_bytes()),
-        Err(_) => fingerprint(id.as_bytes()),
-    }
-}
+pub use detached_core::remote::fingerprint_for;
 
 pub fn client_fingerprint(cx: &App) -> [String; 4] {
     if let Some(id) = cx
@@ -705,9 +700,9 @@ pub fn client_fingerprint(cx: &App) -> [String; 4] {
         .try_global::<Transport>()
         .and_then(|t| t.client.try_lock().and_then(|g| g.as_ref().map(Link::id)))
     {
-        return fingerprint(id.as_bytes());
+        return detached_core::remote::fingerprint(id.as_bytes());
     }
-    fingerprint(core(cx).data_dir.to_string_lossy().as_bytes())
+    detached_core::remote::fingerprint(core(cx).data_dir.to_string_lossy().as_bytes())
 }
 
 pub fn live_path(host_id: &str, cx: &App) -> Option<PathInfo> {
@@ -1107,7 +1102,7 @@ pub fn set_start_at_login(enabled: bool, cx: &App) -> Task<Result<()>> {
             )));
         }
         blocking::run(cx, move || {
-            crate::owner::launchd::set_start_at_login(enabled)
+            detached_core::launchd::set_start_at_login(enabled)
         })
     }
     #[cfg(target_os = "linux")]

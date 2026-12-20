@@ -16,3 +16,8 @@ cp -cRp "$src/target/debug" "$here/target/debug"
 # Cargo judges freshness by file times, so our own crates could pass for the source's: build them anew.
 rm -rf "$here"/target/debug/.fingerprint/detached-*
 echo "warm: target/debug cloned from $src"
+if [ -d "$src/target/fake" ] && [ ! -e "$here/target/fake" ]; then
+  cp -cRp "$src/target/fake" "$here/target/fake"
+  rm -rf "$here"/target/fake/debug/.fingerprint/detached-*
+  echo "warm: target/fake cloned from $src"
+fi

@@ -1,0 +1,49 @@
+[package]
+name = "detached-fakes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "fake_acp"
+path = "src/bin/fake_acp.rs"
+test = false
+
+[[bin]]
+name = "fake_claude"
+path = "src/bin/fake_claude.rs"
+test = false
+
+[[bin]]
+name = "fake_codex"
+path = "src/bin/fake_codex.rs"
+test = false
+
+[[bin]]
+name = "fake_hook"
+path = "src/bin/fake_hook.rs"
+test = false
+
+[[bin]]
+name = "fake_mcp"
+path = "src/bin/fake_mcp.rs"
+test = false
+
+[[bin]]
+name = "fake_pg"
+path = "src/bin/fake_pg.rs"
+test = false
+
+[[bin]]
+name = "fake_tracker"
+path = "src/bin/fake_tracker.rs"
+test = false
+
+[dependencies]
+serde_json.workspace = true
+toml = { version = "1.1", default-features = false, features = ["std", "parse", "serde"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

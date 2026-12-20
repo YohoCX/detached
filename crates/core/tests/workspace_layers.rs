@@ -43,12 +43,13 @@ fn workspace_dependencies_follow_the_crate_layers() {
                 "detached-core",
                 "detached-remote",
             ],
+            "detached-cli" => &["detached-core"],
             "detached-render" => &["detached-ui", "detached-kernel"],
             "detached-ui" => &["detached-kernel", "detached-core"],
             "detached-kernel" => &["detached-core", "detached-acp"],
             "detached-acp" => &["detached-core"],
             "detached-remote" => &["detached-server"],
-            "detached-core" | "detached-server" | "detached-forge-fake" => &[],
+            "detached-core" | "detached-server" | "detached-fakes" | "detached-forge-fake" => &[],
             name => panic!("Declare the workspace layer for {name}"),
         };
         for dep in &package.dependencies {

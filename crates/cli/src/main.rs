@@ -8,8 +8,6 @@ use std::process::{Command, ExitCode};
 #[cfg(unix)]
 use std::time::Duration;
 
-#[cfg(unix)]
-use detached_app::remote::{fingerprint_for, pair::Invitation};
 use detached_core::error::{Error, Result};
 use detached_core::owner::{self, Ask};
 #[cfg(unix)]
@@ -17,10 +15,10 @@ use detached_core::owner::{
     ControlError, EVENTS_PER_PAGE, EventCursor, EventPage, Recovery, ShellMessage,
 };
 use detached_core::plugins::check::{self as plugin_check, Template, TestOptions};
+#[cfg(unix)]
+use detached_core::remote::{Devices, Invitation, InviteStatus, Reply, fingerprint_for};
 use detached_core::state::Cancel;
 use detached_core::store::Tiers;
-#[cfg(unix)]
-use kernel::remote::devices::{Devices, InviteStatus, Reply};
 use serde_json::Value;
 
 const USAGE: &str = "usage: detached-cli q <query>
@@ -59,12 +57,11 @@ fn main() -> ExitCode {
             result => result.map(|()| ExitCode::SUCCESS),
         },
         #[cfg(target_os = "macos")]
-        ["host", action @ ("start" | "stop" | "status")] => {
-            detached_app::owner::launchd::host(action).map(|message| {
+        ["host", action @ ("start" | "stop" | "status")] => detached_core::launchd::host(action)
+            .map(|message| {
                 println!("{message}");
                 ExitCode::SUCCESS
-            })
-        }
+            }),
         ["q", query @ ..] if !query.is_empty() => ask(Ask::Q(query.join(" "))).map(|v| {
             println!("{v:#}");
             ExitCode::SUCCESS

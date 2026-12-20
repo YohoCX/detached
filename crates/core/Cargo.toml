@@ -10,36 +10,6 @@ name = "fake_agent_host"
 path = "src/bin/fake_agent_host.rs"
 test = false
 
-[[bin]]
-name = "fake_claude"
-path = "src/bin/fake_claude.rs"
-test = false
-
-[[bin]]
-name = "fake_codex"
-path = "src/bin/fake_codex.rs"
-test = false
-
-[[bin]]
-name = "fake_hook"
-path = "src/bin/fake_hook.rs"
-test = false
-
-[[bin]]
-name = "fake_mcp"
-path = "src/bin/fake_mcp.rs"
-test = false
-
-[[bin]]
-name = "fake_pg"
-path = "src/bin/fake_pg.rs"
-test = false
-
-[[bin]]
-name = "fake_tracker"
-path = "src/bin/fake_tracker.rs"
-test = false
-
 [features]
 # Plain http to localhost counts as https, for the fake forges. Test builds only.
 e2e = []
@@ -67,6 +37,7 @@ portable-pty = "0.9"
 regex = "1"
 # SHA-256 and the env store's cipher; rustls brings it already.
 ring = "0.17"
+blake3 = "1"
 minisign-verify = "0.3"
 semver = { version = "1", features = ["serde"] }
 toml = { version = "1.1", default-features = false, features = ["std", "parse", "display", "serde"] }

@@ -23,6 +23,8 @@ pub mod host;
 pub mod inbox;
 pub mod jira;
 pub mod knowledge;
+#[cfg(target_os = "macos")]
+pub mod launchd;
 pub mod limits;
 pub mod os;
 pub mod owner;
@@ -31,6 +33,7 @@ pub mod playbooks;
 pub mod plugins;
 pub mod proc;
 pub mod processes;
+pub mod remote;
 pub mod report;
 pub mod retention;
 pub mod run_record;

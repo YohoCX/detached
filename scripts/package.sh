@@ -45,7 +45,7 @@ rm -rf "$out"
 package() { (cd crates/app && cargo packager --release -o "$out" "$@"); }
 # rustc 1.100's thin LTO drops symbols the plugin log's closure needs from detached-cli's link;
 # fat, not off: the deps are bitcode only, which link.exe cannot read.
-cli() { cargo rustc --locked --release -p detached-app "$@" --bin detached-cli -- -C lto=fat; }
+cli() { cargo rustc --locked --release -p detached-cli "$@" --bin detached-cli -- -C lto=fat; }
 
 case "$(uname -s)" in
 Darwin)

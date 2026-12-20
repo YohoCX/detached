@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use detached_core::error::{Error, Result};
-use detached_core::os;
-use detached_core::owner;
-use detached_core::store::Tiers;
+use crate::error::{Error, Result};
+use crate::os;
+use crate::owner;
+use crate::store::Tiers;
 use tempfile::NamedTempFile;
 
 const LABEL: &str = "com.w-devs.detached.host";

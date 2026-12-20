@@ -4197,7 +4197,7 @@ fn chats_in_one_group_message_each_other_and_a_message_wakes_the_one_with_wake_o
 /// Codex on, `fake_acp` its adapter and CLI beside `fake_claude`, its sessions in a Codex home.
 fn codex(sb: &Sandbox) {
     use detached_core::adapters::{self, CODEX, Installed, Version};
-    let fake = detached_core::testutil::bin("detached-acp", "fake_acp");
+    let fake = detached_core::testutil::bin("detached-fakes", "fake_acp");
     let adapter = CODEX.adapter().unwrap();
     let v = Version::new(2, 6, 0);
     let exe = adapters::exe(&sb.state.data_dir, adapter, &v);
@@ -4576,7 +4576,7 @@ fn direct_codex_shows_command_output_and_stop_keeps_the_chat_open(cx: &mut TestA
 fn antigravity_chat_uses_unified_access_labels_and_thought_level(cx: &mut TestAppContext) {
     use detached_core::adapters::ANTIGRAVITY;
     let cx = &mut open_seeded(cx, |sb| {
-        let fake = detached_core::testutil::bin("detached-acp", "fake_acp");
+        let fake = detached_core::testutil::bin("detached-fakes", "fake_acp");
         let cli = detached_core::testutil::claude::fake()
             .display()
             .to_string();
@@ -4628,7 +4628,7 @@ fn antigravity_chat_shows_limits_plan_file_open_and_terminal_resume(cx: &mut Tes
         env.vars
             .push(("USERPROFILE".into(), home.display().to_string()));
         drop(env);
-        let fake = detached_core::testutil::bin("detached-acp", "fake_acp");
+        let fake = detached_core::testutil::bin("detached-fakes", "fake_acp");
         let cli = detached_core::testutil::claude::fake()
             .display()
             .to_string();
@@ -4725,7 +4725,7 @@ fn antigravity_composer_fallback_limit_prefers_active_model_then_first(cx: &mut 
         env.vars
             .push(("USERPROFILE".into(), home.display().to_string()));
         drop(env);
-        let fake = detached_core::testutil::bin("detached-acp", "fake_acp");
+        let fake = detached_core::testutil::bin("detached-fakes", "fake_acp");
         let cli = detached_core::testutil::claude::fake()
             .display()
             .to_string();

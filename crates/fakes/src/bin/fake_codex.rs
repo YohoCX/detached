@@ -3,10 +3,12 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, Read, Write};
+use std::net::{Shutdown, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use detached_core::backend;
 use serde_json::{Value, json};
 
 fn main() {
@@ -522,43 +524,60 @@ impl Fake {
         let url = self.server.as_ref().expect("host tools configured");
         let secret = url.rsplit('/').next().unwrap();
         assert!(!self.args.iter().any(|a| a.contains(secret)));
-        let post = |session: Option<&str>, method, params| {
-            let mut request = ureq::post(url);
-            if let Some(session) = session {
-                request = request.header("Mcp-Session-Id", session);
-            }
-            request
-                .send_json(json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
-                .unwrap()
-        };
-        let mut first = post(None, "initialize", json!({"protocolVersion":"2025-03-26"}));
-        let _ = first
-            .body_mut()
-            .as_reader()
-            .read_to_end(&mut vec![])
-            .unwrap();
-        let session = first
-            .headers()
-            .get("Mcp-Session-Id")
-            .unwrap()
-            .to_str()
-            .unwrap();
-        let body: Value = post(
-            Some(session),
-            "tools/call",
-            json!({
-                "name":"detached_act", "arguments":arguments
-            }),
-        )
-        .body_mut()
-        .read_json()
-        .unwrap();
+        let (session, _) = post(
+            url,
+            None,
+            &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}),
+        );
+        let session = session.expect("Mcp-Session-Id header");
+        let (_, reply) = post(
+            url,
+            Some(&session),
+            &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"detached_act","arguments":arguments}}),
+        );
+        let body: Value = serde_json::from_str(&reply).unwrap();
         assert_ne!(body["result"]["isError"], true);
     }
 }
 
+fn post(url: &str, session: Option<&str>, body: &Value) -> (Option<String>, String) {
+    let rest = url.trim_start_matches("http://");
+    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let mut s = TcpStream::connect(host).unwrap();
+    let body = body.to_string();
+    let mut head = format!(
+        "POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    if let Some(id) = session {
+        head.push_str(&format!("Mcp-Session-Id: {id}\r\n"));
+    }
+    write!(s, "{head}\r\n{body}").unwrap();
+    s.shutdown(Shutdown::Write).unwrap();
+    let mut reply = String::new();
+    s.read_to_string(&mut reply).unwrap();
+    let (head, body) = reply.split_once("\r\n\r\n").unwrap_or((&reply, ""));
+    let status = head.lines().next().unwrap_or_default();
+    assert!(
+        status.starts_with("HTTP/1.1 2"),
+        "unexpected status: {status}"
+    );
+    let session = head.lines().find_map(|l| {
+        let (k, v) = l.split_once(": ")?;
+        k.eq_ignore_ascii_case("mcp-session-id")
+            .then(|| v.to_string())
+    });
+    (session, body.to_string())
+}
+
 fn new_id() -> String {
-    let id = backend::random();
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let hi = (nanos as u64) ^ (u64::from(std::process::id()) << 32);
+    let lo = NEXT.fetch_add(1, Ordering::Relaxed);
+    let id = format!("{hi:016x}{lo:016x}");
     format!(
         "{}-{}-{}-{}-{}",
         &id[..8],

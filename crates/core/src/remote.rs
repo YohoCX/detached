@@ -1,0 +1,250 @@
+//! Remote pairing invitations, device roster wire types, and word fingerprints.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::base64;
+use crate::error::{Error, Result};
+
+pub const INVITE_PREFIX: &str = "dtch-inv-1:";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Knock {
+    pub id: String,
+    pub endpoint: String,
+    pub name: String,
+    pub expires_at: SystemTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InviteStatus {
+    Waiting,
+    Pending(Knock),
+    Repaired(String),
+    Refused(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Devices {
+    pub enabled: bool,
+    pub revision: u64,
+    pub paired: BTreeMap<String, String>,
+    pub pending: Vec<Knock>,
+    #[serde(default)]
+    pub last_seen: BTreeMap<String, i64>,
+    #[serde(default)]
+    pub online: BTreeSet<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Invite {
+    pub code: String,
+    pub expires_at: SystemTime,
+    pub routes: Option<InviteRoutes>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct InviteRoutes {
+    pub relays: Vec<String>,
+    pub addrs: Vec<String>,
+    pub grants: Vec<AdmissionGrant>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdmissionGrant {
+    pub url: String,
+    pub id: String,
+    pub grant: Value,
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum Reply {
+    List(Devices),
+    Invite(Invite),
+    Done,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Invitation {
+    #[serde(rename = "n")]
+    pub name: String,
+    #[serde(rename = "h")]
+    pub host: String,
+    #[serde(rename = "c")]
+    pub code: String,
+    #[serde(rename = "w", default, skip_serializing_if = "String::is_empty")]
+    pub workspace: String,
+    #[serde(rename = "r", default, skip_serializing_if = "Vec::is_empty")]
+    pub relays: Vec<String>,
+    #[serde(rename = "a", default, skip_serializing_if = "Vec::is_empty")]
+    pub addrs: Vec<String>,
+    #[serde(rename = "g", default, skip_serializing_if = "Vec::is_empty")]
+    pub grants: Vec<AdmissionGrant>,
+    #[serde(rename = "e", default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
+}
+
+impl Invitation {
+    pub fn encode(&self) -> Result<String> {
+        let json = serde_json::to_vec(self)?;
+        Ok(format!(
+            "{INVITE_PREFIX}{}",
+            base64::encode_url_no_pad(&json)
+        ))
+    }
+
+    pub fn decode(raw: &str) -> Result<Self> {
+        let compact: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+        if compact.is_empty() {
+            return Err(Error::Other("Paste an invitation code to continue.".into()));
+        }
+        let body = compact
+            .strip_prefix(INVITE_PREFIX)
+            .ok_or_else(|| Error::Other("Invitation code must start with dtch-inv-1:".into()))?;
+        let bytes = base64::decode_url_no_pad(body.trim_end_matches('='))
+            .map_err(|_| Error::Other("Invitation code is corrupted.".into()))?;
+        let mut inv: Self = serde_json::from_slice(&bytes)
+            .map_err(|_| Error::Other("Invitation code could not be decoded.".into()))?;
+        inv.host = inv.host.trim().to_owned();
+        inv.code = inv.code.trim().to_owned();
+        inv.name = inv.name.trim().to_owned();
+        if inv.host.is_empty() || inv.code.is_empty() {
+            return Err(Error::Other(
+                "Invitation code is missing host or pairing token.".into(),
+            ));
+        }
+        if inv.name.is_empty() {
+            inv.name = inv.host.clone();
+        }
+        Ok(inv)
+    }
+
+    pub fn fingerprint(&self) -> [String; 4] {
+        fingerprint_for(&self.host)
+    }
+
+    pub fn route_label(&self) -> String {
+        if let Some(url) = self.relays.first() {
+            return url
+                .strip_prefix("https://")
+                .or_else(|| url.strip_prefix("http://"))
+                .unwrap_or(url)
+                .trim_end_matches('/')
+                .to_owned();
+        }
+        if let Some(addr) = self.addrs.first() {
+            return addr.clone();
+        }
+        "Direct / local".into()
+    }
+}
+
+pub fn fingerprint(bytes: &[u8]) -> [String; 4] {
+    let hash = blake3::hash(bytes);
+    std::array::from_fn(|i| WORDS[usize::from(hash.as_bytes()[i])].into())
+}
+
+pub fn fingerprint_for(id: &str) -> [String; 4] {
+    match endpoint_bytes(id) {
+        Some(bytes) => fingerprint(&bytes),
+        None => fingerprint(id.as_bytes()),
+    }
+}
+
+fn endpoint_bytes(id: &str) -> Option<[u8; 32]> {
+    let bytes = id.as_bytes();
+    if bytes.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (slot, &[hi, lo]) in out.iter_mut().zip(bytes.as_chunks::<2>().0) {
+        *slot = (nibble(hi)? << 4) | nibble(lo)?;
+    }
+    Some(out)
+}
+
+fn nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+#[rustfmt::skip]
+const WORDS: [&str; 256] = [
+    "acorn", "agate", "alder", "almond", "amber", "anchor", "apple", "apricot",
+    "arch", "arrow", "ash", "aspen", "aster", "atlas", "autumn", "azure",
+    "badger", "bamboo", "barley", "basalt", "bay", "beacon", "beech", "berry",
+    "birch", "bison", "blade", "bloom", "blue", "boat", "bolt", "branch",
+    "brass", "bread", "breeze", "brick", "brook", "brush", "buckle", "cabin",
+    "cactus", "cairn", "canoe", "canyon", "card", "carp", "cedar", "chalk",
+    "cherry", "chestnut", "chime", "cider", "cinder", "clay", "cliff", "clock",
+    "cloud", "clover", "cobalt", "comet", "copper", "coral", "corn", "crane",
+    "creek", "crest", "crow", "crystal", "cube", "cypress", "daisy", "dawn",
+    "deer", "delta", "dew", "dove", "dream", "drift", "dune", "dusk",
+    "eagle", "earth", "echo", "elm", "ember", "epoch", "fern", "finch",
+    "fir", "flame", "flax", "flint", "flower", "foam", "fog", "forest",
+    "fox", "frost", "garden", "garnet", "gate", "glass", "glen", "globe",
+    "gorse", "grain", "grape", "grass", "grove", "gull", "harbor", "hare",
+    "harp", "hawk", "hazel", "heath", "heron", "hill", "honey", "horn",
+    "ice", "indigo", "iris", "ivory", "ivy", "jade", "jar", "jay",
+    "juniper", "kelp", "kite", "lake", "lamp", "lark", "laurel", "leaf",
+    "lemon", "lilac", "linen", "lotus", "lunar", "lynx", "mango", "maple",
+    "marble", "marsh", "meadow", "melon", "metal", "mint", "mist", "moon",
+    "moss", "moth", "nectar", "night", "north", "oak", "oasis", "oat",
+    "ocean", "olive", "onyx", "opal", "orbit", "orchid", "osprey", "otter",
+    "owl", "palm", "panda", "path", "peach", "pearl", "peat", "pebble",
+    "pelt", "petal", "pine", "plum", "pond", "poppy", "quail", "quartz",
+    "rain", "raven", "reed", "reef", "ridge", "river", "robin", "rock",
+    "root", "rope", "rose", "ruby", "rush", "rye", "sable", "sage",
+    "sail", "salt", "sand", "scale", "seed", "shade", "shale", "shell",
+    "shore", "silk", "silver", "sky", "slate", "sleet", "smoke", "snow",
+    "solar", "sparrow", "spice", "spruce", "star", "steel", "stem", "stone",
+    "storm", "straw", "summit", "sun", "swan", "thorn", "thyme", "tide",
+    "tiger", "torch", "tower", "trail", "trout", "tulip", "twig", "vale",
+    "velvet", "vine", "violet", "viper", "wave", "wheat", "willow", "wind",
+    "wing", "wolf", "wood", "wren", "yarn", "yew", "zephyr", "zinc",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fingerprint_for_decodes_hex_endpoints_and_falls_back_for_other_ids() {
+        let raw = [0xab; 32];
+        assert_eq!(fingerprint_for(&"ab".repeat(32)), fingerprint(&raw));
+        assert_eq!(fingerprint_for(&"AB".repeat(32)), fingerprint(&raw));
+        assert_eq!(
+            fingerprint_for("replacement-endpoint"),
+            fingerprint(b"replacement-endpoint")
+        );
+    }
+
+    #[test]
+    fn invitation_round_trips_and_validates_fields() {
+        let inv = Invitation {
+            name: "Home".into(),
+            host: "01".repeat(32),
+            code: "abcd1234".repeat(8),
+            workspace: "ws-1".into(),
+            relays: vec!["https://relay.example.dev/".into()],
+            addrs: vec!["127.0.0.1:4433".into()],
+            grants: vec![],
+            expires_at: Some(1_800_000_000),
+        };
+        let encoded = inv.encode().unwrap();
+        assert!(encoded.starts_with(INVITE_PREFIX));
+        let decoded = Invitation::decode(&format!(" {encoded}\n")).unwrap();
+        assert_eq!(decoded, inv);
+        assert_eq!(decoded.fingerprint(), fingerprint(&[0x01; 32]));
+        assert_eq!(decoded.route_label(), "relay.example.dev");
+        assert!(Invitation::decode("").is_err());
+        assert!(Invitation::decode("not-an-invite").is_err());
+    }
+}

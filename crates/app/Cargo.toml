@@ -16,11 +16,6 @@ name = "detached"
 path = "src/main.rs"
 test = false
 
-[[bin]]
-name = "detached-cli"
-path = "src/bin/detached-cli.rs"
-test = false
-
 [dependencies]
 detached-core.workspace = true
 detached-remote = { path = "../remote" }
