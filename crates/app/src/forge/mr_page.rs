@@ -78,14 +78,14 @@ impl PendingReview {
 
 pub struct MrPage {
     pub(super) read_only: bool,
-    repo: String,
-    scope: Scope,
+    pub(super) repo: String,
+    pub(super) scope: Scope,
     detail: Interest<MrDetail>,
     _detail: Subscription,
     remote: Option<String>,
-    number: u64,
+    pub(super) number: u64,
     tab: Tab,
-    mr: Option<MergeRequest>,
+    pub(super) mr: Option<MergeRequest>,
     error: Option<String>,
     /// The last action's error.
     failure: Option<String>,
@@ -651,7 +651,6 @@ impl MrPage {
         self.resolve(cx);
     }
 
-    /// Two rows on every tab: the MR, its state and pipeline, the tabs; then who wants what.
     fn header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let scope = self.scope.clone();
         let chip_id = SharedString::from(format!("mr.page.jira.{}.{}", self.repo, self.number));
@@ -740,6 +739,7 @@ impl MrPage {
                     .items_center()
                     .gap(ui::space::MD)
                     .child(ui::segmented("mr.tabs", &TABS, self.tab, pick, cx))
+                    .children(super::mr_council::button(self, cx))
                     .child(
                         ui::icon_button("mr.refresh", Icon::Refresh, cx)
                             .test_support()

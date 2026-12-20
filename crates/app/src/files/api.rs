@@ -8,6 +8,7 @@ use gpui_kit::{AnyView, App, Window};
 pub use detached_core::types::Side;
 pub use gpui_kit::component::diff::DiffSide;
 
+pub use super::council::{CouncilSubject, open_council_sheet};
 pub use super::diff::DiffView;
 pub use super::markdown::{markdown_options, markdown_options_in};
 use super::viewer::FocusDiff;

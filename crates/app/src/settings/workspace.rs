@@ -32,7 +32,7 @@ struct Page {
 }
 
 impl Page {
-    fn edit_trust(&mut self, name: String, edit: TrustEdit, cx: &mut Context<Self>) {
+    fn edit_trust(&mut self, workspace_id: String, edit: TrustEdit, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
@@ -40,7 +40,7 @@ impl Page {
         let done = scope.edit_sharing(
             cx,
             SharingEdit::Trust {
-                target: TrustTarget::Workspace(name),
+                target: TrustTarget::Workspace(workspace_id),
                 edit,
             },
         );
@@ -78,18 +78,19 @@ impl Render for Page {
         let current_ws = workspaces.iter().find(|ws| ws.id == ws_id);
         let folders = current_ws.map_or(&[][..], |ws| ws.folders.as_slice());
 
+        let title = format!("Workspace · {ws_name}");
         let mut page = layout(
             "settings.workspace",
-            &format!("Workspace · {ws_name}"),
+            &title,
             "Repositories, knowledge base, and defaults for this workspace.",
             None,
             cx,
-        );
+        )
+        .aria_label(title);
         if let Machine::Host(host) = &scope.id().machine {
             page = page.child(tag("settings.workspace.host", host.clone(), cx));
         }
 
-        // Repositories in this workspace
         let mut repo_rows: Vec<_> = repos
             .iter()
             .enumerate()
@@ -151,7 +152,6 @@ impl Render for Page {
         });
         page = page.child(card(Some("Repositories"), folders_about, repo_rows, cx));
 
-        // Knowledge base repos in this workspace
         let kb_entries = settings
             .map(|s| knowledge::paths(s, &ws_id))
             .unwrap_or_default();
@@ -205,7 +205,6 @@ impl Render for Page {
         };
         page = page.child(kb);
 
-        // Removed repositories
         let several = workspaces.len() > 1;
         let removed_rows: Vec<_> = workspaces
             .iter()
@@ -256,13 +255,12 @@ impl Render for Page {
         };
         page = page.child(removed);
 
-        // Workspace defaults: council trust & session chat defaults
         let council: Council = settings
             .and_then(|s| s.block(marks::BLOCK))
             .unwrap_or_default();
-        let mark = council.workspaces.iter().find(|m| m.name == ws_name);
+        let mark = council.workspace_mark(&ws_id, &ws_name);
         let trusted = mark.is_some();
-        let trust_name = ws_name.clone();
+        let trust_id = ws_id.clone();
         let mut default_rows = vec![
             item(
                 "Council trust",
@@ -282,14 +280,14 @@ impl Render for Page {
                 !self.busy,
                 cx,
                 move |this, _, cx| {
-                    this.edit_trust(trust_name.clone(), TrustEdit::Trusted(!trusted), cx);
+                    this.edit_trust(trust_id.clone(), TrustEdit::Trusted(!trusted), cx);
                 },
             ))
             .into_any_element(),
         ];
         if let Some(mark) = mark {
             let forks = mark.forks;
-            let forks_name = ws_name.clone();
+            let forks_id = ws_id.clone();
             default_rows.push(
                 item("Include forks in trusted councils", None, cx)
                     .child(ui::page::toggle_when(
@@ -300,7 +298,7 @@ impl Render for Page {
                         window,
                         cx,
                         move |this, _, cx| {
-                            this.edit_trust(forks_name.clone(), TrustEdit::Forks(!forks), cx);
+                            this.edit_trust(forks_id.clone(), TrustEdit::Forks(!forks), cx);
                         },
                     ))
                     .into_any_element(),

@@ -6,6 +6,7 @@ mod chip;
 mod job_log;
 mod merge;
 mod mr;
+mod mr_council;
 mod mr_list;
 mod mr_page;
 mod pipelines;

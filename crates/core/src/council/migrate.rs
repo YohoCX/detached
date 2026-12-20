@@ -28,6 +28,7 @@ pub(crate) fn run_reporting(core: &AppState) -> Result<bool> {
             Ok(())
         })?;
     }
+    super::marks::migrate_workspaces(core)?;
     let mut keymap_changed = false;
     if let Ok(keymap) = core.read_keymap()
         && let Some(chord) = keymap.overrides.get("panel.panels").cloned()

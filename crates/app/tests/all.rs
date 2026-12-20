@@ -6,6 +6,7 @@ mod chat;
 mod chat_orphans;
 mod cli;
 mod council;
+mod council_entry;
 mod dock;
 mod docs;
 mod files;
