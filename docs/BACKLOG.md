@@ -5,8 +5,7 @@ Features after milestone 1, newest first.
 | Item | Notes |
 | --- | --- |
 | Linux dev loop | `scripts/warm.sh` clones `target/debug` with `--reflink=auto` on Linux too, and `make drive` runs headless on Linux, so agents can drive the app off macOS. |
-| Council per workspace | Runs recorded under the workspace, trust marks by workspace id instead of name. Waits for Council's place in missions ([decision](decisions/2026-11-27-missions.md)). |
-| Council from the MR page and Files | Start a triage from an MR and a plan review from a Markdown file; today only Council's form and agents start them. |
+| Council per workspace | Runs recorded under the workspace (trust marks already go by workspace id). Waits for Council's place in missions ([decision](decisions/2026-11-27-missions.md)). |
 | Claude's label | The provider still shows "Claude Agent"; recommended "Claude Code" in plain text, no logo. Waits for the answer to the owner's letter and the Commercial Terms ([decision](decisions/2026-11-16-claude-direct-connection.md)). |
 | Vault: workspace and repo documents outside git, synced, published to Drive for NotebookLM podcasts | [Plan](plans/VAULT.md), [decision](decisions/2026-12-02-vault.md). |
 
@@ -27,10 +26,6 @@ Gaps between the v2 design and the 0.9.4 implementation ([decision](decisions/20
 
 | Item | Notes |
 | --- | --- |
-| `[[secrets]]` for trackers, hooks, tabs, actions, schedules, and worktrees | `plugins.rs` injects `[[secrets]]` into `[mcp]` and `[docs]` daemons only; `[tracker]` (`docs/plugins/linear`) and `[[hooks]]` (`docs/plugins/slack-ci`) still read tokens from the login environment. |
 | Shared `[tracker]` + `[mcp]` daemon and crash backoff | `[tracker]` currently requires its own `run` and uses `plugins::rpc::Pool` without sharing `[mcp]`'s process, crash backoff, or ring-log stderr wiring. |
-| Remaining `detached-cli plugin` templates and test modes | `plugin new` supports `mcp` and `table` only (`hook`, `skills`, `tracker` skipped); `plugin test` tests `[mcp]` only (`--hook` errors, no `--tracker-smoke`). |
 | `min_app` in `plugin.toml` | `min_app` is checked on catalog entries in `plugins/plugins.json`, not in `plugin.toml` manifests (which reject unknown keys). |
-| Richer consent review details | The Settings › Plugins review prompt lists commands, `[mcp.binary]` URLs, and hooks, but does not yet list requested `[[secrets]]` names or enumerate `skills/` and `playbooks/` files. |
-| `inbox` stdout output on `[[actions]]` | `[[hooks]]` routes both `notice` and `inbox` stdout JSON; `[[actions]]` and `[[schedules]]` parse `notice` only. |
 | Optional `[ci]` external provider & Outline `find-docs` skill | Phase 3 read-only `[ci]` fallback and a bundled `skills/find-docs/SKILL.md` in `docs/plugins/outline/` are not shipped yet. |
