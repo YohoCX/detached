@@ -95,6 +95,45 @@ enum Chunk {
     Err(Vec<u8>),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopAction {
+    ForceKill,
+    GracefulThenForce,
+    PoliteWait,
+}
+
+fn stop_action(kind: Kind) -> StopAction {
+    match kind {
+        Kind::Read => StopAction::ForceKill,
+        Kind::Network => StopAction::GracefulThenForce,
+        Kind::Write => StopAction::PoliteWait,
+    }
+}
+
+fn write_stop_reason(cancelled: bool, stopped: bool, timed_out: bool) -> Option<&'static str> {
+    if cancelled || stopped {
+        Some("was cancelled")
+    } else if timed_out {
+        Some("timed out")
+    } else {
+        None
+    }
+}
+
+fn start_write_stop(group: u32, progress: Option<&(dyn Fn(&str) + Sync)>) -> Vec<ProcessTree> {
+    if let Some(progress) = progress {
+        progress("stopping");
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let children = ProcessTree::new(group)
+        .map(|root| root.descendants().collect())
+        .unwrap_or_default();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let children = Vec::new();
+    os::kill(group, true);
+    children
+}
+
 pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Result<Output> {
     let mut cmd = Command::new(&env.git);
     // `-C` names the repo; these, inherited from a hook that runs us, would override it.
@@ -147,7 +186,6 @@ pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Res
     let mut stopped = false;
     let mut write_stop = None;
     let mut write_wait_reported = false;
-    #[cfg_attr(windows, allow(unused_mut))]
     let mut write_children: Vec<ProcessTree> = Vec::new();
     let start = Instant::now();
     let mut heard = start;
@@ -184,7 +222,7 @@ pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Res
                         let l: Vec<u8> = stdout.drain(..=i).collect();
                         if !f(&l[..i]) {
                             stopped = true;
-                            if kind != Kind::Write {
+                            if stop_action(kind) != StopAction::PoliteWait {
                                 os::kill(group, false);
                             }
                             break;
@@ -243,19 +281,13 @@ pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Res
             continue;
         }
         let cancelled = opts.cancel.is_some_and(|c| c.load(Ordering::SeqCst));
-        if kind == Kind::Write {
-            if write_stop.is_none() && (cancelled || stopped || start.elapsed() >= write_limit) {
-                let reason = if cancelled || stopped {
-                    "was cancelled"
-                } else {
-                    "timed out"
-                };
+        if stop_action(kind) == StopAction::PoliteWait {
+            if write_stop.is_none()
+                && let Some(reason) =
+                    write_stop_reason(cancelled, stopped, start.elapsed() >= write_limit)
+            {
                 write_stop = Some((reason, Instant::now()));
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
-                if let Some(root) = ProcessTree::new(group) {
-                    write_children = root.descendants().collect();
-                }
-                os::kill(group, true);
+                write_children = start_write_stop(group, opts.progress);
             }
             continue;
         }
@@ -272,7 +304,7 @@ pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Res
             _ => continue,
         };
         drop(rx);
-        if kind == Kind::Network {
+        if stop_action(kind) == StopAction::GracefulThenForce {
             stop(group, &mut child);
         } else {
             os::kill(group, false);
@@ -463,8 +495,11 @@ mod tests {
             "pre-commit",
             "trap 'echo stopped > hook-stopped; exit 1' TERM\necho ready >&2\nwhile :; do sleep 30; done",
         );
+        let lines = Mutex::new(Vec::<String>::new());
+        let progress = |l: &str| lines.lock().unwrap().push(l.to_string());
         let start = Instant::now();
         let opts = Opts {
+            progress: Some(&progress),
             write_limit: Some(crate::testutil::scaled(Duration::from_secs(2))),
             ..Default::default()
         };
@@ -488,11 +523,79 @@ mod tests {
             "{result:?}"
         );
         assert!(start.elapsed() < crate::testutil::scaled(Duration::from_secs(10)));
+        assert!(lines.into_inner().unwrap().iter().any(|l| l == "stopping"));
         assert!(work.join("hook-stopped").is_file());
         assert_eq!(
             out(&env, &work, &["rev-parse", "HEAD"], Kind::Read).unwrap(),
             before
         );
+        assert!(lock_files(&work.join(".git")).is_empty());
+    }
+
+    #[test]
+    fn write_stop_decision_is_polite_only_and_never_force_kills() {
+        assert_eq!(stop_action(Kind::Write), StopAction::PoliteWait);
+        assert_eq!(stop_action(Kind::Network), StopAction::GracefulThenForce);
+        assert_eq!(stop_action(Kind::Read), StopAction::ForceKill);
+        assert_eq!(write_stop_reason(false, false, false), None);
+        assert_eq!(write_stop_reason(true, false, false), Some("was cancelled"));
+        assert_eq!(write_stop_reason(false, true, false), Some("was cancelled"));
+        assert_eq!(write_stop_reason(false, false, true), Some("timed out"));
+        assert_eq!(write_stop_reason(true, false, true), Some("was cancelled"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_cancelled_write_reports_stopping_and_releases_the_repo_lock_on_exit() {
+        let sb = Sandbox::new();
+        let work = sb.clone_pair("work");
+        let env = sb.state.env();
+        std::fs::write(work.join("edit"), "edited").unwrap();
+        sb.git(&work, &["add", "edit"]);
+        sb.hook(
+            &work,
+            "pre-commit",
+            "trap 'echo stopped > hook-stopped; exit 1' TERM\necho ready >&2\nwhile :; do sleep 30; done",
+        );
+        let cancel = Cancel::default();
+        let lines = Mutex::new(Vec::<String>::new());
+        let progress = |l: &str| {
+            lines.lock().unwrap().push(l.to_string());
+            if l == "ready" {
+                cancel.store(true, Ordering::SeqCst);
+            } else if l == "stopping" {
+                assert!(sb.state.locks.get(&work).try_lock().is_err());
+            }
+        };
+        let opts = Opts {
+            cancel: Some(&cancel),
+            progress: Some(&progress),
+            ..Default::default()
+        };
+        let result = crate::git::locked(&sb.state, &work, || {
+            run(
+                &env,
+                &work,
+                &[
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.com",
+                    "commit",
+                    "-m",
+                    "test",
+                ],
+                Kind::Write,
+                opts,
+            )
+        });
+        assert!(
+            matches!(&result, Err(Error::Other(e)) if e.contains("was cancelled") && e.contains("outcome is uncertain")),
+            "{result:?}"
+        );
+        assert!(lines.into_inner().unwrap().iter().any(|l| l == "stopping"));
+        assert!(work.join("hook-stopped").is_file());
+        assert!(sb.state.locks.get(&work).try_lock().is_ok());
         assert!(lock_files(&work.join(".git")).is_empty());
     }
 

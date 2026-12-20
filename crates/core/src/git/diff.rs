@@ -465,17 +465,6 @@ pub fn save_text_in(
     save_text(path, text, base)
 }
 
-#[cfg(unix)]
-fn is_hardlinked(meta: &fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    meta.nlink() > 1
-}
-
-#[cfg(not(unix))]
-fn is_hardlinked(_: &fs::Metadata) -> bool {
-    false
-}
-
 fn write_atomic(path: &Path, bytes: &[u8], perms: Option<fs::Permissions>) -> Result<()> {
     if perms.as_ref().is_some_and(fs::Permissions::readonly) {
         return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
@@ -534,7 +523,7 @@ pub fn save_text(path: &Path, text: &str, base: Option<Option<[u8; 32]>>) -> Res
     }
     match meta {
         // Other names of a hardlinked file must see the change.
-        Some(meta) if is_hardlinked(&meta) => fs::write(&real, &out)?,
+        Some(meta) if crate::os::is_hardlinked(&real, &meta) => fs::write(&real, &out)?,
         meta => write_atomic(&real, out.as_bytes(), meta.map(|m| m.permissions()))?,
     }
     Ok(TextWrite::Saved(out))
@@ -1038,6 +1027,17 @@ mod tests {
         std::fs::write(&f, [0xff, 0xfe]).unwrap();
         assert!(write_text(&f, "x").is_err());
         assert_eq!(std::fs::read(&f).unwrap(), [0xff, 0xfe]);
+    }
+
+    #[test]
+    fn save_text_keeps_hardlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        let hard = dir.path().join("b.txt");
+        fs::write(&file, "old\n").unwrap();
+        fs::hard_link(&file, &hard).unwrap();
+        save_text(&file, "new", None).unwrap();
+        assert_eq!(fs::read_to_string(&hard).unwrap(), "new\n");
     }
 
     #[cfg(unix)]
