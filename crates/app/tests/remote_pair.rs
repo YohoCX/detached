@@ -407,7 +407,7 @@ fn paired_host_reconnects_after_restart_and_remove_survives_it(cx: &mut TestAppC
     let mut second = cx.new_app();
     let mut app = boot_app(&mut second, &sb);
     app.update(|_, cx| remote::install(false, cx));
-    app.press("secondary-shift-h");
+    app.press("secondary-o");
     let host_header = format!("places.machine.host.{host_id}");
     let host_more = format!("places.machine.more.{host_id}");
     wait_until(&mut app, |cx| {
@@ -441,7 +441,7 @@ fn paired_host_reconnects_after_restart_and_remove_survives_it(cx: &mut TestAppC
     let mut app = boot_app(&mut third, &sb);
     app.update(|_, cx| remote::install(false, cx));
     settle(&third);
-    app.press("secondary-shift-h");
+    app.press("secondary-o");
     assert!(app.find("places").is_some());
     assert_eq!(
         label(&mut app, ("places.row", 1usize)).as_deref(),

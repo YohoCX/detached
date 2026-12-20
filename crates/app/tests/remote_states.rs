@@ -294,8 +294,8 @@ fn local_has_no_host_chip_and_switcher_groups_hosts_and_opens_connect_sheet(
     assert_eq!(desc(cx, "workspaces").as_deref(), Some("local"));
     assert!(cx.find("shell.linkBanner").is_none());
 
-    // ⌘⇧H alias still opens Places, with Connect a device… visible at open (no Back).
-    cx.press("secondary-shift-h");
+    // Mod+O opens Places, with Connect a device… visible at open (no Back).
+    cx.press("secondary-o");
     assert!(cx.find("places").is_some());
     assert!(cx.find("overlay.back").is_none());
     let connect_ix = (0..4usize)
@@ -355,7 +355,7 @@ fn host_chip_and_banner_cover_connecting_direct_and_relayed_states(cx: &mut Test
         LinkState::Connecting
     );
 
-    cx.press("secondary-shift-h");
+    cx.press("secondary-o");
     assert_eq!(
         label(&mut cx, "places.machine.host.pending-host").as_deref(),
         Some("Studio · linux")

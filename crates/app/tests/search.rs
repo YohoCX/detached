@@ -214,7 +214,7 @@ fn loopback_search_opens_the_host_file_and_match_line(cx: &mut TestAppContext) {
         });
     });
 
-    cx.press("secondary-shift-o");
+    cx.press("secondary-p");
     search(cx, "report", "host-report.txt");
     cx.update(|w, cx| {
         w.press("enter", cx);
@@ -265,7 +265,7 @@ fn go_to_file_filters_moves_by_keyboard_under_a_resting_mouse_opens_and_ignores_
 ) {
     let (mut app, repo) = open(cx);
     let cx = &mut app;
-    cx.press("secondary-shift-o");
+    cx.press("secondary-p");
     assert_eq!(title(cx).as_deref(), Some("Go to File"));
     let query = cx.find("palette.query").unwrap();
     assert_eq!(query.bounds().size.height, px(34.));
@@ -300,7 +300,7 @@ fn go_to_file_filters_moves_by_keyboard_under_a_resting_mouse_opens_and_ignores_
     assert_eq!(shown(cx), file(&repo, None, &path));
     opened(cx, "export const c");
 
-    cx.press("secondary-shift-o");
+    cx.press("secondary-p");
     search(cx, "COMP-07", "src/components/comp-07.ts");
 }
 
@@ -308,7 +308,7 @@ fn go_to_file_filters_moves_by_keyboard_under_a_resting_mouse_opens_and_ignores_
 fn go_to_file_again_toggles_all_repositories(cx: &mut TestAppContext) {
     let (mut app, _) = open(cx);
     let cx = &mut app;
-    cx.press("secondary-shift-o");
+    cx.press("secondary-p");
     assert_eq!(
         scope_label(cx, "palette.repo").as_deref(),
         Some("All repos")
@@ -329,7 +329,7 @@ fn go_to_file_again_toggles_all_repositories(cx: &mut TestAppContext) {
     names.sort();
     assert_eq!(details, names);
 
-    cx.press("secondary-shift-o");
+    cx.press("secondary-p");
     assert_eq!(title(cx).as_deref(), Some("Go to File"));
     assert_eq!(scope_label(cx, "palette.repo").as_deref(), Some("app"));
     assert_eq!(placeholder(cx).as_deref(), Some("Files in app"));
@@ -350,19 +350,19 @@ fn go_to_file_searches_the_tree_ref_and_lists_recent_files(cx: &mut TestAppConte
         r.tree_ref = Some("other".into());
         cx.notify();
     });
-    cx.press("secondary-shift-o");
+    cx.press("secondary-p");
     pick_repo(cx, "palette.repo", "app");
     search(cx, "readme", "README.md");
     assert_eq!(rows(cx)[0].1, "app @ other");
     cx.press("enter");
     assert_eq!(shown(cx), file(&repo, Some("other"), "README.md"));
     wait_until(cx, |cx| cx.find("markdown").is_some());
-    cx.press("secondary-shift-o");
+    cx.press("secondary-p");
     search(cx, "index", "src/index.ts");
     cx.press("enter");
     opened(cx, "export {}");
 
-    cx.press("secondary-shift-o");
+    cx.press("secondary-p");
     let recent: [(String, String); 2] =
         ["src/index.ts", "README.md"].map(|p| (p.into(), "app @ other".into()));
     wait_until(cx, |cx| rows(cx) == recent);
@@ -376,7 +376,7 @@ fn go_to_file_searches_the_tree_ref_and_lists_recent_files(cx: &mut TestAppConte
     assert_eq!(selected(cx).unwrap().0, 0, "typing resets the selection");
 
     // A mode change keeps the query: an empty one would list src/index.ts first.
-    cx.press("secondary-shift-o");
+    cx.press("secondary-p");
     assert_eq!(title(cx).as_deref(), Some("Go to File"));
     wait_until(cx, |cx| {
         cx.find(row(0))
@@ -396,7 +396,7 @@ fn keymap_opens_each_palette_and_settings(cx: &mut TestAppContext) {
     cx.press("escape");
     assert_eq!(title(cx), None);
     let chords = [
-        ("secondary-shift-a", "Find Action"),
+        ("secondary-shift-p", "Find Action"),
         (VCS, "VCS Operations"),
         ("secondary-e", "Recent Files"),
     ];
@@ -414,18 +414,14 @@ fn keymap_opens_each_palette_and_settings(cx: &mut TestAppContext) {
 fn escaping_the_session_switcher_restores_editor_focus(cx: &mut TestAppContext) {
     let (mut app, _) = open(cx);
     let app = &mut app;
-    app.press("secondary-shift-o");
+    app.press("secondary-p");
     search(app, "index.ts", "src/index.ts");
     app.press("enter");
     opened(app, "export {}");
     let before = shown(app);
     assert!(matches!(&before, Some(Doc::File(location)) if location.path == "src/index.ts"));
 
-    app.press(if cfg!(target_os = "macos") {
-        "secondary-k"
-    } else {
-        "ctrl-shift-k"
-    });
+    app.press("secondary-k");
     assert_eq!(title(app).as_deref(), Some("Switch Session or Tab"));
     app.input("main");
     assert!(focused(app, "palette.query"));
@@ -444,13 +440,13 @@ fn find_action_opens_the_switcher_with_an_empty_query_and_preserves_escape_focus
 ) {
     let (mut app, _) = open(cx);
     let app = &mut app;
-    app.press("secondary-shift-o");
+    app.press("secondary-p");
     search(app, "index.ts", "src/index.ts");
     app.press("enter");
     opened(app, "export {}");
     let before = shown(app);
 
-    app.press("secondary-shift-a");
+    app.press("secondary-shift-p");
     search(app, "Switch Session or Tab", "Switch Session or Tab");
     app.press("enter");
     assert_eq!(title(app).as_deref(), Some("Switch Session or Tab"));
@@ -536,7 +532,7 @@ fn find_action_runs_the_chosen_one_and_reopens_at_the_top(cx: &mut TestAppContex
     cx.click("sessions.row.main");
     cx.click("tree.changes");
     assert_eq!(cx.find("tree.changes").unwrap().checked(), Some(true));
-    cx.press("secondary-shift-a");
+    cx.press("secondary-shift-p");
     search(cx, "project tree", "Project Tree");
     let chord = cx.update(|_, cx| keymap::chord_for("panel.project", cx));
     let first = cx.find(row(0)).unwrap();
@@ -547,11 +543,11 @@ fn find_action_runs_the_chosen_one_and_reopens_at_the_top(cx: &mut TestAppContex
     assert_eq!(cx.find("tree.files").unwrap().checked(), Some(true));
 
     // Reopened, the list starts at the top again.
-    cx.press("secondary-shift-a");
+    cx.press("secondary-shift-p");
     cx.press("up");
     assert!(cx.find(row(0)).is_none(), "Up wraps to the last row");
     cx.press("escape");
-    cx.press("secondary-shift-a");
+    cx.press("secondary-shift-p");
     assert_eq!(selected(cx).unwrap().0, 0);
 
     cx.press(VCS);
@@ -572,7 +568,7 @@ fn find_action_runs_the_chosen_one_and_reopens_at_the_top(cx: &mut TestAppContex
 #[gpui_kit::test]
 fn unavailable_find_action_retains_the_query_and_focus(cx: &mut TestAppContext) {
     let (mut app, _) = open(cx);
-    app.press("secondary-shift-a");
+    app.press("secondary-shift-p");
     app.input("fo");
     let entries = rows(&mut app);
     let forward = entries
@@ -607,7 +603,7 @@ fn unavailable_find_action_retains_the_query_and_focus(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 fn quick_look_without_a_preview_target_keeps_find_action_open(cx: &mut TestAppContext) {
     let mut app = open_app(cx);
-    app.press("secondary-shift-a");
+    app.press("secondary-shift-p");
     search(&mut app, "Quick Look / Peek", "Quick Look / Peek");
     assert_eq!(app.find(row(0)).unwrap().disabled(), Some(true));
     app.press("enter");
@@ -620,7 +616,7 @@ fn find_action_stays_inside_the_window_and_scrolls_its_list(cx: &mut TestAppCont
     let (mut app, _) = open(cx);
     let cx = &mut app;
     cx.update(|w, _| w.resize(gpui_kit::size(px(1000.), px(500.))));
-    cx.press("secondary-shift-a");
+    cx.press("secondary-shift-p");
     let palette = cx.find("palette").unwrap().bounds();
     let height = cx.update(|w, _| w.viewport_size().height);
     assert!(palette.bottom() <= height, "{palette:?} in {height:?}");
@@ -657,15 +653,15 @@ fn recent_files_persist_and_an_empty_go_to_file_lists_the_current_repos(cx: &mut
     let cx = &mut app;
     let row = |path: &str, repo: &str| (path.to_string(), repo.to_string());
 
-    cx.press("secondary-shift-o");
+    cx.press("secondary-p");
     let both = [row("feature.txt", "lib"), row("README.md", "app")];
     wait_until(cx, |cx| rows(cx) == both);
-    cx.press("secondary-shift-o");
+    cx.press("secondary-p");
     wait_until(cx, |cx| rows(cx) == [row("README.md", "app")]);
     cx.press("secondary-e");
     wait_until(cx, |cx| rows(cx) == both);
 
-    cx.press("secondary-shift-o");
+    cx.press("secondary-p");
     search(cx, "index", "src/index.ts");
     cx.press("enter");
     opened(cx, "export {}");
@@ -677,7 +673,7 @@ fn recent_files_persist_and_an_empty_go_to_file_lists_the_current_repos(cx: &mut
 
     let solo = cx.sb.solo().display().to_string();
     cx.workspace(|w, cx| w.set_current(Some(solo), cx));
-    cx.press("secondary-shift-o");
+    cx.press("secondary-p");
     assert_eq!(empty(cx).as_deref(), Some("No recent files"));
     cx.input("zzzz");
     assert_eq!(empty(cx).as_deref(), Some("Nothing found"));
@@ -700,7 +696,7 @@ fn working_tree_recents_stop_at_checkout_boundaries_on_offer_and_open(cx: &mut T
     });
     let repo = app.sb.repo("app");
     let cx = &mut app;
-    cx.press("secondary-shift-o");
+    cx.press("secondary-p");
     wait_until(cx, |cx| {
         rows(cx) == [("later/file.txt".into(), "app".into())]
     });
@@ -744,7 +740,7 @@ fn an_empty_pane_opens_palettes_from_its_hints_and_shows_their_chords(cx: &mut T
     assert!(find_open(cx));
     cx.press("escape");
 
-    cx.press("secondary-shift-o");
+    cx.press("secondary-p");
     search(cx, "readme", "README.md");
     cx.press("enter");
     wait_until(cx, |cx| cx.find("markdown").is_some());
@@ -1156,7 +1152,7 @@ fn palette_and_find_rows_stay_bounded_at_narrow_130_percent(cx: &mut TestAppCont
     app.simulate_resize(gpui_kit::size(px(640.), px(600.)));
 
     // Palette File row and trailing detail stay inside row bounds at narrow width + 130%.
-    app.press("secondary-shift-o");
+    app.press("secondary-p");
     search(&mut app, "very_long_filename", long_file);
     let file_row = app.find(row(0)).unwrap().bounds();
     let detail_b = app.find(("palette.row.detail", 0usize)).unwrap().bounds();
@@ -1167,7 +1163,7 @@ fn palette_and_find_rows_stay_bounded_at_narrow_130_percent(cx: &mut TestAppCont
     app.press("escape");
 
     // Disabled action selection keeps row/title/kbd bounds stable and shows palette.hint only then.
-    app.press("secondary-shift-a");
+    app.press("secondary-shift-p");
     assert!(app.find("palette.hint").is_none());
     app.input("fo");
     let entries = rows(&mut app);
@@ -1288,7 +1284,7 @@ fn search_repo_picker_sync_and_everywhere_cross_repo_branch_checkout(cx: &mut Te
     assert!(cx.find("find").is_none());
 
     // Go to File inherits the synced `web` scope (and `web`'s `tree_ref`) without changing `current()`.
-    cx.press("secondary-shift-o");
+    cx.press("secondary-p");
     assert_eq!(scope_label(cx, "palette.repo").as_deref(), Some("web"));
     assert_eq!(placeholder(cx).as_deref(), Some("Files in web"));
     search(cx, "only_on_branch", "only_on_branch.txt");
@@ -1531,7 +1527,7 @@ fn checkout_picker_shortens_paths_and_shows_full_path_on_hover(cx: &mut TestAppC
 fn palette_merges_source_into_header_and_hides_empty_hint_footer(cx: &mut TestAppContext) {
     let (mut app, _) = open(cx);
     let cx = &mut app;
-    cx.press("secondary-shift-o");
+    cx.press("secondary-p");
     let source = cx.find("palette.source").unwrap().bounds();
     let picker = cx.find("palette.repo").unwrap().bounds();
     let query = cx.find("palette.query").unwrap().bounds();
@@ -1548,7 +1544,7 @@ fn palette_merges_source_into_header_and_hides_empty_hint_footer(cx: &mut TestAp
     assert!(cx.find("palette.hint").is_none());
     cx.press("escape");
 
-    cx.press("secondary-shift-a");
+    cx.press("secondary-shift-p");
     assert!(cx.find("palette.hint").is_none());
     cx.input("fo");
     let entries = rows(cx);

@@ -221,11 +221,6 @@ pub(super) fn terminal_key_for(k: &Keystroke, bound: &Bound, mac: bool) -> Termi
             };
         }
     }
-    if let Some(id) = bound.hidden_action(k)
-        && action_allowed_in_terminal(id, direct_pass, &bound.config.terminal)
-    {
-        return TerminalKey::Pass;
-    }
     TerminalKey::Shell
 }
 

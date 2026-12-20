@@ -8,7 +8,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
 };
 
-use super::chord::{format_recorded, matches_chord};
+use super::chord::{conflict, disjoint_scopes, format_recorded, matches_chord, strokes};
 use super::terminal::{reaches_terminal, terminal_key_for, toggle_terminal_keys};
 use super::*;
 
@@ -125,48 +125,112 @@ fn requires_exact_modifiers() {
 }
 
 #[test]
-fn binds_every_default_to_an_action_and_keeps_reserved_chords_free() {
-    for mac in [true, false] {
-        let b = bindings(&BTreeMap::new(), mac);
-        for (id, _) in defaults(mac) {
-            assert!(actions::find(id).is_some(), "{id}");
-            assert!(b.iter().any(|(i, _)| *i == id), "{id}");
-        }
-        for (id, s) in RESERVED {
-            assert!(actions::find(id).is_none(), "{id}");
-            assert!(defaults(mac).all(|(_, d)| d != *s), "{s}");
+fn binds_every_default_to_an_action_across_platforms() {
+    for platform in [Platform::Mac, Platform::Linux, Platform::Windows] {
+        let b = bindings_for(&BTreeMap::new(), platform);
+        for (id, _) in defaults_for(platform) {
+            assert!(actions::find(id).is_some(), "{platform:?}: {id}");
+            assert!(b.iter().any(|(i, _)| *i == id), "{platform:?}: {id}");
         }
         assert!(
             b.iter().all(|(i, _)| *i != "remote.connect"),
-            "remote.connect must be unbound"
+            "{platform:?}: remote.connect must be unbound"
         );
     }
-    let first = |id: &str, mac: bool| {
-        bindings(&BTreeMap::new(), mac)
+    let first = |id: &str, platform: Platform| {
+        bindings_for(&BTreeMap::new(), platform)
             .into_iter()
             .find(|(i, _)| *i == id)
-            .map(|(_, c)| format(&c, mac))
+            .map(|(_, c)| format(&c, platform.is_mac()))
     };
-    assert_eq!(first("vcs.popup", true).as_deref(), Some("⇧⌘G"));
-    assert_eq!(first("vcs.popup", false).as_deref(), Some("Ctrl+Shift+G"));
-    assert_eq!(first("nav.back", false).as_deref(), Some("Alt+Left"));
+    assert_eq!(first("vcs.popup", Platform::Mac).as_deref(), Some("⇧⌘G"));
     assert_eq!(
-        first("pane.focusLeft", false).as_deref(),
+        first("vcs.popup", Platform::Linux).as_deref(),
+        Some("Ctrl+Shift+G")
+    );
+    assert_eq!(
+        first("nav.back", Platform::Linux).as_deref(),
+        Some("Alt+Left")
+    );
+    assert_eq!(
+        first("pane.focusLeft", Platform::Linux).as_deref(),
         Some("Ctrl+Shift+Left")
     );
-    assert_eq!(first("pane.next", false).as_deref(), Some("F6"));
-    assert_eq!(first("app.quit", false).as_deref(), Some("Ctrl+Q"));
-    assert_eq!(first("app.quit", true), None);
-    assert_eq!(first("tabs.prev", false).as_deref(), Some("Ctrl+PgUp"));
+    assert_eq!(first("pane.next", Platform::Linux).as_deref(), Some("F6"));
     assert_eq!(
-        first("tab.moveLeft", false).as_deref(),
+        first("app.quit", Platform::Linux).as_deref(),
+        Some("Ctrl+Q")
+    );
+    assert_eq!(
+        first("app.quit", Platform::Windows).as_deref(),
+        Some("Ctrl+Q")
+    );
+    assert_eq!(first("app.quit", Platform::Mac), None);
+    assert_eq!(
+        first("tabs.prev", Platform::Linux).as_deref(),
+        Some("Ctrl+PgUp")
+    );
+    assert_eq!(
+        first("tab.moveLeft", Platform::Linux).as_deref(),
         Some("Ctrl+Shift+PgUp")
     );
-    assert_eq!(first("tab.moveUp", false), None);
+    assert_eq!(first("tab.moveUp", Platform::Linux), None);
     assert_eq!(
-        first("pane.splitRight", false).as_deref(),
+        first("pane.splitRight", Platform::Linux).as_deref(),
         Some("Ctrl+Shift+Space Right")
     );
+    assert_eq!(
+        first("panel.rightRail", Platform::Mac).as_deref(),
+        Some("⌥⌘B")
+    );
+    assert_eq!(
+        first("panel.rightRail", Platform::Linux).as_deref(),
+        Some("Ctrl+Alt+B")
+    );
+    assert_eq!(first("panel.rightRail", Platform::Windows), None);
+}
+
+#[test]
+fn windows_defaults_have_no_collisions_or_altgr_chords() {
+    for platform in [Platform::Mac, Platform::Linux, Platform::Windows] {
+        let b = bindings_for(&BTreeMap::new(), platform);
+        for (i, (id_a, a)) in b.iter().enumerate() {
+            for (id_b, b_chord) in &b[i + 1..] {
+                if id_a != id_b && !disjoint_scopes(id_a, id_b) {
+                    assert!(
+                        !conflict(a, b_chord),
+                        "{platform:?}: {id_a} ({a:?}) collides with {id_b} ({b_chord:?})"
+                    );
+                }
+            }
+        }
+    }
+    let win = bindings_for(&BTreeMap::new(), Platform::Windows);
+    for (id, chord) in &win {
+        let keys: &[Keys] = match chord {
+            Chord::Keys(k) => std::slice::from_ref(k),
+            Chord::Sequence(seq) => seq.as_slice(),
+            Chord::DoubleShift => &[],
+        };
+        for k in keys {
+            assert!(
+                !(k.ctrl && k.alt),
+                "Windows default {id} uses Ctrl+Alt (AltGr): {chord:?}"
+            );
+            assert!(
+                !k.meta,
+                "Windows default {id} uses Win/Super key: {chord:?}"
+            );
+            assert!(
+                !(k.alt && !k.ctrl && matches!(k.key.as_str(), "tab" | "f4")),
+                "Windows default {id} collides with Windows Alt+Tab/Alt+F4: {chord:?}"
+            );
+            assert!(
+                !(k.ctrl && k.shift && !k.alt && k.key == "escape"),
+                "Windows default {id} collides with Windows Task Manager: {chord:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -182,8 +246,9 @@ fn conflicts_include_normalized_chords_and_prefixes() {
 #[test]
 fn keymap_md_lists_every_action_with_its_default_chord() {
     let md = include_str!("../../../../docs/KEYMAP.md");
-    let mac_defaults: Vec<_> = defaults(true).collect();
-    let linux_defaults: Vec<_> = defaults(false).collect();
+    let mac_defaults: Vec<_> = defaults_for(Platform::Mac).collect();
+    let linux_defaults: Vec<_> = defaults_for(Platform::Linux).collect();
+    let windows_defaults: Vec<_> = defaults_for(Platform::Windows).collect();
     for a in actions::ACTIONS {
         let id = format!("`{}`", a.id);
         let row = md
@@ -201,8 +266,17 @@ fn keymap_md_lists_every_action_with_its_default_chord() {
             .filter(|(i, _)| *i == a.id)
             .map(|(_, c)| *c)
             .collect();
+        let windows_chords: Vec<_> = windows_defaults
+            .iter()
+            .filter(|(i, _)| *i == a.id)
+            .map(|(_, c)| *c)
+            .collect();
         let leader = LEADER_DEFAULTS.iter().find(|(i, _)| *i == a.id);
-        if mac_chords.is_empty() && linux_chords.is_empty() && leader.is_none() {
+        if mac_chords.is_empty()
+            && linux_chords.is_empty()
+            && windows_chords.is_empty()
+            && leader.is_none()
+        {
             assert!(matches!(keys, "" | "—"), "{}: {keys}", a.id);
         }
         for chord in &mac_chords {
@@ -213,10 +287,22 @@ fn keymap_md_lists_every_action_with_its_default_chord() {
                 assert!(keys.contains(chord), "{}: missing Linux {chord}", a.id);
             }
         }
+        for chord in &windows_chords {
+            if !mac_chords.contains(chord) && !linux_chords.contains(chord) {
+                assert!(keys.contains(chord), "{}: missing Windows {chord}", a.id);
+            }
+        }
         if !mac_chords.is_empty() && linux_chords.is_empty() {
             assert!(
                 keys.contains("unbound on Linux"),
                 "{}: missing Linux unbound note",
+                a.id
+            );
+        }
+        if !linux_chords.is_empty() && windows_chords.is_empty() {
+            assert!(
+                keys.contains("unbound on Windows"),
+                "{}: missing Windows unbound note",
                 a.id
             );
         }
@@ -251,7 +337,7 @@ fn applies_overrides_and_an_empty_or_invalid_one_unbinds() {
     ]
     .map(|(a, b)| (a.into(), b.into()))
     .into();
-    let b = bindings(&o, true);
+    let b = bindings_for(&o, Platform::Mac);
     let get = |id| b.iter().find(|(i, _)| *i == id).map(|(_, c)| c.clone());
     assert_eq!(get("file.goto"), parse("Cmd+Shift+Y", true));
     assert_eq!(get("nav.back"), None);
@@ -270,7 +356,7 @@ fn a_sequence_override_replaces_direct_and_leader_chords() {
         ("hints.open".into(), String::new()),
     ]
     .into();
-    let bound = bindings(&overrides, false);
+    let bound = bindings_for(&overrides, Platform::Linux);
     let switch: Vec<_> = bound
         .iter()
         .filter(|(id, _)| *id == "session.switch")
@@ -283,13 +369,14 @@ fn a_sequence_override_replaces_direct_and_leader_chords() {
 
 #[test]
 fn zoom_chords_are_unique_and_an_override_replaces_every_alias() {
-    for mac in [true, false] {
-        let bound = bindings(&BTreeMap::new(), mac);
+    for platform in [Platform::Mac, Platform::Linux, Platform::Windows] {
+        let mac = platform.is_mac();
+        let bound = bindings_for(&BTreeMap::new(), platform);
         for (id, chord) in bound.iter().filter(|(id, _)| id.starts_with("text.")) {
             assert_eq!(bound.iter().filter(|(_, c)| c == chord).count(), 1, "{id}");
         }
         let overrides = [("text.increase".into(), "Cmd+Alt+=".into())].into();
-        let increase: Vec<_> = bindings(&overrides, mac)
+        let increase: Vec<_> = bindings_for(&overrides, platform)
             .into_iter()
             .filter_map(|(id, chord)| (id == "text.increase").then_some(chord))
             .collect();
@@ -298,18 +385,9 @@ fn zoom_chords_are_unique_and_an_override_replaces_every_alias() {
 }
 
 fn bound_for(config: Keymap, mac: bool) -> Bound {
-    let visible = bindings(&config.overrides, mac);
-    let hidden = hidden_defaults(mac)
-        .into_iter()
-        .filter(|(id, c)| {
-            !config.overrides.contains_key(*id) && !visible.iter().any(|(_, v)| conflict(c, v))
-        })
-        .collect();
-    Bound {
-        visible,
-        hidden,
-        config,
-    }
+    let platform = if mac { Platform::Mac } else { Platform::Linux };
+    let visible = bindings_for(&config.overrides, platform);
+    Bound { visible, config }
 }
 
 #[test]
@@ -342,8 +420,12 @@ fn terminal_rules_and_shift_display_match_platform_policy() {
         TerminalKey::Pass
     );
     assert_eq!(
-        terminal_key_for(&stroke("cmd-shift-a"), &mac, true),
+        terminal_key_for(&stroke("cmd-shift-p"), &mac, true),
         TerminalKey::Pass
+    );
+    assert_eq!(
+        terminal_key_for(&stroke("cmd-shift-a"), &mac, true),
+        TerminalKey::Shell
     );
     assert_eq!(
         terminal_key_for(&stroke("cmd-c"), &mac, true),
@@ -387,7 +469,7 @@ fn terminal_rules_and_shift_display_match_platform_policy() {
     );
     assert_eq!(
         terminal_key_for(&stroke("ctrl-shift-a"), &linux, false),
-        TerminalKey::Pass
+        TerminalKey::Shell
     );
     assert_eq!(
         terminal_key_for(&stroke("ctrl-1"), &linux, false),
@@ -750,12 +832,30 @@ fn bare_override_is_navigation_only_and_leader_works_in_editor(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn hidden_alias_opens_find_action_without_showing_in_chord_for(cx: &mut TestAppContext) {
+fn legacy_hidden_aliases_no_longer_dispatch(cx: &mut TestAppContext) {
     let (_root, cx) = root(cx, &BTreeMap::new());
-    let (ran, _regs) = cx.update(|_, cx| record(cx, &["action.find"]));
-    cx.simulate_keystrokes(&format!("{CMD}-shift-a {CMD}-shift-p"));
+    let (ran, _regs) = cx.update(|_, cx| {
+        record(
+            cx,
+            &[
+                "action.find",
+                "file.goto",
+                "workspace.switch",
+                "session.switch",
+            ],
+        )
+    });
+    cx.simulate_keystrokes(&format!(
+        "{CMD}-shift-a {CMD}-shift-o {CMD}-shift-h {CMD}-shift-space {CMD}-shift-space escape"
+    ));
+    if !MAC {
+        cx.simulate_keystrokes("ctrl-shift-k");
+    }
     cx.run_until_parked();
-    assert_eq!(*ran.borrow(), ["action.find", "action.find"]);
+    assert!(ran.borrow().is_empty(), "{:?}", ran.borrow());
+    cx.simulate_keystrokes(&format!("{CMD}-shift-p"));
+    cx.run_until_parked();
+    assert_eq!(*ran.borrow(), ["action.find"]);
     cx.update(|_, cx| {
         assert_eq!(
             chord_for("action.find", cx),
@@ -825,7 +925,7 @@ fn matches_chord_handles_mac_names_leaders_and_aliases() {
             .filter(|(i, _)| *i == id)
             .any(|(_, c)| matches_chord(c, q, parsed.as_deref(), mac))
     };
-    let mac = bindings(&BTreeMap::new(), true);
+    let mac = bindings_for(&BTreeMap::new(), Platform::Mac);
     assert!(check(&mac, "session.switch", "cmd+k", true));
     assert!(check(&mac, "session.switch", "⌘k", true));
     assert!(check(&mac, "session.switch", "cmd+shift+space s", true));
@@ -836,7 +936,7 @@ fn matches_chord_handles_mac_names_leaders_and_aliases() {
     assert!(check(&mac, "text.increase", "cmd++", true));
     assert!(!check(&mac, "file.goto", "cmd+k", true));
 
-    let linux = bindings(&BTreeMap::new(), false);
+    let linux = bindings_for(&BTreeMap::new(), Platform::Linux);
     assert!(check(&linux, "session.switch", "ctrl+k", false));
     assert!(check(&linux, "session.switch", "ctrl+shift+space s", false));
     assert!(check(&linux, "vcs.popup", "ctrl+shift+g", false));

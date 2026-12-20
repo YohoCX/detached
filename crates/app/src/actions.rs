@@ -5,7 +5,9 @@ use std::collections::BTreeSet;
 use std::rc::{Rc, Weak};
 use std::sync::{LazyLock, Mutex};
 
-use gpui_kit::{App, Global, Window};
+use futures::StreamExt;
+use futures::channel::mpsc::{self, UnboundedSender};
+use gpui_kit::{App, Global, Task, Window};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
@@ -111,9 +113,6 @@ pub const ACTIONS: &[Action] = &[
     a("pane.focusDown", "Focus Pane Down", Group::View),
     a("pane.resizeDown", "Resize Pane Down", Group::View),
     a("tab.moveDown", "Move Tab Down", Group::View),
-    a("panel.chats", "Find chats", Group::View),
-    a("panel.compare", "Compare Changes", Group::View),
-    a("panel.projectTab", "Project", Group::View),
     a("panel.events", "Events", Group::View),
     a("panel.repositories", "Repositories", Group::View),
     a("panel.overview", "Overview", Group::View),
@@ -246,6 +245,14 @@ struct Handlers {
     last: u64,
     /// Latest last; the latest registration of an id is the one that runs.
     stack: Vec<(Action, u64, Handler, Available)>,
+    plugin_watchers: Vec<UnboundedSender<()>>,
+}
+
+impl Handlers {
+    fn notify_plugins(&mut self) {
+        self.plugin_watchers
+            .retain(|tx| tx.unbounded_send(()).is_ok());
+    }
 }
 
 #[derive(Default)]
@@ -263,7 +270,13 @@ pub struct Registration {
 impl Drop for Registration {
     fn drop(&mut self) {
         if let Some(h) = self.handlers.upgrade() {
-            h.borrow_mut().stack.retain(|(_, key, ..)| *key != self.key);
+            let mut h = h.borrow_mut();
+            if let Some(i) = h.stack.iter().position(|(_, key, ..)| *key == self.key) {
+                let (action, ..) = h.stack.remove(i);
+                if action.group == Group::Plugins {
+                    h.notify_plugins();
+                }
+            }
         }
     }
 }
@@ -330,6 +343,9 @@ fn register_with_reason(
         Rc::new(handler),
         Rc::new(disabled),
     ));
+    if group == Group::Plugins {
+        h.notify_plugins();
+    }
     Registration {
         key,
         handlers: Rc::downgrade(&handlers),
@@ -342,12 +358,33 @@ pub fn raise(regs: &[Registration], cx: &App) {
         return;
     };
     let mut h = r.0.borrow_mut();
+    let mut plugin = false;
     for reg in regs {
         if let Some(i) = h.stack.iter().position(|(_, key, ..)| *key == reg.key) {
             let entry = h.stack.remove(i);
+            plugin |= entry.0.group == Group::Plugins;
             h.stack.push(entry);
         }
     }
+    if plugin {
+        h.notify_plugins();
+    }
+}
+
+/// Runs `changed` whenever a plugin action is registered, raised or dropped.
+pub fn observe_plugins(cx: &mut App, mut changed: impl FnMut(&mut App) + 'static) -> Task<()> {
+    let (tx, mut rx) = mpsc::unbounded();
+    cx.default_global::<Registry>()
+        .0
+        .borrow_mut()
+        .plugin_watchers
+        .push(tx);
+    kernel::spawn(cx, async move |cx| {
+        while rx.next().await.is_some() {
+            while rx.try_recv().is_ok() {}
+            cx.update(&mut changed);
+        }
+    })
 }
 
 fn registered(cx: &App, id: &str) -> Option<(Action, Handler, Available)> {
@@ -509,5 +546,36 @@ mod tests {
         for (i, a) in ACTIONS.iter().enumerate() {
             assert!(ACTIONS[..i].iter().all(|b| b.id != a.id), "{}", a.id);
         }
+        for removed in ["panel.chats", "panel.compare", "panel.projectTab"] {
+            assert!(find(removed).is_none(), "{removed} should be removed");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn observe_plugins_fires_on_plugin_register_raise_and_drop_only(cx: &mut TestAppContext) {
+        let seen = Rc::new(Cell::new(0));
+        let count = seen.clone();
+        let _watch = cx.update(|cx| observe_plugins(cx, move |_| count.set(count.get() + 1)));
+
+        let builtin = cx.update(|cx| reg(cx, "file.goto", |_, _| {}));
+        cx.run_until_parked();
+        assert_eq!(seen.get(), 0);
+        cx.update(|cx| raise(std::slice::from_ref(&builtin), cx));
+        cx.run_until_parked();
+        assert_eq!(seen.get(), 0);
+        drop(builtin);
+        cx.run_until_parked();
+        assert_eq!(seen.get(), 0);
+
+        let plugin =
+            cx.update(|cx| register_plugin(cx, "plugin.demo.open", "Demo · Open", |_, _| {}));
+        cx.run_until_parked();
+        assert_eq!(seen.get(), 1);
+        cx.update(|cx| raise(std::slice::from_ref(&plugin), cx));
+        cx.run_until_parked();
+        assert_eq!(seen.get(), 2);
+        drop(plugin);
+        cx.run_until_parked();
+        assert_eq!(seen.get(), 3);
     }
 }

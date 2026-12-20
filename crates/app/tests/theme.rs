@@ -168,7 +168,7 @@ fn text_size_persists_and_shortcuts_work_in_an_input(cx: &mut TestAppContext) {
         assert_eq!(w.rem_size(), px(19.5));
     });
     cx.click("settings.close");
-    cx.press("secondary-shift-o");
+    cx.press("secondary-p");
     cx.press("x");
     for (key, size) in [
         ("secondary-=", 160),

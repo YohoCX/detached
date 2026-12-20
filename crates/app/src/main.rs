@@ -305,15 +305,19 @@ mod mac {
             KeyBinding::new("alt-cmd-h", HideOthers, None),
             KeyBinding::new("cmd-m", Minimize, None),
         ]);
-        let state = std::rc::Rc::new(std::cell::Cell::new([false, false]));
+        let state = std::rc::Rc::new(std::cell::RefCell::new(None::<MenuState>));
+        let initial_state = state.clone();
         let refresh = move |cx: &mut App| {
-            let current = [false, true].map(|forward| detached_app::nav::can_travel(forward, cx));
-            if state.replace(current) != current {
+            let current = menu_state(cx);
+            let mut prev = state.borrow_mut();
+            if prev.as_ref() != Some(&current) {
+                *prev = Some(current);
+                drop(prev);
                 menus(cx);
             }
         };
-        let on_history = refresh.clone();
-        kernel::nav::observe(cx, on_history).detach();
+        kernel::nav::observe(cx, refresh.clone()).detach();
+        actions::observe_plugins(cx, refresh.clone()).detach();
         cx.observe(&kernel::workspace::Workspace::global(cx), move |_, cx| {
             refresh(cx)
         })
@@ -321,9 +325,28 @@ mod mac {
         // Menus show the chords bound when they are built.
         kernel::spawn(cx, async move |cx| {
             keys.await;
-            cx.update(menus);
+            cx.update(|cx| {
+                *initial_state.borrow_mut() = Some(menu_state(cx));
+                menus(cx);
+            });
         })
         .detach();
+    }
+
+    #[derive(PartialEq, Eq)]
+    struct MenuState {
+        nav: [bool; 2],
+        plugins: Vec<(&'static str, &'static str, bool)>,
+    }
+
+    fn menu_state(cx: &App) -> MenuState {
+        let nav = [false, true].map(|forward| detached_app::nav::can_travel(forward, cx));
+        let plugins = actions::all(cx)
+            .into_iter()
+            .filter(|(a, _)| a.group == Group::Plugins)
+            .map(|(a, available)| (a.id, a.title, available))
+            .collect();
+        MenuState { nav, plugins }
     }
 
     fn with_window(cx: &mut App, f: impl FnOnce(&mut gpui_kit::Window)) {
@@ -339,11 +362,13 @@ mod mac {
                 .iter()
                 .filter(|(a, _)| a.group == g && a.id != "app.quit");
             Menu::new(name).items(items.map(|(a, available)| {
-                MenuItem::action(a.title, Run(a.id))
-                    .disabled(matches!(a.id, "nav.back" | "nav.forward") && !available)
+                MenuItem::action(a.title, Run(a.id)).disabled(
+                    (matches!(a.id, "nav.back" | "nav.forward") || a.group == Group::Plugins)
+                        && !available,
+                )
             }))
         };
-        cx.set_menus([
+        let mut list = vec![
             Menu::new("Detached").items([
                 MenuItem::action("Hide Detached", Hide),
                 MenuItem::action("Hide Others", HideOthers),
@@ -356,10 +381,14 @@ mod mac {
             group("VCS", Group::Vcs),
             group("Diff", Group::Diff),
             group("View", Group::View),
-            Menu::new("Window").items([
-                MenuItem::action("Minimize", Minimize),
-                MenuItem::action("Zoom", Zoom),
-            ]),
-        ]);
+        ];
+        if all.iter().any(|(a, _)| a.group == Group::Plugins) {
+            list.push(group("Plugins", Group::Plugins));
+        }
+        list.push(Menu::new("Window").items([
+            MenuItem::action("Minimize", Minimize),
+            MenuItem::action("Zoom", Zoom),
+        ]));
+        cx.set_menus(list);
     }
 }

@@ -253,7 +253,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         name: "changes",
         id: "tool.Changes",
         title: "Changes",
-        action: Some("panel.compare"),
+        action: None,
         view: |w, cx| cx.new(|cx| Changes::new(w, cx)).into(),
         shown: None,
         repo: Some(|v, cx| {
@@ -268,7 +268,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         name: "project",
         id: "tool.Project",
         title: "Project",
-        action: Some("panel.projectTab"),
+        action: None,
         view: |w, cx| cx.new(|cx| Tree::new(false, w, cx)).into(),
         shown: None,
         repo: None,
