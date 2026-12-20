@@ -1,0 +1,140 @@
+#[test]
+fn lru_evicts_least_recently_used_entry_and_respects_retain() {
+    use super::transcript::Lru;
+
+    let mut cache = Lru::new(3);
+    cache.insert(1, "a");
+    cache.insert(2, "b");
+    cache.insert(3, "c");
+    assert_eq!(cache.len(), 3);
+
+    // Refresh key 1 so key 2 becomes the least recently used.
+    assert_eq!(cache.touch_mut(&1), Some(&mut "a"));
+    cache.insert(4, "d");
+    assert_eq!(cache.len(), 3);
+    assert_eq!(cache.get(&2), None);
+    assert_eq!(cache.get(&1), Some(&"a"));
+    assert_eq!(cache.get(&3), Some(&"c"));
+    assert_eq!(cache.get(&4), Some(&"d"));
+
+    // Updating an existing key refreshes it without evicting another entry.
+    cache.insert(3, "c2");
+    assert_eq!(cache.len(), 3);
+    assert_eq!(cache.get(&3), Some(&"c2"));
+    cache.insert(5, "e");
+    assert_eq!(cache.len(), 3);
+    assert_eq!(cache.get(&1), None);
+    assert_eq!(cache.get(&3), Some(&"c2"));
+
+    cache.retain(|k, _| *k >= 4);
+    assert_eq!(cache.len(), 2);
+    assert_eq!(cache.get(&3), None);
+    assert_eq!(cache.get(&4), Some(&"d"));
+    assert_eq!(cache.get(&5), Some(&"e"));
+}
+
+#[gpui_kit::test]
+fn streaming_tail_text_reuses_transcript_and_earlier_markdown_rows(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use detached_core::adapters::CLAUDE;
+    use detached_core::backend::{Kind, Spec, Update};
+    use detached_core::git::testutil::Sandbox;
+    use detached_core::sessions::MAIN;
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{AppContext, WindowBounds, WindowOptions, px, size as win_size};
+    use kernel::session::Session;
+    use kernel::ui_state;
+
+    use super::ChatView;
+
+    let Sandbox { dir, state } = Sandbox::new();
+    let repo = dir.path().display().to_string();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::actions::init(cx);
+        ui_state::init(dir.path(), cx);
+        crate::keymap::bind(&BTreeMap::new(), cx);
+        kernel::init(Arc::new(state), cx);
+        crate::register(cx);
+    });
+
+    let (chat, session) = cx.update(|cx| {
+        let chat = kernel::chat::local(String::new(), MAIN.into(), repo.clone(), 0, vec![], cx);
+        let session = Session::test_session(Spec::new(&CLAUDE, &repo, Kind::Chat), cx);
+        session.update(cx, |s, cx| {
+            s.record_test_update(Update::Text("First answer.".into()), cx);
+            s.record_test_update(Update::User("Follow up".into()), cx);
+            s.record_test_update(Update::Text("Streaming".into()), cx);
+        });
+        chat.update(cx, |c, cx| c.attach_worker(session.clone(), cx));
+        (chat, session)
+    });
+    let session_id = session.entity_id();
+
+    let options = cx.update(|cx| WindowOptions {
+        window_bounds: Some(WindowBounds::centered(win_size(px(800.), px(600.)), cx)),
+        ..WindowOptions::default()
+    });
+    let (window, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| ChatView::new(chat.clone(), window, cx))
+            })
+        })
+        .unwrap();
+    let render = |cx: &mut gpui_kit::TestAppContext| {
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| w.render_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+    };
+    let counts = |cx: &mut gpui_kit::TestAppContext, at| {
+        cx.read(|cx| {
+            let v = view.read(cx);
+            (
+                v.transcript_builds,
+                v.markdown_checks.get(&at).copied().unwrap_or(0),
+                v.markdown_updates.get(&at).copied().unwrap_or(0),
+            )
+        })
+    };
+
+    render(cx);
+    let (builds_before, _, _) = counts(cx, (0, 0));
+    assert!(builds_before >= 1);
+    assert!(cx.read(|cx| view.read(cx).texts.get(&(session_id, 0)).is_some()));
+    assert!(cx.read(|cx| view.read(cx).texts.get(&(session_id, 2)).is_some()));
+
+    for delta in [" token 1", " token 2", " token 3"] {
+        session.update(cx, |s, cx| {
+            s.record_test_update(Update::Text(delta.into()), cx);
+        });
+        render(cx);
+    }
+    assert_eq!(counts(cx, (0, 0)), (builds_before, 0, 0));
+    assert_eq!(counts(cx, (0, 2)).2, 3);
+    assert_eq!(
+        cx.read(|cx| view
+            .read(cx)
+            .texts
+            .get(&(session_id, 2))
+            .unwrap()
+            .source
+            .to_string()),
+        "Streaming token 1 token 2 token 3"
+    );
+
+    session.update(cx, |s, cx| {
+        s.record_test_update(Update::User("Next turn".into()), cx);
+    });
+    render(cx);
+    assert_eq!(counts(cx, (0, 0)).0, builds_before + 1);
+    assert_eq!(counts(cx, (0, 0)).2, 0);
+    assert_eq!(counts(cx, (0, 2)).2, 3);
+}

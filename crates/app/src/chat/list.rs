@@ -549,14 +549,14 @@ impl ChatList {
                     super::command(&chat, ChatAction::End, cx);
                 }
             } else {
-                super::end(repo, *n, owner.as_ref(), window, cx);
+                super::open::end(repo, *n, owner.as_ref(), window, cx);
                 self.refresh(cx);
             }
         }
     }
 
     fn busy(id: &str, provider: &Provider, cx: &App) -> bool {
-        super::registered(cx).any(|(.., chat)| {
+        super::tabs::registered(cx).any(|(.., chat)| {
             let chat = chat.read(cx);
             chat.provider.id == provider.id && chat.shows(id, cx) && chat.busy(cx)
         })
@@ -589,7 +589,7 @@ impl ChatList {
             self.selected = next;
         }
         match key {
-            Key::Open(repo, n, owner) => super::end(repo, *n, owner.as_ref(), window, cx),
+            Key::Open(repo, n, owner) => super::open::end(repo, *n, owner.as_ref(), window, cx),
             _ => super::forget(&id, cx),
         }
         let done = kernel::session::archive(id, archived, cx);
@@ -607,7 +607,7 @@ impl ChatList {
         }
         self.edit(&cwd, provider, |all| all.retain(|p| p.id != id), cx);
         match key {
-            Key::Open(repo, n, owner) => super::end(repo, *n, owner.as_ref(), window, cx),
+            Key::Open(repo, n, owner) => super::open::end(repo, *n, owner.as_ref(), window, cx),
             _ => super::forget(&id, cx),
         }
         let spec = Spec::new(provider, &cwd, Kind::Chat);

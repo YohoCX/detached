@@ -1,6 +1,18 @@
-use super::*;
+use detached_core::backend::{Part, Prompt};
+use gpui_kit::base::{Button, TestSupportExt};
+use gpui_kit::{
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    Role, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+};
+use kernel::activity::Activity;
+use kernel::calls::{ChatAction, Scope as HostScope, WriteOutcome};
+use kernel::chat::Chat;
+use kernel::session::PromptState;
+use ui::{self, space, text, theme};
+
+use super::ChatView;
+use crate::chat::state::{Attached, Draft};
 use crate::chat::{connected, route, say};
-use kernel::calls::Scope as HostScope;
 
 struct Delivery {
     receipt: String,
@@ -9,7 +21,7 @@ struct Delivery {
     checking: bool,
 }
 
-pub(super) struct Outgoing {
+pub(in crate::chat) struct Outgoing {
     pub(super) draft: Draft,
     // Restoring a refused prompt parks the next draft in its place.
     delivery: Option<Delivery>,
