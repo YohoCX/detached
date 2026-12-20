@@ -1,0 +1,485 @@
+//! The full left rail: navigation, machine filter, sessions list, plugins, quota and footer.
+
+use std::collections::HashMap;
+
+use detached_core::adapters::QUOTA_PROVIDERS;
+use detached_core::limits::Snapshot;
+use detached_core::plugins::{Plugin, State as PluginState};
+use gpui_kit::base::TestSupportExt;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::{
+    AnyElement, App, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, div,
+    prelude::FluentBuilder,
+};
+use kernel::doc::Doc;
+use kernel::waiting::Entry;
+use kernel::workspace::Workspace;
+
+use super::session_row::session_row;
+use super::{explorer_fold_button, nav_item, plugin_row, section_label};
+use crate::shell::overview::OverviewState;
+use crate::shell::{self, ShellView};
+use crate::{actions, dock, keymap, sessions, settings, util, waiting};
+use ui::key_hints::HintClick;
+use ui::theme::{control, rail, segment};
+use ui::{self, Icon, Signal, radius, space, text, theme};
+
+pub(in crate::shell) struct SessionFocus {
+    pub row: FocusHandle,
+    pub rename: FocusHandle,
+    pub chat: FocusHandle,
+    pub action_focused: bool,
+}
+
+pub(in crate::shell) struct LeftData<'a> {
+    pub view: ShellView,
+    pub explorer_open: bool,
+    pub narrow: bool,
+    pub waiting_count: usize,
+    pub waiting: &'a [Entry],
+    pub attention: &'a [sessions::attention::MissionAttention],
+    pub overview: &'a Entity<OverviewState>,
+    pub row_focus: &'a HashMap<String, SessionFocus>,
+    pub keyboard_row: Option<&'a str>,
+    pub ready_count: usize,
+    pub plugins: &'a [Plugin],
+    pub quota: Option<&'a Snapshot>,
+}
+
+pub(in crate::shell) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
+    let t = theme(cx);
+    let w = Workspace::get(cx);
+    let new = (d.view == ShellView::Session)
+        .then(|| sessions::provision::new_page(cx))
+        .flatten();
+    let saved = new.as_ref().and_then(|(_, id)| id.as_deref());
+    let browsing = d.view == ShellView::Session && new.is_none();
+    let in_overview = d.view == ShellView::Overview;
+    let archived = browsing && w.shown() == Some(&Doc::SessionArchive);
+    let repos_active =
+        browsing && matches!(w.shown(), Some(Doc::Tool { name, .. }) if name == "repos");
+    let selected_session = if browsing && !archived {
+        Some(w.session_id())
+    } else {
+        saved
+    };
+    let selected_chat = (browsing && !w.session_tab_only())
+        .then(|| w.shown())
+        .flatten();
+    let provisional = new.as_ref().filter(|_| {
+        !w.sessions()
+            .iter()
+            .any(|s| s.visible() && saved == Some(s.id.as_str()))
+    });
+
+    let fold = ui::titled_action(
+        ui::icon_button("sessions.fold", Icon::PanelLeft.size(rail::ICON), cx),
+        "Hide sessions",
+        "panel.sessions",
+    )
+    .test_support()
+    .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "panel.sessions"));
+
+    let (main_repos, worktrees) = util::repo_counts(w.repos());
+    let repos_detail = (worktrees > 0).then(|| {
+        format!(
+            "{} · {}",
+            util::count_label(main_repos, "repo", "repos"),
+            util::count_label(worktrees, "worktree", "worktrees"),
+        )
+    });
+
+    let nav = div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap(space::XXS)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(space::XXS)
+                .child(div().flex_1().min_w_0().child(nav_item(
+                    "rail.overview",
+                    Icon::Overview,
+                    "Overview",
+                    in_overview,
+                    (d.waiting_count > 0).then_some((d.waiting_count, Some(Signal::Wait))),
+                    |_, w, cx| actions::dispatch(w, cx, "panel.overview"),
+                    cx,
+                )))
+                .child(explorer_fold_button("rail.files", d.explorer_open, cx))
+                .child(fold),
+        )
+        .child(nav_item(
+            "rail.review",
+            Icon::Check,
+            "Review",
+            d.view == ShellView::Review,
+            (d.ready_count > 0).then_some((d.ready_count, Some(Signal::Ready))),
+            |_, w, cx| actions::dispatch(w, cx, "panel.review"),
+            cx,
+        ))
+        .child(
+            nav_item(
+                "rail.repos",
+                Icon::Repo,
+                "Repositories",
+                repos_active,
+                (main_repos > 0).then_some((main_repos, None)),
+                |_, w, cx| actions::dispatch(w, cx, "panel.repositories"),
+                cx,
+            )
+            .when_some(repos_detail, |d, tip| {
+                let tip = SharedString::from(tip);
+                d.aria_description(tip.clone())
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            }),
+        );
+
+    let add_session = ui::titled_action(
+        ui::icon_button(
+            "sessions.new",
+            Icon::Plus.size(theme::control::SMALL_ICON),
+            cx,
+        ),
+        "New session",
+        "session.new",
+    )
+    .test_support()
+    .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "session.new"));
+
+    let sessions_head = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .px(space::MD)
+        .child(section_label("Sessions", cx))
+        .child(add_session);
+
+    let expanded = sessions::expanded(cx);
+    let mut focused_summary: Option<(String, Vec<String>)> = None;
+    let main_row = session_row(
+        None,
+        selected_session,
+        selected_chat,
+        &expanded,
+        &d,
+        &mut focused_summary,
+        cx,
+    );
+    let other_rows: Vec<_> = w
+        .sessions()
+        .iter()
+        .filter(|s| s.visible())
+        .map(|set| {
+            session_row(
+                Some(set),
+                selected_session,
+                selected_chat,
+                &expanded,
+                &d,
+                &mut focused_summary,
+                cx,
+            )
+        })
+        .collect();
+    let sessions_rows = div()
+        .id("sessions.rows")
+        .test_support()
+        .role(Role::List)
+        .aria_label("Sessions")
+        .flex()
+        .flex_col()
+        .gap(space::XXS)
+        .child(main_row)
+        .when_some(provisional, |list, (name, _)| {
+            list.child(
+                div()
+                    .id("sessions.provisional")
+                    .test_support()
+                    .role(Role::ListItem)
+                    .aria_label(name.clone())
+                    .aria_selected(true)
+                    .flex()
+                    .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .px(space::MD)
+                    .py(space::SM)
+                    .rounded(radius::ITEM)
+                    .bg(t.active_bg)
+                    .shadow(vec![ui::marker(cx)])
+                    .text_size(text::body())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(div().flex_1().min_w_0().truncate().child(name.clone())),
+            )
+        })
+        .children(other_rows);
+
+    let enabled_plugins: Vec<_> = d
+        .plugins
+        .iter()
+        .filter(|p| p.state == PluginState::On && !p.shadowed && !p.manifest.tabs.is_empty())
+        .collect();
+    let plugins_section = (!enabled_plugins.is_empty()).then(|| {
+        div()
+            .id("rail.plugins")
+            .test_support()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .gap(space::XXS)
+            .child(
+                div()
+                    .px(space::MD)
+                    .py(space::XXS)
+                    .child(section_label("Plugins", cx)),
+            )
+            .children(enabled_plugins.into_iter().map(|p| plugin_row(p, cx)))
+            .child(
+                ui::pressable_shrink("rail.plugins.manage")
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label("Manage plugins")
+                    .w_full()
+                    .h(rail::row())
+                    .px(space::MD)
+                    .gap(space::MD)
+                    .rounded(radius::ITEM)
+                    .text_size(text::body())
+                    .text_color(t.muted)
+                    .hover(|s| s.bg(t.hover).text_color(t.fg))
+                    .on_hint_click(|_, _, cx| settings::open(cx, "plugins"))
+                    .child(Icon::Gear.size(control::ICON))
+                    .child(div().flex_1().min_w_0().truncate().child("Manage plugins…")),
+            )
+    });
+
+    let middle = div()
+        .id("rail.scroll")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .gap(space::LG)
+        .when(
+            in_overview && d.waiting_count > 0 && waiting::has_remote(cx),
+            |d_middle| {
+                let selected = &d.overview.read(cx).machine_filter;
+                d_middle.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(space::XXS)
+                        .child(
+                            div()
+                                .px(space::MD)
+                                .child(section_label("Filter by machine", cx)),
+                        )
+                        .children(
+                            waiting::machine_filters(d.waiting, cx)
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, row)| {
+                                    let count = row.count
+                                        + d.attention
+                                            .iter()
+                                            .filter(|r| {
+                                                row.machine
+                                                    .as_ref()
+                                                    .is_none_or(|m| *m == r.scope.machine)
+                                            })
+                                            .count();
+                                    let active = selected == &row.machine;
+                                    let state = d.overview.clone();
+                                    ui::pressable(("needs.filter", i))
+                                        .test_support()
+                                        .role(Role::Button)
+                                        .aria_label(row.label.clone())
+                                        .aria_selected(active)
+                                        .h(rail::row())
+                                        .px(space::MD)
+                                        .gap(space::SM)
+                                        .rounded(radius::ITEM)
+                                        .text_size(text::small())
+                                        .hover(|s| s.bg(t.hover))
+                                        .when(active, |s| {
+                                            s.bg(t.active_bg).shadow(vec![ui::marker(cx)])
+                                        })
+                                        .children(row.signal.map(|s| ui::signal_dot(s, cx)))
+                                        .child(div().flex_1().min_w_0().truncate().child(row.label))
+                                        .child(div().text_color(t.muted).child(count.to_string()))
+                                        .on_hint_click(move |_, _, cx| {
+                                            state.update(cx, |s, cx| {
+                                                s.machine_filter = row.machine.clone();
+                                                cx.notify();
+                                            });
+                                        })
+                                }),
+                        ),
+                )
+            },
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(space::XS)
+                .child(sessions_head)
+                .child(sessions_rows),
+        )
+        .children(plugins_section);
+
+    let archive_count = dock::archived_tabs(cx).len()
+        + w.sessions().iter().filter(|s| s.archived.is_some()).count();
+    let archive_label = if archive_count > 0 {
+        format!("Archive · {archive_count}")
+    } else {
+        "Archive".into()
+    };
+    let archive_tip = SharedString::from(archive_label.clone());
+    let archive_btn = ui::pressable_shrink("sessions.archive")
+        .test_support()
+        .role(Role::Button)
+        .aria_label("Archive")
+        .aria_description(format!("{archive_count} archived"))
+        .aria_selected(archived)
+        .aria_toggled(archived.into())
+        .tooltip(move |window, cx| Tooltip::new(archive_tip.clone()).build(window, cx))
+        .h(segment::height())
+        .px(space::MD)
+        .rounded(radius::ITEM)
+        .text_size(text::small())
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(if archived { t.fg } else { t.muted })
+        .when(archived, |b| b.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
+        .when(!archived, |b| b.hover(|s| s.bg(t.hover).text_color(t.fg)))
+        .on_hint_click(|_, w, cx| {
+            shell::enter_session(w, cx);
+            crate::sessions::provision::dismiss_new(cx);
+            crate::sessions::open_archive(w, cx);
+        })
+        .child(div().min_w_0().truncate().child(archive_label))
+        .relative()
+        .child(ui::anchor("sessions.archive"));
+
+    let settings_chord = keymap::chord_for("app.settings", cx);
+    let settings_btn = ui::pressable("rail.settings")
+        .test_support()
+        .role(Role::Button)
+        .aria_label("Settings")
+        .h(segment::height())
+        .px(space::MD)
+        .gap(space::XS)
+        .rounded(radius::ITEM)
+        .text_size(text::small())
+        .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .text_color(t.muted)
+        .hover(|s| s.bg(t.hover).text_color(t.fg))
+        .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "app.settings"))
+        .child("Settings")
+        .when(!d.narrow && !settings_chord.is_empty(), |b| {
+            b.child(ui::kbd(settings_chord, cx))
+        })
+        .child(ui::anchor("rail.settings"));
+
+    let quota_rows: Vec<_> = d
+        .quota
+        .into_iter()
+        .flat_map(|snapshot| {
+            QUOTA_PROVIDERS
+                .into_iter()
+                .filter(|provider| {
+                    kernel::session::limits::supported(
+                        provider,
+                        Workspace::get(cx).scope().id(),
+                        cx,
+                    )
+                })
+                .filter_map(|provider| {
+                    util::quota_summary(provider, snapshot.current(provider.id), cx).map(|row| {
+                        row.role(Role::Button)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(t.hover))
+                            .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "panel.usage"))
+                    })
+                })
+        })
+        .collect();
+    let quota = (!quota_rows.is_empty())
+        .then(|| div().flex().flex_col().gap(space::XXS).children(quota_rows));
+    let keyboard_summary = focused_summary.map(|(id, lines)| {
+        div()
+            .id(SharedString::from(format!("sessions.row.{id}.summary")))
+            .test_support()
+            .aria_label(lines.join("\n"))
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .text_size(text::label())
+            .text_color(t.muted)
+            .children(
+                lines
+                    .into_iter()
+                    .map(|line| div().w_full().min_w_0().truncate().child(line)),
+            )
+    });
+    let footer = div()
+        .flex()
+        .flex_none()
+        .min_w_0()
+        .overflow_hidden()
+        .items_center()
+        .justify_between()
+        .gap(space::XS)
+        .pt(space::SM)
+        .when(quota.is_some() || keyboard_summary.is_some(), |f| {
+            f.border_t_1().border_color(t.line)
+        })
+        .child(archive_btn)
+        .child(settings_btn);
+
+    let bottom = div()
+        .id("rail.quota")
+        .test_support()
+        .relative()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap(space::SM)
+        .pt(space::SM)
+        .border_t_1()
+        .border_color(t.line)
+        .children(keyboard_summary)
+        .children(quota)
+        .child(footer)
+        .child(ui::anchor("rail.quota"));
+
+    div()
+        .id("sessions")
+        .test_support()
+        .size_full()
+        .min_h_0()
+        .child(
+            ui::panel(div(), cx)
+                .flex()
+                .flex_col()
+                .size_full()
+                .min_h_0()
+                .overflow_hidden()
+                .p(space::MD)
+                .gap(space::LG)
+                .child(nav)
+                .child(middle)
+                .child(bottom),
+        )
+        .into_any_element()
+}
