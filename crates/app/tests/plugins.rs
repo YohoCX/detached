@@ -2116,6 +2116,8 @@ fn chat_composer_toggles_mcp_plugins_for_the_session(cx: &mut TestAppContext) {
             let p = plugins::install(&sb.state, &src, &PluginScope::Global).unwrap();
             plugins::set_on(&sb.state, &p, true).unwrap();
             plugins::accept(&sb.state, &p).unwrap();
+            // The session lists cached plugin tools at once and starts the rest in the background.
+            plugins::mcp::list_tools(&sb.state, &p, &Default::default()).unwrap();
         }
     });
 
