@@ -1,6 +1,7 @@
 mod nat;
 pub mod pair;
 pub mod ports;
+mod register;
 pub mod setup;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -571,36 +572,7 @@ pub(crate) fn is_host_removed(host_id: &str, cx: &App) -> bool {
 }
 
 pub fn register(cx: &mut App) -> Vec<crate::actions::Registration> {
-    let _ = ports::Forwards::global(cx);
-    crate::shell::top_bar(cx, crate::shell::TopBar::Workspace, 1, ports::pill);
-    crate::tour::register_guide(
-        cx,
-        crate::tour::Guide {
-            id: "ports",
-            since: "0.9.1",
-            welcome: false,
-            order: 10,
-            title: "Port forwarding",
-            steps: vec![crate::tour::Step {
-                target: "ports",
-                title: "Port forwarding",
-                body: "Inspect listening ports on this machine or a paired host, and forward host loopback ports locally.",
-                chord: Some(crate::tour::Chord::Action("ports.open")),
-                prepare: Some(|window, cx| {
-                    crate::settings::close(cx);
-                    let machine = Workspace::get(cx).scope().id().machine.clone();
-                    ports::open_for(machine, window, cx);
-                }),
-            }],
-        },
-    );
-    vec![crate::actions::register(
-        cx,
-        "ports.open",
-        "Ports",
-        crate::actions::Group::View,
-        ports::toggle_active,
-    )]
+    register::register(cx)
 }
 
 pub(crate) fn forget_saved_host(id: &str, cx: &mut App) {

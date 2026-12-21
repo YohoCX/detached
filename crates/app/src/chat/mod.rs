@@ -20,8 +20,52 @@ use kernel::doc::Doc;
 use crate::actions::{self, Registration};
 use crate::dock::{self, AppSpec};
 
-pub fn register(cx: &mut App) -> Vec<Registration> {
-    crate::settings::register_page_after(cx, "agents", "chat", "Chat", settings::page);
+fn chat_new_tab_items(menu: ui::DrawnMenu, target: dock::PaneTarget, cx: &App) -> ui::DrawnMenu {
+    let w = kernel::workspace::Workspace::get(cx);
+    let named = w.session_id() != detached_core::sessions::MAIN;
+    let has_writable = w.session_repos().iter().any(|r| !r.read_only);
+    menu.item_if(named || has_writable, "New chat", move |w, cx| {
+        target.focus(w, cx);
+        new_session_chat(cx);
+    })
+    .item_if(has_writable, "New chat in a repo…", move |w, cx| {
+        target.choose_checkout(
+            "Choose checkout for new chat",
+            true,
+            |repo, _, cx| {
+                new_chat(repo, cx);
+            },
+            w,
+            cx,
+        );
+    })
+}
+
+fn worktree_chat_tab_item(
+    menu: ui::DrawnMenu,
+    target: dock::PaneTarget,
+    cx: &App,
+) -> ui::DrawnMenu {
+    let repos = kernel::workspace::Workspace::get(cx).session_repos();
+    let provider = repos
+        .iter()
+        .any(|repo| worktree_repo(&repo.path, cx).is_some());
+    if !provider {
+        return menu;
+    }
+    let has_writable = repos.iter().any(|r| !r.read_only);
+    menu.item_if(has_writable, "New chat in a worktree…", move |w, cx| {
+        target.choose_checkout(
+            "Choose repository for worktree chat",
+            true,
+            new_worktree_chat,
+            w,
+            cx,
+        );
+    })
+}
+
+fn register_dock(cx: &mut App) {
     // Saved layouts still resolve the Chats tool by name.
     let chats = AppSpec {
         name: "chats",
@@ -34,6 +78,15 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     };
     dock::register_app(cx, chats);
     dock::register_doc(cx, "chat", tabs::ChatDocs);
+    dock::register_live_work(cx, "chat", live);
+    dock::register_chat_visibility(cx, visibility);
+    dock::register_new_tab(cx, "chat.session", 30, chat_new_tab_items);
+    dock::register_new_tab(cx, "chat.worktree", 60, worktree_chat_tab_item);
+}
+
+pub fn register(cx: &mut App) -> Vec<Registration> {
+    crate::settings::register_page_after(cx, "agents", "chat", "Chat", settings::page);
+    register_dock(cx);
     let prepare_chat = |window: &mut Window, cx: &mut App| {
         crate::tour::prepare_session(window, cx);
         if let Some((repo, n, _)) = ensure_session_chat(cx) {

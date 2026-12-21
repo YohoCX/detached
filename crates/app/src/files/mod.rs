@@ -278,11 +278,19 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_doc(cx, "file", ViewerDocs);
     dock::register_doc(cx, "diff", ViewerDocs);
     dock::register_doc(cx, "loose", LooseDocs);
+    dock::register_path_reveal(
+        cx,
+        dock::PathReveal {
+            bind: |focus, path, cx| bind_reveal(focus, RevealTarget::Path(path), cx),
+            unbind: unbind_reveal,
+            menu_item: |menu, path| menu.item(REVEAL_LABEL, reveal_menu_item(path)),
+        },
+    );
     vec![
         actions::register(cx, "panel.project", "Project Tree", Group::View, |w, cx| {
-            use crate::shell::{self, Side::Explorer};
-            if explorer_mode(cx) == ExplorerMode::Files && shell::side_open(Explorer, w, cx) {
-                shell::set_side(Explorer, false, w, cx);
+            use crate::window::{self, Side::Explorer};
+            if explorer_mode(cx) == ExplorerMode::Files && window::side_open(Explorer, w, cx) {
+                window::set_side(Explorer, false, w, cx);
             } else {
                 choose_explorer(ExplorerMode::Files, w, cx);
             }

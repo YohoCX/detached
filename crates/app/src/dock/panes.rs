@@ -13,9 +13,8 @@ use gpui_kit::{
 use kernel::{doc::Doc, workspace::Workspace};
 use ui::{self, DrawnMenu, theme};
 
-use super::{DocKind, DocTab};
+use super::{DocKind, DocTab, hooks};
 use crate::actions::{self, Group, Registration};
-use crate::shell::{self, Side::Explorer};
 
 #[derive(Default)]
 struct Panes {
@@ -353,10 +352,10 @@ fn room(
         let whole = size_of(tree(a), Axis::Horizontal, cx).unwrap_or(width);
         let split_minimum = minimum_with_split(tree(a), Axis::Horizontal, Some(node));
         if width < px(if code { 900. } else { 641. })
-            && shell::explorer_fold_gain(w, cx, minimum_width(a))
+            && hooks::explorer_fold_gain(w, cx, minimum_width(a))
                 .is_some_and(|extra| whole + extra >= split_minimum)
         {
-            shell::set_side(Explorer, false, w, cx);
+            hooks::fold_explorer(w, cx);
             return true;
         }
         if whole >= split_minimum {
@@ -376,7 +375,7 @@ fn room(
 }
 
 fn split(side: Placement, doc: Option<Doc>, keyboard: bool, w: &mut Window, cx: &mut App) {
-    shell::enter_session(w, cx);
+    hooks::enter_session(w, cx);
     super::with(cx, |a, cx| {
         let Some(node) = focused(a, cx) else { return };
         if !room(a, node, side, w, cx) {
@@ -439,7 +438,7 @@ pub(super) fn terminal_below(cwd: String, w: &mut Window, cx: &mut App) {
         return area.update(cx, |a, cx| super::reveal(a, id, w, cx));
     }
     if kernel::pty::Ptys::get(cx).broker_available() {
-        crate::terminal::open_local_below(cwd, w, cx);
+        hooks::open_local_below(cwd, w, cx);
     } else {
         show_terminal_below(Doc::terminal(0, cwd), w, cx);
     }
@@ -1273,7 +1272,7 @@ pub(super) fn menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoEleme
 
 type OpenCheckout = fn(String, &mut Window, &mut App);
 
-fn choose_for_pane(
+pub(super) fn choose_for_pane(
     node: NodeId,
     title: &'static str,
     writable: bool,
@@ -1294,66 +1293,12 @@ fn choose_for_pane(
             open(repo, w, cx);
         }
     };
-    if writable {
-        crate::search::choose_writable_checkout(title, run, w, cx);
-    } else {
-        crate::search::choose_checkout(title, run, w, cx);
-    }
+    hooks::choose_checkout(title, writable, Box::new(run), w, cx);
 }
 
-pub(super) fn new_menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
-    let mut menu = DrawnMenu::default();
-    let remote = crate::remote::active_host(cx);
-    let repos = Workspace::get(cx).session_repos();
-    if let Some(host) = &remote {
-        let has_repos = !repos.is_empty();
-        menu = menu
-            .item_if(
-                host.state == kernel::remote::LinkState::Online,
-                format!("Terminal on {}", host.name),
-                move |w, cx| {
-                    if !has_repos {
-                        click(node, w, cx);
-                        crate::terminal::open_current(None, w, cx);
-                    } else {
-                        choose_for_pane(
-                            node,
-                            "Choose checkout for terminal",
-                            false,
-                            crate::terminal::open_tab,
-                            w,
-                            cx,
-                        );
-                    }
-                },
-            )
-            .hint(div().child(crate::keymap::chord_for("panel.terminal", cx)))
-            .item("Local terminal", move |w, cx| {
-                click(node, w, cx);
-                crate::terminal::open_local(w, cx);
-            })
-            .hint(div().child(crate::keymap::chord_for("panel.terminalLocal", cx)))
-            .separator();
-    }
-    let provider = repos
-        .iter()
-        .any(|repo| crate::chat::worktree_repo(&repo.path, cx).is_some());
-    let worktree: (_, _, OpenCheckout) = (
-        "New chat in a worktree…",
-        "Choose repository for worktree chat",
-        crate::chat::new_worktree_chat,
-    );
-    let actions: [(_, _, OpenCheckout); 4] = [
-        (
-            "New chat in a repo…",
-            "Choose checkout for new chat",
-            |repo, _, cx| {
-                crate::chat::new_chat(repo, cx);
-            },
-        ),
-        ("Terminal", "Choose checkout for terminal", |repo, w, cx| {
-            crate::terminal::open_tab(repo, w, cx);
-        }),
+fn repo_doc_items(mut menu: DrawnMenu, target: hooks::PaneTarget, cx: &App) -> DrawnMenu {
+    let has_repos = !Workspace::get(cx).session_repos().is_empty();
+    let actions: [(_, _, OpenCheckout); 2] = [
         ("Log", "Choose checkout for log", |repo, w, cx| {
             super::open_doc(Doc::Log { repo }, true, w, cx);
         }),
@@ -1365,30 +1310,16 @@ pub(super) fn new_menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoE
             },
         ),
     ];
-    let named = Workspace::get(cx).session_id() != detached_core::sessions::MAIN;
-    if repos.is_empty() && remote.is_none() {
-        menu = menu.item("Terminal", |w, cx| super::open("terminal", w, cx));
-    }
-    let has_writable = repos.iter().any(|r| !r.read_only);
-    menu = menu.item_if(named || has_writable, "New chat", move |w, cx| {
-        click(node, w, cx);
-        crate::chat::new_session_chat(cx);
-    });
-    for (label, title, open) in actions.into_iter().chain(provider.then_some(worktree)) {
-        if label == "Terminal" && remote.is_some() {
-            continue;
-        }
-        let writable = label.starts_with("New chat");
-        let enabled = if writable {
-            has_writable
-        } else {
-            !repos.is_empty()
-        };
-        menu = menu.item_if(enabled, label, move |w, cx| {
-            choose_for_pane(node, title, writable, open, w, cx);
+    for (label, title, open) in actions {
+        menu = menu.item_if(has_repos, label, move |w, cx| {
+            target.choose_checkout(title, false, open, w, cx);
         });
     }
-    menu = menu
+    menu
+}
+
+pub(super) fn new_menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
+    let mut menu = hooks::build_new_tab_menu(DrawnMenu::default(), node, cx)
         .separator()
         .item("Find in session", move |w, cx| {
             click(node, w, cx);
@@ -1449,6 +1380,7 @@ pub(super) const ACTIONS: &[(&str, &str)] = &[
 
 pub(super) fn register(cx: &mut App) -> Vec<Registration> {
     super::register_doc(cx, "new-tab", EmptyDoc);
+    hooks::register_new_tab(cx, "dock.repo-docs", 50, repo_doc_items);
     ACTIONS
         .iter()
         .map(|&(id, title)| {

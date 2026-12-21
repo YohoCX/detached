@@ -38,7 +38,7 @@ use gpui_kit::{
 gpui_kit::actions!(settings_nav, [NextPage, PrevPage, FocusFilter]);
 
 use crate::actions::Registration;
-use crate::{keymap, shell};
+use crate::{keymap, window};
 use ui::key_hints::HintClick;
 use ui::{self, Edge, Icon, page, radius, text, theme};
 
@@ -71,7 +71,7 @@ enum OpenTarget {
 }
 
 pub(crate) fn open_sharing_check(repo: String, cx: &mut App) {
-    let window = shell::main_window(cx).map(|w| w.window_id());
+    let window = window::main_window(cx).map(|w| w.window_id());
     let scope = Workspace::get(cx).scope().id().clone();
     if let Some(o) = cx.try_global::<GlobalOpener>() {
         let target = OpenTarget::SharingCheck(sharing::CheckLink { scope, repo });
@@ -165,7 +165,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         active_pages: HashSet::new(),
     });
     cx.set_global(GlobalPinnedRepo(pinned));
-    shell::overlay(cx, layer);
+    window::overlay(cx, layer);
     register_page(
         cx,
         "appearance",
@@ -210,10 +210,10 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         cx,
         |w, cx| {
             crate::tour::prepare_overview(w, cx);
-            shell::preview_side(shell::Side::Sessions, true, w, cx);
+            window::preview_side(window::Side::Sessions, true, w, cx);
         },
         |w, cx| {
-            shell::close_overlay(w, cx);
+            window::close_overlay(w, cx);
             if let Some(p) = crate::tour::active_target(cx).and_then(|target| {
                 detached_core::adapters::PROVIDERS
                     .into_iter()

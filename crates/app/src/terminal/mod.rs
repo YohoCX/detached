@@ -1,6 +1,7 @@
 //! Shells in live session tabs.
 
 mod a11y;
+pub(crate) mod api;
 mod find;
 mod font;
 mod ghostty;
@@ -499,6 +500,46 @@ pub fn run_broker(dir: PathBuf) {
         });
 }
 
+fn remote_new_tab_items(menu: ui::DrawnMenu, target: dock::PaneTarget, cx: &App) -> ui::DrawnMenu {
+    let Some((name, online)) = api::remote_host(cx) else {
+        return menu;
+    };
+    let has_repos = !Workspace::get(cx).session_repos().is_empty();
+    menu.item_if(online, format!("Terminal on {name}"), move |w, cx| {
+        if !has_repos {
+            target.focus(w, cx);
+            open_current(None, w, cx);
+        } else {
+            target.choose_checkout("Choose checkout for terminal", false, open_tab, w, cx);
+        }
+    })
+    .hint(div().child(crate::keymap::chord_for("panel.terminal", cx)))
+    .item("Local terminal", move |w, cx| {
+        target.focus(w, cx);
+        open_local(w, cx);
+    })
+    .hint(div().child(crate::keymap::chord_for("panel.terminalLocal", cx)))
+    .separator()
+}
+
+fn empty_repo_terminal_item(menu: ui::DrawnMenu, _: dock::PaneTarget, cx: &App) -> ui::DrawnMenu {
+    if Workspace::get(cx).session_repos().is_empty() && api::remote_host(cx).is_none() {
+        menu.item("Terminal", |w, cx| dock::open("terminal", w, cx))
+    } else {
+        menu
+    }
+}
+
+fn repo_terminal_item(menu: ui::DrawnMenu, target: dock::PaneTarget, cx: &App) -> ui::DrawnMenu {
+    if api::remote_host(cx).is_some() {
+        return menu;
+    }
+    let has_repos = !Workspace::get(cx).session_repos().is_empty();
+    menu.item_if(has_repos, "Terminal", move |w, cx| {
+        target.choose_checkout("Choose checkout for terminal", false, open_tab, w, cx);
+    })
+}
+
 pub fn register(cx: &mut App) -> Vec<Registration> {
     let colors = register_emulator(cx);
     #[cfg(unix)]
@@ -511,6 +552,17 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     })
     .detach();
     dock::register_doc(cx, "terminal", TerminalDocs);
+    dock::register_opener(cx, "terminal", |w, cx| open_current(None, w, cx));
+    dock::register_terminal_below(
+        cx,
+        dock::TerminalBelow {
+            local_shell_folder: |cwd, cx| local_shell_folder(cwd, false, cx),
+            open_local_below,
+        },
+    );
+    dock::register_new_tab(cx, "terminal.remote", 10, remote_new_tab_items);
+    dock::register_new_tab(cx, "terminal.empty", 20, empty_repo_terminal_item);
+    dock::register_new_tab(cx, "terminal.repo", 40, repo_terminal_item);
     let mut regs = vec![
         actions::register(cx, "panel.terminal", "Terminal", Group::View, open_default),
         actions::register(

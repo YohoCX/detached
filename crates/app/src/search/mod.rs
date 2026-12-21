@@ -8,8 +8,9 @@ use std::cell::Cell;
 use gpui_kit::{AnyView, App, AppContext, Global, Window};
 
 use crate::actions::Registration;
+use crate::dock;
 use crate::repos::RepoScope;
-use crate::shell;
+use crate::window;
 use kernel::workspace::Workspace;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,8 +166,12 @@ fn close(cx: &mut App) {
 }
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
-    shell::overlay(cx, palette);
-    shell::overlay(cx, find);
+    window::overlay(cx, palette);
+    window::overlay(cx, find);
+    dock::register_focus_blocker(cx, "search.overlay", overlay_open);
+    dock::register_checkout_picker(cx, |title, writable, f, w, cx| {
+        choose_checkout_in(title, writable, f, w, cx);
+    });
     crate::tour::register_guide(
         cx,
         crate::tour::Guide {

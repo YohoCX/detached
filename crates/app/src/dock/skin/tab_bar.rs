@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use super::super::{DocTab, panes};
+use super::super::{DocTab, hooks, panes};
 use super::{Group, Label, Preview, estimate, measured};
 use crate::actions;
 use gpui_kit::base::dock::{NodeId, PanelId, TabGroupContext};
@@ -428,13 +428,9 @@ fn tab_focus_handle(
             .id()
             .is_local()
     {
-        crate::files::bind_reveal(
-            &tab_focus,
-            crate::files::RevealTarget::Path(std::path::PathBuf::from(path)),
-            cx,
-        );
+        hooks::bind_reveal(&tab_focus, std::path::PathBuf::from(path), cx);
     } else {
-        crate::files::unbind_reveal(&tab_focus, cx);
+        hooks::unbind_reveal(&tab_focus, cx);
     }
     tab_focus
 }
@@ -498,10 +494,7 @@ fn tab_context_menu(
             .id()
             .is_local()
         {
-            menu = menu.item(
-                crate::files::REVEAL_LABEL,
-                crate::files::reveal_menu_item(std::path::PathBuf::from(path)),
-            );
+            menu = hooks::add_reveal_item(menu, std::path::PathBuf::from(path), cx);
         }
     }
     menu

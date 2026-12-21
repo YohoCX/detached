@@ -13,19 +13,31 @@ use gpui_kit::{App, IntoElement, Styled, Window};
 
 use crate::actions::{self, Group, Registration};
 use crate::dock;
-use crate::shell::{self, Side};
+use crate::window::{self, Side};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 use ui::{self, Icon};
 
-pub fn register(cx: &mut App) -> Vec<Registration> {
-    kernel::workset::register_shell_blocker(cx, crate::terminal::live_in);
-    finish::watch(cx);
-    crate::shell::overlay(cx, sheet::overlay);
-    crate::shell::overlay(cx, provision::overlay);
+fn register_dock(cx: &mut App) {
+    window::overlay(cx, sheet::overlay);
+    window::overlay(cx, provision::overlay);
     dock::register_doc(cx, "session-overview", overview::OverviewDoc);
     dock::register_doc(cx, "session-archive", archive::ArchiveDocs);
     dock::register_doc(cx, "past-chat", archive::ArchiveDocs);
+    dock::register_center_page(cx, provision::page);
+    dock::register_pane_more(
+        cx,
+        dock::PaneMore {
+            menu: more_menu,
+            button: |menu, w, cx| more_button(menu, w, cx).into_any_element(),
+        },
+    );
+}
+
+pub fn register(cx: &mut App) -> Vec<Registration> {
+    kernel::workset::register_shell_blocker(cx, crate::terminal::live_in);
+    finish::watch(cx);
+    register_dock(cx);
     crate::tour::register_guide(
         cx,
         crate::tour::Guide {
@@ -227,7 +239,7 @@ fn step(by: isize, window: &mut Window, cx: &mut App) {
 }
 
 fn toggle(window: &mut Window, cx: &mut App) {
-    shell::toggle_side(Side::Sessions, window, cx);
+    window::toggle_side(Side::Sessions, window, cx);
 }
 
 pub(crate) fn open_archive(window: &mut Window, cx: &mut App) {
@@ -260,7 +272,7 @@ pub(crate) fn set_expanded(id: &str, open: bool, cx: &mut App) {
 pub(crate) fn select(id: &str, window: &mut Window, cx: &mut App) {
     provision::dismiss_new(cx);
     set_expanded(id, true, cx);
-    shell::enter_session(window, cx);
+    window::enter_session(window, cx);
     let w = Workspace::get(cx);
     if w.session_id() == id && w.shown() == Some(&Doc::SessionArchive) {
         dock::show(Doc::SessionOverview, window, cx);
@@ -271,7 +283,7 @@ pub(crate) fn select(id: &str, window: &mut Window, cx: &mut App) {
 
 pub(crate) fn select_from_rail(id: &str, window: &mut Window, cx: &mut App) {
     if Workspace::get(cx).session_id() == id
-        && shell::current_view(window, cx) == Some(shell::ShellView::Session)
+        && window::current_view(window, cx) == Some(window::ShellView::Session)
     {
         open_room(id, window, cx);
     } else {

@@ -2,6 +2,7 @@
 
 mod doc;
 mod drafts;
+mod hooks;
 mod panes;
 mod skin;
 mod tabs;
@@ -9,6 +10,7 @@ mod tabs;
 pub use doc::{DocKind, DocTab, ViewPosition, doc_kind, register_doc};
 pub(crate) use drafts::pending_drafts;
 use drafts::{confirm_and_discard, discard_tabs, save_drafts, unsaved_tabs};
+pub(crate) use hooks::*;
 pub(crate) use tabs::tabs_in;
 pub use tabs::tabs_of;
 pub(crate) use tabs::{CATEGORIES, close_terminal, unmount_where};
@@ -635,9 +637,9 @@ fn with(cx: &mut App, f: impl FnOnce(&mut DockArea, &mut Context<DockArea>)) {
 
 /// Opens the app in the focused pane.
 pub fn open(name: &str, window: &mut Window, cx: &mut App) {
-    crate::shell::enter_session(window, cx);
-    if name == "terminal" {
-        crate::terminal::open_current(None, window, cx);
+    hooks::enter_session(window, cx);
+    if let Some(open) = hooks::opener(name, cx) {
+        open(window, cx);
     } else if let Some(doc) = tool_doc(name, cx) {
         open_doc(doc, true, window, cx);
     }
@@ -668,8 +670,8 @@ fn tool_doc(name: &str, cx: &App) -> Option<Doc> {
 }
 
 pub(crate) fn can_focus_doc_view(view: EntityId, window: &Window, cx: &App) -> bool {
-    if crate::search::overlay_open(cx)
-        || crate::shell::overlay_active(window, cx).is_some()
+    if hooks::focus_blocked(cx)
+        || ui::overlay::of(window, cx).is_some_and(|o| o.read(cx).active().is_some())
         || ui::menu_open(window, cx)
     {
         return false;
@@ -746,7 +748,7 @@ pub fn drop_doc(doc: Doc, node: Option<NodeId>, window: &mut Window, cx: &mut Ap
     {
         return;
     }
-    crate::shell::enter_session(window, cx);
+    hooks::enter_session(window, cx);
     kind.adopt(&doc, cx);
     with(cx, |a, cx| {
         panes::show_doc(a, doc, kind, panes::Open::Keep, node, window, cx);
@@ -762,7 +764,7 @@ pub fn close_doc(tab: Entity<DocTab>, window: &mut Window, cx: &mut App) {
 }
 
 pub(crate) fn running(cx: &App) -> Vec<String> {
-    let mut live = crate::chat::live(cx);
+    let mut live = hooks::live_work(cx);
     live.extend(kernel::workset::running_work(cx));
     let local = Workspace::get(cx).local_id();
     live.extend(
@@ -781,7 +783,7 @@ pub fn confirm_window_close(window: &mut Window, cx: &mut App) -> bool {
         .windows()
         .into_iter()
         .any(|w| w != window.window_handle() && w.downcast::<gpui_kit::base::Root>().is_some());
-    if !other_shell && crate::owner::quits_on_close(cx) {
+    if !other_shell && hooks::quits_on_close(cx) {
         let work = running(cx);
         if !work.is_empty() {
             panes::confirm_live(
@@ -793,7 +795,7 @@ pub fn confirm_window_close(window: &mut Window, cx: &mut App) -> bool {
                         tabs,
                         move |w, cx| {
                             if choice == 0 {
-                                crate::owner::stay_on_close(cx);
+                                hooks::stay_on_close(cx);
                             }
                             w.remove_window();
                         },
@@ -817,7 +819,7 @@ pub fn confirm_window_close(window: &mut Window, cx: &mut App) -> bool {
 pub fn quit(cx: &mut App) {
     let tabs = unsaved_tabs(cx);
     let live = running(cx);
-    let window = crate::shell::main_window(cx);
+    let window = hooks::main_window(cx);
     match window.filter(|_| !tabs.is_empty() || !live.is_empty()) {
         Some(window) => cx.defer(move |cx| {
             window
@@ -978,13 +980,13 @@ pub(crate) fn show(doc: Doc, window: &mut Window, cx: &mut App) {
 }
 
 pub(crate) fn open_doc(doc: Doc, keep: bool, window: &mut Window, cx: &mut App) {
-    crate::shell::enter_session(window, cx);
+    hooks::enter_session(window, cx);
     area(window, cx).update(cx, |area, cx| show_doc(area, doc, keep, window, cx));
 }
 
 pub(crate) fn open_doc_view(doc: Doc, window: &mut Window, cx: &mut App) -> Option<AnyView> {
     let kind = doc_kind(doc.kind(), cx)?;
-    crate::shell::enter_session(window, cx);
+    hooks::enter_session(window, cx);
     let tab = area(window, cx).update(cx, |a, cx| {
         panes::show_doc(a, doc, kind, panes::Open::Keep, None, window, cx)
     })?;
@@ -1008,7 +1010,7 @@ pub(crate) fn archived_tabs(cx: &App) -> Vec<Doc> {
 
 pub(crate) fn open_archived(doc: Doc, window: &mut Window, cx: &mut App) {
     if let Some(kind) = doc_kind(doc.kind(), cx) {
-        crate::shell::enter_session(window, cx);
+        hooks::enter_session(window, cx);
         area(window, cx).update(cx, |area, cx| {
             panes::show_doc(area, doc, kind, panes::Open::Archived, None, window, cx);
         });
@@ -1081,7 +1083,7 @@ pub(crate) fn sync_chat_visibility(cx: &mut App) {
             }
         }
     }
-    crate::chat::visibility(&shown, cx);
+    hooks::chat_visibility(&shown, cx);
     let mounted: Vec<_> = areas(cx)
         .into_iter()
         .flat_map(|area| docs(area.read(cx)))
@@ -1164,7 +1166,7 @@ pub(crate) fn recent_tabs(cx: &App) -> Vec<RecentTab> {
 }
 
 pub(crate) fn select_tab(id: PanelId, w: &mut Window, cx: &mut App) {
-    crate::shell::enter_session(w, cx);
+    hooks::enter_session(w, cx);
     with(cx, |a, cx| reveal(a, id, w, cx));
 }
 
@@ -1199,10 +1201,11 @@ pub fn repo_ambiguous(cx: &App) -> bool {
     if w.session_repos().len() < 2 {
         return false;
     }
-    if crate::shell::active_view(cx) == Some(crate::shell::ShellView::Overview) {
+    let view = hooks::active_view(cx);
+    if view == Some(HostView::Overview) {
         return true;
     }
-    if crate::shell::active_view(cx).is_some_and(|v| v != crate::shell::ShellView::Session) {
+    if view.is_some_and(|v| v != HostView::Session) {
         return false;
     }
     let focused = focused_doc_tab(cx);
@@ -1217,8 +1220,7 @@ pub fn repo_ambiguous(cx: &App) -> bool {
 pub fn active_repo(cx: &App) -> Option<String> {
     let w = Workspace::get(cx);
     let in_session = |path: &str| w.session_repos().iter().any(|r| r.path == path);
-    let dock_visible =
-        crate::shell::active_view(cx).is_none_or(|v| v == crate::shell::ShellView::Session);
+    let dock_visible = hooks::active_view(cx).is_none_or(|v| v == HostView::Session);
     if dock_visible {
         let focused = focused_doc_tab(cx);
         if let Some(repo) = focused
@@ -1256,17 +1258,14 @@ pub(crate) fn with_active_repo(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if repo_ambiguous(cx) {
-        crate::search::choose_checkout(title, f, window, cx);
-    } else if let Some(repo) = active_repo(cx) {
-        f(repo, window, cx);
-    } else {
-        crate::search::choose_checkout(title, f, window, cx);
+    match (!repo_ambiguous(cx)).then(|| active_repo(cx)).flatten() {
+        Some(repo) => f(repo, window, cx),
+        None => hooks::choose_checkout(title, false, Box::new(f), window, cx),
     }
 }
 
 pub(crate) fn open_beside(doc: Doc, split: bool, keep: bool, w: &mut Window, cx: &mut App) {
-    crate::shell::enter_session(w, cx);
+    hooks::enter_session(w, cx);
     panes::open_beside(
         doc,
         split.then_some(gpui_kit::base::Placement::Right),
@@ -1277,8 +1276,8 @@ pub(crate) fn open_beside(doc: Doc, split: bool, keep: bool, w: &mut Window, cx:
 }
 
 pub(crate) fn terminal_below_in(cwd: Option<String>, w: &mut Window, cx: &mut App) {
-    crate::shell::enter_session(w, cx);
-    if let Some(cwd) = crate::terminal::local_shell_folder(cwd, false, cx) {
+    hooks::enter_session(w, cx);
+    if let Some(cwd) = hooks::local_shell_folder(cwd, cx) {
         panes::terminal_below(cwd, w, cx);
     }
 }
@@ -1293,7 +1292,7 @@ pub(crate) fn show_terminal_below(doc: Doc, w: &mut Window, cx: &mut App) {
 }
 
 pub(crate) fn open_history(doc: Doc, w: &mut Window, cx: &mut App) {
-    crate::shell::enter_session(w, cx);
+    hooks::enter_session(w, cx);
     with(cx, |a, cx| panes::open_history(a, doc, w, cx));
 }
 
@@ -1304,6 +1303,6 @@ pub(crate) fn focused_tabs(cx: &App) -> (Vec<(PanelId, String)>, usize) {
 }
 
 pub(crate) fn open_companion(doc: Doc, focus: bool, w: &mut Window, cx: &mut App) {
-    crate::shell::enter_session(w, cx);
+    hooks::enter_session(w, cx);
     panes::open_beside(doc, Some(gpui_kit::base::Placement::Bottom), focus, w, cx);
 }

@@ -17,9 +17,8 @@ use std::collections::HashMap;
 use detached_core::limits::Snapshot;
 use detached_core::plugins::Plugin;
 use detached_core::types::Pipeline;
-use gpui_kit::base::Root;
 use gpui_kit::{
-    AnyView, AnyWindowHandle, App, AppContext, Context, Entity, EntityId, FocusHandle, Global,
+    AnyView, AnyWindowHandle, App, AppContext, Context, Entity, EntityId, FocusHandle,
     Subscription, TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowOptions, point,
     px, size,
 };
@@ -35,55 +34,61 @@ use kernel::{invalidate, proc, session};
 use crate::actions::{self, Group, Registration};
 use crate::notices::Notices;
 use crate::status_bar::StatusBar;
-use crate::{chat, dock, keymap};
+use crate::{chat, dock, keymap, window};
 use ui::grip::Size;
 use ui::key_hints::Labels;
 
+pub use crate::window::{ShellView, TopBar, main_window, overlay, top_bar};
+pub(crate) use crate::window::{
+    Side, active_view, close_overlay, main_active, open_overlay, overlay_active, popover_anchor,
+    replace_overlay, reposition_overlay,
+};
 use controls::{SIDES, open_review, review_action, right_rail_allowed, shell};
 pub(crate) use controls::{
-    Side, active_chat_only, active_view, anchored_event, clear_side_previews, close_overlay,
-    current_view, enter_session, explorer_fold_gain, focused_card, is_chat_only, label_key,
-    mission_peek_snapshot, open_overlay, overlay_active, popover_anchor, preview_side,
-    replace_overlay, reposition_overlay, set_anchored_event, set_focused_card, set_side,
-    show_labels_after_palette, show_overview, show_review, side_open, toggle_all_events,
-    toggle_chat_only, toggle_side,
+    active_chat_only, anchored_event, clear_side_previews, current_view, enter_session,
+    explorer_fold_gain, focused_card, is_chat_only, label_key, mission_peek_snapshot, preview_side,
+    set_anchored_event, set_focused_card, set_side, show_labels_after_palette, show_overview,
+    show_review, side_open, toggle_all_events, toggle_chat_only, toggle_side,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TopBar {
-    Workspace,
-    Branch,
-    /// The MR chip and the pipeline badge, after the branch widget.
-    Center,
-    /// Fetch and pull.
-    Right,
+fn register_hosts(cx: &mut App) {
+    window::register_controls(
+        cx,
+        window::Controls {
+            enter_session,
+            current_view,
+            side_open,
+            set_side,
+            toggle_side,
+            preview_side,
+        },
+    );
+    dock::register_shell_host(
+        cx,
+        dock::ShellHost {
+            enter_session,
+            explorer_fold_gain,
+            fold_explorer: |w, cx| set_side(Side::Explorer, false, w, cx),
+            active_view: |cx| {
+                window::active_view(cx).map(|v| match v {
+                    ShellView::Overview => dock::HostView::Overview,
+                    ShellView::Session => dock::HostView::Session,
+                    ShellView::Review | ShellView::ChatOnly => dock::HostView::Other,
+                })
+            },
+            main_window: window::main_window,
+        },
+    );
+    dock::register_close_policy(
+        cx,
+        dock::ClosePolicy {
+            quits_on_close: crate::owner::quits_on_close,
+            stay_on_close: crate::owner::stay_on_close,
+        },
+    );
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ShellView {
-    Overview,
-    Review,
-    Session,
-    ChatOnly,
-}
-
-type View = fn(&mut Window, &mut App) -> AnyView;
-
-/// The views each window builds, as the features registered them.
-#[derive(Clone, Default)]
-struct Slots {
-    top_bar: Vec<(TopBar, i32, View)>,
-    overlays: Vec<View>,
-}
-
-struct ActiveShellView(ShellView);
-
-impl Global for ActiveShellView {}
-
-impl Global for Slots {}
-
-/// Registers shell navigation actions before the window opens.
-pub fn register(cx: &mut App) -> Vec<Registration> {
+fn register_guides(cx: &mut App) {
     let open_right = |w: &mut Window, cx: &mut App| {
         crate::tour::prepare_overview(w, cx);
         preview_side(Side::Right, true, w, cx);
@@ -114,6 +119,12 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             ],
         },
     );
+}
+
+/// Registers shell navigation actions before the window opens.
+pub fn register(cx: &mut App) -> Vec<Registration> {
+    register_hosts(cx);
+    register_guides(cx);
     vec![
         actions::register(
             cx,
@@ -206,19 +217,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     ]
 }
 
-/// Adds a view to the title bar's `slot`, placed by `order` in it.
-pub fn top_bar(cx: &mut App, slot: TopBar, order: i32, view: View) {
-    cx.default_global::<Slots>()
-        .top_bar
-        .push((slot, order, view));
-}
-
-/// Adds a modal over the window and under the notices, inside the shell's key context so the
-/// app's chords still reach it.
-pub fn overlay(cx: &mut App, view: View) {
-    cx.default_global::<Slots>().overlays.push(view);
-}
-
 pub fn window_options(cx: &App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::centered(size(px(1400.), px(900.)), cx)),
@@ -244,22 +242,6 @@ pub fn open(cx: &mut App) -> gpui_kit::Result<AnyWindowHandle> {
         cx.new(|cx| Shell::new(window, cx))
     })?;
     Ok(window)
-}
-
-pub fn main_window(cx: &App) -> Option<AnyWindowHandle> {
-    let windows = cx.windows();
-    cx.active_window()
-        .filter(|window| windows.contains(window))
-        .into_iter()
-        .chain(windows)
-        .find(|w| w.downcast::<Root>().is_some())
-}
-
-pub(crate) fn main_active(cx: &mut App) -> bool {
-    main_window(cx).is_some_and(|w| {
-        w.update(cx, |_, w, _| w.is_window_active() && w.is_visible())
-            .unwrap_or(false)
-    })
 }
 
 pub fn start_waiting_alerts(cx: &mut App) {
@@ -322,7 +304,7 @@ impl Shell {
             self.synced_right_open = None;
         }
         self.view = view;
-        cx.set_global(ActiveShellView(view));
+        window::set_active_view(view, cx);
         self.status.update(cx, |_, cx| cx.notify());
     }
 
@@ -513,11 +495,11 @@ impl Shell {
                 .iter()
                 .map(|size| cx.observe(size, |_, _, cx| cx.notify())),
         );
-        cx.set_global(ActiveShellView(ShellView::Overview));
-        let Slots {
+        window::set_active_view(ShellView::Overview, cx);
+        let window::Slots {
             mut top_bar,
             overlays,
-        } = cx.try_global::<Slots>().cloned().unwrap_or_default();
+        } = window::slots(cx);
         top_bar.sort_by_key(|(_, order, _)| *order);
         let mut bar = |slot| {
             let views = top_bar.iter().filter(|(s, ..)| *s == slot);

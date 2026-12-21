@@ -20,7 +20,7 @@ pub use view::JiraView;
 
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, AppSpec};
-use crate::shell::{self, TopBar};
+use crate::window::{self, TopBar};
 
 pub const SCREEN_ID: &str = "jira.screen";
 
@@ -46,7 +46,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         repo: None,
     };
     dock::register_app(cx, app);
-    shell::top_bar(cx, TopBar::Branch, 1, |w, cx| {
+    window::top_bar(cx, TopBar::Branch, 1, |w, cx| {
         cx.new(|cx| chip::BranchJiraChip::new(w, cx)).into()
     });
     crate::tour::register_guide(
@@ -105,8 +105,8 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
 }
 
 pub fn toggle_screen(window: &mut Window, cx: &mut App) {
-    if shell::overlay_active(window, cx).as_deref() == Some(SCREEN_ID) {
-        shell::close_overlay(window, cx);
+    if window::overlay_active(window, cx).as_deref() == Some(SCREEN_ID) {
+        window::close_overlay(window, cx);
         return;
     }
     open_screen(None, None, window, cx);
@@ -138,7 +138,7 @@ fn open_screen(
     .fixed()
     .watch(&view)
     .focus_with(move |cx| focus_view.read(cx).focus_handle());
-    shell::open_overlay(layer, window, cx);
+    window::open_overlay(layer, window, cx);
 }
 
 pub(crate) fn open_as_tab(
