@@ -5,7 +5,7 @@ pub(crate) mod branches;
 mod folders;
 mod pages;
 mod picker;
-pub(crate) mod places;
+mod places;
 mod sidebar;
 pub(crate) mod status;
 mod sync;
@@ -15,12 +15,11 @@ use std::collections::HashMap;
 use gpui_kit::{
     App, AppContext, Div, Entity, FontWeight, Global, InteractiveElement, ParentElement,
     PathPromptOptions, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, div, prelude::FluentBuilder,
+    Subscription, Window, div, prelude::FluentBuilder,
 };
 
 pub use api::*;
 use branches::branches;
-pub(crate) use places::LOCAL_NAME;
 use places::pill as workspaces;
 use sidebar::sidebar;
 use sync::sync_buttons;
@@ -33,7 +32,6 @@ use branches::Intent;
 use kernel::calls::{Scope, ScopeId, WorkspaceEdit};
 use kernel::remote::Remote;
 use kernel::workspace::Workspace;
-pub(crate) use sync::pull as pull_repo;
 use sync::{Bulk, Kind};
 use ui::{self, Icon, radius, theme};
 
@@ -340,17 +338,6 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
     ]
 }
 
-pub(crate) fn add_folder_items(menu: ui::DrawnMenu) -> ui::DrawnMenu {
-    menu.item("Add folder…", |w, cx| add_folders(false, w, cx))
-        .item("Add knowledge base folder…", |w, cx| {
-            add_folders(true, w, cx)
-        })
-}
-
-pub(crate) fn add_folder_menu() -> ui::DrawnMenu {
-    add_folder_items(ui::DrawnMenu::default())
-}
-
 fn add_folders(read_only: bool, window: &mut Window, cx: &mut App) {
     let scope = Workspace::get(cx).scope().clone();
     if !scope.id().is_local() {
@@ -385,43 +372,6 @@ fn add_folders(read_only: bool, window: &mut Window, cx: &mut App) {
         }
     })
     .detach();
-}
-
-pub(crate) fn workspace_then(
-    scope: &Scope,
-    edit: WorkspaceEdit,
-    cx: &App,
-    then: impl FnOnce(Option<String>, &mut App) + 'static,
-) -> Task<()> {
-    let done = scope.edit_workspace(cx, edit);
-    kernel::spawn(cx, async move |cx| {
-        let result = done.await;
-        cx.update(|cx| match result {
-            Ok(id) => then(id, cx),
-            Err(error) => kernel::activity::say(error.to_string(), true, cx),
-        });
-    })
-}
-
-pub(crate) fn cancel_selection(cx: &mut App) {
-    if let Some(g) = cx.try_global::<GlobalState>() {
-        g.0.clone().update(cx, |s, _| s.selection.clear());
-    }
-}
-
-pub(crate) fn remove_host_scopes(host: &str, cx: &mut App) {
-    if let Some(g) = cx.try_global::<GlobalState>() {
-        g.0.clone().update(cx, |s, _| {
-            s.selection.clear();
-            s.hosts.retain(
-                |id, _| !matches!(&id.machine, kernel::calls::Machine::Host(h) if h == host),
-            );
-        });
-    }
-}
-
-pub(crate) fn open_places_sessions(query: String, window: &mut Window, cx: &mut App) {
-    places::open_sessions(query, window, cx);
 }
 
 fn select_workspace(scope: &Scope, workspace: String, cx: &mut App) {

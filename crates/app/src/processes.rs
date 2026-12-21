@@ -29,7 +29,10 @@ use ui::key_hints::HintClick;
 use ui::page::{Opt, Pick, button, labeled, muted, primary, row, select};
 use ui::{self, Edge, space, text, theme};
 
+mod api;
 mod log;
+
+pub(crate) use api::*;
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_app(
@@ -74,12 +77,6 @@ struct ProcessDoc;
 struct RevealRun(Option<(ScopeId, String, String)>);
 
 impl Global for RevealRun {}
-
-pub(crate) fn show_run(repo: String, name: String, w: &mut Window, cx: &mut App) {
-    let scope = Workspace::get(cx).scope().id().clone();
-    cx.default_global::<RevealRun>().0 = Some((scope, repo.clone(), name));
-    dock::open_doc(Doc::Process { repo }, true, w, cx);
-}
 
 impl DocKind for ProcessDoc {
     fn category(&self, _: &Doc) -> &'static str {
@@ -148,16 +145,6 @@ fn running(scope: &ScopeId, repo: &str, cx: &App) -> Vec<String> {
             p.running().then(|| p.name.clone())
         })
         .collect()
-}
-
-pub(crate) fn control(scope: &Scope, repo: String, name: String, op: Op, cx: &App) {
-    let done = scope.edit_process(cx, repo, Edit::Control { name, op });
-    kernel::spawn(cx, async move |cx| {
-        if let Err(error) = done.await {
-            cx.update(|cx| kernel::activity::say(error.to_string(), true, cx));
-        }
-    })
-    .detach();
 }
 
 struct Form {

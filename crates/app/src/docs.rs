@@ -1,6 +1,10 @@
 //! The Docs app: the current repo's index, plans, decisions by date and contracts, each doc's
 //! sections and the places they cite, and what may have made a doc stale.
 
+mod api;
+
+pub use api::*;
+
 use std::collections::{HashMap, HashSet};
 
 use detached_core::adapters::Provider;
@@ -21,10 +25,8 @@ use crate::dock::{self, AppSpec};
 use crate::shell;
 use ui::key_hints::HintClick;
 use ui::overlay::{self, Layer};
-use ui::screen::{self, Row, Screen};
+use ui::screen::{Row, Screen};
 use ui::{self, GAP, Icon, Signal, radius, space, text, theme, theme::control::SMALL_ICON};
-
-pub const SCREEN_ID: &str = "docs.screen";
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     let docs = AppSpec {
@@ -261,48 +263,6 @@ impl DocsScreenState {
             })
             .into_any_element()
     }
-}
-
-pub fn toggle_screen(window: &mut Window, cx: &mut App) {
-    screen::toggle_with(
-        SCREEN_ID,
-        |cx| {
-            let state = cx.new(DocsScreenState::new);
-            let all = state.clone();
-            let index = state.clone();
-            let plans = state.clone();
-            let decisions = state.clone();
-            let contracts = state.clone();
-            let detail = state.clone();
-            let refresh = state.clone();
-            Screen::new(SCREEN_ID, "Docs")
-                .action("panel.docs")
-                .empty("No docs found.")
-                .open_label("Open file")
-                .section("All", move |cx| all.read(cx).rows(None, cx))
-                .section("Index", move |cx| {
-                    index.read(cx).rows(Some(Kind::Module), cx)
-                })
-                .section("Plans", move |cx| plans.read(cx).rows(Some(Kind::Plan), cx))
-                .section("Decisions", move |cx| {
-                    decisions.read(cx).rows(Some(Kind::Decision), cx)
-                })
-                .section("Contracts", move |cx| {
-                    contracts.read(cx).rows(Some(Kind::Contract), cx)
-                })
-                .detail(move |row, _, cx| detail.read(cx).detail(&row.id, cx))
-                .screen_key("r", "Refresh", move |_, cx| {
-                    refresh.update(cx, |s, cx| s.refresh(cx));
-                })
-                .open_tab("Open as tab", |window, cx| {
-                    overlay::close(window, cx);
-                    dock::open("docs", window, cx);
-                })
-                .watch(&state)
-        },
-        window,
-        cx,
-    );
 }
 
 fn preview_index(

@@ -3,15 +3,17 @@
 use detached_core::error::{Error, Result};
 use detached_core::git::error_summary;
 use detached_core::types::CheckoutResult;
-use gpui_kit::{App, Task};
+use gpui_kit::{App, Task, Window};
 
 pub use detached_core::types::CheckoutTarget;
 
 pub use super::picker::{RepoScope, apply_repo_scope, repo_picker};
+pub(crate) use super::places::LOCAL_NAME;
+pub(crate) use super::sync::pull as pull_repo;
 
-use super::State;
+use super::{GlobalState, State, add_folders, places};
 use kernel::activity::{Activity, Level, Notice};
-use kernel::calls::{BranchEdit, BranchResult, Scope, ScopeId};
+use kernel::calls::{BranchEdit, BranchResult, Scope, ScopeId, WorkspaceEdit};
 use kernel::invalidate;
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
@@ -161,6 +163,54 @@ fn checkout_notice(repo: &str, name: &str, r: CheckoutResult) -> (Notice, Option
             Some(error),
         ),
     }
+}
+
+pub(crate) fn add_folder_items(menu: ui::DrawnMenu) -> ui::DrawnMenu {
+    menu.item("Add folder…", |w, cx| add_folders(false, w, cx))
+        .item("Add knowledge base folder…", |w, cx| {
+            add_folders(true, w, cx)
+        })
+}
+
+pub(crate) fn add_folder_menu() -> ui::DrawnMenu {
+    add_folder_items(ui::DrawnMenu::default())
+}
+
+pub(crate) fn workspace_then(
+    scope: &Scope,
+    edit: WorkspaceEdit,
+    cx: &App,
+    then: impl FnOnce(Option<String>, &mut App) + 'static,
+) -> Task<()> {
+    let done = scope.edit_workspace(cx, edit);
+    kernel::spawn(cx, async move |cx| {
+        let result = done.await;
+        cx.update(|cx| match result {
+            Ok(id) => then(id, cx),
+            Err(error) => kernel::activity::say(error.to_string(), true, cx),
+        });
+    })
+}
+
+pub(crate) fn cancel_selection(cx: &mut App) {
+    if let Some(g) = cx.try_global::<GlobalState>() {
+        g.0.clone().update(cx, |s, _| s.selection.clear());
+    }
+}
+
+pub(crate) fn remove_host_scopes(host: &str, cx: &mut App) {
+    if let Some(g) = cx.try_global::<GlobalState>() {
+        g.0.clone().update(cx, |s, _| {
+            s.selection.clear();
+            s.hosts.retain(
+                |id, _| !matches!(&id.machine, kernel::calls::Machine::Host(h) if h == host),
+            );
+        });
+    }
+}
+
+pub(crate) fn open_places_sessions(query: String, window: &mut Window, cx: &mut App) {
+    places::open_sessions(query, window, cx);
 }
 
 #[cfg(test)]
