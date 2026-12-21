@@ -352,6 +352,11 @@ fn sharing_can_pick_a_workspaces_own_remote_and_include_forks(cx: &mut TestAppCo
                 .is_some_and(|w| w.remote.as_deref() == Some("upstream"))
         })
     });
+    // The snapshot shows the remote before the page's write ends, and a busy page drops the click.
+    wait_until(cx, |cx| {
+        cx.find("sharing.marks.workspace.Default.forks")
+            .is_some_and(|e| e.disabled() != Some(true))
+    });
     cx.click("sharing.marks.workspace.Default.forks");
     wait_until(cx, |cx| {
         cx.settings(|s| {
