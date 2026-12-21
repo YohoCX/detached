@@ -17,8 +17,8 @@ use tempfile::TempDir;
 
 use crate::adapters::{self, BLOCK, Cli, Provider, Version};
 use crate::backend::{
-    self, Account, Answer, Ask, Backend, Caps, Cause, Choice, Config, ContextPart, Event, Events,
-    Exit, Failure, Kind, Limit, Model, Opened, Part, Past, Piece, Prompt, Question, Reply, Setting,
+    self, Account, Answer, Ask, Backend, Caps, Choice, Config, ContextPart, Event, Events, Exit,
+    Failure, Kind, Limit, Model, Opened, Part, Past, Piece, Prompt, Question, Reply, Setting,
     SlashCommand, Spec, SteerAck, SteerOutcome, StopReason, Task, Tool, Turn, TurnConfig, Update,
 };
 use crate::error::{Error, Result};
@@ -27,6 +27,7 @@ use crate::proc::{self, GRACE, Proc};
 use crate::skills::{self, Skill, Source};
 use crate::state::AppState;
 
+mod error;
 mod history;
 mod probe;
 pub(crate) mod responder;
@@ -1443,22 +1444,7 @@ impl Client {
                 cache_write,
             })
         } else if v["is_error"] == true && v["subtype"] != "error_max_turns" {
-            let errors = v["errors"].as_array().into_iter().flatten();
-            let text = v["result"].as_str().map(String::from);
-            let text = text.unwrap_or_else(|| errors.filter_map(Value::as_str).collect());
-            let (status, kind) = (v["api_error_status"].as_u64(), v["api_error_type"].as_str());
-            Err(Failure {
-                cause: limit_reset
-                    .map(|resets| Cause::RateLimited { resets })
-                    .or_else(|| {
-                        text.contains("out of extra usage")
-                            .then_some(Cause::OutOfExtraUsage)
-                    })
-                    .or_else(|| {
-                        backend::transient(status, kind, &text).then_some(Cause::Transient)
-                    }),
-                text,
-            })
+            Err(error::failure(v, limit_reset))
         } else {
             let stop = match (v["subtype"].as_str(), v["stop_reason"].as_str()) {
                 (Some("error_max_turns"), _) => StopReason::MaxTurnRequests,

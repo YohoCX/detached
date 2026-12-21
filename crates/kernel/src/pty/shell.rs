@@ -25,28 +25,7 @@ pub struct ShellScripts {
 
 /// Raw OS hostname (keeping `.local` on macOS so OSC 7 matches `$HOST`/`$HOSTNAME`/`$hostname`).
 pub fn hostname() -> Option<String> {
-    #[cfg(unix)]
-    {
-        unsafe extern "C" {
-            fn gethostname(name: *mut std::ffi::c_char, len: usize) -> std::ffi::c_int;
-        }
-        let mut buf = [0 as std::ffi::c_char; 256];
-        // SAFETY: `buf` is valid for `buf.len()` bytes.
-        if unsafe { gethostname(buf.as_mut_ptr(), buf.len()) } != 0 {
-            return None;
-        }
-        buf[buf.len() - 1] = 0;
-        // SAFETY: `buf` is NUL-terminated.
-        unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }
-            .to_str()
-            .ok()
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-    }
-    #[cfg(not(unix))]
-    {
-        detached_core::os::host_name()
-    }
+    detached_core::os::sys_hostname()
 }
 
 #[cfg(unix)]

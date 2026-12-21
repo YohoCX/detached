@@ -140,7 +140,7 @@ pub struct Catalog {
     /// Rises with every signing; an older catalog is refused.
     pub serial: u64,
     pub adapters: Vec<Entry>,
-    /// The CLIs the host drives without an adapter, Claude's.
+    /// Rules for every CLI the host drives directly without an adapter.
     #[serde(default)]
     pub cli: Vec<CliRule>,
 }

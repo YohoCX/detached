@@ -318,17 +318,27 @@ pub fn host_name() -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
-#[cfg(unix)]
-fn sys_hostname() -> Option<String> {
-    let mut buf = [0 as libc::c_char; 256];
-    if unsafe { libc::gethostname(buf.as_mut_ptr(), buf.len()) } != 0 {
-        return None;
+/// Raw OS hostname (keeping `.local` on macOS), falling back to `host_name` on non-Unix.
+pub fn sys_hostname() -> Option<String> {
+    #[cfg(unix)]
+    {
+        let mut buf = [0 as libc::c_char; 256];
+        // SAFETY: `buf` is valid for `buf.len()` bytes.
+        if unsafe { libc::gethostname(buf.as_mut_ptr(), buf.len()) } != 0 {
+            return None;
+        }
+        buf[buf.len() - 1] = 0;
+        // SAFETY: `buf` is NUL-terminated.
+        unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }
+            .to_str()
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
     }
-    buf[buf.len() - 1] = 0;
-    unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }
-        .to_str()
-        .ok()
-        .map(str::to_owned)
+    #[cfg(not(unix))]
+    {
+        host_name()
+    }
 }
 
 #[cfg(unix)]

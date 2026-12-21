@@ -1,7 +1,6 @@
 //! Link safety policy: scheme allowlist, character checks, and local file checks.
 //! Ported from shellio's link policy and URL opener checks (MIT, see `LICENSE-shellio.txt`).
 
-use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
@@ -77,20 +76,9 @@ impl Refusal {
             Refusal::Script => "script from a hyperlink".to_owned(),
         }
     }
-
-    /// Full one-line refusal text.
-    pub fn status_text(&self) -> String {
-        format!("Link not opened: {}", self.reason())
-    }
 }
 
-impl fmt::Display for Refusal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.status_text())
-    }
-}
-
-/// Filesystem facts for [`file_check`], gathered off the UI thread by [`file_facts`].
+/// Filesystem facts for [`file_check`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FileFacts {
     pub exists: bool,
@@ -221,14 +209,6 @@ pub fn file_check(facts: FileFacts, kind: LinkKind) -> std::result::Result<(), R
     } else {
         Ok(())
     }
-}
-
-/// Collects [`FileFacts`] from the filesystem after resolving symlinks. Blocking: call off UI.
-pub fn file_facts(path: &Path) -> FileFacts {
-    let Ok(real) = os::canonical(path) else {
-        return FileFacts::default();
-    };
-    facts_of_real(&real)
 }
 
 fn facts_of_real(real: &Path) -> FileFacts {

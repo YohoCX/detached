@@ -423,13 +423,22 @@ fn us_shifted(c: char) -> Option<char> {
 /// What a paste writes: bracketed when the app asked for it, newlines as Enter.
 pub fn paste(text: &str, mode: Mode) -> Vec<u8> {
     let text = text.replace("\r\n", "\r").replace('\n', "\r");
-    if mode.bracketed_paste {
-        // A paste must not end the bracket early.
-        let text = text.replace("\x1b[201~", "");
-        format!("\x1b[200~{text}\x1b[201~").into_bytes()
-    } else {
-        text.into_bytes()
+    if !mode.bracketed_paste {
+        return text.into_bytes();
     }
+    const START: &[u8] = b"\x1b[200~";
+    const END: &[u8] = b"\x1b[201~";
+    // Strip end markers iteratively on a stack so crafted pieces cannot rebuild one.
+    let mut out = Vec::with_capacity(text.len() + START.len() + END.len());
+    out.extend_from_slice(START);
+    for &b in text.as_bytes() {
+        out.push(b);
+        if out[START.len()..].ends_with(END) {
+            out.truncate(out.len() - END.len());
+        }
+    }
+    out.extend_from_slice(END);
+    out
 }
 
 #[cfg(test)]
@@ -633,5 +642,17 @@ mod tests {
             ..Mode::default()
         };
         assert_eq!(paste("a\x1b[201~b", bracketed), b"\x1b[200~ab\x1b[201~");
+        assert_eq!(
+            paste("\x1b[\x1b[201~201~", bracketed),
+            b"\x1b[200~\x1b[201~"
+        );
+        assert_eq!(
+            paste("x\x1b[20\x1b[201~1~y", bracketed),
+            b"\x1b[200~xy\x1b[201~"
+        );
+        assert_eq!(
+            paste("a\x1b[\x1b[\x1b[201~201~201~b", bracketed),
+            b"\x1b[200~ab\x1b[201~"
+        );
     }
 }
