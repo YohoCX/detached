@@ -430,6 +430,72 @@ fn q_refuses_a_double_fork_or_setsid_outside_and_setsid_inside_a_tab(cx: &mut Te
     assert_eq!(*seen.lock().unwrap(), ["x"]);
 }
 
+#[cfg(windows)]
+#[test]
+fn breakaway_probe() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    let Some(cli_path) = std::env::var_os("DETACHED_TEST_BREAKAWAY_CLI") else {
+        return;
+    };
+    let err = Command::new(cli_path)
+        .args(["q", "x"])
+        .creation_flags(CREATE_BREAKAWAY_FROM_JOB)
+        .spawn()
+        .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{err}");
+    println!("\nbreakaway-denied");
+}
+
+#[cfg(windows)]
+#[gpui_kit::test]
+fn q_refuses_detached_outside_and_a_tabs_job_refuses_breakaway(cx: &mut TestAppContext) {
+    use std::os::windows::process::CommandExt;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+    let (mut app, seen) = open(cx);
+    let cli_path = cli();
+    let mut nested = Command::new("powershell");
+    nested.args([
+        "-NoProfile",
+        "-Command",
+        &format!("& '{}' q x", cli_path.display()),
+    ]);
+    assert!(outside(&mut app, nested).contains(REFUSED));
+
+    let socket = app.update(|_, cx| owner::socket(cx)).unwrap();
+    let detached_cli = cli_path.clone();
+    let run = std::thread::spawn(move || {
+        Command::new(detached_cli)
+            .args(["q", "x"])
+            .env(SOCKET_VAR, socket)
+            .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+            .output()
+            .unwrap()
+    });
+    wait_until(&mut app, |_| run.is_finished());
+    let out = run.join().unwrap();
+    let said =
+        String::from_utf8_lossy(&out.stderr).into_owned() + &String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains(REFUSED), "{said}");
+
+    cli_in_tab(
+        &mut app,
+        "q x | Out-Null; if ($LASTEXITCODE -eq 0) { Write-Output ('answered-' + (6*7)) }",
+    );
+    wait_for_row(&mut app, |r| r == "answered-42");
+    let exe = std::env::current_exe().unwrap();
+    app.input(&format!(
+        "$env:DETACHED_TEST_BREAKAWAY_CLI = '{}'; & '{}' --exact cli::breakaway_probe --nocapture",
+        cli_path.display(),
+        exe.display()
+    ));
+    app.press("enter");
+    wait_for_row(&mut app, |r| r == "breakaway-denied");
+    assert_eq!(*seen.lock().unwrap(), ["x"]);
+}
+
 #[gpui_kit::test]
 fn env_run_asks_the_owner_once_per_profile_in_each_tab(cx: &mut TestAppContext) {
     let (mut app, _) = open(cx);
@@ -469,6 +535,17 @@ fn env_run_is_refused_outside_a_tab_with_no_prompt(cx: &mut TestAppContext) {
         sh.args(["-c", &script]);
         let said = outside(&mut app, sh);
         assert!(said.contains(REFUSED), "{script}: {said}");
+    }
+    #[cfg(windows)]
+    {
+        let mut nested = Command::new("powershell");
+        nested.args([
+            "-NoProfile",
+            "-Command",
+            &format!("& '{}' env run dev -- true", cli().display()),
+        ]);
+        let said = outside(&mut app, nested);
+        assert!(said.contains(REFUSED), "{said}");
     }
     assert!(!app.has_pending_prompt());
 }

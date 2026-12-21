@@ -34,7 +34,7 @@ fn setup(sb: &Sandbox, hook: &str) -> (PathBuf, PathBuf) {
         hook,
         &format!(
             "{{ echo ran; env | grep '^WB_'; }} >> '{}'; true",
-            log.display()
+            crate::testutil::sh_path(&log)
         ),
     );
     (work, log)

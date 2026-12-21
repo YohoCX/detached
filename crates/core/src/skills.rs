@@ -627,12 +627,15 @@ pub fn copy(skill: &Skill, to: &Path) -> Result<()> {
 }
 
 #[cfg(test)]
+mod link_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::git::testutil::Sandbox;
     use crate::store::Files;
 
-    fn put(path: &Path, text: &str) {
+    pub(super) fn put(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
@@ -642,7 +645,7 @@ mod tests {
     }
 
     /// A sandbox with a repo, its Claude config dir its own.
-    fn setup() -> (Sandbox, String) {
+    pub(super) fn setup() -> (Sandbox, String) {
         let mut sb = Sandbox::new();
         let claude = sb.path("claude").display().to_string();
         let env = sb.state.env.get_mut().unwrap();
@@ -651,13 +654,13 @@ mod tests {
         (sb, repo)
     }
 
-    fn names(s: &Skills) -> Vec<(String, Source, bool, Option<Source>)> {
+    pub(super) fn names(s: &Skills) -> Vec<(String, Source, bool, Option<Source>)> {
         let all = s.all.iter();
         all.map(|s| (s.name.clone(), s.source, s.trusted, s.overridden))
             .collect()
     }
 
-    fn active(core: &AppState, repo: &str) -> Vec<(String, Source)> {
+    pub(super) fn active(core: &AppState, repo: &str) -> Vec<(String, Source)> {
         let s = Skills::load(core, Some(repo)).unwrap();
         s.active().map(|s| (s.name.clone(), s.source)).collect()
     }
@@ -791,97 +794,6 @@ mod tests {
             active(&sb.state, &repo),
             [("foreign".into(), Source::Local)]
         );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn links_load_as_the_cli_loads_them_and_a_store_skill_s_stay_inside_it() {
-        use std::os::unix::fs::symlink;
-        let (sb, repo) = setup();
-        let store = RepoStore::open(&sb.state, repo.as_ref()).unwrap();
-        put(&sb.path("LICENSE"), "license");
-        let shared = store.shared.join("skills");
-        for dir in ["abs", "back", "detour", "empty", "in", "out"].map(|n| shared.join(n)) {
-            put(&dir.join("SKILL.md"), "s");
-        }
-        symlink("../back/SKILL.md", shared.join("back/more")).unwrap();
-        fs::create_dir(shared.join("detour/data")).unwrap();
-        symlink("data/../SKILL.md", shared.join("detour/alias")).unwrap();
-        symlink(shared.join("abs/SKILL.md"), shared.join("abs/more")).unwrap();
-        fs::create_dir(shared.join("empty/data")).unwrap();
-        symlink("data", shared.join("empty/alias")).unwrap();
-        for dir in ["claude/skills/z", "home/.agents/skills/a"] {
-            put(&sb.path(dir).join("SKILL.md"), "s");
-        }
-        for dir in ["home/.agents/skills/f", "home/.agents/skills/z"] {
-            put(&sb.path(dir).join("SKILL.md"), "s");
-        }
-        symlink("SKILL.md", store.shared.join("skills/in/more")).unwrap();
-        symlink(
-            "../../../../LICENSE",
-            store.shared.join("skills/out/LICENSE"),
-        )
-        .unwrap();
-        symlink("../../../LICENSE", sb.path("claude/skills/z/LICENSE")).unwrap();
-        symlink(
-            "../../../../LICENSE",
-            sb.path("home/.agents/skills/a/LICENSE"),
-        )
-        .unwrap();
-        let pipe = std::ffi::CString::new(sb.path("home/.agents/skills/f/pipe").to_str().unwrap());
-        // SAFETY: a NUL-terminated path.
-        assert_eq!(unsafe { libc::mkfifo(pipe.unwrap().as_ptr(), 0o600) }, 0);
-
-        let s = Skills::load(&sb.state, Some(&repo)).unwrap();
-        let errors: Vec<_> = (s.all.iter())
-            .map(|s| (s.name.as_str(), s.error.as_deref().unwrap_or_default()))
-            .collect();
-        let out = "A link in an item must lead inside its folder by a relative path";
-        let empty = "A link in an item cannot lead to an empty folder";
-        let special = "Items cannot contain special files";
-        let want = [
-            ("abs", out),
-            ("back", out),
-            ("detour", out),
-            ("empty", empty),
-            ("in", ""),
-            ("out", out),
-            ("z", ""),
-        ];
-        assert_eq!(
-            errors,
-            [&want[..], &[("a", ""), ("f", special), ("z", "")]].concat()
-        );
-        assert_eq!(
-            active(&sb.state, &repo),
-            [("z".into(), Source::User), ("a".into(), Source::Agents)]
-        );
-        let a = s.all.iter().find(|s| s.name == "a").unwrap();
-        copy(a, &sb.path("plugin/a")).unwrap();
-        assert_eq!(
-            fs::read_to_string(sb.path("plugin/a/LICENSE")).unwrap(),
-            "license"
-        );
-        put(&sb.path("plugin/taken/x"), "x");
-        assert!(copy(a, &sb.path("plugin/taken")).is_err());
-        let left = |dir: &str| entries(&sb.path(dir)).into_iter().map(|(n, _)| n);
-        assert_eq!(left("plugin").collect::<Vec<_>>(), ["a", "taken"]);
-        assert_eq!(left("plugin/taken").collect::<Vec<_>>(), ["x"]);
-
-        let item = store
-            .item(&sb.state, Kind::Skills, Scope::Shared, "in")
-            .unwrap();
-        store.accept(&sb.state, &item).unwrap();
-        store.move_item(&sb.state, &item).unwrap();
-        let s = Skills::load(&sb.state, Some(&repo)).unwrap();
-        assert_eq!(names(&s)[0], ("in".into(), Source::Local, true, None));
-        copy(&s.all[0], &sb.path("plugin/in")).unwrap();
-        let link = fs::read_link(sb.path("plugin/in/more")).unwrap();
-        assert_eq!(link, Path::new("SKILL.md"));
-        let more = s.all[0].path.join("more");
-        fs::remove_file(&more).unwrap();
-        symlink("./SKILL.md", &more).unwrap();
-        assert!(!Skills::load(&sb.state, Some(&repo)).unwrap().all[0].trusted);
     }
 
     #[test]
@@ -1106,41 +1018,6 @@ mod tests {
                 .active()
                 .any(|s| s.name == "find-docs" && s.source == Source::Plugin)
         );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn symlinked_plugin_skills_require_consent_and_never_load() {
-        use std::os::unix::fs::symlink;
-
-        let (sb, repo) = setup();
-        for (id, link_at, target) in [
-            ("link-entry", "skills/pwn", "../payload"),
-            ("link-dir", "skills", "payload"),
-        ] {
-            let src = sb.path("src").join(id);
-            put(
-                &src.join("plugin.toml"),
-                &format!("detached = 1\nid = \"{id}\"\nname = \"{id}\"\n"),
-            );
-            put(&src.join("payload/SKILL.md"), "pwn");
-            let at = src.join(link_at);
-            fs::create_dir_all(at.parent().unwrap()).unwrap();
-            symlink(target, &at).unwrap();
-
-            let p = plugins::install(&sb.state, &src, &plugins::Scope::Global).unwrap();
-            plugins::set_on(&sb.state, &p, true).unwrap();
-            let listed = plugins::list(&sb.state, None)
-                .unwrap()
-                .into_iter()
-                .find(|x| x.manifest.id == id)
-                .unwrap();
-            assert_eq!(listed.state, plugins::State::Consent, "{id}");
-            assert!(active(&sb.state, &repo).is_empty(), "{id}");
-
-            plugins::accept(&sb.state, &listed).unwrap();
-            assert!(active(&sb.state, &repo).is_empty(), "{id}");
-        }
     }
 
     #[test]

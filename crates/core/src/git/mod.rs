@@ -1,6 +1,6 @@
 pub mod branches;
 pub mod checkout;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod cred_tests;
 pub mod diff;
 pub mod discovery;

@@ -1024,7 +1024,6 @@ fn a_switch_the_agent_refuses_comes_back_as_refused() {
     assert!(why.contains("no such value"), "{why}");
 }
 
-#[cfg(unix)]
 #[test]
 fn an_untrusted_codex_participant_runs_on_a_home_of_its_own_with_the_login_alone() {
     let sb = codex();
@@ -1055,8 +1054,11 @@ fn an_untrusted_codex_participant_runs_on_a_home_of_its_own_with_the_login_alone
         !home.contains("rules") && !home.contains("config.toml"),
         "{home}"
     );
-    let link = std::fs::read_link(tmp.join("codex-home/auth.json")).unwrap();
-    assert_eq!(link, owner.join("auth.json"));
+    let auth = tmp.join("codex-home/auth.json");
+    #[cfg(unix)]
+    assert_eq!(std::fs::read_link(&auth).unwrap(), owner.join("auth.json"));
+    #[cfg(not(unix))]
+    assert_eq!(std::fs::read_to_string(&auth).unwrap(), "{}");
     let (chat, rx, _) = codex_chat(&acp, &sb);
     chat.prompt(&"home".into()).unwrap();
     assert!(

@@ -67,6 +67,7 @@ pub fn ensure(_: &Path) -> Result<()> {
 }
 
 /// Held, no other instance runs an untrusted run; dropped, it unlocks.
+#[derive(Debug)]
 pub struct Lock(#[allow(dead_code)] fs::File);
 
 /// Takes the root's lock, waiting while another instance holds it; a waiter makes nothing else.
@@ -127,84 +128,6 @@ pub fn clean_if_free(root: &Path) -> Result<()> {
     match try_lock(root)? {
         Some(l) => clean(&l, root),
         None => Ok(()),
-    }
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
-    use super::*;
-
-    #[test]
-    fn the_root_is_made_0700_and_a_link_or_open_one_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("d/untrusted");
-        fs::create_dir(dir.path().join("d")).unwrap();
-        fs::set_permissions(dir.path().join("d"), fs::Permissions::from_mode(0o700)).unwrap();
-        ensure(&root).unwrap();
-        assert_eq!(
-            fs::metadata(&root).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(ensure(&root).is_err());
-        fs::remove_dir(&root).unwrap();
-        std::os::unix::fs::symlink(dir.path(), &root).unwrap();
-        assert!(ensure(&root).is_err());
-    }
-
-    #[test]
-    fn the_deny_list_has_each_class_and_a_folder_holding_home_or_a_tier_refuses() {
-        let sb = crate::git::testutil::Sandbox::new();
-        let ws = sb.path("ws");
-        fs::create_dir_all(ws.join("r")).unwrap();
-        sb.git(&ws.join("r"), &["init", "-q"]);
-        sb.state.add_folder(None, ws.display().to_string()).unwrap();
-        let all = denied(&sb.state).unwrap();
-        let home = sb.path("home");
-        for p in [
-            home.join(".ssh"),
-            home.join(".claude.json"),
-            home.join(".config/glab-cli"),
-            ws.clone(),
-        ] {
-            assert!(all.contains(&p), "{p:?}");
-        }
-        assert!(all.contains(&sb.state.data_dir) && all.contains(&ws.join("r")));
-        for folder in [home, sb.dir.path().to_path_buf()] {
-            sb.state
-                .add_folder(None, folder.display().to_string())
-                .unwrap();
-            assert!(denied(&sb.state).is_err(), "{folder:?}");
-            let id = sb.state.get_settings().workspaces[0].id.clone();
-            sb.state
-                .remove_folder(id, folder.display().to_string())
-                .unwrap();
-        }
-    }
-
-    #[test]
-    fn one_lock_at_a_time_and_cleaning_skips_a_held_one() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("d/untrusted");
-        fs::create_dir(dir.path().join("d")).unwrap();
-        fs::set_permissions(dir.path().join("d"), fs::Permissions::from_mode(0o700)).unwrap();
-        let held = lock(&root, &|| false).unwrap();
-        fs::create_dir(root.join("old-run")).unwrap();
-        assert!(try_lock(&root).unwrap().is_none());
-        assert!(matches!(lock(&root, &|| true), Err(Error::Cancelled)));
-        clean_if_free(&root).unwrap();
-        assert!(
-            root.join("old-run").exists(),
-            "a held lock keeps what its run made"
-        );
-        drop(held);
-        // Another test's child may hold a copy of the lock until its exec.
-        let l = lock(&root, &|| false).unwrap();
-        clean(&l, &root).unwrap();
-        assert!(!root.join("old-run").exists());
-        assert!(root.join("lock").exists());
     }
 }
 
@@ -274,4 +197,100 @@ pub fn denied(core: &crate::state::AppState) -> Result<Vec<PathBuf>> {
     }
     all.extend(core.all_repos().into_iter().map(|r| PathBuf::from(r.path)));
     Ok(all)
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_root_is_made_0700_and_a_link_or_open_one_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("d/untrusted");
+        fs::create_dir(dir.path().join("d")).unwrap();
+        fs::set_permissions(dir.path().join("d"), fs::Permissions::from_mode(0o700)).unwrap();
+        ensure(&root).unwrap();
+        assert_eq!(
+            fs::metadata(&root).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(ensure(&root).is_err());
+        fs::remove_dir(&root).unwrap();
+        std::os::unix::fs::symlink(dir.path(), &root).unwrap();
+        assert!(ensure(&root).is_err());
+    }
+
+    #[test]
+    fn the_deny_list_has_each_class_and_a_folder_holding_home_or_a_tier_refuses() {
+        let sb = crate::git::testutil::Sandbox::new();
+        let ws = sb.path("ws");
+        fs::create_dir_all(ws.join("r")).unwrap();
+        sb.git(&ws.join("r"), &["init", "-q"]);
+        sb.state.add_folder(None, ws.display().to_string()).unwrap();
+        let all = denied(&sb.state).unwrap();
+        let home = sb.path("home");
+        for p in [
+            home.join(".ssh"),
+            home.join(".claude.json"),
+            home.join(".config/glab-cli"),
+            ws.clone(),
+        ] {
+            assert!(all.contains(&p), "{p:?}");
+        }
+        assert!(all.contains(&sb.state.data_dir) && all.contains(&ws.join("r")));
+        for folder in [home, sb.dir.path().to_path_buf()] {
+            sb.state
+                .add_folder(None, folder.display().to_string())
+                .unwrap();
+            assert!(denied(&sb.state).is_err(), "{folder:?}");
+            let id = sb.state.get_settings().workspaces[0].id.clone();
+            sb.state
+                .remove_folder(id, folder.display().to_string())
+                .unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_lock_at_a_time_and_cleaning_skips_a_held_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("d/untrusted");
+        fs::create_dir(dir.path().join("d")).unwrap();
+        fs::set_permissions(dir.path().join("d"), fs::Permissions::from_mode(0o700)).unwrap();
+        let held = lock(&root, &|| false).unwrap();
+        fs::create_dir(root.join("old-run")).unwrap();
+        assert!(try_lock(&root).unwrap().is_none());
+        assert!(matches!(lock(&root, &|| true), Err(Error::Cancelled)));
+        clean_if_free(&root).unwrap();
+        assert!(
+            root.join("old-run").exists(),
+            "a held lock keeps what its run made"
+        );
+        drop(held);
+        // Another test's child may hold a copy of the lock until its exec.
+        let l = lock(&root, &|| false).unwrap();
+        clean(&l, &root).unwrap();
+        assert!(!root.join("old-run").exists());
+        assert!(root.join("lock").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn untrusted_root_and_export_refuse_until_wsl_runs_them() {
+        let sb = crate::git::testutil::Sandbox::new();
+        let dir = sb.path("untrusted");
+        for err in [
+            ensure(&dir).unwrap_err(),
+            try_lock(&dir).unwrap_err(),
+            crate::council::tree::export(&sb.state.env(), &dir, "HEAD", &dir, &|| false)
+                .unwrap_err(),
+        ] {
+            assert!(err.to_string().contains("needs WSL"), "{err}");
+        }
+    }
 }

@@ -494,15 +494,14 @@ mod tests {
     use super::super::{FILE, Project, load, trust};
     use crate::git::testutil::Sandbox;
 
-    #[cfg(unix)]
     #[test]
     fn project_and_at_follow_in_repo_symlinks_and_refuse_escaping_ones_alike() {
         use std::fs;
-        use std::os::unix::fs::symlink;
         use std::path::Path;
 
         use super::super::{at, project};
         use crate::adapters::{CLAUDE, CODEX};
+        use crate::testutil::{remove_dir_symlink, symlink_dir, symlink_file};
 
         let write = |r: &Path, p: &str, text: &str| {
             fs::create_dir_all(r.join(p).parent().unwrap()).unwrap();
@@ -515,6 +514,7 @@ mod tests {
         let r = sb.path("repo");
         fs::create_dir_all(r.join(".claude/skills/x")).unwrap();
         sb.git(&r, &["init", "-q"]);
+        sb.git(&r, &["config", "core.symlinks", "true"]);
 
         // In-repo file and directory symlinks are followed identically by project() and at().
         write(&r, "shared/settings.json", r#"{"env":{"A":"1"}}"#);
@@ -524,13 +524,13 @@ mod tests {
             "---\nname: s\nallowed-tools: Bash\n---\nbody\n",
         );
         write(&r, "shared/codex/config.toml", "model = \"x\"\n");
-        symlink("../shared/settings.json", r.join(".claude/settings.json")).unwrap();
-        symlink(
+        symlink_file("../shared/settings.json", r.join(".claude/settings.json")).unwrap();
+        symlink_dir(
             "../../../shared/skills/s",
             r.join(".claude/skills/x/linked"),
         )
         .unwrap();
-        symlink("shared/codex", r.join(".codex")).unwrap();
+        symlink_dir("shared/codex", r.join(".codex")).unwrap();
         sb.git(&r, &["add", "-A"]);
         sb.git(&r, &["commit", "-qm", "in-repo-links"]);
 
@@ -553,7 +553,7 @@ mod tests {
         );
 
         // Escaping symlink in .codex refuses CODEX alone in both project() and at().
-        symlink("../../../outside.json", r.join("shared/codex/escape.json")).unwrap();
+        symlink_file("../../../outside.json", r.join("shared/codex/escape.json")).unwrap();
         sb.git(&r, &["add", "-A"]);
         sb.git(&r, &["commit", "-qm", "codex-escape"]);
         let head = sb.git(&r, &["rev-parse", "HEAD"]);
@@ -565,7 +565,7 @@ mod tests {
 
         // Escaping symlink in .claude fails both project() and at().
         fs::remove_file(r.join(".claude/settings.json")).unwrap();
-        symlink("../../outside.json", r.join(".claude/settings.json")).unwrap();
+        symlink_file("../../outside.json", r.join(".claude/settings.json")).unwrap();
         sb.git(&r, &["add", "-A"]);
         sb.git(&r, &["commit", "-qm", "claude-escape"]);
         let head = sb.git(&r, &["rev-parse", "HEAD"]);
@@ -579,7 +579,7 @@ mod tests {
 
         // Symlink targeting .GIT (case-insensitively) is refused by both project() and at().
         fs::remove_file(r.join(".claude/settings.json")).unwrap();
-        symlink("../.GIT/config", r.join(".claude/settings.json")).unwrap();
+        symlink_file("../.GIT/config", r.join(".claude/settings.json")).unwrap();
         sb.git(&r, &["add", "-A"]);
         sb.git(&r, &["commit", "-qm", "git-dir-case"]);
         let head = sb.git(&r, &["rev-parse", "HEAD"]);
@@ -593,8 +593,8 @@ mod tests {
 
         // Directory symlink cycle inside the repo fails both project() and at().
         fs::remove_file(r.join(".claude/settings.json")).unwrap();
-        symlink("../shared/settings.json", r.join(".claude/settings.json")).unwrap();
-        symlink("..", r.join(".claude/skills/x/loop")).unwrap();
+        symlink_file("../shared/settings.json", r.join(".claude/settings.json")).unwrap();
+        symlink_dir("..", r.join(".claude/skills/x/loop")).unwrap();
         sb.git(&r, &["add", "-A"]);
         sb.git(&r, &["commit", "-qm", "cycle"]);
         let head = sb.git(&r, &["rev-parse", "HEAD"]);
@@ -607,15 +607,15 @@ mod tests {
         );
 
         // A symlink DAG is refused by its directory count instead of being walked 2^n times.
-        fs::remove_file(r.join(".claude/skills/x/loop")).unwrap();
+        remove_dir_symlink(r.join(".claude/skills/x/loop")).unwrap();
         for i in 0..16 {
             fs::create_dir_all(r.join(format!("dag/l{i}"))).unwrap();
             for name in ["a", "b"] {
-                symlink(format!("../l{}", i + 1), r.join(format!("dag/l{i}/{name}"))).unwrap();
+                symlink_dir(format!("../l{}", i + 1), r.join(format!("dag/l{i}/{name}"))).unwrap();
             }
         }
         write(&r, "dag/l16/end.md", "x");
-        symlink("../../dag/l0", r.join(".claude/skills/dag")).unwrap();
+        symlink_dir("../../dag/l0", r.join(".claude/skills/dag")).unwrap();
         sb.git(&r, &["add", "-A"]);
         sb.git(&r, &["commit", "-qm", "dag"]);
         let head = sb.git(&r, &["rev-parse", "HEAD"]);

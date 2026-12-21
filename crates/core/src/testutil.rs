@@ -6,7 +6,7 @@ pub mod codex;
 
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 #[cfg(feature = "testutil")]
 use std::sync::mpsc;
@@ -288,5 +288,48 @@ pub fn eventually(what: &str, done: impl Fn() -> bool) {
     while !done() {
         assert!(Instant::now() < deadline, "{what}");
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Forward-slash form for POSIX `sh` scripts run by Git for Windows.
+pub fn sh_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+/// File symlink; converts `/` to `\` on Windows so NTFS resolves relative targets.
+pub fn symlink_file(target: impl AsRef<Path>, link: impl AsRef<Path>) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)
+    }
+    #[cfg(windows)]
+    {
+        let target = PathBuf::from(target.as_ref().to_string_lossy().replace('/', "\\"));
+        std::os::windows::fs::symlink_file(target, link)
+    }
+}
+
+/// Directory symlink; converts `/` to `\` on Windows so NTFS resolves relative targets.
+pub fn symlink_dir(target: impl AsRef<Path>, link: impl AsRef<Path>) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)
+    }
+    #[cfg(windows)]
+    {
+        let target = PathBuf::from(target.as_ref().to_string_lossy().replace('/', "\\"));
+        std::os::windows::fs::symlink_dir(target, link)
+    }
+}
+
+/// Removes a directory symlink (`remove_dir` on Windows, `remove_file` on Unix).
+pub fn remove_dir_symlink(link: impl AsRef<Path>) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        fs::remove_file(link)
+    }
+    #[cfg(windows)]
+    {
+        fs::remove_dir(link)
     }
 }

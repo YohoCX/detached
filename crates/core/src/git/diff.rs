@@ -940,35 +940,23 @@ mod tests {
                 .is_some()
         );
 
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::symlink;
-
-            symlink("nested/image.svg", work.join("into.svg")).unwrap();
-            symlink("../local.svg", nested.join("out.svg")).unwrap();
-            symlink("local.svg", work.join("alias.svg")).unwrap();
-            assert_eq!(img(None, "into.svg"), None);
-            assert_eq!(img(None, "nested/out.svg"), None);
-            assert_eq!(img(None, "alias.svg"), svg);
-        }
+        crate::testutil::symlink_file("nested/image.svg", work.join("into.svg")).unwrap();
+        crate::testutil::symlink_file("../local.svg", nested.join("out.svg")).unwrap();
+        crate::testutil::symlink_file("local.svg", work.join("alias.svg")).unwrap();
+        assert_eq!(img(None, "into.svg"), None);
+        assert_eq!(img(None, "nested/out.svg"), None);
+        assert_eq!(img(None, "alias.svg"), svg);
     }
 
-    #[cfg(unix)]
     #[test]
     fn repo_reads_keep_symlinks_at_the_checkout_boundary_and_skip_special_files() {
-        use std::os::unix::fs::symlink;
-
         let sb = Sandbox::new();
         let work = sb.clone_pair("work");
         let outside = sb.path("outside");
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("secret.svg"), "<svg/>").unwrap();
-        symlink(&outside, work.join("linked")).unwrap();
-        symlink(outside.join("secret.svg"), work.join("linked.svg")).unwrap();
-        let pipe = work.join("pipe");
-        let fifo = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
-        // SAFETY: a NUL-terminated path.
-        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        crate::testutil::symlink_dir(&outside, work.join("linked")).unwrap();
+        crate::testutil::symlink_file(outside.join("secret.svg"), work.join("linked.svg")).unwrap();
         let read = |path| content(&sb.state, &work, &Side::Worktree, path).unwrap();
         assert_eq!(read("linked/secret.svg"), Content::Missing);
         assert_eq!(
@@ -982,8 +970,15 @@ mod tests {
             None
         );
         assert_eq!(read(".git/config"), Content::Missing);
-        assert_eq!(read("pipe"), Content::Missing);
-        assert!(loose(&pipe).is_err());
+        #[cfg(unix)]
+        {
+            let pipe = work.join("pipe");
+            let fifo = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+            // SAFETY: a NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+            assert_eq!(read("pipe"), Content::Missing);
+            assert!(loose(&pipe).is_err());
+        }
     }
 
     #[test]
@@ -1089,30 +1084,30 @@ mod tests {
         fs::set_permissions(&file, orig).unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
     fn save_text_keeps_symlink_and_writes_target() {
-        use std::os::unix::fs::{PermissionsExt, symlink};
-
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("real.txt");
         let link = dir.path().join("link.txt");
         fs::write(&target, "old\n").unwrap();
-        fs::set_permissions(&target, fs::Permissions::from_mode(0o750)).unwrap();
-        symlink(&target, &link).unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(&target, std::os::unix::fs::PermissionsExt::from_mode(0o750)).unwrap();
+        crate::testutil::symlink_file(&target, &link).unwrap();
 
         let saved = save_text(&link, "new", None).unwrap();
         assert!(matches!(saved, TextWrite::Saved(t) if t == "new\n"));
         assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
         assert_eq!(fs::read_link(&link).unwrap(), target);
         assert_eq!(fs::read_to_string(&target).unwrap(), "new\n");
+        #[cfg(unix)]
         assert_eq!(
-            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&target).unwrap().permissions())
+                & 0o777,
             0o750
         );
 
         let broken = dir.path().join("broken.txt");
-        symlink(dir.path().join("missing.txt"), &broken).unwrap();
+        crate::testutil::symlink_file(dir.path().join("missing.txt"), &broken).unwrap();
         assert!(save_text(&broken, "new", None).is_err());
         assert!(fs::symlink_metadata(&broken).unwrap().is_symlink());
     }
@@ -1146,7 +1141,6 @@ mod tests {
         assert_eq!(loose_image(&file).unwrap(), None);
     }
 
-    #[cfg(unix)]
     #[test]
     fn smudged_blob_exceeding_max_size_is_refused_without_reading_it_whole() {
         let sb = Sandbox::new();

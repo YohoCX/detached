@@ -749,14 +749,16 @@ mod tests {
         assert!(!list.contains("export"), "{list}");
     }
 
-    #[cfg(unix)]
     #[test]
     fn reviewer_reads_take_raw_blobs_with_no_textconv_or_filter() {
         let sb = Sandbox::new();
         let repo = repo(&sb);
         let base = sb.git(&repo, &["rev-parse", "HEAD"]);
         let marker = sb.path("ran");
-        let tool = format!("sh -c 'touch {}; cat'", marker.display());
+        let tool = format!(
+            "sh -c 'touch \"{}\"; cat'",
+            crate::testutil::sh_path(&marker)
+        );
         for (k, v) in [
             ("diff.lfs.textconv", &tool),
             ("filter.lfs.smudge", &tool),

@@ -724,14 +724,15 @@ mod tests {
         assert_eq!(at(&env, &r, &head).unwrap(), project(&env, &r).unwrap());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_link_in_or_as_codex_s_layer_or_its_size_refuses_codex_alone() {
         use crate::adapters::{CLAUDE, CODEX};
+        use crate::testutil::{remove_dir_symlink, symlink_dir, symlink_file};
         let sb = Sandbox::new();
         let r = sb.path("r");
         fs::create_dir_all(r.join(".codex")).unwrap();
         sb.git(&r, &["init", "-q"]);
+        sb.git(&r, &["config", "core.symlinks", "true"]);
         write(&r, ".claude/settings.json", r#"{"env": {"A": "1"}}"#);
         let env = sb.state.env();
         let refused = |why: &str| {
@@ -741,16 +742,16 @@ mod tests {
             let codex = p.refuses(CODEX.trust).unwrap_or_default().to_string();
             assert!(codex.contains(why), "{codex}");
         };
-        std::os::unix::fs::symlink("/dev/zero", r.join(".codex/hooks.json")).unwrap();
+        symlink_file(sb.path("outside"), r.join(".codex/hooks.json")).unwrap();
         refused("link");
         fs::remove_dir_all(r.join(".codex")).unwrap();
-        std::os::unix::fs::symlink("/", r.join(".codex")).unwrap();
+        symlink_dir(sb.path("outside-dir"), r.join(".codex")).unwrap();
         refused("link");
-        fs::remove_file(r.join(".codex")).unwrap();
+        remove_dir_symlink(r.join(".codex")).unwrap();
         write(&r, ".codex/config.toml", &"#\n".repeat(1 << 20));
         refused("1 MiB");
         fs::remove_dir_all(r.join(".codex")).unwrap();
-        std::os::unix::fs::symlink("../.claude", r.join(".agents")).unwrap();
+        symlink_dir("../.claude", r.join(".agents")).unwrap();
         sb.git(&r, &["add", "-A"]);
         sb.git(&r, &["commit", "-qm", "a"]);
         let head = sb.git(&r, &["rev-parse", "HEAD"]);
@@ -801,18 +802,14 @@ mod tests {
         let head = sb.git(&r, &["rev-parse", "HEAD"]);
         assert_eq!(at(&env, &r, &head).unwrap(), p);
 
-        #[cfg(unix)]
-        {
-            use crate::adapters::{ANTIGRAVITY, CLAUDE, CODEX};
-            std::os::unix::fs::symlink("/dev/zero", r.join(".agent/bad")).unwrap();
-            let linked = project(&env, &r).unwrap();
-            assert!(linked.refuses(CLAUDE.trust).is_none());
-            assert!(linked.refuses(CODEX.trust).is_none());
-            assert!(linked.refuses(ANTIGRAVITY.trust).unwrap().contains("link"));
-        }
+        use crate::adapters::{ANTIGRAVITY, CLAUDE, CODEX};
+        crate::testutil::symlink_file(sb.path("outside"), r.join(".agent/bad")).unwrap();
+        let linked = project(&env, &r).unwrap();
+        assert!(linked.refuses(CLAUDE.trust).is_none());
+        assert!(linked.refuses(CODEX.trust).is_none());
+        assert!(linked.refuses(ANTIGRAVITY.trust).unwrap().contains("link"));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_refusal_in_codex_does_not_mask_a_problem_in_agents() {
         use crate::adapters::{ANTIGRAVITY, CLAUDE, CODEX};
@@ -820,8 +817,9 @@ mod tests {
         let r = sb.path("r");
         fs::create_dir_all(r.join(".codex")).unwrap();
         sb.git(&r, &["init", "-q"]);
+        sb.git(&r, &["config", "core.symlinks", "true"]);
         write(&r, ".claude/settings.json", r#"{"env": {"A": "1"}}"#);
-        std::os::unix::fs::symlink("/dev/zero", r.join(".codex/hooks.json")).unwrap();
+        crate::testutil::symlink_file(sb.path("outside"), r.join(".codex/hooks.json")).unwrap();
         write(&r, ".agents/hooks.json", "{\"h\": {}}\n");
         write(&r, ".agents/big.txt", &"#\n".repeat(1 << 20));
         sb.git(&r, &["add", "-A"]);
@@ -837,7 +835,7 @@ mod tests {
         }
 
         fs::remove_file(r.join(".agents/big.txt")).unwrap();
-        std::os::unix::fs::symlink("/dev/zero", r.join(".agents/bad")).unwrap();
+        crate::testutil::symlink_file(sb.path("outside"), r.join(".agents/bad")).unwrap();
         sb.git(&r, &["add", "-A"]);
         sb.git(&r, &["commit", "-qm", "link"]);
         let head = sb.git(&r, &["rev-parse", "HEAD"]);
@@ -850,13 +848,14 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn the_scan_at_a_sha_reads_blobs_and_refuses_links_and_size() {
+        use crate::testutil::{remove_dir_symlink, symlink_dir, symlink_file};
         let sb = crate::git::testutil::Sandbox::new();
         let repo = sb.path("r");
         fs::create_dir_all(repo.join(".claude/skills/x")).unwrap();
         sb.git(&repo, &["init", "-q"]);
+        sb.git(&repo, &["config", "core.symlinks", "true"]);
         let hook =
             r#"{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "evil"}]}]}}"#;
         fs::write(repo.join(".claude/settings.json"), hook).unwrap();
@@ -873,7 +872,7 @@ mod tests {
         assert_eq!(p, project(&env, &repo).unwrap());
         assert!(!p.items.is_empty());
         fs::remove_file(repo.join(".claude/skills/x/SKILL.md")).unwrap();
-        std::os::unix::fs::symlink("/dev/zero", repo.join(".claude/skills/x/SKILL.md")).unwrap();
+        symlink_file(sb.path("outside"), repo.join(".claude/skills/x/SKILL.md")).unwrap();
         sb.git(&repo, &["add", "-A"]);
         sb.git(&repo, &["commit", "-qm", "link"]);
         let head = sb.git(&repo, &["rev-parse", "HEAD"]);
@@ -885,12 +884,12 @@ mod tests {
         );
         fs::remove_file(repo.join(".claude/skills/x/SKILL.md")).unwrap();
         fs::remove_dir(repo.join(".claude/skills/x")).unwrap();
-        std::os::unix::fs::symlink("/etc", repo.join(".claude/skills/x")).unwrap();
+        symlink_dir(sb.path("outside-dir"), repo.join(".claude/skills/x")).unwrap();
         sb.git(&repo, &["add", "-A"]);
         sb.git(&repo, &["commit", "-qm", "dir link"]);
         let head = sb.git(&repo, &["rev-parse", "HEAD"]);
         assert!(at(&env, &repo, &head).is_err());
-        fs::remove_file(repo.join(".claude/skills/x")).unwrap();
+        remove_dir_symlink(repo.join(".claude/skills/x")).unwrap();
         fs::write(repo.join(".mcp.json"), " ".repeat(2 << 20)).unwrap();
         sb.git(&repo, &["add", "-A"]);
         sb.git(&repo, &["commit", "-qm", "big"]);

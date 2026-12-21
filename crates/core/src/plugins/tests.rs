@@ -460,19 +460,21 @@ fn keys_of_a_newer_build_in_the_block_survive_a_save() {
     assert_eq!(block(&sb), newer);
 }
 
-#[cfg(unix)]
 #[test]
 fn a_link_out_of_the_folder_and_a_special_file_are_refused_and_leave_nothing() {
     let sb = sandbox();
     let out = folder(&sb, "out", "");
     put(&sb.path("secret"), "s");
-    std::os::unix::fs::symlink(sb.path("secret"), out.join("leak")).unwrap();
+    crate::testutil::symlink_file(sb.path("secret"), out.join("leak")).unwrap();
     assert!(err(install(&sb.state, &out, &Scope::Global)).contains("must lead inside"));
-    let special = folder(&sb, "special", "");
-    let fifo = std::ffi::CString::new(special.join("s").to_str().unwrap()).unwrap();
-    // SAFETY: a NUL-terminated path.
-    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-    assert!(err(install(&sb.state, &special, &Scope::Global)).contains("special files"));
+    #[cfg(unix)]
+    {
+        let special = folder(&sb, "special", "");
+        let fifo = std::ffi::CString::new(special.join("s").to_str().unwrap()).unwrap();
+        // SAFETY: a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        assert!(err(install(&sb.state, &special, &Scope::Global)).contains("special files"));
+    }
     assert!(!sb.path("config/plugins").exists());
     assert_eq!(block(&sb), Value::Null);
 }

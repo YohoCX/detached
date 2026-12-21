@@ -298,14 +298,13 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn drops_its_own_stash_when_another_is_pushed_in_between() {
         let sb = Sandbox::new();
         let work = setup(&sb, &lines("1", "10"), &lines("1", "ten"));
         let marker = sb.path("marker");
         let body = format!(
             "[ -e '{m}' ] && exit 0\ntouch '{m}'\necho x > unrelated\ngit stash push -q -u -m unrelated -- unrelated",
-            m = marker.display()
+            m = crate::testutil::sh_path(&marker)
         );
         sb.hook(&work, "post-checkout", &body);
         std::fs::write(work.join("f"), lines("one", "10")).unwrap();
@@ -330,7 +329,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn failed_second_switch_restores_changes_on_the_original_branch() {
         let sb = Sandbox::new();
         let work = setup(&sb, "a\n", "b\n");
@@ -338,8 +336,8 @@ mod tests {
         let body = format!(
             "git rev-parse -q --verify refs/stash >/dev/null || exit 0\n[ -e '{m}' ] && exit 0\ntouch '{m}'\n\
              unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE\ngit worktree add -q '{wt}' other >/dev/null 2>&1",
-            m = sb.path("marker").display(),
-            wt = sb.path("wt").display()
+            m = crate::testutil::sh_path(&sb.path("marker")),
+            wt = crate::testutil::sh_path(&sb.path("wt"))
         );
         sb.hook(&work, "post-index-change", &body);
         std::fs::write(work.join("f"), "local\n").unwrap();
@@ -361,7 +359,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn failing_post_checkout_hook_still_counts_as_switched() {
         let sb = Sandbox::new();
         let work = setup(&sb, "a\n", "b\n");
@@ -420,7 +417,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn rev_target_detaches_through_the_same_steps() {
         let sb = Sandbox::new();
         let work = setup(&sb, &lines("1", "10"), &lines("1", "ten"));
@@ -447,7 +443,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn hook_background_job_does_not_hold_the_result_or_the_lock() {
         use std::time::{Duration, Instant};
         let sb = Sandbox::new();
@@ -455,7 +450,7 @@ mod tests {
         let ticks = sb.path("ticks");
         let body = format!(
             "( for i in $(seq 20); do echo \"tick $i\" >&2 && echo $i >> '{}'; sleep 0.25; done ) &",
-            ticks.display()
+            crate::testutil::sh_path(&ticks)
         );
         sb.hook(&work, "post-checkout", &body);
         // The job runs 5 s, well past `runner::DRAIN` (1 s) and the 3 s limit below.
