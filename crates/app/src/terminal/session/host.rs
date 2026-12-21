@@ -173,11 +173,7 @@ pub(super) async fn follow_host(
                         Ok(state) => state,
                         Err(error) => {
                             let _ = this.update(cx, |s, cx| {
-                                if let Some(hosted) = &mut s.hosted {
-                                    hosted.error =
-                                        Some(format!("Cannot restore host terminal: {error}"));
-                                }
-                                cx.notify();
+                                s.fail_hosted(format!("Cannot restore host terminal: {error}"), cx);
                             });
                             return;
                         }
@@ -196,10 +192,7 @@ pub(super) async fn follow_host(
             }
             Err(AttachError::Unavailable(error)) => {
                 let _ = this.update(cx, |s, cx| {
-                    if let Some(hosted) = &mut s.hosted {
-                        hosted.error = Some(error);
-                    }
-                    cx.notify();
+                    s.fail_hosted(error, cx);
                 });
                 return;
             }

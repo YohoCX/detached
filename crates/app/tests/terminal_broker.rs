@@ -188,6 +188,10 @@ fn a_local_terminal_reattaches_through_a_new_owner_registry(cx: &mut gpui_kit::T
     second.update(|cx| {
         configure(cx);
         assert!(Ptys::get(cx).can_restore(&workspace, restored));
+        let processes = Ptys::get(cx)
+            .processes(restored)
+            .expect("restored broker terminal exposes its process session");
+        assert!(processes.memory().is_some_and(|bytes| bytes > 0));
     });
     let reopened = HostedPty::local(restored);
     let attached = second.read(|cx| scope.attach_pty(cx, &reopened, 0));
@@ -201,6 +205,7 @@ fn a_local_terminal_reattaches_through_a_new_owner_registry(cx: &mut gpui_kit::T
         executor.block_test(closed),
         WriteOutcome::Confirmed(())
     ));
+    assert!(second.read(|cx| Ptys::get(cx).processes(restored).is_none()));
     while !matches!(executor.block_test(link.recv()).unwrap(), Event::Exited) {}
 }
 

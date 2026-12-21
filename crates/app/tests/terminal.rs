@@ -759,6 +759,15 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
         client.find("terminal.scope").unwrap().label(),
         Some(host_label.as_str())
     );
+    assert!(client.update(
+        |_, cx| !reattached.read(cx).polling_memory() && reattached.read(cx).memory.is_none()
+    ));
+    assert!(
+        !client
+            .find(host_tab.clone())
+            .and_then(|e| e.description().map(String::from))
+            .is_some_and(|tip| tip.ends_with(" MB"))
+    );
 
     client.click("pane.new");
     assert_eq!(
@@ -1176,6 +1185,120 @@ fn hiding_terminal_pauses_memory_poll(cx: &mut TestAppContext) {
     wait_until(cx, |cx| {
         cx.find("terminal").is_some() && cx.update(|_, cx| term.read(cx).polling_memory())
     });
+}
+
+#[gpui_kit::test]
+fn a_local_hosted_terminal_shows_memory_and_pauses_when_hidden(cx: &mut TestAppContext) {
+    plain_shell();
+    let cx = &mut open_app_with(cx, solo_layout);
+    let solo = cx.sb.solo().display().to_string();
+    cx.workspace(|w, cx| w.set_current(Some(solo), cx));
+    open_tab(cx, "tab.repos");
+
+    #[cfg(unix)]
+    let _runtime = {
+        let runtime = tempfile::Builder::new()
+            .prefix("dt-mem-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let config = cx.sb.state.config_dir.clone();
+        cx.update(|_, cx| {
+            let ptys = kernel::pty::Ptys::get(cx);
+            ptys.configure_broker(
+                runtime.path().into(),
+                config,
+                env!("CARGO_BIN_EXE_detached").into(),
+                false,
+            )
+            .unwrap();
+            assert!(ptys.broker_available());
+        });
+        cx.press("secondary-t");
+        wait_until(cx, |cx| sessions(cx) == 1);
+        runtime
+    };
+
+    #[cfg(not(unix))]
+    {
+        let cwd = cx.sb.solo();
+        let workspace = cx.update(|_, cx| {
+            kernel::workspace::Workspace::get(cx)
+                .local_id()
+                .workspace
+                .clone()
+        });
+        let scope = kernel::calls::Scope::local(workspace);
+        let opened = cx.update(|_, cx| scope.open_pty(cx, cwd.clone()));
+        let pty = match cx.foreground_executor().block_test(opened) {
+            kernel::calls::WriteOutcome::Confirmed(pty) => pty,
+            other => panic!("Cannot open local hosted PTY: {other:?}"),
+        };
+        cx.update(|window, cx| {
+            let session = Session::attach_hosted(cwd.clone(), scope, pty, cx).unwrap();
+            let id = session.entity_id().as_u64();
+            Terminals::global(cx).update(cx, |t, _| t.docked.push(session));
+            let area = detached_app::dock::area(window, cx);
+            area.update(cx, |area, cx| {
+                detached_app::dock::show_doc(
+                    area,
+                    kernel::doc::Doc::terminal(id, cwd.display().to_string()),
+                    true,
+                    window,
+                    cx,
+                );
+            });
+        });
+        wait_until(cx, |cx| cx.find("terminal").is_some());
+    }
+
+    let (term, tab_id) = cx.update(|_, cx| {
+        let term = Terminals::global(cx).read(cx).docked[0].clone();
+        let s = term.read(cx);
+        let (scope, pty) = s.host_target().expect("local hosted terminal");
+        assert!(scope.id().is_local());
+        #[cfg(unix)]
+        assert!(pty.id.durable());
+        let id = if pty.id.durable() {
+            pty.id.as_u64()
+        } else {
+            term.entity_id().as_u64()
+        };
+        (
+            term.clone(),
+            gpui_kit::SharedString::from(format!("doc.terminal.{id}")),
+        )
+    });
+
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            let s = term.read(cx);
+            s.memory.is_some() && s.polling_memory()
+        }) && cx
+            .find(tab_id.clone())
+            .and_then(|e| e.description().map(String::from))
+            .is_some_and(|tip| tip.contains(" · ") && tip.ends_with(" MB"))
+    });
+    let label = cx
+        .find(tab_id)
+        .and_then(|e| e.label().map(String::from))
+        .unwrap_or_default();
+    assert!(
+        !label.ends_with(" MB"),
+        "live RSS must stay in tab tooltip, not title: {label}"
+    );
+
+    cx.press("secondary-shift-space");
+    cx.press("o");
+    wait_until(cx, |cx| cx.find("overview.page").is_some());
+    wait_until(cx, |cx| cx.update(|_, cx| !term.read(cx).polling_memory()));
+
+    cx.press("secondary-t");
+    wait_until(cx, |cx| {
+        cx.find("terminal").is_some() && cx.update(|_, cx| term.read(cx).polling_memory())
+    });
+
+    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "tab.close"));
+    wait_until(cx, |cx| sessions(cx) == 0);
 }
 
 #[gpui_kit::test]
