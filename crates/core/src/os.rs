@@ -630,16 +630,22 @@ mod win {
         pub fn new(pid: u32) -> Job {
             unsafe {
                 let job = CreateJobObjectW(null(), null());
-                let p = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
-                if !p.is_null() {
-                    AssignProcessToJobObject(job, p);
-                    CloseHandle(p);
+                if !job.is_null() {
+                    let p = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+                    if !p.is_null() {
+                        AssignProcessToJobObject(job, p);
+                        CloseHandle(p);
+                    }
                 }
                 Job(job)
             }
         }
 
         pub fn holds(&self, pid: u32) -> bool {
+            // A null job handle asks IsProcessInJob whether the process is in *any* job.
+            if self.0.is_null() {
+                return false;
+            }
             unsafe {
                 let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
                 if p.is_null() {
@@ -653,10 +659,15 @@ mod win {
         }
 
         pub fn terminate(&self) {
-            unsafe { TerminateJobObject(self.0, 1) };
+            if !self.0.is_null() {
+                unsafe { TerminateJobObject(self.0, 1) };
+            }
         }
 
         pub fn has_children(&self) -> bool {
+            if self.0.is_null() {
+                return false;
+            }
             let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
             unsafe {
                 QueryInformationJobObject(
@@ -671,6 +682,9 @@ mod win {
         }
 
         pub fn memory(&self) -> Option<u64> {
+            if self.0.is_null() {
+                return None;
+            }
             // The list's header, two u32s, then the ids; 1,023 of them is plenty for one shell.
             let mut buf = [0usize; 1024];
             let ok = unsafe {
@@ -710,10 +724,25 @@ mod win {
 
     impl Drop for Job {
         fn drop(&mut self) {
-            unsafe { CloseHandle(self.0) };
+            if !self.0.is_null() {
+                unsafe { CloseHandle(self.0) };
+            }
         }
     }
+
+    #[test]
+    fn null_job_handle_refuses_all_queries_and_drops_safely() {
+        let job = Job(std::ptr::null_mut());
+        assert!(!job.holds(std::process::id()));
+        assert!(!job.has_children());
+        assert_eq!(job.memory(), None);
+        job.terminate();
+        drop(job);
+    }
 }
+
+#[cfg(all(test, windows))]
+mod session_tests;
 
 #[cfg(test)]
 mod tests {
