@@ -46,10 +46,23 @@ fn check(ok: i32) -> io::Result<()> {
     Ok(())
 }
 
+fn win(r: u32) -> io::Result<()> {
+    match r {
+        0 => Ok(()),
+        r => Err(io::Error::from_raw_os_error(r as i32)),
+    }
+}
+
 pub fn listen(path: &Path) -> io::Result<Listener> {
     let name = wide(path.as_os_str());
     let sd = owner_only()?;
-    let pipe = create(&name, sd, true)?;
+    let pipe = match create(&name, sd, true) {
+        Ok(pipe) => pipe,
+        Err(e) => {
+            unsafe { LocalFree(sd) };
+            return Err(e);
+        }
+    };
     Ok(Listener { name, sd, pipe })
 }
 
@@ -122,23 +135,23 @@ fn create(name: &[u16], sd: PSECURITY_DESCRIPTOR, first: bool) -> io::Result<HAN
 
 /// Adds `dir` to the user's Path as it is stored, unexpanded, and tells running programs.
 pub fn add_to_user_path(dir: &str) -> io::Result<()> {
+    if add_to_reg_path("Environment", "Path", dir)? {
+        broadcast_env_change();
+    }
+    Ok(())
+}
+
+fn add_to_reg_path(subkey: &str, value: &str, dir: &str) -> io::Result<bool> {
     use windows_sys::Win32::System::Registry::{
         HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_EXPAND_SZ, REG_SZ, RegCloseKey,
         RegCreateKeyExW, RegQueryValueExW, RegSetValueExW,
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
-    };
-    let win = |r: u32| match r {
-        0 => Ok(()),
-        r => Err(io::Error::from_raw_os_error(r as i32)),
-    };
-    let (env, name) = (wide("Environment".as_ref()), wide("Path".as_ref()));
+    let (subkey, name) = (wide(subkey.as_ref()), wide(value.as_ref()));
     let mut key = null_mut();
     win(unsafe {
         RegCreateKeyExW(
             HKEY_CURRENT_USER,
-            env.as_ptr(),
+            subkey.as_ptr(),
             0,
             null(),
             0,
@@ -175,26 +188,29 @@ pub fn add_to_user_path(dir: &str) -> io::Result<()> {
         Ok(true)
     })();
     unsafe { RegCloseKey(key) };
-    if added? {
-        let mut r = 0;
-        let env = env.as_ptr() as isize;
-        unsafe {
-            SendMessageTimeoutW(
-                HWND_BROADCAST,
-                WM_SETTINGCHANGE,
-                0,
-                env,
-                SMTO_ABORTIFHUNG,
-                5000,
-                &mut r,
-            )
-        };
-    }
-    Ok(())
+    added
 }
 
-/// A DACL that grants the current user alone, and no one inherits.
-fn owner_only() -> io::Result<PSECURITY_DESCRIPTOR> {
+fn broadcast_env_change() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
+    };
+    let env = wide("Environment".as_ref());
+    let mut r = 0;
+    unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            env.as_ptr() as isize,
+            SMTO_ABORTIFHUNG,
+            5000,
+            &mut r,
+        );
+    }
+}
+
+fn current_user_sid() -> io::Result<String> {
     unsafe {
         let mut token = null_mut();
         check(OpenProcessToken(
@@ -214,14 +230,25 @@ fn owner_only() -> io::Result<PSECURITY_DESCRIPTOR> {
         let n = (0..).take_while(|&i| *sid.add(i) != 0).count();
         let sid_text = String::from_utf16_lossy(std::slice::from_raw_parts(sid, n));
         LocalFree(sid.cast());
-        let sddl = wide(format!("D:P(A;;GA;;;{sid_text})").as_ref());
-        let mut sd = null_mut();
-        check(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        Ok(sid_text)
+    }
+}
+
+/// A DACL that grants the current user alone, and no one inherits.
+fn owner_only() -> io::Result<PSECURITY_DESCRIPTOR> {
+    let sid_text = current_user_sid()?;
+    let sddl = wide(format!("D:P(A;;GA;;;{sid_text})").as_ref());
+    let mut sd = null_mut();
+    check(unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
             sddl.as_ptr(),
             SDDL_REVISION_1,
             &mut sd,
             null_mut(),
-        ))?;
-        Ok(sd)
-    }
+        )
+    })?;
+    Ok(sd)
 }
+
+#[cfg(test)]
+mod tests;

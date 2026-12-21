@@ -15,6 +15,8 @@ use crate::error::{Error, Result};
 use crate::store::Kind;
 use crate::types::RepoInfo;
 
+mod subscribe;
+
 /// Events this close to the first of a batch join it.
 const BATCH: Duration = Duration::from_millis(100);
 /// Linux's directory budget. A worktree that does not fit is skipped.
@@ -239,30 +241,7 @@ impl Inner {
     }
 
     fn subscribe(&self, state: &mut State) {
-        let mut want = state.git.clone();
-        let mut add = |path: PathBuf, mode| {
-            if mode == RecursiveMode::Recursive {
-                want.insert(path, mode);
-            } else {
-                want.entry(path).or_insert(mode);
-            }
-        };
-        for (path, mode) in &state.work {
-            add(path.clone(), *mode);
-        }
-        for (_, path) in &state.files {
-            if let Some(parent) = path.ancestors().skip(1).find(|p| p.is_dir()) {
-                add(parent.to_path_buf(), RecursiveMode::NonRecursive);
-            }
-        }
-        for (_, dir) in &state.dirs {
-            if dir.is_dir() {
-                add(dir.clone(), RecursiveMode::Recursive);
-            } else if let Some(parent) = dir.ancestors().skip(1).find(|p| p.is_dir()) {
-                add(parent.to_path_buf(), RecursiveMode::NonRecursive);
-            }
-        }
-        state.watched = self.apply(&state.watched, want);
+        state.watched = self.apply(&state.watched, subscribe::want(state));
     }
 
     fn mark(self: &Arc<Self>, events: Vec<notify::Result<Event>>) -> Batch {
