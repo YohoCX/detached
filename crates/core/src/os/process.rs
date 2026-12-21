@@ -4,7 +4,7 @@ use std::time::Instant;
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ProcessTree {
     pub(crate) pid: u32,
-    started: u64,
+    pub(crate) started: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -43,10 +43,45 @@ impl ProcessTree {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn signal(self, signal: libc::c_int) {
-        if self.alive() {
-            unsafe { libc::kill(self.pid as i32, signal) };
-        }
+        signal_verified(self.pid as libc::pid_t, signal, || self.alive());
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn signal_verified(
+    pid: libc::pid_t,
+    signal: libc::c_int,
+    matches: impl FnOnce() -> bool,
+) {
+    #[cfg(target_os = "linux")]
+    let fd = {
+        use std::os::fd::FromRawFd as _;
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+        (fd >= 0).then(|| unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) })
+    };
+    if !matches() {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(fd) = fd {
+        use std::os::fd::AsRawFd as _;
+        unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                fd.as_raw_fd(),
+                signal,
+                std::ptr::null::<libc::siginfo_t>(),
+                0,
+            )
+        };
+        return;
+    }
+    unsafe { libc::kill(pid, signal) };
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn child_pids(pid: u32) -> Vec<u32> {
+    mac::children(pid)
 }
 
 /// Process-table snapshot for resolving multiple root trees in one scan.
@@ -539,7 +574,7 @@ mod mac {
         }
     }
 
-    fn children(pid: u32) -> Vec<u32> {
+    pub(super) fn children(pid: u32) -> Vec<u32> {
         list(|buffer, bytes| unsafe { libc::proc_listchildpids(pid as i32, buffer, bytes) })
     }
 

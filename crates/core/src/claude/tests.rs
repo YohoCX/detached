@@ -653,9 +653,35 @@ fn the_wsl_leash_cleans_up_the_cli_s_group_and_detached_child_on_normal_exit() {
 
 #[cfg(unix)]
 fn check_wsl_leash(end: &str) {
-    // At the first sample; on `exit`, hold the next walk until EOF has let the CLI exit and its child is reparented.
-    let leash = format!(
-        r#"setsid() {{ exec perl -MPOSIX=setsid -e 'setsid() >= 0 or die $!; exec @ARGV' -- "$@"; }}
+    #[cfg(target_os = "linux")]
+    let (leash, cli, ready_word) = (
+        WSL_LEASH.to_string(),
+        r#"if [ "$1" = exit ]; then sleep "$2" & fi
+perl -MPOSIX=setsid -e '
+    my ($end, $timeout) = @ARGV;
+    pipe(my $r, my $w) or die $!;
+    my $pid = fork(); die $! unless defined $pid;
+    if ($pid) { close $w; <$r>; exit 0; }
+    close $r;
+    $| = 1;
+    $SIG{ALRM} = sub { print "survived\n"; exit 1; };
+    alarm $timeout;
+    $SIG{TERM} = "IGNORE" if $end eq "exit";
+    setsid() >= 0 or die $!;
+    close $w;
+    sleep $timeout + 1;
+' "$@"
+echo ready
+cat >/dev/null
+echo eof
+exit 37"#,
+        "ready",
+    );
+    // Non-Linux fallback exercises the POSIX sh polling branch (macOS lacks PR_SET_CHILD_SUBREAPER).
+    #[cfg(not(target_os = "linux"))]
+    let (leash, cli, ready_word) = (
+        format!(
+            r#"setsid() {{ exec perl -MPOSIX=setsid -e 'setsid() >= 0 or die $!; exec @ARGV' -- "$@"; }}
 sleep() {{
     if [ -n "$snapshot" ] && [ -z "$sampled" ]; then
         sampled=1
@@ -668,8 +694,8 @@ sleep() {{
     fi
 }}
 {WSL_LEASH}"#
-    );
-    let cli = r#"if [ "$1" = exit ]; then sleep "$2" & fi
+        ),
+        r#"if [ "$1" = exit ]; then sleep "$2" & fi
 perl -MPOSIX=setsid -e '
     my ($end, $timeout) = @ARGV;
     $| = 1;
@@ -681,7 +707,9 @@ perl -MPOSIX=setsid -e '
 ' "$@" &
 cat >/dev/null
 echo eof
-exit 37"#;
+exit 37"#,
+        "sampled",
+    );
     let timeout = crate::testutil::scaled(Duration::from_secs(15));
     let deadline = Instant::now() + timeout;
     let mut command = Command::new("/bin/sh");
@@ -738,7 +766,7 @@ exit 37"#;
     }
     assert_eq!(
         ready.unwrap_or_else(|e| panic!("waiting for the leash fixture ({end}): {e}")),
-        "sampled"
+        ready_word
     );
     if end == "exit" {
         drop(stdin);
