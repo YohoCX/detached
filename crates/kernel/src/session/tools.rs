@@ -1,13 +1,14 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
+use std::thread;
 use std::time::Duration;
 
 use detached_core::backend;
 use detached_core::error::Error;
 use detached_core::host::{self as tools, Act, Call};
-use detached_core::plugins::PluginFilter;
+use detached_core::plugins::{Plugin, PluginFilter, Scope as PluginScope};
 use detached_core::processes::gate;
 use detached_core::sessions;
 use detached_core::state::{AppState, Cancel};
@@ -15,12 +16,24 @@ use futures::channel::mpsc;
 use gpui::{App, Task, WeakEntity};
 
 use super::{Job, Session, State, mission, plan_loop, retitle, work};
-use crate::activity::{Notice, ToastSignal};
+use crate::activity::{Level, Notice, ToastSignal};
 use crate::blocking;
 use crate::calls::ScopeId;
 use crate::host::Identity;
 use crate::inbox;
 use crate::workspace::Workspace;
+
+type PluginKey = (PluginScope, String, String);
+
+#[derive(Default)]
+struct WarmState {
+    warming: HashSet<PluginKey>,
+    failed: HashSet<PluginKey>,
+    closed: Cancel,
+}
+
+static WARM: LazyLock<Mutex<HashMap<usize, Arc<Mutex<WarmState>>>>> =
+    LazyLock::new(Default::default);
 
 pub(super) struct SessionPlugins {
     pub(super) core: Arc<AppState>,
@@ -31,8 +44,21 @@ pub(super) struct SessionPlugins {
     pub(super) tx: mpsc::UnboundedSender<Job>,
 }
 
+impl Drop for SessionPlugins {
+    fn drop(&mut self) {
+        if let Some(state) = WARM.lock().unwrap().remove(&(self as *const Self as usize)) {
+            state.lock().unwrap().closed.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
 impl SessionPlugins {
-    fn list_with(&self, spawn: bool) -> Vec<tools::PluginTool> {
+    fn warm_state(&self) -> Arc<Mutex<WarmState>> {
+        let key = self as *const Self as usize;
+        WARM.lock().unwrap().entry(key).or_default().clone()
+    }
+
+    fn active_plugins(&self) -> Vec<Plugin> {
         let Ok(all) = detached_core::plugins::list(&self.core, self.workspace.as_deref()) else {
             return vec![];
         };
@@ -50,12 +76,21 @@ impl SessionPlugins {
         for p in &active {
             *counts.entry(p.mcp_prefix()).or_default() += 1;
         }
+        let dupes: HashSet<String> = counts
+            .into_iter()
+            .filter(|(_, n)| *n > 1)
+            .map(|(prefix, _)| prefix.to_owned())
+            .collect();
+        active
+            .into_iter()
+            .filter(|p| !dupes.contains(p.mcp_prefix()))
+            .collect()
+    }
+
+    fn list_with(&self, spawn: bool) -> Vec<tools::PluginTool> {
         let cancel = self.cancel.lock().unwrap().clone();
         let mut out = Vec::new();
-        for p in &active {
-            if counts.get(p.mcp_prefix()).copied().unwrap_or_default() > 1 {
-                continue;
-            }
+        for p in &self.active_plugins() {
             let Some(mcp) = &p.manifest.mcp else {
                 continue;
             };
@@ -86,6 +121,58 @@ impl tools::PluginHost for SessionPlugins {
 
     fn list_cached(&self) -> Vec<tools::PluginTool> {
         self.list_with(false)
+    }
+
+    fn warm(&self, on_change: Arc<dyn Fn() + Send + Sync>) {
+        let state = self.warm_state();
+        let closed = state.lock().unwrap().closed.clone();
+        if closed.load(Ordering::SeqCst) {
+            return;
+        }
+        for p in self.active_plugins() {
+            if detached_core::plugins::mcp::cached_tools(&self.core, &p).is_some() {
+                continue;
+            }
+            let key = (p.scope.clone(), p.manifest.id.clone(), p.hash.clone());
+            if !state.lock().unwrap().warming.insert(key.clone()) {
+                continue;
+            }
+            let (core, closed, warm_state, warm_key, on_change, tx) = (
+                self.core.clone(),
+                closed.clone(),
+                state.clone(),
+                key.clone(),
+                on_change.clone(),
+                self.tx.clone(),
+            );
+            let spawned = thread::Builder::new()
+                .name("plugin-mcp-warm".into())
+                .spawn(move || {
+                    let res = detached_core::plugins::mcp::list_tools(&core, &p, &closed);
+                    let mut st = warm_state.lock().unwrap();
+                    st.warming.remove(&warm_key);
+                    match res {
+                        Ok(tools) => {
+                            st.failed.remove(&warm_key);
+                            drop(st);
+                            if !tools.is_empty() && !closed.load(Ordering::SeqCst) {
+                                on_change();
+                            }
+                        }
+                        Err(Error::Cancelled) => {}
+                        Err(err) => {
+                            let first = st.failed.insert(warm_key);
+                            drop(st);
+                            if first && !closed.load(Ordering::SeqCst) {
+                                notify_plugin_error(&p, err.to_string(), &tx);
+                            }
+                        }
+                    }
+                });
+            if spawned.is_err() {
+                state.lock().unwrap().warming.remove(&key);
+            }
+        }
     }
 
     fn call(
@@ -199,6 +286,27 @@ impl SessionPlugins {
             }
         }
     }
+}
+
+fn notify_plugin_error(plugin: &Plugin, error: String, tx: &mpsc::UnboundedSender<Job>) {
+    let name = if plugin.manifest.name.is_empty() {
+        plugin.manifest.id.clone()
+    } else {
+        plugin.manifest.name.clone()
+    };
+    let job: Job = Box::new(move |cx| {
+        crate::activity::notify(
+            Notice {
+                level: Level::Warn,
+                signal: Some(ToastSignal::Fail),
+                title: format!("{name}: plugin tools failed"),
+                body: Some(error),
+                ..Notice::default()
+            },
+            cx,
+        );
+    });
+    let _ = tx.unbounded_send(job);
 }
 
 /// The host's tools as `who`: each call is answered on the main thread.

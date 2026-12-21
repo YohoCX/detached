@@ -11,18 +11,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub use super::log::path as log_path;
-use super::{Plugin, Scope, docs_spec, format_argv, log, mcp_spec, verify_docs, verify_mcp};
+use super::{Plugin, Scope, docs_spec, log, mcp_spec, verify_docs, verify_mcp};
 use crate::backend;
 use crate::error::{Error, Result};
 use crate::state::{AppState, Cancel};
 
 mod server;
+mod start;
 pub(super) use server::Server;
+use start::{InFlight, Outcome, StartJob};
 
 pub const MAX_PREFIX: usize = 16;
 pub const MAX_EXPOSED_NAME: usize = 36;
 
 pub(super) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(300);
 const DEFAULT_BACKOFF: Duration = Duration::from_millis(200);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 const STABLE_AFTER: Duration = Duration::from_secs(30);
@@ -79,12 +82,13 @@ struct Slot {
     backoff_until: Option<Instant>,
     cached_tools: Option<Vec<ToolInfo>>,
     generation: u64,
-    starting: Option<Cancel>,
+    starting: Option<Arc<InFlight>>,
 }
 
 pub(crate) struct Pool {
     slots: Mutex<HashMap<Key, Arc<Mutex<Slot>>>>,
     timeout: RwLock<Duration>,
+    start_timeout: RwLock<Duration>,
     backoff_base: RwLock<Duration>,
 }
 
@@ -93,6 +97,7 @@ impl Default for Pool {
         Self {
             slots: Default::default(),
             timeout: RwLock::new(DEFAULT_TIMEOUT),
+            start_timeout: RwLock::new(DEFAULT_START_TIMEOUT),
             backoff_base: RwLock::new(DEFAULT_BACKOFF),
         }
     }
@@ -160,6 +165,10 @@ impl Pool {
         *self.timeout.read().unwrap()
     }
 
+    fn start_timeout(&self) -> Duration {
+        *self.start_timeout.read().unwrap()
+    }
+
     fn backoff_base(&self) -> Duration {
         *self.backoff_base.read().unwrap()
     }
@@ -170,6 +179,11 @@ impl Pool {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_start_timeout(&self, timeout: Duration) {
+        *self.start_timeout.write().unwrap() = timeout;
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_backoff_base(&self, base: Duration) {
         *self.backoff_base.write().unwrap() = base;
     }
@@ -177,8 +191,8 @@ impl Pool {
 
 fn clear_slot(slot: &mut Slot) -> Option<Arc<Server>> {
     slot.generation = slot.generation.wrapping_add(1);
-    if let Some(stop) = slot.starting.take() {
-        stop.store(true, Ordering::SeqCst);
+    if let Some(in_flight) = slot.starting.take() {
+        in_flight.cancel();
     }
     slot.hash.clear();
     slot.crashes = 0;
@@ -501,16 +515,17 @@ fn ensure_server(
         drop(dropped);
         return Err(e);
     }
-    let timeout = state.plugin_mcp.timeout();
+    let timeout = state.plugin_mcp.start_timeout();
     let backoff_base = state.plugin_mcp.backoff_base();
     let deadline = Instant::now() + timeout;
     enum Step {
         Ready(Arc<Server>),
+        Join(Arc<InFlight>),
         Wait(Instant, &'static str),
         TimedOut,
         Start {
             generation: u64,
-            stop: Cancel,
+            in_flight: Arc<InFlight>,
             left: Duration,
         },
     }
@@ -533,10 +548,13 @@ fn ensure_server(
             } else {
                 None
             };
+            if ready.is_none() && s.starting.as_ref().is_some_and(|f| f.hash != plugin.hash) {
+                dropped = clear_slot(&mut s);
+            }
             if let Some(srv) = ready {
                 Step::Ready(srv)
-            } else if s.starting.is_some() {
-                Step::Wait(Instant::now() + TICK, "MCP server timed out while starting")
+            } else if let Some(in_flight) = s.starting.clone() {
+                Step::Join(in_flight)
             } else if let Some(until) = s.backoff_until
                 && Instant::now() < until
             {
@@ -547,11 +565,11 @@ fn ensure_server(
                     Step::TimedOut
                 } else {
                     s.backoff_until = None;
-                    let stop = Cancel::default();
-                    s.starting = Some(stop.clone());
+                    let in_flight = InFlight::new(plugin.hash.clone());
+                    s.starting = Some(in_flight.clone());
                     Step::Start {
                         generation: s.generation,
-                        stop,
+                        in_flight,
                         left,
                     }
                 }
@@ -560,52 +578,36 @@ fn ensure_server(
         drop(dropped);
         match step {
             Step::Ready(srv) => return Ok(srv),
+            Step::Join(in_flight) => return in_flight.wait(deadline, cancel),
             Step::Wait(until, msg) => wait_for(until, deadline, cancel, msg)?,
             Step::TimedOut => {
                 return Err(Error::Other("MCP server timed out before starting".into()));
             }
             Step::Start {
                 generation,
-                stop,
+                in_flight,
                 left,
             } => {
                 let spec = match service {
-                    Service::Mcp => mcp_spec(state, plugin, cancel, &stop),
-                    Service::Docs => docs_spec(state, plugin, cancel, &stop),
+                    Service::Mcp => mcp_spec(state, plugin),
+                    Service::Docs => docs_spec(state, plugin),
                 };
-                let handshake = service == Service::Mcp;
-                let started = match spec {
-                    Ok((proc_spec, redact)) => {
-                        let argv = format_argv(&proc_spec.program, &proc_spec.args);
-                        log::line(
-                            state,
-                            &plugin.scope,
-                            &plugin.manifest.id,
-                            &format!("{label} start {argv}"),
-                            &redact,
-                        );
-                        let sink = log::sink(state, &plugin.scope, &plugin.manifest.id);
-                        let started = Server::start(
-                            &proc_spec,
-                            sink,
-                            redact.clone(),
-                            handshake,
-                            left,
-                            cancel,
-                            &stop,
-                        );
-                        if let Err(e) = &started
-                            && !matches!(e, Error::Cancelled)
-                        {
-                            log::line(
-                                state,
-                                &plugin.scope,
-                                &plugin.manifest.id,
-                                &format!("{label} start error: {e}"),
-                                &redact,
-                            );
+                match spec {
+                    Ok(spec) => {
+                        StartJob {
+                            slot: slot.clone(),
+                            in_flight: in_flight.clone(),
+                            generation,
+                            spec,
+                            sink: log::sink(state, &plugin.scope, &plugin.manifest.id),
+                            err_sink: log::sink(state, &plugin.scope, &plugin.manifest.id),
+                            handshake: service == Service::Mcp,
+                            timeout: left,
+                            backoff_base,
+                            label,
                         }
-                        Ok(started)
+                        .spawn();
+                        return in_flight.wait(deadline, cancel);
                     }
                     Err(e) => {
                         if !matches!(e, Error::Cancelled) {
@@ -618,53 +620,24 @@ fn ensure_server(
                                 &r,
                             );
                         }
-                        Err(e)
-                    }
-                };
-                let mut stale = None;
-                let outcome = {
-                    let mut s = slot.lock().unwrap();
-                    if s.starting
-                        .as_ref()
-                        .is_some_and(|cur| Arc::ptr_eq(cur, &stop))
-                    {
-                        s.starting = None;
-                    }
-                    match started {
-                        Err(e) => Err(e),
-                        Ok(started) => {
-                            if s.generation != generation || stop.load(Ordering::SeqCst) {
-                                if let Ok(srv) = started {
-                                    stale = Some(srv);
-                                }
-                                Err(Error::Cancelled)
-                            } else {
-                                match started {
-                                    Ok(srv) => {
-                                        let srv = Arc::new(srv);
-                                        s.server = Some(srv.clone());
-                                        s.hash = plugin.hash.clone();
-                                        s.cached_tools = None;
-                                        Ok(srv)
-                                    }
-                                    Err(e) => {
-                                        if !matches!(e, Error::Cancelled) && !backend::call_ended()
-                                        {
-                                            s.crashes = s.crashes.saturating_add(1);
-                                            s.backoff_until = Some(
-                                                Instant::now()
-                                                    + backoff_delay(backoff_base, s.crashes),
-                                            );
-                                        }
-                                        Err(e)
-                                    }
-                                }
+                        {
+                            let mut s = slot.lock().unwrap();
+                            if s.starting
+                                .as_ref()
+                                .is_some_and(|cur| Arc::ptr_eq(cur, &in_flight))
+                            {
+                                s.starting = None;
                             }
                         }
+                        let out = if matches!(e, Error::Cancelled) {
+                            Outcome::Cancelled
+                        } else {
+                            Outcome::Failed(e.to_string())
+                        };
+                        in_flight.finish(out);
+                        return Err(e);
                     }
-                };
-                drop(stale);
-                return outcome;
+                }
             }
         }
     }

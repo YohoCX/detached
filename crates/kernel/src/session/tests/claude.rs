@@ -1062,9 +1062,9 @@ fn plugin_mcp_tools_scope_by_role_and_workspace_and_confirm_writes(cx: &mut Test
         cx.read(|cx| Workspace::get(cx).local_id().workspace.clone()),
         own_ws
     );
-    install_mcp("own-ws", "Own WS", PluginScope::Workspace(own_ws), "");
+    let own_ws_plugin = install_mcp("own-ws", "Own WS", PluginScope::Workspace(own_ws), "");
     let other_ws = core.save_workspace("Other".into(), None).unwrap();
-    install_mcp(
+    let ws_only_plugin = install_mcp(
         "ws-only",
         "WS Only",
         PluginScope::Workspace(other_ws.clone()),
@@ -1106,6 +1106,10 @@ fn plugin_mcp_tools_scope_by_role_and_workspace_and_confirm_writes(cx: &mut Test
         chat_tools.contains(&"notes__delete_item".into()),
         "{chat_tools:?}"
     );
+    wait_until(cx, |_| {
+        plugins::mcp::cached_tools(&core, &own_ws_plugin).is_some()
+    });
+    let chat_tools = list_names(&chat, cx);
     assert!(
         chat_tools.contains(&"own-ws__read_item".into()),
         "{chat_tools:?}"
@@ -1126,6 +1130,10 @@ fn plugin_mcp_tools_scope_by_role_and_workspace_and_confirm_writes(cx: &mut Test
         )
     });
     wait_until(cx, |cx| other_chat.read(cx).state == State::Idle);
+    let _ = list_names(&other_chat, cx);
+    wait_until(cx, |_| {
+        plugins::mcp::cached_tools(&core, &ws_only_plugin).is_some()
+    });
     let other_tools = list_names(&other_chat, cx);
     assert!(
         other_tools.contains(&"notes__read_item".into()),
@@ -1874,7 +1882,7 @@ fn stopping_a_session_cancels_a_plugin_mcp_call_and_keeps_the_server_running(
         p
     };
     let p = install("stop", "Stop");
-    let _ = install("fresh", "Fresh");
+    let fresh = install("fresh", "Fresh");
     let log = plugins::mcp::log_path(&core, &p.scope, &p.manifest.id);
 
     let chat = open(&f, Kind::Chat, cx);
@@ -1903,9 +1911,11 @@ fn stopping_a_session_cancels_a_plugin_mcp_call_and_keeps_the_server_running(
             .unwrap_or(false)
     });
 
-    // While still idle after Stop, uncached plugins must still list normally.
+    // While still idle after Stop, uncached plugins warm in the background and list normally.
     let tools = chat.read_with(cx, |s, _| s.spec.tools.clone().unwrap());
-    let listed = tools(json!({"jsonrpc": "2.0", "id": 10, "method": "tools/list"}));
+    let _ = tools(json!({"jsonrpc": "2.0", "id": 10, "method": "tools/list"}));
+    wait_until(cx, |_| plugins::mcp::cached_tools(&core, &fresh).is_some());
+    let listed = tools(json!({"jsonrpc": "2.0", "id": 11, "method": "tools/list"}));
     let names: Vec<&str> = listed["result"]["tools"]
         .as_array()
         .unwrap()
@@ -1959,4 +1969,177 @@ fn deleting_a_live_busy_session_stops_it_first_and_deletes_cleanly(cx: &mut Test
             .iter()
             .all(|p| p.id != id)
     );
+}
+
+#[gpui::test]
+fn slow_plugin_server_does_not_block_tools_list_and_notifies_when_ready(cx: &mut TestAppContext) {
+    use std::sync::mpsc;
+
+    use detached_core::plugins::{self, Scope as PluginScope};
+
+    let f = boot(cx, &[]);
+    let core = cx.read(|cx| crate::core(cx).clone());
+    let bin = f.dir.path().join("mcp-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::copy(
+        detached_core::testutil::fake_mcp(),
+        bin.join(format!("fake-mcp{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
+    {
+        let mut env = core.env.write().unwrap();
+        let old = env.path.clone();
+        env.path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&old)))
+            .unwrap()
+            .into_string()
+            .unwrap();
+    }
+
+    let gate = f.dir.path().join("list.gate");
+    let src = f.dir.path().join("plugin-slow");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(
+        src.join("plugin.toml"),
+        format!(
+            "detached = 2\nid = \"slow\"\nname = \"Slow\"\n\
+             [mcp]\nrun = [\"fake-mcp\", \"--list-gate={}\"]\n",
+            gate.display().to_string().replace('\\', "\\\\")
+        ),
+    )
+    .unwrap();
+    let p = plugins::install(&core, &src, &PluginScope::Global).unwrap();
+    plugins::set_on(&core, &p, true).unwrap();
+    plugins::accept(&core, &p).unwrap();
+    let log = plugins::mcp::log_path(&core, &p.scope, &p.manifest.id);
+
+    let chat = open(&f, Kind::Chat, cx);
+    let tools = chat.read_with(cx, |s, _| s.spec.tools.clone().unwrap());
+    let (tx, rx) = mpsc::channel();
+    let _sub = detached_core::host::subscribe(&tools, move |note| {
+        let _ = tx.send(note);
+    })
+    .expect("host notification subscription");
+
+    // First tools/list returns built-in tools immediately without waiting on the gated server.
+    let first = tools(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+    let first_names: Vec<&str> = first["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert_eq!(first_names, ["detached_read", "detached_act"]);
+
+    // Wait until the background warmup has reached the gated tools/list on fake-mcp.
+    wait_until(cx, |_| {
+        std::fs::read_to_string(&log)
+            .map(|s| s.contains("fake_mcp list-waiting"))
+            .unwrap_or(false)
+    });
+
+    // Stopping a running turn must not cancel session-lifetime warmup.
+    chat.update(cx, |s, cx| s.prompt("stall".into(), cx));
+    wait_until(cx, |cx| chat.read(cx).state == State::Running);
+    chat.update(cx, |s, cx| s.cancel(cx));
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+
+    // Release the gate; host emits notifications/tools/list_changed and subsequent tools/list has the plugin's tools.
+    std::fs::write(&gate, "go").unwrap();
+    let note = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    assert_eq!(note["method"], "notifications/tools/list_changed");
+
+    let second = tools(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
+    let second_names: Vec<&str> = second["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(second_names.contains(&"detached_read"), "{second_names:?}");
+    assert!(second_names.contains(&"detached_act"), "{second_names:?}");
+    assert!(
+        second_names.contains(&"slow__read_item"),
+        "{second_names:?}"
+    );
+    assert!(
+        second_names.contains(&"slow__write_item"),
+        "{second_names:?}"
+    );
+    core.stop_plugin_mcp();
+}
+
+#[gpui::test]
+fn failing_plugin_server_raises_one_activity_notice(cx: &mut TestAppContext) {
+    use detached_core::plugins::{self, Scope as PluginScope};
+
+    let f = boot(cx, &[]);
+    let core = cx.read(|cx| crate::core(cx).clone());
+    let bin = f.dir.path().join("mcp-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::copy(
+        detached_core::testutil::fake_mcp(),
+        bin.join(format!("fake-mcp{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
+    {
+        let mut env = core.env.write().unwrap();
+        let old = env.path.clone();
+        env.path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&old)))
+            .unwrap()
+            .into_string()
+            .unwrap();
+    }
+
+    let src = f.dir.path().join("plugin-broken");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(
+        src.join("plugin.toml"),
+        "detached = 2\nid = \"broken\"\nname = \"Broken Plugin\"\n\
+         [mcp]\nrun = [\"fake-mcp\", \"--reject-init\"]\n",
+    )
+    .unwrap();
+    let p = plugins::install(&core, &src, &PluginScope::Global).unwrap();
+    plugins::set_on(&core, &p, true).unwrap();
+    plugins::accept(&core, &p).unwrap();
+
+    let chat = open(&f, Kind::Chat, cx);
+    let tools = chat.read_with(cx, |s, _| s.spec.tools.clone().unwrap());
+
+    // First tools/list answers with built-in tools and warms Broken Plugin in the background.
+    let first = tools(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+    let names: Vec<&str> = first["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert_eq!(names, ["detached_read", "detached_act"]);
+
+    // Activity receives one notice with the plugin's name and error.
+    let matches_broken = |cx: &App| {
+        crate::activity::Activity::global(cx)
+            .read(cx)
+            .notices
+            .iter()
+            .filter(|n| {
+                n.title.contains("Broken Plugin")
+                    && n.body
+                        .as_deref()
+                        .is_some_and(|b| b.contains("initialize is not supported"))
+            })
+            .count()
+    };
+    wait_until(cx, |cx| matches_broken(cx) == 1);
+
+    // Repeating tools/list must not raise a second notice for the same failing plugin.
+    let _ = tools(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
+    let log = plugins::mcp::log_path(&core, &p.scope, &p.manifest.id);
+    wait_until(cx, |_| {
+        std::fs::read_to_string(&log)
+            .map(|s| s.matches("mcp start error").count() >= 2)
+            .unwrap_or(false)
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.read(matches_broken), 1);
+    core.stop_plugin_mcp();
 }

@@ -8,7 +8,9 @@ mod schema;
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use serde_json::{Value, json};
 
@@ -54,7 +56,104 @@ pub trait PluginHost: Send + Sync + 'static {
     fn list_cached(&self) -> Vec<PluginTool> {
         self.list()
     }
+    /// Starts uncached plugin servers in the background, calling `on_change` when new tools load.
+    fn warm(&self, _on_change: Arc<dyn Fn() + Send + Sync>) {}
     fn call(&self, prefix: &str, tool: &str, arguments: Value) -> Result<Value, String>;
+}
+
+type Listener = Arc<dyn Fn(Value) + Send + Sync>;
+
+#[derive(Default)]
+struct NotifierState {
+    next: u64,
+    listeners: Vec<(u64, Listener)>,
+}
+
+#[derive(Default)]
+struct Notifier {
+    state: Mutex<NotifierState>,
+}
+
+impl Notifier {
+    fn subscribe(self: &Arc<Self>, listener: Listener) -> Subscription {
+        let mut s = self.state.lock().unwrap();
+        let id = s.next;
+        s.next += 1;
+        s.listeners.push((id, listener));
+        Subscription {
+            notifier: self.clone(),
+            id,
+        }
+    }
+
+    fn unsubscribe(&self, id: u64) {
+        self.state
+            .lock()
+            .unwrap()
+            .listeners
+            .retain(|(i, _)| *i != id);
+    }
+
+    fn list_changed(&self) {
+        let listeners: Vec<Listener> = self
+            .state
+            .lock()
+            .unwrap()
+            .listeners
+            .iter()
+            .map(|(_, f)| f.clone())
+            .collect();
+        let note = json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"});
+        for f in listeners {
+            f(note.clone());
+        }
+    }
+}
+
+/// Drops the subscription to `detached-host` server notifications.
+pub struct Subscription {
+    notifier: Arc<Notifier>,
+    id: u64,
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        self.notifier.unsubscribe(self.id);
+    }
+}
+
+struct Registered {
+    token: u64,
+    notifier: Arc<Notifier>,
+}
+
+static NOTIFIERS: LazyLock<Mutex<HashMap<usize, Registered>>> = LazyLock::new(Default::default);
+static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+struct RegistryGuard {
+    addr: Arc<OnceLock<usize>>,
+    token: u64,
+}
+
+impl Drop for RegistryGuard {
+    fn drop(&mut self) {
+        if let Some(&addr) = self.addr.get() {
+            let mut map = NOTIFIERS.lock().unwrap();
+            if map.get(&addr).is_some_and(|e| e.token == self.token) {
+                map.remove(&addr);
+            }
+        }
+    }
+}
+
+/// Subscribes to server-initiated MCP notifications (such as `notifications/tools/list_changed`).
+pub fn subscribe(
+    tools: &Tools,
+    listener: impl Fn(Value) + Send + Sync + 'static,
+) -> Option<Subscription> {
+    let addr = Arc::as_ptr(tools) as *const () as usize;
+    let notifier = NOTIFIERS.lock().unwrap().get(&addr)?.notifier.clone();
+    Some(notifier.subscribe(Arc::new(listener)))
 }
 
 /// The server: `answer` takes each tool call, and its error goes back to the agent as the call's.
@@ -76,35 +175,21 @@ pub fn server_with(
 ) -> Tools {
     let step = role == Role::Step;
     let allow_plugins = role != Role::Participant;
-    Arc::new(move |m: Value| {
+    let has_plugins = allow_plugins && plugins.is_some();
+    let notifier = has_plugins.then(|| Arc::new(Notifier::default()));
+    let addr = Arc::new(OnceLock::new());
+    let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
+    let guard = has_plugins.then(|| RegistryGuard {
+        addr: addr.clone(),
+        token,
+    });
+    let notify = notifier.clone();
+    let srv: Tools = Arc::new(move |m: Value| {
+        let _keep = &guard;
         let p = &m["params"];
         let result = match m["method"].as_str().unwrap_or_default() {
-            "initialize" => {
-                let caps = if step {
-                    json!({"tools": {}})
-                } else {
-                    json!({"tools": {}, "prompts": {}})
-                };
-                json!({"protocolVersion": p["protocolVersion"],
-                    "capabilities": caps,
-                    "serverInfo": {"name": "detached-host", "version": env!("CARGO_PKG_VERSION")}})
-            }
-            "tools/list" => {
-                let mut listed = tools(role);
-                if allow_plugins
-                    && let Some(plugins) = &plugins
-                    && let Some(arr) = listed["tools"].as_array_mut()
-                {
-                    let (direct, brokered) = partition(plugins.list());
-                    for pt in direct {
-                        arr.push(direct_tool(&pt));
-                    }
-                    if !brokered.is_empty() {
-                        arr.push(broker_tool(&brokered));
-                    }
-                }
-                listed
-            }
+            "initialize" => init_result(step, has_plugins, p),
+            "tools/list" => list_result(role, allow_plugins, plugins.as_deref(), notify.as_ref()),
             "prompts/list" if !step => match prompts_list(&answer) {
                 Ok(v) => v,
                 Err((code, message)) => {
@@ -134,41 +219,7 @@ pub fn server_with(
                 {
                     call_plugin(plugins.as_ref(), prefix, tool_name, args)
                 } else {
-                    let call = match name {
-                        READ if !step => args["query"]
-                            .as_str()
-                            .map(|q| Call::Read(q.into()))
-                            .ok_or_else(|| "detached_read takes a `query` string".to_string()),
-                        ACT => serde_json::from_value(args.clone())
-                            .map(Call::Act)
-                            .map_err(|e| format!("detached_act: {e}")),
-                        _ => Err(format!("No tool {name}")),
-                    };
-                    let (text, error) = match call.and_then(|call| {
-                        if step && !matches!(call, Call::Act(Act::Proc(_) | Act::ReportStep(_))) {
-                            return Err("A plan step can only call proc or report_step.".into());
-                        }
-                        if matches!(role, Role::Participant | Role::Worker)
-                            && matches!(
-                                call,
-                                Call::Act(Act::Jira(_) | Act::Tracker(_) | Act::Forge(_))
-                            )
-                        {
-                            return Err(format!(
-                                "This session cannot {}.",
-                                match call {
-                                    Call::Act(a) => a.name(),
-                                    _ => "act",
-                                }
-                            ));
-                        }
-                        answer(call)
-                    }) {
-                        Ok(Value::String(s)) => (s, false),
-                        Ok(v) => (v.to_string(), false),
-                        Err(e) => (e, true),
-                    };
-                    json!({"content": [{"type": "text", "text": text}], "isError": error})
+                    call_builtin(role, step, name, args, &answer)
                 }
             }
             _ if m.get("id").is_none() => json!({}),
@@ -180,7 +231,104 @@ pub fn server_with(
         };
         let id = m.get("id").cloned().unwrap_or(json!(0));
         json!({"jsonrpc": "2.0", "id": id, "result": result})
+    });
+    if let Some(notifier) = notifier {
+        let ptr = Arc::as_ptr(&srv) as *const () as usize;
+        let _ = addr.set(ptr);
+        NOTIFIERS
+            .lock()
+            .unwrap()
+            .insert(ptr, Registered { token, notifier });
+    }
+    srv
+}
+
+fn init_result(step: bool, list_changed: bool, params: &Value) -> Value {
+    let tools_cap = if list_changed {
+        json!({"listChanged": true})
+    } else {
+        json!({})
+    };
+    let caps = if step {
+        json!({"tools": tools_cap})
+    } else {
+        json!({"tools": tools_cap, "prompts": {}})
+    };
+    json!({
+        "protocolVersion": params["protocolVersion"],
+        "capabilities": caps,
+        "serverInfo": {"name": "detached-host", "version": env!("CARGO_PKG_VERSION")},
     })
+}
+
+fn list_result(
+    role: Role,
+    allow_plugins: bool,
+    plugins: Option<&dyn PluginHost>,
+    notifier: Option<&Arc<Notifier>>,
+) -> Value {
+    let mut listed = tools(role);
+    if allow_plugins
+        && let Some(plugins) = plugins
+        && let Some(arr) = listed["tools"].as_array_mut()
+    {
+        let (direct, brokered) = partition(plugins.list_cached());
+        for pt in direct {
+            arr.push(direct_tool(&pt));
+        }
+        if !brokered.is_empty() {
+            arr.push(broker_tool(&brokered));
+        }
+        if let Some(notifier) = notifier {
+            let notifier = notifier.clone();
+            plugins.warm(Arc::new(move || notifier.list_changed()));
+        }
+    }
+    listed
+}
+
+fn call_builtin(
+    role: Role,
+    step: bool,
+    name: &str,
+    args: &Value,
+    answer: &impl Fn(Call) -> Result<Value, String>,
+) -> Value {
+    let call = match name {
+        READ if !step => args["query"]
+            .as_str()
+            .map(|q| Call::Read(q.into()))
+            .ok_or_else(|| "detached_read takes a `query` string".to_string()),
+        ACT => serde_json::from_value(args.clone())
+            .map(Call::Act)
+            .map_err(|e| format!("detached_act: {e}")),
+        _ => Err(format!("No tool {name}")),
+    };
+    let (text, error) = match call.and_then(|call| {
+        if step && !matches!(call, Call::Act(Act::Proc(_) | Act::ReportStep(_))) {
+            return Err("A plan step can only call proc or report_step.".into());
+        }
+        if matches!(role, Role::Participant | Role::Worker)
+            && matches!(
+                call,
+                Call::Act(Act::Jira(_) | Act::Tracker(_) | Act::Forge(_))
+            )
+        {
+            return Err(format!(
+                "This session cannot {}.",
+                match call {
+                    Call::Act(a) => a.name(),
+                    _ => "act",
+                }
+            ));
+        }
+        answer(call)
+    }) {
+        Ok(Value::String(s)) => (s, false),
+        Ok(v) => (v.to_string(), false),
+        Err(e) => (e, true),
+    };
+    json!({"content": [{"type": "text", "text": text}], "isError": error})
 }
 
 fn skills_array(out: &Value) -> Result<Option<&[Value]>, (i32, String)> {

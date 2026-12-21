@@ -1403,3 +1403,107 @@ fn wsl_paths_translate_via_wslpath_without_assuming_mnt() {
     assert!(wsl::mounted_with(&spec, win, |_, _| Ok("\n".into())).is_err());
     assert!(wsl::mounted_with(&spec, win, |_, _| Err(Error::Other("boom".into()))).is_err());
 }
+
+#[test]
+fn list_changed_sends_mcp_reconnect_after_initialize_and_tools_list_response() {
+    use crate::host::{PluginHost, PluginTool, Role};
+
+    struct HookPlugins {
+        warm_cb: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+        fire_sync: AtomicBool,
+    }
+
+    impl PluginHost for HookPlugins {
+        fn list(&self) -> Vec<PluginTool> {
+            vec![]
+        }
+
+        fn list_cached(&self) -> Vec<PluginTool> {
+            vec![]
+        }
+
+        fn warm(&self, on_change: Arc<dyn Fn() + Send + Sync>) {
+            if self.fire_sync.load(Ordering::SeqCst) {
+                on_change();
+                on_change();
+            }
+            *self.warm_cb.lock().unwrap() = Some(on_change);
+        }
+
+        fn call(
+            &self,
+            _prefix: &str,
+            _tool: &str,
+            _args: Value,
+        ) -> std::result::Result<Value, String> {
+            Ok(json!({"content": [], "isError": false}))
+        }
+    }
+
+    let run = boot();
+    let config = run.sb.dir.path().join("claude-config");
+    let log = config.join("fake.log");
+    std::fs::write(config.join("fake.json"), r#"{"init_wait":"go"}"#).unwrap();
+
+    let plugins = Arc::new(HookPlugins {
+        warm_cb: Mutex::new(None),
+        fire_sync: AtomicBool::new(false),
+    });
+    let srv = crate::host::server_with(Role::Chat, Some(plugins.clone()), |_| Ok(Value::Null));
+    let _ = srv(json!({"id": 0, "method": "tools/list"}));
+    let notify = plugins.warm_cb.lock().unwrap().take().unwrap();
+
+    let mut spec = chat(&run);
+    spec.model = Some("opus".into());
+    spec.tools = Some(srv);
+
+    let read_log = || std::fs::read_to_string(&log).unwrap_or_default();
+    let s = thread::scope(|scope| {
+        let opening = scope.spawn(|| open(&run, &spec));
+        crate::testutil::eventually("initialize in flight", || {
+            read_log().lines().any(|l| l == "initialize")
+        });
+        // Two notifications while initialize is still in flight coalesce until open completes.
+        notify();
+        notify();
+        std::fs::write(config.join("go"), "").unwrap();
+        opening.join().unwrap().unwrap()
+    });
+
+    let want = format!("mcp_reconnect:{SERVER}:model=opus");
+    crate::testutil::eventually("post-init mcp_reconnect", || {
+        read_log().lines().any(|l| l == want)
+    });
+    let lines: Vec<String> = read_log().lines().map(String::from).collect();
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|l| l.starts_with("mcp_reconnect:"))
+            .count(),
+        1,
+        "{lines:?}"
+    );
+    assert!(lines.contains(&want), "{lines:?}");
+
+    // Notifications emitted synchronously inside tools/list wait until after mcp_response is queued.
+    plugins.fire_sync.store(true, Ordering::SeqCst);
+    let _ = turn(&s, "mcp");
+    crate::testutil::eventually("post-list mcp_reconnect", || {
+        read_log().lines().filter(|l| *l == want).count() == 2
+    });
+    let lines: Vec<String> = read_log().lines().map(String::from).collect();
+    let resp_pos = lines.iter().position(|l| l == "mcp_response").unwrap();
+    let second_pos = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| (l == &want).then_some(i))
+        .nth(1)
+        .unwrap();
+    assert!(resp_pos < second_pos, "{lines:?}");
+
+    // An async notification while idle triggers another reconnect.
+    notify();
+    crate::testutil::eventually("idle mcp_reconnect", || {
+        read_log().lines().filter(|l| *l == want).count() == 3
+    });
+}
