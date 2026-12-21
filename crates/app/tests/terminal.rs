@@ -1302,6 +1302,15 @@ fn a_local_hosted_terminal_shows_memory_and_pauses_when_hidden(cx: &mut TestAppC
             gpui_kit::SharedString::from(format!("doc.terminal.{id}")),
         )
     });
+    #[cfg(unix)]
+    let broker_pid = cx.update(|_, cx| {
+        let pty_id = term.read(cx).pty_id().expect("durable PTY id");
+        kernel::pty::Ptys::get(cx)
+            .broker_pid(pty_id)
+            .expect("broker pid")
+    });
+    #[cfg(unix)]
+    assert!(detached_core::testutil::alive(broker_pid));
 
     wait_until(cx, |cx| {
         cx.update(|_, cx| {
@@ -1333,6 +1342,10 @@ fn a_local_hosted_terminal_shows_memory_and_pauses_when_hidden(cx: &mut TestAppC
 
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "tab.close"));
     wait_until(cx, |cx| sessions(cx) == 0);
+    #[cfg(unix)]
+    detached_core::testutil::eventually("broker exited", || {
+        !detached_core::testutil::alive(broker_pid)
+    });
 }
 
 #[gpui_kit::test]

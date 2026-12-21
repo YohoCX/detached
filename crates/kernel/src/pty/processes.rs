@@ -21,4 +21,15 @@ impl Ptys {
             .filter(|run| !run.ended.load(Ordering::Acquire))
             .map(|run| run.processes.clone())
     }
+
+    #[cfg(all(unix, any(test, feature = "testutil")))]
+    pub fn broker_pid(&self, id: Id) -> Option<u32> {
+        let broker = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .broker
+            .clone()?;
+        broker.metadata(id)?.broker_pid
+    }
 }

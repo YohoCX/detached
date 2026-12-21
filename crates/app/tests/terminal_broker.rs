@@ -1,16 +1,35 @@
 #![cfg(unix)]
 
 use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use detached_core::testutil::{alive, eventually};
 use kernel::pty::{Change, Control, Event};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::json;
 
 const LIMIT: Duration = Duration::from_secs(8);
+
+fn broker_info_pid(runtime: &Path) -> u32 {
+    for root in std::fs::read_dir(runtime).unwrap().flatten() {
+        for entry in std::fs::read_dir(root.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let info = entry.path().join("info.json");
+            if let Ok(bytes) = std::fs::read(&info) {
+                let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                return value["pid"].as_u64().unwrap() as u32;
+            }
+        }
+    }
+    panic!("broker info.json not found in {}", runtime.display());
+}
 
 fn send(stream: &mut impl Write, value: &impl Serialize) {
     let bytes = serde_json::to_vec(value).unwrap();
@@ -122,6 +141,8 @@ fn a_hosted_shell_survives_its_owner_crash_and_can_be_closed() {
     );
     let info = startup.recv_timeout(LIMIT).unwrap().unwrap();
     let pid = info["pid"].as_u64().unwrap();
+    let broker_pid = info["broker_pid"].as_u64().unwrap() as u32;
+    assert!(alive(broker_pid));
     input.write_all(&[1]).unwrap();
     drop(input);
     let broker = Broker(directory.path().join("io"));
@@ -141,6 +162,9 @@ fn a_hosted_shell_survives_its_owner_crash_and_can_be_closed() {
     send(&mut close, &json!("Close"));
     assert_eq!(recv::<Result<(), String>>(&mut close), Ok(()));
     while !matches!(recv(&mut reattached), Event::Exited) {}
+    drop(reattached);
+    eventually("broker exited", || !alive(broker_pid));
+    eventually("shell exited", || !alive(pid as u32));
 }
 
 #[gpui_kit::test]
@@ -184,6 +208,8 @@ fn a_local_terminal_reattaches_through_a_new_owner_registry(cx: &mut gpui_kit::T
         outcome => panic!("Cannot open local terminal: {outcome:?}"),
     };
     let restored = Id::from_durable_id(pty.id.as_u64()).unwrap();
+    let broker_pid = first.read(|cx| Ptys::get(cx).broker_pid(restored).unwrap());
+    assert!(alive(broker_pid));
     let second = cx.new_app();
     second.update(|cx| {
         configure(cx);
@@ -207,6 +233,8 @@ fn a_local_terminal_reattaches_through_a_new_owner_registry(cx: &mut gpui_kit::T
     ));
     assert!(second.read(|cx| Ptys::get(cx).processes(restored).is_none()));
     while !matches!(executor.block_test(link.recv()).unwrap(), Event::Exited) {}
+    drop(link);
+    eventually("broker exited", || !alive(broker_pid));
 }
 
 #[gpui_kit::test]
@@ -358,4 +386,153 @@ fn a_newer_app_talks_to_an_older_broker_wire_format(cx: &mut gpui_kit::TestAppCo
         Event::Exited
     ));
     server.join().unwrap();
+}
+
+#[gpui_kit::test]
+fn a_broker_exits_when_its_socket_directory_is_removed(cx: &mut gpui_kit::TestAppContext) {
+    use std::sync::Arc;
+
+    use detached_core::git::testutil::Sandbox;
+    use kernel::calls::{Scope, WriteOutcome};
+    use kernel::pty::Ptys;
+    use kernel::workspace::Workspace;
+
+    let runtime = tempfile::Builder::new()
+        .prefix("dt-rm-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let sandbox = Sandbox::new();
+    let cwd = sandbox.dir.path().to_owned();
+    let core = Arc::new(sandbox.state);
+    let app = cx.new_app();
+    let workspace = app.update(|cx| {
+        kernel::init(core.clone(), cx);
+        Ptys::get(cx)
+            .configure_broker(
+                runtime.path().into(),
+                core.config_dir.clone(),
+                env!("CARGO_BIN_EXE_detached").into(),
+                false,
+            )
+            .unwrap();
+        Workspace::get(cx).local_id().workspace.clone()
+    });
+    let scope = Scope::local(workspace);
+    cx.executor().allow_parking();
+    let executor = cx.foreground_executor().clone();
+    let opened = app.read(|cx| scope.open_pty(cx, cwd));
+    let pty = match executor.block_test(opened) {
+        WriteOutcome::Confirmed(pty) => pty,
+        outcome => panic!("Cannot open local terminal: {outcome:?}"),
+    };
+    let broker_pid = app.read(|cx| Ptys::get(cx).broker_pid(pty.id).unwrap());
+    let shell_pid = broker_info_pid(runtime.path());
+    assert!(alive(broker_pid));
+    assert!(alive(shell_pid));
+
+    let attached = app.read(|cx| scope.attach_pty(cx, &pty, 0));
+    let mut link = executor.block_test(attached).unwrap();
+    while !matches!(
+        executor.block_test(link.recv()).unwrap(),
+        Event::Leader(true)
+    ) {}
+
+    drop(runtime);
+    while !matches!(executor.block_test(link.recv()).unwrap(), Event::Exited) {}
+    drop(link);
+    eventually("broker exited", || !alive(broker_pid));
+    eventually("shell exited", || !alive(shell_pid));
+}
+
+#[gpui_kit::test]
+fn a_broker_does_not_inherit_extra_file_descriptors(cx: &mut gpui_kit::TestAppContext) {
+    use std::ffi::c_int;
+    use std::sync::Arc;
+
+    use detached_core::git::testutil::Sandbox;
+    use kernel::calls::{Scope, WriteOutcome};
+    use kernel::pty::Ptys;
+    use kernel::workspace::Workspace;
+
+    unsafe extern "C" {
+        fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+    }
+    const F_SETFD: c_int = 2;
+
+    let runtime = tempfile::Builder::new()
+        .prefix("dt-fd-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let lock_path = runtime.path().join("caller.lock");
+    let lock_file = std::fs::File::create(&lock_path).unwrap();
+    assert_eq!(unsafe { fcntl(lock_file.as_raw_fd(), F_SETFD, 0) }, 0);
+
+    let sandbox = Sandbox::new();
+    let cwd = sandbox.dir.path().to_owned();
+    let core = Arc::new(sandbox.state);
+    let app = cx.new_app();
+    let workspace = app.update(|cx| {
+        kernel::init(core.clone(), cx);
+        Ptys::get(cx)
+            .configure_broker(
+                runtime.path().into(),
+                core.config_dir.clone(),
+                env!("CARGO_BIN_EXE_detached").into(),
+                false,
+            )
+            .unwrap();
+        Workspace::get(cx).local_id().workspace.clone()
+    });
+    let scope = Scope::local(workspace);
+    cx.executor().allow_parking();
+    let executor = cx.foreground_executor().clone();
+    let opened = app.read(|cx| scope.open_pty(cx, cwd));
+    let pty = match executor.block_test(opened) {
+        WriteOutcome::Confirmed(pty) => pty,
+        outcome => panic!("Cannot open local terminal: {outcome:?}"),
+    };
+    let broker_pid = app.read(|cx| Ptys::get(cx).broker_pid(pty.id).unwrap());
+    assert!(alive(broker_pid));
+    drop(lock_file);
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let lock_meta = std::fs::metadata(&lock_path).unwrap();
+        let lock_id = (lock_meta.dev(), lock_meta.ino());
+        for entry in std::fs::read_dir(format!("/proc/{broker_pid}/fd"))
+            .unwrap()
+            .flatten()
+        {
+            if let Ok(meta) = std::fs::metadata(entry.path()) {
+                assert_ne!(
+                    (meta.dev(), meta.ino()),
+                    lock_id,
+                    "broker inherited caller fd {:?}",
+                    entry.path()
+                );
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("/usr/sbin/lsof")
+            .args(["-p", &broker_pid.to_string(), "-Fn"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let open_paths = String::from_utf8_lossy(&out.stdout);
+        let needle = lock_path.file_name().unwrap().to_str().unwrap();
+        assert!(
+            !open_paths.contains(needle),
+            "broker inherited caller fd {needle}: {open_paths}"
+        );
+    }
+
+    let closed = app.read(|cx| scope.close_pty(cx, &pty));
+    assert!(matches!(
+        executor.block_test(closed),
+        WriteOutcome::Confirmed(())
+    ));
+    eventually("broker exited", || !alive(broker_pid));
 }

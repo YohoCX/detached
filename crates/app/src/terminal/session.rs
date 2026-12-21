@@ -79,7 +79,7 @@ pub struct Session {
     window: Option<AnyWindowHandle>,
     _focus_subscriptions: Option<[Subscription; 3]>,
     visible: bool,
-    ended: bool,
+    pub(super) ended: bool,
     focused: bool,
     frame_pending: Option<WindowId>,
     /// A left press started a selection.
@@ -89,7 +89,8 @@ pub struct Session {
     pub(super) links: Vec<super::links::TerminalLink>,
     pub(super) hovered_link: Option<super::links::TerminalLink>,
     pub(super) pressed_link: Option<super::links::TerminalLink>,
-    _tasks: [Task<()>; 2],
+    _events: Task<()>,
+    _lifecycle: Task<()>,
     _memory: Option<Task<()>>,
 }
 
@@ -309,7 +310,8 @@ impl Session {
             links: Vec::new(),
             hovered_link: None,
             pressed_link: None,
-            _tasks: [events(s.rx, cx), lifecycle],
+            _events: events(s.rx, cx),
+            _lifecycle: lifecycle,
             _memory: memory,
         }
     }
@@ -359,11 +361,24 @@ impl Session {
         self.ended = true;
         self._memory = None;
         self.memory = None;
+        // Stop the follower so the attach lease drops before the broker exits.
+        self._lifecycle = Task::ready(());
         if let Some(id) = self.durable_doc {
             super::font::forget_durable(id, cx);
         }
         if let Some((scope, pty)) = self.host_target.take() {
-            scope.close_pty(cx, &pty).detach();
+            if scope.id().is_local() {
+                if let Some(ptys) = cx.try_global::<Ptys>().cloned() {
+                    let workspace = scope.id().workspace.clone();
+                    let id = pty.id;
+                    blocking::run(cx, move || {
+                        let _ = ptys.close(&workspace, id);
+                    })
+                    .detach();
+                }
+            } else {
+                scope.close_pty(cx, &pty).detach();
+            }
         }
     }
 
