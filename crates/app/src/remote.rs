@@ -1,3 +1,4 @@
+mod nat;
 pub mod pair;
 pub mod ports;
 pub mod setup;
@@ -1411,11 +1412,11 @@ fn endpoint(serve: bool, cx: &App) -> Task<Result<Link>> {
             if let Some(link) = &*link {
                 return Ok(link.clone());
             }
-            let (key, relays) = cx
+            let (key, relays, saved_nat) = cx
                 .update(|cx| {
                     blocking::run(cx, move || {
                         if serve {
-                            return Ok((host_key(&state.data_dir)?, no_relays()));
+                            return Ok((host_key(&state.data_dir)?, no_relays(), BTreeMap::new()));
                         }
                         let slot = format!("remote-endpoint:{}", state.data_dir.display());
                         let key = match state.tokens.get(&slot)? {
@@ -1426,10 +1427,9 @@ fn endpoint(serve: bool, cx: &App) -> Task<Result<Link>> {
                                 key
                             }
                         };
-                        let relays = detached_core::api::get_settings(&state)
-                            .block::<Relays>(RELAY_BLOCK)
-                            .unwrap_or_default();
-                        Ok::<_, Error>((key, relays))
+                        let settings = state.get_settings();
+                        let relays = settings.block::<Relays>(RELAY_BLOCK).unwrap_or_default();
+                        Ok::<_, Error>((key, relays, nat::load(&state)))
                     })
                 })
                 .await?;
@@ -1468,8 +1468,8 @@ fn endpoint(serve: bool, cx: &App) -> Task<Result<Link>> {
                 });
             }
             if !serve {
-                let id = started.id().to_string();
-                cx.update(|cx| set_client_id(id, cx));
+                cx.update(|cx| nat::attach(&started, saved_nat, cx));
+                cx.update(|cx| set_client_id(started.id().to_string(), cx));
             }
             *link = Some(started.clone());
             Ok(started)
