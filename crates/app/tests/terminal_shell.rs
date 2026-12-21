@@ -148,9 +148,10 @@ fn zsh_shell_integration_loads_user_files_tracks_cwd_and_running(cx: &mut TestAp
         cx,
         "zsh",
         |home| {
+            // Ubuntu's global zshrc runs compinit, which stops on a prompt over insecure dirs.
             fs::write(
                 home.join(".zshenv"),
-                "echo \"zshenv:${DETACHED_USER_ZDOTDIR-unset}\" >> \"$HOME/loaded\"\n",
+                "skip_global_compinit=1\necho \"zshenv:${DETACHED_USER_ZDOTDIR-unset}\" >> \"$HOME/loaded\"\n",
             )
             .unwrap();
             fs::write(

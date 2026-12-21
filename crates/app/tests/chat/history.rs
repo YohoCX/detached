@@ -775,12 +775,16 @@ fn group_after_restart(cx: &mut VisualTestContext, i: usize) -> Option<bool> {
     settle(cx);
     cx.update_window(w, |_, w, cx| w.click("tab.chats", cx))
         .unwrap();
-    settle(cx);
-    cx.update_window(w, |_, w, cx| {
-        w.render_frame(cx);
-        w.try_find(("chats.group", i)).and_then(|e| e.expanded())
-    })
-    .unwrap()
+    let open = move |cx: &mut VisualTestContext| {
+        cx.update_window(w, |_, w, cx| {
+            w.render_frame(cx);
+            w.try_find(("chats.group", i)).and_then(|e| e.expanded())
+        })
+        .unwrap()
+    };
+    // The chats load after the tab opens, late on a busy runner.
+    wait_until(cx, |cx| open(cx).is_some());
+    open(cx)
 }
 
 #[gpui_kit::test]
