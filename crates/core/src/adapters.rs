@@ -8,11 +8,10 @@ use std::fs::{self, File};
 use std::io::{Seek, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::{DateTime, Days, NaiveDate};
 pub use semver::Version;
 use serde::{Deserialize, Serialize};
+use time::{Date, Duration};
 
 use crate::backend;
 use crate::env::{Env, which};
@@ -160,7 +159,8 @@ pub struct CliRule {
 pub struct Entry {
     pub name: String,
     pub version: Version,
-    pub published: NaiveDate,
+    #[serde(with = "crate::utc::ymd_serde")]
+    pub published: Date,
     pub min_app: Version,
     #[serde(default)]
     pub max_app: Option<Version>,
@@ -202,16 +202,13 @@ impl Catalog {
 
     /// What a check installs on its own for an installed adapter: the newest entry out of its
     /// cool-down, when it is newer than both kept versions, so a rollback is not undone.
-    pub fn auto(
-        &self,
-        name: &str,
-        app: &Version,
-        kept: &Installed,
-        today: NaiveDate,
-    ) -> Option<&Entry> {
+    pub fn auto(&self, name: &str, app: &Version, kept: &Installed, today: Date) -> Option<&Entry> {
         kept.current.as_ref()?;
-        let settled = (self.entries(name, app).into_iter())
-            .find(|e| e.published + Days::new(COOL_DOWN) <= today)?;
+        let settled = (self.entries(name, app).into_iter()).find(|e| {
+            e.published
+                .checked_add(Duration::days(COOL_DOWN as i64))
+                .is_some_and(|d| d <= today)
+        })?;
         let newer = |v: &Option<Version>| v.as_ref().is_none_or(|v| settled.version > *v);
         (newer(&kept.current) && newer(&kept.previous)).then_some(settled)
     }
@@ -222,13 +219,8 @@ pub fn app_version() -> Version {
     Version::parse(env!("CARGO_PKG_VERSION")).expect("the crate's version is semver")
 }
 
-pub fn today() -> NaiveDate {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    DateTime::from_timestamp(secs.as_secs() as i64, 0)
-        .unwrap_or_default()
-        .date_naive()
+pub fn today() -> Date {
+    crate::utc::today()
 }
 
 /// The key of this machine's build in an entry's artifacts: `macos-aarch64`, `windows-x86_64`,
@@ -596,8 +588,8 @@ mod tests {
         Version::parse(s).unwrap()
     }
 
-    fn day(s: &str) -> NaiveDate {
-        s.parse().unwrap()
+    fn day(s: &str) -> Date {
+        crate::utc::parse_date(s).unwrap()
     }
 
     fn data() -> tempfile::TempDir {

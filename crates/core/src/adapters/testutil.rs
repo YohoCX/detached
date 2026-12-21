@@ -92,7 +92,7 @@ impl Fixture {
         Entry {
             name: name.into(),
             version: version.parse().unwrap(),
-            published: "2026-01-01".parse().unwrap(),
+            published: crate::utc::parse_date("2026-01-01").unwrap(),
             min_app: "0.0.0".parse().unwrap(),
             max_app: None,
             min_cli: None,

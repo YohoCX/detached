@@ -1991,7 +1991,6 @@ name = "detached-core"
 version = "0.10.0"
 dependencies = [
  "blake3",
- "chrono",
  "detached-forge-fake",
  "flate2",
  "grep-matcher",
@@ -2014,6 +2013,7 @@ dependencies = [
  "serde_json",
  "tar",
  "tempfile",
+ "time",
  "toml 1.1.8+spec-1.1.0",
  "ureq",
  "windows-sys 0.61.2",

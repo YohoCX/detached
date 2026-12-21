@@ -2,7 +2,6 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use chrono::DateTime;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
@@ -272,9 +271,8 @@ fn agy_cadence(v: &serde_json::Value) -> Option<String> {
 fn agy_reset(v: &serde_json::Value, read_at: u64) -> Option<u64> {
     for k in ["resetTime", "reset_time", "resetsAt", "resets_at"] {
         if let Some(s) = v.get(k).and_then(serde_json::Value::as_str)
-            && let Ok(dt) = s.parse::<DateTime<chrono::Utc>>()
+            && let Some(ms) = crate::utc::rfc3339_ms(s)
         {
-            let ms = dt.timestamp_millis();
             return (ms > 0).then_some(ms as u64);
         }
         if let Some(n) = v.get(k).and_then(serde_json::Value::as_u64)

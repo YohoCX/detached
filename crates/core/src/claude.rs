@@ -1816,11 +1816,11 @@ fn limits(r: &Value) -> Vec<Limit> {
         if name.is_empty() {
             return None;
         }
-        let resets = w["resets_at"].as_str().and_then(|t| t.parse().ok());
+        let resets = w["resets_at"].as_str().and_then(crate::utc::rfc3339_ms);
         Some(Limit {
             name,
             used: w["utilization"].as_f64()?,
-            resets: resets.map(|t: chrono::DateTime<chrono::Utc>| t.timestamp_millis() as u64),
+            resets: resets.map(|ms| ms as u64),
             read_at,
         })
     };

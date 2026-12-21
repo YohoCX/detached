@@ -613,8 +613,7 @@ pub fn id(mode: &str) -> String {
     static LAST: Mutex<i64> = Mutex::new(0);
     let mut last = LAST.lock().unwrap();
     *last = super::record::now().max(*last + 1);
-    let t = chrono::DateTime::from_timestamp_millis(*last).unwrap_or_default();
-    format!("{mode}-{}", t.format("%Y%m%d-%H%M%S-%3f"))
+    format!("{mode}-{}", crate::utc::format_compact_ms(*last))
 }
 
 /// The task of what `s` asks for: its MR, issue, document, question or branch. `task` never makes a `_`, so

@@ -4,7 +4,7 @@ all-features = true
 
 [advisories]
 ignore = [
-    { id = "RUSTSEC-2026-0543", reason = "TECHDEBT: chrono unmaintained" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is pulled in only by gpui-pre and gpui-kit; Detached crates use time" },
 ]
 
 [licenses]
