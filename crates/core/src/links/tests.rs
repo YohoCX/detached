@@ -18,6 +18,10 @@ fn file(path: &str) -> std::result::Result<LinkTarget, Refusal> {
     Ok(LinkTarget::File(PathBuf::from(path)))
 }
 
+fn file_facts(path: &Path) -> FileFacts {
+    os::canonical(path).map_or_else(|_| FileFacts::default(), |real| facts_of_real(&real))
+}
+
 #[test]
 fn web_and_mail_addresses_require_a_host_or_recipient() {
     for url in [
@@ -57,8 +61,8 @@ fn schemes_outside_the_allowlist_are_refused_by_name() {
         let refusal = check(url).unwrap_err();
         assert_eq!(refusal, Refusal::Scheme(scheme.to_owned()), "{url}");
         assert_eq!(
-            refusal.status_text(),
-            format!("Link not opened: scheme {scheme} is not supported")
+            refusal.reason(),
+            format!("scheme {scheme} is not supported")
         );
     }
     assert_eq!(check(""), Err(Refusal::Empty));

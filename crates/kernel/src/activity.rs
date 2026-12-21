@@ -81,7 +81,7 @@ pub struct Notice {
     pub open: Option<PathBuf>,
     pub reveal: Option<PathBuf>,
     pub action: Option<(String, ToastAction)>,
-    /// Auto-dismiss duration in ms; ignored for `Level::Error` (failures stay until dismissed).
+    /// Auto-dismiss duration in ms; ignored for `Level::Error` and `ToastSignal::Fail` (they stay until dismissed).
     pub duration_ms: Option<u64>,
 }
 
@@ -337,7 +337,7 @@ impl Activity {
         cx.notify();
     }
 
-    /// Adds `n` with a fresh id; info notices go away after 6 s, failures stay until dismissed.
+    /// Adds `n` with a fresh id; info notices go away after 6 s, warnings and failures stay until dismissed.
     pub fn notify(&mut self, n: Notice, cx: &mut Context<Self>) -> u64 {
         self.notify_with_details(n, None, cx)
     }

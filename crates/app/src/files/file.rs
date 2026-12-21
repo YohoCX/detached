@@ -259,6 +259,7 @@ impl FileView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let reveal = std::mem::take(&mut self.reveal);
         let editable = self.editable(cx);
         let unsaved = self.code.read(cx).unsaved();
         self.load_error = content.as_ref().err().cloned();
@@ -278,7 +279,6 @@ impl FileView {
             Ok(Loaded::File(c)) => return self.placeholder(describe(&c), cx),
             Err(_) => return self.placeholder(format!("Could not read {}", self.loc.path), cx),
         };
-        let reveal = std::mem::take(&mut self.reveal);
         let (path, line) = (&self.loc.path, self.loc.line.unwrap_or(1));
         let shown = reveal && crate::dock::can_focus_doc_view(self.viewer, window, cx);
         let restored = self.restored.take();

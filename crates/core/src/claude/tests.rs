@@ -7,7 +7,7 @@ use std::time::Instant;
 use super::*;
 use crate::adapters::testutil::Fixture;
 use crate::adapters::{CLAUDE, CliRule};
-use crate::backend::{self as b, Probe};
+use crate::backend::{self as b, Cause, Probe};
 use crate::git::testutil::Sandbox;
 
 struct Run {

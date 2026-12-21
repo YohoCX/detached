@@ -373,10 +373,6 @@ impl TempObjects {
     }
 }
 
-pub fn check(env: &Env, repo: &Path, ours: &str, theirs: &str) -> Result<MergeResult> {
-    TempObjects::new(env, repo)?.check(repo, ours, theirs)
-}
-
 fn quote_alternate(path: &Path) -> String {
     let s = path.display().to_string();
     let escaped = s.replace('\\', "\\\\").replace('"', "\\\"");
@@ -537,6 +533,10 @@ mod tests {
 
     use super::*;
     use crate::git::testutil::Sandbox;
+
+    fn check(env: &Env, repo: &Path, ours: &str, theirs: &str) -> Result<MergeResult> {
+        TempObjects::new(env, repo)?.check(repo, ours, theirs)
+    }
 
     fn sample_lines() -> Vec<String> {
         (1..=20).map(|n| format!("line {n}")).collect()
