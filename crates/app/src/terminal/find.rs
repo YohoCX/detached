@@ -185,7 +185,7 @@ impl Session {
                 .absolute()
                 .top(space::XS)
                 .right_0()
-                .w(ui::theme::scale(space::XL * 22.))
+                .w(ui::theme::terminal::find_width())
                 .max_w_full()
                 .flex()
                 .min_w_0()

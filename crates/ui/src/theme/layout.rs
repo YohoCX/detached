@@ -538,3 +538,11 @@ pub mod chat {
     pub const CHEVRON: Pixels = px(10.);
     pub const LINE: Pixels = px(1.);
 }
+
+pub mod terminal {
+    use gpui_kit::{Pixels, px};
+
+    pub fn find_width() -> Pixels {
+        super::scale(px(352.))
+    }
+}
