@@ -17,7 +17,7 @@ fn read_until(reader: &mut BufReader<ChildStdout>, prefix: &str) -> String {
     }
 }
 
-fn finish(mut child: Child, mut stdout: BufReader<ChildStdout>) {
+fn finish(child: Child, mut stdout: BufReader<ChildStdout>) {
     let mut rest = String::new();
     let _ = stdout.read_to_string(&mut rest);
     let out = child.wait_with_output().unwrap();
