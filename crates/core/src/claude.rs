@@ -61,57 +61,7 @@ const SERVER: &str = "detached-host";
 const CONNECTORS: &str = "ENABLE_CLAUDEAI_MCP_SERVERS";
 /// The per-session plugin's name; its skills are `detached:<name>`.
 const PLUGIN: &str = "detached";
-// setsid keeps WSL's hang-up from killing the CLI before the leash can see its children.
-const WSL_LEASH: &str = r#"trap gone=1 HUP
-exec 3<&0; setsid "$@" <&3 3<&- & exec 3<&-
-pid=$!
-walk() {
-    rows=$(ps -A -o pid=,ppid=,pgid= 2>/dev/null) || return
-    printf '%s\n' "$rows" | SNAPSHOT="$1" awk -v root="$pid" '
-        NF == 3 {
-            children[$2] = children[$2] " " $1
-            if ($3 == root) group[$1] = 1
-        }
-        function tree(pid, list, n, i) {
-            if (seen[pid]++) return
-            if (pid != root && !(pid in group)) print pid
-            n = split(children[pid], list)
-            for (i = 1; i <= n; i++) tree(list[i])
-        }
-        END {
-            tree(root)
-            for (pid in group) tree(pid)
-            n = split(ENVIRON["SNAPSHOT"], seeds)
-            for (i = 1; i <= n; i++) tree(seeds[i])
-        }'
-}
-snapshot=
-while [ -z "$gone" ] && kill -0 "$PPID" 2>/dev/null; do
-    kill -0 "$pid" 2>/dev/null || break
-    if current=$(walk); then
-        kill -0 "$pid" 2>/dev/null || { snapshot="$snapshot $current"; break; }
-        snapshot=$current
-    fi
-    sleep 1
-done
-pids=$(printf '%s\n' $snapshot $(walk "$snapshot") | awk 'NF && !seen[$0]++')
-kill -TERM "-$pid" 2>/dev/null || pids="$pid $pids"
-[ -z "$pids" ] || kill -TERM $pids 2>/dev/null
-pids="-$pid $pids"
-for remaining in 5 4 3 2 1 0; do
-    survivors=
-    for child in $pids; do
-        kill -0 "$child" 2>/dev/null && survivors="$survivors $child"
-    done
-    pids=$survivors
-    [ -n "$pids" ] || break
-    if [ "$remaining" -eq 0 ]; then
-        kill -KILL $pids 2>/dev/null
-        break
-    fi
-    sleep 1
-done
-wait "$pid""#;
+use crate::proc::leash::WSL_LEASH;
 const WAIT: Duration = Duration::from_secs(60);
 /// The vetted floor, which replays a stdin message's `uuid` once the model has it.
 const REPLAY: Version = Version::new(2, 1, 322);

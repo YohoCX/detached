@@ -3,8 +3,7 @@ pub mod pty;
 pub(crate) mod agent_temp;
 pub use agent_temp::AgentTemp;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-mod leash;
+pub(crate) mod leash;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use leash::run_agent_leash;
 

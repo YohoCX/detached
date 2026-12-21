@@ -124,35 +124,9 @@ impl Member {
     }
 
     fn signal(&self, signal: libc::c_int) {
-        #[cfg(target_os = "linux")]
-        let fd = {
-            use std::os::fd::FromRawFd as _;
-
-            // SAFETY: a successful pidfd_open returns a new descriptor.
-            let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, self.pid, 0) };
-            (fd >= 0).then(|| unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) })
-        };
-        if Self::read(self.pid, self.sid).as_ref() != Some(self) {
-            return;
-        }
-        #[cfg(target_os = "linux")]
-        if let Some(fd) = fd {
-            use std::os::fd::AsRawFd as _;
-
-            // SAFETY: fd pins the process identity until this call completes.
-            unsafe {
-                libc::syscall(
-                    libc::SYS_pidfd_send_signal,
-                    fd.as_raw_fd(),
-                    signal,
-                    std::ptr::null::<libc::siginfo_t>(),
-                    0,
-                )
-            };
-            return;
-        }
-        // SAFETY: the PID and start time were checked against the still-reserved session.
-        unsafe { libc::kill(self.pid, signal) };
+        super::process::signal_verified(self.pid, signal, || {
+            Self::read(self.pid, self.sid).as_ref() == Some(self)
+        });
     }
 }
 
