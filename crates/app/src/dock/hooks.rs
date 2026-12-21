@@ -1,0 +1,319 @@
+//! Registration hooks filled by higher verticals and the shell so the dock never reaches up.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use gpui_kit::base::dock::NodeId;
+use gpui_kit::{AnyElement, AnyView, AnyWindowHandle, App, FocusHandle, Global, Pixels, Window};
+use ui::DrawnMenu;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HostView {
+    Overview,
+    Session,
+    Other,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ShellHost {
+    pub enter_session: fn(&mut Window, &mut App),
+    pub explorer_fold_gain: fn(&Window, &App, Pixels) -> Option<Pixels>,
+    pub fold_explorer: fn(&mut Window, &mut App),
+    pub active_view: fn(&App) -> Option<HostView>,
+    pub main_window: fn(&App) -> Option<AnyWindowHandle>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ClosePolicy {
+    pub quits_on_close: fn(&App) -> bool,
+    pub stay_on_close: fn(&mut App),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PathReveal {
+    pub bind: fn(&FocusHandle, PathBuf, &mut App),
+    pub unbind: fn(&FocusHandle, &mut App),
+    pub menu_item: fn(ui::Menu, PathBuf) -> ui::Menu,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PaneMore {
+    pub menu: fn(&App) -> DrawnMenu,
+    pub button: fn(DrawnMenu, &mut Window, &mut App) -> AnyElement,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct TerminalBelow {
+    pub local_shell_folder: fn(Option<String>, &mut App) -> Option<String>,
+    pub open_local_below: fn(String, &mut Window, &mut App),
+}
+
+pub(crate) type CheckoutCallback = Box<dyn FnOnce(String, &mut Window, &mut App)>;
+pub(crate) type CheckoutPicker = fn(&'static str, bool, CheckoutCallback, &mut Window, &mut App);
+pub(crate) type NewTabBuilder = fn(DrawnMenu, PaneTarget, &App) -> DrawnMenu;
+pub(crate) type CenterPage = fn(&App) -> Option<AnyView>;
+pub(crate) type ChatVisibilityFn = fn(&[(String, u32)], &mut App);
+pub(crate) type LiveWorkFn = fn(&App) -> Vec<String>;
+pub(crate) type FocusBlockerFn = fn(&App) -> bool;
+pub(crate) type AppOpenerFn = fn(&mut Window, &mut App);
+
+#[derive(Clone, Copy)]
+pub(crate) struct PaneTarget {
+    node: NodeId,
+}
+
+impl PaneTarget {
+    pub(super) fn new(node: NodeId) -> Self {
+        Self { node }
+    }
+
+    pub(crate) fn focus(self, window: &mut Window, cx: &mut App) {
+        super::panes::click(self.node, window, cx);
+    }
+
+    pub(crate) fn choose_checkout(
+        self,
+        title: &'static str,
+        writable: bool,
+        open: fn(String, &mut Window, &mut App),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        super::panes::choose_for_pane(self.node, title, writable, open, window, cx);
+    }
+}
+
+#[derive(Default)]
+struct Hooks {
+    shell: Option<ShellHost>,
+    close_policy: Option<ClosePolicy>,
+    path_reveal: Option<PathReveal>,
+    pane_more: Option<PaneMore>,
+    center_page: Option<CenterPage>,
+    terminal_below: Option<TerminalBelow>,
+    checkout_picker: Option<CheckoutPicker>,
+    chat_visibility: Option<ChatVisibilityFn>,
+    live_work: Vec<(&'static str, LiveWorkFn)>,
+    focus_blockers: Vec<(&'static str, FocusBlockerFn)>,
+    openers: HashMap<&'static str, AppOpenerFn>,
+    new_tab: Vec<(&'static str, i32, NewTabBuilder)>,
+}
+
+impl Global for Hooks {}
+
+pub(crate) fn register_shell_host(cx: &mut App, host: ShellHost) {
+    cx.default_global::<Hooks>().shell = Some(host);
+}
+
+pub(crate) fn register_close_policy(cx: &mut App, policy: ClosePolicy) {
+    cx.default_global::<Hooks>().close_policy = Some(policy);
+}
+
+pub(crate) fn register_path_reveal(cx: &mut App, reveal: PathReveal) {
+    cx.default_global::<Hooks>().path_reveal = Some(reveal);
+}
+
+pub(crate) fn register_pane_more(cx: &mut App, more: PaneMore) {
+    cx.default_global::<Hooks>().pane_more = Some(more);
+}
+
+pub(crate) fn register_center_page(cx: &mut App, page: CenterPage) {
+    cx.default_global::<Hooks>().center_page = Some(page);
+}
+
+pub(crate) fn register_terminal_below(cx: &mut App, below: TerminalBelow) {
+    cx.default_global::<Hooks>().terminal_below = Some(below);
+}
+
+pub(crate) fn register_checkout_picker(cx: &mut App, picker: CheckoutPicker) {
+    cx.default_global::<Hooks>().checkout_picker = Some(picker);
+}
+
+pub(crate) fn register_chat_visibility(cx: &mut App, hook: ChatVisibilityFn) {
+    cx.default_global::<Hooks>().chat_visibility = Some(hook);
+}
+
+pub(crate) fn register_live_work(cx: &mut App, id: &'static str, provider: LiveWorkFn) {
+    let list = &mut cx.default_global::<Hooks>().live_work;
+    list.retain(|(key, _)| *key != id);
+    list.push((id, provider));
+}
+
+pub(crate) fn register_focus_blocker(cx: &mut App, id: &'static str, blocked: FocusBlockerFn) {
+    let list = &mut cx.default_global::<Hooks>().focus_blockers;
+    list.retain(|(key, _)| *key != id);
+    list.push((id, blocked));
+}
+
+pub(crate) fn register_opener(cx: &mut App, name: &'static str, open: AppOpenerFn) {
+    cx.default_global::<Hooks>().openers.insert(name, open);
+}
+
+pub(crate) fn register_new_tab(cx: &mut App, id: &'static str, order: i32, builder: NewTabBuilder) {
+    let list = &mut cx.default_global::<Hooks>().new_tab;
+    list.retain(|(key, _, _)| *key != id);
+    list.push((id, order, builder));
+    list.sort_by_key(|(_, order, _)| *order);
+}
+
+pub(super) fn enter_session(window: &mut Window, cx: &mut App) {
+    if let Some(host) = cx.try_global::<Hooks>().and_then(|h| h.shell) {
+        (host.enter_session)(window, cx);
+    }
+}
+
+pub(super) fn explorer_fold_gain(window: &Window, cx: &App, min: Pixels) -> Option<Pixels> {
+    let host = cx.try_global::<Hooks>()?.shell?;
+    (host.explorer_fold_gain)(window, cx, min)
+}
+
+pub(super) fn fold_explorer(window: &mut Window, cx: &mut App) {
+    if let Some(host) = cx.try_global::<Hooks>().and_then(|h| h.shell) {
+        (host.fold_explorer)(window, cx);
+    }
+}
+
+pub(super) fn active_view(cx: &App) -> Option<HostView> {
+    let host = cx.try_global::<Hooks>()?.shell?;
+    (host.active_view)(cx)
+}
+
+pub(super) fn main_window(cx: &App) -> Option<AnyWindowHandle> {
+    let host = cx.try_global::<Hooks>()?.shell?;
+    (host.main_window)(cx)
+}
+
+pub(super) fn quits_on_close(cx: &App) -> bool {
+    cx.try_global::<Hooks>()
+        .and_then(|h| h.close_policy)
+        .is_none_or(|p| (p.quits_on_close)(cx))
+}
+
+pub(super) fn stay_on_close(cx: &mut App) {
+    if let Some(policy) = cx.try_global::<Hooks>().and_then(|h| h.close_policy) {
+        (policy.stay_on_close)(cx);
+    }
+}
+
+pub(super) fn bind_reveal(focus: &FocusHandle, path: PathBuf, cx: &mut App) {
+    if let Some(reveal) = cx.try_global::<Hooks>().and_then(|h| h.path_reveal) {
+        (reveal.bind)(focus, path, cx);
+    }
+}
+
+pub(super) fn unbind_reveal(focus: &FocusHandle, cx: &mut App) {
+    if let Some(reveal) = cx.try_global::<Hooks>().and_then(|h| h.path_reveal) {
+        (reveal.unbind)(focus, cx);
+    }
+}
+
+pub(super) fn add_reveal_item(menu: ui::Menu, path: PathBuf, cx: &App) -> ui::Menu {
+    match cx.try_global::<Hooks>().and_then(|h| h.path_reveal) {
+        Some(reveal) => (reveal.menu_item)(menu, path),
+        None => menu,
+    }
+}
+
+pub(super) fn pane_more(cx: &App) -> Option<PaneMore> {
+    cx.try_global::<Hooks>()?.pane_more
+}
+
+pub(super) fn center_page(cx: &App) -> Option<AnyView> {
+    cx.try_global::<Hooks>()?.center_page?(cx)
+}
+
+pub(super) fn local_shell_folder(cwd: Option<String>, cx: &mut App) -> Option<String> {
+    let below = cx.try_global::<Hooks>()?.terminal_below?;
+    (below.local_shell_folder)(cwd, cx)
+}
+
+pub(super) fn open_local_below(cwd: String, window: &mut Window, cx: &mut App) {
+    if let Some(below) = cx.try_global::<Hooks>().and_then(|h| h.terminal_below) {
+        (below.open_local_below)(cwd, window, cx);
+    }
+}
+
+pub(super) fn choose_checkout(
+    title: &'static str,
+    writable: bool,
+    f: CheckoutCallback,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(picker) = cx.try_global::<Hooks>().and_then(|h| h.checkout_picker) {
+        picker(title, writable, f, window, cx);
+    }
+}
+
+pub(super) fn chat_visibility(shown: &[(String, u32)], cx: &mut App) {
+    if let Some(hook) = cx.try_global::<Hooks>().and_then(|h| h.chat_visibility) {
+        hook(shown, cx);
+    }
+}
+
+pub(super) fn live_work(cx: &App) -> Vec<String> {
+    cx.try_global::<Hooks>().map_or_else(Vec::new, |h| {
+        h.live_work
+            .iter()
+            .flat_map(|(_, provider)| provider(cx))
+            .collect()
+    })
+}
+
+pub(super) fn focus_blocked(cx: &App) -> bool {
+    cx.try_global::<Hooks>()
+        .is_some_and(|h| h.focus_blockers.iter().any(|(_, blocked)| blocked(cx)))
+}
+
+pub(super) fn opener(name: &str, cx: &App) -> Option<AppOpenerFn> {
+    cx.try_global::<Hooks>()?.openers.get(name).copied()
+}
+
+pub(super) fn build_new_tab_menu(menu: DrawnMenu, node: NodeId, cx: &App) -> DrawnMenu {
+    let Some(hooks) = cx.try_global::<Hooks>() else {
+        return menu;
+    };
+    let target = PaneTarget::new(node);
+    hooks
+        .new_tab
+        .iter()
+        .fold(menu, |menu, (_, _, build)| build(menu, target, cx))
+}
+
+#[cfg(test)]
+pub(crate) fn missing_hooks(cx: &App) -> Vec<&'static str> {
+    let Some(Hooks {
+        shell,
+        close_policy,
+        path_reveal,
+        pane_more,
+        center_page,
+        terminal_below,
+        checkout_picker,
+        chat_visibility,
+        live_work,
+        focus_blockers,
+        openers,
+        new_tab,
+    }) = cx.try_global::<Hooks>()
+    else {
+        return vec!["hooks"];
+    };
+    [
+        ("shell", shell.is_some()),
+        ("close_policy", close_policy.is_some()),
+        ("path_reveal", path_reveal.is_some()),
+        ("pane_more", pane_more.is_some()),
+        ("center_page", center_page.is_some()),
+        ("terminal_below", terminal_below.is_some()),
+        ("checkout_picker", checkout_picker.is_some()),
+        ("chat_visibility", chat_visibility.is_some()),
+        ("live_work", !live_work.is_empty()),
+        ("focus_blockers", !focus_blockers.is_empty()),
+        ("opener:terminal", openers.contains_key("terminal")),
+        ("new_tab", !new_tab.is_empty()),
+    ]
+    .into_iter()
+    .filter_map(|(name, present)| (!present).then_some(name))
+    .collect()
+}

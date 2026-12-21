@@ -2,6 +2,7 @@ mod api;
 mod nat;
 pub mod pair;
 pub mod ports;
+mod register;
 pub mod setup;
 
 pub use api::*;
@@ -25,7 +26,6 @@ use kernel::remote::devices::Access;
 use kernel::remote::{HostInfo, LinkState, NetEndpoint, Remote, Version, devices};
 use kernel::settings::Settings;
 use kernel::waiting::{Kind as WaitKind, Waiting};
-use kernel::workspace::Workspace;
 use kernel::{blocking, chat as kernel_chat, core, proc};
 use serde::{Deserialize, Serialize};
 
@@ -380,36 +380,7 @@ fn register_inner(
 }
 
 pub fn register(cx: &mut App) -> Vec<crate::actions::Registration> {
-    let _ = ports::Forwards::global(cx);
-    crate::shell::top_bar(cx, crate::shell::TopBar::Workspace, 1, ports::pill);
-    crate::tour::register_guide(
-        cx,
-        crate::tour::Guide {
-            id: "ports",
-            since: "0.9.1",
-            welcome: false,
-            order: 10,
-            title: "Port forwarding",
-            steps: vec![crate::tour::Step {
-                target: "ports",
-                title: "Port forwarding",
-                body: "Inspect listening ports on this machine or a paired host, and forward host loopback ports locally.",
-                chord: Some(crate::tour::Chord::Action("ports.open")),
-                prepare: Some(|window, cx| {
-                    crate::settings::close(cx);
-                    let machine = Workspace::get(cx).scope().id().machine.clone();
-                    ports::open_for(machine, window, cx);
-                }),
-            }],
-        },
-    );
-    vec![crate::actions::register(
-        cx,
-        "ports.open",
-        "Ports",
-        crate::actions::Group::View,
-        ports::toggle_active,
-    )]
+    register::register(cx)
 }
 
 fn transport_path(peer: EndpointId, cx: &App) -> Option<detached_remote::Path> {

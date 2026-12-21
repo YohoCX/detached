@@ -18,7 +18,7 @@ use ui::{self, overlay};
 
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, AppSpec};
-use crate::shell::{self, TopBar};
+use crate::window::{self, TopBar};
 
 #[derive(Default)]
 struct PendingIssue {
@@ -42,7 +42,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         repo: None,
     };
     dock::register_app(cx, app);
-    shell::top_bar(cx, TopBar::Branch, 1, |w, cx| {
+    window::top_bar(cx, TopBar::Branch, 1, |w, cx| {
         cx.new(|cx| chip::BranchJiraChip::new(w, cx)).into()
     });
     crate::tour::register_guide(
@@ -121,7 +121,7 @@ fn open_screen(
     .fixed()
     .watch(&view)
     .focus_with(move |cx| focus_view.read(cx).focus_handle());
-    shell::open_overlay(layer, window, cx);
+    window::open_overlay(layer, window, cx);
 }
 
 fn open_as_tab(

@@ -27,7 +27,7 @@ use sync::sync_buttons;
 use crate::actions::{self, Registration};
 use crate::dock::{self, AppSpec};
 use crate::settings;
-use crate::shell::{self, TopBar};
+use crate::window::{self, TopBar};
 use branches::Intent;
 use kernel::calls::{Scope, ScopeId, WorkspaceEdit};
 use kernel::remote::Remote;
@@ -88,9 +88,9 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         repo: None,
     };
     dock::register_app(cx, repos);
-    shell::top_bar(cx, TopBar::Workspace, 0, workspaces);
-    shell::top_bar(cx, TopBar::Branch, 0, branches);
-    shell::top_bar(cx, TopBar::Right, 1, |_, cx| sync_buttons(cx));
+    window::top_bar(cx, TopBar::Workspace, 0, workspaces);
+    window::top_bar(cx, TopBar::Branch, 0, branches);
+    window::top_bar(cx, TopBar::Right, 1, |_, cx| sync_buttons(cx));
     pages::register(cx);
     crate::tour::register_guide(
         cx,

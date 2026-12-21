@@ -26,8 +26,8 @@ use gpui_kit::{
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, AppSpec, DocKind};
 use crate::settings;
-use crate::shell::{self, TopBar};
 use crate::util::{first_line, now};
+use crate::window::{self, TopBar};
 use kernel::activity::{Level, Notice};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
@@ -70,10 +70,10 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_app(cx, pipelines);
     dock::register_doc(cx, "mr", MrDocs);
     dock::register_doc(cx, "job", JobDocs);
-    shell::top_bar(cx, TopBar::Center, 0, |w, cx| {
+    window::top_bar(cx, TopBar::Center, 0, |w, cx| {
         cx.new(|cx| MrChip::new(w, cx)).into()
     });
-    shell::top_bar(cx, TopBar::Center, 1, |w, cx| {
+    window::top_bar(cx, TopBar::Center, 1, |w, cx| {
         cx.new(|cx| PipelineBadge::new(w, cx)).into()
     });
     vec![

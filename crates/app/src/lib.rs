@@ -139,4 +139,20 @@ mod tests {
             }
         });
     }
+
+    #[gpui_kit::test]
+    fn register_populates_window_and_dock_hooks(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            super::register(cx);
+            assert!(crate::window::has_controls(cx), "window controls");
+            let slots = crate::window::slots(cx);
+            assert!(!slots.top_bar.is_empty(), "window top_bar slots");
+            assert!(!slots.overlays.is_empty(), "window overlays");
+            assert_eq!(crate::dock::missing_hooks(cx), Vec::<&str>::new());
+            assert!(
+                crate::terminal::api::has_remote_host(cx),
+                "terminal remote_host hook"
+            );
+        });
+    }
 }

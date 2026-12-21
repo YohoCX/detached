@@ -41,7 +41,7 @@ pub(crate) fn set_expanded(id: &str, open: bool, cx: &mut App) {
 pub(crate) fn select(id: &str, window: &mut Window, cx: &mut App) {
     provision::dismiss_new(cx);
     set_expanded(id, true, cx);
-    super::shell::enter_session(window, cx);
+    crate::window::enter_session(window, cx);
     let w = Workspace::get(cx);
     if w.session_id() == id && w.shown() == Some(&Doc::SessionArchive) {
         dock::show(Doc::SessionOverview, window, cx);
@@ -52,7 +52,7 @@ pub(crate) fn select(id: &str, window: &mut Window, cx: &mut App) {
 
 pub(crate) fn select_from_rail(id: &str, window: &mut Window, cx: &mut App) {
     if Workspace::get(cx).session_id() == id
-        && super::shell::current_view(window, cx) == Some(super::shell::ShellView::Session)
+        && crate::window::current_view(window, cx) == Some(crate::window::ShellView::Session)
     {
         open_room(id, window, cx);
     } else {

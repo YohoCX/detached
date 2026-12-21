@@ -9,7 +9,7 @@ use std::hash::Hash;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use super::{DocTab, DragDoc, Missing, missing, panes};
+use super::{DocTab, DragDoc, Missing, hooks, missing, panes};
 use crate::{actions, keymap};
 use gpui_kit::base::dock::{
     DockArea, DockAreaRenderer, DropIndicator, NodeId, PanelId, PanelState, PanelView,
@@ -125,7 +125,7 @@ impl DockAreaRenderer for Skin {
     fn center_frame(&self, _: &mut Window, cx: &mut App) -> Stateful<Div> {
         div()
             .id("dock.center")
-            .when_some(crate::sessions::provision::page(cx), |d, page| {
+            .when_some(hooks::center_page(cx), |d, page| {
                 d.child(
                     div()
                         .id("sessions.new.page")
@@ -299,7 +299,7 @@ impl TabGroupRenderer for Group {
     ) -> AnyElement {
         let labels = labels(group, cx);
         let t = theme(cx);
-        if crate::sessions::provision::page(cx).is_some() {
+        if hooks::center_page(cx).is_some() {
             return Empty.into_any_element();
         }
         let active = group.active_ix();
@@ -373,13 +373,15 @@ impl TabGroupRenderer for Group {
             .child(panes::new_menu(node, window, cx))
             .when(!sole_pane, |d| d.child(panes::menu(node, window, cx)))
             .when(first_pane, |d| {
-                let menu = crate::sessions::more_menu(cx);
-                let menu = if sole_pane {
-                    panes::menu_items(menu.separator(), node, cx)
-                } else {
-                    menu
-                };
-                d.child(crate::sessions::more_button(menu, window, cx))
+                d.when_some(hooks::pane_more(cx), |d, more| {
+                    let menu = (more.menu)(cx);
+                    let menu = if sole_pane {
+                        panes::menu_items(menu.separator(), node, cx)
+                    } else {
+                        menu
+                    };
+                    d.child((more.button)(menu, window, cx))
+                })
             })
             .into_any_element()
     }
@@ -391,7 +393,7 @@ impl TabGroupRenderer for Group {
         _: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        if crate::sessions::provision::page(cx).is_some() {
+        if hooks::center_page(cx).is_some() {
             return Empty.into_any_element();
         }
         let node = group.node();

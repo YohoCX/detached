@@ -9,21 +9,33 @@ mod sheet;
 pub(crate) use api::*;
 
 use detached_core::sessions::MAIN;
-use gpui_kit::{App, Window};
+use gpui_kit::{App, IntoElement, Window};
 
 use crate::actions::{self, Group, Registration};
 use crate::dock;
-use crate::shell::{self, Side};
+use crate::window::{self, Side};
 use kernel::workspace::Workspace;
+
+fn register_dock(cx: &mut App) {
+    window::overlay(cx, sheet::overlay);
+    window::overlay(cx, provision::overlay);
+    dock::register_doc(cx, "session-overview", overview::OverviewDoc);
+    dock::register_doc(cx, "session-archive", archive::ArchiveDocs);
+    dock::register_doc(cx, "past-chat", archive::ArchiveDocs);
+    dock::register_center_page(cx, provision::page);
+    dock::register_pane_more(
+        cx,
+        dock::PaneMore {
+            menu: more_menu,
+            button: |menu, w, cx| more_button(menu, w, cx).into_any_element(),
+        },
+    );
+}
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     kernel::workset::register_shell_blocker(cx, crate::terminal::live_in);
     finish::watch(cx);
-    crate::shell::overlay(cx, sheet::overlay);
-    crate::shell::overlay(cx, provision::overlay);
-    dock::register_doc(cx, "session-overview", overview::OverviewDoc);
-    dock::register_doc(cx, "session-archive", archive::ArchiveDocs);
-    dock::register_doc(cx, "past-chat", archive::ArchiveDocs);
+    register_dock(cx);
     crate::tour::register_guide(
         cx,
         crate::tour::Guide {
@@ -225,5 +237,5 @@ fn step(by: isize, window: &mut Window, cx: &mut App) {
 }
 
 fn toggle(window: &mut Window, cx: &mut App) {
-    shell::toggle_side(Side::Sessions, window, cx);
+    window::toggle_side(Side::Sessions, window, cx);
 }

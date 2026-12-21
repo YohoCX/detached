@@ -75,7 +75,7 @@ pub fn register_page_after(
 
 /// Opens Settings at page `id`, or shows that page when it is open.
 pub fn open(cx: &mut App, id: &'static str) {
-    let window = crate::shell::main_window(cx).map(|w| w.window_id());
+    let window = crate::window::main_window(cx).map(|w| w.window_id());
     if let Some(o) = cx.try_global::<GlobalOpener>() {
         o.0.clone()
             .update(cx, |_, cx| cx.emit(Open(id, window, None)));
@@ -84,7 +84,7 @@ pub fn open(cx: &mut App, id: &'static str) {
 
 /// Opens Settings at page `id` targeting `repo` without changing `Workspace::current()`.
 pub fn open_repo(cx: &mut App, id: &'static str, repo: String) {
-    let window = crate::shell::main_window(cx).map(|w| w.window_id());
+    let window = crate::window::main_window(cx).map(|w| w.window_id());
     if let Some(o) = cx.try_global::<GlobalOpener>() {
         o.0.clone().update(cx, |_, cx| {
             cx.emit(Open(id, window, Some(OpenTarget::Repo(repo))));
@@ -109,7 +109,7 @@ pub fn open_project(cx: &mut App, repo: String) {
 
 /// Switches pages inside an open Settings dialog without changing its pinned repo.
 pub(super) fn switch_page(cx: &mut App, id: &'static str) {
-    let window = crate::shell::main_window(cx).map(|w| w.window_id());
+    let window = crate::window::main_window(cx).map(|w| w.window_id());
     if let Some(o) = cx.try_global::<GlobalOpener>() {
         o.0.clone().update(cx, |_, cx| {
             cx.emit(Open(id, window, Some(OpenTarget::KeepRepo)))
@@ -218,7 +218,7 @@ pub(crate) fn open_agent(
 }
 
 pub(super) fn open_shared_skill(name: String, scope: detached_core::store::Scope, cx: &mut App) {
-    let window = crate::shell::main_window(cx).map(|w| w.window_id());
+    let window = crate::window::main_window(cx).map(|w| w.window_id());
     if let Some(o) = cx.try_global::<GlobalOpener>() {
         let item = super::sharing::ItemFocus { name, scope };
         o.0.clone().update(cx, |_, cx| {
@@ -229,14 +229,14 @@ pub(super) fn open_shared_skill(name: String, scope: detached_core::store::Scope
 
 /// Closes Settings, as for a page that hands over to a terminal.
 pub fn close(cx: &mut App) {
-    let window = crate::shell::main_window(cx).map(|w| w.window_id());
+    let window = crate::window::main_window(cx).map(|w| w.window_id());
     if let Some(o) = cx.try_global::<GlobalOpener>() {
         o.0.clone().update(cx, |_, cx| cx.emit(Close(window)));
     }
 }
 
 pub(crate) fn open_sharing_check(repo: String, cx: &mut App) {
-    let window = super::shell::main_window(cx).map(|w| w.window_id());
+    let window = crate::window::main_window(cx).map(|w| w.window_id());
     let scope = Workspace::get(cx).scope().id().clone();
     if let Some(o) = cx.try_global::<GlobalOpener>() {
         let target = OpenTarget::SharingCheck(super::sharing::CheckLink { scope, repo });

@@ -1,4 +1,4 @@
-//! Window, view, overlay, review and side-rail controls for the shell.
+//! Window, view, review and side-rail controls for the shell.
 
 use gpui_kit::base::Root;
 use gpui_kit::{App, AppContext, Context, Entity, Pixels, Styled, Window, px};
@@ -6,18 +6,11 @@ use kernel::doc::Doc;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 
-use super::{ActiveShellView, Shell, ShellView, data, review};
+use super::{Shell, ShellView, Side, data, review};
 use crate::{chat, dock, keymap, sessions};
 use ui::grip::{Pane, Size};
 use ui::theme::rail;
 use ui::{self, space};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Side {
-    Sessions,
-    Explorer,
-    Right,
-}
 
 impl Side {
     fn size_key(self) -> &'static str {
@@ -196,56 +189,6 @@ pub(crate) fn active_chat_only(window: &Window, cx: &App) -> Option<Entity<chat:
     (s.view == ShellView::ChatOnly)
         .then(|| s.chat_only.as_ref().map(|(_, v)| v.clone()))
         .flatten()
-}
-
-pub(crate) fn active_view(cx: &App) -> Option<ShellView> {
-    cx.try_global::<ActiveShellView>().map(|v| v.0)
-}
-
-pub(crate) fn overlay_active(window: &Window, cx: &App) -> Option<String> {
-    shell(window, cx).and_then(|s| s.read(cx).overlay_layer.read(cx).active().map(String::from))
-}
-
-pub(crate) fn open_overlay(layer: ui::Layer, window: &mut Window, cx: &mut App) {
-    if let Some(shell) = shell(window, cx) {
-        let overlay = shell.read(cx).overlay_layer.clone();
-        overlay.update(cx, |o, cx| o.open(layer, window, cx));
-    }
-}
-
-pub(crate) fn replace_overlay(layer: ui::Layer, window: &mut Window, cx: &mut App) {
-    if let Some(shell) = shell(window, cx) {
-        let overlay = shell.read(cx).overlay_layer.clone();
-        overlay.update(cx, |o, cx| o.replace(layer, window, cx));
-    }
-}
-
-pub(crate) fn close_overlay(window: &mut Window, cx: &mut App) {
-    if let Some(shell) = shell(window, cx) {
-        let overlay = shell.read(cx).overlay_layer.clone();
-        overlay.update(cx, |o, cx| o.close(window, cx));
-    }
-}
-
-pub(crate) fn popover_anchor(
-    id: &str,
-    window: &Window,
-    cx: &App,
-) -> Option<(gpui_kit::Point<Pixels>, Pixels)> {
-    shell(window, cx).and_then(|s| s.read(cx).overlay_layer.read(cx).popover_anchor(id))
-}
-
-pub(crate) fn reposition_overlay(
-    id: &str,
-    at: gpui_kit::Point<Pixels>,
-    backdrop_right: Pixels,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    if let Some(shell) = shell(window, cx) {
-        let overlay = shell.read(cx).overlay_layer.clone();
-        overlay.update(cx, |o, cx| o.reposition(id, at, backdrop_right, cx));
-    }
 }
 
 pub(crate) fn mission_peek_snapshot(

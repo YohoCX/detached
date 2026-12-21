@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use detached_core::error::Error;
 use detached_core::proc::pty::CommandBuilder;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, AsyncApp, Context, Entity, EntityId, Subscription, Task,
-    WeakEntity, Window,
+    AnyWindowHandle, App, AppContext, AsyncApp, Context, Entity, EntityId, Global, Subscription,
+    Task, WeakEntity, Window,
 };
 use kernel::calls::{HostedPty, Scope, ScopeId, WriteOutcome};
 use kernel::doc::Doc;
@@ -417,4 +417,27 @@ pub(super) fn focused_cwd(scope: Option<&ScopeId>, window: &Window, cx: &App) ->
 
 pub(crate) fn is_focused(window: &Window, cx: &App) -> bool {
     input::focused_session(window, cx).is_some()
+}
+
+pub(crate) type RemoteHostFn = fn(&App) -> Option<(String, bool)>;
+
+#[derive(Default)]
+struct Hooks {
+    remote_host: Option<RemoteHostFn>,
+}
+
+impl Global for Hooks {}
+
+pub(crate) fn register_remote_host(cx: &mut App, host: RemoteHostFn) {
+    cx.default_global::<Hooks>().remote_host = Some(host);
+}
+
+pub(super) fn remote_host(cx: &App) -> Option<(String, bool)> {
+    cx.try_global::<Hooks>()?.remote_host?(cx)
+}
+
+#[cfg(test)]
+pub(crate) fn has_remote_host(cx: &App) -> bool {
+    cx.try_global::<Hooks>()
+        .is_some_and(|h| h.remote_host.is_some())
 }

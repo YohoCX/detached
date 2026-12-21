@@ -12,8 +12,8 @@ pub use super::view::JiraView;
 pub const SCREEN_ID: &str = "jira.screen";
 
 pub fn toggle_screen(window: &mut Window, cx: &mut App) {
-    if super::shell::overlay_active(window, cx).as_deref() == Some(SCREEN_ID) {
-        super::shell::close_overlay(window, cx);
+    if crate::window::overlay_active(window, cx).as_deref() == Some(SCREEN_ID) {
+        crate::window::close_overlay(window, cx);
         return;
     }
     super::open_screen(None, None, window, cx);

@@ -31,7 +31,7 @@ pub(crate) fn choose_writable_checkout(
     choose_checkout_in(title, true, run, window, cx);
 }
 
-fn choose_checkout_in(
+pub(crate) fn choose_checkout_in(
     title: &'static str,
     writable: bool,
     run: impl FnOnce(String, &mut Window, &mut App) + 'static,
