@@ -340,51 +340,9 @@ pub fn binary_path(data: &Path, sha256: &str) -> Result<PathBuf> {
         .join(format!("bin{EXE_SUFFIX}")))
 }
 
-/// Downloads `binary` on first use into `data/plugin-bins/<sha256>/` and verifies its size and
-/// sha256 on disk before returning the path to spawn.
-pub fn ensure_binary(
-    state: &AppState,
-    binary: &Binary,
-    cancel: &Cancel,
-    stop: Option<&Cancel>,
-) -> Result<PathBuf> {
-    let path = binary_path(&state.data_dir, &binary.sha256)?;
-    let dir = path
-        .parent()
-        .ok_or_else(|| Error::Other("Invalid binary path".into()))?;
-    let lock = state.locks.get(dir);
-    let _guard = lock.lock().unwrap();
-    if cancel.load(Ordering::Relaxed) || stop.is_some_and(|s| s.load(Ordering::SeqCst)) {
-        return Err(Error::Cancelled);
-    }
-    match fs::symlink_metadata(&path) {
-        Ok(_) => {
-            verify_binary(&path, binary)?;
-            return Ok(path);
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
-    }
-    fs::create_dir_all(dir)?;
-    let mut temp = tempfile::Builder::new().prefix(".dl-").tempfile_in(dir)?;
-    download_verified(
-        &binary.url,
-        binary.size,
-        &binary.sha256,
-        Some(MAX_BINARY_BYTES),
-        temp.as_file_mut(),
-        cancel,
-        stop,
-    )?;
-    #[cfg(unix)]
-    fs::set_permissions(
-        temp.path(),
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )?;
-    temp.persist(&path).map_err(|e| Error::from(e.error))?;
-    verify_binary(&path, binary)?;
-    Ok(path)
-}
+mod binary;
+pub(super) use binary::PendingBinary;
+pub use binary::ensure_binary;
 
 /// Removes cached `data/plugin-bins/*` entries that no installed plugin references.
 pub fn prune_binaries(state: &AppState) -> Result<()> {

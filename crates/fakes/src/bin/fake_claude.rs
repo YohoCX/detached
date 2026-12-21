@@ -286,6 +286,9 @@ fn main() {
                 turn = Some((cancel, answer, handle));
             }
             "control_response" => {
+                if v["response"]["response"].get("mcp_response").is_some() {
+                    log("mcp_response");
+                }
                 if let Some((_, answer, _)) = &turn {
                     let _ = answer.send(v["response"].clone());
                 }
@@ -374,6 +377,11 @@ fn main() {
                             s.mode = r["mode"].as_str().unwrap_or_default().into();
                             Some(json!({"mode": s.mode}))
                         }
+                    }
+                    "mcp_reconnect" => {
+                        let name = r["serverName"].as_str().unwrap_or_default();
+                        log(&format!("mcp_reconnect:{name}:model={}", s.model));
+                        Some(json!({}))
                     }
                     _ => None,
                 };

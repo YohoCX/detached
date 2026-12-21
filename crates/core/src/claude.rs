@@ -8,7 +8,7 @@ use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -707,6 +707,7 @@ struct Client {
     /// Stdout carried a line that is not JSON.
     stray: AtomicBool,
     tools: Option<backend::Tools>,
+    tools_sub: OnceLock<crate::host::Subscription>,
     full: bool,
     replay: bool,
     /// Removed once the CLI is gone and the session dropped.
@@ -754,6 +755,9 @@ struct State {
     /// A result held for an unreplayed steer, and its hold's number.
     held: Option<(u64, Value)>,
     holds: u64,
+    initialized: bool,
+    tools_lists: usize,
+    reconnect_pending: bool,
 }
 
 impl Live {
@@ -780,10 +784,25 @@ impl Live {
             ended: Arc::default(),
             stray: AtomicBool::new(false),
             tools: spec.tools.clone(),
+            tools_sub: OnceLock::new(),
             full: may_run_full(spec),
             replay,
             _plugin: plugin,
         });
+        if let Some(tools) = &c.tools {
+            let weak = Arc::downgrade(&c);
+            if let Some(sub) = crate::host::subscribe(tools, move |note| {
+                if note["method"] == "notifications/tools/list_changed"
+                    && let Some(c) = weak.upgrade()
+                {
+                    let mut st = c.state.lock().unwrap();
+                    st.reconnect_pending = true;
+                    c.flush_reconnect(&mut st);
+                }
+            }) {
+                let _ = c.tools_sub.set(sub);
+            }
+        }
         let reader = c.clone();
         thread::spawn(move || reader.read(stdout));
         Ok(Live(c, spec.exit_guard.clone()))
@@ -1056,7 +1075,24 @@ impl Client {
         events(Event::Opened(opened));
         history.into_iter().for_each(|u| events(Event::Update(u)));
         st.sink = Some(events);
+        st.initialized = true;
+        self.flush_reconnect(&mut st);
         Ok(())
+    }
+
+    fn flush_reconnect(&self, st: &mut State) {
+        if st.initialized
+            && st.tools_lists == 0
+            && st.reconnect_pending
+            && !self.ended.load(Ordering::SeqCst)
+            && !self.closing.load(Ordering::SeqCst)
+        {
+            st.reconnect_pending = false;
+            self.request(
+                json!({"subtype": "mcp_reconnect", "serverName": SERVER}),
+                |_, _| {},
+            );
+        }
     }
 
     fn stop(&self, task: &str) {
@@ -1562,9 +1598,18 @@ impl Client {
                     tools.clone(),
                     r["message"].clone(),
                 );
+                let is_list = message["method"] == "tools/list";
+                if is_list {
+                    self.state.lock().unwrap().tools_lists += 1;
+                }
                 thread::spawn(move || {
                     let response = backend::with_end(&me.ended, || tools(message));
                     me.respond(&rid, json!({"mcp_response": response}));
+                    if is_list {
+                        let mut st = me.state.lock().unwrap();
+                        st.tools_lists -= 1;
+                        me.flush_reconnect(&mut st);
+                    }
                 });
             }
             _ => {

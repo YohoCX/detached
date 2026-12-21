@@ -3,13 +3,31 @@
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
+use std::path::Path;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use serde_json::{Value, json};
+
+fn wait_gate(gate: &str) {
+    let (_tx, rx) = mpsc::channel::<()>();
+    while !Path::new(gate).exists() {
+        let _ = rx.recv_timeout(Duration::from_millis(10));
+    }
+}
 
 fn main() {
     let cli_args: Vec<String> = std::env::args().skip(1).collect();
     let hang_init = cli_args.iter().any(|a| a == "--hang-init");
     let reject_init = cli_args.iter().any(|a| a == "--reject-init");
+    let init_gate = cli_args
+        .iter()
+        .find_map(|a| a.strip_prefix("--init-gate="))
+        .map(str::to_owned);
+    let list_gate = cli_args
+        .iter()
+        .find_map(|a| a.strip_prefix("--list-gate="))
+        .map(str::to_owned);
     let with_destructive = cli_args.iter().any(|a| a == "--with-destructive");
     let long_tool = cli_args.iter().any(|a| a == "--long-tool");
     let docs_tag = cli_args
@@ -43,17 +61,27 @@ fn main() {
                 "id": id,
                 "error": {"code": -32601, "message": "initialize is not supported"},
             }),
-            "initialize" => json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": {
-                    "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-06-18"),
-                    "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "fake-mcp", "version": "0.1.0"},
+            "initialize" => {
+                if let Some(gate) = &init_gate {
+                    eprintln!("fake_mcp init-waiting pid={}", std::process::id());
+                    wait_gate(gate);
                 }
-            }),
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "fake-mcp", "version": "0.1.0"},
+                    }
+                })
+            }
             "ping" => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
             "tools/list" => {
+                if let Some(gate) = &list_gate {
+                    eprintln!("fake_mcp list-waiting pid={}", std::process::id());
+                    wait_gate(gate);
+                }
                 let mut tools = vec![
                     json!({
                         "name": "read_item",

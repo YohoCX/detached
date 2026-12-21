@@ -729,14 +729,14 @@ fn broker_enforces_direct_budget_searches_cached_and_dispatches_calls() {
     assert!(!names.contains(&"alpha__t13_write"));
     assert!(!names.contains(&"sn__issue_1"));
     assert!(names.contains(&TOOL));
-    assert_eq!(host.live_lists.load(Ordering::SeqCst), 1);
+    assert_eq!(host.live_lists.load(Ordering::SeqCst), 0);
 
     let search_13 = call(&srv, TOOL, json!({"op": "search", "query": "t13_write"}));
     assert_eq!(search_13["isError"], false);
     assert_eq!(
         host.live_lists.load(Ordering::SeqCst),
-        1,
-        "search must read cached tools without live list()"
+        0,
+        "tools/list and search must read cached tools without live list()"
     );
     let found: Value =
         serde_json::from_str(search_13["content"][0]["text"].as_str().unwrap()).unwrap();
@@ -903,4 +903,246 @@ fn step_role_exposes_scoped_plugin_tools_and_keeps_step_restrictions() {
         json!({"action": "report_step", "args": {"sha": "abc123", "summary": "done"}}),
     );
     assert_eq!(step_ok["isError"], false);
+}
+
+#[test]
+fn tools_list_returns_cached_at_once_notifies_on_warm_and_streams_over_http_sse() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpStream;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use crate::plugins::Exposure;
+    use crate::plugins::mcp::ToolInfo;
+
+    struct DeferredPlugins {
+        cached: Mutex<Vec<PluginTool>>,
+        warm_cb: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    }
+
+    impl PluginHost for DeferredPlugins {
+        fn list(&self) -> Vec<PluginTool> {
+            panic!("tools/list must not call synchronous list()");
+        }
+
+        fn list_cached(&self) -> Vec<PluginTool> {
+            self.cached.lock().unwrap().clone()
+        }
+
+        fn warm(&self, on_change: Arc<dyn Fn() + Send + Sync>) {
+            *self.warm_cb.lock().unwrap() = Some(on_change);
+        }
+
+        fn call(&self, _prefix: &str, _tool: &str, _args: Value) -> Result<Value, String> {
+            Ok(json!({"content": [], "isError": false}))
+        }
+    }
+
+    let plugins = Arc::new(DeferredPlugins {
+        cached: Mutex::new(vec![]),
+        warm_cb: Mutex::new(None),
+    });
+    let srv = server_with(Role::Chat, Some(plugins.clone()), |_| Ok(Value::Null));
+
+    let init =
+        srv(json!({"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}));
+    assert_eq!(init["result"]["capabilities"]["tools"]["listChanged"], true);
+
+    let (tx, rx) = mpsc::channel();
+    let _sub = subscribe(&srv, move |note| {
+        let _ = tx.send(note);
+    })
+    .expect("subscription registered");
+
+    let route = http::Route::new(srv.clone(), || {}).unwrap();
+    let rest = route.url.trim_start_matches("http://");
+    let (host_addr, path) = rest.split_at(rest.find('/').unwrap());
+    let sid = init_http_session(host_addr, path);
+
+    // Open a GET SSE stream on the bound session.
+    let mut sse_conn = TcpStream::connect(host_addr).unwrap();
+    sse_conn
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        sse_conn,
+        "GET {path} HTTP/1.1\r\nHost: {host_addr}\r\nAccept: text/event-stream\r\nMcp-Session-Id: {sid}\r\n\r\n"
+    )
+    .unwrap();
+    let mut sse_r = BufReader::new(sse_conn);
+    let mut status = String::new();
+    sse_r.read_line(&mut status).unwrap();
+    assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+    let mut saw_close = false;
+    loop {
+        let mut line = String::new();
+        sse_r.read_line(&mut line).unwrap();
+        if line.eq_ignore_ascii_case("connection: close\r\n") {
+            saw_close = true;
+        }
+        if line == "\r\n" || line.is_empty() {
+            break;
+        }
+    }
+    assert!(saw_close, "SSE response must send Connection: close");
+
+    // First tools/list answers immediately with built-in tools and schedules warm.
+    let first = srv(json!({"id": 2, "method": "tools/list"}));
+    let first_names: Vec<&str> = first["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(first_names, [READ, ACT]);
+
+    // Warm finishes: populates cache and emits notifications/tools/list_changed.
+    plugins.cached.lock().unwrap().push(PluginTool {
+        plugin: "outline".into(),
+        prefix: "outline".into(),
+        exposure: Exposure::Direct,
+        tool: ToolInfo {
+            name: "search".into(),
+            description: "Search docs".into(),
+            input_schema: json!({"type": "object"}),
+            read_only: true,
+            always_confirm: false,
+        },
+    });
+    let cb = plugins.warm_cb.lock().unwrap().take().expect("warm called");
+    cb();
+
+    let note = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(note["method"], "notifications/tools/list_changed");
+
+    // HTTP SSE stream receives the same notification frame.
+    let mut ev = String::new();
+    let mut data = String::new();
+    sse_r.read_line(&mut ev).unwrap();
+    sse_r.read_line(&mut data).unwrap();
+    assert_eq!(ev.trim(), "event: message");
+    let sse_note: Value =
+        serde_json::from_str(data.trim().strip_prefix("data: ").unwrap()).unwrap();
+    assert_eq!(sse_note["method"], "notifications/tools/list_changed");
+
+    // Next tools/list includes the warmed plugin tool.
+    let second = srv(json!({"id": 3, "method": "tools/list"}));
+    let second_names: Vec<&str> = second["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(second_names, [READ, ACT, "outline__search"]);
+}
+
+fn init_http_session(host_addr: &str, path: &str) -> String {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpStream;
+
+    let mut conn = TcpStream::connect(host_addr).unwrap();
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {"protocolVersion": "2025-06-18"},
+    })
+    .to_string();
+    write!(
+        conn,
+        "POST {path} HTTP/1.1\r\nHost: {host_addr}\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut r = BufReader::new(conn);
+    let mut sid = None;
+    let mut content_len = 0usize;
+    loop {
+        let mut line = String::new();
+        r.read_line(&mut line).unwrap();
+        if line == "\r\n" || line.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = line.trim_end().split_once(':') {
+            if k.eq_ignore_ascii_case("mcp-session-id") {
+                sid = Some(v.trim().to_owned());
+            } else if k.eq_ignore_ascii_case("content-length") {
+                content_len = v.trim().parse().unwrap();
+            }
+        }
+    }
+    let mut discard = vec![0u8; content_len];
+    std::io::Read::read_exact(&mut r, &mut discard).unwrap();
+    sid.expect("Mcp-Session-Id")
+}
+
+#[test]
+fn http_sse_delivers_list_changed_buffered_before_get() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    struct DeferredPlugins {
+        warm_cb: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    }
+
+    impl PluginHost for DeferredPlugins {
+        fn list(&self) -> Vec<PluginTool> {
+            vec![]
+        }
+
+        fn list_cached(&self) -> Vec<PluginTool> {
+            vec![]
+        }
+
+        fn warm(&self, on_change: Arc<dyn Fn() + Send + Sync>) {
+            *self.warm_cb.lock().unwrap() = Some(on_change);
+        }
+
+        fn call(&self, _prefix: &str, _tool: &str, _args: Value) -> Result<Value, String> {
+            Ok(json!({"content": [], "isError": false}))
+        }
+    }
+
+    let plugins = Arc::new(DeferredPlugins {
+        warm_cb: Mutex::new(None),
+    });
+    let srv = server_with(Role::Chat, Some(plugins.clone()), |_| Ok(Value::Null));
+    let route = http::Route::new(srv.clone(), || {}).unwrap();
+    let rest = route.url.trim_start_matches("http://");
+    let (host_addr, path) = rest.split_at(rest.find('/').unwrap());
+    let sid = init_http_session(host_addr, path);
+
+    // Emit notifications/tools/list_changed BEFORE any GET SSE stream connects.
+    let _ = srv(json!({"id": 2, "method": "tools/list"}));
+    let cb = plugins.warm_cb.lock().unwrap().take().expect("warm called");
+    cb();
+
+    let mut sse_conn = TcpStream::connect(host_addr).unwrap();
+    sse_conn
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        sse_conn,
+        "GET {path} HTTP/1.1\r\nHost: {host_addr}\r\nAccept: text/event-stream\r\nMcp-Session-Id: {sid}\r\n\r\n"
+    )
+    .unwrap();
+    let mut sse_r = BufReader::new(sse_conn);
+    let mut status = String::new();
+    sse_r.read_line(&mut status).unwrap();
+    assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+    loop {
+        let mut line = String::new();
+        sse_r.read_line(&mut line).unwrap();
+        if line == "\r\n" || line.is_empty() {
+            break;
+        }
+    }
+    let mut ev = String::new();
+    let mut data = String::new();
+    sse_r.read_line(&mut ev).unwrap();
+    sse_r.read_line(&mut data).unwrap();
+    assert_eq!(ev.trim(), "event: message");
+    let note: Value = serde_json::from_str(data.trim().strip_prefix("data: ").unwrap()).unwrap();
+    assert_eq!(note["method"], "notifications/tools/list_changed");
 }

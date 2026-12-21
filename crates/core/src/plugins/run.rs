@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use super::dev::load_dev;
 use super::schema::{
-    Action, ActionContext, Binary, GlobalAction, Manifest, SettingDef, SettingValue, setting_values,
+    Action, ActionContext, GlobalAction, Manifest, SettingDef, SettingValue, setting_values,
 };
 use super::validate::{bare, inside};
 use super::{MAX, Plugin, active, catalog, entry, home, load, log, other, setting_env_from};
@@ -146,6 +146,32 @@ pub fn with_spec<T>(
     with_spec_redacted(state, p, cmd, cwd, |spec, _| start(spec))
 }
 
+pub(super) enum StartSpec {
+    Ready(proc::Spec, Vec<String>),
+    Binary(catalog::PendingBinary),
+}
+
+impl StartSpec {
+    pub(super) fn redact(&self) -> &[String] {
+        match self {
+            Self::Ready(_, redact) => redact,
+            Self::Binary(b) => b.redact(),
+        }
+    }
+
+    pub(super) fn resolve(self, stop: &Cancel) -> Result<(proc::Spec, Vec<String>)> {
+        match self {
+            Self::Ready(spec, redact) => Ok((spec, redact)),
+            Self::Binary(b) => b.resolve(&Cancel::default(), Some(stop)),
+        }
+    }
+}
+
+enum SpecReady<T> {
+    Done(T),
+    Binary(catalog::PendingBinary),
+}
+
 pub(super) fn with_spec_redacted<T>(
     state: &AppState,
     p: &Plugin,
@@ -153,41 +179,44 @@ pub(super) fn with_spec_redacted<T>(
     cwd: &Path,
     start: impl FnOnce(proc::Spec, Vec<String>) -> Result<T>,
 ) -> Result<T> {
-    with_spec_inner(state, p, cmd, cwd, &Cancel::default(), None, start)
+    with_spec_resolved(state, p, cmd, cwd, &Cancel::default(), start)
 }
 
-pub(super) fn mcp_spec(
+fn with_spec_resolved<T>(
     state: &AppState,
     p: &Plugin,
+    cmd: Cmd<'_>,
+    cwd: &Path,
     cancel: &Cancel,
-    stop: &Cancel,
-) -> Result<(proc::Spec, Vec<String>)> {
-    with_spec_inner(
-        state,
-        p,
-        Cmd::Mcp,
-        &p.dir,
-        cancel,
-        Some(stop),
-        |spec, redact| Ok((spec, redact)),
-    )
+    start: impl FnOnce(proc::Spec, Vec<String>) -> Result<T>,
+) -> Result<T> {
+    let mut start = Some(start);
+    match with_spec_inner(state, p, cmd, cwd, &mut start)? {
+        SpecReady::Done(out) => Ok(out),
+        SpecReady::Binary(binary) => {
+            let (spec, redact) = binary.resolve(cancel, None)?;
+            let run = start
+                .take()
+                .ok_or_else(|| other("Plugin spec starter was already consumed"))?;
+            run(spec, redact)
+        }
+    }
 }
 
-pub(super) fn docs_spec(
-    state: &AppState,
-    p: &Plugin,
-    cancel: &Cancel,
-    stop: &Cancel,
-) -> Result<(proc::Spec, Vec<String>)> {
-    with_spec_inner(
-        state,
-        p,
-        Cmd::Docs,
-        &p.dir,
-        cancel,
-        Some(stop),
-        |spec, redact| Ok((spec, redact)),
-    )
+pub(super) fn mcp_spec(state: &AppState, p: &Plugin) -> Result<StartSpec> {
+    service_spec(state, p, Cmd::Mcp)
+}
+
+pub(super) fn docs_spec(state: &AppState, p: &Plugin) -> Result<StartSpec> {
+    service_spec(state, p, Cmd::Docs)
+}
+
+fn service_spec(state: &AppState, p: &Plugin, cmd: Cmd<'_>) -> Result<StartSpec> {
+    let mut start = Some(|spec, redact| Ok((spec, redact)));
+    match with_spec_inner(state, p, cmd, &p.dir, &mut start)? {
+        SpecReady::Done((spec, redact)) => Ok(StartSpec::Ready(spec, redact)),
+        SpecReady::Binary(binary) => Ok(StartSpec::Binary(binary)),
+    }
 }
 
 pub(super) fn verify_docs(state: &AppState, p: &Plugin) -> Result<()> {
@@ -246,27 +275,17 @@ fn with_verified<T>(
     f(dir, loaded.manifest, setting_values(&entry.settings))
 }
 
-fn with_spec_inner<T>(
+fn with_spec_inner<T, F>(
     state: &AppState,
     p: &Plugin,
     cmd: Cmd<'_>,
     cwd: &Path,
-    cancel: &Cancel,
-    stop: Option<&Cancel>,
-    start: impl FnOnce(proc::Spec, Vec<String>) -> Result<T>,
-) -> Result<T> {
-    enum SpecReady<T> {
-        Done(T),
-        Binary {
-            binary: Binary,
-            args: Vec<OsString>,
-            cwd: PathBuf,
-            env: Vec<(String, OsString)>,
-            redact: Vec<String>,
-        },
-    }
-    let mut start = Some(start);
-    let ready = with_verified(state, p, |dir, m, saved| {
+    start: &mut Option<F>,
+) -> Result<SpecReady<T>>
+where
+    F: FnOnce(proc::Spec, Vec<String>) -> Result<T>,
+{
+    with_verified(state, p, |dir, m, saved| {
         let none = || other(format!("{} has no such command", m.name));
         let tab = |id| m.tabs.iter().find(|tab| tab.id == id).ok_or_else(none);
         let plugin_dir = dir.to_string_lossy();
@@ -362,13 +381,9 @@ fn with_spec_inner<T>(
                     crate::update::platform()
                 ))
             })?;
-            return Ok(SpecReady::Binary {
-                binary,
-                args,
-                cwd,
-                env,
-                redact,
-            });
+            return Ok(SpecReady::Binary(catalog::PendingBinary::new(
+                state, binary, args, cwd, env, redact,
+            )?));
         }
         let run = start
             .take()
@@ -384,32 +399,7 @@ fn with_spec_inner<T>(
             redact,
         )?;
         Ok(SpecReady::Done(out))
-    })?;
-    match ready {
-        SpecReady::Done(out) => Ok(out),
-        SpecReady::Binary {
-            binary,
-            args,
-            cwd,
-            env,
-            redact,
-        } => {
-            let program = catalog::ensure_binary(state, &binary, cancel, stop)?;
-            let run = start
-                .take()
-                .ok_or_else(|| other("Plugin spec starter was already consumed"))?;
-            run(
-                proc::Spec {
-                    program,
-                    args,
-                    cwd,
-                    env,
-                    temporary_dir: None,
-                },
-                redact,
-            )
-        }
-    }
+    })
 }
 
 pub(super) fn cmd_timeout(cmd: Cmd<'_>) -> Duration {
@@ -442,7 +432,7 @@ pub(super) fn execute_timed(
     let started = Instant::now();
     let mut argv = String::new();
     let mut redact = Vec::new();
-    let spawned = with_spec_inner(state, p, cmd, cwd, cancel, None, |spec, r| {
+    let spawned = with_spec_resolved(state, p, cmd, cwd, cancel, |spec, r| {
         if cancel.load(Ordering::SeqCst) {
             return Err(Error::Cancelled);
         }
