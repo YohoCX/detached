@@ -1855,6 +1855,143 @@ run = ["fake-mcp", "--reject-init"]
 }
 
 #[gpui_kit::test]
+fn palette_shows_failing_docs_provider_error_row_and_warns_once_per_session(
+    cx: &mut TestAppContext,
+) {
+    use detached_app::actions;
+    use detached_core::plugins::{self, Scope};
+    use kernel::activity::{Activity, Level};
+
+    let mut app = open_app_with(cx, |sb| {
+        repo(sb, "api");
+        let bin = sb.path("bin");
+        fs::create_dir(&bin).unwrap();
+        fs::copy(
+            detached_core::testutil::fake_mcp(),
+            bin.join(format!("fake-mcp{}", std::env::consts::EXE_SUFFIX)),
+        )
+        .unwrap();
+        let old = sb.state.env().path.clone();
+        sb.state.env.write().unwrap().path =
+            std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&old)))
+                .unwrap()
+                .into_string()
+                .unwrap();
+        for (id, toml) in [
+            (
+                "outline",
+                r#"detached = 2
+id = "outline"
+name = "Outline"
+
+[docs]
+run = ["fake-mcp", "--reject-init"]
+
+[[secrets]]
+name = "OUTLINE_API_KEY"
+required = true
+"#,
+            ),
+            (
+                "wiki",
+                r#"detached = 2
+id = "wiki"
+name = "Team Wiki"
+
+[docs]
+run = ["fake-mcp", "--reject-init"]
+"#,
+            ),
+        ] {
+            let dir = sb.path(id);
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("plugin.toml"), toml).unwrap();
+            let p = plugins::install(&sb.state, &dir, &Scope::Global).unwrap();
+            plugins::set_on(&sb.state, &p, true).unwrap();
+            plugins::accept(&sb.state, &p).unwrap();
+        }
+    });
+
+    let warn_count = |app: &mut TestApp| {
+        app.update(|_, cx| {
+            Activity::global(cx)
+                .read(cx)
+                .notices
+                .iter()
+                .filter(|n| {
+                    n.level == Level::Warn
+                        && n.title.contains("Outline")
+                        && n.body
+                            .as_deref()
+                            .is_some_and(|b| b.contains("OUTLINE_API_KEY"))
+                })
+                .count()
+        })
+    };
+
+    // Failing provider replaces "Nothing found" with its section header and error row.
+    app.update(|w, cx| actions::dispatch(w, cx, "search.everywhere"));
+    wait_until(&mut app, |cx| cx.find("palette.query").is_some());
+    app.input("rate limit zzz");
+    app.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
+    wait_until(&mut app, |cx| {
+        cx.find(("palette.group", 0usize))
+            .is_some_and(|e| e.label() == Some("Outline"))
+            && cx.find(("palette.row", 1usize)).is_some_and(|e| {
+                e.label()
+                    .is_some_and(|l| l.starts_with("Outline: ") && l.contains("OUTLINE_API_KEY"))
+            })
+    });
+    assert!(app.find("palette.empty").is_none());
+    assert_eq!(warn_count(&mut app), 1);
+
+    // The error row is non-selectable, so Enter keeps the palette open.
+    app.press("enter");
+    assert!(app.find("palette.query").is_some());
+
+    // A second query in the same palette session shows healthy hits alongside the error row,
+    // without posting a duplicate Activity warning.
+    for _ in 0..4 {
+        app.press("backspace");
+    }
+    app.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
+    wait_until(&mut app, |cx| {
+        (0..16usize).any(|i| {
+            cx.find(("palette.row", i))
+                .is_some_and(|e| e.label() == Some("API Rate Limits"))
+        }) && (0..16usize).any(|i| {
+            cx.find(("palette.row", i))
+                .is_some_and(|e| e.label().is_some_and(|l| l.starts_with("Outline: ")))
+        })
+    });
+    assert_eq!(warn_count(&mut app), 1);
+
+    // Closing and reopening in Find Action starts a new palette session and warns once again.
+    app.press("escape");
+    wait_until(&mut app, |cx| cx.find("palette.query").is_none());
+    app.update(|w, cx| actions::dispatch(w, cx, "action.find"));
+    wait_until(&mut app, |cx| cx.find("palette.query").is_some());
+    app.input("zzzznohit");
+    app.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
+    wait_until(&mut app, |cx| {
+        (0..16usize).any(|i| {
+            cx.find(("palette.group", i))
+                .is_some_and(|e| e.label() == Some("Outline"))
+        }) && (0..16usize).any(|i| {
+            cx.find(("palette.row", i)).is_some_and(|e| {
+                e.label()
+                    .is_some_and(|l| l.starts_with("Outline: ") && l.contains("OUTLINE_API_KEY"))
+            })
+        })
+    });
+    assert!(app.find("palette.empty").is_none());
+    assert_eq!(warn_count(&mut app), 2);
+}
+
+#[gpui_kit::test]
 fn chat_composer_toggles_mcp_plugins_for_the_session(cx: &mut TestAppContext) {
     use detached_core::plugins::{self, Scope as PluginScope};
 

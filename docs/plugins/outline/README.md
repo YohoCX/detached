@@ -11,7 +11,8 @@ and `OUTLINE_API_URL` secrets.
 
 - [`uv`](https://docs.astral.sh/uv/) (`uvx` on `PATH`) for the `[mcp]` server
 - `python3` on `PATH` for the `[docs]` provider (stdlib only, no extra packages)
-- An Outline API key (in Outline: **Settings › API Keys**)
+- An Outline API key (in Outline: **Settings › API Keys**; a key with the `read` scope is enough
+  for the default read-only tools and `[docs]` search)
 
 ## Install
 
@@ -19,8 +20,9 @@ and `OUTLINE_API_URL` secrets.
 2. Click **Add a plugin…** (under **Global** or a workspace) and choose this folder
    (`docs/plugins/outline`).
 3. Review the command and click **Allow**.
-4. Click **Secrets**, paste your `OUTLINE_API_KEY` (and set `OUTLINE_API_URL` if you self-host; it
-   defaults to `https://app.getoutline.com/api`), and click **Save**.
+4. Click **Secrets**, paste your `OUTLINE_API_KEY` (for a self-hosted Outline, also set
+   `OUTLINE_API_URL` to `https://<your-host>/api`; it defaults to
+   `https://app.getoutline.com/api`), and click **Save**.
 5. Click **Test** to start the server and verify its tools appear.
 
 ## Tools and confirmations
