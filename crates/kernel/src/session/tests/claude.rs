@@ -1940,7 +1940,7 @@ fn deleting_a_live_busy_session_stops_it_first_and_deletes_cleanly(cx: &mut Test
 
     chat.update(cx, |s, cx| s.prompt("stall".into(), cx));
     wait_until(cx, |cx| chat.read(cx).state == State::Running);
-    assert!(cx.read(|cx| cx.global::<Sessions>().open.contains(&id)));
+    assert!(cx.read(|cx| cx.global::<Sessions>().open.contains_key(&id)));
 
     let deleting = cx.read(|cx| delete(spec.clone(), id.clone(), cx));
     cx.executor().allow_parking();
@@ -1950,7 +1950,7 @@ fn deleting_a_live_busy_session_stops_it_first_and_deletes_cleanly(cx: &mut Test
         chat.read_with(cx, |s, _| s.state.clone()),
         State::Ended(End::Closed)
     );
-    assert!(!cx.read(|cx| cx.global::<Sessions>().open.contains(&id)));
+    assert!(!cx.read(|cx| cx.global::<Sessions>().open.contains_key(&id)));
     assert!(!chat_index::owned(&f.core, &id, CLAUDE.id));
     assert!(
         backend::direct()

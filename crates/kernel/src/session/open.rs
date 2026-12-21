@@ -335,9 +335,11 @@ impl Session {
             s.start(cx);
             s
         });
-        let all = &mut cx.global_mut::<Sessions>().all;
-        all.retain(|s| s.upgrade().is_some());
-        all.push(s.downgrade());
+        if !matches!(s.read(cx).state, State::Ended(_)) {
+            let all = &mut cx.global_mut::<Sessions>().all;
+            all.retain(|s| s.upgrade().is_some());
+            all.push(s.downgrade());
+        }
         cx.observe(&s, |s, cx| {
             let live = s.read(cx);
             let active =
@@ -457,6 +459,40 @@ impl Session {
         }
     }
 
+    fn reserve_past(
+        &mut self,
+        past: Option<&str>,
+        me: &gpui::WeakEntity<Self>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(id) = past else {
+            return true;
+        };
+        let me_id = me.entity_id();
+        let owner = cx.global::<Sessions>().open.get(id).copied();
+        let live = super::all(cx).any(|s| {
+            let sid = s.entity_id();
+            if sid == me_id {
+                return false;
+            }
+            let run = s.read(cx);
+            !matches!(run.state, State::Ended(_))
+                && run.ending.is_none()
+                && (owner == Some(sid) || (run.id.as_deref() == Some(id) && run.open.is_some()))
+        });
+        if live {
+            self.reject_duplicate(cx);
+            super::recovery::drop_from_all(cx, me_id);
+            return false;
+        }
+        let g = cx.global_mut::<Sessions>();
+        if g.open.contains_key(id) || g.terminal.contains_key(id) || !g.loading.insert(id.into()) {
+            g.waiting.push(me.clone());
+            return false;
+        }
+        true
+    }
+
     /// Starts or resumes the session; a resume of an id still loading or open waits for that to
     /// end, so no earlier close can follow it.
     pub(super) fn start(&mut self, cx: &mut Context<Self>) {
@@ -464,12 +500,10 @@ impl Session {
             return;
         }
         let (core, me, past) = (crate::core(cx).clone(), cx.weak_entity(), self.id.clone());
-        let g = cx.global_mut::<Sessions>();
-        if let Some(id) = &past
-            && (g.open.contains(id) || g.terminal.contains_key(id) || !g.loading.insert(id.clone()))
-        {
-            return g.waiting.push(me);
+        if !self.reserve_past(past.as_deref(), &me, cx) {
+            return;
         }
+        let g = cx.global::<Sessions>();
         let spec = Spec {
             exit_guard: self.spec.exit_guard.take(),
             ..self.spec.clone()

@@ -17,7 +17,7 @@ use futures::channel::mpsc;
 use gpui::{App, Context, WeakEntity};
 
 use super::access::{Worker, access};
-use super::recovery::RETRY_AFTER;
+use super::recovery::{RETRY_AFTER, drop_ended_for, drop_from_all};
 use super::transcript::ItemChange;
 use super::{
     ActiveTurn, Answer, Back, End, HISTORY_UNAVAILABLE, Item, Job, NO_DONE, Session, Sessions,
@@ -43,25 +43,35 @@ pub(super) fn events(
 
 /// Hands `e` to its session, even a gone one's id leaving `open` on its `Closed` or `Exited`.
 pub(super) fn deliver(cx: &mut App, me: &WeakEntity<Session>, id: Option<String>, e: Event) {
-    let open = match &e {
-        Event::Opened(_) => Some(true),
-        Event::Closed | Event::Exited(_) => Some(false),
-        _ => None,
-    };
-    if let (Some(open), Some(id)) = (open, id) {
-        let ids = &mut cx.global_mut::<Sessions>().open;
-        _ = if open {
-            ids.insert(id)
-        } else {
-            ids.remove(&id)
-        };
-    }
-    me.update(cx, |s, cx| s.on(e, cx)).ok();
-    if open == Some(true) {
-        history_changed(cx);
-    }
-    if open == Some(false) {
-        wake(cx);
+    let owner = me.entity_id();
+    match &e {
+        Event::Opened(_) => {
+            if let Some(id) = &id {
+                let open = &mut cx.global_mut::<Sessions>().open;
+                if open.get(id).is_some_and(|&current| current != owner) {
+                    me.update(cx, |s, cx| s.reject_duplicate(cx)).ok();
+                    drop_from_all(cx, owner);
+                    return;
+                }
+                open.insert(id.clone(), owner);
+                drop_ended_for(cx, id, owner);
+            }
+            me.update(cx, |s, cx| s.on(e, cx)).ok();
+            history_changed(cx);
+        }
+        Event::Closed | Event::Exited(_) => {
+            let removed = id.as_ref().is_some_and(|id| {
+                let open = &mut cx.global_mut::<Sessions>().open;
+                open.get(id) == Some(&owner) && open.remove(id).is_some()
+            });
+            me.update(cx, |s, cx| s.on(e, cx)).ok();
+            if removed {
+                wake(cx);
+            }
+        }
+        _ => {
+            me.update(cx, |s, cx| s.on(e, cx)).ok();
+        }
     }
 }
 
@@ -69,7 +79,7 @@ pub(super) fn deliver(cx: &mut App, me: &WeakEntity<Session>, id: Option<String>
 pub(super) fn wake(cx: &mut App) {
     let sessions = cx.global_mut::<Sessions>();
     for (id, ready) in &mut sessions.terminal {
-        if !sessions.open.contains(id)
+        if !sessions.open.contains_key(id)
             && !sessions.loading.contains(id)
             && let Some(ready) = ready.take()
         {
@@ -167,7 +177,9 @@ impl Session {
                 let said = crashed(&x);
                 self.fail(said.clone());
                 if self.assembly.is_none() {
-                    self.restart_later(self.state == State::Running, cx);
+                    let cut = self.state == State::Running
+                        || (self.retry_at.is_some() && self.wake_due.is_none());
+                    self.restart_later(cut, cx);
                 }
                 self.close(End::Crashed(said), cx);
             }

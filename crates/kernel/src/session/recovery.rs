@@ -5,9 +5,9 @@ use detached_core::api;
 use detached_core::backend::{self, Prompt};
 use detached_core::council::record as council_record;
 use detached_core::error::{Error, Result};
-use gpui::{Context, Entity, Task};
+use gpui::{App, Context, Entity, EntityId, Task, WeakEntity};
 
-use super::{Back, CONTINUE, End, Item, PromptState, RestoreAction, Session, State};
+use super::{Back, CONTINUE, End, Item, PromptState, RestoreAction, Session, Sessions, State};
 use crate::blocking;
 
 const TRUST_CHANGED: &str = "The repo's agent settings changed, so the session ended. A new one \
@@ -26,7 +26,70 @@ pub(super) const RETRY_AFTER: [Duration; 3] = [
 const RESTORE_STALE: &str =
     "The files changed since that list, so nothing was restored. Check the new one.";
 
+const ALREADY_OPEN: &str = "This conversation is already open in another session.";
+
+pub(super) fn drop_from_all(cx: &mut App, id: EntityId) {
+    cx.global_mut::<Sessions>()
+        .all
+        .retain(|s| s.entity_id() != id && s.upgrade().is_some());
+}
+
+pub(super) fn drop_ended_for(cx: &mut App, id: &str, keep: EntityId) {
+    let stale: Vec<EntityId> = cx
+        .global::<Sessions>()
+        .all
+        .iter()
+        .filter_map(WeakEntity::upgrade)
+        .filter(|s| {
+            let run = s.read(cx);
+            s.entity_id() != keep
+                && run.id.as_deref() == Some(id)
+                && matches!(run.state, State::Ended(_))
+        })
+        .map(|s| s.entity_id())
+        .collect();
+    if !stale.is_empty() {
+        cx.global_mut::<Sessions>()
+            .all
+            .retain(|s| !stale.contains(&s.entity_id()) && s.upgrade().is_some());
+    }
+}
+
+pub(crate) fn wake_target(cx: &App, id: &str) -> Option<Entity<Session>> {
+    let mut starting = None;
+    let mut ended: Option<Entity<Session>> = None;
+    for s in super::all(cx) {
+        let run = s.read(cx);
+        if run.id.as_deref() != Some(id) || run.is_mirror() || run.is_worker() {
+            continue;
+        }
+        match run.state {
+            State::Idle | State::Running => return Some(s),
+            State::Starting => {
+                starting.get_or_insert(s);
+            }
+            State::Ended(_) => {
+                let better = ended.as_ref().is_none_or(|prev| {
+                    let prev = prev.read(cx);
+                    run.wakeable_end()
+                        || run.state == State::Ended(End::Trust) && !prev.wakeable_end()
+                        || !prev.wakeable_end() && prev.state != State::Ended(End::Trust)
+                });
+                if better {
+                    ended = Some(s);
+                }
+            }
+        }
+    }
+    starting.or(ended)
+}
+
 impl Session {
+    pub(super) fn reject_duplicate(&mut self, cx: &mut Context<Self>) {
+        self.id = None;
+        self.fail(ALREADY_OPEN.into());
+        self.close(End::Failed(ALREADY_OPEN.into()), cx);
+    }
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if self.is_mirror() {
             return;
@@ -59,10 +122,31 @@ impl Session {
         ) || (self.state == State::Ended(End::Trust) && self.trust_wake)
     }
 
+    fn clear_recovery(&mut self, reason: &str) {
+        self.restart_at = None;
+        self.assembly_resume = None;
+        self.resume = false;
+        self.resume_at = None;
+        self.retry_at = None;
+        self.trust_wake = false;
+        if let Some(why) = self.wake_due.take() {
+            super::turns::log_wake(self.id.as_deref(), why, "dropped", reason);
+        }
+        self.return_queue();
+    }
+
     /// Goes on from the ended `previous`: a wake it got meanwhile, its restarts and, when it
     /// was to restart, its queue and cut turn.
     pub fn take_over(&mut self, previous: &Entity<Self>, cx: &mut Context<Self>) {
         if self.is_mirror() {
+            return;
+        }
+        drop_from_all(cx, previous.entity_id());
+        if matches!(self.state, State::Ended(_)) {
+            previous.update(cx, |s, cx| {
+                s.clear_recovery("take_over ended");
+                cx.notify();
+            });
             return;
         }
         previous.update(cx, |s, cx| {
@@ -73,8 +157,10 @@ impl Session {
             if s.restart_at.take().is_some() {
                 self.queue.append(&mut s.queue);
                 self.resume = take(&mut s.resume);
+                self.retries = take(&mut s.retries);
                 self.assembly_resume = s.assembly_resume.take();
                 self.resume_at = s.resume_at.take();
+                s.retry_at = None;
             }
             cx.notify();
         });
@@ -197,7 +283,7 @@ impl Session {
         if self.is_mirror() {
             return;
         }
-        if self.is_worker() && self.restart_at.is_some() {
+        if self.is_worker() && (self.recovering() || self.state == State::Starting) {
             self.cancelled = true;
         }
         self.wind_up(End::Closed, cx);
@@ -230,15 +316,8 @@ impl Session {
 
     pub(super) fn close(&mut self, end: End, cx: &mut Context<Self>) {
         if matches!(self.state, State::Ended(_)) {
-            if self.restart_at.take().is_some() {
-                self.assembly_resume = None;
-                self.resume = false;
-                self.resume_at = None;
-                self.trust_wake = false;
-                if let Some(why) = self.wake_due.take() {
-                    super::turns::log_wake(self.id.as_deref(), why, "dropped", "session closed");
-                }
-                self.return_queue();
+            if self.restart_at.is_some() {
+                self.clear_recovery("session closed");
                 cx.notify();
             }
             return;
@@ -268,13 +347,13 @@ impl Session {
         drop(self.spec.exit_guard.take());
         self.wake_pending = false;
         self.trust_wake = false;
+        self.retry_at = None;
         if self.restart_at.is_none() {
             self.assembly_resume = None;
             if let Some(why) = self.wake_due.take() {
                 super::turns::log_wake(self.id.as_deref(), why, "dropped", "session closed");
             }
             self.resume_at = None;
-            self.retry_at = None;
             self.resume = false;
         }
         if let Some(o) = self.open.take()

@@ -1684,3 +1684,60 @@ fn loading_messages_prunes_empty_and_dead_groups(cx: &mut TestAppContext) {
     });
     assert_eq!(store.load().unwrap().groups, expected);
 }
+
+#[gpui::test]
+fn wake_prefers_the_open_session_over_a_starting_or_ended_duplicate(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    let (live_chat, id) = open(
+        &f,
+        "auto",
+        "fake: say ready\nfake-wake: query { inbox { text } }",
+        cx,
+    );
+    // A starting decoy placed before the open session must not swallow wakes.
+    let decoy = cx.update(|cx| {
+        let mut spec = Spec::new(&CLAUDE, &f.repo, Kind::Chat);
+        spec.mode = Mode::Auto.as_str().into();
+        let decoy = Session::past(spec, id.clone(), cx);
+        decoy.update(cx, |s, _| s.state = State::Starting);
+        session::tests::push_for_test(&decoy, true, cx);
+        decoy
+    });
+    group(&["worker", &id], &[&id], cx);
+    let saved = cx.update(|cx| report(cx, "worker", &id, "worker done".into()));
+    finish(cx, saved).unwrap();
+    wait_until(cx, |cx| {
+        Messages::get(cx).inbox(&id).first().is_some_and(|m| m.read)
+    });
+    assert_eq!(cx.read(|cx| woken(&live_chat, cx)), 1);
+    assert!(decoy.read_with(cx, |s, _| s.wake_due.is_none()));
+
+    // A non-wakeable closed decoy after a hibernated session must not shadow it.
+    let closed_decoy = cx.update(|cx| {
+        live_chat.update(cx, |s, _| s.state = State::Ended(session::End::Hibernated));
+        decoy.update(cx, |s, _| s.state = State::Ended(session::End::Closed));
+        let closed = Session::past(Spec::new(&CLAUDE, &f.repo, Kind::Chat), id.clone(), cx);
+        session::tests::push_for_test(&closed, false, cx);
+        closed
+    });
+    let second = cx.update(|cx| report_as(cx, "worker", &id, "report:w2".into(), "again".into()));
+    finish(cx, second).unwrap();
+    assert!(live_chat.read_with(cx, |s, _| s.wake_requested()));
+    assert!(closed_decoy.read_with(cx, |s, _| s.wake_due.is_none()));
+
+    // Between two Starting sessions, wake_target keeps the first (active loader) over a later waiter.
+    let (loader, waiter) = cx.update(|cx| {
+        live_chat.update(cx, |s, _| s.state = State::Ended(session::End::Closed));
+        let loader = Session::past(Spec::new(&CLAUDE, &f.repo, Kind::Chat), id.clone(), cx);
+        loader.update(cx, |s, _| s.state = State::Starting);
+        let waiter = Session::past(Spec::new(&CLAUDE, &f.repo, Kind::Chat), id.clone(), cx);
+        waiter.update(cx, |s, _| s.state = State::Starting);
+        session::tests::push_for_test(&loader, false, cx);
+        session::tests::push_for_test(&waiter, false, cx);
+        (loader, waiter)
+    });
+    assert_eq!(cx.read(|cx| session::wake_target(cx, &id)), Some(loader));
+    drop(waiter);
+    drop(decoy);
+    drop(closed_decoy);
+}
