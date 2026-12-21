@@ -1,5 +1,5 @@
-//! Shared widgets and the theme. Buttons stop mouse down, so a click in the top bar does not move
-//! the window.
+//! Shared widgets and theme; buttons stop mouse down so top-bar clicks don't move the window.
+#![deny(clippy::unwrap_used, clippy::expect_used)]
 
 mod agent_resources;
 pub mod anchors;

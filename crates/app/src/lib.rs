@@ -1,3 +1,5 @@
+#![deny(clippy::unwrap_used, clippy::expect_used)]
+
 pub mod actions;
 pub mod appearance;
 pub mod chat;

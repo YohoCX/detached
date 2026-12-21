@@ -34,10 +34,8 @@ pub(super) fn reset_asking(cx: &mut App) {
     }
 }
 
-fn tree(area: &DockArea) -> &PaneNode {
-    area.layout(DockPlacement::Center)
-        .expect("center tree")
-        .root()
+fn tree(area: &DockArea) -> Option<&PaneNode> {
+    area.layout(DockPlacement::Center).map(|l| l.root())
 }
 
 pub(super) fn count(area: &DockArea) -> usize {
@@ -50,11 +48,13 @@ pub(super) fn is_first(area: &DockArea, node: NodeId) -> bool {
 
 pub(super) fn groups(area: &DockArea) -> Vec<(NodeId, Vec<PanelId>, usize)> {
     let mut out = Vec::new();
-    tree(area).walk(&mut |n| {
-        if let PaneRef::Tabs { panels, active_ix } = n.kind() {
-            out.push((n.id(), panels.to_vec(), active_ix));
-        }
-    });
+    if let Some(root) = tree(area) {
+        root.walk(&mut |n| {
+            if let PaneRef::Tabs { panels, active_ix } = n.kind() {
+                out.push((n.id(), panels.to_vec(), active_ix));
+            }
+        });
+    }
     out
 }
 
@@ -338,7 +338,7 @@ fn room(
     w: &mut Window,
     cx: &mut Context<DockArea>,
 ) -> bool {
-    let Some(b) = bounds(node, cx) else {
+    let (Some(b), Some(root)) = (bounds(node, cx), tree(a)) else {
         return true;
     };
     let horizontal = side.axis() == Axis::Horizontal;
@@ -350,8 +350,8 @@ fn room(
             .and_then(|g| a.panel(*g.1.get(g.2)?))
             .and_then(|p| p.view().downcast::<DocTab>().ok())
             .is_some_and(|t| matches!(t.read(cx).doc, Doc::File(_) | Doc::Diff(_)));
-        let whole = size_of(tree(a), Axis::Horizontal, cx).unwrap_or(width);
-        let split_minimum = minimum_with_split(tree(a), Axis::Horizontal, Some(node));
+        let whole = size_of(root, Axis::Horizontal, cx).unwrap_or(width);
+        let split_minimum = minimum_with_split(root, Axis::Horizontal, Some(node));
         if width < px(if code { 900. } else { 641. })
             && shell::explorer_fold_gain(w, cx, minimum_width(a))
                 .is_some_and(|extra| whole + extra >= split_minimum)
@@ -362,8 +362,8 @@ fn room(
         if whole >= split_minimum {
             return true;
         }
-    } else if size_of(tree(a), Axis::Vertical, cx).unwrap_or(b.size.height)
-        >= minimum_with_split(tree(a), Axis::Vertical, Some(node))
+    } else if size_of(root, Axis::Vertical, cx).unwrap_or(b.size.height)
+        >= minimum_with_split(root, Axis::Vertical, Some(node))
     {
         return true;
     }
@@ -763,15 +763,14 @@ fn minimum_with_split(n: &PaneNode, axis: Axis, split_leaf: Option<NodeId>) -> P
 }
 
 pub(super) fn minimum_width(a: &DockArea) -> Pixels {
-    minimum(tree(a), Axis::Horizontal)
+    tree(a).map_or(px(0.), |r| minimum(r, Axis::Horizontal))
 }
 
 fn constrain(w: &mut Window, cx: &mut App) {
     super::with(cx, |a, cx| {
-        if a.is_zoomed() {
+        let (false, Some(root)) = (a.is_zoomed(), tree(a)) else {
             return;
-        }
-        let root = tree(a);
+        };
         for axis in [Axis::Horizontal, Axis::Vertical] {
             if size_of(root, axis, cx).is_some_and(|extent| extent + px(1.) < minimum(root, axis)) {
                 if groups(a).len() > 1
@@ -839,17 +838,18 @@ pub(super) fn adjust_split(
 ) -> bool {
     let mut handled = false;
     super::with(cx, |a, cx| {
+        let Some(root) = tree(a) else {
+            return;
+        };
         let mut chosen = None;
-        tree(a).walk(&mut |n| {
+        root.walk(&mut |n| {
             let PaneRef::Split {
-                axis: split,
-                children,
-                ..
+                axis: s, children, ..
             } = n.kind()
             else {
                 return;
             };
-            if split != axis {
+            if s != axis {
                 return;
             }
             for (i, pair) in children.windows(2).enumerate() {
@@ -940,8 +940,8 @@ fn resize_target(
 
 fn resize(side: Placement, w: &mut Window, cx: &mut App) {
     super::with(cx, |a, cx| {
-        if let Some(node) = focused(a, cx)
-            && let Some((split, sizes)) = resize_target(tree(a), node, side, cx)
+        if let (Some(root), Some(node)) = (tree(a), focused(a, cx))
+            && let Some((split, sizes)) = resize_target(root, node, side, cx)
         {
             a.set_split_sizes(split, sizes, w, cx);
         }

@@ -215,7 +215,7 @@ pub fn plugin_id(id: &str) -> Option<&'static str> {
 
 fn intern(s: &str) -> &'static str {
     static STRINGS: LazyLock<Mutex<BTreeSet<&'static str>>> = LazyLock::new(Mutex::default);
-    let mut strings = STRINGS.lock().unwrap();
+    let mut strings = STRINGS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(s) = strings.get(s) {
         return s;
     }

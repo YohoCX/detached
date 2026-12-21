@@ -97,10 +97,9 @@ pub(super) fn tab(
                         }
                         Err(error) => return Err(error),
                     };
-                    let content = match data {
-                        FileData::Content(file) => Ok(Loaded::File(file)),
-                        FileData::Image(bytes) => {
-                            let format = format.expect("an image format was requested");
+                    let content = match (data, format) {
+                        (FileData::Content(file), _) => Ok(Loaded::File(file)),
+                        (FileData::Image(bytes), Some(format)) => {
                             cx.update(|cx| {
                                 blocking::run(cx, move || {
                                     Image::from_bytes(format, bytes)
@@ -111,6 +110,7 @@ pub(super) fn tab(
                             })
                             .await
                         }
+                        (FileData::Image(_), None) => Err("Could not decode image".into()),
                     };
                     Ok(TabContent {
                         content,
