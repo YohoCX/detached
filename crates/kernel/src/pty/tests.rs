@@ -425,3 +425,38 @@ fn subscribe_validates_before_resizing_and_does_not_evict_replay_offset(cx: &mut
     drop(feed);
     ptys.close("workspace", id).unwrap();
 }
+
+#[gpui::test]
+fn hosted_pty_exposes_its_process_session_until_closed(cx: &mut TestAppContext) {
+    let dir = crate::boot(cx);
+    let ptys = cx.read(Ptys::get);
+    ptys.set_emulator(|_| {
+        Ok(Emulator {
+            change: Box::new(|_| {}),
+            snapshot: None,
+        })
+    });
+    let host = ptys.clone();
+    let cwd = dir.path().to_path_buf();
+    let launch = cx.read(|cx| {
+        crate::blocking::run(cx, move || {
+            host.open_plugin(
+                "workspace".into(),
+                Spec {
+                    program: "/bin/sh".into(),
+                    args: ["-c", "read line"].map(Into::into).to_vec(),
+                    cwd,
+                    env: vec![],
+                    temporary_dir: None,
+                },
+            )
+        })
+    });
+    let id = cx.foreground_executor().block_test(launch).unwrap();
+    let processes = ptys
+        .processes(id)
+        .expect("live hosted PTY exposes its process session");
+    assert!(processes.memory().is_some_and(|bytes| bytes > 0));
+    ptys.close("workspace", id).unwrap();
+    assert!(ptys.processes(id).is_none());
+}

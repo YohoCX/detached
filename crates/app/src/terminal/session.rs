@@ -79,6 +79,7 @@ pub struct Session {
     window: Option<AnyWindowHandle>,
     _focus_subscriptions: Option<[Subscription; 3]>,
     visible: bool,
+    ended: bool,
     focused: bool,
     frame_pending: Option<WindowId>,
     /// A left press started a selection.
@@ -243,6 +244,7 @@ impl Session {
                 ..Hosted::default()
             });
             session.host_target = Some((scope, pty));
+            session.sync_memory(cx);
             session
         }))
     }
@@ -299,6 +301,7 @@ impl Session {
             window: None,
             _focus_subscriptions: None,
             visible: true,
+            ended: false,
             focused: false,
             frame_pending: None,
             pressed: false,
@@ -322,11 +325,23 @@ impl Session {
         self._memory.is_some()
     }
 
+    fn processes(&self, cx: &App) -> Option<Arc<os::Session>> {
+        if let Some(run) = &self.run {
+            return run.processes();
+        }
+        let (scope, pty) = self.host_target.as_ref()?;
+        scope
+            .id()
+            .is_local()
+            .then(|| cx.try_global::<Ptys>()?.processes(pty.id))
+            .flatten()
+    }
+
     fn sync_memory(&mut self, cx: &mut Context<Self>) {
-        if !self.visible {
+        if !self.visible || self.ended {
             self._memory = None;
         } else if self._memory.is_none()
-            && let Some(p) = self.run.as_ref().and_then(Local::processes)
+            && let Some(p) = self.processes(cx)
         {
             self._memory = Some(memory(p, cx));
         }
@@ -341,6 +356,9 @@ impl Session {
     }
 
     pub(super) fn close_hosted(&mut self, cx: &mut App) {
+        self.ended = true;
+        self._memory = None;
+        self.memory = None;
         if let Some(id) = self.durable_doc {
             super::font::forget_durable(id, cx);
         }
@@ -570,12 +588,19 @@ impl Session {
         self.redraw_on_frame(cx);
     }
 
-    fn exited(&mut self, cx: &mut Context<Self>) {
+    fn fail_hosted(&mut self, error: String, cx: &mut Context<Self>) {
+        self.ended = true;
         self._memory = None;
+        self.memory = None;
         if let Some(hosted) = &mut self.hosted {
             hosted.input = None;
-            hosted.error = Some("Host terminal ended".into());
+            hosted.error = Some(error);
         }
+        cx.notify();
+    }
+
+    fn exited(&mut self, cx: &mut Context<Self>) {
+        self.fail_hosted("Host terminal ended".into(), cx);
         cx.emit(Exited);
     }
 }
@@ -703,5 +728,37 @@ mod tests {
             assert_eq!(session.read_with(cx, |s, _| s.memory), want_mb);
             assert_eq!(hits.get(), want_hits);
         }
+    }
+
+    #[gpui_kit::test]
+    fn fail_hosted_stops_and_clears_memory(cx: &mut TestAppContext) {
+        let hits = Rc::new(Cell::new(0usize));
+        let count = hits.clone();
+        let (session, _obs) = cx.update(|cx| {
+            let s = cx.new(|cx| {
+                let mut s = Session::with_screen(
+                    Screen::new(None).unwrap(),
+                    PathBuf::new(),
+                    None,
+                    None,
+                    Task::ready(()),
+                    cx,
+                );
+                s.hosted = Some(Hosted::default());
+                s.memory = Some(14);
+                s._memory = Some(Task::ready(()));
+                s
+            });
+            let obs = cx.observe(&s, move |_, _| count.set(count.get() + 1));
+            (s, obs)
+        });
+        session.update(cx, |s, cx| s.fail_hosted("broker gone".into(), cx));
+        session.read_with(cx, |s, _| {
+            assert!(s.ended);
+            assert!(!s.polling_memory());
+            assert_eq!(s.memory, None);
+            assert_eq!(s.host_status(), Some("broker gone"));
+        });
+        assert_eq!(hits.get(), 1);
     }
 }

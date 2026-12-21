@@ -23,6 +23,7 @@ use crate::calls::Pipe;
 
 #[cfg(unix)]
 mod broker;
+mod processes;
 mod shell;
 #[cfg(all(test, unix))]
 mod tests;
@@ -600,8 +601,7 @@ impl Local {
     }
 
     pub fn processes(&self) -> Option<Arc<os::Session>> {
-        let state = self.ptys.0.lock().unwrap();
-        state.runs.get(&self.id).map(|r| r.processes.clone())
+        self.ptys.processes(self.id)
     }
 
     pub fn foreground(&self) -> bool {
