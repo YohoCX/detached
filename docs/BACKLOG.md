@@ -4,10 +4,11 @@ Features after milestone 1, newest first.
 
 | Item | Notes |
 | --- | --- |
+| Needs you on a phone from a Mac host | A Mac host cannot send Needs you notifications to a phone; revisit when Detached has a mobile app. |
 | Build profile knobs | `codegen-units`, `opt-level`, `lld-link` and `ruzstd` were proposed during the 0.10.0 maintenance; the owner has not chosen ([decision](decisions/2026-12-20-release-0.10.0.md)). |
 | Split `crates/app` into crates | Proposed during the 0.10.0 maintenance for build times; open for the owner. |
 | Chords for actions that have none | The 0.10.0 keys task proposed chords and applied none: the owner decides ([decision](decisions/2026-12-20-keymap-windows.md)). |
-| Linux dev loop | `scripts/warm.sh` clones `target/debug` with `--reflink=auto` on Linux too, and `make drive` runs headless on Linux, so agents can drive the app off macOS. |
+| Linux dev loop | `scripts/warm.sh` clones `target/debug` with `--reflink=auto` on Linux too (`make drive` already runs on Linux). |
 | Council per workspace | Runs recorded under the workspace (trust marks already go by workspace id). Waits for Council's place in missions ([decision](decisions/2026-11-27-missions.md)). |
 | Claude's label | The provider still shows "Claude Agent"; recommended "Claude Code" in plain text, no logo. Waits for the answer to the owner's letter and the Commercial Terms ([decision](decisions/2026-11-16-claude-direct-connection.md)). |
 | Vault: workspace and repo documents outside git, synced, published to Drive for NotebookLM podcasts | [Plan](plans/VAULT.md), [decision](decisions/2026-12-02-vault.md). |
