@@ -241,7 +241,8 @@ fn cloexec_inherited_drops_non_cloexec_fds_in_spawned_child() {
 
     let probe = || {
         let mut cmd = Command::new("/bin/sh");
-        cmd.args(["-c", &format!("exec >&{fd}")])
+        // dash redirects only single-digit fds, and parallel tests push this one past 9.
+        cmd.args(["-c", &format!("[ -e /dev/fd/{fd} ]")])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
