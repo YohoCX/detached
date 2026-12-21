@@ -5,7 +5,11 @@ use std::rc::Rc;
 use gpui_kit::{AnyView, App, Context, EntityId, Subscription, Window};
 use kernel::workspace::Workspace;
 
-use super::{Close, GlobalOpener, GlobalPinnedRepo, Open, OpenTarget, Page, Pages, RepoTarget};
+use super::{
+    Close, GlobalOpener, GlobalPinnedRepo, Open, OpenTarget, OpenWindows, Page, Pages, RepoTarget,
+};
+
+pub use super::remote::open_network_check as open_remote_network_check;
 
 /// Where a page is listed, in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -229,4 +233,19 @@ pub fn close(cx: &mut App) {
     if let Some(o) = cx.try_global::<GlobalOpener>() {
         o.0.clone().update(cx, |_, cx| cx.emit(Close(window)));
     }
+}
+
+pub(crate) fn open_sharing_check(repo: String, cx: &mut App) {
+    let window = super::shell::main_window(cx).map(|w| w.window_id());
+    let scope = Workspace::get(cx).scope().id().clone();
+    if let Some(o) = cx.try_global::<GlobalOpener>() {
+        let target = OpenTarget::SharingCheck(super::sharing::CheckLink { scope, repo });
+        o.0.clone()
+            .update(cx, |_, cx| cx.emit(Open("sharing", window, Some(target))));
+    }
+}
+
+pub(crate) fn is_open(window: &Window, cx: &App) -> bool {
+    cx.try_global::<OpenWindows>()
+        .is_some_and(|w| w.0.contains(&window.window_handle().window_id()))
 }

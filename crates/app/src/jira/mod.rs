@@ -1,28 +1,24 @@
 //! Issues app, overlay screen, actions, and issue-key chips over any tracker provider.
 
+mod api;
 mod board;
-pub(crate) mod chip;
+mod chip;
 mod view;
 
+pub use api::*;
+
 use detached_core::sessions::MAIN;
-use detached_core::tracker::{
-    Issue, StatusCategory, TrackerSource, Transition, branch_name, issue_brief,
-};
-use gpui_kit::{App, AppContext, ClipboardItem, Global, Hsla, Window};
+use detached_core::tracker::{Issue, TrackerSource, branch_name, issue_brief};
+use gpui_kit::{App, AppContext, ClipboardItem, Global, Window};
 use kernel::activity::{Level, Notice};
-use kernel::calls::{BranchEdit, BranchResult, JiraEdit, Scope};
+use kernel::calls::{BranchEdit, BranchResult};
 use kernel::invalidate;
 use kernel::workspace::Workspace;
-use ui::{self, overlay, theme};
-
-pub(crate) use chip::{JiraKeyCache, issue_chip};
-pub use view::JiraView;
+use ui::{self, overlay};
 
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, AppSpec};
 use crate::shell::{self, TopBar};
-
-pub const SCREEN_ID: &str = "jira.screen";
 
 #[derive(Default)]
 struct PendingIssue {
@@ -104,19 +100,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     )]
 }
 
-pub fn toggle_screen(window: &mut Window, cx: &mut App) {
-    if shell::overlay_active(window, cx).as_deref() == Some(SCREEN_ID) {
-        shell::close_overlay(window, cx);
-        return;
-    }
-    open_screen(None, None, window, cx);
-}
-
-/// Opens the Issues screen focused on `key` (and `source` when known).
-pub fn open_issue(key: String, source: Option<TrackerSource>, window: &mut Window, cx: &mut App) {
-    open_screen(Some(key), source, window, cx);
-}
-
 fn open_screen(
     initial_key: Option<String>,
     initial_source: Option<TrackerSource>,
@@ -141,7 +124,7 @@ fn open_screen(
     shell::open_overlay(layer, window, cx);
 }
 
-pub(crate) fn open_as_tab(
+fn open_as_tab(
     selected_key: Option<String>,
     source: Option<TrackerSource>,
     window: &mut Window,
@@ -155,80 +138,16 @@ pub(crate) fn open_as_tab(
     dock::open("jira", window, cx);
 }
 
-pub fn status_color(cat: StatusCategory, cx: &App) -> Hsla {
-    let t = theme(cx);
-    match cat {
-        StatusCategory::Done => t.success,
-        StatusCategory::InProgress => t.accent,
-        StatusCategory::Todo | StatusCategory::Unknown => t.muted,
-    }
-}
-
-pub fn status_bg(cat: StatusCategory, cx: &App) -> Hsla {
-    let t = theme(cx);
-    match cat {
-        StatusCategory::Done => t.ready_bg,
-        StatusCategory::InProgress => t.accent.opacity(0.14),
-        StatusCategory::Todo | StatusCategory::Unknown => t.card,
-    }
-}
-
-pub(crate) fn open_in_browser(url: String, cx: &mut App) {
+fn open_in_browser(url: String, cx: &mut App) {
     crate::util::open_link(&url, cx);
 }
 
-pub(crate) fn copy_issue_key(key: String, cx: &mut App) {
+fn copy_issue_key(key: String, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(key.clone()));
     kernel::activity::say(format!("Copied {key}"), false, cx);
 }
 
-pub(crate) fn transition_target(source: Option<&TrackerSource>, tr: &Transition) -> String {
-    if source.is_none_or(TrackerSource::is_jira) {
-        tr.id.clone()
-    } else if !tr.to_status.is_empty() {
-        tr.to_status.clone()
-    } else {
-        tr.name.clone()
-    }
-}
-
-pub(crate) fn apply_transition(
-    scope: Scope,
-    source: Option<TrackerSource>,
-    key: String,
-    to: String,
-    transition_name: String,
-    cx: &mut App,
-) {
-    let done = scope.edit_jira(
-        cx,
-        JiraEdit::Transition {
-            source,
-            key: key.clone(),
-            to,
-        },
-    );
-    kernel::spawn(cx, async move |cx| {
-        let result = done.await;
-        cx.update(|cx| match result {
-            Ok(()) => kernel::activity::say(format!("Moved {key} to {transition_name}"), false, cx),
-            Err(e) => {
-                kernel::activity::notify(
-                    Notice {
-                        level: Level::Error,
-                        title: format!("Could not move {key}"),
-                        body: Some(e.to_string()),
-                        ..Notice::default()
-                    },
-                    cx,
-                );
-            }
-        });
-    })
-    .detach();
-}
-
-pub(crate) fn create_branch_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
+fn create_branch_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
     let name = branch_name(&issue.key, &issue.summary);
     let scope = Workspace::get(cx).scope().clone();
     overlay::close(window, cx);
@@ -275,14 +194,14 @@ pub(crate) fn create_branch_for_issue(issue: Issue, window: &mut Window, cx: &mu
     );
 }
 
-pub(crate) fn new_session_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
+fn new_session_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
     overlay::close(window, cx);
     let branch = branch_name(&issue.key, &issue.summary);
     let name = format!("{} {}", issue.key, issue.summary);
     crate::sessions::provision::new_for_issue(&name, &branch, window, cx);
 }
 
-pub(crate) fn ask_agent_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
+fn ask_agent_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
     overlay::close(window, cx);
     let brief = issue_brief(&issue);
     let w = Workspace::get(cx);
@@ -304,7 +223,7 @@ pub(crate) fn ask_agent_for_issue(issue: Issue, window: &mut Window, cx: &mut Ap
     );
 }
 
-pub(crate) fn start_mission_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
+fn start_mission_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
     overlay::close(window, cx);
     let brief = issue_brief(&issue);
     crate::chat::new_mission_with(brief, window, cx);

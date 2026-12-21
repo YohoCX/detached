@@ -12,21 +12,16 @@ mod markdown;
 mod open;
 mod report;
 mod settings;
-pub(crate) use settings::restore_hidden;
 mod tree;
 mod viewer;
 
 pub use api::*;
-pub use open::{cli_paths, listen, open_paths, url_paths};
-pub use report::open as open_report;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use detached_core::error::Result as CoreResult;
-use gpui_kit::{
-    AnyView, App, AppContext, FocusHandle, Global, Task, WeakEntity, WeakFocusHandle, Window,
-};
+use gpui_kit::{App, AppContext, Global, Task, WeakFocusHandle, Window};
 use kernel::activity::{Level, Notice};
 use kernel::blocking;
 use kernel::doc::Doc;
@@ -35,21 +30,9 @@ use kernel::workspace::Workspace;
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, AppSpec};
 use changes::Changes;
-pub use changes::open_compare_for;
-pub(crate) use changes::{Compared, compared};
-pub(crate) use content::format as image_format;
 use loose::LooseDocs;
-pub(crate) use markdown::{agent_link_menu, first_agent_file_link, reveal_agent_link};
 use tree::Tree;
-pub(crate) use tree::{DragFile, ExplorerMode, choose_explorer, explorer_mode};
 use viewer::ViewerDocs;
-
-/// The OS-specific label for `file.reveal`.
-pub const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
-    "Reveal in Finder"
-} else {
-    "Show in Folder"
-};
 
 type RevealFn = Arc<dyn Fn(&Path) -> CoreResult<()> + Send + Sync>;
 
@@ -58,15 +41,7 @@ struct RevealRunner(RevealFn);
 
 impl Global for RevealRunner {}
 
-/// Test hook replacing `detached_core::os::reveal_path`.
-pub fn set_reveal_runner(
-    runner: impl Fn(&Path) -> CoreResult<()> + Send + Sync + 'static,
-    cx: &mut App,
-) {
-    cx.set_global(RevealRunner(Arc::new(runner)));
-}
-
-pub(super) fn run_reveal(path: PathBuf, cx: &App) -> Task<CoreResult<()>> {
+fn run_reveal(path: PathBuf, cx: &App) -> Task<CoreResult<()>> {
     let runner = cx.try_global::<RevealRunner>().map(|r| r.0.clone());
     blocking::run(cx, move || match runner {
         Some(run) => run(&path),
@@ -74,7 +49,7 @@ pub(super) fn run_reveal(path: PathBuf, cx: &App) -> Task<CoreResult<()>> {
     })
 }
 
-pub(super) fn reveal_error(err: detached_core::error::Error, cx: &mut App) {
+fn reveal_error(err: detached_core::error::Error, cx: &mut App) {
     kernel::activity::notify(
         Notice {
             level: Level::Error,
@@ -89,29 +64,6 @@ pub(super) fn reveal_error(err: detached_core::error::Error, cx: &mut App) {
         },
         cx,
     );
-}
-
-pub(crate) fn reveal_path(path: PathBuf, cx: &mut App) {
-    let job = run_reveal(path, cx);
-    kernel::spawn(cx, async move |cx| {
-        if let Err(err) = job.await {
-            cx.update(|cx| reveal_error(err, cx));
-        }
-    })
-    .detach();
-}
-
-pub(crate) fn reveal_menu_item(path: PathBuf) -> impl Fn(&mut Window, &mut App) + 'static {
-    move |_, cx| reveal_path(path.clone(), cx)
-}
-
-#[derive(Clone)]
-pub(crate) enum RevealTarget {
-    Path(PathBuf),
-    AgentLink {
-        md: WeakEntity<render::Markdown>,
-        folder: PathBuf,
-    },
 }
 
 enum ResolvedReveal {
@@ -137,27 +89,6 @@ fn resolve_target(target: &RevealTarget, cx: &App) -> Option<ResolvedReveal> {
 struct RevealTargets(Vec<(WeakFocusHandle, RevealTarget)>);
 
 impl Global for RevealTargets {}
-
-pub(crate) fn bind_reveal(focus: &FocusHandle, target: RevealTarget, cx: &mut App) {
-    let targets = &mut cx.default_global::<RevealTargets>().0;
-    targets.retain(|(w, _)| w.upgrade().is_some());
-    let weak = focus.downgrade();
-    if let Some((_, slot)) = targets.iter_mut().find(|(w, _)| *w == weak) {
-        *slot = target;
-    } else {
-        targets.push((weak, target));
-    }
-}
-
-pub(crate) fn unbind_reveal(focus: &FocusHandle, cx: &mut App) {
-    if cx.has_global::<RevealTargets>() {
-        let targets = cx.global_mut::<RevealTargets>();
-        let weak = focus.downgrade();
-        targets
-            .0
-            .retain(|(w, _)| *w != weak && w.upgrade().is_some());
-    }
-}
 
 fn resolve_reveal(window: Option<&Window>, cx: &App) -> Option<ResolvedReveal> {
     let workspace = Workspace::get(cx);
@@ -198,47 +129,6 @@ fn resolve_reveal(window: Option<&Window>, cx: &App) -> Option<ResolvedReveal> {
         Some(Doc::Loose(path)) => Some(ResolvedReveal::Path(PathBuf::from(path))),
         _ => None,
     }
-}
-
-pub(crate) fn change_menu(doc: DiffDoc, status: ui::Status, cx: &App) -> ui::Menu {
-    let abs = ui::menu::checkout_path(&doc.repo, &doc.path);
-    let rel = doc.path.clone();
-    let local = Workspace::get(cx).scope().id().is_local();
-    let rev = match &doc.right {
-        Side::Worktree | Side::Index => None,
-        Side::Head => Some("HEAD".into()),
-        Side::Rev { rev } => Some(rev.clone()),
-    };
-    let loc = Location {
-        repo: doc.repo.clone(),
-        rev,
-        path: doc.path.clone(),
-        line: None,
-        doc: None,
-    };
-    let (hist_repo, hist_path) = (doc.repo.clone(), doc.path.clone());
-    let mut menu = ui::Menu::default()
-        .item("Show Diff", move |w, cx| {
-            crate::dock::open_doc(Doc::Diff(doc.clone()), true, w, cx);
-        })
-        .item_if(status != ui::Status::Deleted, "Open File", move |w, cx| {
-            crate::dock::open_doc(Doc::File(loc.clone()), true, w, cx);
-        })
-        .item("File History", move |w, cx| {
-            crate::history::open_file_history(hist_repo.clone(), hist_path.clone(), w, cx);
-        });
-    if local && status != ui::Status::Deleted {
-        menu = menu
-            .separator()
-            .item(REVEAL_LABEL, reveal_menu_item(PathBuf::from(&abs)));
-    }
-    menu.separator()
-        .item("Copy Relative Path", ui::menu::copy_path(&rel))
-        .item("Copy Absolute Path", ui::menu::copy_path(&abs))
-}
-
-pub(crate) fn explorer(window: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|cx| Tree::new(true, window, cx)).into()
 }
 
 pub fn register(cx: &mut App) -> Vec<Registration> {

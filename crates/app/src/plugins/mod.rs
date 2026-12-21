@@ -1,10 +1,12 @@
+mod api;
 mod ext_doc;
 mod log_tab;
 mod settings;
 mod tab;
 
+pub(crate) use api::*;
+
 use detached_core::error::Error;
-use detached_core::ext_docs::DocHit;
 use detached_core::plugins::{ActionOutput, NoticeLevel, Plugin, Scope, State};
 use gpui_kit::{App, ClipboardItem, PromptLevel, Window};
 use kernel::activity::{Level, Notice, ToastAction};
@@ -12,12 +14,12 @@ use kernel::plugins::{ActionResult, GlobalActionRef};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 
-use crate::actions::{self, Registration};
+use crate::actions::Registration;
 use crate::{dock, shell};
 
 const NEEDS_REPO: &str = "Select a repository first";
-pub(super) const LOG_GLOBAL: &str = "__log_global";
-pub(super) const LOG_WORKSPACE: &str = "__log_workspace";
+const LOG_GLOBAL: &str = "__log_global";
+const LOG_WORKSPACE: &str = "__log_workspace";
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_doc(cx, "plugin", tab::Docs);
@@ -70,36 +72,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         },
     );
     vec![]
-}
-
-pub(crate) fn register_tabs(plugins: &[Plugin], cx: &mut App) -> Vec<Registration> {
-    let mut regs = Vec::new();
-    for p in plugins
-        .iter()
-        .filter(|p| p.state == State::On && !p.shadowed)
-    {
-        for tab in &p.manifest.tabs {
-            let (plugin, tab_id) = (p.manifest.id.clone(), tab.id.clone());
-            regs.push(actions::register_plugin(
-                cx,
-                &format!("plugin.{plugin}.{tab_id}"),
-                &format!("{} · {}", p.manifest.name, tab.title),
-                move |window, cx| open(&plugin, &tab_id, window, cx),
-            ));
-        }
-        for action in &p.manifest.actions {
-            let (plugin, action_id) = (p.manifest.id.clone(), action.id.clone());
-            let needs_repo = action.needs_repo();
-            regs.push(actions::register_plugin_when(
-                cx,
-                &format!("plugin.{plugin}.{action_id}"),
-                &format!("{} · {}", p.manifest.name, action.title),
-                move |cx| (needs_repo && dock::active_repo(cx).is_none()).then_some(NEEDS_REPO),
-                move |window, cx| run_global(&plugin, &action_id, window, cx),
-            ));
-        }
-    }
-    regs
 }
 
 fn run_global(plugin_id: &str, action_id: &str, window: &mut Window, cx: &mut App) {
@@ -276,7 +248,7 @@ fn open(plugin: &str, tab: &str, window: &mut Window, cx: &mut App) {
     );
 }
 
-pub(super) fn open_logs(plugin: &Plugin, window: &mut Window, cx: &mut App) {
+fn open_logs(plugin: &Plugin, window: &mut Window, cx: &mut App) {
     let w = Workspace::get(cx);
     let workspace = match &plugin.scope {
         Scope::Global => w.scope().id().workspace.clone(),
@@ -299,45 +271,4 @@ pub(super) fn open_logs(plugin: &Plugin, window: &mut Window, cx: &mut App) {
         window,
         cx,
     );
-}
-
-pub(crate) fn open_ext_doc(hit: DocHit, window: &mut Window, cx: &mut App) {
-    if !crate::sessions::provision::dismiss_new(cx) {
-        return;
-    }
-    let workspace = Workspace::get(cx).scope().id().workspace.clone();
-    shell::enter_session(window, cx);
-    dock::open_doc(
-        kernel::doc::Doc::ExternalDoc {
-            workspace,
-            provider: hit.provider,
-            id: hit.id,
-            title: hit.title,
-        },
-        true,
-        window,
-        cx,
-    );
-}
-
-pub(crate) fn attach_ext_doc_hit(
-    scope: kernel::calls::Scope,
-    hit: DocHit,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let fetch = scope.get_ext_doc(cx, hit.provider, hit.id);
-    crate::spawn_window(window, cx, async move |cx| {
-        let result = fetch.await;
-        let _ = cx.update(|window, cx| {
-            if Workspace::get(cx).scope().id() != scope.id() {
-                return;
-            }
-            match result {
-                Ok(doc) => crate::chat::attach_external_doc(doc, window, cx),
-                Err(e) => kernel::activity::say(e.to_string(), true, cx),
-            }
-        });
-    })
-    .detach();
 }

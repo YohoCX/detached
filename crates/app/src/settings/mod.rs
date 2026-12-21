@@ -12,7 +12,7 @@ mod updates;
 mod workspace;
 mod worktrees;
 
-pub(super) const PROJECT_PAGE: &str = "project";
+const PROJECT_PAGE: &str = "project";
 
 use std::collections::{HashMap, HashSet};
 
@@ -20,7 +20,6 @@ use kernel::calls::{Scope, ScopeId};
 use kernel::workspace::Workspace;
 
 pub use api::*;
-pub use remote::open_network_check as open_remote_network_check;
 
 use gpui_kit::base::{FocusTrapElement, POPUP_PRIORITY, TestSupportExt};
 use gpui_kit::component::input::{
@@ -70,16 +69,6 @@ enum OpenTarget {
     SharedSkill(sharing::ItemFocus),
 }
 
-pub(crate) fn open_sharing_check(repo: String, cx: &mut App) {
-    let window = shell::main_window(cx).map(|w| w.window_id());
-    let scope = Workspace::get(cx).scope().id().clone();
-    if let Some(o) = cx.try_global::<GlobalOpener>() {
-        let target = OpenTarget::SharingCheck(sharing::CheckLink { scope, repo });
-        o.0.clone()
-            .update(cx, |_, cx| cx.emit(Open("sharing", window, Some(target))));
-    }
-}
-
 struct Close(Option<WindowId>);
 
 struct Opener;
@@ -93,25 +82,20 @@ struct OpenWindows(HashSet<WindowId>);
 
 impl Global for OpenWindows {}
 
-pub(crate) fn is_open(window: &Window, cx: &App) -> bool {
-    cx.try_global::<OpenWindows>()
-        .is_some_and(|w| w.0.contains(&window.window_handle().window_id()))
-}
-
 struct GlobalOpener(Entity<Opener>);
 
 impl Global for GlobalOpener {}
 
 #[derive(Clone, PartialEq, Eq)]
-pub(super) enum RepoTarget {
+enum RepoTarget {
     Closed,
     Unpinned,
     Pinned(String),
 }
 
-pub(super) struct PinnedRepo {
-    pub(super) target: RepoTarget,
-    pub(super) active_pages: HashSet<EntityId>,
+struct PinnedRepo {
+    target: RepoTarget,
+    active_pages: HashSet<EntityId>,
 }
 
 struct GlobalPinnedRepo(Entity<PinnedRepo>);

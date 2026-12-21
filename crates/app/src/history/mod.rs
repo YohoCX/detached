@@ -1,6 +1,7 @@
 //! Log, graph and commit details.
 
 mod api;
+mod details;
 mod graph;
 mod log;
 
@@ -20,37 +21,6 @@ use crate::actions::{self, Group, Registration};
 use crate::dock::{self, AppSpec, DocKind};
 use kernel::{doc::Doc, workspace::Workspace};
 use ui::space;
-
-pub(crate) fn open_commit(repo: &str, sha: &str, window: &mut Window, cx: &mut App) {
-    let doc = Doc::Log { repo: repo.into() };
-    if let Some(log) =
-        dock::open_doc_view(doc, window, cx).and_then(|view| view.downcast::<Log>().ok())
-    {
-        log.update(cx, |log, cx| log.select_commit(sha, cx));
-    }
-}
-
-pub(crate) fn open_file_history(repo: String, path: String, window: &mut Window, cx: &mut App) {
-    if let Some(log) = dock::open_doc_view(Doc::Log { repo }, window, cx)
-        .and_then(|view| view.downcast::<Log>().ok())
-    {
-        log.update(cx, |log, cx| log.select_path(path, window, cx));
-    }
-}
-
-pub(crate) fn open_line_history(
-    repo: String,
-    path: String,
-    lines: detached_core::types::LogRefs,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    if let Some(log) = dock::open_doc_view(Doc::Log { repo }, window, cx)
-        .and_then(|view| view.downcast::<Log>().ok())
-    {
-        log.update(cx, |log, cx| log.select_lines(path, lines, window, cx));
-    }
-}
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     let log = AppSpec {

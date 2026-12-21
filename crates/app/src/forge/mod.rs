@@ -1,6 +1,7 @@
 //! Merge requests, pipelines and job logs.
 
 mod ansi;
+mod api;
 mod badge;
 mod chip;
 mod job_log;
@@ -13,21 +14,14 @@ mod pipelines;
 mod screens;
 mod thread;
 
+pub use api::*;
+
 use detached_core::error::Result;
-use detached_core::types::PipelineStatus;
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Div, Hsla, InteractiveElement, IntoElement,
     ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
 };
-
-pub use badge::PipelineBadge;
-pub use chip::{MrChip, create_mr_for};
-pub use job_log::JobLog;
-pub(crate) use mr::{bare_title, number, show_mr};
-pub use mr_list::MrList;
-pub use mr_page::MrPage;
-pub use pipelines::Pipelines;
 
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, AppSpec, DocKind};
@@ -213,48 +207,6 @@ impl DocKind for JobDocs {
     }
 }
 
-pub fn glyph(s: &PipelineStatus) -> &'static str {
-    use PipelineStatus::*;
-    match s {
-        Success => "✓",
-        Failed => "✕",
-        Running => "●",
-        Pending => "○",
-        Manual => "▶",
-        Canceled => "⊘",
-        Skipped => "»",
-    }
-}
-
-pub fn color(s: &PipelineStatus, cx: &App) -> Hsla {
-    use PipelineStatus::*;
-    let t = theme(cx);
-    match s {
-        Success => t.success,
-        Failed => t.error,
-        Running => t.accent,
-        Pending => t.warning,
-        Manual | Canceled | Skipped => t.muted,
-    }
-}
-
-pub(crate) fn name(s: &PipelineStatus) -> String {
-    format!("{s:?}").to_lowercase()
-}
-
-/// `Ns`, `Mm SSs` or `Hh MMm`; empty for None.
-pub fn took(secs: Option<u64>) -> String {
-    let Some(secs) = secs else {
-        return String::new();
-    };
-    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
-    match (h, m) {
-        (0, 0) => format!("{s}s"),
-        (0, _) => format!("{m}m {s:02}s"),
-        _ => format!("{h}h {m:02}m"),
-    }
-}
-
 fn action_notice<T>(result: &Result<T>, success: &str, failure: &str, cx: &mut App) {
     match result {
         Ok(_) => kernel::activity::say(success, false, cx),
@@ -310,15 +262,4 @@ fn setup_note(
                 }),
         )
         .into_any_element()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn took_formats_durations() {
-        let got = [None, Some(0), Some(59), Some(65), Some(3600 + 125)].map(took);
-        assert_eq!(got, ["", "0s", "59s", "1m 05s", "1h 02m"]);
-    }
 }
