@@ -46,7 +46,7 @@ make clean-runs AGE=7d DRY_RUN=1  # list old target/runs outputs of committed co
 make warm     # macOS, in a new worktree: clones target/debug of the worktree that built last
 make ramdisk  # macOS, once per boot: the tests' sandboxes go on a RAM disk, a quarter faster
 make smoke    # build and run `--smoke` on a temp config directory, recording the stand on Linux
-make drive    # macOS: the app for an agent to drive, headless over temp repos and the fake Claude;
+make drive    # macOS and Linux: the app for an agent to drive, headless over temp repos and the fake Claude;
               # repos=<n>, DRIVE=<dir> (default $TMPDIR/detached-drive); usage below
 make fmt      # cargo fmt over the workspace
 make build    # the packages for this OS under target/package (scripts/package.sh)
