@@ -129,7 +129,6 @@ impl Render for Session {
             .on_scroll(cx.listener(Self::wheel))
             .child(div().flex().min_w_0().child(path))
             .children(self.host_banner(&theme, cx))
-            .children(self.render_find_bar(cx))
             .child(
                 div()
                     .relative()
@@ -192,7 +191,8 @@ impl Render for Session {
                                     .text_color(theme.fg)
                                     .child(status),
                             )
-                    })),
+                    }))
+                    .children(self.render_find_bar(cx)),
             )
     }
 }

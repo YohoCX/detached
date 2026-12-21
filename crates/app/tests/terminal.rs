@@ -1553,10 +1553,23 @@ fn terminal_find_counts_steps_over_scrollback_and_restores_focus(cx: &mut TestAp
 
     let term_focus = session(cx, |s| s.focus.clone());
     assert!(cx.update(|w, _| term_focus.is_focused(w)));
+    let grid_before = session(cx, |s| s.grid);
 
     cx.press("secondary-f");
-    wait_until(cx, |cx| cx.find("terminal.find").is_some());
-    assert!(cx.find("terminal.find.input").is_some());
+    wait_until_or(
+        cx,
+        |cx| cx.find("terminal.find").is_some(),
+        |cx| {
+            format!(
+                "term_focused={}, grid={:?}",
+                cx.update(|w, _| term_focus.is_focused(w)),
+                session(cx, |s| s.grid),
+            )
+        },
+    );
+    assert_reachable(cx, "terminal.find");
+    assert_reachable(cx, "terminal.find.input");
+    assert_eq!(session(cx, |s| s.grid), grid_before);
     assert!(!cx.update(|w, _| term_focus.is_focused(w)));
 
     let count = |cx: &mut VisualTestContext| {
@@ -1564,7 +1577,17 @@ fn terminal_find_counts_steps_over_scrollback_and_restores_focus(cx: &mut TestAp
             .and_then(|e| e.label().map(str::to_owned))
     };
     cx.input("hit-mark");
-    wait_until(cx, |cx| count(cx).as_deref() == Some("2 found"));
+    wait_until_or(
+        cx,
+        |cx| count(cx).as_deref() == Some("2 found"),
+        |cx| {
+            format!(
+                "count={:?}, grid={:?}, before={grid_before:?}",
+                count(cx),
+                session(cx, |s| s.grid),
+            )
+        },
+    );
 
     cx.press("enter");
     wait_until(cx, |cx| count(cx).as_deref() == Some("1 of 2"));
@@ -1590,7 +1613,46 @@ fn terminal_find_counts_steps_over_scrollback_and_restores_focus(cx: &mut TestAp
     // Esc closes the find bar and returns focus to the terminal.
     cx.press("escape");
     wait_until(cx, |cx| cx.find("terminal.find").is_none());
+    assert_eq!(session(cx, |s| s.grid), grid_before);
     assert!(cx.update(|w, _| term_focus.is_focused(w)));
     run(cx, ANSWER);
     wait_for_line(cx, "answer-42");
+}
+
+#[gpui_kit::test]
+fn terminal_find_opens_during_active_command_without_resizing(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    run(
+        cx,
+        os(
+            "printf 'live-%s-hit\\n' find; read x; printf 'live-%s-done\\n' find",
+            "Write-Host ('live-' + 'find-hit'); $null = Read-Host; Write-Host ('live-' + 'find-done')",
+        ),
+    );
+    wait_for_line(cx, "live-find-hit");
+
+    let term_focus = session(cx, |s| s.focus.clone());
+    assert!(cx.update(|w, _| term_focus.is_focused(w)));
+    let grid_before = session(cx, |s| s.grid);
+
+    cx.press("secondary-f");
+    wait_until(cx, |cx| cx.find("terminal.find").is_some());
+    assert_reachable(cx, "terminal.find");
+    assert_eq!(session(cx, |s| s.grid), grid_before);
+    assert!(!cx.update(|w, _| term_focus.is_focused(w)));
+
+    let count = |cx: &mut VisualTestContext| {
+        cx.find("terminal.find.count")
+            .and_then(|e| e.label().map(str::to_owned))
+    };
+    cx.input("live-find-hit");
+    wait_until(cx, |cx| count(cx).as_deref() == Some("1 found"));
+
+    cx.press("escape");
+    wait_until(cx, |cx| cx.find("terminal.find").is_none());
+    assert_eq!(session(cx, |s| s.grid), grid_before);
+    assert!(cx.update(|w, _| term_focus.is_focused(w)));
+
+    cx.press("enter");
+    wait_for_line(cx, "live-find-done");
 }
