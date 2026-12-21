@@ -505,7 +505,7 @@ pub fn execute_hook(
     timeout: Duration,
     cancel: &Cancel,
 ) -> Result<Output> {
-    let process = with_spec_inner(state, p, Cmd::Hook(hook), cwd, cancel, None, |spec, _| {
+    let process = with_spec_resolved(state, p, Cmd::Hook(hook), cwd, cancel, |spec, _| {
         if cancel.load(Ordering::SeqCst) {
             return Err(Error::Cancelled);
         }
