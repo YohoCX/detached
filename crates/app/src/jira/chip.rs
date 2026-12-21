@@ -1,21 +1,24 @@
 //! Reusable interactive Jira issue chip, lazy per-key cache, and top-bar branch chip.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 
 use detached_core::capped::CapMap;
-use detached_core::tracker::{StatusCategory, TrackerSource, extract_keys};
+use detached_core::git::branches::own_commit_subjects;
+use detached_core::tracker::{Board, StatusCategory, TrackerSource, extract_keys};
+use detached_core::types::RepoStatus;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, Context, Div, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window, div, prelude::FluentBuilder,
+    App, AppContext, Context, Div, ElementId, Entity, FontWeight, Global, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::{JiraIssueDetail, Scope, ScopeId};
 use kernel::jira as kernel_jira;
 use kernel::repo::Repo;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
-use kernel::workspace::Workspace;
+use kernel::workspace::{Event as WorkspaceEvent, Workspace};
 use ui::{self, DrawnMenu, radius, space, text, theme, theme::mono};
 
 use super::{
@@ -375,19 +378,248 @@ pub(crate) fn mr_link_chip(
         )
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct OwnKey {
+    head: String,
+    upstream: Option<String>,
+    seq: u64,
+}
+
+#[derive(Default)]
+struct OwnCommitEntry {
+    seq: u64,
+    in_flight: Option<OwnKey>,
+    loaded: Option<OwnKey>,
+    subjects: Vec<String>,
+}
+
+struct GlobalOwnCommits(Entity<OwnCommits>);
+impl Global for GlobalOwnCommits {}
+
+/// Shared observable cache of each local repo's own non-merge commit subjects.
+pub(super) struct OwnCommits {
+    repos: HashMap<String, OwnCommitEntry>,
+    _workspace: Subscription,
+}
+
+impl OwnCommits {
+    pub fn global(cx: &mut App) -> Entity<Self> {
+        if let Some(g) = cx.try_global::<GlobalOwnCommits>() {
+            return g.0.clone();
+        }
+        let entity = cx.new(|cx| {
+            let w = Workspace::global(cx);
+            let _workspace =
+                cx.subscribe(
+                    &w,
+                    |this: &mut Self, _, event: &WorkspaceEvent, cx| match event {
+                        WorkspaceEvent::Status(path) => {
+                            this.repos.entry(path.clone()).or_default().seq += 1;
+                            cx.notify();
+                        }
+                        WorkspaceEvent::Switched | WorkspaceEvent::SessionChanged => {
+                            for entry in this.repos.values_mut() {
+                                entry.seq += 1;
+                            }
+                            cx.notify();
+                        }
+                        _ => {}
+                    },
+                );
+            Self {
+                repos: HashMap::new(),
+                _workspace,
+            }
+        });
+        cx.set_global(GlobalOwnCommits(entity.clone()));
+        entity
+    }
+
+    fn ensure(
+        &mut self,
+        scope: &Scope,
+        repo: &str,
+        st: &RepoStatus,
+        cx: &mut Context<Self>,
+    ) -> Vec<String> {
+        if !scope.id().is_local() || !kernel_jira::has_sources(cx, scope.id()) {
+            return Vec::new();
+        }
+        let Some(head) = st.head.clone() else {
+            return Vec::new();
+        };
+        let upstream = st.upstream.clone();
+        let entry = self.repos.entry(repo.to_string()).or_default();
+        let want = OwnKey {
+            head: head.clone(),
+            upstream: upstream.clone(),
+            seq: entry.seq,
+        };
+        let same = entry
+            .loaded
+            .as_ref()
+            .is_some_and(|k| k.head == head && k.upstream == upstream);
+        let need_load =
+            entry.loaded.as_ref() != Some(&want) && entry.in_flight.as_ref() != Some(&want);
+        if need_load {
+            if !same {
+                entry.subjects.clear();
+            }
+            entry.in_flight = Some(want.clone());
+            let core = kernel::core(cx).clone();
+            let repo_path = repo.to_string();
+            let task = kernel::blocking::run(cx, move || {
+                let env = core.env();
+                own_commit_subjects(&env, Path::new(&repo_path), &head, upstream.as_deref())
+            });
+            let repo_key = repo.to_string();
+            kernel::spawn_entity(cx, async move |this, cx| {
+                let loaded = task.await.unwrap_or_default();
+                this.update(cx, |this, cx| {
+                    let entry = this.repos.entry(repo_key).or_default();
+                    if entry.in_flight.as_ref() == Some(&want) {
+                        entry.in_flight = None;
+                        entry.loaded = Some(want);
+                        entry.subjects = loaded;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+        if same {
+            entry.subjects.clone()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn is_in_flight(&self, repo: &str, st: &RepoStatus) -> bool {
+        let Some(head) = st.head.as_deref() else {
+            return false;
+        };
+        let Some(entry) = self.repos.get(repo) else {
+            return false;
+        };
+        entry
+            .in_flight
+            .as_ref()
+            .is_some_and(|k| k.head == head && k.upstream == st.upstream && k.seq == entry.seq)
+    }
+
+    fn key_for(
+        &self,
+        scope_id: &ScopeId,
+        repo: &str,
+        st: &RepoStatus,
+        known: &HashSet<String>,
+    ) -> Option<String> {
+        if !scope_id.is_local() {
+            return None;
+        }
+        let head = st.head.as_deref()?;
+        let entry = self.repos.get(repo)?;
+        let loaded = entry.loaded.as_ref()?;
+        if loaded.head != head || loaded.upstream != st.upstream || loaded.seq != entry.seq {
+            return None;
+        }
+        entry
+            .subjects
+            .iter()
+            .find_map(|s| extract_keys(s, known).into_iter().next())
+    }
+
+    /// Triggers own-commit loads for candidate repos up to the first branch-name match.
+    /// Returns true while any needed candidate load is still in flight.
+    pub fn ensure_for_projects(scope: &Scope, boards: &[Board], cx: &mut App) -> bool {
+        if !scope.id().is_local() || !kernel_jira::has_sources(cx, scope.id()) {
+            return false;
+        }
+        let known: HashSet<String> = boards.iter().filter_map(|b| b.project.clone()).collect();
+        if known.is_empty() {
+            return false;
+        }
+        let scope_id = scope.id();
+        let mut seen = HashSet::new();
+        let candidates: Vec<(String, RepoStatus)> = {
+            let w = Workspace::get(cx);
+            w.session_current()
+                .into_iter()
+                .chain(w.repos().iter().map(|r| r.path.as_str()))
+                .filter(|p| seen.insert(*p))
+                .filter_map(|p| {
+                    let st = Repo::get_in(cx, scope_id, p)?.status()?.clone();
+                    Some((p.to_string(), st))
+                })
+                .collect()
+        };
+        let own = Self::global(cx);
+        let mut pending = false;
+        for (path, st) in candidates {
+            if st
+                .branch
+                .as_deref()
+                .is_some_and(|b| !extract_keys(b, &known).is_empty())
+            {
+                break;
+            }
+            let in_flight = own.update(cx, |c, cx| {
+                let _ = c.ensure(scope, &path, &st, cx);
+                c.is_in_flight(&path, &st)
+            });
+            pending |= in_flight;
+        }
+        pending
+    }
+
+    pub fn workspace_project_key(scope_id: &ScopeId, boards: &[Board], cx: &App) -> Option<String> {
+        let known: HashSet<String> = boards.iter().filter_map(|b| b.project.clone()).collect();
+        if known.is_empty() {
+            return None;
+        }
+        let w = Workspace::get(cx);
+        let own = cx.try_global::<GlobalOwnCommits>().map(|g| g.0.read(cx));
+        let mut seen = HashSet::new();
+        let candidates = w
+            .session_current()
+            .into_iter()
+            .chain(w.repos().iter().map(|r| r.path.as_str()))
+            .filter(|p| seen.insert(*p));
+        for path in candidates {
+            let Some(st) = Repo::get_in(cx, scope_id, path).and_then(Repo::status) else {
+                continue;
+            };
+            if let Some(branch) = &st.branch
+                && let Some(key) = extract_keys(branch, &known).into_iter().next()
+            {
+                return key.split('-').next().map(String::from);
+            }
+            if let Some(key) = own.and_then(|c| c.key_for(scope_id, path, st, &known)) {
+                return key.split('-').next().map(String::from);
+            }
+        }
+        None
+    }
+}
+
 /// Top-bar Jira chip placed right next to the current branch pill.
 pub(super) struct BranchJiraChip {
     cache: JiraKeyCache,
+    _own: Subscription,
     _workspace: Subscription,
     _settings: Subscription,
 }
 
 impl BranchJiraChip {
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let own = OwnCommits::global(cx);
+        let _own = cx.observe(&own, |_, _, cx| cx.notify());
         let _workspace = Workspace::observe(cx, |_, cx| cx.notify());
         let _settings = cx.observe(&Settings::global(cx), |_, _, cx| cx.notify());
         Self {
             cache: JiraKeyCache::default(),
+            _own,
             _workspace,
             _settings,
         }
@@ -398,24 +630,27 @@ impl Render for BranchJiraChip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let w = Workspace::get(cx);
         let scope = w.scope().clone();
-        let Some(current) = w.session_current() else {
+        let Some(current) = w.session_current().map(str::to_owned) else {
             self.cache.issues.clear();
             return div().hidden().into_any_element();
         };
-        let Some(st) = Repo::get(cx, current).and_then(Repo::status).cloned() else {
+        let Some(st) = Repo::get(cx, &current).and_then(Repo::status).cloned() else {
             self.cache.issues.clear();
             return div().hidden().into_any_element();
         };
+        self.cache.sync(&scope, cx);
         let branch = st.branch.as_deref().unwrap_or_default();
-        let subject = st
-            .last_commit
-            .as_ref()
-            .map(|c| c.subject.as_str())
-            .unwrap_or_default();
-        let Some((key, state)) = self.cache.key_for(&scope, [branch, subject], cx) else {
+        let key = self.cache.detect_key([branch], cx).or_else(|| {
+            let own = OwnCommits::global(cx);
+            let subjects = own.update(cx, |c, cx| c.ensure(&scope, &current, &st, cx));
+            self.cache
+                .detect_key(subjects.iter().map(String::as_str), cx)
+        });
+        let Some(key) = key else {
             self.cache.issues.clear();
             return div().hidden().into_any_element();
         };
+        let state = self.cache.ensure_key(&scope, &key, cx);
         self.cache.issues.retain(|k, _| *k == key);
         issue_chip("branch.jira", &key, &state, scope, window, cx).into_any_element()
     }

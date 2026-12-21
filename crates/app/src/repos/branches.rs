@@ -1,5 +1,7 @@
 //! The top bar's branch pill and the Branches picker on `ui::screen` (Mod+B, Leader B).
 
+mod own_commits;
+
 use detached_core::error::Error;
 use detached_core::types::{CommitSummary, DeleteResult, LocalBranch, RemoteBranch};
 use gpui_kit::base::TestSupportExt;
@@ -210,6 +212,7 @@ struct BranchState {
     load_seq: u64,
     branches: Option<(Vec<Branch>, Vec<Branch>)>,
     jira: crate::jira::JiraKeyCache,
+    commits: own_commits::BranchCommits,
     busy: bool,
     _workspace: Subscription,
     _settings: Subscription,
@@ -235,6 +238,7 @@ impl BranchState {
             if w.scope().id() != this.scope.id() {
                 this.branches = None;
                 this.repo = None;
+                this.commits.clear();
                 cx.notify();
             } else {
                 this.head = head_branch(&this.scope, this.repo.as_deref(), cx);
@@ -258,6 +262,7 @@ impl BranchState {
             load_seq: 0,
             branches: None,
             jira: crate::jira::JiraKeyCache::default(),
+            commits: own_commits::BranchCommits::default(),
             busy: false,
             _workspace,
             _settings,
@@ -293,7 +298,8 @@ impl BranchState {
         };
         self.load_seq += 1;
         let seq = self.load_seq;
-        let done = self.scope.branches(cx, repo);
+        self.commits.clear();
+        let done = self.scope.branches(cx, repo.clone());
         kernel::spawn_entity(cx, async move |this, cx| {
             let loaded = done.await;
             this.update(cx, |this, cx| {
@@ -302,16 +308,16 @@ impl BranchState {
                 }
                 match loaded {
                     Ok(b) => {
-                        let local: Vec<Branch> = b.local.into_iter().map(Branch::Local).collect();
-                        let remote: Vec<Branch> = b
-                            .remote
-                            .into_iter()
-                            .map(|r| {
-                                let full = format!("{}/{}", r.remote, r.name);
-                                Branch::Remote(r, full)
-                            })
-                            .collect();
-                        this.branches = Some((local, remote));
+                        let scope = this.scope.clone();
+                        let known = this.jira.known_projects(cx);
+                        this.commits
+                            .load(&scope, repo, b.clone(), known, cx, |s| &mut s.commits);
+                        let local = b.local.into_iter().map(Branch::Local).collect();
+                        let remote = b.remote.into_iter().map(|r| {
+                            let full = format!("{}/{}", r.remote, r.name);
+                            Branch::Remote(r, full)
+                        });
+                        this.branches = Some((local, remote.collect()));
                     }
                     Err(e) => notify_error("Couldn't load branches", e.to_string(), cx),
                 }
@@ -359,11 +365,29 @@ impl BranchState {
     }
 }
 
+fn branch_jira_chip(
+    id: impl Into<gpui_kit::ElementId>,
+    key: &str,
+    state: &Entity<BranchState>,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui_kit::Div {
+    let scope = state.read(cx).scope.clone();
+    if !state.read(cx).jira.has_key(key, cx) {
+        let (st, scope, key) = (state.clone(), scope.clone(), key.to_string());
+        window.defer(cx, move |_, cx| {
+            st.update(cx, |s, cx| {
+                let _ = s.jira.ensure_key(&scope, &key, cx);
+            });
+        });
+    }
+    let chip = state.read(cx).jira.state(key, cx);
+    crate::jira::issue_chip(id, key, &chip, scope, window, cx)
+}
+
 fn branch_row(b: Branch, state: Entity<BranchState>, intent: Intent, cx: &App) -> Row {
-    let jira_key = state
-        .read(cx)
-        .jira
-        .detect_key([b.full(), b.last().subject.as_str()], cx);
+    let st = state.read(cx);
+    let jira_key = st.jira.detect_key(st.commits.texts(&b.id(), b.full()), cx);
     let detail = match &b {
         Branch::Local(l) => match (&l.upstream, l.upstream_gone) {
             (Some(up), true) => Some(format!("{up} (gone)")),
@@ -413,20 +437,7 @@ fn branch_row(b: Branch, state: Entity<BranchState>, intent: Intent, cx: &App) -
     if let Some(key) = jira_key {
         let st = state;
         row = row.badge(move |ix, window, cx| {
-            let scope = st.read(cx).scope.clone();
-            if !st.read(cx).jira.has_key(&key, cx) {
-                let st = st.clone();
-                let scope = scope.clone();
-                let key = key.clone();
-                window.defer(cx, move |_, cx| {
-                    st.update(cx, |s, cx| {
-                        let _ = s.jira.ensure_key(&scope, &key, cx);
-                    });
-                });
-            }
-            let chip = st.read(cx).jira.state(&key, cx);
-            crate::jira::issue_chip(("branches.row.jira", ix), &key, &chip, scope, window, cx)
-                .into_any_element()
+            branch_jira_chip(("branches.row.jira", ix), &key, &st, window, cx).into_any_element()
         });
     }
     if let Some(detail) = detail {
@@ -572,25 +583,13 @@ fn actions_screen(state: Entity<BranchState>, b: Branch, _cx: &mut App) -> Scree
         .header_extra(move |_, window, cx| {
             let t = theme(cx);
             let tip: SharedString = summary.clone().into();
-            let scope = header_state.read(cx).scope.clone();
-            let jira_chip = header_state
-                .read(cx)
-                .jira
-                .detect_key([header_b.full(), header_b.last().subject.as_str()], cx)
-                .map(|key| {
-                    if !header_state.read(cx).jira.has_key(&key, cx) {
-                        let st = header_state.clone();
-                        let scope = scope.clone();
-                        let key = key.clone();
-                        window.defer(cx, move |_, cx| {
-                            st.update(cx, |s, cx| {
-                                let _ = s.jira.ensure_key(&scope, &key, cx);
-                            });
-                        });
-                    }
-                    let chip = header_state.read(cx).jira.state(&key, cx);
-                    crate::jira::issue_chip("branches.jira", &key, &chip, scope, window, cx)
-                });
+            let key = {
+                let st = header_state.read(cx);
+                st.jira
+                    .detect_key(st.commits.texts(&header_b.id(), header_b.full()), cx)
+            };
+            let jira_chip =
+                key.map(|key| branch_jira_chip("branches.jira", &key, &header_state, window, cx));
             div()
                 .flex()
                 .items_center()

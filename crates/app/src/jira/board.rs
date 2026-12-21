@@ -26,7 +26,7 @@ use ui::key_hints::HintClick;
 use ui::menu::ContextMenu;
 use ui::{self, DrawnMenu, Icon, Menu, radius, space, text, theme, theme::mono};
 
-use super::chip::{branch_link_chip, mr_link_chip};
+use super::chip::{OwnCommits, branch_link_chip, mr_link_chip};
 use super::view::{JiraView, ViewMode};
 use super::{
     ask_agent_for_issue, copy_issue_key, create_branch_for_issue, new_session_for_issue,
@@ -108,6 +108,7 @@ impl Render for CardDragPreview {
 pub(super) struct BoardState {
     pub boards: Option<(Interest<JiraBoards>, Subscription)>,
     pub selected_board_id: Option<String>,
+    pub user_picked: bool,
     pub data: Option<(Interest<BoardData>, Subscription)>,
     pub filter_input: Entity<InputState>,
     pub only_mine: bool,
@@ -123,14 +124,23 @@ pub(super) struct BoardState {
 impl BoardState {
     pub(super) fn new(detail_open: bool, window: &mut Window, cx: &mut Context<JiraView>) -> Self {
         let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter cards…"));
-        let _filter_sub = cx.subscribe(&filter_input, |_, _, e: &InputEvent, cx| {
-            if matches!(e, InputEvent::Change) {
-                cx.notify();
-            }
-        });
+        let own = OwnCommits::global(cx);
+        let _filter_sub = Subscription::join(
+            cx.subscribe(&filter_input, |_, _, e: &InputEvent, cx| {
+                if matches!(e, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
+            cx.observe(&own, |this, _, cx| {
+                if this.mode == ViewMode::Board && this.board.boards.is_some() {
+                    this.pick_and_watch_board(cx);
+                }
+            }),
+        );
         Self {
             boards: None,
             selected_board_id: None,
+            user_picked: false,
             data: None,
             filter_input,
             only_mine: false,
@@ -147,6 +157,7 @@ impl BoardState {
     pub(super) fn reset_account(&mut self) {
         self.boards = None;
         self.selected_board_id = None;
+        self.user_picked = false;
         self.data = None;
         self.optimistic.clear();
         self.pending_choice = None;
@@ -173,9 +184,8 @@ impl JiraView {
         self.load_workspace_branches(cx);
         if self.board.boards.is_none() {
             self.watch_boards(cx);
-        } else if self.board.data.is_none() {
-            self.pick_and_watch_board(cx);
         } else {
+            self.pick_and_watch_board(cx);
             self.ensure_board_selection(cx);
         }
     }
@@ -222,7 +232,7 @@ impl JiraView {
         else {
             return Vec::new();
         };
-        if let Some(proj) = self.current_project_key(&boards, cx) {
+        if let Some(proj) = OwnCommits::workspace_project_key(self.scope.id(), &boards, cx) {
             boards.sort_by_key(|b| {
                 !b.project
                     .as_deref()
@@ -230,37 +240,6 @@ impl JiraView {
             });
         }
         boards
-    }
-
-    fn current_project_key(&self, boards: &[Board], cx: &App) -> Option<String> {
-        let known: HashSet<String> = boards.iter().filter_map(|b| b.project.clone()).collect();
-        if known.is_empty() {
-            return None;
-        }
-        let w = Workspace::get(cx);
-        let scope_id = self.scope.id();
-        let candidates = w
-            .session_current()
-            .into_iter()
-            .chain(w.repos().iter().map(|r| r.path.as_str()));
-        for path in candidates {
-            let Some(repo) = Repo::get_in(cx, scope_id, path) else {
-                continue;
-            };
-            if let Some(st) = repo.status() {
-                if let Some(branch) = &st.branch
-                    && let Some(key) = extract_keys(branch, &known).into_iter().next()
-                {
-                    return key.split('-').next().map(String::from);
-                }
-                if let Some(c) = &st.last_commit
-                    && let Some(key) = extract_keys(&c.subject, &known).into_iter().next()
-                {
-                    return key.split('-').next().map(String::from);
-                }
-            }
-        }
-        None
     }
 
     fn current_user(&self, cx: &App) -> Option<String> {
@@ -279,18 +258,37 @@ impl JiraView {
         if state.value.is_none() && state.loading() {
             return;
         }
+        let raw_boards = state
+            .value
+            .as_ref()
+            .map(|b| b.boards.clone())
+            .unwrap_or_default();
+        let pending = OwnCommits::ensure_for_projects(&self.scope, &raw_boards, cx);
         let boards = self.sorted_boards(cx);
-        let chosen = if let Some(id) = self.board.selected_board_id.as_deref()
-            && let Some(b) = boards.iter().find(|b| b.id == id)
+        let state_key = board_state_key(self.source.as_ref());
+        let saved = ui_state::get::<String>(&state_key, cx)
+            .or_else(|| ui_state::get::<u64>(&state_key, cx).map(|n| n.to_string()));
+        let keep_selected = |id: &str| boards.iter().find(|b| b.id == id).cloned();
+        let chosen = if self.board.user_picked
+            && let Some(b) = self
+                .board
+                .selected_board_id
+                .as_deref()
+                .and_then(keep_selected)
         {
-            Some(b.clone())
+            Some(b)
+        } else if let Some(b) = saved.as_deref().and_then(keep_selected) {
+            Some(b)
+        } else if pending
+            && let Some(b) = self
+                .board
+                .selected_board_id
+                .as_deref()
+                .and_then(keep_selected)
+        {
+            Some(b)
         } else {
-            let state_key = board_state_key(self.source.as_ref());
-            let saved = ui_state::get::<String>(&state_key, cx)
-                .or_else(|| ui_state::get::<u64>(&state_key, cx).map(|n| n.to_string()));
-            saved
-                .and_then(|id| boards.iter().find(|b| b.id == id).cloned())
-                .or_else(|| boards.first().cloned())
+            boards.first().cloned()
         };
         let next_id = chosen.as_ref().map(|b| b.id.clone());
         let changed = self.board.selected_board_id != next_id || self.board.data.is_none();
@@ -303,6 +301,7 @@ impl JiraView {
 
     pub(super) fn select_board(&mut self, board: Board, cx: &mut Context<Self>) {
         self.board.selected_board_id = Some(board.id.clone());
+        self.board.user_picked = true;
         self.board.optimistic.clear();
         self.board.pending_choice = None;
         self.selected_key = None;
