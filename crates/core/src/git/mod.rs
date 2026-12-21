@@ -35,6 +35,18 @@ pub fn arg(s: &str) -> Result<&str> {
     Ok(s)
 }
 
+/// Runs `f` if `repo` exists as a directory, returning `Ok(None)` when it vanishes before or during `f`.
+pub fn if_present<T>(repo: &Path, f: impl FnOnce() -> Result<T>) -> Result<Option<T>> {
+    if !repo.is_dir() {
+        return Ok(None);
+    }
+    match f() {
+        Ok(value) => Ok(Some(value)),
+        Err(_) if !repo.is_dir() => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 pub fn locked<T>(state: &AppState, repo: &Path, f: impl FnOnce() -> Result<T>) -> Result<T> {
     let lock = state.locks.get(repo);
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());

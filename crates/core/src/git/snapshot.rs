@@ -90,14 +90,7 @@ pub fn snapshot(state: &AppState, repo: &Path) -> Result<String> {
 
 /// Stores the worktree if its directory still exists, returning `None` when it is gone.
 pub fn snapshot_if_present(state: &AppState, repo: &Path) -> Result<Option<String>> {
-    if !repo.is_dir() {
-        return Ok(None);
-    }
-    match snapshot(state, repo) {
-        Ok(tree) => Ok(Some(tree)),
-        Err(_) if !repo.is_dir() => Ok(None),
-        Err(e) => Err(e),
-    }
+    super::if_present(repo, || snapshot(state, repo))
 }
 
 pub(crate) fn back_up_dirty(env: &Env, repo: &Path, head: &str, prefix: &str) -> Result<String> {
@@ -603,6 +596,27 @@ mod tests {
         assert!(snapshot_if_present(&sb.state, &tree).unwrap().is_some());
         sb.git(&main, &["worktree", "remove", tree.to_str().unwrap()]);
         assert_eq!(snapshot_if_present(&sb.state, &tree).unwrap(), None);
+    }
+
+    #[test]
+    fn snapshot_if_present_handles_vanish_after_check_and_surfaces_existing_dir_errors() {
+        let sb = Sandbox::new();
+        let main = repo(&sb);
+        let tree = sb.path("linked");
+        sb.git(
+            &main,
+            &["worktree", "add", "-qb", "topic", tree.to_str().unwrap()],
+        );
+
+        let result = crate::git::if_present(&tree, || {
+            sb.git(&main, &["worktree", "remove", tree.to_str().unwrap()]);
+            snapshot(&sb.state, &tree)
+        });
+        assert_eq!(result.unwrap(), None);
+
+        let not_a_repo = sb.path("plain");
+        fs::create_dir(&not_a_repo).unwrap();
+        assert!(snapshot_if_present(&sb.state, &not_a_repo).is_err());
     }
 
     #[test]

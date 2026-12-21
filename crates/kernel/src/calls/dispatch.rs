@@ -1,4 +1,5 @@
 use std::future::pending;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -330,7 +331,11 @@ fn dispatch_repo_read(
     stop: AbortRegistration,
 ) -> Result<Reply> {
     match call {
-        Call::Status { repo } => api::repo_status(core, &repo).map(Reply::Status),
+        Call::Status { repo } => {
+            detached_core::git::if_present(Path::new(&repo), || api::repo_status(core, &repo))?
+                .map(Reply::Status)
+                .ok_or(Error::Cancelled)
+        }
         Call::WorkingLineCounts { repo, base } => match base {
             Some(base) => api::compare_line_counts(core, &repo, &base),
             None => api::working_line_counts(core, &repo),
@@ -384,7 +389,11 @@ fn dispatch_repo_read(
             Ok(Reply::AvailableFiles(files))
         }
         Call::Folders { path } => api::browse_folders(core, path).map(Reply::Folders),
-        Call::Branches { repo } => api::list_branches(core, &repo).map(Reply::Branches),
+        Call::Branches { repo } => {
+            detached_core::git::if_present(Path::new(&repo), || api::list_branches(core, &repo))?
+                .map(Reply::Branches)
+                .ok_or(Error::Cancelled)
+        }
         Call::WorktreeRecipe { repo } => git::worktree_recipe(core, &repo),
         _ => unreachable!("repo read call was matched before dispatch"),
     }

@@ -2112,3 +2112,116 @@ fn a_followup_to_an_approved_worker_within_the_same_bounds_needs_no_new_approval
         );
     }
 }
+
+#[gpui::test]
+fn archiving_session_during_turn_raises_no_activity_or_chat_errors(cx: &mut TestAppContext) {
+    use detached_core::git::runner::{Kind as Git, out};
+
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let (ws, scope) = cx.read(|cx| {
+        let w = Workspace::get(cx);
+        (w.id().unwrap().to_owned(), w.local_id().clone())
+    });
+    let wt_a = f.dir.path().join("api-a");
+    out(
+        &f.core.env(),
+        Path::new(&f.repo),
+        &[
+            "worktree",
+            "add",
+            "-qb",
+            "feat/archive-race",
+            wt_a.to_str().unwrap(),
+        ],
+        Git::Write,
+    )
+    .unwrap();
+    let checkout = detached_core::os::canonical(&wt_a)
+        .unwrap()
+        .display()
+        .to_string();
+    let set = sessions::adopt(
+        &f.core,
+        &ws,
+        "Archive race",
+        std::slice::from_ref(&checkout),
+    )
+    .unwrap();
+    cx.update(|cx| {
+        Workspace::global(cx).update(cx, |w, cx| w.session_saved(&ws, set.clone(), true, cx));
+        crate::invalidate::watch(cx);
+    });
+    wait_until(cx, |cx| {
+        crate::invalidate::watching(cx)
+            && crate::repo::Repo::get_in(cx, &scope, &checkout)
+                .is_some_and(|r| r.status().is_some())
+    });
+    cx.update(|cx| {
+        crate::repo::Repo::update_in(cx, &scope, &checkout, |r, cx| r.load_branch_names(cx));
+    });
+    wait_until(cx, |cx| {
+        crate::repo::Repo::get_in(cx, &scope, &checkout).is_some_and(|r| r.branch_names.is_some())
+    });
+
+    let cwd = sessions::chat_root(&f.core, &ws, &set.id)
+        .unwrap()
+        .join("conductor");
+    let spec = Spec::new(f.provider, cwd.to_str().unwrap(), Kind::Chat);
+    let chat = cx.update(|cx| {
+        Session::open_in_workset(spec, None, vec![], (ws.clone(), set.id.clone()), cx)
+    });
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    chat.update(cx, |s, cx| {
+        s.set(Setting::Mode(Mode::Auto.as_str().into())).unwrap();
+        cx.notify();
+    });
+
+    let act = json!({"action": "finish_session", "args": {}});
+    chat.update(cx, |s, cx| s.prompt(act_prompt(&act), cx));
+    wait_until(cx, |cx| matches!(chat.read(cx).state, State::Ended(_)));
+    assert!(!Path::new(&checkout).exists());
+    assert!(
+        sessions::get(&f.core, &ws, &set.id)
+            .unwrap()
+            .archived
+            .is_some()
+    );
+
+    // Simulate late watcher ref/status events arriving for the removed worktree before close.
+    let before = cx.read(|cx| {
+        crate::repo::Repo::get_in(cx, &scope, &checkout).map_or(0, |r| r.branches_finished())
+    });
+    let refresh = cx.update(|cx| {
+        crate::invalidate::refs(cx, &scope, &checkout);
+        crate::invalidate::status_in(cx, &scope, &checkout)
+    });
+    cx.foreground_executor().block_test(refresh);
+    wait_until(cx, |cx| {
+        !crate::invalidate::rescanning(cx)
+            && crate::blocking::idle(cx)
+            && crate::repo::Repo::get_in(cx, &scope, &checkout)
+                .is_none_or(|r| r.branches_finished() > before && !r.branches_loading())
+    });
+    cx.run_until_parked();
+
+    cx.read(|cx| {
+        let activity = crate::activity::Activity::global(cx).read(cx);
+        let errors: Vec<_> = activity
+            .log
+            .iter()
+            .filter(|e| e.level == crate::activity::Level::Error)
+            .map(|e| e.text.clone())
+            .collect();
+        assert!(errors.is_empty(), "unexpected Activity errors: {errors:?}");
+        assert!(
+            !chat
+                .read(cx)
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::Error(_))),
+            "unexpected chat errors: {:?}",
+            chat.read(cx).items
+        );
+    });
+}

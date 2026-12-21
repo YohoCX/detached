@@ -87,7 +87,7 @@ impl Global for Rescan {}
 
 pub(crate) fn init(cx: &mut App) {
     cx.subscribe(&Activity::global(cx), |_, e: &OpEnded, cx| {
-        status_in(cx, &e.scope, &e.repo).detach()
+        (!e.repo.is_empty()).then(|| status_in(cx, &e.scope, &e.repo).detach());
     })
     .detach();
 }

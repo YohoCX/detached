@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use detached_core::error::Error;
 use detached_core::types::{RepoStatus, WorkingLineCounts};
 use gpui::{App, Context, Entity};
 
@@ -61,6 +62,10 @@ pub struct Repo {
     pub auto_fetch_error: Option<String>,
     /// Bumped by each outcome, so a fade clears only the one it was set for.
     outcomes: u64,
+    #[cfg(test)]
+    branches_loading: usize,
+    #[cfg(test)]
+    branches_finished: usize,
 }
 
 impl Repo {
@@ -75,7 +80,21 @@ impl Repo {
             outcome: None,
             auto_fetch_error: None,
             outcomes: 0,
+            #[cfg(test)]
+            branches_loading: 0,
+            #[cfg(test)]
+            branches_finished: 0,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn branches_loading(&self) -> bool {
+        self.branches_loading > 0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn branches_finished(&self) -> usize {
+        self.branches_finished
     }
 
     pub fn scope(&self) -> &ScopeId {
@@ -146,20 +165,32 @@ impl Repo {
         let Some(scope) = Workspace::get(cx).scope_in(&self.scope) else {
             return;
         };
+        #[cfg(test)]
+        {
+            self.branches_loading += 1;
+        }
         let branches = scope.branches(cx, self.path.clone());
         crate::spawn_entity(cx, async move |this, cx| {
             let branches = branches.await;
-            this.update(cx, |r, cx| match branches {
-                Ok(b) => {
-                    let local = b.local.into_iter().map(|l| l.name);
-                    let remote = b
-                        .remote
-                        .into_iter()
-                        .map(|r| format!("{}/{}", r.remote, r.name));
-                    r.branch_names = Some(local.chain(remote).collect());
-                    cx.notify();
+            this.update(cx, |r, cx| {
+                #[cfg(test)]
+                {
+                    r.branches_loading -= 1;
+                    r.branches_finished += 1;
                 }
-                Err(e) => crate::activity::say(e.to_string(), true, cx),
+                match branches {
+                    Ok(b) => {
+                        let local = b.local.into_iter().map(|l| l.name);
+                        let remote = b
+                            .remote
+                            .into_iter()
+                            .map(|r| format!("{}/{}", r.remote, r.name));
+                        r.branch_names = Some(local.chain(remote).collect());
+                        cx.notify();
+                    }
+                    Err(Error::Cancelled) => {}
+                    Err(e) => crate::activity::say(e.to_string(), true, cx),
+                }
             })
             .ok();
         })

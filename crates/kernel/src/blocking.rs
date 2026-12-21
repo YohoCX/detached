@@ -115,6 +115,14 @@ pub(crate) fn submit(cx: &App, job: Job) {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn idle(cx: &App) -> bool {
+    cx.try_global::<Pool>().is_none_or(|pool| {
+        let state = pool.inner.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.queue.is_empty() && state.idle == state.live
+    })
+}
+
 /// Runs `f` on the pool; the task resolves on the UI thread with its result, after asking the
 /// settings snapshot to reload if `f` changed settings. A panic in `f` resumes there.
 pub fn run<R: Send + 'static>(cx: &App, f: impl FnOnce() -> R + Send + 'static) -> Task<R> {
