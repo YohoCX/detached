@@ -358,7 +358,7 @@ impl DocKind for TerminalDocs {
     fn removed(&self, view: &AnyView, window: &mut Window, cx: &mut App) {
         if let Ok(s) = view.clone().downcast::<Session>() {
             window.defer(cx, move |window, cx| {
-                s.update(cx, |s, cx| s.close_hosted(cx));
+                s.update(cx, |s, cx| s.close(cx));
                 Terminals::global(cx).update(cx, |t, cx| t.close(&s, window, cx))
             });
         }
