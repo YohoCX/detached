@@ -357,12 +357,13 @@ impl Session {
         }
     }
 
-    pub(super) fn close_hosted(&mut self, cx: &mut App) {
+    pub(super) fn close(&mut self, cx: &mut App) {
         self.ended = true;
         self._memory = None;
         self.memory = None;
         // Stop the follower so the attach lease drops before the broker exits.
         self._lifecycle = Task::ready(());
+        self.run = None;
         if let Some(id) = self.durable_doc {
             super::font::forget_durable(id, cx);
         }

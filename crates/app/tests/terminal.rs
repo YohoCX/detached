@@ -452,11 +452,37 @@ fn closing_a_shell_that_ignores_the_hangup_still_ends_its_session(cx: &mut TestA
     assert!(cx.update(|_, cx| kernel::pty::Ptys::get(cx).cwd(id.as_u64()).is_none()));
 }
 
+#[gpui_kit::test]
+fn closing_an_idle_terminal_tab_ends_its_session_without_prompting(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    let held = cx.update(|_, cx| Terminals::global(cx).read(cx).docked[0].clone());
+    let term = cx.update(|_, cx| std::sync::Arc::downgrade(&held.read(cx).term));
+    run(cx, ANSWER);
+    wait_for_line(cx, "answer-42");
+    wait_until(cx, |cx| {
+        session(cx, |s| s.pty_id().is_some() && !s.running())
+    });
+    let (id, cwd) = session(cx, |s| (s.pty_id().unwrap(), s.cwd.clone()));
+    cx.update(|_, cx| {
+        assert_eq!(kernel::pty::Ptys::get(cx).cwd(id.as_u64()), Some(cwd));
+    });
+    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "tab.close"));
+    assert!(!cx.has_pending_prompt());
+    wait_until(cx, |cx| sessions(cx) == 0);
+    cx.update(|_, cx| {
+        assert!(held.read(cx).pty_id().is_none());
+        assert!(kernel::pty::Ptys::get(cx).cwd(id.as_u64()).is_none());
+        drop(held);
+    });
+    wait_until(cx, |_| term.strong_count() == 0);
+}
+
 #[cfg(windows)]
 #[gpui_kit::test]
 fn closing_a_tab_ends_its_conpty_session_and_its_child(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
-    let term = session(cx, |s| std::sync::Arc::downgrade(&s.term));
+    let held = cx.update(|_, cx| Terminals::global(cx).read(cx).docked[0].clone());
+    let term = cx.update(|_, cx| std::sync::Arc::downgrade(&held.read(cx).term));
     let pid_file = cx.sb.path("child.pid");
     run(
         cx,
@@ -476,14 +502,27 @@ fn closing_a_tab_ends_its_conpty_session_and_its_child(cx: &mut TestAppContext) 
         .parse()
         .unwrap();
     assert!(detached_core::testutil::alive(child_pid));
+    assert!(session(cx, Session::running));
     cx.update(|_, cx| {
         assert_eq!(kernel::pty::Ptys::get(cx).cwd(id.as_u64()), Some(cwd));
     });
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "tab.close"));
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    settle(cx);
+    assert_eq!(sessions(cx), 1);
+    assert!(detached_core::testutil::alive(child_pid));
+    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "tab.close"));
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Close");
     wait_until(cx, |cx| sessions(cx) == 0);
-    wait_until(cx, |_| term.strong_count() == 0);
     wait_until(cx, |_| !detached_core::testutil::alive(child_pid));
-    assert!(cx.update(|_, cx| kernel::pty::Ptys::get(cx).cwd(id.as_u64()).is_none()));
+    cx.update(|_, cx| {
+        assert!(held.read(cx).pty_id().is_none());
+        assert!(kernel::pty::Ptys::get(cx).cwd(id.as_u64()).is_none());
+        drop(held);
+    });
+    wait_until(cx, |_| term.strong_count() == 0);
 }
 
 struct Cell {
