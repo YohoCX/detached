@@ -476,6 +476,13 @@ pub(crate) fn turn(s: &Entity<Session>, prompt: &str, cx: &mut TestAppContext) -
     said(s, from, cx)
 }
 
+/// The first JSON value a turn said; a worker's report may wake another turn right after it.
+pub(super) fn turn_json(s: &Entity<Session>, prompt: &str, cx: &mut TestAppContext) -> Value {
+    let said = turn(s, prompt, cx);
+    let mut values = serde_json::Deserializer::from_str(&said).into_iter::<Value>();
+    values.next().unwrap().unwrap()
+}
+
 pub(super) fn act_prompt(act: &Value) -> String {
     format!("act {}", act.to_string().replace(';', r"\u003b"))
 }

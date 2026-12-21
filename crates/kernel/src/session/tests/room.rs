@@ -953,7 +953,7 @@ fn a_mission_requires_the_owners_approval_for_its_recorded_assignments(cx: &mut 
         let act = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(authorize(&chat, act, cx), Ok(Some(1)));
     }
-    let result: Value = serde_json::from_str(&turn(&chat, &act_prompt(&work), cx)).unwrap();
+    let result: Value = turn_json(&chat, &act_prompt(&work), cx);
     assert!(result["worker"].as_str().is_some());
     let mut changed = brief;
     changed.goal = "Changed scope".into();
@@ -1035,7 +1035,7 @@ fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut Test
     assert!(!checkout.join("result.txt").exists());
 
     set_policy(cx, CouncilStart::Free);
-    let result: Value = serde_json::from_str(&turn(&chat, &prompt, cx)).unwrap();
+    let result: Value = turn_json(&chat, &prompt, cx);
     let id = result["worker"].as_str().unwrap();
     assert_ne!(id, conductor);
     assert_eq!(result["repo"], member.path);
@@ -1105,7 +1105,7 @@ fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut Test
         })
     });
 
-    let result: Value = serde_json::from_str(&turn(&chat, &act_prompt(&stop), cx)).unwrap();
+    let result: Value = turn_json(&chat, &act_prompt(&stop), cx);
     let stopped = result["worker"].as_str().unwrap();
     assert_eq!(result["estimate"]["samples"], 1);
     wait_until(cx, |cx| {
@@ -1166,7 +1166,7 @@ fn auto_mode_starts_a_worker_from_any_session_chat_and_ask_mode_waits(cx: &mut T
     let work = json!({"action": "work", "args": {"repo": checkout, "brief": "fake: say Worker finished."}});
     let prompt = format!("act {work}");
 
-    let result: Value = serde_json::from_str(&turn(&chat, &prompt, cx)).unwrap();
+    let result: Value = turn_json(&chat, &prompt, cx);
     let id = result["worker"].as_str().unwrap();
     chat.read_with(cx, |s, _| {
         assert!(auto_card(s, work::KIND) && s.replies.is_empty())
@@ -2051,7 +2051,7 @@ fn a_followup_to_an_approved_worker_within_the_same_bounds_needs_no_new_approval
         "{err}"
     );
 
-    let first_out: Value = serde_json::from_str(&turn(&chat, &act_prompt(&first), cx)).unwrap();
+    let first_out: Value = turn_json(&chat, &act_prompt(&first), cx);
     let first_worker = first_out["worker"].as_str().unwrap().to_owned();
     let conductor_id = chat.read_with(cx, |s, _| s.id.clone().unwrap());
     wait_until(cx, |cx| {
@@ -2063,7 +2063,7 @@ fn a_followup_to_an_approved_worker_within_the_same_bounds_needs_no_new_approval
     });
 
     assert_eq!(authorize(&chat, followup_act, cx), Ok(Some(1)));
-    let second_out: Value = serde_json::from_str(&turn(&chat, &act_prompt(&followup), cx)).unwrap();
+    let second_out: Value = turn_json(&chat, &act_prompt(&followup), cx);
     let second_worker = second_out["worker"].as_str().unwrap().to_owned();
     assert_ne!(second_worker, first_worker);
 

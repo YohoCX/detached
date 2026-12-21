@@ -608,7 +608,9 @@ fn renaming_a_nesting_rule_moves_its_children_and_cancel_dismisses_a_conflict(
     app.click(("files.nesting.edit", 0usize));
     edit(app, "files.nesting.pattern", ".scss");
     app.click("files.nesting.save");
-    wait_until(app, |app| app.find("files.nesting.error").is_some());
+    wait_until(app, |app| {
+        app.find("files.nesting.error").is_some() && app.find("files.nesting.new").is_some()
+    });
     assert_eq!(rules(), expected);
     app.click("files.nesting.new");
     assert!(app.find("files.nesting.new").is_none());
