@@ -47,6 +47,29 @@ fn section_header_row(i: usize, title: &str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+fn ext_doc_error_row(i: usize, text: &str, cx: &App) -> AnyElement {
+    let t = theme(cx);
+    let label = text.to_owned();
+    div()
+        .id(("palette.row", i))
+        .test_support()
+        .aria_label(label.clone())
+        .tooltip(ui::tooltip::for_text(SharedString::from(label.clone())))
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .gap(space::MD)
+        .h(theme::scale(ROW))
+        .px(space::MD)
+        .text_size(text::small())
+        .text_color(t.muted)
+        .child(row_icon(Icon::Warning, cx))
+        .child(div().flex_1().min_w_0().truncate().child(label))
+        .into_any_element()
+}
+
 fn row_name(s: &str, hits: &[usize], cx: &App) -> Div {
     div()
         .whitespace_nowrap()
@@ -168,7 +191,7 @@ impl Palette {
                 off.is_some(),
             ),
             Item::ExternalDoc(hit) => (hit.collection.clone().unwrap_or_default(), false),
-            Item::SectionHeader(_) => (String::new(), false),
+            Item::SectionHeader(_) | Item::ExternalDocError(_) => (String::new(), false),
             Item::DockApp { action, .. } => (
                 action
                     .filter(|id| {
@@ -445,7 +468,7 @@ impl Palette {
                         )),
                     )
             }
-            Item::SectionHeader(_) => unreachable!(),
+            Item::SectionHeader(_) | Item::ExternalDocError(_) => unreachable!(),
             Item::Action(_, off_reason) => action_row(base, i, row, *off_reason, meta, cx),
             Item::DockApp { .. } => action_row(base, i, row, None, meta, cx),
         }
@@ -460,6 +483,9 @@ impl Palette {
     ) -> AnyElement {
         if let Item::SectionHeader(title) = &row.item {
             return section_header_row(i, title, cx);
+        }
+        if let Item::ExternalDocError(msg) = &row.item {
+            return ext_doc_error_row(i, msg, cx);
         }
         let chat_row = matches!(
             row.item,

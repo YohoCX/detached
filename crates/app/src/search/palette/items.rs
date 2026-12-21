@@ -491,7 +491,7 @@ impl Palette {
             Item::ExternalDoc(hit) => {
                 crate::plugins::open_ext_doc(hit, window, cx);
             }
-            Item::SectionHeader(_) => {}
+            Item::SectionHeader(_) | Item::ExternalDocError(_) => {}
         }
     }
 }

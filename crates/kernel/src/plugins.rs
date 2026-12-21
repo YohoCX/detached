@@ -1295,7 +1295,7 @@ pub(crate) fn search_ext_docs(
     limit: usize,
     cancel: &detached_core::state::Cancel,
 ) -> Result<Reply> {
-    detached_core::ext_docs::search(
+    detached_core::ext_docs::search_with_errors(
         core,
         workspace_id(workspace),
         query,

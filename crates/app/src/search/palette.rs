@@ -5,6 +5,7 @@ mod items;
 mod render;
 mod row;
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -69,11 +70,12 @@ enum Item {
     },
     SectionHeader(String),
     ExternalDoc(detached_core::ext_docs::DocHit),
+    ExternalDocError(String),
 }
 
 impl Item {
     fn selectable(&self) -> bool {
-        !matches!(self, Item::SectionHeader(_))
+        !matches!(self, Item::SectionHeader(_) | Item::ExternalDocError(_))
     }
 
     fn chat_key(&self, cx: &App) -> Option<history::ChatKey> {
@@ -98,7 +100,8 @@ impl Item {
             | Item::Tab(title, _)
             | Item::Chat(title, ..)
             | Item::Waiting(title, _)
-            | Item::SectionHeader(title) => title,
+            | Item::SectionHeader(title)
+            | Item::ExternalDocError(title) => title,
             Item::ExternalDoc(hit) => &hit.title,
         }
     }
@@ -160,6 +163,7 @@ pub struct Palette {
     ext_docs_asked: Option<String>,
     ext_docs_seq: u64,
     ext_docs_load: Option<Task<()>>,
+    ext_docs_notified: HashSet<String>,
     mr: Option<MrSearch>,
     scroll: UniformListScrollHandle,
     /// A move to the same place (content scrolled under a resting pointer) does not select.
@@ -257,6 +261,7 @@ impl Palette {
             ext_docs_asked: None,
             ext_docs_seq: 0,
             ext_docs_load: None,
+            ext_docs_notified: HashSet::new(),
             mr: None,
             scroll: UniformListScrollHandle::new(),
             mouse: None,
@@ -274,6 +279,7 @@ impl Palette {
             self.from_terminal = keymap::in_terminal(window, cx);
         } else if mode.is_none() {
             self.from_terminal = false;
+            self.ext_docs_notified.clear();
             if let Some(trigger) = self.return_focus.take().and_then(|focus| focus.upgrade()) {
                 window.focus(&trigger, cx);
             }
@@ -334,6 +340,7 @@ impl Palette {
             self.branches.clear();
             self.load = None;
             self.clear_ext_docs();
+            self.ext_docs_notified.clear();
             self.mr = None;
             self.sel = 0;
         }
@@ -543,14 +550,36 @@ impl Palette {
                 .timer(Duration::from_millis(150))
                 .await;
             let task = cx.update(|cx| scope.search_ext_docs(cx, query, None, 5));
-            let found: Vec<_> = task
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|g| !g.hits.is_empty())
-                .collect();
+            let found = match task.await {
+                Ok(groups) => groups
+                    .into_iter()
+                    .filter(|g| !g.hits.is_empty() || g.error.is_some())
+                    .collect(),
+                Err(detached_core::error::Error::Cancelled) => return,
+                Err(e) => vec![detached_core::ext_docs::ProviderHits {
+                    provider: String::new(),
+                    provider_name: "External docs".into(),
+                    hits: vec![],
+                    error: Some(e.to_string()),
+                }],
+            };
             _ = this.update(cx, |this, cx| {
                 if this.ext_docs_seq == seq && this.scope == scope_id {
+                    for group in &found {
+                        if let Some(error) = &group.error
+                            && this.ext_docs_notified.insert(group.provider.clone())
+                        {
+                            kernel::activity::notify(
+                                kernel::activity::Notice {
+                                    level: kernel::activity::Level::Warn,
+                                    title: format!("{} search failed", group.provider_name),
+                                    body: Some(error.clone()),
+                                    ..kernel::activity::Notice::default()
+                                },
+                                cx,
+                            );
+                        }
+                    }
                     this.ext_docs = found;
                     cx.notify();
                 }
@@ -560,13 +589,26 @@ impl Palette {
 
     fn append_ext_docs(&self, rows: &mut Vec<Row>) {
         for group in &self.ext_docs {
-            if group.hits.is_empty() {
+            if group.hits.is_empty() && group.error.is_none() {
                 continue;
             }
             rows.push(Row {
                 item: Item::SectionHeader(group.provider_name.clone()),
                 indices: vec![],
             });
+            if let Some(error) = &group.error {
+                let line = error.split_whitespace().collect::<Vec<_>>().join(" ");
+                let detail = if line.is_empty() {
+                    "Search failed"
+                } else {
+                    line.as_str()
+                };
+                rows.push(Row {
+                    item: Item::ExternalDocError(format!("{}: {detail}", group.provider_name)),
+                    indices: vec![],
+                });
+                continue;
+            }
             for hit in &group.hits {
                 rows.push(Row {
                     item: Item::ExternalDoc(hit.clone()),

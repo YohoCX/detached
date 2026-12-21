@@ -44,6 +44,8 @@ pub struct ProviderHits {
     pub provider: String,
     pub provider_name: String,
     pub hits: Vec<DocHit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 pub trait DocsProvider {
@@ -201,8 +203,36 @@ fn find_provider(state: &AppState, ws: Option<&str>, id: &str) -> Result<Plugin>
     Ok(plugin)
 }
 
-/// Searches one named docs provider, or every active docs provider in parallel when `provider` is None.
-pub fn search(
+fn search_one(
+    state: &AppState,
+    plugin: &Plugin,
+    query: &str,
+    limit: usize,
+    cancel: &Cancel,
+) -> Result<ProviderHits> {
+    let p = PluginDocsProvider::new(state, plugin);
+    let provider = p.id().to_owned();
+    let provider_name = p.name().to_owned();
+    match p.search(query, limit, cancel) {
+        Ok(hits) => Ok(ProviderHits {
+            provider,
+            provider_name,
+            hits,
+            error: None,
+        }),
+        Err(Error::Cancelled) => Err(Error::Cancelled),
+        Err(e) => Ok(ProviderHits {
+            provider,
+            provider_name,
+            hits: vec![],
+            error: Some(e.to_string()),
+        }),
+    }
+}
+
+/// Searches one named docs provider, or every active docs provider in parallel when `provider`
+/// is None. Non-cancellation per-provider failures are returned in `ProviderHits::error`.
+pub fn search_with_errors(
     state: &AppState,
     ws: Option<&str>,
     query: &str,
@@ -213,67 +243,72 @@ pub fn search(
     let limit = limit.clamp(1, 50);
     if let Some(id) = provider {
         let plugin = find_provider(state, ws, id)?;
-        let p = PluginDocsProvider::new(state, &plugin);
-        let hits = p.search(query, limit, cancel)?;
-        return Ok(vec![ProviderHits {
-            provider: p.id().to_owned(),
-            provider_name: p.name().to_owned(),
-            hits,
-        }]);
+        return Ok(vec![search_one(state, &plugin, query, limit, cancel)?]);
     }
     let active = providers(state, ws)?;
     if active.is_empty() {
         return Ok(vec![]);
     }
     let results: Vec<Result<ProviderHits>> = if active.len() == 1 {
-        let p = PluginDocsProvider::new(state, &active[0]);
-        vec![p.search(query, limit, cancel).map(|hits| ProviderHits {
-            provider: p.id().to_owned(),
-            provider_name: p.name().to_owned(),
-            hits,
-        })]
+        vec![search_one(state, &active[0], query, limit, cancel)]
     } else {
         std::thread::scope(|s| {
             let handles: Vec<_> = active
                 .iter()
                 .map(|plugin| {
-                    s.spawn(move || {
-                        let p = PluginDocsProvider::new(state, plugin);
-                        p.search(query, limit, cancel).map(|hits| ProviderHits {
-                            provider: p.id().to_owned(),
-                            provider_name: p.name().to_owned(),
-                            hits,
-                        })
-                    })
+                    let id = plugin.manifest.id.clone();
+                    let name = display_name(plugin).to_owned();
+                    (
+                        id,
+                        name,
+                        s.spawn(move || search_one(state, plugin, query, limit, cancel)),
+                    )
                 })
                 .collect();
             handles
                 .into_iter()
-                .map(|h| {
+                .map(|(provider, provider_name, h)| {
                     h.join().unwrap_or_else(|_| {
-                        Err(Error::Other("Docs provider search panicked".into()))
+                        Ok(ProviderHits {
+                            provider,
+                            provider_name,
+                            hits: vec![],
+                            error: Some("Docs provider search panicked".into()),
+                        })
                     })
                 })
                 .collect()
         })
     };
-    let mut out = Vec::new();
+    results.into_iter().collect()
+}
+
+/// Searches one named docs provider, or every active docs provider in parallel when `provider`
+/// is None. Fails when every searched provider fails.
+pub fn search(
+    state: &AppState,
+    ws: Option<&str>,
+    query: &str,
+    provider: Option<&str>,
+    limit: usize,
+    cancel: &Cancel,
+) -> Result<Vec<ProviderHits>> {
+    let groups = search_with_errors(state, ws, query, provider, limit, cancel)?;
+    let mut ok = Vec::with_capacity(groups.len());
     let mut first_err = None;
-    for res in results {
-        match res {
-            Ok(group) => out.push(group),
-            Err(Error::Cancelled) => return Err(Error::Cancelled),
-            Err(e) => {
-                first_err.get_or_insert(e);
-            }
+    for group in groups {
+        if let Some(err) = group.error {
+            first_err.get_or_insert(err);
+        } else {
+            ok.push(group);
         }
     }
-    if out.is_empty()
+    if ok.is_empty()
         && let Some(err) = first_err
     {
-        return Err(err);
+        return Err(Error::Other(err));
     }
-    Ok(out)
+    Ok(ok)
 }
 
 /// Reads one external document by `provider` plugin id and document `id`.
@@ -515,5 +550,102 @@ run = ["fake-mcp"]
 
         set_on(&sb.state, &p, false).unwrap();
         assert!(get(&sb.state, None, "flaky", "pid", &cancel).is_err());
+    }
+
+    #[test]
+    fn failing_provider_error_reaches_search_result_alongside_healthy_providers() {
+        let sb = Sandbox::new();
+        setup(
+            &sb,
+            &Scope::Global,
+            "broken",
+            "Broken Docs",
+            r#"
+[docs]
+run = ["fake-mcp", "--reject-init"]
+
+[[secrets]]
+name = "BROKEN_KEY"
+required = true
+"#,
+        );
+        let cancel = Cancel::default();
+        let err = search(&sb.state, None, "rate limit", None, 5, &cancel).unwrap_err();
+        assert!(err.to_string().contains("BROKEN_KEY"), "{err}");
+
+        let single = search_with_errors(&sb.state, None, "rate limit", None, 5, &cancel).unwrap();
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].provider, "broken");
+        assert_eq!(single[0].provider_name, "Broken Docs");
+        assert!(single[0].hits.is_empty());
+        assert!(
+            single[0]
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("BROKEN_KEY")),
+            "{:?}",
+            single[0].error
+        );
+
+        setup(
+            &sb,
+            &Scope::Global,
+            "broken2",
+            "Broken Two",
+            r#"
+[docs]
+run = ["fake-mcp", "--reject-init"]
+
+[[secrets]]
+name = "BROKEN_TWO_KEY"
+required = true
+"#,
+        );
+        assert!(search(&sb.state, None, "rate limit", None, 5, &cancel).is_err());
+
+        setup(
+            &sb,
+            &Scope::Global,
+            "good",
+            "Good Docs",
+            "[docs]\nrun = [\"fake-mcp\", \"--reject-init\"]\n",
+        );
+        let mixed = search_with_errors(&sb.state, None, "rate limit", None, 5, &cancel).unwrap();
+        assert_eq!(mixed.len(), 3);
+        assert!(
+            mixed[0]
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("BROKEN_KEY"))
+        );
+        assert!(
+            mixed[1]
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("BROKEN_TWO_KEY"))
+        );
+        assert_eq!(mixed[2].provider, "good");
+        assert_eq!(mixed[2].error, None);
+        assert_eq!(mixed[2].hits[0].title, "API Rate Limits");
+
+        let healthy = search(&sb.state, None, "rate limit", None, 5, &cancel).unwrap();
+        assert_eq!(healthy.len(), 1);
+        assert_eq!(healthy[0].provider, "good");
+        assert_eq!(healthy[0].error, None);
+
+        let legacy: ProviderHits =
+            serde_json::from_str(r#"{"provider":"good","provider_name":"Good Docs","hits":[]}"#)
+                .unwrap();
+        assert_eq!(legacy.error, None);
+
+        cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(
+            search_with_errors(&sb.state, None, "rate limit", None, 5, &cancel),
+            Err(Error::Cancelled)
+        ));
+        assert!(matches!(
+            search(&sb.state, None, "rate limit", None, 5, &cancel),
+            Err(Error::Cancelled)
+        ));
     }
 }
