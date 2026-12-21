@@ -311,8 +311,8 @@ impl Review {
             if let Some((doc, _)) = docs
                 .iter()
                 .find(|(doc, _)| doc.repo == restore.repo && doc.path == restore.path)
+                && let Some(restore) = current.restore.take()
             {
-                let restore = current.restore.take().unwrap();
                 show(current, doc.clone(), restore.split, cx);
                 return;
             }

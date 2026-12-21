@@ -94,8 +94,11 @@ pub(super) fn load_bundled(name: &str) -> Option<Loaded> {
 
 pub(super) static FALLBACK: LazyLock<(Arc<Theme>, Arc<Theme>)> = LazyLock::new(|| {
     let bases = bundled();
-    let (l, d) = pair(&bases[DEFAULT], bases).expect("the bundled default theme parses");
-    (Arc::new(l), Arc::new(d))
+    match bases.get(DEFAULT).map(|v| pair(v, bases)) {
+        Some(Ok((l, d))) => (Arc::new(l), Arc::new(d)),
+        Some(Err(e)) => panic!("the bundled default theme failed to parse: {e}"),
+        None => panic!("the bundled default theme `{DEFAULT}` is missing"),
+    }
 });
 
 #[cfg(test)]

@@ -1,4 +1,5 @@
 //! Markdown, mermaid diagrams and syntax-highlighted code rendering on `ui`'s theme.
+#![deny(clippy::unwrap_used, clippy::expect_used)]
 
 pub mod code;
 pub mod markdown;

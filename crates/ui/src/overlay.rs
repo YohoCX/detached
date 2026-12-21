@@ -697,17 +697,15 @@ impl Render for Overlay {
             .overflow_hidden()
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .map(|p| match kind {
-                Kind::Sheet { width, max_height } => p
+            .map(|p| match (kind, popover_pos) {
+                (Kind::Sheet { width, max_height }, _) => p
                     .w(width.min(max_w))
                     .max_h(max_height.map_or(max_h, |h| h.min(max_h))),
-                Kind::Screen { width, height } | Kind::Peek { width, height } => {
+                (Kind::Screen { width, height } | Kind::Peek { width, height }, _) => {
                     p.w(width.min(max_w)).h(height.min(max_h))
                 }
-                Kind::Popover { .. } => {
-                    let (w, _, _, h) = popover_pos.unwrap();
-                    p.w(w).max_h(h)
-                }
+                (_, Some((w, _, _, h))) => p.w(w).max_h(h),
+                (Kind::Popover { .. }, None) => p,
             })
             .when(!is_screen && !no_header, |p| p.child(header))
             .child(if fixed {

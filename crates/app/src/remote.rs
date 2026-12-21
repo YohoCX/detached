@@ -137,7 +137,7 @@ impl HostRecord {
 impl Hosts {
     fn save(&mut self, id: String, host: Option<SavedHost>, cx: &mut Context<Self>) {
         {
-            let mut pending = self.saves.pending.lock().unwrap();
+            let mut pending = self.saves.pending.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(edits) = pending.as_mut() {
                 edits.insert(id, host);
                 return;
@@ -152,7 +152,7 @@ impl Hosts {
             let mut result = Ok(());
             loop {
                 let edits = {
-                    let mut pending = pending.lock().unwrap();
+                    let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
                     match pending.as_mut() {
                         Some(edits) if !edits.is_empty() => std::mem::take(edits),
                         _ => {
