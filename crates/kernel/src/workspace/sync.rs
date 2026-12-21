@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use detached_core::error::Error;
 use detached_core::sessions::{Listing, Workset};
 use detached_core::settings;
 use detached_core::types::{RepoInfo, RepoStatus};
@@ -103,6 +104,7 @@ impl Workspace {
             async move |this, cx| {
                 let status = match status.await {
                     Ok(status) => Ok(status),
+                    Err(Error::Cancelled) => return false,
                     Err(_) if stamp.is_some() => return false,
                     Err(error) => Err(error.to_string()),
                 };

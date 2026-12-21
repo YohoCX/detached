@@ -258,13 +258,8 @@ impl Inner {
                 }
             };
             if e.need_rescan() {
-                let all = [PathBuf::new()];
-                let paths = if e.paths.is_empty() {
-                    &all[..]
-                } else {
-                    &e.paths
-                };
-                for p in paths {
+                let empty = PathBuf::new();
+                for p in e.paths.iter().chain(e.paths.is_empty().then_some(&empty)) {
                     files_moved |= s.mark_files(p, true, &mut b);
                     files_moved |= s.mark_dirs(p, true, &mut b);
                     s.dropped(p, &mut b);
@@ -297,6 +292,9 @@ impl Inner {
             let _setup = self.setup.lock().unwrap();
             self.subscribe(&mut self.state.lock().unwrap());
         }
+        // A removed worktree still shares common refs; drop missing directories before dispatch.
+        b.repos.retain(|p| Path::new(p).is_dir());
+        b.refs.retain(|p| Path::new(p).is_dir());
         b
     }
 }
@@ -1000,7 +998,9 @@ mod tests {
         t.git("cur", &["branch", "feature/y"]);
         let b = t.after(|| t.git("cur", &["branch", "-qD", "feature/y"]));
         assert!(b.refs.contains(&t.path("cur")));
-        t.after(|| t.git("cur", &["worktree", "remove", "--force", &t.path("cur-wt")]));
-        assert!(!t.dir("cur-wt").exists());
+        let b = t.after(|| t.git("cur", &["worktree", "remove", "--force", &t.path("cur-wt")]));
+        assert!(!t.dir("cur-wt").exists() && !b.refs.contains(&t.path("cur-wt")));
+        let b = t.after(|| t.commit("cur"));
+        assert!(b.refs.contains(&t.path("cur")) && !b.repos.contains(&t.path("cur-wt")));
     }
 }

@@ -267,12 +267,16 @@ pub fn suggest_merge_order(names: &[&str], hunks: &[Vec<usize>]) -> Vec<String> 
 
 fn inspect_member(env: &Env, member: &Member) -> MemberInfo {
     let path = Path::new(&member.path);
+    let empty = || MemberInfo {
+        head: None,
+        dirty: false,
+        paths: HashSet::new(),
+    };
+    if !path.is_dir() {
+        return empty();
+    }
     let Ok(mut status) = status::status(env, path) else {
-        return MemberInfo {
-            head: None,
-            dirty: false,
-            paths: HashSet::new(),
-        };
+        return empty();
     };
     let dirty = !status.changes.is_empty();
     let head = status.head.clone();

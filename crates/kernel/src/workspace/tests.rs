@@ -827,3 +827,117 @@ fn switch_session_refreshes_all_session_repos_and_set_current_clamps(cx: &mut Te
         changes(cx, &wt_a_str) == 1 && changes(cx, &wt_b_str) == 1
     });
 }
+
+#[gpui::test]
+fn vanished_worktree_skips_status_and_branch_errors_while_existing_repo_errors_surface(
+    cx: &mut TestAppContext,
+) {
+    let (dir, a, b) = boot(cx);
+    let env = cx.read(|cx| crate::core(cx).env());
+    let wt = dir.path().join("wt-a");
+    out(
+        &env,
+        Path::new(&a),
+        &[
+            "worktree",
+            "add",
+            "-qb",
+            "feat/vanish",
+            wt.to_str().unwrap(),
+        ],
+        Kind::Write,
+    )
+    .unwrap();
+    let wt_str = detached_core::os::canonical(&wt)
+        .unwrap()
+        .display()
+        .to_string();
+    let (core, ws, scope) = cx.read(|cx| {
+        let w = Workspace::get(cx);
+        (
+            crate::core(cx).clone(),
+            w.id().unwrap().to_owned(),
+            w.local_id().clone(),
+        )
+    });
+    let set = detached_core::sessions::adopt(&core, &ws, "Vanish", std::slice::from_ref(&wt_str))
+        .unwrap();
+    cx.update(|cx| {
+        Workspace::global(cx).update(cx, |w, cx| {
+            w.session_saved(&ws, set, true, cx);
+            w.hold_in(&scope, &wt_str, cx);
+        });
+    });
+    wait_until(cx, |cx| status(cx, &wt_str));
+    cx.update(|cx| {
+        Repo::update_in(cx, &scope, &wt_str, |r, cx| r.load_branch_names(cx));
+        Repo::update_in(cx, &scope, &b, |r, cx| r.load_branch_names(cx));
+    });
+    wait_until(cx, |cx| {
+        Repo::get_in(cx, &scope, &wt_str).is_some_and(|r| r.branch_names.is_some())
+            && Repo::get_in(cx, &scope, &b).is_some_and(|r| r.branch_names.is_some())
+    });
+
+    out(
+        &env,
+        Path::new(&a),
+        &["worktree", "remove", "--force", &wt_str],
+        Kind::Write,
+    )
+    .unwrap();
+    assert!(!Path::new(&wt_str).exists());
+
+    let before = cx.read(|cx| {
+        Repo::get_in(cx, &scope, &wt_str)
+            .unwrap()
+            .branches_finished()
+    });
+    let refresh = cx.update(|cx| {
+        crate::invalidate::refs(cx, &scope, &wt_str);
+        crate::invalidate::status_in(cx, &scope, &wt_str)
+    });
+    cx.foreground_executor().block_test(refresh);
+    wait_until(cx, |cx| {
+        crate::blocking::idle(cx)
+            && Repo::get_in(cx, &scope, &wt_str)
+                .is_some_and(|r| r.branches_finished() > before && !r.branches_loading())
+    });
+    cx.run_until_parked();
+
+    cx.read(|cx| {
+        let errors: Vec<_> = Activity::global(cx)
+            .read(cx)
+            .log
+            .iter()
+            .filter(|e| e.level == crate::activity::Level::Error)
+            .map(|e| e.text.clone())
+            .collect();
+        assert!(errors.is_empty(), "unexpected Activity errors: {errors:?}");
+        assert!(
+            Repo::get_in(cx, &scope, &wt_str).is_some_and(|r| !matches!(r.status, Some(Err(_)))),
+            "vanished worktree should not store a raw git status error"
+        );
+    });
+
+    // A real git error on an existing directory must still surface in status and Activity.
+    std::fs::remove_dir_all(Path::new(&b).join(".git")).unwrap();
+    assert!(Path::new(&b).is_dir());
+    let broken_refresh = cx.update(|cx| {
+        crate::invalidate::refs(cx, &scope, &b);
+        crate::invalidate::status_in(cx, &scope, &b)
+    });
+    cx.foreground_executor().block_test(broken_refresh);
+    wait_until(cx, |cx| {
+        Activity::global(cx)
+            .read(cx)
+            .log
+            .iter()
+            .any(|e| e.level == crate::activity::Level::Error)
+    });
+    cx.read(|cx| {
+        assert!(
+            Repo::get_in(cx, &scope, &b).is_some_and(|r| matches!(r.status, Some(Err(_)))),
+            "existing directory with broken git must still report a status error"
+        );
+    });
+}

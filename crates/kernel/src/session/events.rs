@@ -11,7 +11,9 @@ use detached_core::chat_settings::Preset;
 use detached_core::council::record as council_record;
 use detached_core::docs::{Docs, Need};
 use detached_core::error::Error;
+use detached_core::git;
 use detached_core::run_record::{self, Metrics, TurnKind, TurnOutcome, TurnRecord};
+use detached_core::state::AppState;
 use detached_core::types::{FileChange, Side};
 use futures::channel::mpsc;
 use gpui::{App, Context, WeakEntity};
@@ -101,6 +103,25 @@ fn crashed(x: &Exit) -> String {
 
 type TurnDiff = (String, String, Vec<FileChange>, Vec<Need>);
 type RepoChanges = (std::result::Result<Option<TurnDiff>, Error>, String);
+
+fn turn_changes(
+    core: &AppState,
+    repo: &str,
+    start: String,
+) -> std::result::Result<Option<TurnDiff>, Error> {
+    git::if_present(Path::new(repo), || {
+        let end = api::snapshot(core, repo)?;
+        let from = Side::Rev { rev: start.clone() };
+        let to = Side::Rev { rev: end.clone() };
+        let files = api::list_changes(core, repo, &from, &to)?;
+        let paths: Vec<String> = files
+            .iter()
+            .flat_map(|f| f.orig_path.iter().chain([&f.path]).cloned())
+            .collect();
+        let needs = Docs::read(Path::new(repo)).may_need(&paths);
+        Ok((start, end, files, needs))
+    })
+}
 
 impl Session {
     pub(super) fn on(&mut self, e: Event, cx: &mut Context<Self>) {
@@ -393,28 +414,8 @@ impl Session {
         let (spec, was) = (self.spec.clone(), self.access.clone());
         let (accept, room) = (self.accept(), self.room());
         let found = blocking::run(cx, move || {
-            let changes = |repo: &str, start: String| {
-                let Some(end) = api::snapshot_if_present(&core, repo)? else {
-                    return Ok(None);
-                };
-                let (from, to) = (
-                    Side::Rev { rev: start.clone() },
-                    Side::Rev { rev: end.clone() },
-                );
-                let files = api::list_changes(&core, repo, &from, &to)?;
-                let paths: Vec<String> = (files.iter())
-                    .flat_map(|f| {
-                        [Some(&f.path), f.orig_path.as_ref()]
-                            .into_iter()
-                            .flatten()
-                            .cloned()
-                    })
-                    .collect();
-                let needs = Docs::read(Path::new(repo)).may_need(&paths);
-                Ok::<_, Error>(Some((start, end, files, needs)))
-            };
             let all: Vec<_> = (starts.into_iter())
-                .map(|(r, start)| (changes(&r, start), r))
+                .map(|(r, start)| (turn_changes(&core, &r, start), r))
                 .collect();
             let found = access(&core, &spec, accept.as_deref(), room.as_ref());
             (all, found, was, room.is_some())
@@ -478,54 +479,52 @@ impl Session {
         let mut vanished = false;
         let mut ends = Vec::with_capacity(all.len());
         for (changes, repo) in all {
-            if matches!(changes, Ok(None)) {
-                vanished = true;
-                continue;
-            }
-            crate::invalidate::status_in(cx, &self.workspace, &repo).detach();
-            if let Ok(Some((_, end, _, _))) = &changes {
-                ends.push((repo.clone(), end.clone()));
-                if self.who.can.contains(&"report_step") && repo == self.spec.repo {
-                    self.step_tree = Some(end.clone());
-                }
-            } else if self.who.can.contains(&"report_step") && repo == self.spec.repo {
-                self.step_tree = None;
-            }
             match changes {
-                Ok(Some((start, end, files, needs))) if !files.is_empty() => {
-                    let at = self
-                        .items
-                        .iter()
-                        .rposition(|i| matches!(i, Item::End { .. }));
-                    let at = at.unwrap_or(self.items.len());
-                    prompt_rows::splice(
-                        &mut self.prompt_rows,
-                        at,
-                        0,
-                        1 + usize::from(!needs.is_empty()),
-                    );
-                    if !needs.is_empty() {
-                        let repo = repo.clone();
-                        self.items.insert(at, Item::Docs { repo, needs });
+                Ok(None) => vanished = true,
+                Ok(Some((start, end, files, needs))) => {
+                    crate::invalidate::status_in(cx, &self.workspace, &repo).detach();
+                    ends.push((repo.clone(), end.clone()));
+                    if self.who.can.contains(&"report_step") && repo == self.spec.repo {
+                        self.step_tree = Some(end.clone());
                     }
-                    let back = Back::Idle;
-                    let changes = Item::Changes {
-                        id: backend::random(),
-                        repo,
-                        start,
-                        end,
-                        files,
-                        back,
-                    };
-                    self.items.insert(at, changes);
-                    self.structure_rev += 1;
-                    self.reindex_tools(at);
+                    if !files.is_empty() {
+                        let at = self
+                            .items
+                            .iter()
+                            .rposition(|i| matches!(i, Item::End { .. }))
+                            .unwrap_or(self.items.len());
+                        prompt_rows::splice(
+                            &mut self.prompt_rows,
+                            at,
+                            0,
+                            1 + usize::from(!needs.is_empty()),
+                        );
+                        if !needs.is_empty() {
+                            let repo = repo.clone();
+                            self.items.insert(at, Item::Docs { repo, needs });
+                        }
+                        let changes = Item::Changes {
+                            id: backend::random(),
+                            repo,
+                            start,
+                            end,
+                            files,
+                            back: Back::Idle,
+                        };
+                        self.items.insert(at, changes);
+                        self.structure_rev += 1;
+                        self.reindex_tools(at);
+                    }
                 }
-                Err(e) => self.fail(format!(
-                    "No snapshot of {} after the turn: {e}",
-                    name(&repo)
-                )),
-                _ => {}
+                Err(e) => {
+                    if self.who.can.contains(&"report_step") && repo == self.spec.repo {
+                        self.step_tree = None;
+                    }
+                    self.fail(format!(
+                        "No snapshot of {} after the turn: {e}",
+                        name(&repo)
+                    ));
+                }
             }
         }
         if had_all {

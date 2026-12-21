@@ -990,3 +990,147 @@ fn down_host_backs_off_dials_and_resets_on_retry_and_online(cx: &mut TestAppCont
     cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Down));
     expect_after(cx, 1);
 }
+
+#[gpui::test]
+fn vanished_worktree_branch_reload_raises_no_remote_activity_error(cx: &mut TestAppContext) {
+    use std::path::Path;
+
+    let sb = Sandbox::new();
+    for dir in ["repos/a", "repos/b"] {
+        let repo = sb.path(dir);
+        std::fs::create_dir_all(&repo).unwrap();
+        sb.git(&repo, &["init", "-q"]);
+        sb.commit(&repo, "f", "x\n", "initial");
+    }
+    let a = sb.path("repos/a");
+    let wt = sb.path("wt-a");
+    sb.git(
+        &a,
+        &[
+            "worktree",
+            "add",
+            "-qb",
+            "feat/remote-vanish",
+            wt.to_str().unwrap(),
+        ],
+    );
+    let wt_str = detached_core::os::canonical(&wt)
+        .unwrap()
+        .display()
+        .to_string();
+    let b_str = detached_core::os::canonical(&sb.path("repos/b"))
+        .unwrap()
+        .display()
+        .to_string();
+    let Sandbox {
+        dir: _host_dir,
+        state,
+    } = sb;
+    let folder = _host_dir.path().join("repos").display().to_string();
+    let (ws, _) = detached_core::api::add_folder_in(&state, None, folder).unwrap();
+    let set = detached_core::sessions::adopt(&state, &ws, "Remote", std::slice::from_ref(&wt_str))
+        .unwrap();
+
+    let mut host = cx.new_app();
+    host.update(|cx| crate::init(Arc::new(state), cx));
+    crate::wait_until(&mut host, |cx| {
+        let w = Workspace::get(cx);
+        w.repo(&b_str).is_some() && !crate::invalidate::rescanning(cx)
+    });
+    let host_scope = host.read(|cx| Workspace::get(cx).local_id().clone());
+    host.update(|cx| {
+        Workspace::global(cx).update(cx, |w, cx| {
+            w.session_saved(&ws, set, true, cx);
+            w.hold_in(&host_scope, &wt_str, cx);
+        });
+    });
+
+    let (tx, mut rx) = mpsc::unbounded();
+    host.update(|cx| {
+        crate::spawn(cx, async move |cx| {
+            while let Some(pipe) = rx.next().await {
+                cx.update(|cx| serve_local(cx, pipe)).detach();
+            }
+        })
+        .detach();
+    });
+
+    let _client_dir = crate::boot(cx);
+    let remote = cx.update(|cx| {
+        Remote::connect(
+            "host".into(),
+            ws.clone(),
+            move || {
+                let (client, host_pipe) = Pipe::pair();
+                tx.unbounded_send(host_pipe).unwrap();
+                std::future::ready(Ok(client))
+            },
+            cx,
+        )
+    });
+    let remote_scope = cx.read(|cx| remote.read(cx).scope().id().clone());
+    crate::wait_until(cx, |cx| {
+        remote.read(cx).state() == &LinkState::Online
+            && Workspace::get(cx).repo_in(&remote_scope, &wt_str).is_some()
+            && Workspace::get(cx).repo_in(&remote_scope, &b_str).is_some()
+    });
+    cx.update(|cx| {
+        crate::repo::Repo::update_in(cx, &remote_scope, &wt_str, |r, cx| r.load_branch_names(cx));
+        crate::repo::Repo::update_in(cx, &remote_scope, &b_str, |r, cx| r.load_branch_names(cx));
+    });
+    crate::wait_until(cx, |cx| {
+        crate::repo::Repo::get_in(cx, &remote_scope, &wt_str)
+            .is_some_and(|r| r.branch_names.is_some() && !r.branches_loading())
+            && crate::repo::Repo::get_in(cx, &remote_scope, &b_str)
+                .is_some_and(|r| r.branch_names.is_some() && !r.branches_loading())
+    });
+
+    let env = host.read(|cx| crate::core(cx).env());
+    detached_core::git::runner::out(
+        &env,
+        &a,
+        &["worktree", "remove", "--force", &wt_str],
+        detached_core::git::runner::Kind::Write,
+    )
+    .unwrap();
+    assert!(!Path::new(&wt_str).exists());
+
+    let before = cx.read(|cx| {
+        crate::repo::Repo::get_in(cx, &remote_scope, &wt_str)
+            .unwrap()
+            .branches_finished()
+    });
+    host.update(|cx| crate::invalidate::refs(cx, &host_scope, &wt_str));
+    crate::wait_until(cx, |cx| {
+        crate::repo::Repo::get_in(cx, &remote_scope, &wt_str)
+            .is_some_and(|r| r.branches_finished() > before && !r.branches_loading())
+    });
+    crate::wait_until(&mut host, crate::blocking::idle);
+    cx.run_until_parked();
+
+    cx.read(|cx| {
+        let errors: Vec<_> = Activity::global(cx)
+            .read(cx)
+            .log
+            .iter()
+            .filter(|e| e.level == crate::activity::Level::Error)
+            .map(|e| e.text.clone())
+            .collect();
+        assert!(
+            errors.is_empty(),
+            "unexpected remote Activity errors: {errors:?}"
+        );
+    });
+
+    // Existing host directories with real git errors must still report to remote Activity.
+    std::fs::remove_dir_all(Path::new(&b_str).join(".git")).unwrap();
+    assert!(Path::new(&b_str).is_dir());
+    host.update(|cx| crate::invalidate::refs(cx, &host_scope, &b_str));
+    crate::wait_until(cx, |cx| {
+        Activity::global(cx)
+            .read(cx)
+            .log
+            .iter()
+            .any(|e| e.level == crate::activity::Level::Error)
+    });
+}
