@@ -1,7 +1,7 @@
 allow_attr crates/app/src/chat/view/ask.rs 1
 allow_attr crates/app/src/chat/view/transcript/status.rs 1
 allow_attr crates/app/src/repos/places/entries.rs 1
-allow_attr crates/app/src/sessions/overview/board.rs 3
+allow_attr crates/app/src/sessions/overview/board/lanes.rs 3
 allow_attr crates/app/src/shell/rails/right.rs 1
 allow_attr crates/app/tests/common/mod.rs 1
 allow_attr crates/app/tests/rail.rs 1
@@ -32,7 +32,8 @@ px_literal crates/app/src/events.rs 1
 px_literal crates/app/src/files/diff.rs 2
 px_literal crates/app/src/files/goto.rs 2
 px_literal crates/app/src/files/report.rs 1
-px_literal crates/app/src/files/tree.rs 4
+px_literal crates/app/src/files/tree/header.rs 2
+px_literal crates/app/src/files/tree/rows.rs 2
 px_literal crates/app/src/forge/chip.rs 1
 px_literal crates/app/src/forge/job_log.rs 4
 px_literal crates/app/src/forge/mr_page.rs 5
@@ -65,7 +66,7 @@ px_literal crates/app/src/shell/review.rs 1
 px_literal crates/app/src/shell/view.rs 2
 px_literal crates/app/src/status_bar.rs 2
 px_literal crates/app/src/terminal/view.rs 1
-px_literal crates/app/src/waiting.rs 1
+px_literal crates/app/src/waiting/api.rs 1
 px_literal crates/render/src/markdown.rs 3
 test_sleep crates/core/src/council/run.rs 2
 test_sleep crates/core/src/git/checkout.rs 1
