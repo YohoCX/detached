@@ -1,7 +1,8 @@
 //! Core blocks, some calls for minutes, so it runs on a pool of plain threads, never on GPUI's executors.
 
+use std::collections::VecDeque;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -9,7 +10,7 @@ use detached_core::state::AppState;
 use futures::channel::{mpsc as chan, oneshot};
 use futures::future::AbortHandle;
 use futures::{FutureExt, StreamExt};
-use gpui::{App, Task};
+use gpui::{App, Global, Task};
 
 type Job = Box<dyn FnOnce() + Send>;
 
@@ -17,31 +18,101 @@ type Job = Box<dyn FnOnce() + Send>;
 pub const THREADS: usize = 16;
 pub const FRAME: Duration = Duration::from_millis(16);
 
-pub(crate) fn submit(job: Job) {
-    static POOL: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
-    let pool = POOL.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<Job>();
-        let rx = Arc::new(Mutex::new(rx));
-        for i in 0..THREADS {
-            let rx = rx.clone();
+struct PoolState {
+    queue: VecDeque<Job>,
+    live: usize,
+    idle: usize,
+    closed: bool,
+}
+
+struct Pool {
+    inner: Arc<(Mutex<PoolState>, Condvar)>,
+}
+
+impl Global for Pool {}
+
+impl Pool {
+    fn new() -> Self {
+        Self {
+            inner: Arc::new((
+                Mutex::new(PoolState {
+                    queue: VecDeque::new(),
+                    live: 0,
+                    idle: 0,
+                    closed: false,
+                }),
+                Condvar::new(),
+            )),
+        }
+    }
+
+    fn submit(&self, job: Job) {
+        let (lock, cvar) = &*self.inner;
+        let spawn = {
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            state.queue.push_back(job);
+            if state.queue.len() > state.idle && state.live < THREADS {
+                let id = state.live;
+                state.live += 1;
+                Some(id)
+            } else {
+                cvar.notify_one();
+                None
+            }
+        };
+        if let Some(i) = spawn {
+            let inner = self.inner.clone();
             thread::Builder::new()
                 .name(format!("core-{i}"))
-                .spawn(move || {
-                    loop {
-                        // Its own statement, so the lock is released before the job runs.
-                        let job = rx.lock().unwrap().recv();
-                        match job {
-                            Ok(job) => job(),
-                            Err(_) => return,
-                        }
-                    }
-                })
+                .spawn(move || worker(inner))
                 .expect("cannot start the core threads");
         }
-        tx
-    });
-    // The pool lives as long as the process, so sending cannot fail.
-    let _ = pool.send(job);
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.inner;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        state.closed = true;
+        cvar.notify_all();
+    }
+}
+
+fn worker(inner: Arc<(Mutex<PoolState>, Condvar)>) {
+    let (lock, cvar) = &*inner;
+    loop {
+        let job = {
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if let Some(job) = state.queue.pop_front() {
+                    break job;
+                }
+                if state.closed {
+                    return;
+                }
+                state.idle += 1;
+                state = cvar.wait(state).unwrap_or_else(|e| e.into_inner());
+                state.idle -= 1;
+            }
+        };
+        job();
+    }
+}
+
+pub(crate) fn init(cx: &mut App) {
+    if !cx.has_global::<Pool>() {
+        cx.set_global(Pool::new());
+    }
+}
+
+pub(crate) fn submit(cx: &App, job: Job) {
+    if let Some(pool) = cx.try_global::<Pool>() {
+        pool.submit(job);
+    } else {
+        static FALLBACK: OnceLock<Pool> = OnceLock::new();
+        FALLBACK.get_or_init(Pool::new).submit(job);
+    }
 }
 
 /// Runs `f` on the pool; the task resolves on the UI thread with its result, after asking the
@@ -49,9 +120,12 @@ pub(crate) fn submit(job: Job) {
 pub fn run<R: Send + 'static>(cx: &App, f: impl FnOnce() -> R + Send + 'static) -> Task<R> {
     let (tx, rx) = oneshot::channel();
     let life = crate::Lifetime::of(cx);
-    submit(Box::new(move || {
-        let _ = tx.send(panic::catch_unwind(AssertUnwindSafe(f)));
-    }));
+    submit(
+        cx,
+        Box::new(move || {
+            let _ = tx.send(panic::catch_unwind(AssertUnwindSafe(f)));
+        }),
+    );
     cx.spawn(async move |cx| {
         let r = match rx.await {
             Ok(Ok(r)) => r,
@@ -173,6 +247,7 @@ impl Drop for QueryId {
 mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
+    use std::sync::{Barrier, RwLock, mpsc};
     use std::time::Instant;
 
     use futures::FutureExt;
@@ -188,6 +263,7 @@ mod tests {
 
     #[gpui::test]
     fn runs_off_the_ui_thread_and_resumes_on_it(cx: &mut TestAppContext) {
+        cx.update(init);
         let ui = thread::current().id();
         let task = cx.update(|cx| run(cx, move || thread::current().id()));
         assert_ne!(finish(cx, task), ui);
@@ -195,7 +271,8 @@ mod tests {
 
     #[gpui::test]
     fn runs_sixteen_jobs_at_once(cx: &mut TestAppContext) {
-        let barrier = Arc::new(std::sync::Barrier::new(THREADS));
+        cx.update(init);
+        let barrier = Arc::new(Barrier::new(THREADS));
         let tasks: Vec<_> = (0..THREADS)
             .map(|_| {
                 let b = barrier.clone();
@@ -207,7 +284,39 @@ mod tests {
     }
 
     #[gpui::test]
+    fn two_apps_have_independent_blocking_pools(cx: &mut TestAppContext) {
+        cx.update(init);
+        let mut other = cx.new_app();
+        other.update(init);
+
+        let ready = Arc::new(Barrier::new(THREADS + 1));
+        let gate = Arc::new(RwLock::new(()));
+        let held = gate.write().unwrap();
+        let blocked: Vec<_> = (0..THREADS)
+            .map(|_| {
+                let (ready, gate) = (ready.clone(), gate.clone());
+                cx.update(|cx| {
+                    run(cx, move || {
+                        ready.wait();
+                        drop(gate.read().unwrap());
+                    })
+                })
+            })
+            .collect();
+        ready.wait();
+
+        let task = other.update(|cx| run(cx, || 42));
+        assert_eq!(finish(&mut other, task), 42);
+
+        drop(held);
+        for task in blocked {
+            finish(cx, task);
+        }
+    }
+
+    #[gpui::test]
     fn streams_every_item_in_order_and_then_the_result(cx: &mut TestAppContext) {
+        cx.update(init);
         let got = Rc::new(RefCell::new(vec![]));
         let sink = got.clone();
         let start = Instant::now();
@@ -232,6 +341,7 @@ mod tests {
     #[gpui::test]
     #[should_panic(expected = "core bug")]
     fn a_panic_in_the_job_resumes_on_the_ui_thread(cx: &mut TestAppContext) {
+        cx.update(init);
         let task = cx.update(|cx| run(cx, || -> () { panic!("core bug") }));
         finish(cx, task);
     }
@@ -250,6 +360,7 @@ mod tests {
 
     #[gpui::test]
     fn stream_stops_batches_after_app_lifetime_closes(cx: &mut TestAppContext) {
+        cx.update(init);
         let (alive, closed) = oneshot::channel();
         cx.update(|cx| {
             cx.set_global(crate::AppLifetime {

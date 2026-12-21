@@ -23,6 +23,7 @@ struct Index {
     all: Option<BTreeMap<String, Entry>>,
     real_cwds: HashMap<String, PathBuf>,
     revision: u64,
+    history: u64,
     pending: Option<Task<()>>,
     /// Restored chats that wait for the index to show their conversation.
     waiting: Vec<WeakEntity<Chat>>,
@@ -45,6 +46,9 @@ fn update_index(
     cx: &mut App,
     edit: impl FnOnce() -> Result<BTreeMap<String, Entry>> + Send + 'static,
 ) {
+    let history = cx
+        .try_global::<session::HistoryRevision>()
+        .map_or(0, |h| h.0);
     let index = cx.default_global::<Index>();
     index.revision += 1;
     let revision = index.revision;
@@ -69,22 +73,34 @@ fn update_index(
             })
             .await;
         cx.update(|cx| {
-            let (all, real_cwds) = match result {
-                Ok(pair) => pair,
+            let latest = {
+                let index = cx.default_global::<Index>();
+                let latest = index.revision == revision;
+                if latest {
+                    index.pending = None;
+                }
+                latest
+            };
+            match result {
+                Ok((all, real_cwds)) => {
+                    let index = cx.default_global::<Index>();
+                    if !latest && index.all.is_some() {
+                        return;
+                    }
+                    index.all = Some(all);
+                    index.real_cwds = real_cwds;
+                    index.history = index.history.max(history);
+                }
                 Err(e) => {
                     crate::activity::say(format!("Could not save the chat's place: {e}"), true, cx);
-                    return;
                 }
-            };
-            let index = cx.default_global::<Index>();
-            if index.revision != revision && index.all.is_some() {
-                return;
             }
-            index.all = Some(all);
-            index.real_cwds = real_cwds;
-            for chat in std::mem::take(&mut index.waiting) {
-                if let Some(chat) = chat.upgrade() {
-                    chat.update(cx, Chat::rebind);
+            if latest {
+                let waiting = std::mem::take(&mut cx.default_global::<Index>().waiting);
+                for chat in waiting {
+                    if let Some(chat) = chat.upgrade() {
+                        chat.update(cx, Chat::rebind);
+                    }
                 }
             }
             cx.default_global::<Chats>();
@@ -314,8 +330,11 @@ pub fn owned_by(
 
 /// Shows the conversation a restored tab showed in `chat`, now or once the index is loaded.
 pub fn restore(chat: &Entity<Chat>, cx: &mut App) {
+    let history = cx
+        .try_global::<session::HistoryRevision>()
+        .map_or(0, |h| h.0);
     let index = cx.default_global::<Index>();
-    if index.all.is_some() {
+    if index.all.is_some() && index.pending.is_none() && index.history >= history {
         chat.update(cx, Chat::rebind);
     } else {
         index.waiting.push(chat.downgrade());

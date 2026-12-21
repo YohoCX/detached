@@ -65,10 +65,13 @@ pub(crate) fn init(cx: &mut App) {
         {
             let saved = quit_m.read(cx).local.saved.clone();
             let (tx, rx) = oneshot::channel();
-            blocking::submit(Box::new(move || {
-                let _ = store.save(&saved);
-                let _ = tx.send(());
-            }));
+            blocking::submit(
+                cx,
+                Box::new(move || {
+                    let _ = store.save(&saved);
+                    let _ = tx.send(());
+                }),
+            );
             Some(rx)
         } else {
             None

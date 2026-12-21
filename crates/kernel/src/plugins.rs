@@ -767,9 +767,9 @@ pub(crate) fn init(cx: &mut App) {
     cx.default_global::<DevDirs>();
     cx.set_global(Schedules::default());
     let prune_core = crate::core(cx).clone();
-    blocking::submit(Box::new(move || {
-        let _ = catalog::prune_binaries(&prune_core);
-    }));
+    let prune: Box<dyn FnOnce() + Send> =
+        Box::new(move || _ = catalog::prune_binaries(&prune_core));
+    blocking::submit(cx, prune);
     cx.observe(&Settings::global(cx), |_, cx| sync_schedules(false, cx))
         .detach();
     let mut local_ws = Workspace::get(cx).local_id().workspace.clone();

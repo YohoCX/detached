@@ -146,6 +146,47 @@ fn rebind_archives_and_redirects_when_folder_vanishes_after_index_load(cx: &mut 
 }
 
 #[gpui::test]
+fn restore_waits_for_in_flight_index_reload_after_unarchive(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    let cwd = repo.display().to_string();
+    sb.state.add_folder(None, cwd.clone()).unwrap();
+    let ws = sb.state.get_settings().workspaces[0].id.clone();
+    chat_index::created_in(&sb.state, "resumed-1", ANTIGRAVITY.id, Some(&cwd)).unwrap();
+    chat_index::place(
+        &sb.state,
+        "resumed-1",
+        &cwd,
+        Home {
+            workspace: ws.clone(),
+            session: MAIN.into(),
+            provider: Some(ANTIGRAVITY.id.into()),
+            tab: Some(0),
+            title: Some("Resumed chat".into()),
+            ..Home::default()
+        },
+    )
+    .unwrap();
+    chat_index::archive(&sb.state, "resumed-1", true).unwrap();
+
+    let state = Arc::new(sb.state);
+    let _dir = sb.dir;
+    cx.update(|cx| crate::init(state.clone(), cx));
+    wait_until(cx, |cx| index(cx).is_some());
+    cx.read(|cx| assert!(placed(&ws, MAIN, cx).is_empty()));
+
+    // Unarchive on disk and trigger the async index reload right before restoring the tab.
+    chat_index::archive(&state, "resumed-1", false).unwrap();
+    let chat = cx.update(|cx| {
+        crate::session::history_changed(cx);
+        let chat = local(ws.clone(), MAIN.into(), cwd.clone(), 0, vec![], cx);
+        restore(&chat, cx);
+        chat
+    });
+    wait_until(cx, |cx| chat.read(cx).shows("resumed-1", cx));
+}
+
+#[gpui::test]
 fn failed_attachment_save_reports_status_error(cx: &mut TestAppContext) {
     let sb = Sandbox::new();
     let repo = sb.clone_pair("api");

@@ -151,6 +151,7 @@ pub fn init_with_env(
 
 fn init_core(core: Arc<AppState>, detect: Option<EnvDetector>, cx: &mut App) {
     cx.set_global(Core(core));
+    blocking::init(cx);
     if !cx.has_global::<AppLifetime>() {
         let (alive, closed) = oneshot::channel();
         cx.set_global(AppLifetime {

@@ -2,6 +2,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use detached_core::error::Result;
 use detached_core::types::{
     Branches, Job, JobAction, Pipeline, PipelineAction, PipelineStatus, Project, RepoInfo,
     RunPipeline, Stage, Workflow,
@@ -13,7 +14,7 @@ use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, Context, ElementId, Entity, FontWeight,
     InteractiveElement, IntoElement, ListState, MouseDownEvent, ParentElement, Pixels, Point,
     Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window, deferred, div, prelude::FluentBuilder, relative,
+    Task, Window, deferred, div, prelude::FluentBuilder, relative,
 };
 
 use super::{action_notice, color, glyph, name, note, now, took};
@@ -661,6 +662,18 @@ impl Pipelines {
         cx.notify();
     }
 
+    fn read_run_options(&self, repo: &str, cx: &App) -> Task<Result<Option<PipelineRunOptions>>> {
+        let listed = self
+            .lists
+            .get(repo)
+            .and_then(|(l, _)| Some(l.read(cx).value.as_ref()?.first()?.project.clone()));
+        let req = ForgeRead::RunOptions(listed);
+        self.scope.forge_read(cx, repo.into(), req, |v| match v {
+            ForgeView::RunOptions(form) => Some(form),
+            _ => None,
+        })
+    }
+
     pub(super) fn open_run_for(
         &mut self,
         repo: Option<String>,
@@ -670,68 +683,68 @@ impl Pipelines {
         if self.read_only || self.busy || self.mr.is_some() {
             return;
         }
-        let repo = repo.or_else(|| self.picked_repo(cx)).or_else(|| {
-            let w = Workspace::get(cx);
-            let current = w.session_current().map(String::from);
-            let repos = w.session_repos();
-            current
-                .clone()
-                .filter(|r| !self.has_setup_problem(r, cx))
-                .or_else(|| {
-                    repos
-                        .iter()
-                        .map(|r| &r.path)
-                        .find(|r| !self.has_setup_problem(r, cx))
-                        .cloned()
-                })
-                .or(current)
-                .or_else(|| repos.first().map(|r| r.path.clone()))
-        });
-        let Some(repo) = repo else {
-            return;
+        let candidates = match repo.or_else(|| self.picked_repo(cx)) {
+            Some(repo) => vec![repo],
+            None => {
+                let w = Workspace::get(cx);
+                let cur = w.session_current();
+                let mut r: Vec<String> = w.session_repos().iter().map(|r| r.path.clone()).collect();
+                r.sort_by_key(|p| (self.has_setup_problem(p, cx), cur != Some(p)));
+                r
+            }
         };
-        self.ensure_branches(&repo, true, cx);
-        let listed = self
-            .lists
-            .get(&repo)
-            .and_then(|(l, _)| Some(l.read(cx).value.as_ref()?.first()?.project.clone()));
-        let st = Repo::get_in(cx, self.scope.id(), &repo).and_then(Repo::status);
-        let branch = st.and_then(|s| s.branch.clone()).unwrap_or_default();
+        if candidates.is_empty() {
+            return;
+        }
         let scope = self.scope.id().clone();
         self.run_seq += 1;
         let seq = self.run_seq;
-        let form =
-            self.scope.forge_read(
-                cx,
-                repo.clone(),
-                ForgeRead::RunOptions(listed),
-                |view| match view {
-                    ForgeView::RunOptions(form) => Some(form),
-                    _ => None,
-                },
-            );
         crate::spawn_entity_in(window, cx, async move |this, cx| {
-            let form = form.await;
-            cx.update(|window, cx| {
-                this.update(cx, |this, cx| {
-                    if this.scope.id() != &scope || this.run_seq != seq {
-                        return;
+            let mut outcome = None;
+            for repo in candidates {
+                let task = this
+                    .update(cx, |this, cx| {
+                        (this.scope.id() == &scope && this.run_seq == seq)
+                            .then(|| this.read_run_options(&repo, cx))
+                    })
+                    .ok()
+                    .flatten();
+                let Some(form) = task else {
+                    return;
+                };
+                match form.await {
+                    Ok(None) => {
+                        outcome.get_or_insert((repo, Ok(None)));
                     }
-                    match form {
-                        Ok(None) => {
-                            this.run = None;
-                            this.note = Some(this.setup_note_text(&repo, cx));
-                        }
-                        Ok(Some(form)) => {
-                            this.note = None;
-                            this.mount_run_form(repo, form, branch, window, cx);
-                        }
-                        Err(e) => this.note = Some(e.to_string()),
+                    done => {
+                        outcome = Some((repo, done));
+                        break;
                     }
-                    cx.notify();
-                })
-            })
-            .ok();
+                }
+            }
+            let Some((repo, form)) = outcome else { return };
+            _ = this.update_in(cx, |this, window, cx| {
+                if this.scope.id() != &scope || this.run_seq != seq {
+                    return;
+                }
+                match form {
+                    Ok(None) => {
+                        this.run = None;
+                        this.note = Some(this.setup_note_text(&repo, cx));
+                    }
+                    Ok(Some(form)) => {
+                        let branch = Repo::get_in(cx, this.scope.id(), &repo)
+                            .and_then(Repo::status)
+                            .and_then(|s| s.branch.clone())
+                            .unwrap_or_default();
+                        this.note = None;
+                        this.ensure_branches(&repo, true, cx);
+                        this.mount_run_form(repo, form, branch, window, cx);
+                    }
+                    Err(e) => this.note = Some(e.to_string()),
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -844,23 +857,10 @@ impl Pipelines {
         if self.read_only || self.busy || self.mr.is_some() {
             return;
         }
-        let listed = self
-            .lists
-            .get(&repo)
-            .and_then(|(l, _)| Some(l.read(cx).value.as_ref()?.first()?.project.clone()));
         let scope = self.scope.id().clone();
         self.run_seq += 1;
         let seq = self.run_seq;
-        let form =
-            self.scope.forge_read(
-                cx,
-                repo.clone(),
-                ForgeRead::RunOptions(listed),
-                |view| match view {
-                    ForgeView::RunOptions(form) => Some(form),
-                    _ => None,
-                },
-            );
+        let form = self.read_run_options(&repo, cx);
         crate::spawn_entity_in(window, cx, async move |this, cx| {
             let form = form.await;
             cx.update(|window, cx| {
