@@ -1453,6 +1453,22 @@ fn a_cancel_while_it_waits_for_the_untrusted_root_ends_it_unstarted(cx: &mut Tes
     drop(held);
 }
 
+#[cfg(windows)]
+#[gpui::test]
+fn an_untrusted_council_refuses_until_wsl_runs_it(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    mode(&f, "review", &["find"], &["f1"]);
+    role(&f, "f1", &format!("fake: {}", done()));
+    let p = start(&f, "review", cx);
+    wait_for(cx, LONG, |cx| p.read(cx).phase != Phase::Preparing);
+    let phase = p.read_with(cx, |p, _| p.phase.clone());
+    assert!(
+        matches!(&phase, Phase::Failed(e) if e.contains("needs WSL")),
+        "{phase:?}"
+    );
+    assert!(p.read_with(cx, |p, _| p.live.is_empty()));
+}
+
 #[gpui::test]
 fn a_spent_budget_pauses_before_the_next_participant_starts(cx: &mut TestAppContext) {
     let f = boot(cx);

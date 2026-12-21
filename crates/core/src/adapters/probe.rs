@@ -343,21 +343,29 @@ pub fn installer(provider: &Provider) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
     use std::fs;
 
     use super::*;
     use crate::adapters::{CLAUDE, CODEX};
 
-    #[cfg(unix)]
     #[test]
     fn a_hung_cli_version_fails_at_its_deadline_naming_the_cli() {
         let dir = tempfile::tempdir().unwrap();
-        let exe = dir.path().join("hung");
-        fs::write(&exe, "#!/bin/sh\nexec /bin/sleep 60\n").unwrap();
-        fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        let (exe, env) = {
+            let exe = dir.path().join("hung");
+            fs::write(&exe, "#!/bin/sh\nexec /bin/sleep 60\n").unwrap();
+            fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            (exe, Env::default())
+        };
+        #[cfg(windows)]
+        let (exe, env) = {
+            let exe = dir.path().join("hung.cmd");
+            fs::write(&exe, "@ping -n 60 127.0.0.1 >nul\r\n").unwrap();
+            (exe, Env::from_process(None))
+        };
         let until = Instant::now() + crate::testutil::scaled(Duration::from_millis(300));
-        let e = cli_version_until(&CLAUDE, &exe, &Env::default(), Some(until)).unwrap_err();
+        let e = cli_version_until(&CLAUDE, &exe, &env, Some(until)).unwrap_err();
         assert!(e.to_string().contains("Claude"), "{e}");
     }
 
@@ -387,6 +395,38 @@ mod tests {
                 "probe descendant is still running: {state}"
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_timed_out_probe_kills_a_descendant_holding_its_pipe_on_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("child");
+        let script = dir.path().join("probe.ps1");
+        fs::write(
+            &script,
+            format!(
+                "$p = Start-Process -NoNewWindow -PassThru -FilePath powershell \
+                 -ArgumentList '-NoProfile','-Command','Start-Sleep 60'\r\n\
+                 $p.Id | Set-Content -LiteralPath '{0}.tmp'\r\n\
+                 Move-Item -LiteralPath '{0}.tmp' -Destination '{0}'\r\n",
+                file.display()
+            ),
+        )
+        .unwrap();
+        let mut cmd = Command::new("powershell");
+        crate::os::group(&mut cmd).args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            script.to_str().unwrap(),
+        ]);
+        assert!(cli_probe(&mut cmd, crate::testutil::scaled(Duration::from_secs(2))).is_err());
+        let pid: u32 = fs::read_to_string(&file).unwrap().trim().parse().unwrap();
+        crate::testutil::eventually("probe descendant is still running", || {
+            !crate::testutil::alive(pid)
+        });
     }
 
     #[test]

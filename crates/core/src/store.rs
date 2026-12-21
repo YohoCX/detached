@@ -1269,9 +1269,8 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn symlinked_roots_and_skill_attachments_are_refused() {
-        use std::os::unix::fs::symlink;
+        use crate::testutil::{symlink_dir, symlink_file};
 
         let (sb, store) = setup();
         let outside = sb.path("outside");
@@ -1279,7 +1278,7 @@ mod tests {
         put(&store.shared.join("modes/review.md"), "review");
         let legacy = store.shared.join("modes/.detached-trash");
         fs::create_dir_all(&legacy).unwrap();
-        symlink(outside.join("reviewer.md"), legacy.join(".gitignore")).unwrap();
+        symlink_file(outside.join("reviewer.md"), legacy.join(".gitignore")).unwrap();
         let item = store.list(&sb.state, Kind::Modes).unwrap().remove(0);
         store.accept(&sb.state, &item).unwrap();
         store.move_item(&sb.state, &item).unwrap();
@@ -1292,7 +1291,7 @@ mod tests {
         );
 
         fs::create_dir_all(&store.shared).unwrap();
-        symlink(&outside, store.shared.join("roles")).unwrap();
+        symlink_dir(&outside, store.shared.join("roles")).unwrap();
         assert!(store.list(&sb.state, Kind::Roles).is_err());
         store
             .set_default(&sb.state, Kind::Roles, Scope::Shared)
@@ -1304,7 +1303,7 @@ mod tests {
         );
         assert!(!outside.join("new.md").exists());
         put(&store.shared.join("skills/check/SKILL.md"), "skill");
-        symlink(
+        symlink_file(
             outside.join("reviewer.md"),
             store.shared.join("skills/check/script"),
         )

@@ -710,17 +710,14 @@ mod tests {
         cx.foreground_executor().block_test(task);
     }
 
-    #[cfg(unix)]
     #[gpui::test]
     fn repo_save_refuses_symlinks_and_keeps_the_target_untouched(cx: &mut TestAppContext) {
-        use std::os::unix::fs::symlink;
-
         let sb = Sandbox::new();
         let repo = sb.clone_pair("repo");
         let outside = sb.path("outside.txt");
         fs::write(&outside, "original\n").unwrap();
         let link = repo.join("link.txt");
-        symlink(&outside, &link).unwrap();
+        detached_core::testutil::symlink_file(&outside, &link).unwrap();
         let Sandbox { dir: _dir, state } = sb;
         cx.update(|cx| crate::init(Arc::new(state), cx));
         cx.executor().allow_parking();

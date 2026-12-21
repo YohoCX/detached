@@ -1259,25 +1259,24 @@ source = ["echo", "new"]
         commit_all(&sb, &work, "with-sub");
         tag(&sb, &work, "v0.1.0");
 
-        // Configure a global post-checkout hook that would touch a marker if hooks ran.
+        let hooks_dir = sb.path("global-hooks");
+        let marker = sb.path("hook-ran");
+        fs::create_dir_all(&hooks_dir).unwrap();
+        let hook = hooks_dir.join("post-checkout");
+        fs::write(
+            &hook,
+            format!("#!/bin/sh\ntouch '{}'\n", crate::testutil::sh_path(&marker)),
+        )
+        .unwrap();
         #[cfg(unix)]
-        let marker = {
-            use std::os::unix::fs::PermissionsExt;
-            let hooks_dir = sb.path("global-hooks");
-            let marker = sb.path("hook-ran");
-            fs::create_dir_all(&hooks_dir).unwrap();
-            let hook = hooks_dir.join("post-checkout");
-            fs::write(&hook, format!("#!/bin/sh\ntouch {}\n", marker.display())).unwrap();
-            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-            let global_cfg = sb.path("home/.gitconfig");
-            let mut cfg = fs::read_to_string(&global_cfg).unwrap();
-            cfg.push_str(&format!(
-                "\n[core]\n\thooksPath = {}\n",
-                hooks_dir.display()
-            ));
-            fs::write(&global_cfg, cfg).unwrap();
-            marker
-        };
+        fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let global_cfg = sb.path("home/.gitconfig");
+        let mut cfg = fs::read_to_string(&global_cfg).unwrap();
+        cfg.push_str(&format!(
+            "\n[core]\n\thooksPath = {}\n",
+            crate::testutil::sh_path(&hooks_dir)
+        ));
+        fs::write(&global_cfg, cfg).unwrap();
 
         let url = bare.display().to_string();
         let p = install_git(
@@ -1290,7 +1289,6 @@ source = ["echo", "new"]
         )
         .unwrap();
         assert!(!p.dir.join("vendor/secret.txt").exists());
-        #[cfg(unix)]
         assert!(!marker.exists(), "git post-checkout hook must not run");
 
         // Over 8 MB is refused cleanly.

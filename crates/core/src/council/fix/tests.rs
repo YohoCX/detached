@@ -198,11 +198,9 @@ fn an_untrusted_subject_a_moved_head_or_unaccepted_trust_files_get_no_fix() {
     .unwrap();
 }
 
-#[cfg(unix)]
 #[test]
 fn merge_fast_forwards_with_hooks_off_shows_hook_files_refuses_dirty_or_diverged_and_pushes_nothing()
  {
-    use std::os::unix::fs::PermissionsExt;
     let (sb, repo) = sandbox();
     trust(&sb, &repo);
     sb.git(&repo, &["push", "-q", "origin", "feat"]);
@@ -213,8 +211,16 @@ fn merge_fast_forwards_with_hooks_off_shows_hook_files_refuses_dirty_or_diverged
     let marker = sb.path("hook-ran");
     let hook = first.tree.join(".husky/post-merge");
     fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    fs::write(&hook, format!("#!/bin/sh\ntouch {}\n", s(&marker))).unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        &hook,
+        format!("#!/bin/sh\ntouch '{}'\n", crate::testutil::sh_path(&marker)),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
     sb.git(&first.tree, &["add", "-A"]);
     sb.commit(&first.tree, "a.txt", "let x = 2\n", "fix x");
     sb.commit(&second.tree, "b.txt", "b\n", "fix b");

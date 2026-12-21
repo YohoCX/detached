@@ -543,13 +543,12 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn linked_checkout_trust_follows_the_main_repos_path_alias() {
         let t = T::new();
         let core = &t.sb.state;
         let alias = t.sb.path("alias");
-        std::os::unix::fs::symlink(&t.repo, &alias).unwrap();
+        crate::testutil::symlink_dir(&t.repo, &alias).unwrap();
         let alias = alias.to_str().unwrap();
         let tree = t.sb.path("linked");
         t.git(&["worktree", "add", "-qb", "topic", tree.to_str().unwrap()]);

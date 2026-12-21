@@ -150,13 +150,18 @@ fn adding_a_folder_lists_nested_repos_worktrees_under_their_repo_and_branch_stat
     assert_eq!(paths(cx), [solo]);
 }
 
-#[cfg(unix)]
 #[gpui_kit::test]
 fn a_refused_watch_is_visible_in_the_window(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
-        repo(sb, "app");
+        let main = sb.clone_pair("outside");
+        let wt = sb.path("repos/wt");
+        sb.git(
+            &main,
+            &["worktree", "add", "-qb", "wt", wt.to_str().unwrap()],
+        );
     });
-    std::fs::remove_dir_all(cx.sb.path("repos/app/.git/refs")).unwrap();
+    // The worktree's common `.git/refs` lives outside the watched workspace folder on Windows too.
+    std::fs::remove_dir_all(cx.sb.path("outside/.git/refs")).unwrap();
     cx.update(|_, cx| kernel::invalidate::watch(cx));
     wait_until(cx, |cx| {
         let id = cx.activity(|a, _| {

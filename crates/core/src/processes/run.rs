@@ -154,4 +154,58 @@ mod tests {
         assert_eq!(got.last(), Some(&Output::Exit(Some(0))));
         drop(run);
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn stop_ends_the_process_and_what_outlived_the_leader_on_windows() {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("repo");
+        let pid_file = sb.path("child.pid");
+        let script = sb.path("daemon.ps1");
+        std::fs::write(
+            &script,
+            format!(
+                "$p = Start-Process -NoNewWindow -PassThru -FilePath powershell \
+                 -ArgumentList '-NoProfile','-Command','Start-Sleep 60'\r\n\
+                 $p.Id | Set-Content -LiteralPath '{}'\r\n\
+                 Write-Output started\r\n",
+                pid_file.display()
+            ),
+        )
+        .unwrap();
+        let def = Definition {
+            name: "daemon".into(),
+            command: format!(
+                "powershell -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
+                script.display()
+            ),
+            ..Default::default()
+        };
+        let (tx, rx) = mpsc::channel();
+        let run = start(&sb.state, &repo, &def, move |o| _ = tx.send(o)).unwrap();
+        let timeout = crate::testutil::scaled(Duration::from_secs(10));
+        loop {
+            match rx.recv_timeout(timeout).unwrap() {
+                Output::Line(l) if l.trim() == "started" => break,
+                Output::Line(_) => {}
+                other => panic!("unexpected output before started: {other:?}"),
+            }
+        }
+        let pid: u32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(crate::testutil::alive(pid));
+        assert!(run.stopper.job.active());
+        run.stop();
+        assert!(!run.stopper.job.active());
+        crate::testutil::eventually("child process stopped", || !crate::testutil::alive(pid));
+        loop {
+            match rx.recv_timeout(timeout).unwrap() {
+                Output::Exit(_) => break,
+                Output::Line(_) | Output::Ready => {}
+            }
+        }
+    }
 }

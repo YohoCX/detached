@@ -335,7 +335,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn diverged_is_reported_and_left_untouched_despite_a_post_merge_hook() {
         let sb = Sandbox::new();
         let work = sb.clone_pair("work");
@@ -344,7 +343,11 @@ mod tests {
         sb.git(&other, &["push", "-q"]);
         let local = sb.commit(&work, "h", "1\n", "local");
         let ran = sb.path("post-merge-ran");
-        sb.hook(&work, "post-merge", &format!("touch '{}'", ran.display()));
+        sb.hook(
+            &work,
+            "post-merge",
+            &format!("touch '{}'", crate::testutil::sh_path(&ran)),
+        );
         assert_eq!(
             pull_now(&sb, &work).unwrap(),
             PullResult::Diverged {

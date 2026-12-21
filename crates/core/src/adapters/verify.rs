@@ -315,17 +315,16 @@ mod tests {
         assert!(err.contains("integrity verification"), "{err}");
     }
 
-    #[cfg(unix)]
     #[test]
     fn install_and_rollback_work_under_a_symlinked_data_root_and_replace_dangling_links() {
-        use std::os::unix::fs::symlink;
+        use crate::testutil::symlink_dir;
 
         let f = Fixture::new();
         let root = tempfile::tempdir().unwrap();
         let real = root.path().join("real");
         let link = root.path().join("link");
         fs::create_dir(&real).unwrap();
-        symlink(&real, &link).unwrap();
+        symlink_dir(&real, &link).unwrap();
         let data = link.join("data");
         let name = CODEX.adapter().unwrap();
         let one = f.entry(name, "0.1.0");
@@ -339,7 +338,7 @@ mod tests {
         // A dangling symlink at the target version path is replaced by a fresh install.
         let target = data.join("adapters").join(name).join("0.1.0");
         fs::remove_dir_all(&target).unwrap();
-        symlink(root.path().join("missing"), &target).unwrap();
+        symlink_dir(root.path().join("missing"), &target).unwrap();
         install(&data, &one, &Cancel::default(), &|_| {}).unwrap();
         assert!(exe(&data, name, &v("0.1.0")).is_file());
 
@@ -348,7 +347,7 @@ mod tests {
         let outside = root.path().join("outside");
         fs::create_dir_all(&evil).unwrap();
         fs::create_dir_all(&outside).unwrap();
-        symlink(&outside, evil.join("adapters")).unwrap();
+        symlink_dir(&outside, evil.join("adapters")).unwrap();
         let err = install(&evil, &one, &Cancel::default(), &|_| {})
             .unwrap_err()
             .to_string();

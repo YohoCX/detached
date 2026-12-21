@@ -208,13 +208,15 @@ impl Sandbox {
         root.join(name)
     }
 
-    #[cfg(unix)]
     pub fn hook(&self, repo: &Path, name: &str, body: &str) {
-        use std::os::unix::fs::PermissionsExt;
         let p = repo.join(".git/hooks").join(name);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
 }
 

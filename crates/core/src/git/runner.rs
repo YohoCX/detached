@@ -367,7 +367,6 @@ pub fn out(env: &Env, repo: &Path, args: &[&str], kind: Kind) -> Result<String> 
 mod tests {
     use super::*;
     use crate::git::testutil::Sandbox;
-    #[cfg(unix)]
     use std::path::PathBuf;
     use std::sync::Mutex;
 
@@ -414,7 +413,6 @@ mod tests {
         false
     }
 
-    #[cfg(unix)]
     fn lock_files(dir: &Path) -> Vec<PathBuf> {
         let mut found = vec![];
         for e in std::fs::read_dir(dir).unwrap().flatten() {
@@ -479,6 +477,97 @@ mod tests {
         );
         assert!(start.elapsed() < crate::testutil::scaled(Duration::from_secs(8)));
         assert!(group_gone(&pgid));
+    }
+
+    #[cfg(windows)]
+    fn silent_remote_win(sb: &Sandbox) -> (PathBuf, PathBuf) {
+        let work = sb.clone_pair("work");
+        let pid = sb.path("ssh.pid");
+        let script = sb.path("silent-ssh.ps1");
+        std::fs::write(
+            &script,
+            format!(
+                "$PID | Set-Content -LiteralPath '{0}.tmp'\r\n\
+                 Move-Item -LiteralPath '{0}.tmp' -Destination '{0}'\r\n\
+                 Start-Sleep -Seconds 60\r\n",
+                pid.display()
+            ),
+        )
+        .unwrap();
+        let cmd = format!(
+            "powershell -NoProfile -ExecutionPolicy Bypass -File '{}'",
+            crate::testutil::sh_path(&script)
+        );
+        sb.git(&work, &["config", "core.sshCommand", &cmd]);
+        sb.git(&work, &["config", "ssh.variant", "simple"]);
+        sb.git(
+            &work,
+            &["remote", "add", "slow", "ssh://example.invalid/x.git"],
+        );
+        (work, pid)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cancel_stops_the_fetch_tree_and_leaves_no_lock() {
+        let sb = Sandbox::new();
+        let (work, pid_file) = silent_remote_win(&sb);
+        let cancel = Cancel::default();
+        let (c, p) = (cancel.clone(), pid_file.clone());
+        let trigger = thread::spawn(move || {
+            crate::testutil::eventually("pid file written", || p.exists());
+            c.store(true, Ordering::SeqCst);
+        });
+        let opts = Opts {
+            cancel: Some(&cancel),
+            ..Default::default()
+        };
+        let r = run(
+            &sb.state.env(),
+            &work,
+            &["fetch", "slow"],
+            Kind::Network,
+            opts,
+        );
+        trigger.join().unwrap();
+        assert!(matches!(r, Err(Error::Cancelled)), "{r:?}");
+        let pid: u32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        crate::testutil::eventually("ssh process stopped", || !crate::testutil::alive(pid));
+        assert_eq!(lock_files(&work.join(".git")), Vec::<PathBuf>::new());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn silent_server_is_stopped_after_the_silence_limit_on_windows() {
+        let sb = Sandbox::new();
+        let (work, pid_file) = silent_remote_win(&sb);
+        let start = Instant::now();
+        let opts = Opts {
+            silence: Some(crate::testutil::scaled(Duration::from_secs(2))),
+            ..Default::default()
+        };
+        let r = run(
+            &sb.state.env(),
+            &work,
+            &["fetch", "slow"],
+            Kind::Network,
+            opts,
+        );
+        assert!(
+            matches!(&r, Err(Error::Other(e)) if e.contains("no response")),
+            "{r:?}"
+        );
+        assert!(start.elapsed() < crate::testutil::scaled(Duration::from_secs(10)));
+        let pid: u32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        crate::testutil::eventually("ssh process stopped", || !crate::testutil::alive(pid));
     }
 
     #[test]

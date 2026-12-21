@@ -192,10 +192,9 @@ fn ambiguous_host_gets_no_credentials_until_overridden() {
 }
 
 #[test]
-#[cfg(unix)]
 fn git_uses_app_token_only_for_its_host() {
     use crate::git::runner::{self, Kind, Opts};
-    use std::os::unix::fs::PermissionsExt;
+    use crate::testutil::sh_path;
     let host = "git.example.com:8443";
     let (_d, state) = state(&[acc("a", &format!("https://{host}"))]);
     state.tokens.set("a", "tok-secret").unwrap();
@@ -209,14 +208,18 @@ fn git_uses_app_token_only_for_its_host() {
     let rec = home.path().join("record.sh");
     let script = format!(
         "#!/bin/sh\necho \"$1\" >> '{}'\ncat >/dev/null\ntest \"$1\" = get && printf 'username=theirs\\npassword=user-helper\\n'\nexit 0\n",
-        log.display()
+        sh_path(&log)
     );
     std::fs::write(&rec, script).unwrap();
-    std::fs::set_permissions(&rec, std::fs::Permissions::from_mode(0o755)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&rec, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let global = home.path().join("gitconfig");
     std::fs::write(
         &global,
-        format!("[credential]\n\thelper = !'{}'\n", rec.display()),
+        format!("[credential]\n\thelper = !sh '{}'\n", sh_path(&rec)),
     )
     .unwrap();
     for (k, v) in [

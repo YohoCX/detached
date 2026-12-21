@@ -452,6 +452,40 @@ fn closing_a_shell_that_ignores_the_hangup_still_ends_its_session(cx: &mut TestA
     assert!(cx.update(|_, cx| kernel::pty::Ptys::get(cx).cwd(id.as_u64()).is_none()));
 }
 
+#[cfg(windows)]
+#[gpui_kit::test]
+fn closing_a_tab_ends_its_conpty_session_and_its_child(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    let term = session(cx, |s| std::sync::Arc::downgrade(&s.term));
+    let pid_file = cx.sb.path("child.pid");
+    run(
+        cx,
+        &format!(
+            "$p = Start-Process -NoNewWindow -PassThru -FilePath powershell \
+             -ArgumentList '-NoProfile','-Command','Start-Sleep 60'; \
+             $p.Id | Set-Content -LiteralPath '{}'; Write-Output ('child-' + 'ready')",
+            pid_file.display()
+        ),
+    );
+    wait_for_line(cx, "child-ready");
+    wait_until(cx, |cx| session(cx, |s| s.pty_id().is_some()));
+    let (id, cwd) = session(cx, |s| (s.pty_id().unwrap(), s.cwd.clone()));
+    let child_pid: u32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(detached_core::testutil::alive(child_pid));
+    cx.update(|_, cx| {
+        assert_eq!(kernel::pty::Ptys::get(cx).cwd(id.as_u64()), Some(cwd));
+    });
+    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "tab.close"));
+    wait_until(cx, |cx| sessions(cx) == 0);
+    wait_until(cx, |_| term.strong_count() == 0);
+    wait_until(cx, |_| !detached_core::testutil::alive(child_pid));
+    assert!(cx.update(|_, cx| kernel::pty::Ptys::get(cx).cwd(id.as_u64()).is_none()));
+}
+
 struct Cell {
     row: usize,
     col: usize,
