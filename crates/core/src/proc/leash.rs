@@ -49,10 +49,7 @@ mod unix {
         #[cfg(any(test, feature = "testutil"))]
         if !HOST_ENTRY.load(Ordering::Relaxed) {
             // Rust's test harness has its own main and cannot dispatch the leash.
-            static HOST: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-            cmd = Command::new(
-                HOST.get_or_init(|| crate::testutil::bin("detached-core", "fake_agent_host")),
-            );
+            cmd = Command::new(crate::testutil::agent_host());
         }
         cmd.arg(FLAG);
         if let Some(lease) = &lease {

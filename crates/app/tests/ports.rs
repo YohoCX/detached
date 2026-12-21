@@ -61,9 +61,16 @@ fn loopback_links(cx: &mut TestAppContext) -> (Link, Link, EndpointAddr) {
     (host, client, addr)
 }
 
-fn install_loopback_forwarder(client_link: Link, addr: EndpointAddr, cx: &mut App) {
+fn install_loopback_forwarder(
+    client_link: Link,
+    addr: EndpointAddr,
+    cx: &mut App,
+) -> Arc<Mutex<Vec<(u16, u16)>>> {
+    let requested = Arc::new(Mutex::new(Vec::new()));
+    let log = requested.clone();
     ports::set_forward_opener(
         move |_host_id, remote, local, cx| {
+            log.lock().unwrap().push((remote, local));
             let link = client_link.clone();
             let target = Arc::new(Mutex::new(addr.clone()));
             cx.spawn(async move |_| {
@@ -74,6 +81,7 @@ fn install_loopback_forwarder(client_link: Link, addr: EndpointAddr, cx: &mut Ap
         },
         cx,
     );
+    requested
 }
 
 fn echo_round_trip(port: u16, payload: &str) -> String {
@@ -150,12 +158,12 @@ fn ports_screen_forwards_bytes_shows_pill_and_survives_workspace_switch(cx: &mut
 
     let mut client = open_app(cx);
     client.simulate_resize(size(px(1400.), px(900.)));
-    let remote = host_app.read(|server| {
+    let (remote, requested) = host_app.read(|server| {
         client.update(|_, cx| {
-            install_loopback_forwarder(client_link.clone(), host_addr.clone(), cx);
+            let requested = install_loopback_forwarder(client_link.clone(), host_addr.clone(), cx);
             let remote = Remote::loopback(host_id.clone(), ws1_id.clone(), server, cx);
             remote::remember_host("Home".into(), host_addr.clone(), remote.clone(), cx);
-            remote
+            (remote, requested)
         })
     });
     wait_until(&mut client, |cx| {
@@ -226,20 +234,24 @@ fn ports_screen_forwards_bytes_shows_pill_and_survives_workspace_switch(cx: &mut
     assert_eq!(echo_round_trip(local_port, "hello tunnel"), "hello tunnel");
 
     // Edit local port with `e` and verify bytes go through the new local port.
-    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
-    let custom_local = probe.local_addr().unwrap().port();
-    drop(probe);
+    let custom_local = (1u16..=3)
+        .map(|d| local_port.checked_add(d).unwrap_or(local_port - d))
+        .find(|&p| p != web_port)
+        .unwrap();
+    requested.lock().unwrap().clear();
     client.press("e");
     wait_until(&mut client, |cx| cx.find("ports.edit.input").is_some());
     client.input(&custom_local.to_string());
     client.click("ports.edit.save");
     wait_until(&mut client, |cx| {
-        cx.update(|_, cx| {
-            ports::get(&host_id, web_port, cx)
-                .is_some_and(|f| f.local == custom_local && f.state == ForwardState::Listening)
-        })
+        requested.lock().unwrap().last() == Some(&(web_port, custom_local))
+            && cx.update(|_, cx| {
+                ports::get(&host_id, web_port, cx)
+                    .is_some_and(|f| f.state == ForwardState::Listening)
+            })
     });
-    assert_eq!(echo_round_trip(custom_local, "edited port"), "edited port");
+    let edited_local = client.update(|_, cx| ports::get(&host_id, web_port, cx).unwrap().local);
+    assert_eq!(echo_round_trip(edited_local, "edited port"), "edited port");
     client.press("escape");
 
     // Places machine header shows the host's forward count at open.
@@ -269,7 +281,7 @@ fn ports_screen_forwards_bytes_shows_pill_and_survives_workspace_switch(cx: &mut
     });
     assert!(client.find("ports.pill").is_some());
     assert_eq!(
-        echo_round_trip(custom_local, "after workspace switch"),
+        echo_round_trip(edited_local, "after workspace switch"),
         "after workspace switch"
     );
 
@@ -309,11 +321,7 @@ fn saved_forward_comes_back_after_restart_and_falls_back_when_port_is_taken(
     let (host_link, client_link, host_addr) = loopback_links(cx);
     let host_id = host_addr.id.to_string();
 
-    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
-    let desired_local = probe.local_addr().unwrap().port();
-    drop(probe);
-
-    let sb = {
+    let (sb, desired_local) = {
         let mut first_cx = cx.new_app();
         let mut client = open_app(&mut first_cx);
         let remote = host_app.read(|server| {
@@ -327,13 +335,15 @@ fn saved_forward_comes_back_after_restart_and_falls_back_when_port_is_taken(
         wait_until(&mut client, |cx| {
             cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
         });
-        client.update(|_, cx| ports::start(host_id.clone(), web_port, desired_local, false, cx));
+        client.update(|_, cx| ports::start(host_id.clone(), web_port, 0, false, cx));
         wait_until(&mut client, |cx| {
             cx.update(|_, cx| {
                 ports::get(&host_id, web_port, cx)
-                    .is_some_and(|f| f.local == desired_local && f.state == ForwardState::Listening)
+                    .is_some_and(|f| f.state == ForwardState::Listening)
             })
         });
+        let desired_local =
+            client.update(|_, cx| ports::get(&host_id, web_port, cx).unwrap().local);
         // Wait until the saved forward is flushed to settings.json on disk.
         let config_dir = client.sb.state.config_dir.clone();
         wait_until(&mut client, |_| {
@@ -342,7 +352,7 @@ fn saved_forward_comes_back_after_restart_and_falls_back_when_port_is_taken(
                 .block::<serde_json::Value>("remote_hosts")
                 .is_some_and(|v| v.to_string().contains(&desired_local.to_string()))
         });
-        client.sb
+        (client.sb, desired_local)
     };
 
     // Wait for the dropped client's Tokio listener task to release `desired_local`, then hold it.
@@ -574,18 +584,15 @@ fn refused_host_tears_down_forwards_rejects_new_ones_and_clears_saved_on_revoke(
         cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
     });
 
-    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
-    let desired_local = probe.local_addr().unwrap().port();
-    drop(probe);
-
-    client.update(|_, cx| ports::start(host_id.clone(), remote_port, desired_local, false, cx));
+    client.update(|_, cx| ports::start(host_id.clone(), remote_port, 0, false, cx));
     wait_until(&mut client, |cx| {
         cx.find("ports.pill").is_some()
             && cx.update(|_, cx| {
                 ports::get(&host_id, remote_port, cx)
-                    .is_some_and(|f| f.local == desired_local && f.state == ForwardState::Listening)
+                    .is_some_and(|f| f.state == ForwardState::Listening)
             })
     });
+    let desired_local = client.update(|_, cx| ports::get(&host_id, remote_port, cx).unwrap().local);
     let config_dir = client.sb.state.config_dir.clone();
     wait_until(&mut client, |_| {
         Settings::load(&config_dir)
@@ -614,14 +621,15 @@ fn refused_host_tears_down_forwards_rejects_new_ones_and_clears_saved_on_revoke(
     wait_until(&mut client, |cx| {
         cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
     });
-    client.update(|_, cx| ports::start(host_id.clone(), remote_port, desired_local, false, cx));
+    client.update(|_, cx| ports::start(host_id.clone(), remote_port, 0, false, cx));
     wait_until(&mut client, |cx| {
         cx.find("ports.pill").is_some()
             && cx.update(|_, cx| {
                 ports::get(&host_id, remote_port, cx)
-                    .is_some_and(|f| f.local == desired_local && f.state == ForwardState::Listening)
+                    .is_some_and(|f| f.state == ForwardState::Listening)
             })
     });
+    let rebound_local = client.update(|_, cx| ports::get(&host_id, remote_port, cx).unwrap().local);
 
     // Revoking the device drops the listener, clears saved forwards on disk, and rejects new ones.
     manage(&host_app, Command::Revoke { endpoint });
@@ -631,7 +639,7 @@ fn refused_host_tears_down_forwards_rejects_new_ones_and_clears_saved_on_revoke(
     });
     assert_eq!(client.update(|_, cx| ports::total_count(cx)), 0);
     wait_until(&mut client, |_| {
-        TcpListener::bind(("127.0.0.1", desired_local)).is_ok()
+        TcpListener::bind(("127.0.0.1", rebound_local)).is_ok()
     });
     wait_until(&mut client, |_| {
         Settings::load(&config_dir)

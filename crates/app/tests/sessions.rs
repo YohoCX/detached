@@ -178,10 +178,7 @@ fn overview_ignores_same_file_clean_edits_and_shows_exact_conflict_line_and_merg
         Some("shared.txt:2")
     );
 
-    let _held = app.update(|_, cx| {
-        let res = kernel::workset::overlaps(cx, &same);
-        kernel::resource::Interest::new(res, cx)
-    });
+    app.click(SharedString::from(format!("rail.session.{same}")));
     wait_until(app, |app| {
         app.update(|_, cx| {
             let res = kernel::workset::overlaps(cx, &same);
@@ -189,6 +186,7 @@ fn overview_ignores_same_file_clean_edits_and_shows_exact_conflict_line_and_merg
             !r.loading() && r.value.is_some()
         })
     });
+    assert!(app.find("overview.overlaps").is_none());
     let clean = app.update(|_, cx| {
         let res = kernel::workset::overlaps(cx, &same);
         let r = res.read(cx);

@@ -742,7 +742,7 @@ fn run(
                 let run = run.inspect_err(|e| p.state = State::Failed(e.to_string()))?;
                 if cx.global::<Procs>().closing {
                     p.state = State::Stopped;
-                    blocking::submit(Box::new(move || run.stop()));
+                    blocking::submit(cx, Box::new(move || run.stop()));
                     return Err(crate::app_closed());
                 }
                 (p.state, p.run) = (State::Running, Some(run));

@@ -63,6 +63,23 @@ pub(crate) fn fake_dir() -> PathBuf {
 /// of its executable that no later build rewrites; other crates' tests cannot name a binary of
 /// another crate.
 pub fn bin(package: &str, name: &str) -> PathBuf {
+    let copy = build_bin(package, name);
+    // Warm the Unix leash host during test setup, not inside a test's wait timeout.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if matches!(name, "fake_claude" | "fake_codex" | "fake_acp") {
+        let _ = agent_host();
+    }
+    copy
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn agent_host() -> PathBuf {
+    static HOST: OnceLock<PathBuf> = OnceLock::new();
+    HOST.get_or_init(|| build_bin("detached-core", "fake_agent_host"))
+        .clone()
+}
+
+fn build_bin(package: &str, name: &str) -> PathBuf {
     static CACHE: Mutex<Option<HashMap<(String, String), PathBuf>>> = Mutex::new(None);
     let key = (package.to_string(), name.to_string());
     let mut cache = CACHE.lock().unwrap();

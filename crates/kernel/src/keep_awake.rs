@@ -66,10 +66,13 @@ pub(crate) fn init(cx: &mut App) {
         let (released, done) = oneshot::channel();
         if !cx.is_test() {
             // The quit future waits directly on the worker.
-            blocking::submit(Box::new(move || {
-                _ = hold.reconcile();
-                _ = released.send(());
-            }));
+            blocking::submit(
+                cx,
+                Box::new(move || {
+                    _ = hold.reconcile();
+                    _ = released.send(());
+                }),
+            );
         }
         async move { _ = done.await }
     })

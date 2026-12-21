@@ -1489,9 +1489,17 @@ fn a_codex_start_that_crashes_returns_its_message(cx: &mut TestAppContext) {
             .unwrap();
     });
     say(cx, "hello");
-    wait_until(cx, |cx| {
-        try_composer(cx).is_some_and(|c| c.value() == Some("hello"))
-    });
+    wait_until_or(
+        cx,
+        |cx| try_composer(cx).is_some_and(|c| c.value() == Some("hello")),
+        |cx| {
+            format!(
+                "composer={:?} items={:?}",
+                try_composer(cx).and_then(|c| c.value().map(str::to_owned)),
+                items(cx)
+            )
+        },
+    );
     wait_for_item(cx, "died opening its thread");
     assert_eq!(label(cx, "doc.chat").as_deref(), Some("New chat"));
     assert!(!items(cx).iter().any(|i| i.starts_with("You:")));
