@@ -74,8 +74,8 @@ smoke:
 	trap 'exit 1' HUP INT TERM; \
 	DETACHED_CONFIG_DIR="$$profile" cargo run -p detached-app -- --smoke
 
-# macOS: the app for an agent to drive, on a sandbox and a temp config directory; commands on the
-# socket it prints, shots in $(DRIVE); repos=<n> seeds n repos (3), each with a diff.
+# macOS and Linux: the app for an agent to drive, on a sandbox and a temp config directory; commands
+# on the socket it prints, shots in $(DRIVE); repos=<n> seeds n repos (3), each with a diff.
 DRIVE = $(patsubst %/,%,$(or $(TMPDIR),/tmp))/detached-drive
 drive:
 	@set -e; \
@@ -84,17 +84,23 @@ drive:
 			cargo test -p detached-app --test drive; \
 		exit 0; \
 	fi; \
-	if [ "$$(uname -s)" != Darwin ]; then \
-		echo "not_run: drive requires macOS"; \
+	os=$$(uname -s); \
+	if [ "$$os" != Darwin ] && [ "$$os" != Linux ]; then \
+		echo "not_run: drive requires macOS or Linux"; \
 		exit 0; \
 	fi; \
 	cargo test -p detached-app --test drive --no-run; \
 	profile=$$(mktemp -d); \
 	trap 'rm -rf -- "$$profile"' 0; \
 	trap 'exit 1' HUP INT TERM; \
-	DETACHED_HANDS_OFF_WHAT="make drive" bash ./scripts/hands-off.sh \
+	if [ "$$os" = Darwin ]; then \
+		DETACHED_HANDS_OFF_WHAT="make drive" bash ./scripts/hands-off.sh \
+			env DETACHED_CONFIG_DIR="$$profile" DRIVE="$(DRIVE)" REPOS="$(or $(repos),3)" \
+			cargo test -p detached-app --test drive; \
+	else \
 		env DETACHED_CONFIG_DIR="$$profile" DRIVE="$(DRIVE)" REPOS="$(or $(repos),3)" \
-		cargo test -p detached-app --test drive
+			cargo test -p detached-app --test drive; \
+	fi
 
 fmt:
 	cargo fmt --all

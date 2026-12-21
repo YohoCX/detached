@@ -2,12 +2,12 @@
 //! (`make drive`) seeds a sandbox with n repos (3), each with a diff, and the fake Claude, opens
 //! the app over it in a headless window, and answers one command per connection on `<dir>/sock`
 //! with one JSON line; shots go to `<dir>`. Without DRIVE it drives itself once, as the test.
-//! macOS only, on the main thread its platform needs.
+//! macOS and Linux, on the main thread macOS's platform needs.
 
 mod common;
 mod shots;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn main() {
     if std::env::var_os("SHOTS").is_some() {
         shots::main();
@@ -16,12 +16,12 @@ fn main() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn main() {
     shots::main();
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod drive {
     use std::fs::{self, Permissions};
     use std::io::{BufRead, BufReader, Write};
@@ -341,6 +341,9 @@ mod drive {
             "key enter",
             "wait said pong",
             "shot chat",
+            "resize 800 600",
+            "mode light",
+            "shot resized",
             "click nothing.here",
             "quit",
         ];
@@ -358,16 +361,28 @@ mod drive {
             key,
             wait,
             shot,
+            resize,
+            mode,
+            resized,
             missing,
             quit,
         ] = client.join().unwrap();
         let ids = tree["ok"].as_array().expect("tree lists elements");
         assert!(ids.iter().any(|e| e["id"] == "pane.new"), "{tree}");
-        for ok in [enter, menu, click, typed, key, wait, quit] {
+        for ok in [enter, menu, click, typed, key, wait, resize, mode, quit] {
             assert_eq!(ok, json!({ "ok": null }));
         }
-        let png = shot["ok"].as_str().expect("shot returns its path");
-        assert!(fs::metadata(png).unwrap().len() > 0);
+        let png_size = |reply: &Value| {
+            let bytes = fs::read(reply["ok"].as_str().expect("shot returns its path")).unwrap();
+            assert!(bytes.len() >= 24);
+            assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+            let w = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+            let h = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+            (w, h)
+        };
+        let (w, h) = png_size(&shot);
+        assert!(w > 0 && h > 0);
+        assert_eq!(png_size(&resized), (1600, 1200));
         assert_eq!(missing, json!({ "error": "no visible nothing.here" }));
     }
 }
