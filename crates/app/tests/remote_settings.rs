@@ -1292,3 +1292,75 @@ fn remote_settings_sheets_pin_footers_at_720x480_with_large_text(cx: &mut TestAp
     assert_reachable(&mut app, "remote.danger.cancel");
     assert_reachable(&mut app, "remote.danger.confirm");
 }
+
+#[gpui_kit::test]
+fn remote_access_stays_off_on_a_fresh_config(cx: &mut TestAppContext) {
+    let mut app = open_app(cx);
+    let data_dir = app.sb.state.data_dir.clone();
+    app.update(|_, cx| {
+        kernel::core(cx).run_startup_chores();
+        remote::install(true, cx);
+        settings::open(cx, "remote");
+    });
+    wait_until(&mut app, |cx| {
+        cx.find("settings.remote.status").is_some()
+            && cx.update(|_, cx| devices::snapshot(cx).is_some())
+    });
+    assert!(app.update(|_, cx| !devices::snapshot(cx).unwrap().enabled));
+    assert_eq!(
+        label(&mut app, "settings.remote.status").as_deref(),
+        Some("Off")
+    );
+    assert_eq!(
+        app.find("settings.remote.toggle").unwrap().checked(),
+        Some(false)
+    );
+    assert!(!data_dir.join("remote-devices.json").exists());
+}
+
+#[gpui_kit::test]
+fn remote_access_stays_off_on_a_migrated_config(cx: &mut TestAppContext) {
+    let mut app = open_app_with(cx, |sb| {
+        sb.state
+            .set_block("panels", serde_json::json!({ "cap": 2 }))
+            .unwrap();
+        sb.state
+            .set_block(
+                RELAY_BLOCK,
+                Relays {
+                    public: false,
+                    owned: Vec::new(),
+                },
+            )
+            .unwrap();
+        std::fs::write(
+            sb.state.config_dir.join("keymap.json"),
+            r#"{"panel.panels": "Cmd+7"}"#,
+        )
+        .unwrap();
+    });
+    let config_dir = app.sb.state.config_dir.clone();
+    let data_dir = app.sb.state.data_dir.clone();
+    app.update(|_, cx| {
+        assert!(kernel::core(cx).run_startup_chores());
+        remote::install(true, cx);
+        settings::open(cx, "remote");
+    });
+    wait_until(&mut app, |cx| {
+        cx.find("settings.remote.status").is_some()
+            && cx.update(|_, cx| devices::snapshot(cx).is_some())
+    });
+    let migrated = CoreSettings::load(&config_dir);
+    assert!(!migrated.other.contains_key("panels"));
+    assert!(migrated.other.contains_key("council"));
+    assert!(app.update(|_, cx| !devices::snapshot(cx).unwrap().enabled));
+    assert_eq!(
+        label(&mut app, "settings.remote.status").as_deref(),
+        Some("Off")
+    );
+    assert_eq!(
+        app.find("settings.remote.toggle").unwrap().checked(),
+        Some(false)
+    );
+    assert!(!data_dir.join("remote-devices.json").exists());
+}

@@ -27,6 +27,7 @@ use crate::forward::{self, TCP_ALPN, TcpRequest};
 use crate::relay::{Relays, Sync, sync};
 
 mod prediction;
+pub use prediction::SavedMapping;
 use prediction::{MAX_CANDIDATES, Observation, Prediction, STUN_WAIT, Sample};
 
 const ALPN: &[u8] = b"detached/1";
@@ -203,6 +204,20 @@ impl Link {
 
     pub fn id(&self) -> EndpointId {
         self.0.endpoint.id()
+    }
+
+    pub fn seed_nat_mappings(&self, saved: BTreeMap<EndpointId, SavedMapping>) {
+        self.0.prediction.seed(saved);
+    }
+
+    pub fn saved_nat_mappings(&self) -> BTreeMap<EndpointId, SavedMapping> {
+        self.0.prediction.saved_mappings()
+    }
+
+    pub fn watch_nat_mappings(
+        &self,
+    ) -> impl futures::Stream<Item = BTreeMap<EndpointId, SavedMapping>> + Send + 'static {
+        self.0.prediction.watch_saved()
     }
 
     pub fn addr(&self) -> EndpointAddr {

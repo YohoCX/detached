@@ -3,8 +3,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use crate::env::Env;
@@ -14,6 +13,7 @@ use crate::state::AppState;
 use crate::types::{EnvInfo, RepoInfo};
 
 mod keymap;
+pub mod remote_nat;
 pub use keymap::{Keymap, TerminalKeys};
 
 /// `settings.json`. `AppState::update` is its one writer; a save anywhere else does not compile:
@@ -197,7 +197,6 @@ impl Settings {
 
     pub fn invalid_blocks(&self) -> Vec<&str> {
         use crate::{adapters, chat_settings, council::marks, git::files, secrets, skills};
-
         let mut names: Vec<_> = self.recovery.invalid.keys().map(String::as_str).collect();
         macro_rules! check {
             ($name:expr, $ty:ty) => {
@@ -220,6 +219,7 @@ impl Settings {
         check!(crate::knowledge::BLOCK, crate::knowledge::Map);
         check!(crate::jira::BLOCK, crate::jira::Config);
         check!(crate::usage::BLOCK, crate::usage::Pricing);
+        check!(remote_nat::BLOCK, remote_nat::NatMappings);
         names
     }
 

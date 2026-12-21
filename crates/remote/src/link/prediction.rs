@@ -16,7 +16,10 @@ use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
 use tokio::time::{Instant, timeout, timeout_at};
 use tokio_util::sync::CancellationToken;
 
+mod saved;
 mod stun;
+pub use saved::SavedMapping;
+use saved::{REFRESH_AFTER, extract_saved, unix_now};
 pub(super) use stun::Stun;
 
 const PORTS: u16 = 96;
@@ -71,24 +74,43 @@ fn direct(path: &Path<'_>) -> bool {
     path.is_selected() && path.is_ip()
 }
 
-fn initial_windows(
+pub(super) struct InitialWindow {
+    pub(super) ip: Ipv4Addr,
+    pub(super) ports: RangeInclusive<u16>,
+    pub(super) remembered: Option<Mapping>,
+}
+
+pub(super) fn initial_windows(
     known: Option<Mapping>,
     sample: Sample,
-) -> impl Iterator<Item = (Ipv4Addr, RangeInclusive<u16>)> {
+) -> impl Iterator<Item = InitialWindow> {
     let first = match known {
-        Some(Mapping::Observed(addr)) => {
+        Some(Mapping::Observed { addr, .. }) => {
             let port = addr.port();
-            Some((
-                *addr.ip(),
-                port.saturating_sub(4).max(1)..=port.saturating_add(16),
-            ))
+            Some(InitialWindow {
+                ip: *addr.ip(),
+                ports: port.saturating_sub(4).max(1)..=port.saturating_add(16),
+                remembered: known,
+            })
         }
-        Some(Mapping::Sampled(addr)) => Sample::Before(addr).window(),
+        Some(Mapping::Sampled(addr)) => {
+            Sample::Before(addr)
+                .window()
+                .map(|(ip, ports)| InitialWindow {
+                    ip,
+                    ports,
+                    remembered: known,
+                })
+        }
         None => None,
     };
     let fresh = match (known, sample) {
         (Some(Mapping::Sampled(known)), Sample::Before(fresh)) if known == fresh => None,
-        _ => sample.window(),
+        _ => sample.window().map(|(ip, ports)| InitialWindow {
+            ip,
+            ports,
+            remembered: None,
+        }),
     };
     first.into_iter().chain(fresh)
 }
@@ -103,8 +125,21 @@ pub(super) struct Prediction {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Mapping {
-    Observed(SocketAddrV4),
+    Observed { addr: SocketAddrV4, saved_at: u64 },
     Sampled(SocketAddrV4),
+}
+
+impl Mapping {
+    fn is_expired(self, now: u64) -> bool {
+        self.saved().is_some_and(|saved| saved.is_expired(now))
+    }
+
+    pub(super) fn saved(self) -> Option<SavedMapping> {
+        match self {
+            Self::Observed { addr, saved_at } => Some(SavedMapping { addr, saved_at }),
+            Self::Sampled(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -158,6 +193,104 @@ impl Prediction {
         result
     }
 
+    pub(super) fn seed(&self, saved: BTreeMap<EndpointId, SavedMapping>) {
+        self.seed_at(saved, unix_now());
+    }
+
+    pub(super) fn seed_at(&self, saved: BTreeMap<EndpointId, SavedMapping>, now: u64) {
+        self.remembered.send_if_modified(|known| {
+            let mut changed = false;
+            for (host, mapping) in saved {
+                if mapping.is_expired(now) || known.contains_key(&host) {
+                    continue;
+                }
+                known.insert(
+                    host,
+                    Mapping::Observed {
+                        addr: mapping.addr,
+                        saved_at: mapping.saved_at,
+                    },
+                );
+                changed = true;
+            }
+            changed
+        });
+    }
+
+    pub(super) fn saved_mappings(&self) -> BTreeMap<EndpointId, SavedMapping> {
+        self.saved_mappings_at(unix_now())
+    }
+
+    pub(super) fn saved_mappings_at(&self, now: u64) -> BTreeMap<EndpointId, SavedMapping> {
+        extract_saved(&self.remembered.borrow(), now)
+    }
+
+    pub(super) fn watch_saved(
+        &self,
+    ) -> impl futures::Stream<Item = BTreeMap<EndpointId, SavedMapping>> + Send + 'static {
+        let rx = self.remembered.subscribe();
+        let last = extract_saved(&rx.borrow(), unix_now());
+        futures::stream::unfold((rx, last), |(mut rx, mut last)| async move {
+            loop {
+                rx.changed().await.ok()?;
+                let next = extract_saved(&rx.borrow_and_update(), unix_now());
+                if next != last {
+                    last = next.clone();
+                    return Some((next, (rx, last)));
+                }
+            }
+        })
+    }
+
+    pub(super) fn record_observed(&self, host: EndpointId, addr: SocketAddrV4, now: u64) {
+        self.remembered.send_if_modified(|known| {
+            if let Some(Mapping::Observed {
+                addr: prev,
+                saved_at,
+            }) = known.get(&host).copied()
+                && prev == addr
+                && now.saturating_sub(saved_at) < REFRESH_AFTER.as_secs()
+            {
+                return false;
+            }
+            known.insert(
+                host,
+                Mapping::Observed {
+                    addr,
+                    saved_at: now,
+                },
+            );
+            true
+        });
+    }
+
+    pub(super) fn lookup_remembered(&self, host: EndpointId, now: u64) -> Option<Mapping> {
+        let current = self.remembered.borrow().get(&host).copied()?;
+        if current.is_expired(now) {
+            self.remembered.send_if_modified(|known| {
+                if known.get(&host).is_some_and(|m| m.is_expired(now)) {
+                    known.remove(&host);
+                    true
+                } else {
+                    false
+                }
+            });
+            return None;
+        }
+        Some(current)
+    }
+
+    pub(super) fn expire_failed(&self, host: EndpointId, failed: Mapping) {
+        self.remembered.send_if_modified(|known| {
+            if known.get(&host) == Some(&failed) {
+                known.remove(&host);
+                true
+            } else {
+                false
+            }
+        });
+    }
+
     async fn remember(&self, conn: &Connection, observation: &watch::Sender<Observation>) {
         let mut paths = conn.paths_stream();
         let mut reports = observation.subscribe();
@@ -172,17 +305,23 @@ impl Prediction {
                 && matches!(path.remote_addr(), TransportAddr::Ip(SocketAddr::V4(_)))
                 && let Some(&addr) = reports.borrow_and_update().paths.get(&path.id())
             {
-                self.remembered.send_if_modified(|known| {
-                    known.insert(host, Mapping::Observed(addr)) != Some(Mapping::Observed(addr))
-                });
+                self.record_observed(host, addr, unix_now());
             }
         }
     }
 
     // A failed or relayed-only dial pins a mapping just above the host's first sample.
     pub(super) fn sampled(&self, host: EndpointId, fresh: SocketAddrV4) {
+        self.sampled_at(host, fresh, unix_now());
+    }
+
+    pub(super) fn sampled_at(&self, host: EndpointId, fresh: SocketAddrV4, now: u64) {
         self.remembered.send_if_modified(|known| {
-            !known.contains_key(&host) && known.insert(host, Mapping::Sampled(fresh)).is_none()
+            if known.get(&host).is_some_and(|m| !m.is_expired(now)) {
+                return false;
+            }
+            known.insert(host, Mapping::Sampled(fresh));
+            true
         });
     }
 
@@ -220,7 +359,8 @@ impl Prediction {
                 late = timeout(STUN_WAIT, self.stun.mapping()) => late.ok().flatten().map_or(Sample::NoAnswer, Sample::After),
             };
         }
-        let known = self.remembered.borrow().get(&conn.remote_id()).copied();
+        let host = conn.remote_id();
+        let known = self.lookup_remembered(host, unix_now());
         observation.send_modify(|state| {
             state.tried = Tried {
                 stun: sample,
@@ -236,12 +376,15 @@ impl Prediction {
                 result = timeout_at(punch_deadline, paths.wait_any(direct)) => if result.is_ok() { return },
             }
         }
-        for (ip, ports) in windows {
+        for window in windows {
             if self
-                .probe(endpoint, conn, observation, ip, ports, &stop)
+                .probe(endpoint, conn, observation, window.ip, window.ports, &stop)
                 .await
             {
                 return;
+            }
+            if let Some(failed) = window.remembered {
+                self.expire_failed(host, failed);
             }
         }
 
@@ -345,6 +488,9 @@ impl Prediction {
         .await;
         *self.active.lock().unwrap() = Arc::default();
         finished
+            || stop.is_cancelled()
+            || conn.close_reason().is_some()
+            || conn.paths().iter().any(|path| direct(&path))
     }
 }
 
@@ -373,7 +519,7 @@ impl fmt::Display for Tried {
             Sample::After(addr) => write!(f, "STUN {addr} after dial")?,
         }
         match self.remembered {
-            Some(Mapping::Observed(addr)) => write!(f, " · remembered {addr} seen")?,
+            Some(Mapping::Observed { addr, .. }) => write!(f, " · remembered {addr} seen")?,
             Some(Mapping::Sampled(addr)) => write!(f, " · remembered {addr} sampled")?,
             None => write!(f, " · nothing remembered")?,
         }
@@ -452,7 +598,7 @@ mod tests {
 
     fn windows(known: Option<Mapping>, sample: Sample) -> Vec<(u16, u16)> {
         initial_windows(known, sample)
-            .map(|(_, ports)| (*ports.start(), *ports.end()))
+            .map(|window| (*window.ports.start(), *window.ports.end()))
             .collect()
     }
 
@@ -476,7 +622,10 @@ mod tests {
             windows(known, Sample::After(addr(61_000))),
             [(60_001, 60_064), (60_936, 60_999)]
         );
-        let observed = Some(Mapping::Observed(addr(20_000)));
+        let observed = Some(Mapping::Observed {
+            addr: addr(20_000),
+            saved_at: 1_000,
+        });
         assert_eq!(
             windows(observed, Sample::Before(addr(60_000))),
             [(19_996, 20_016), (60_001, 60_064)]
@@ -493,7 +642,12 @@ mod tests {
         assert!(before(u16::MAX).is_empty());
         assert_eq!(after(30), [(1, 29)]);
         assert!(after(1).is_empty());
-        let observed = |port| Some(Mapping::Observed(addr(port)));
+        let observed = |port| {
+            Some(Mapping::Observed {
+                addr: addr(port),
+                saved_at: 1_000,
+            })
+        };
         assert_eq!(
             windows(observed(u16::MAX), Sample::Skipped),
             [(u16::MAX - 4, u16::MAX)]
