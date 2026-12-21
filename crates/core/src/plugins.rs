@@ -557,9 +557,8 @@ pub fn log_hook_run(
     plugin_id: &str,
     run: HookRun<'_>,
 ) -> Result<()> {
-    let ts = chrono::DateTime::from_timestamp(crate::os::now(), 0)
-        .map(|dt| dt.format("%Y-%m-%d %H:%M:%S UTC").to_string())
-        .unwrap_or_else(|| "0".into());
+    let ts =
+        crate::utc::from_secs(crate::os::now()).map_or_else(|| "0".into(), crate::utc::format_utc);
     let status = match run.exit {
         Some(code) => format!("exit {code}"),
         None => "failed".into(),

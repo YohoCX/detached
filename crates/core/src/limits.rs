@@ -113,10 +113,10 @@ pub fn reset(windows: &[Limit], now: u64) -> Option<u64> {
 pub fn reset_time(at: u64) -> String {
     i64::try_from(at)
         .ok()
-        .and_then(chrono::DateTime::from_timestamp_millis)
+        .and_then(crate::utc::from_millis)
         .map_or_else(
             || format!("{at} ms since the epoch"),
-            |t| t.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+            crate::utc::format_utc,
         )
 }
 

@@ -289,9 +289,8 @@ impl Record {
 
     /// Appends `e` at `at`, in ms.
     pub fn append(&self, at: i64, e: &Event) -> Result<()> {
-        let t = chrono::DateTime::from_timestamp_millis(at).unwrap_or_default();
         let line = Line {
-            at: t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            at: crate::utc::format_rfc3339_millis(at),
             event: e.clone(),
         };
         let mut f = fs::OpenOptions::new()
@@ -482,13 +481,12 @@ impl State {
 
     fn line(&mut self, at: i64, kind: &str, agent: &str, text: String) {
         let stage = self.stage.map(|s| format!("{s:?}").to_lowercase());
-        let at = chrono::DateTime::from_timestamp_millis(at).unwrap_or_default();
         self.timeline.push(super::Event {
             kind: kind.into(),
             agent: agent.into(),
             stage: stage.unwrap_or_default(),
             text,
-            at: at.to_rfc3339(),
+            at: crate::utc::format_rfc3339_millis(at),
         });
     }
 

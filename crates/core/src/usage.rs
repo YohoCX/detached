@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
-use chrono::{DateTime, NaiveDate};
 use serde::{Deserialize, Serialize};
 
 use crate::adapters::PROVIDERS;
@@ -267,22 +266,13 @@ impl Period {
 
     pub fn from_dates(start: &str, end: &str) -> Result<Self> {
         let parse = |s: &str| {
-            NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d")
-                .map_err(|_| Error::Other(format!("Invalid date '{s}' (expected YYYY-MM-DD).")))
+            crate::utc::parse_date(s.trim())
+                .ok_or_else(|| Error::Other(format!("Invalid date '{s}' (expected YYYY-MM-DD).")))
         };
         let (d1, d2) = (parse(start)?, parse(end)?);
         let (first, last) = (d1.min(d2), d1.max(d2));
-        let start_ms = first
-            .and_hms_opt(0, 0, 0)
-            .ok_or_else(|| Error::Other("Invalid start date.".into()))?
-            .and_utc()
-            .timestamp_millis();
-        let end_ms = last
-            .and_hms_opt(23, 59, 59)
-            .ok_or_else(|| Error::Other("Invalid end date.".into()))?
-            .and_utc()
-            .timestamp_millis()
-            + 999;
+        let start_ms = first.midnight().assume_utc().unix_timestamp() * 1_000;
+        let end_ms = last.midnight().assume_utc().unix_timestamp() * 1_000 + DAY_MS - 1;
         Ok(Self::Custom { start_ms, end_ms })
     }
 
@@ -770,8 +760,10 @@ pub fn today_iso() -> String {
 }
 
 fn day_key(ms: i64) -> String {
-    DateTime::from_timestamp_millis(ms)
-        .map_or_else(|| "1970-01-01".into(), |d| d.format("%Y-%m-%d").to_string())
+    crate::utc::from_millis(ms).map_or_else(
+        || "1970-01-01".into(),
+        |d| crate::utc::format_date(d.date()),
+    )
 }
 
 fn short_id(id: &str) -> String {

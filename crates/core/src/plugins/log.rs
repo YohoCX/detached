@@ -91,12 +91,7 @@ pub(crate) fn note_once(state: &AppState, key: PathBuf, text: &str) {
 }
 
 fn write_line(state: &AppState, path: &Path, text: &str) {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
-    let ts = chrono::DateTime::from_timestamp(secs, 0)
-        .unwrap_or_default()
-        .format("%H:%M:%S");
+    let ts = crate::utc::format_hms(crate::os::now());
     let formatted = format!("[{ts}] {text}\n");
     let lock = state.plugin_logs.get(path);
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());

@@ -47,9 +47,7 @@ impl Event {
 }
 
 pub fn timestamp(s: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(s)
-        .ok()
-        .map(|t| t.timestamp_millis())
+    crate::utc::rfc3339_ms(s)
 }
 
 fn title_words(title: &str) -> BTreeSet<String> {
