@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -21,6 +21,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::{Id, Ptys, thread};
 use crate::calls::{self, Pipe};
+
+mod fds;
+#[cfg(test)]
+mod tests;
 
 const IDLE: Duration = Duration::from_secs(30 * 60);
 const START: Duration = Duration::from_secs(8);
@@ -92,6 +96,8 @@ pub(super) struct Metadata {
     pub(super) workspace: String,
     pub(super) cwd: PathBuf,
     pub(super) pid: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) broker_pid: Option<u32>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -198,6 +204,7 @@ impl Broker {
             detached_core::os::detach_session(&mut launch);
             launch
         };
+        fds::cloexec_inherited(&mut launch);
         let mut child = launch
             .arg("--pty-broker")
             .arg(dir)
@@ -216,6 +223,7 @@ impl Broker {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         thread("PTY helper start", move || {
             let _ = tx.send(read_start(&mut ready));
+            drop(ready);
             let _ = child.wait();
         })?;
         let mut env: Vec<(OsString, OsString)> = command
@@ -343,14 +351,42 @@ pub(super) fn bridge(mut stream: UnixStream, pipe: Pipe) -> Result<Bridge> {
     Ok(bridge)
 }
 
+type SocketId = (u64, u64);
+
+fn socket_id(path: &Path) -> io::Result<SocketId> {
+    let meta = fs::symlink_metadata(path)?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+fn socket_present(path: &Path, id: SocketId) -> bool {
+    socket_id(path).is_ok_and(|current| current == id)
+}
+
+fn socket_replaced(path: &Path, id: SocketId) -> bool {
+    socket_id(path).is_ok_and(|current| current != id)
+}
+
 fn cleanup(dir: &Path) {
     let _ = fs::remove_file(dir.join("io"));
     let _ = fs::remove_file(dir.join("info.json"));
     let _ = fs::remove_dir(dir);
 }
 
+fn quit(cx: &mut App) {
+    // Linux's event loop drops a quit issued before it starts running.
+    crate::spawn(cx, async |cx| cx.update(|cx| cx.quit())).detach();
+}
+
+fn reply(stream: &mut UnixStream, result: Result<()>) {
+    let result = result.map_err(|error| error.to_string());
+    if let Ok(frame) = calls::encode(&result) {
+        let _ = stream.write_all(&frame);
+    }
+}
+
 fn accept(
     listener: &UnixListener,
+    socket: (&Path, SocketId),
     mut accepted: mpsc::Sender<UnixStream>,
     accepting: &AtomicUsize,
     listening: &AtomicBool,
@@ -369,6 +405,9 @@ fn accept(
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                if !socket_present(socket.0, socket.1) {
+                    break;
+                }
                 if accepting.load(Ordering::Acquire) != 0 {
                     activity = Instant::now();
                 }
@@ -379,9 +418,124 @@ fn accept(
     }
 }
 
+struct BrokerRun {
+    ptys: Ptys,
+    id: Id,
+    workspace: String,
+    dir: PathBuf,
+    socket_path: PathBuf,
+    socket_id: SocketId,
+    leases: Arc<AtomicUsize>,
+    closed: Arc<AtomicBool>,
+    ended: futures::future::Shared<oneshot::Receiver<()>>,
+}
+
+async fn serve_connections(
+    run: BrokerRun,
+    mut connections: mpsc::Receiver<UnixStream>,
+    palette: impl Fn(&[u8]) + 'static,
+    cx: &mut gpui::AsyncApp,
+) {
+    while let Some(mut stream) = connections.next().await {
+        let request = cx
+            .update(|cx| {
+                crate::blocking::run(cx, move || {
+                    stream.set_read_timeout(Some(START))?;
+                    let request = read_json::<Request>(&mut stream)?;
+                    stream.set_read_timeout(None)?;
+                    Ok::<_, detached_core::error::Error>((stream, request))
+                })
+            })
+            .await;
+        let Ok((mut stream, request)) = request else {
+            continue;
+        };
+        match request {
+            Request::Attach {
+                offset,
+                snapshot_version,
+                controls,
+                size,
+            } => {
+                let (local, remote) = Pipe::pair();
+                run.leases.fetch_add(1, Ordering::Release);
+                let Ok(mut bridge) = bridge(stream, remote) else {
+                    run.leases.fetch_sub(1, Ordering::Release);
+                    continue;
+                };
+                let leases = run.leases.clone();
+                let attach = super::Attach {
+                    workspace: run.workspace.clone(),
+                    id: run.id,
+                    offset,
+                    snapshot_version,
+                    controls,
+                    size,
+                };
+                cx.update(|cx| {
+                    crate::spawn(cx, async move |cx| {
+                        let _ = super::serve(local, attach, cx).await;
+                        bridge.flush().await;
+                        leases.fetch_sub(1, Ordering::Release);
+                    })
+                    .detach()
+                });
+            }
+            Request::Watch => {
+                let ended = run.ended.clone();
+                cx.update(|cx| {
+                    cx.spawn(async move |_| {
+                        let _ = ended.await;
+                        let _ = stream.shutdown(Shutdown::Both);
+                    })
+                    .detach()
+                });
+            }
+            Request::Input(bytes) => reply(&mut stream, run.ptys.type_bytes(run.id, bytes)),
+            Request::Palette(bytes) => {
+                palette(&bytes);
+                reply(&mut stream, Ok(()));
+            }
+            Request::Close => {
+                let host = run.ptys.clone();
+                let workspace = run.workspace.clone();
+                let id = run.id;
+                let result = cx
+                    .update(|cx| crate::blocking::run(cx, move || host.close(&workspace, id)))
+                    .await;
+                let ok = result.is_ok();
+                reply(&mut stream, result);
+                if ok {
+                    run.closed.store(true, Ordering::Release);
+                    break;
+                }
+            }
+        }
+    }
+    if !run.closed.load(Ordering::Acquire) {
+        let host = run.ptys.clone();
+        let workspace = run.workspace.clone();
+        let id = run.id;
+        let _ = cx
+            .update(|cx| crate::blocking::run(cx, move || host.close(&workspace, id)))
+            .await;
+    }
+    let deadline = Instant::now() + START;
+    while run.leases.load(Ordering::Acquire) != 0 && Instant::now() < deadline {
+        cx.background_executor()
+            .timer(Duration::from_millis(20))
+            .await;
+    }
+    if !socket_replaced(&run.socket_path, run.socket_id) {
+        cleanup(&run.dir);
+    }
+    cx.update(|cx| cx.quit());
+}
+
 pub(super) fn run(dir: PathBuf, cx: &mut App, palette: impl Fn(&[u8]) + 'static) {
     let ptys = Ptys::get(cx);
     let mut input = io::stdin().lock();
+    let socket_path = dir.join("io");
     let setup = (|| -> Result<_> {
         let launch: Launch = read_json(&mut input)?;
         palette(&launch.palette);
@@ -395,8 +549,9 @@ pub(super) fn run(dir: PathBuf, cx: &mut App, palette: impl Fn(&[u8]) + 'static)
         for (key, value) in launch.env {
             command.env(key, value);
         }
-        let listener = UnixListener::bind(dir.join("io"))?;
+        let listener = UnixListener::bind(&socket_path)?;
         listener.set_nonblocking(true)?;
+        let socket_id = socket_id(&socket_path)?;
         let (id, exited) = ptys.spawn_shell(
             launch.workspace.clone(),
             launch.cwd.clone(),
@@ -408,17 +563,18 @@ pub(super) fn run(dir: PathBuf, cx: &mut App, palette: impl Fn(&[u8]) + 'static)
             workspace: launch.workspace,
             cwd: launch.cwd,
             pid: ptys.pid(id).ok_or_else(super::missing)?,
+            broker_pid: Some(std::process::id()),
         };
-        Ok((listener, id, exited, info))
+        Ok((listener, socket_id, id, exited, info))
     })();
-    let (listener, id, exited, info) = match setup {
+    let (listener, socket_id, id, exited, info) = match setup {
         Ok(setup) => setup,
         Err(error) => {
             if let Ok(frame) = calls::encode(&Err::<Metadata, _>(error.to_string())) {
                 let mut stdout = io::stdout().lock();
                 let _ = stdout.write_all(&frame).and_then(|()| stdout.flush());
             }
-            cx.quit();
+            quit(cx);
             return;
         }
     };
@@ -440,344 +596,50 @@ pub(super) fn run(dir: PathBuf, cx: &mut App, palette: impl Fn(&[u8]) + 'static)
     })();
     if ready.is_err() {
         cleanup(&dir);
-        cx.quit();
+        quit(cx);
         return;
     }
-    let (accepted, mut connections) = mpsc::channel(16);
+    let (accepted, connections) = mpsc::channel(16);
     let leases = Arc::new(AtomicUsize::new(0));
     let accepting = leases.clone();
     let closed = Arc::new(AtomicBool::new(false));
     let listening = closed.clone();
+    let accept_path = socket_path.clone();
     let started = thread("PTY socket accept", move || {
-        accept(&listener, accepted, &accepting, &listening);
+        accept(
+            &listener,
+            (&accept_path, socket_id),
+            accepted,
+            &accepting,
+            &listening,
+        );
     });
     if started.is_err() {
-        cx.quit();
+        cleanup(&dir);
+        quit(cx);
         return;
     }
     let ended = exited.shared();
     let exited = ended.clone();
+    let watch_closed = closed.clone();
     cx.spawn(async move |_| {
         let _ = exited.await;
-        closed.store(true, Ordering::Release);
+        watch_closed.store(true, Ordering::Release);
     })
     .detach();
+    let run = BrokerRun {
+        ptys,
+        id,
+        workspace,
+        dir,
+        socket_path,
+        socket_id,
+        leases,
+        closed,
+        ended,
+    };
     crate::spawn(cx, async move |cx| {
-        while let Some(mut stream) = connections.next().await {
-            let request = cx
-                .update(|cx| {
-                    crate::blocking::run(cx, move || {
-                        stream.set_read_timeout(Some(START))?;
-                        let request = read_json::<Request>(&mut stream)?;
-                        stream.set_read_timeout(None)?;
-                        Ok::<_, detached_core::error::Error>((stream, request))
-                    })
-                })
-                .await;
-            let Ok((mut stream, request)) = request else {
-                continue;
-            };
-            if let Request::Attach {
-                offset,
-                snapshot_version,
-                controls,
-                size,
-            } = request
-            {
-                let (local, remote) = Pipe::pair();
-                leases.fetch_add(1, Ordering::Release);
-                let Ok(mut bridge) = bridge(stream, remote) else {
-                    leases.fetch_sub(1, Ordering::Release);
-                    continue;
-                };
-                let leases = leases.clone();
-                let attach = super::Attach {
-                    workspace: workspace.clone(),
-                    id,
-                    offset,
-                    snapshot_version,
-                    controls,
-                    size,
-                };
-                cx.update(|cx| {
-                    crate::spawn(cx, async move |cx| {
-                        let _ = super::serve(local, attach, cx).await;
-                        bridge.flush().await;
-                        leases.fetch_sub(1, Ordering::Release);
-                    })
-                    .detach()
-                });
-                continue;
-            }
-            if matches!(request, Request::Watch) {
-                let ended = ended.clone();
-                cx.update(|cx| {
-                    cx.spawn(async move |_| {
-                        let _ = ended.await;
-                        let _ = stream.shutdown(Shutdown::Both);
-                    })
-                    .detach()
-                });
-                continue;
-            }
-            let result = match request {
-                Request::Input(bytes) => ptys.type_bytes(id, bytes),
-                Request::Palette(bytes) => {
-                    palette(&bytes);
-                    Ok(())
-                }
-                Request::Close => {
-                    let host = ptys.clone();
-                    let workspace = workspace.clone();
-                    cx.update(|cx| crate::blocking::run(cx, move || host.close(&workspace, id)))
-                        .await
-                }
-                Request::Attach { .. } | Request::Watch => unreachable!(),
-            }
-            .map_err(|error| error.to_string());
-            if let Ok(frame) = calls::encode(&result) {
-                let _ = stream.write_all(&frame);
-            }
-        }
-        let deadline = Instant::now() + START;
-        while leases.load(Ordering::Acquire) != 0 && Instant::now() < deadline {
-            cx.background_executor()
-                .timer(Duration::from_millis(20))
-                .await;
-        }
-        cleanup(&dir);
-        cx.update(|cx| cx.quit());
+        serve_connections(run, connections, palette, cx).await;
     })
     .detach();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Frozen representation of an older broker before optional `size` and `host` fields existed.
-    #[derive(Deserialize, Serialize)]
-    enum OlderRequest {
-        Attach {
-            offset: u64,
-            snapshot_version: Option<String>,
-            controls: bool,
-        },
-        Input(Vec<u8>),
-        Palette(Vec<u8>),
-        Watch,
-        Close,
-    }
-
-    #[derive(Deserialize, Serialize)]
-    enum OlderEvent {
-        Changed {
-            offset: u64,
-            change: super::super::Change,
-        },
-        Ready {
-            next: u64,
-        },
-        Exited,
-        InputRefused(String),
-        Leader(bool),
-        Snapshot {
-            next: u64,
-            size: super::super::Size,
-            bytes: Vec<u8>,
-        },
-    }
-
-    #[test]
-    fn broker_wire_format_stays_compatible_with_older_brokers() {
-        let size = super::super::Size {
-            cols: 120,
-            rows: 40,
-            pixel_width: 960,
-            pixel_height: 640,
-        };
-        // A newer app attaching with `size` is still accepted by an older broker.
-        let newer_attach = serde_json::to_vec(&Request::Attach {
-            offset: 12,
-            snapshot_version: Some("1.0.2".into()),
-            controls: true,
-            size: Some(size),
-        })
-        .unwrap();
-        let seen_by_old: OlderRequest = serde_json::from_slice(&newer_attach).unwrap();
-        assert!(matches!(
-            seen_by_old,
-            OlderRequest::Attach {
-                offset: 12,
-                snapshot_version: Some(ref v),
-                controls: true
-            } if v == "1.0.2"
-        ));
-
-        // Older app requests (all variants, without `size`) decode into the newer broker's `Request`.
-        for (old, check) in [
-            (
-                OlderRequest::Attach {
-                    offset: 0,
-                    snapshot_version: None,
-                    controls: true,
-                },
-                (|r: &Request| {
-                    matches!(
-                        r,
-                        Request::Attach {
-                            offset: 0,
-                            snapshot_version: None,
-                            controls: true,
-                            size: None
-                        }
-                    )
-                }) as fn(&Request) -> bool,
-            ),
-            (
-                OlderRequest::Input(b"hi".to_vec()),
-                |r| matches!(r, Request::Input(b) if b == b"hi"),
-            ),
-            (
-                OlderRequest::Palette(vec![1, 2]),
-                |r| matches!(r, Request::Palette(b) if *b == [1, 2]),
-            ),
-            (OlderRequest::Watch, |r| matches!(r, Request::Watch)),
-            (OlderRequest::Close, |r| matches!(r, Request::Close)),
-        ] {
-            let bytes = serde_json::to_vec(&old).unwrap();
-            let decoded: Request = serde_json::from_slice(&bytes).unwrap();
-            assert!(check(&decoded));
-        }
-
-        // Older broker events (all variants, `Ready` without `host`) decode into newer `Event`.
-        for (old, check) in [
-            (
-                OlderEvent::Changed {
-                    offset: 0,
-                    change: super::super::Change::Output(b"x".to_vec()),
-                },
-                (|e: &super::super::Event| {
-                    matches!(
-                        e,
-                        super::super::Event::Changed {
-                            offset: 0,
-                            change: super::super::Change::Output(b)
-                        } if b == b"x"
-                    )
-                }) as fn(&super::super::Event) -> bool,
-            ),
-            (OlderEvent::Ready { next: 5 }, |e| {
-                matches!(
-                    e,
-                    super::super::Event::Ready {
-                        next: 5,
-                        host: None
-                    }
-                )
-            }),
-            (OlderEvent::Exited, |e| {
-                matches!(e, super::super::Event::Exited)
-            }),
-            (
-                OlderEvent::InputRefused("full".into()),
-                |e| matches!(e, super::super::Event::InputRefused(s) if s == "full"),
-            ),
-            (OlderEvent::Leader(true), |e| {
-                matches!(e, super::super::Event::Leader(true))
-            }),
-            (
-                OlderEvent::Snapshot {
-                    next: 9,
-                    size,
-                    bytes: vec![3, 4],
-                },
-                |e| {
-                    matches!(
-                        e,
-                        super::super::Event::Snapshot {
-                            next: 9,
-                            bytes,
-                            ..
-                        } if *bytes == [3, 4]
-                    )
-                },
-            ),
-        ] {
-            let bytes = serde_json::to_vec(&old).unwrap();
-            let decoded: super::super::Event = serde_json::from_slice(&bytes).unwrap();
-            assert!(check(&decoded));
-        }
-
-        // Newer `Ready` with `host` is still accepted by an older client/broker decoder.
-        let newer_ready = serde_json::to_vec(&super::super::Event::Ready {
-            next: 5,
-            host: Some("dev-box".into()),
-        })
-        .unwrap();
-        let old_ready: OlderEvent = serde_json::from_slice(&newer_ready).unwrap();
-        assert!(matches!(old_ready, OlderEvent::Ready { next: 5 }));
-
-        // Frozen `Launch`, `Metadata`, and control requests round-trip cleanly.
-        let old_launch =
-            br#"{"workspace":"w","cwd":"/tmp","argv":[],"env":[],"controlling_tty":true}"#;
-        let launch: Launch = serde_json::from_slice(old_launch).unwrap();
-        assert_eq!(launch.workspace, "w");
-        assert!(launch.palette.is_empty());
-
-        let meta_json = br#"{"workspace":"w","cwd":"/tmp","pid":42}"#;
-        let meta: Metadata = serde_json::from_slice(meta_json).unwrap();
-        assert_eq!(meta.pid, 42);
-        assert_eq!(
-            serde_json::to_string(&Request::Watch).unwrap(),
-            r#""Watch""#
-        );
-        assert_eq!(
-            serde_json::to_string(&Request::Close).unwrap(),
-            r#""Close""#
-        );
-    }
-
-    #[test]
-    fn broker_socket_path_fits_within_unix_limit() {
-        let mac_tmp = Path::new("/var/folders/k7/8s2v1m9x4p0q3w6z8c5n2b7r0000gn/T/");
-        let typical = user_runtime_dir_for(Some(mac_tmp), 501);
-        assert_eq!(typical, mac_tmp.join("dt-501"));
-        assert!(runtime_fits(&typical));
-        assert!(socket_path_len(&typical.join("dt-pty-0123456789abcdef")) <= MAX_SOCKET_PATH);
-
-        let large_uid = user_runtime_dir_for(Some(mac_tmp), u32::MAX);
-        assert_eq!(large_uid, PathBuf::from(format!("/tmp/dt-{}", u32::MAX)));
-        assert!(runtime_fits(&large_uid));
-
-        let long_tmp = PathBuf::from(format!("/var/folders/{}/T", "a".repeat(60)));
-        let fallback = user_runtime_dir_for(Some(&long_tmp), 501);
-        assert_eq!(fallback, PathBuf::from("/tmp/dt-501"));
-        assert!(runtime_fits(&fallback));
-
-        assert_eq!(
-            user_runtime_dir_for(None, 501),
-            PathBuf::from("/tmp/dt-501")
-        );
-        assert_eq!(
-            user_runtime_dir_for(Some(Path::new("relative/tmp")), 501),
-            PathBuf::from("/tmp/dt-501")
-        );
-
-        let base = tempfile::Builder::new()
-            .prefix("dt-len-")
-            .tempdir_in("/tmp")
-            .unwrap();
-        let too_long = base.path().join("x".repeat(70));
-        fs::create_dir(&too_long).unwrap();
-        let err = Broker::new(
-            &too_long,
-            Path::new("/cfg"),
-            PathBuf::from("/bin/true"),
-            false,
-        )
-        .err()
-        .expect("overlong runtime directory must fail");
-        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
-    }
 }

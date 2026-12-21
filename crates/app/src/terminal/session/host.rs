@@ -147,8 +147,9 @@ pub(super) async fn follow_host(
     let _ = futures::future::select(sized, deadline).await;
     let mut offset = 0;
     loop {
-        let Ok(attach_size) = this.read_with(cx, |s, _| s.hosted.as_ref().and_then(|h| h.wanted))
-        else {
+        let Ok(Some(attach_size)) = this.read_with(cx, |s, _| {
+            (!s.ended).then(|| s.hosted.as_ref().and_then(|h| h.wanted))
+        }) else {
             return;
         };
         let attach = cx.update(|cx| scope.attach_pty_sized(cx, &pty, offset, attach_size));
@@ -198,15 +199,19 @@ pub(super) async fn follow_host(
             }
             Err(AttachError::Disconnected) => {}
         }
-        let shown = this.update(cx, |s, cx| {
+        let keep = this.update(cx, |s, cx| {
+            if s.ended {
+                return false;
+            }
             if let Some(hosted) = &mut s.hosted {
                 hosted.input = None;
                 hosted.leader = false;
                 hosted.requested = None;
             }
             cx.notify();
+            true
         });
-        if shown.is_err() {
+        if !matches!(keep, Ok(true)) {
             return;
         }
         cx.background_executor().timer(Duration::from_secs(1)).await;
