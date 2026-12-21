@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddrV4;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -23,12 +22,6 @@ impl SavedNatMapping {
 }
 
 pub type NatMappings = BTreeMap<String, SavedNatMapping>;
-
-pub fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
 
 pub fn load_pruning(state: &AppState, now: u64) -> NatMappings {
     let Some(mut mappings) = state.get_settings().block::<NatMappings>(BLOCK) else {

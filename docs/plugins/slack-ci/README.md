@@ -5,16 +5,17 @@ Incoming Webhook using the static Rust binary `detached-slack-ci` (no Python req
 
 ## Configuration
 
-`detached-slack-ci` reads `SLACK_WEBHOOK_URL` from your login shell environment.
+`detached-slack-ci` reads `SLACK_WEBHOOK_URL`; set it on **Settings › Plugins** (or export it in your
+login shell).
 
 ## Install
 
 ### From the catalog (recommended)
 
-1. Export `SLACK_WEBHOOK_URL="https://hooks.slack.com/services/..."` in your login shell profile.
-2. Open **Settings › Plugins** in Detached and install **Slack CI Alerts** from the catalog
+1. Open **Settings › Plugins** in Detached and install **Slack CI Alerts** from the catalog
    (Detached downloads and SHA-256 verifies the prebuilt `detached-slack-ci` binary).
-3. Review and allow the hook command subscribed to `pipeline.failed`.
+2. Review and allow the hook command subscribed to `pipeline.failed`.
+3. Enter the webhook URL in the plugin's fields.
 
 ### From this folder (development)
 

@@ -317,6 +317,7 @@ impl Session {
                     cancel: plugin_cancel.clone(),
                     me: cx.weak_entity(),
                     tx: tx.clone(),
+                    warm: Default::default(),
                 }) as Arc<dyn tools::PluginHost>
             });
             spec.tools = Some(host_tools(who.clone(), cx.weak_entity(), tx, core, plugins));
@@ -493,8 +494,8 @@ impl Session {
         true
     }
 
-    /// Starts or resumes the session; a resume of an id still loading or open waits for that to
-    /// end, so no earlier close can follow it.
+    /// Starts or resumes the session. A resume of an id open in a live session is refused; one
+    /// still loading or ending waits for it, so no earlier close can follow it.
     pub(super) fn start(&mut self, cx: &mut Context<Self>) {
         if self.state != State::Starting {
             return;

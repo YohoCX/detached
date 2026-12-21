@@ -2,7 +2,12 @@ detached    = 2
 id          = "linear"
 name        = "Linear"
 description = "Linear issues, Kanban board, branch/MR chips, and agent transitions."
-version     = "0.2.0"
+version     = "0.2.1"
 
 [tracker]
 run = ["detached-linear"]
+
+[[secrets]]
+name        = "LINEAR_API_KEY"
+title       = "API key"
+description = "Personal API key from Linear (Settings > Account > Security & Access)."

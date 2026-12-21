@@ -7,8 +7,12 @@ use futures::{Stream, StreamExt};
 use gpui_kit::{App, Task};
 use kernel::{blocking, core};
 
+fn now() -> u64 {
+    detached_core::os::now() as u64
+}
+
 pub(super) fn load(state: &AppState) -> BTreeMap<EndpointId, SavedMapping> {
-    to_remote(remote_nat::load_pruning(state, remote_nat::unix_now()))
+    to_remote(remote_nat::load_pruning(state, now()))
 }
 
 pub(super) fn attach(link: &Link, saved: BTreeMap<EndpointId, SavedMapping>, cx: &mut App) {
@@ -26,11 +30,8 @@ fn persist(
         while let Some(next) = updates.next().await {
             let state = state.clone();
             let mappings = to_core(next);
-            let save = cx.update(|cx| {
-                blocking::run(cx, move || {
-                    remote_nat::save(&state, mappings, remote_nat::unix_now())
-                })
-            });
+            let save = cx
+                .update(|cx| blocking::run(cx, move || remote_nat::save(&state, mappings, now())));
             _ = save.await;
         }
     })
@@ -81,7 +82,7 @@ mod tests {
     #[test]
     fn load_reads_valid_mappings_and_prunes_expired_ones() {
         let sb = Sandbox::new();
-        let now = remote_nat::unix_now();
+        let now = now();
         let fresh_id = SecretKey::generate().public();
         let expired_id = SecretKey::generate().public();
         let fresh = SavedNatMapping {
@@ -134,7 +135,7 @@ mod tests {
         let host = SecretKey::generate().public();
         let mapping = SavedMapping {
             addr: SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 20), 43_210),
-            saved_at: remote_nat::unix_now(),
+            saved_at: now(),
         };
         let (tx, rx) = futures::channel::mpsc::unbounded();
         let task = cx.update(|cx| persist(rx, cx));

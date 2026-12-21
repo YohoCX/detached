@@ -2,10 +2,15 @@ detached    = 2
 id          = "slack-ci"
 name        = "Slack CI Alerts"
 description = "Posts failed main/release pipelines to Slack."
-version     = "0.2.0"
+version     = "0.2.1"
 
 [[hooks]]
 id       = "red-ci"
 on       = ["pipeline.failed"]
 branches = ["main", "release/*"]
 run      = ["detached-slack-ci"]
+
+[[secrets]]
+name        = "SLACK_WEBHOOK_URL"
+title       = "Webhook URL"
+description = "Slack incoming webhook URL."

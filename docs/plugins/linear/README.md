@@ -7,7 +7,8 @@ branch/commit/MR chips, MR-open transition offer, and agent `tracker*` tools to
 
 ## Configuration
 
-`detached-linear` reads these variables from your login shell environment:
+`detached-linear` reads these variables; set the API key on **Settings › Plugins** (or export it in
+your login shell):
 
 - `LINEAR_API_KEY` (required) — Personal API key from Linear (**Settings › Account › Security & Access**).
 - `LINEAR_API_URL` (optional, default `https://api.linear.app/graphql`) — GraphQL endpoint.
@@ -17,10 +18,10 @@ branch/commit/MR chips, MR-open transition offer, and agent `tracker*` tools to
 
 ### From the catalog (recommended)
 
-1. Export `LINEAR_API_KEY="lin_api_..."` in your login shell profile.
-2. In Detached, open **Settings › Plugins** and install **Linear** from the catalog (Detached
+1. In Detached, open **Settings › Plugins** and install **Linear** from the catalog (Detached
    downloads and SHA-256 verifies the prebuilt `detached-linear` binary for your platform).
-3. Review the plugin and click **Allow**.
+2. Review the plugin and click **Allow**.
+3. Enter the API key in the plugin's fields.
 4. Open **Issues** and select **Linear** in the tracker source picker.
 
 ### From this folder (development)

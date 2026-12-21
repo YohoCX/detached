@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, LazyLock, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::Duration;
 
@@ -26,14 +26,11 @@ use crate::workspace::Workspace;
 type PluginKey = (PluginScope, String, String);
 
 #[derive(Default)]
-struct WarmState {
+pub(super) struct WarmState {
     warming: HashSet<PluginKey>,
     failed: HashSet<PluginKey>,
     closed: Cancel,
 }
-
-static WARM: LazyLock<Mutex<HashMap<usize, Arc<Mutex<WarmState>>>>> =
-    LazyLock::new(Default::default);
 
 pub(super) struct SessionPlugins {
     pub(super) core: Arc<AppState>,
@@ -42,22 +39,20 @@ pub(super) struct SessionPlugins {
     pub(super) cancel: Arc<Mutex<Cancel>>,
     pub(super) me: WeakEntity<Session>,
     pub(super) tx: mpsc::UnboundedSender<Job>,
+    pub(super) warm: Arc<Mutex<WarmState>>,
 }
 
 impl Drop for SessionPlugins {
     fn drop(&mut self) {
-        if let Some(state) = WARM.lock().unwrap().remove(&(self as *const Self as usize)) {
-            state.lock().unwrap().closed.store(true, Ordering::SeqCst);
-        }
+        self.warm
+            .lock()
+            .unwrap()
+            .closed
+            .store(true, Ordering::SeqCst);
     }
 }
 
 impl SessionPlugins {
-    fn warm_state(&self) -> Arc<Mutex<WarmState>> {
-        let key = self as *const Self as usize;
-        WARM.lock().unwrap().entry(key).or_default().clone()
-    }
-
     fn active_plugins(&self) -> Vec<Plugin> {
         let Ok(all) = detached_core::plugins::list(&self.core, self.workspace.as_deref()) else {
             return vec![];
@@ -124,7 +119,7 @@ impl tools::PluginHost for SessionPlugins {
     }
 
     fn warm(&self, on_change: Arc<dyn Fn() + Send + Sync>) {
-        let state = self.warm_state();
+        let state = self.warm.clone();
         let closed = state.lock().unwrap().closed.clone();
         if closed.load(Ordering::SeqCst) {
             return;

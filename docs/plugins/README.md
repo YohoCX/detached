@@ -183,13 +183,13 @@ workspace plugin > global plugin > built-in Jira.
 
 | Key | Type | Default | Notes / example |
 | :--- | :--- | :--- | :--- |
-| `run` | `string[]` | *required* | Non-empty argv (`{plugin_dir}` in `run[1..]`). `run = ["python3", "{plugin_dir}/linear_tracker.py"]` |
+| `run` | `string[]` | *required* | Non-empty argv (`{plugin_dir}` in `run[1..]`). `run = ["{binary}"]` |
 
 ### `[[secrets]]` (`detached = 2`)
 
 Stored encrypted under `plugin:global:<id>` / `plugin:ws:<ws>:<id>`, edited as masked fields on
-**Settings › Plugins**, deleted on remove, and redacted in logs. Currently injected into `[mcp]`
-and `[docs]` daemons.
+**Settings › Plugins**, deleted on remove, and redacted in logs. Injected into the environment of
+every command the plugin runs; a secret left unset leaves the variable as the login shell has it.
 
 | Key | Type | Default | Notes / example |
 | :--- | :--- | :--- | :--- |

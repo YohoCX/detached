@@ -31,6 +31,8 @@ pub fn listen(path: &Path) -> io::Result<(Listener, std::fs::File)> {
             Err(TryLockError::WouldBlock)
                 if connect(path).is_err() && std::time::Instant::now() < deadline =>
             {
+                #[cfg(test)]
+                tests::WAITS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             Err(TryLockError::WouldBlock) => {
@@ -135,6 +137,10 @@ fn peer_credentials(conn: &UnixStream) -> Option<libc::ucred> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    pub(super) static WAITS: AtomicUsize = AtomicUsize::new(0);
+
     #[test]
     fn a_lock_nobody_answers_behind_is_waited_for_not_refused() {
         let dir = crate::testutil::socket_dir();
@@ -142,7 +148,11 @@ mod tests {
         drop(super::super::bind(&path).unwrap());
         let held = std::fs::File::open(path.with_extension("lock")).unwrap();
         held.lock().unwrap();
+        let before = WAITS.load(Ordering::SeqCst);
         let claim = std::thread::spawn(move || super::super::bind(&path).map(|_| ()));
+        crate::testutil::eventually("the claim waits on the held lock", || {
+            WAITS.load(Ordering::SeqCst) > before
+        });
         drop(held);
         assert!(claim.join().unwrap().is_ok());
     }

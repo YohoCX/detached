@@ -28,13 +28,10 @@ impl PendingBinary {
         env: Vec<(String, OsString)>,
         redact: Vec<String>,
     ) -> Result<Self> {
-        let path = binary_path(&state.data_dir, &binary.sha256)?;
-        let dir = path
-            .parent()
-            .ok_or_else(|| Error::Other("Invalid binary path".into()))?;
+        let (path, lock) = slot(state, &binary.sha256)?;
         Ok(Self {
             binary,
-            lock: state.locks.get(dir),
+            lock,
             path,
             args,
             cwd,
@@ -66,19 +63,25 @@ impl PendingBinary {
     }
 }
 
+fn slot(state: &AppState, sha256: &str) -> Result<(PathBuf, Arc<Mutex<()>>)> {
+    let path = binary_path(&state.data_dir, sha256)?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| Error::Other("Invalid binary path".into()))?;
+    let lock = state.locks.get(dir);
+    Ok((path, lock))
+}
+
 /// Downloads `binary` on first use into `data/plugin-bins/<sha256>/` and verifies its size and
 /// sha256 on disk before returning the path to spawn.
-pub fn ensure_binary(
+#[cfg(test)]
+pub(in crate::plugins) fn ensure_binary(
     state: &AppState,
     binary: &Binary,
     cancel: &Cancel,
     stop: Option<&Cancel>,
 ) -> Result<PathBuf> {
-    let path = binary_path(&state.data_dir, &binary.sha256)?;
-    let dir = path
-        .parent()
-        .ok_or_else(|| Error::Other("Invalid binary path".into()))?;
-    let lock = state.locks.get(dir);
+    let (path, lock) = slot(state, &binary.sha256)?;
     ensure_binary_at(&path, &lock, binary, cancel, stop)
 }
 
