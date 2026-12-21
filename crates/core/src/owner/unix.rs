@@ -22,13 +22,23 @@ pub fn listen(path: &Path) -> io::Result<(Listener, std::fs::File)> {
         .truncate(false)
         .open(&lock_path)?;
     set_permissions(&lock_path, Permissions::from_mode(0o600))?;
-    match lock.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => {
-            let e = "the detached-cli socket is already in use";
-            return Err(io::Error::new(io::ErrorKind::AddrInUse, e));
+    // A lock nobody answers behind is a previous owner still exiting, or a child that inherited
+    // it for an instant before its exec: wait for it instead of refusing.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(TryLockError::WouldBlock)
+                if connect(path).is_err() && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(TryLockError::WouldBlock) => {
+                let e = "the detached-cli socket is already in use";
+                return Err(io::Error::new(io::ErrorKind::AddrInUse, e));
+            }
+            Err(TryLockError::Error(e)) => return Err(e),
         }
-        Err(TryLockError::Error(e)) => return Err(e),
     }
     // Catches an older process listening on the socket without the lock file.
     if connect(path).is_ok() {

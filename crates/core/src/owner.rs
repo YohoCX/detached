@@ -516,6 +516,19 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_lock_nobody_answers_behind_is_waited_for_not_refused() {
+        let dir = crate::testutil::socket_dir();
+        let path = dir.path().join("owner.sock");
+        drop(bind(&path).unwrap());
+        let held = std::fs::File::open(path.with_extension("lock")).unwrap();
+        held.lock().unwrap();
+        let claim = std::thread::spawn(move || bind(&path).map(|b| b.path().to_owned()));
+        drop(held);
+        assert!(claim.join().unwrap().is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn control_reports_a_lost_reply_without_sending_again() {
         use std::os::unix::net::UnixListener;
         let dir = crate::testutil::socket_dir();
