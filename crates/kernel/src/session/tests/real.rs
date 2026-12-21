@@ -828,7 +828,9 @@ fn a_real_session_s_history_shows_as_its_turn_did_and_its_list_entry_goes_with_a
             if config.model.as_deref() == Some(&model) && config.effort.is_none()));
     });
     resumed.update(cx, |s, cx| s.end(cx));
-    wait_for(cx, START, |cx| !cx.global::<Sessions>().open.contains(&id));
+    wait_for(cx, START, |cx| {
+        !cx.global::<Sessions>().open.contains_key(&id)
+    });
     backend::direct().delete(&f.core, &spec, &id).unwrap();
     let past = backend::direct().past(&f.core, &spec).unwrap();
     assert!(past.iter().all(|p| p.id != id));

@@ -237,7 +237,7 @@ pub(crate) async fn wait_closed(ids: &[String], cx: &mut gpui::AsyncApp) -> Resu
     while cx.update(|cx| {
         let sessions = cx.global::<Sessions>();
         ids.iter()
-            .any(|id| sessions.loading.contains(id) || sessions.open.contains(id))
+            .any(|id| sessions.loading.contains(id) || sessions.open.contains_key(id))
     }) {
         if cx.background_executor().now() >= deadline {
             return Err(Error::Other("The agent is still closing this chat.".into()));

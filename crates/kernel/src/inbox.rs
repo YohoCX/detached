@@ -792,12 +792,7 @@ fn wake(cx: &mut App, id: &str, why: Wake) {
     if !Messages::get(cx).saved.wake.contains(id) {
         return;
     }
-    let latest = || {
-        session::all(cx)
-            .filter(|s| s.read(cx).id.as_deref() == Some(id))
-            .last()
-    };
-    if let Some(s) = live(cx, id).or_else(latest) {
+    if let Some(s) = session::wake_target(cx, id) {
         s.update(cx, |s, cx| s.wake(why, cx));
     }
 }
@@ -927,10 +922,7 @@ pub(crate) fn unread(cx: &App, id: &str) -> bool {
 
 /// The open session with conversation `id`.
 fn live(cx: &App, id: &str) -> Option<Entity<Session>> {
-    session::all(cx).find(|s| {
-        let s = s.read(cx);
-        s.id.as_deref() == Some(id) && !matches!(s.state, State::Ended(_))
-    })
+    session::wake_target(cx, id).filter(|s| !matches!(s.read(cx).state, State::Ended(_)))
 }
 
 /// An explicit Stop holds all wakes. The count holds ordinary wakes only.

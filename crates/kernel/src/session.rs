@@ -22,7 +22,7 @@ use detached_core::trust;
 use detached_core::types::FileChange;
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
-use gpui::{App, Context, Entity, Global, Task, WeakEntity};
+use gpui::{App, Context, Entity, EntityId, Global, Task, WeakEntity};
 use serde::{Deserialize, Serialize};
 
 use crate::blocking::{self, FRAME};
@@ -51,6 +51,7 @@ pub mod probe;
 mod prompt_rows;
 use prompt_rows::PromptRows;
 mod recovery;
+pub(crate) use recovery::wake_target;
 pub mod resources;
 mod snapshot;
 pub(crate) use snapshot::Snapshot;
@@ -393,7 +394,7 @@ type Job = Box<dyn FnOnce(&mut App) + Send>;
 struct Sessions {
     tx: mpsc::UnboundedSender<Job>,
     /// Ids open on a backend, from `Opened` to `Closed` or `Exited`: two never hold one session.
-    open: HashSet<String>,
+    open: HashMap<String, EntityId>,
     /// Ids whose resume has not returned: one ended meanwhile closes only then.
     loading: HashSet<String>,
     /// Resumes of an id still loading or open, which start once that is over.
@@ -411,7 +412,7 @@ pub(crate) fn init(cx: &mut App) {
     let (tx, mut rx) = mpsc::unbounded::<Job>();
     cx.set_global(Sessions {
         tx,
-        open: HashSet::new(),
+        open: HashMap::new(),
         loading: HashSet::new(),
         waiting: vec![],
         terminal: HashMap::new(),

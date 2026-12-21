@@ -40,7 +40,10 @@ pub fn supported(provider: &Provider, scope: &ScopeId, cx: &App) -> bool {
 
 /// Whether a turn failed on a rate or usage limit.
 pub(crate) fn limited(failure: &Failure) -> bool {
-    failure.cause.is_some() || detached_core::backend::quota_limited(&failure.text)
+    matches!(
+        failure.cause,
+        Some(Cause::UsageLimitExceeded | Cause::OutOfExtraUsage | Cause::RateLimited { .. })
+    ) || detached_core::backend::quota_limited(&failure.text)
 }
 
 /// When the limit that failed a turn resets: the one reported, else from the saved windows.
@@ -166,6 +169,14 @@ mod tests {
             assert!(limited(&Failure {
                 text: "error: quota_exceeded".into(),
                 cause: None,
+            }));
+            assert!(!limited(&Failure {
+                text: "529 API Error: Overloaded".into(),
+                cause: Some(Cause::Transient),
+            }));
+            assert!(limited(&Failure {
+                text: "limit".into(),
+                cause: Some(Cause::UsageLimitExceeded),
             }));
         });
     }

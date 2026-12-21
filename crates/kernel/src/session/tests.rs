@@ -1936,3 +1936,198 @@ fn record_distinguishes_text_deltas_from_structural_changes() {
         ItemChange::Structural
     );
 }
+
+#[gpui::test]
+fn two_live_sessions_cannot_share_or_evict_one_conversation_id(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let first = open(&f, Kind::Chat, cx);
+    let id = first.read_with(cx, |s, _| s.id.clone().unwrap());
+    assert_eq!(
+        cx.read(|cx| cx.global::<Sessions>().open.get(&id).copied()),
+        Some(first.entity_id())
+    );
+
+    // Resuming an id already held by a live non-ending session fails immediately.
+    let dup_resume = cx.update(|cx| Session::open(f.spec(Kind::Chat), Some(id.clone()), cx));
+    assert!(matches!(
+        state(&dup_resume, cx),
+        State::Ended(End::Failed(_))
+    ));
+    assert!(dup_resume.read_with(cx, |s, _| s.id.is_none()));
+    assert!(cx.read(|cx| cx.global::<Sessions>().waiting.is_empty()));
+    assert_eq!(
+        cx.read(|cx| all(cx)
+            .filter(|s| s.read(cx).id.as_deref() == Some(id.as_str()))
+            .count()),
+        1
+    );
+
+    // Resuming an id whose owner already finished `started()` before `Event::Opened` also fails immediately.
+    let dup_before_opened = cx.update(|cx| {
+        cx.global_mut::<Sessions>().open.remove(&id);
+        first.update(cx, |s, _| s.state = State::Starting);
+        let dup = Session::open(f.spec(Kind::Chat), Some(id.clone()), cx);
+        first.update(cx, |s, _| s.state = State::Idle);
+        cx.global_mut::<Sessions>()
+            .open
+            .insert(id.clone(), first.entity_id());
+        dup
+    });
+    assert!(matches!(
+        state(&dup_before_opened, cx),
+        State::Ended(End::Failed(_))
+    ));
+    assert!(dup_before_opened.read_with(cx, |s, _| s.id.is_none()));
+    assert!(cx.read(|cx| cx.global::<Sessions>().waiting.is_empty()));
+
+    // A provider reusing an open id on Event::Opened is rejected and its close does not evict the owner.
+    let dup_open = cx.update(|cx| {
+        let who = Identity::of(Kind::Chat, &f.repo);
+        let ws = Workspace::get(cx).local_id().clone();
+        let s = cx.new(|_| {
+            Session::new(
+                f.spec(Kind::Chat),
+                None,
+                who,
+                None,
+                ws,
+                backend::Name::Direct,
+            )
+        });
+        cx.global_mut::<Sessions>().all.push(s.downgrade());
+        let weak = s.downgrade();
+        super::events::deliver(
+            cx,
+            &weak,
+            Some(id.clone()),
+            Event::Opened(detached_core::backend::Opened {
+                id: id.clone(),
+                version: "1".into(),
+                config: vec![],
+                note: None,
+                models: vec![],
+                commands: None,
+                account: None,
+                unread: false,
+                images: false,
+            }),
+        );
+        super::events::deliver(cx, &weak, Some(id.clone()), Event::Closed);
+        s
+    });
+    assert!(matches!(state(&dup_open, cx), State::Ended(End::Failed(_))));
+    assert!(dup_open.read_with(cx, |s, _| s.id.is_none()));
+    assert_eq!(
+        cx.read(|cx| cx.global::<Sessions>().open.get(&id).copied()),
+        Some(first.entity_id())
+    );
+    assert_eq!(
+        cx.read(|cx| all(cx)
+            .filter(|s| s.read(cx).id.as_deref() == Some(id.as_str()))
+            .count()),
+        1
+    );
+    assert_eq!(turn(&first, "say still alive", cx), "still alive");
+}
+
+#[gpui::test]
+fn take_over_after_duplicate_open_rejection_clears_previous_without_leaving_self_busy(
+    cx: &mut TestAppContext,
+) {
+    let f = boot_fake(cx, Fake::Claude);
+    let holder = open(&f, Kind::Chat, cx);
+    let id = holder.read_with(cx, |s, _| s.id.clone().unwrap());
+
+    let previous = cx.update(|cx| {
+        let prev = Session::past(f.spec(Kind::Chat), id.clone(), cx);
+        let now = cx.background_executor().now();
+        prev.update(cx, |s, _| {
+            s.state = State::Ended(End::Crashed("exited".into()));
+            s.restart_at = Some(now);
+            s.resume = true;
+            s.resume_at = Some(999);
+            s.retry_at = Some(now);
+            s.wake_due = Some(Wake::Report);
+            s.queue.push_back(Prompt::from("queued prompt").into());
+        });
+        cx.global_mut::<Sessions>().all.push(prev.downgrade());
+        prev
+    });
+
+    let dup = cx.update(|cx| {
+        let dup = Session::open(f.spec(Kind::Chat), Some(id.clone()), cx);
+        dup.update(cx, |s, cx| s.take_over(&previous, cx));
+        dup
+    });
+
+    dup.read_with(cx, |s, _| {
+        assert!(matches!(s.state, State::Ended(End::Failed(_))));
+        assert!(!s.busy());
+        assert!(!s.wake_requested());
+        assert!(s.queue.is_empty());
+        assert!(s.wake_due.is_none());
+        assert!(!s.resume);
+        assert!(s.resume_at.is_none());
+        assert!(s.assembly_resume.is_none());
+    });
+    previous.read_with(cx, |s, _| {
+        assert!(!s.busy());
+        assert!(!s.wake_requested());
+        assert!(s.queue.is_empty());
+        assert_eq!(s.returned.as_deref(), Some("queued prompt"));
+        assert!(s.restart_at.is_none());
+        assert!(!s.resume);
+        assert!(s.resume_at.is_none());
+        assert!(s.retry_at.is_none());
+        assert!(s.wake_due.is_none());
+    });
+    assert_eq!(
+        cx.read(|cx| all(cx)
+            .filter(|s| s.read(cx).id.as_deref() == Some(id.as_str()))
+            .count()),
+        1
+    );
+    drop(holder);
+}
+
+#[gpui::test]
+fn stopping_a_starting_worker_reports_cancelled_outcome(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let worker = cx.update(|cx| {
+        let who = Identity::of(Kind::Chat, &f.repo);
+        let ws = Workspace::get(cx).local_id().clone();
+        let s = cx.new(|_| {
+            let mut s = Session::new(
+                f.spec(Kind::Chat),
+                Some("worker-starting".into()),
+                who,
+                None,
+                ws,
+                backend::Name::Direct,
+            );
+            s.worker = Some(Worker::Brief);
+            s.resume = true;
+            s
+        });
+        cx.global_mut::<Sessions>().all.push(s.downgrade());
+        s
+    });
+    cx.update(|cx| inbox::stop(cx, &worker));
+    worker.read_with(cx, |s, _| {
+        assert_eq!(s.state, State::Ended(End::Closed));
+        assert!(!s.busy());
+        assert_eq!(
+            s.worker_outcome(),
+            detached_core::inbox::WorkerOutcome::Cancelled
+        );
+    });
+}
+
+pub(crate) fn push_for_test(s: &Entity<Session>, front: bool, cx: &mut App) {
+    let all = &mut cx.global_mut::<Sessions>().all;
+    if front {
+        all.insert(0, s.downgrade());
+    } else {
+        all.push(s.downgrade());
+    }
+}

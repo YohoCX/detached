@@ -804,3 +804,213 @@ fn a_worker_retries_a_transient_api_error_and_reports(cx: &mut TestAppContext) {
         );
     });
 }
+
+#[gpui::test]
+fn a_worker_that_crashes_during_transient_retry_reports_on_stop(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (conductor, checkout) = conductor(&f, cx);
+    let brief = "fake: first once api-error 529 API Error: Overloaded\n\
+                 fake-resume: say Should not restart.";
+    let act = work(&checkout, brief);
+    approve_chat_assignments(&conductor, std::slice::from_ref(&act), cx);
+    let result: Value = serde_json::from_str(&turn(&conductor, &act_prompt(&act), cx)).unwrap();
+    let id = result["worker"].as_str().unwrap().to_owned();
+    let find_worker = |cx: &App| {
+        all(cx).find(|s| {
+            let s = s.read(cx);
+            s.id.as_deref() == Some(id.as_str()) && s.retry_at.is_some()
+        })
+    };
+    wait_until(cx, |cx| find_worker(cx).is_some());
+    let worker = cx.read(find_worker).unwrap();
+
+    worker.update(cx, |s, cx| {
+        s.on(
+            Event::Exited(Exit {
+                code: Some(3),
+                stderr: String::new(),
+            }),
+            cx,
+        )
+    });
+    assert!(worker.read_with(cx, |s, _| s.restart_at.is_some() && s.retry_at.is_none()));
+    cx.update(|cx| inbox::stop(cx, &conductor));
+    assert!(!worker.read_with(cx, |s, _| s.busy()));
+    wait_until(cx, |cx| report(&conductor, cx).is_some());
+    cx.read(|cx| {
+        let owner = conductor.read(cx).id.as_ref().unwrap();
+        let message = inbox::Messages::get(cx)
+            .inbox(owner)
+            .iter()
+            .find(|m| m.report && m.from == id)
+            .expect("worker stop report");
+        assert_eq!(
+            message.worker.as_ref().map(|w| w.outcome),
+            Some(detached_core::inbox::WorkerOutcome::Cancelled)
+        );
+    });
+}
+
+#[gpui::test]
+fn a_worker_that_crashes_during_transient_retry_restarts_and_wakes_the_conductor(
+    cx: &mut TestAppContext,
+) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (conductor, checkout) = conductor(&f, cx);
+    let brief = "fake: first once api-error 529 API Error: Overloaded\n\
+                 fake-resume: say Worker recovered after crash.";
+    let act = work(&checkout, brief);
+    approve_chat_assignments(&conductor, std::slice::from_ref(&act), cx);
+    let prompt = format!(
+        "fake: {}\nfake-wake: query {{ inbox {{ text }} }}",
+        act_prompt(&act)
+    );
+    let result: Value = serde_json::from_str(&turn(&conductor, &prompt, cx)).unwrap();
+    let id = result["worker"].as_str().unwrap().to_owned();
+    let find_worker = |cx: &App| {
+        all(cx).find(|s| {
+            let s = s.read(cx);
+            s.id.as_deref() == Some(id.as_str()) && s.retry_at.is_some()
+        })
+    };
+    wait_until(cx, |cx| find_worker(cx).is_some());
+    let worker = cx.read(find_worker).unwrap();
+
+    worker.update(cx, |s, cx| {
+        s.on(
+            Event::Exited(Exit {
+                code: Some(3),
+                stderr: String::new(),
+            }),
+            cx,
+        )
+    });
+    cx.executor().advance_clock(Duration::from_secs(5));
+    wait_until(cx, |cx| {
+        let owner = conductor.read(cx).id.as_ref().unwrap();
+        inbox::Messages::get(cx)
+            .inbox(owner)
+            .iter()
+            .any(|m| m.report && m.from == id && m.read)
+    });
+    cx.read(|cx| {
+        let owner = conductor.read(cx).id.as_ref().unwrap();
+        let message = inbox::Messages::get(cx)
+            .inbox(owner)
+            .iter()
+            .find(|m| m.report && m.from == id)
+            .unwrap();
+        assert_eq!(
+            message.worker.as_ref().map(|w| w.outcome),
+            Some(detached_core::inbox::WorkerOutcome::Completed)
+        );
+        assert!(
+            message.text.contains("\nWorker recovered after crash.\n"),
+            "{}",
+            message.text
+        );
+        assert!(conductor.read(cx).items.contains(&Item::Woken));
+    });
+}
+
+#[gpui::test]
+fn a_worker_transient_api_error_retries_instead_of_waiting_for_a_full_quota_window(
+    cx: &mut TestAppContext,
+) {
+    let f = boot_fake(cx, Fake::Claude);
+    let future = (council_record::now().max(0) as u64) + 4 * 3_600_000;
+    detached_core::limits::record(
+        &f.core,
+        f.provider.id,
+        None,
+        &[detached_core::backend::Limit {
+            name: "Session".into(),
+            used: 100.,
+            read_at: council_record::now().max(0) as u64,
+            resets: Some(future),
+        }],
+    )
+    .unwrap();
+    let (conductor, checkout) = conductor(&f, cx);
+    let brief = "fake: first once api-error 529 API Error: Overloaded\n\
+                 fake-resume: say Retried quickly.";
+    let act = work(&checkout, brief);
+    approve_chat_assignments(&conductor, std::slice::from_ref(&act), cx);
+    let prompt = format!(
+        "fake: {}\nfake-wake: query {{ inbox {{ text }} }}",
+        act_prompt(&act)
+    );
+    let result: Value = serde_json::from_str(&turn(&conductor, &prompt, cx)).unwrap();
+    let id = result["worker"].as_str().unwrap().to_owned();
+    wait_until(cx, |cx| {
+        all(cx).any(|s| {
+            let s = s.read(cx);
+            s.id.as_deref() == Some(&*id) && s.retry_at.is_some()
+        })
+    });
+    cx.read(|cx| {
+        let worker = all(cx)
+            .find(|s| s.read(cx).id.as_deref() == Some(&*id))
+            .unwrap();
+        assert!(worker.read(cx).resume_at.is_none());
+    });
+    cx.executor().advance_clock(Duration::from_secs(30));
+    wait_until(cx, |cx| {
+        let owner = conductor.read(cx).id.as_ref().unwrap();
+        inbox::Messages::get(cx)
+            .inbox(owner)
+            .iter()
+            .any(|m| m.report && m.from == id && m.read)
+    });
+}
+
+#[gpui::test]
+fn a_reopened_chat_appears_once_in_the_session_list(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    send(&chat, "say first", cx);
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Done);
+    let id = current(&chat, cx).read_with(cx, |s, _| s.id.clone().unwrap());
+
+    send(&chat, "die", cx);
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Failed);
+    chat.update(cx, |c, cx| c.restart(cx));
+    wait_until(cx, |cx| {
+        let c = chat.read(cx);
+        c.sessions.len() == 2 && c.current().is_some_and(|s| s.read(cx).state == State::Idle)
+    });
+
+    let query = |cx: &mut TestAppContext| {
+        let task =
+            cx.update(|cx| crate::host::query(cx, &Identity::owner(), "{ sessions { id state } }"));
+        cx.executor().allow_parking();
+        cx.foreground_executor().block_test(task).unwrap()
+    };
+    let rows = query(cx);
+    let matching: Vec<&Value> = rows["data"]["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["id"].as_str() == Some(id.as_str()))
+        .collect();
+    assert_eq!(matching.len(), 1, "{rows}");
+    assert_eq!(matching[0]["state"], "IDLE");
+
+    // Direct resume without take_over also drops the ended duplicate once opened.
+    let first = open(&f, Kind::Chat, cx);
+    let direct_id = first.read_with(cx, |s, _| s.id.clone().unwrap());
+    first.update(cx, |s, cx| s.end(cx));
+    let second = open_spec(f.spec(Kind::Chat), Some(direct_id.clone()), cx);
+    wait_until(cx, |cx| second.read(cx).state == State::Idle);
+    let rows = query(cx);
+    let matching: Vec<&Value> = rows["data"]["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["id"].as_str() == Some(direct_id.as_str()))
+        .collect();
+    assert_eq!(matching.len(), 1, "{rows}");
+    assert_eq!(matching[0]["state"], "IDLE");
+    drop(first);
+    drop(second);
+}
