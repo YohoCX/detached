@@ -1,26 +1,34 @@
 # Linear plugin
 
-Example Detached v2 `[tracker]` plugin connecting Detached's native Issues list, Kanban board,
+Detached v2 `[tracker]` plugin connecting Detached's native Issues list, Kanban board,
 branch/commit/MR chips, MR-open transition offer, and agent `tracker*` tools to
-[Linear](https://linear.app/) over Linear's GraphQL API using Python's standard library only.
+[Linear](https://linear.app/) over Linear's GraphQL API using the static Rust binary
+`detached-linear` (no Python required).
 
 ## Configuration
 
-`linear_tracker.py` reads these variables from your login shell environment (Detached currently
-injects `[[secrets]]` into `[mcp]` and `[docs]` daemons only):
+`detached-linear` reads these variables from your login shell environment:
 
 - `LINEAR_API_KEY` (required) — Personal API key from Linear (**Settings › Account › Security & Access**).
 - `LINEAR_API_URL` (optional, default `https://api.linear.app/graphql`) — GraphQL endpoint.
 - `LINEAR_DEFAULT_QUERY` (optional, default `assignee:me state:open`) — Default search filter.
 
-## Prerequisites
-
-- `python3` on `PATH` (stdlib only, no extra packages).
-
 ## Install
 
+### From the catalog (recommended)
+
 1. Export `LINEAR_API_KEY="lin_api_..."` in your login shell profile.
-2. In Detached, open **Settings › Plugins**, click **Add a plugin…**, and choose this folder
-   (`docs/plugins/linear`).
-3. Review the command (`python3 {plugin_dir}/linear_tracker.py`) and click **Allow**.
+2. In Detached, open **Settings › Plugins** and install **Linear** from the catalog (Detached
+   downloads and SHA-256 verifies the prebuilt `detached-linear` binary for your platform).
+3. Review the plugin and click **Allow**.
 4. Open **Issues** and select **Linear** in the tracker source picker.
+
+### From this folder (development)
+
+The committed `plugin.toml` invokes `detached-linear` on `PATH`:
+
+```sh
+cargo install --path crates/plugins-native --bin detached-linear
+```
+
+Then in **Settings › Plugins**, click **Add a plugin…** and choose `docs/plugins/linear`.

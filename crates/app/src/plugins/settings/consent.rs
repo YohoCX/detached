@@ -1,23 +1,22 @@
 use detached_core::plugins::{Plugin, Scope, Secret};
 
 pub(super) fn prompt(plugin: &Plugin, local: bool) -> (String, String) {
-    let mut commands = plugin
+    let mut commands: Vec<String> = plugin
         .manifest
         .commands()
         .map(|c| format!("{c:?}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    if let Some(mcp) = &plugin.manifest.mcp {
-        if local {
-            if let Some(bin) = detached_core::plugins::catalog::select_binary(&mcp.binary) {
-                commands.push_str(&format!("\nBinary: {}", bin.url));
-            }
-        } else {
-            for (target, bin) in &mcp.binary {
-                commands.push_str(&format!("\nBinary ({target}): {}", bin.url));
-            }
+        .collect();
+    let binaries = plugin.manifest.binaries();
+    if local {
+        if let Some(bin) = detached_core::plugins::catalog::select_binary(binaries) {
+            commands.push(format!("Binary: {}", bin.url));
+        }
+    } else {
+        for (target, bin) in binaries {
+            commands.push(format!("Binary ({target}): {}", bin.url));
         }
     }
+    let commands = commands.join("\n");
     let title = if commands.is_empty() {
         format!("Allow {}'s skills and playbooks?", plugin.manifest.name)
     } else {

@@ -1684,6 +1684,33 @@ size = 12
         ),
     )
     .unwrap();
+    let hook_source = sb.path("bin-hook");
+    fs::create_dir(&hook_source).unwrap();
+    fs::write(
+        hook_source.join("plugin.toml"),
+        format!(
+            r#"detached = 2
+id = "bin-hook"
+name = "Bin Hook"
+
+[[hooks]]
+id = "ci"
+on = ["pipeline.failed"]
+run = ["{{binary}}"]
+
+[binary.linux-x86_64]
+url = "https://example.test/linux-hook"
+sha256 = "{sha}"
+size = 12
+
+[binary.macos-aarch64]
+url = "https://example.test/macos-hook"
+sha256 = "{sha}"
+size = 12
+"#
+        ),
+    )
+    .unwrap();
     let Sandbox { dir: _dir, state } = sb;
     host.update(|cx| {
         kernel::init(Arc::new(state), cx);
@@ -1713,6 +1740,71 @@ size = 12
     assert!(
         detail.contains("Binary (linux-x86_64): https://example.test/linux-bin")
             && detail.contains("Binary (macos-aarch64): https://example.test/macos-bin"),
+        "{detail}"
+    );
+    app.simulate_prompt_answer("Cancel");
+    wait_until(app, |cx| {
+        cx.find("plugins.add.global")
+            .is_some_and(|b| b.disabled().is_none())
+    });
+
+    app.click("plugins.add.global");
+    wait_until(app, |cx| cx.find("plugins.hostPath").is_some());
+    app.click("plugins.hostPath");
+    app.press("secondary-a");
+    app.press("backspace");
+    app.input(hook_source.to_str().unwrap());
+    app.click("plugins.useHostPath");
+    wait_until(app, |_| cx.has_pending_prompt());
+    let (_, hook_detail) = cx.pending_prompt().unwrap();
+    assert!(
+        hook_detail.contains("Binary (linux-x86_64): https://example.test/linux-hook")
+            && hook_detail.contains("Binary (macos-aarch64): https://example.test/macos-hook"),
+        "{hook_detail}"
+    );
+    app.simulate_prompt_answer("Cancel");
+}
+
+#[gpui_kit::test]
+fn local_review_lists_top_level_binary_url(cx: &mut TestAppContext) {
+    let sha = "a".repeat(64);
+    let target = detached_core::adapters::target();
+    let mut app = open_app_with(cx, |sb| {
+        repo(sb, "api");
+        let local_hook = sb.path("local-bin-hook");
+        fs::create_dir(&local_hook).unwrap();
+        fs::write(
+            local_hook.join("plugin.toml"),
+            format!(
+                r#"detached = 2
+id = "local-bin-hook"
+name = "Local Bin Hook"
+
+[[hooks]]
+id = "ci"
+on = ["pipeline.failed"]
+run = ["{{binary}}"]
+
+[binary.{target}]
+url = "https://example.test/local-hook"
+sha256 = "{sha}"
+size = 12
+"#
+            ),
+        )
+        .unwrap();
+    });
+
+    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
+    wait_until(&mut app, |cx| cx.find("plugins.add.global").is_some());
+    let local_hook = app.sb.path("local-bin-hook");
+    app.click("plugins.add.global");
+    wait_until(&mut app, |_| cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(move |_| Some(vec![local_hook]));
+    wait_until(&mut app, |_| cx.has_pending_prompt());
+    let (_, detail) = cx.pending_prompt().unwrap();
+    assert!(
+        detail.contains("Binary: https://example.test/local-hook"),
         "{detail}"
     );
     app.simulate_prompt_answer("Cancel");

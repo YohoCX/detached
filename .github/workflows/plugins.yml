@@ -1,26 +1,90 @@
-# Signed plugins catalog.
-# - Packages every plugin folder under docs/plugins/* into <id>-<version>.tar.gz and generates
-#   its catalog entry.
-# - sign, in the `plugins` environment, merges entries into plugins/plugins.json, signs with
-#   PLUGINS_SIGNING_KEY, uploads archives to the rolling `plugins` release when changed, verifies
-#   serial and archive size/sha256, commits plugins.json + plugins.json.minisig to main and
-#   publishes both.
+# Signed plugins catalog and native plugin binaries.
+# - build compiles crates/plugins-native for macOS (arm64/x64), Linux (x64 musl) and Windows (x64).
+# - package writes [binary.<target>] tables into packaged native plugin.toml files and builds
+#   <id>-<version>.tar.gz archives plus catalog entries.
+# - sign, in the `plugins` environment, uploads any missing <bin>-<version>-<target>[.exe] binaries
+#   and changed archives to the rolling `plugins` release, signs plugins/plugins.json with
+#   PLUGINS_SIGNING_KEY, verifies serial and asset hashes, and publishes to main.
 # Neither release is marked latest: the app's updater reads the latest release.
 name: Plugins
 
 on:
   push:
     branches: [main]
-    paths: [docs/plugins/**, plugins/plugins.json, plugins/plugins.json.minisig]
+    paths:
+      - crates/plugins-native/**
+      - docs/plugins/**
+      - plugins/plugins.json
+      - plugins/plugins.json.minisig
     tags: ['plugins-*']
   workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  CARGO_INCREMENTAL: 0
+
 jobs:
-  package:
+  build:
     if: ${{ !github.event.repository.fork }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, target: macos-aarch64, rust_target: aarch64-apple-darwin, ext: '' }
+          - { os: macos-latest, target: macos-x86_64, rust_target: x86_64-apple-darwin, ext: '' }
+          - { os: ubuntu-22.04, target: linux-x86_64, rust_target: x86_64-unknown-linux-musl, ext: '' }
+          - { os: windows-latest, target: windows-x86_64, rust_target: x86_64-pc-windows-msvc, ext: '.exe' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: On main
+        run: |
+          git fetch -q origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$GITHUB_SHA is not on main."; exit 1; }
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install --no-self-update
+          rustup target add ${{ matrix.rust_target }}
+      - name: Linux musl toolchain
+        if: matrix.target == 'linux-x86_64'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq musl-tools
+          echo "CC_x86_64_unknown_linux_musl=musl-gcc" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: plugins-native-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build native plugin binaries
+        run: |
+          cargo build --release --locked -p detached-plugins-native --target ${{ matrix.rust_target }}
+          mkdir -p bins
+          for pair in outline:detached-outline linear:detached-linear slack-ci:detached-slack-ci; do
+            id=${pair%%:*}
+            bin=${pair#*:}
+            version=$(sed -n 's/^version *= *"\(.*\)"$/\1/p' "docs/plugins/$id/plugin.toml" | tr -d '\r')
+            [ -n "$version" ] || { echo "::error::No version in docs/plugins/$id/plugin.toml"; exit 1; }
+            cp "target/${{ matrix.rust_target }}/release/${bin}${{ matrix.ext }}" \
+              "bins/${bin}-${version}-${{ matrix.target }}${{ matrix.ext }}"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plugin-bins-${{ matrix.target }}
+          path: bins/
+          if-no-files-found: error
+
+  package:
+    needs: build
+    if: ${{ !cancelled() && !github.event.repository.fork && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -37,9 +101,14 @@ jobs:
         run: |
           git fetch -q origin main
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$GITHUB_SHA is not on main."; exit 1; }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: plugin-bins-*
+          path: bins
+          merge-multiple: true
       - name: Package plugins
         run: |
-          mkdir -p out
+          mkdir -p out/bins stage
           : > out/entries.json
           base="https://github.com/$GITHUB_REPOSITORY/releases/download/plugins"
           app=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
@@ -60,8 +129,63 @@ jobs:
           )
             id=$(jq -r .id <<< "$meta")
             version=$(jq -r .version <<< "$meta")
+            staged="stage/$id"
+            rm -rf "$staged"
+            cp -a "$dir" "$staged"
+            bin=""
+            case "$id" in
+              outline) bin="detached-outline" ;;
+              linear) bin="detached-linear" ;;
+              slack-ci) bin="detached-slack-ci" ;;
+            esac
+            if [ -n "$bin" ]; then
+              targets_json='{}'
+              for spec in linux-x86_64: macos-aarch64: macos-x86_64: windows-x86_64:.exe; do
+                target=${spec%%:*}
+                ext=${spec#*:}
+                asset="${bin}-${version}-${target}${ext}"
+                url="$base/$asset"
+                if curl -fsSL -o "$RUNNER_TEMP/$asset" "$url" 2>/dev/null; then
+                  src="$RUNNER_TEMP/$asset"
+                else
+                  src="bins/$asset"
+                  [ -f "$src" ] || { echo "::error::Missing built binary $src"; exit 1; }
+                  cp "$src" "out/bins/$asset"
+                fi
+                bsize=$(wc -c < "$src")
+                bsha=$(sha256sum "$src" | cut -d' ' -f1)
+                targets_json=$(jq --arg t "$target" --arg url "$url" --arg sha "$bsha" --argjson size "$bsize" \
+                  '. + {($t): {url: $url, sha256: $sha, size: $size}}' <<< "$targets_json")
+              done
+              python3 - "$staged/plugin.toml" "$bin" "$targets_json" <<'PY'
+          import json, re, sys, tomllib
+          path, bin_name, targets = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
+          with open(path, "r", encoding="utf-8") as f:
+              text = f.read()
+          replaced, count = re.subn(
+              rf'(\brun\s*=\s*\[\s*)"{re.escape(bin_name)}"',
+              r'\1"{binary}"',
+              text,
+          )
+          if count == 0:
+              raise SystemExit(f"{path}: expected run = [\"{bin_name}\", ...]")
+          lines = [replaced.rstrip(), ""]
+          for target in sorted(targets):
+              info = targets[target]
+              lines.append(f"[binary.{target}]")
+              lines.append(f'url = {json.dumps(info["url"])}')
+              lines.append(f'sha256 = {json.dumps(info["sha256"])}')
+              lines.append(f'size = {info["size"]}')
+              lines.append("")
+          out_text = "\n".join(lines)
+          parsed = tomllib.loads(out_text)
+          assert sorted(parsed.get("binary", {}).keys()) == sorted(targets.keys())
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(out_text)
+          PY
+            fi
             file="$id-$version.tar.gz"
-            tar -C "$dir" --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner \
+            tar -C "$staged" --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner \
               -cf - . | gzip -n > "out/$file"
             size=$(wc -c < "out/$file")
             sha=$(sha256sum "out/$file" | cut -d' ' -f1)
@@ -120,14 +244,22 @@ jobs:
           echo | DETACHED_PLUGINS_KEY_DIR=$dir sh scripts/plugins-sign.sh
           rm -r "$dir"
           echo "changed=1" >> "$GITHUB_ENV"
-      - name: Upload archives
+      - name: Upload assets
         run: |
-          if [ "${changed:-}" != 1 ] && gh release view plugins > /dev/null 2>&1; then
+          shopt -s nullglob
+          bins=("$RUNNER_TEMP"/out/bins/*)
+          if [ "${changed:-}" != 1 ] && [ ${#bins[@]} -eq 0 ] && gh release view plugins > /dev/null 2>&1; then
             exit 0
           fi
           gh release view plugins > /dev/null 2>&1 || gh release create plugins --prerelease --latest=false \
-            --title "Plugins catalog" --notes "The signed plugins.json and archives that Detached reads."
-          shopt -s nullglob
+            --title "Plugins catalog" --notes "The signed plugins.json, archives, and native binaries that Detached reads."
+          existing=$(gh release view plugins --json assets -q '.assets[].name')
+          for f in "${bins[@]}"; do
+            name=$(basename "$f")
+            if ! grep -Fqx "$name" <<< "$existing"; then
+              gh release upload plugins "$f"
+            fi
+          done
           archives=("$RUNNER_TEMP"/out/*.tar.gz)
           if [ ${#archives[@]} -gt 0 ]; then
             gh release upload plugins "${archives[@]}" --clobber
@@ -146,6 +278,20 @@ jobs:
               curl -fsSL -o "$RUNNER_TEMP/a" "$u"
               [ "$(wc -c < "$RUNNER_TEMP/a")" = "$size" ] && [ "$(sha256sum "$RUNNER_TEMP/a" | cut -d' ' -f1)" = "$sha" ] \
                 || { echo "::error::$u does not match its size or sha256."; exit 1; }
+              tar -xOzf "$RUNNER_TEMP/a" ./plugin.toml > "$RUNNER_TEMP/p.toml" 2>/dev/null \
+                || tar -xOzf "$RUNNER_TEMP/a" plugin.toml > "$RUNNER_TEMP/p.toml"
+              python3 - "$RUNNER_TEMP/p.toml" > "$RUNNER_TEMP/bins.txt" <<'PY'
+          import sys, tomllib
+          with open(sys.argv[1], "rb") as f:
+              m = tomllib.load(f)
+          for info in m.get("binary", {}).values():
+              print(info["url"], info["size"], info["sha256"])
+          PY
+              while read -r bu bsize bsha; do
+                curl -fsSL -o "$RUNNER_TEMP/b" "$bu"
+                [ "$(wc -c < "$RUNNER_TEMP/b")" = "$bsize" ] && [ "$(sha256sum "$RUNNER_TEMP/b" | cut -d' ' -f1)" = "$bsha" ] \
+                  || { echo "::error::$bu does not match its size or sha256."; exit 1; }
+              done < "$RUNNER_TEMP/bins.txt"
             done
       - name: Publish
         run: |

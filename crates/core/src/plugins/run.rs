@@ -270,15 +270,7 @@ fn with_spec_inner<T>(
         let none = || other(format!("{} has no such command", m.name));
         let tab = |id| m.tabs.iter().find(|tab| tab.id == id).ok_or_else(none);
         let plugin_dir = dir.to_string_lossy();
-        let uses_mcp_run = matches!(cmd, Cmd::Mcp)
-            || (matches!(cmd, Cmd::Docs) && m.docs.as_ref().is_some_and(|d| d.run.is_none()));
-        let mcp_binary = if uses_mcp_run {
-            m.mcp
-                .as_ref()
-                .and_then(|mcp| catalog::select_binary(&mcp.binary).cloned())
-        } else {
-            None
-        };
+        let selected_binary = catalog::select_binary(m.binaries()).cloned();
         let argv = match cmd {
             Cmd::Source(t) => tab(t)?.source.clone(),
             Cmd::Tui(t) => tab(t)?.tui.clone(),
@@ -354,10 +346,10 @@ fn with_spec_inner<T>(
                 .collect(),
         };
         let cwd = if daemon { dir.clone() } else { cwd.into() };
-        if uses_mcp_run && argv[0] == "{binary}" {
-            let binary = mcp_binary.ok_or_else(|| {
+        if argv[0] == "{binary}" {
+            let binary = selected_binary.ok_or_else(|| {
                 other(format!(
-                    "{} has no MCP binary for {}",
+                    "{} has no binary for {}",
                     m.name,
                     crate::update::platform()
                 ))
@@ -523,7 +515,7 @@ pub fn execute_hook(
     timeout: Duration,
     cancel: &Cancel,
 ) -> Result<Output> {
-    let process = with_spec(state, p, Cmd::Hook(hook), cwd, |spec| {
+    let process = with_spec_inner(state, p, Cmd::Hook(hook), cwd, cancel, None, |spec, _| {
         if cancel.load(Ordering::SeqCst) {
             return Err(Error::Cancelled);
         }

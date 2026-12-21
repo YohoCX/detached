@@ -23,8 +23,9 @@ my-plugin/
 - **Scopes**: Global installs live in `config/plugins/<id>`, workspace installs in
   `data/workspaces/<ws>/plugins/<id>` and shadow global installs of the same `id`.
 - **Programs & placeholders**: `argv[0]` is a bare program name resolved on absolute `PATH`
-  entries, a relative file inside the plugin folder (`.exe` on Windows), or `"{binary}"` in
-  `[mcp] run` when `[mcp.binary.<target>]` is defined. `{plugin_dir}` expands in `argv[1..]`.
+  entries, a relative file inside the plugin folder (`.exe` on Windows), or `"{binary}"` in any
+  command when `[binary.<target>]` (or legacy `[mcp.binary.<target>]`) is defined. `{plugin_dir}`
+  expands in `argv[1..]`.
   Substituted placeholders at the start of an arg cannot begin with `-` (or `/` on Windows) unless
   preceded by a literal `--`.
 - **Environment**: Commands receive the login environment with all `DETACHED_*` variables stripped
@@ -74,6 +75,7 @@ folder layout and have no manifest keys.
 | `secrets` | `Secret[]` | `[]` | `[[secrets]]` encrypted credentials (`detached = 2`). |
 | `hooks` | `Hook[]` | `[]` | `[[hooks]]` lifecycle event hooks (`detached = 2`). |
 | `settings` | `Setting[]` | `[]` | `[[settings]]` editable options (`PLUGIN_OPT_<KEY>`). |
+| `binary.<target>` | table | `{}` | `[binary.<target>]` prebuilt binary per platform, referenced as `"{binary}"` in any command. |
 
 ### `[[tabs]]` and `[[tabs.actions]]`
 
@@ -137,27 +139,34 @@ Managed worktree provisioner (a repo's own accepted `worktree.toml` takes preced
 | `copies` | `string[]` | `[]` | Ignored files copied into the new worktree. `copies = [".env.local"]` |
 | `removes` | `string` | none | Cleanup description shown to the user. `removes = "Drops the worktree database."` |
 
-### `[mcp]` and `[mcp.binary.<target>]` (`detached = 2`)
+### `[binary.<target>]`
 
-Runs one lazy stdio MCP server per `(scope, id)` with `cwd = plugin_dir` and caches `tools/list` on
-disk by folder hash.
-
-| Key | Type | Default | Notes / example |
-| :--- | :--- | :--- | :--- |
-| `run` | `string[]` | *required* | Non-empty argv (`{plugin_dir}` in `run[1..]`). `uvx` must pin `pkg==x.y.z` (no `*`); `npx` must pin `pkg@x.y.z`. `run[0]` may be `"{binary}"` if `[mcp.binary.<target>]` is set. `run = ["uvx", "mcp-outline==1.11.0"]` |
-| `prefix` | `string` | plugin `id` | `[a-z0-9-]`, 1–16 chars. Exposed `<prefix>__<tool>` must be `<= 36` chars. `prefix = "ol"` |
-| `tools` | `string[]` | all tools | Allowlist of upstream tool names (each checked against the 36-char cap). `tools = ["search_documents", "read_document"]` |
-| `always_confirm` | `string[]` | `[]` | Tool names that prompt in every mode (overrides `readOnlyHint`). `always_confirm = ["delete_document"]` |
-| `exposure` | `"direct" \| "search"` | `"direct"` | `"direct"` uses the 12-tool direct budget before overflowing to `detached_tool`; `"search"` puts all tools behind `detached_tool`. Known bug: `detached-cli plugin check` currently rejects `mcp.exposure` as an unknown key (see [TECHDEBT.md](../TECHDEBT.md)). `exposure = "search"` |
-| `binary.<target>` | table | `{}` | Prebuilt binary per target (`macos-aarch64`, `macos-x86_64`, `linux-x86_64`, `linux-x86_64-gnu`, `windows-x86_64`), cached in `data/plugin-bins/<sha256>/`. |
-
-`[mcp.binary.<target>]`:
+Declares a prebuilt binary per platform (`macos-aarch64`, `macos-x86_64`, `linux-x86_64`,
+`linux-x86_64-gnu`, `windows-x86_64`), downloaded on first use into `data/plugin-bins/<sha256>/`
+and verified before every spawn. Makes `"{binary}"` valid as `argv[0]` of any command (`[mcp] run`,
+`[docs] run`, `[tracker] run`, `[[hooks]]`, `[[tabs]]`, `[[actions]]`, `[[schedules]]`,
+`[worktree]`). Legacy `[mcp.binary.<target>]` is still accepted for installed plugins as the same
+table; setting both `[binary.<target>]` and `[mcp.binary.<target>]` is an error.
 
 | Key | Type | Default | Notes / example |
 | :--- | :--- | :--- | :--- |
 | `url` | `string` | *required* | Non-empty download URL. `url = "https://example.com/tool-macos-aarch64"` |
 | `sha256` | `string` | *required* | 64-character hex SHA-256 verified on download and before every spawn. `sha256 = "0123...abcd"` |
 | `size` | `u64` | *required* | Exact byte size (`> 0`). `size = 1048576` |
+
+### `[mcp]` (`detached = 2`)
+
+Runs one lazy stdio MCP server per `(scope, id)` with `cwd = plugin_dir` and caches `tools/list` on
+disk by folder hash.
+
+| Key | Type | Default | Notes / example |
+| :--- | :--- | :--- | :--- |
+| `run` | `string[]` | *required* | Non-empty argv (`{plugin_dir}` in `run[1..]`). `uvx` must pin `pkg==x.y.z` (no `*`); `npx` must pin `pkg@x.y.z`. `run[0]` may be `"{binary}"` when `[binary.<target>]` (or legacy `[mcp.binary.<target>]`) is set. `run = ["{binary}"]` |
+| `prefix` | `string` | plugin `id` | `[a-z0-9-]`, 1–16 chars. Exposed `<prefix>__<tool>` must be `<= 36` chars. `prefix = "ol"` |
+| `tools` | `string[]` | all tools | Allowlist of upstream tool names (each checked against the 36-char cap). `tools = ["search_documents", "read_document"]` |
+| `always_confirm` | `string[]` | `[]` | Tool names that prompt in every mode (overrides `readOnlyHint`). `always_confirm = ["delete_document"]` |
+| `exposure` | `"direct" \| "search"` | `"direct"` | `"direct"` uses the 12-tool direct budget before overflowing to `detached_tool`; `"search"` puts all tools behind `detached_tool`. `exposure = "search"` |
+| `binary.<target>` | table | `{}` | Deprecated alias for top-level `[binary.<target>]` (cannot be combined with it). |
 
 ### `[docs]` (`detached = 2`)
 
@@ -344,7 +353,7 @@ removes  = "Tears down the worktree's dev resources."
 
 ## Example plugins in this repository
 
-- [outline/](outline/README.md) — `[mcp]` (`uvx mcp-outline==1.11.0`), `[docs]` (`docs_provider.py`), and `[[secrets]]`.
-- [linear/](linear/README.md) — `[tracker]` GraphQL provider for Linear (`linear_tracker.py`).
-- [slack-ci/](slack-ci/README.md) — `[[hooks]]` posting failed `main`/`release/*` pipelines to Slack (`notify.py`).
+- [outline/](outline/README.md) — single Rust binary (`detached-outline`) serving `[mcp]`, shared `[docs]`, and `[[secrets]]`.
+- [linear/](linear/README.md) — `[tracker]` GraphQL provider for Linear (`detached-linear`).
+- [slack-ci/](slack-ci/README.md) — `[[hooks]]` posting failed `main`/`release/*` pipelines to Slack (`detached-slack-ci`).
 - [team-conventions/](team-conventions/plugin.toml) — zero-process `skills/` and `playbooks/` bundle.

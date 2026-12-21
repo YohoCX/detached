@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 pub use runner::{HookRunReport, HookTestReport, TrackerSmokeReport};
 
 use super::mcp::{self, Server, ToolInfo};
-use super::{MAX, Manifest, bare, expand_plugin_dir, id, inside, manifest, other, program};
+use super::{MAX, Manifest, expand_plugin_dir, id, manifest, other, program};
 use crate::error::Result;
 use crate::proc;
 use crate::state::Cancel;
@@ -237,6 +237,7 @@ fn check_unknown_keys(table: &mut toml::Table, problems: &mut Vec<Problem>) {
         "secrets",
         "hooks",
         "settings",
+        "binary",
     ];
     const MCP: &[&str] = &[
         "run",
@@ -271,14 +272,20 @@ fn check_unknown_keys(table: &mut toml::Table, problems: &mut Vec<Problem>) {
     const SETTING: &[&str] = &["key", "title", "kind", "options", "default"];
 
     strip_unknown(table, "", ROOT, problems);
+    let check_bins = |bins: &mut toml::Table, prefix: &str, problems: &mut Vec<Problem>| {
+        for (target, item) in bins.iter_mut() {
+            if let toml::Value::Table(bin) = item {
+                strip_unknown(bin, &format!("{prefix}.{target}"), BINARY, problems);
+            }
+        }
+    };
+    if let Some(toml::Value::Table(bins)) = table.get_mut("binary") {
+        check_bins(bins, "binary", problems);
+    }
     if let Some(toml::Value::Table(mcp)) = table.get_mut("mcp") {
         strip_unknown(mcp, "mcp", MCP, problems);
         if let Some(toml::Value::Table(bins)) = mcp.get_mut("binary") {
-            for (target, item) in bins.iter_mut() {
-                if let toml::Value::Table(bin) = item {
-                    strip_unknown(bin, &format!("mcp.binary.{target}"), BINARY, problems);
-                }
-            }
+            check_bins(bins, "mcp.binary", problems);
         }
     }
     for (section, allowed) in [("worktree", WORKTREE), ("tracker", TRACKER), ("docs", DOCS)] {
@@ -351,114 +358,33 @@ fn push(problems: &mut Vec<Problem>, key: impl Into<String>, message: impl Into<
 }
 
 fn validate_manifest(m: &Manifest, files: &Files, links: &Links, problems: &mut Vec<Problem>) {
+    let has_binary = !m.binaries().is_empty();
     if let Err(e) = id(&m.id) {
         push(problems, "id", e.to_string());
     }
     if m.name.trim().is_empty() {
         push(problems, "name", "name cannot be empty");
     }
+    sections::validate_binaries(m, problems);
     if let Some(wt) = &m.worktree {
-        sections::validate_worktree(wt, files, links, problems);
+        sections::validate_worktree(wt, has_binary, files, links, problems);
     }
-    let tabs = sections::validate_tabs(&m.tabs, files, links, problems);
-    sections::validate_actions(&m.actions, &tabs, files, links, problems);
-    sections::validate_schedules(&m.schedules, files, links, problems);
+    let tabs = sections::validate_tabs(&m.tabs, has_binary, files, links, problems);
+    sections::validate_actions(&m.actions, &tabs, has_binary, files, links, problems);
+    sections::validate_schedules(&m.schedules, has_binary, files, links, problems);
     if let Some(tracker) = &m.tracker {
-        sections::validate_tracker(tracker, files, links, problems);
+        sections::validate_tracker(tracker, has_binary, files, links, problems);
     }
-    sections::validate_hooks(&m.hooks, files, links, problems);
+    sections::validate_hooks(&m.hooks, has_binary, files, links, problems);
     sections::validate_themes(&m.themes, files, links, problems);
     sections::validate_secrets(&m.secrets, problems);
     sections::validate_settings(&m.settings, problems);
-    sections::validate_mcp(m, files, links, problems);
-    sections::validate_docs(m, files, links, problems);
-}
-
-fn check_argv(
-    key: &str,
-    argv: &[String],
-    files: &Files,
-    links: &Links,
-    problems: &mut Vec<Problem>,
-) {
-    let Some(prog) = argv.first() else {
-        problems.push(Problem {
-            key: key.into(),
-            message: "A command is empty".into(),
-        });
-        return;
-    };
-    if prog.contains('{') {
-        problems.push(Problem {
-            key: format!("{key}[0]"),
-            message: format!("{prog}: a program cannot be a placeholder"),
-        });
-    } else if !bare(prog) {
-        match inside(prog) {
-            Ok(rel) => {
-                if cfg!(windows)
-                    && !rel
-                        .extension()
-                        .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
-                {
-                    problems.push(Problem {
-                        key: format!("{key}[0]"),
-                        message: format!("{prog}: on Windows a program in the folder is an .exe"),
-                    });
-                } else if !has_path(files, links, &rel) {
-                    problems.push(Problem {
-                        key: format!("{key}[0]"),
-                        message: format!("{prog} is not in the plugin's folder"),
-                    });
-                }
-            }
-            Err(e) => problems.push(Problem {
-                key: format!("{key}[0]"),
-                message: e.to_string(),
-            }),
-        }
-    }
-    check_argv_args(key, argv, files, links, problems);
-}
-
-fn check_argv_args(
-    key: &str,
-    argv: &[String],
-    files: &Files,
-    links: &Links,
-    problems: &mut Vec<Problem>,
-) {
-    for (idx, arg) in argv.iter().enumerate().skip(1) {
-        if let Some(rel_str) = plugin_dir_rel(arg) {
-            match inside(rel_str) {
-                Ok(rel) => {
-                    if !rel.as_os_str().is_empty() && !has_path_or_dir(files, links, &rel) {
-                        problems.push(Problem {
-                            key: format!("{key}[{idx}]"),
-                            message: format!("{rel_str} is not in the plugin's folder"),
-                        });
-                    }
-                }
-                Err(e) => problems.push(Problem {
-                    key: format!("{key}[{idx}]"),
-                    message: e.to_string(),
-                }),
-            }
-        }
-    }
-}
-
-fn plugin_dir_rel(arg: &str) -> Option<&str> {
-    let (_, after) = arg.split_once("{plugin_dir}")?;
-    after.strip_prefix(['/', '\\'])
+    sections::validate_mcp(m, has_binary, files, links, problems);
+    sections::validate_docs(m, has_binary, files, links, problems);
 }
 
 fn has_path(files: &Files, links: &Links, rel: &Path) -> bool {
     files.contains_key(rel) || links.contains_key(rel)
-}
-
-fn has_path_or_dir(files: &Files, links: &Links, rel: &Path) -> bool {
-    has_path(files, links, rel) || files.keys().chain(links.keys()).any(|p| p.starts_with(rel))
 }
 
 fn check_skills(canon: &Path, files: &Files, links: &Links, problems: &mut Vec<Problem>) {
@@ -1045,6 +971,55 @@ mod tests {
             long_problems.iter().any(|p| p.key == "mcp.prefix"),
             "expected mcp.prefix problem in {long_problems:?}"
         );
+    }
+
+    #[test]
+    fn check_validates_top_level_binaries_and_binary_placeholder() {
+        let sha = "a".repeat(64);
+        let good = tempfile::tempdir().unwrap();
+        put(
+            &good.path().join("plugin.toml"),
+            &format!(
+                "detached = 2\nid = \"native-hook\"\nname = \"Native Hook\"\n\
+                 [[hooks]]\nid = \"ci\"\non = [\"pipeline.failed\"]\nrun = [\"{{binary}}\"]\n\
+                 [binary.linux-x86_64]\nurl = \"https://example.test/bin\"\nsha256 = \"{sha}\"\nsize = 12\n"
+            ),
+        );
+        assert!(check(good.path()).is_empty(), "{:?}", check(good.path()));
+
+        let missing = tempfile::tempdir().unwrap();
+        put(
+            &missing.path().join("plugin.toml"),
+            "detached = 2\nid = \"no-bin\"\nname = \"No Bin\"\n\
+             [[hooks]]\nid = \"ci\"\non = [\"pipeline.failed\"]\nrun = [\"{binary}\"]\n",
+        );
+        let mp = check(missing.path());
+        assert!(
+            mp.iter().any(|p| p.key == "hooks[0].run[0]"),
+            "expected hooks[0].run[0] in {mp:?}"
+        );
+
+        let bad = tempfile::tempdir().unwrap();
+        put(
+            &bad.path().join("plugin.toml"),
+            &format!(
+                "detached = 2\nid = \"bad-bin\"\nname = \"Bad Bin\"\n\
+                 [mcp]\nrun = [\"{{binary}}\"]\n\
+                 [mcp.binary.linux-x86_64]\nurl = \"https://example.test/mcp\"\nsha256 = \"{sha}\"\nsize = 10\n\
+                 [binary.linux-x86_64]\nurl = \"\"\nsha256 = \"short\"\nsize = 0\nextra = true\n"
+            ),
+        );
+        let bp = check(bad.path());
+        let keys: Vec<&str> = bp.iter().map(|p| p.key.as_str()).collect();
+        for expected in [
+            "binary",
+            "binary.linux-x86_64.url",
+            "binary.linux-x86_64.size",
+            "binary.linux-x86_64.sha256",
+            "binary.linux-x86_64.extra",
+        ] {
+            assert!(keys.contains(&expected), "missing key {expected} in {bp:?}");
+        }
     }
 
     #[test]

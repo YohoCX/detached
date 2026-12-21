@@ -138,6 +138,7 @@ fn a_manifest_parses_whole_and_a_bad_one_is_refused_with_why() {
         secrets: vec![],
         hooks: vec![],
         settings: vec![],
+        binary: BTreeMap::new(),
         themes: vec!["themes/dusk.json".into()],
         actions: vec![],
         schedules: vec![],
@@ -877,13 +878,10 @@ fn mcp_and_secrets_manifest_rules_and_outline_example_parse() {
             .iter()
             .any(|t| t.contains("delete") || t.contains("create"))
     );
-    assert_eq!(m.commands().count(), 2);
-    assert!(
-        m.docs
-            .as_ref()
-            .and_then(|d| d.run.as_ref())
-            .is_some_and(|r| r == &["python3", "{plugin_dir}/docs_provider.py"])
-    );
+    assert_eq!(m.commands().count(), 1);
+    assert_eq!(mcp.run, ["detached-outline"]);
+    assert!(m.docs.is_some());
+    assert!(m.docs_shares_mcp());
     assert_eq!(m.secrets.len(), 2);
     assert_eq!(m.secrets[0].name, "OUTLINE_API_KEY");
     assert!(m.secrets[0].required);
@@ -1552,20 +1550,33 @@ source = ["pg-dev", "args", "updated"]
 }
 
 #[test]
-fn mcp_binary_manifest_validation() {
+fn binary_manifest_validation_and_mcp_binary_compat() {
     let base = "detached = 2\nid = \"bin-demo\"\nname = \"Bin\"\n";
     let sha = "a".repeat(64);
+    let top_bin =
+        format!("[binary.linux-x86_64]\nurl = \"https://x/b\"\nsha256 = \"{sha}\"\nsize = 42\n");
+    let mcp_bin = format!(
+        "[mcp.binary.linux-x86_64]\nurl = \"https://x/b\"\nsha256 = \"{sha}\"\nsize = 42\n"
+    );
+
     assert!(
         err(parse(
             &format!("{base}[mcp]\nrun = [\"{{binary}}\"]\n"),
             &[]
         ))
-        .contains("[mcp.binary.<target>]")
+        .contains("[binary.<target>]")
+    );
+    assert!(
+        err(parse(
+            &format!("{base}[tracker]\nrun = [\"{{binary}}\"]\n"),
+            &[]
+        ))
+        .contains("[binary.<target>]")
     );
     assert!(
         err(parse(
             &format!(
-                "{base}[mcp]\nrun = [\"{{binary}}\"]\n[mcp.binary.linux-x86_64]\nurl = \"https://x/b\"\nsha256 = \"short\"\nsize = 10\n"
+                "{base}[tracker]\nrun = [\"{{binary}}\"]\n[binary.linux-x86_64]\nurl = \"https://x/b\"\nsha256 = \"short\"\nsize = 10\n"
             ),
             &[],
         ))
@@ -1574,7 +1585,7 @@ fn mcp_binary_manifest_validation() {
     assert!(
         err(parse(
             &format!(
-                "{base}[mcp]\nrun = [\"{{binary}}\"]\n[mcp.binary.linux-x86_64]\nurl = \"https://x/b\"\nsha256 = \"{sha}\"\nsize = 0\n"
+                "{base}[tracker]\nrun = [\"{{binary}}\"]\n[binary.linux-x86_64]\nurl = \"https://x/b\"\nsha256 = \"{sha}\"\nsize = 0\n"
             ),
             &[],
         ))
@@ -1583,20 +1594,121 @@ fn mcp_binary_manifest_validation() {
     assert!(
         err(parse(
             &format!(
-                "{base}[[tabs]]\nid = \"t\"\ntitle = \"T\"\nsource = [\"{{binary}}\"]\n[mcp]\nrun = [\"{{binary}}\"]\n[mcp.binary.linux-x86_64]\nurl = \"https://x/b\"\nsha256 = \"{sha}\"\nsize = 42\n"
+                "{base}[[tabs]]\nid = \"t\"\ntitle = \"T\"\nsource = [\"{{other}}\"]\n{top_bin}"
             ),
             &[],
         ))
         .contains("cannot be a placeholder")
     );
-    assert!(
-        parse(
-            &format!(
-                "{base}[mcp]\nrun = [\"{{binary}}\", \"--flag\"]\n[mcp.binary.linux-x86_64]\nurl = \"https://x/b\"\nsha256 = \"{sha}\"\nsize = 42\n"
-            ),
-            &[],
+
+    // Top-level [binary.<target>] works across commands.
+    let all = parse(
+        &format!(
+            "{base}\
+             [mcp]\nrun = [\"{{binary}}\", \"--mcp\"]\n\
+             [docs]\nrun = [\"{{binary}}\", \"--docs\"]\n\
+             [tracker]\nrun = [\"{{binary}}\"]\n\
+             [[hooks]]\nid = \"h\"\non = [\"pipeline.failed\"]\nrun = [\"{{binary}}\"]\n\
+             [[tabs]]\nid = \"t\"\ntitle = \"T\"\nsource = [\"{{binary}}\"]\n\
+             [[actions]]\nid = \"a\"\ntitle = \"A\"\nrun = [\"{{binary}}\"]\n\
+             [[schedules]]\nid = \"s\"\nevery_secs = 60\nrun = [\"{{binary}}\"]\n\
+             {top_bin}"
+        ),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(all.binaries().len(), 1);
+
+    // Legacy [mcp.binary.<target>] is still accepted.
+    let legacy = parse(
+        &format!("{base}[mcp]\nrun = [\"{{binary}}\", \"--flag\"]\n{mcp_bin}"),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(legacy.binaries().len(), 1);
+
+    // Setting both [binary.<target>] and [mcp.binary.<target>] is rejected.
+    let both = err(parse(
+        &format!("{base}[mcp]\nrun = [\"{{binary}}\"]\n{mcp_bin}{top_bin}"),
+        &[],
+    ));
+    assert!(both.contains("not both"), "{both}");
+}
+
+#[test]
+fn top_level_binary_runs_tracker_and_hook_commands_and_survives_prune() {
+    let sb = sandbox();
+    let f = catalog::testutil::Fixture::new();
+    let platform = crate::update::platform();
+
+    let tracker_bytes = fs::read(crate::testutil::fake_tracker()).unwrap();
+    let tracker_bin = f.serve_binary("/bin/tracker", &tracker_bytes);
+    let tracker_dir = folder(
+        &sb,
+        "bin-tracker",
+        &format!(
+            "[tracker]\nrun = [\"{{binary}}\"]\n\n\
+             [binary.{platform}]\nurl = {:?}\nsha256 = {:?}\nsize = {}\n",
+            tracker_bin.url, tracker_bin.sha256, tracker_bin.size
+        ),
+    );
+    let tracker_plugin = ready(&sb, &tracker_dir);
+    let verified = sb
+        .state
+        .plugin_rpc
+        .call(
+            &sb.state,
+            &tracker_plugin,
+            Cmd::Tracker,
+            "tracker/verify",
+            json!({}),
         )
-        .is_ok()
+        .unwrap();
+    assert_eq!(verified["ok"], json!(true));
+
+    let hook_bytes = fs::read(crate::testutil::fake_hook()).unwrap();
+    let hook_bin = f.serve_binary("/bin/hook", &hook_bytes);
+    let out_file = sb.path("hook-event.json");
+    let hook_dir = sb.path("src").join("bin-hook");
+    put(
+        &hook_dir.join("plugin.toml"),
+        &format!(
+            "detached = 2\nid = \"bin-hook\"\nname = \"Bin Hook\"\n\
+             [[hooks]]\nid = \"red-ci\"\non = [\"pipeline.failed\"]\n\
+             run = [\"{{binary}}\", \"record\", {:?}]\n\n\
+             [binary.{platform}]\nurl = {:?}\nsha256 = {:?}\nsize = {}\n",
+            out_file.display().to_string(),
+            hook_bin.url,
+            hook_bin.sha256,
+            hook_bin.size
+        ),
+    );
+    assert!(check::check(&hook_dir).is_empty());
+    let hook_plugin = ready(&sb, &hook_dir);
+    let out = execute_hook(
+        &sb.state,
+        &hook_plugin,
+        "red-ci",
+        sb.dir.path(),
+        br#"{"event":"pipeline.failed"}"#.to_vec(),
+        Duration::from_secs(10),
+        &Cancel::default(),
+    )
+    .unwrap();
+    assert_eq!(out.code, Some(0));
+    assert!(out_file.is_file());
+
+    // prune_binaries retains binaries referenced by top-level [binary.<target>].
+    catalog::prune_binaries(&sb.state).unwrap();
+    assert!(
+        catalog::binary_path(&sb.state.data_dir, &tracker_bin.sha256)
+            .unwrap()
+            .is_file()
+    );
+    assert!(
+        catalog::binary_path(&sb.state.data_dir, &hook_bin.sha256)
+            .unwrap()
+            .is_file()
     );
 }
 
