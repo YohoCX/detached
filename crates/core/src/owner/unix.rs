@@ -132,3 +132,18 @@ fn peer_credentials(conn: &UnixStream) -> Option<libc::ucred> {
     };
     (r == 0 && len as usize == size_of_val(&peer)).then_some(peer)
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_lock_nobody_answers_behind_is_waited_for_not_refused() {
+        let dir = crate::testutil::socket_dir();
+        let path = dir.path().join("owner.sock");
+        drop(super::super::bind(&path).unwrap());
+        let held = std::fs::File::open(path.with_extension("lock")).unwrap();
+        held.lock().unwrap();
+        let claim = std::thread::spawn(move || super::super::bind(&path).map(|_| ()));
+        drop(held);
+        assert!(claim.join().unwrap().is_ok());
+    }
+}
