@@ -50,6 +50,8 @@ pub struct Manifest {
     pub hooks: Vec<Hook>,
     #[serde(default)]
     pub settings: Vec<SettingDef>,
+    #[serde(default)]
+    pub binary: BTreeMap<String, Binary>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -412,6 +414,14 @@ impl Manifest {
             .as_ref()
             .and_then(|m| m.prefix.as_deref())
             .unwrap_or(&self.id)
+    }
+
+    pub fn binaries(&self) -> &BTreeMap<String, Binary> {
+        if !self.binary.is_empty() {
+            &self.binary
+        } else {
+            self.mcp.as_ref().map_or(&self.binary, |m| &m.binary)
+        }
     }
 }
 

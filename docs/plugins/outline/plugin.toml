@@ -2,37 +2,30 @@ detached    = 2
 id          = "outline"
 name        = "Outline"
 description = "Search and read Outline documents through MCP."
-version     = "0.1.0"
+version     = "0.2.0"
 
 [mcp]
-run = ["uvx", "mcp-outline==1.11.0"]
+run = ["detached-outline"]
 tools = [
   "search_documents",
   "read_document",
   "list_collections",
   "get_collection_structure",
-  "get_document_id_from_title",
-  "get_document_backlinks",
-  "export_document",
   "list_document_comments",
-  "get_comment",
-  "list_archived_documents",
-  "list_trash",
-  "list_drafts",
+  "get_document_backlinks",
 ]
 
 [docs]
-run = ["python3", "{plugin_dir}/docs_provider.py"]
 
 [[secrets]]
 name        = "OUTLINE_API_KEY"
 title       = "API key"
-description = "Personal API key from Outline (Settings > API Keys)."
+description = "Personal API key from Outline (Settings > API Keys; read scope is enough)."
 required    = true
 
 [[secrets]]
 name        = "OUTLINE_API_URL"
 title       = "API URL"
-description = "Outline API base URL."
+description = "Outline API base URL (set to https://<your-host>/api when self-hosting)."
 required    = false
 default     = "https://app.getoutline.com/api"

@@ -1,16 +1,66 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use super::super::mcp;
 use super::super::{
-    DaemonDef, GlobalAction, HOOK_EVENTS, Hook, MIN_POLL_SECS, MIN_SCHEDULE_SECS, Manifest,
-    Schedule, Secret, SettingDef, SettingKind, SettingValue, Tab, Worktree, check_runner, id,
+    Binary, DaemonDef, GlobalAction, HOOK_EVENTS, Hook, MIN_POLL_SECS, MIN_SCHEDULE_SECS, Manifest,
+    Schedule, Secret, SettingDef, SettingKind, SettingValue, Tab, Worktree, bare, check_runner, id,
     inside, setting_key, valid,
 };
-use super::{Problem, check_argv, check_argv_args, has_path, push};
+use super::{Problem, has_path, push};
 use crate::store::{Files, Links};
+
+pub(super) fn validate_binaries(m: &Manifest, problems: &mut Vec<Problem>) {
+    if !m.binary.is_empty() && m.mcp.as_ref().is_some_and(|mcp| !mcp.binary.is_empty()) {
+        push(
+            problems,
+            "binary",
+            "Set [binary.<target>] or [mcp.binary.<target>], not both",
+        );
+    }
+    validate_binary_map("binary", &m.binary, problems);
+    if let Some(mcp_def) = &m.mcp {
+        validate_binary_map("mcp.binary", &mcp_def.binary, problems);
+    }
+}
+
+fn validate_binary_map(
+    section: &str,
+    binaries: &BTreeMap<String, Binary>,
+    problems: &mut Vec<Problem>,
+) {
+    for (target, bin) in binaries {
+        let bk = format!("{section}.{target}");
+        if target.is_empty() {
+            push(
+                problems,
+                section,
+                format!("A [{section}] target cannot be empty"),
+            );
+        }
+        if bin.url.is_empty() {
+            push(problems, format!("{bk}.url"), format!("[{bk}] needs a url"));
+        }
+        if bin.size == 0 {
+            push(
+                problems,
+                format!("{bk}.size"),
+                format!("[{bk}] needs a non-zero size"),
+            );
+        }
+        if !super::super::catalog::is_valid_sha256(&bin.sha256) {
+            push(
+                problems,
+                format!("{bk}.sha256"),
+                format!("[{bk}] needs a 64-char hex sha256"),
+            );
+        }
+    }
+}
 
 pub(super) fn validate_worktree(
     wt: &Worktree,
+    has_binary: bool,
     files: &Files,
     links: &Links,
     problems: &mut Vec<Problem>,
@@ -20,12 +70,27 @@ pub(super) fn validate_worktree(
     {
         push(problems, "worktree.profile", e.to_string());
     }
-    check_argv("worktree.install", &wt.install, files, links, problems);
-    check_argv("worktree.teardown", &wt.teardown, files, links, problems);
+    check_argv(
+        "worktree.install",
+        &wt.install,
+        has_binary,
+        files,
+        links,
+        problems,
+    );
+    check_argv(
+        "worktree.teardown",
+        &wt.teardown,
+        has_binary,
+        files,
+        links,
+        problems,
+    );
 }
 
 pub(super) fn validate_tabs<'a>(
     tabs: &'a [Tab],
+    has_binary: bool,
     files: &Files,
     links: &Links,
     problems: &mut Vec<Problem>,
@@ -42,12 +107,19 @@ pub(super) fn validate_tabs<'a>(
                 format!("Two tabs are {}", t.id),
             );
         }
-        validate_tab(&tk, t, files, links, problems);
+        validate_tab(&tk, t, has_binary, files, links, problems);
     }
     seen
 }
 
-fn validate_tab(tk: &str, t: &Tab, files: &Files, links: &Links, problems: &mut Vec<Problem>) {
+fn validate_tab(
+    tk: &str,
+    t: &Tab,
+    has_binary: bool,
+    files: &Files,
+    links: &Links,
+    problems: &mut Vec<Problem>,
+) {
     if t.source.is_some() == t.tui.is_some() {
         push(
             problems,
@@ -116,10 +188,24 @@ fn validate_tab(tk: &str, t: &Tab, files: &Files, links: &Links, problems: &mut 
         );
     }
     if let Some(src) = &t.source {
-        check_argv(&format!("{tk}.source"), src, files, links, problems);
+        check_argv(
+            &format!("{tk}.source"),
+            src,
+            has_binary,
+            files,
+            links,
+            problems,
+        );
     }
     if let Some(tui) = &t.tui {
-        check_argv(&format!("{tk}.tui"), tui, files, links, problems);
+        check_argv(
+            &format!("{tk}.tui"),
+            tui,
+            has_binary,
+            files,
+            links,
+            problems,
+        );
     }
     let mut actions = BTreeSet::new();
     for (j, a) in t.actions.iter().enumerate() {
@@ -133,13 +219,21 @@ fn validate_tab(tk: &str, t: &Tab, files: &Files, links: &Links, problems: &mut 
                 format!("Tab {} has two actions {}", t.id, a.id),
             );
         }
-        check_argv(&format!("{ak}.run"), &a.run, files, links, problems);
+        check_argv(
+            &format!("{ak}.run"),
+            &a.run,
+            has_binary,
+            files,
+            links,
+            problems,
+        );
     }
 }
 
 pub(super) fn validate_actions(
     actions: &[GlobalAction],
     tabs: &BTreeSet<&str>,
+    has_binary: bool,
     files: &Files,
     links: &Links,
     problems: &mut Vec<Problem>,
@@ -162,12 +256,20 @@ pub(super) fn validate_actions(
                 format!("Action {} has the same id as a tab", a.id),
             );
         }
-        check_argv(&format!("{ak}.run"), &a.run, files, links, problems);
+        check_argv(
+            &format!("{ak}.run"),
+            &a.run,
+            has_binary,
+            files,
+            links,
+            problems,
+        );
     }
 }
 
 pub(super) fn validate_schedules(
     schedules: &[Schedule],
+    has_binary: bool,
     files: &Files,
     links: &Links,
     problems: &mut Vec<Problem>,
@@ -194,24 +296,33 @@ pub(super) fn validate_schedules(
                 ),
             );
         }
-        check_argv(&format!("{sk}.run"), &s.run, files, links, problems);
+        check_argv(
+            &format!("{sk}.run"),
+            &s.run,
+            has_binary,
+            files,
+            links,
+            problems,
+        );
     }
 }
 
 pub(super) fn validate_tracker(
     tracker: &DaemonDef,
+    has_binary: bool,
     files: &Files,
     links: &Links,
     problems: &mut Vec<Problem>,
 ) {
     match &tracker.run {
         None => push(problems, "tracker.run", "[tracker] needs run"),
-        Some(run) => check_argv("tracker.run", run, files, links, problems),
+        Some(run) => check_argv("tracker.run", run, has_binary, files, links, problems),
     }
 }
 
 pub(super) fn validate_hooks(
     hooks: &[Hook],
+    has_binary: bool,
     files: &Files,
     links: &Links,
     problems: &mut Vec<Problem>,
@@ -244,7 +355,14 @@ pub(super) fn validate_hooks(
                 );
             }
         }
-        check_argv(&format!("{hk}.run"), &h.run, files, links, problems);
+        check_argv(
+            &format!("{hk}.run"),
+            &h.run,
+            has_binary,
+            files,
+            links,
+            problems,
+        );
     }
 }
 
@@ -396,6 +514,7 @@ pub(super) fn validate_settings(settings: &[SettingDef], problems: &mut Vec<Prob
 
 pub(super) fn validate_mcp(
     m: &Manifest,
+    has_binary: bool,
     files: &Files,
     links: &Links,
     problems: &mut Vec<Problem>,
@@ -415,47 +534,9 @@ pub(super) fn validate_mcp(
             ),
         );
     }
-    if mcp_def.run.first().is_some_and(|p| p == "{binary}") {
-        if mcp_def.binary.is_empty() {
-            push(
-                problems,
-                "mcp.run[0]",
-                "{binary} requires [mcp.binary.<target>]",
-            );
-        }
-        check_argv_args("mcp.run", &mcp_def.run, files, links, problems);
-    } else {
-        check_argv("mcp.run", &mcp_def.run, files, links, problems);
-    }
+    check_argv("mcp.run", &mcp_def.run, has_binary, files, links, problems);
     if let Err(e) = check_runner(&mcp_def.run, "[mcp]") {
         push(problems, "mcp.run", e.to_string());
-    }
-    for (target, bin) in &mcp_def.binary {
-        let bk = format!("mcp.binary.{target}");
-        if target.is_empty() {
-            push(
-                problems,
-                "mcp.binary",
-                "An [mcp.binary] target cannot be empty",
-            );
-        }
-        if bin.url.is_empty() {
-            push(problems, format!("{bk}.url"), format!("[{bk}] needs a url"));
-        }
-        if bin.size == 0 {
-            push(
-                problems,
-                format!("{bk}.size"),
-                format!("[{bk}] needs a non-zero size"),
-            );
-        }
-        if !super::super::catalog::is_valid_sha256(&bin.sha256) {
-            push(
-                problems,
-                format!("{bk}.sha256"),
-                format!("[{bk}] needs a 64-char hex sha256"),
-            );
-        }
     }
     let prefix = m.mcp_prefix();
     if mcp_def.prefix.is_none() && prefix.len() + 2 >= mcp::MAX_EXPOSED_NAME {
@@ -491,6 +572,7 @@ pub(super) fn validate_mcp(
 
 pub(super) fn validate_docs(
     m: &Manifest,
+    has_binary: bool,
     files: &Files,
     links: &Links,
     problems: &mut Vec<Problem>,
@@ -499,11 +581,98 @@ pub(super) fn validate_docs(
         return;
     };
     if let Some(run) = &docs.run {
-        check_argv("docs.run", run, files, links, problems);
+        check_argv("docs.run", run, has_binary, files, links, problems);
         if let Err(e) = check_runner(run, "[docs]") {
             push(problems, "docs.run", e.to_string());
         }
     } else if m.mcp.is_none() {
         push(problems, "docs", "[docs] needs run or an [mcp] server");
     }
+}
+
+fn check_argv(
+    key: &str,
+    argv: &[String],
+    has_binary: bool,
+    files: &Files,
+    links: &Links,
+    problems: &mut Vec<Problem>,
+) {
+    let Some(prog) = argv.first() else {
+        push(problems, key, "A command is empty");
+        return;
+    };
+    if prog == "{binary}" {
+        if !has_binary {
+            push(
+                problems,
+                format!("{key}[0]"),
+                "{binary} requires [binary.<target>]",
+            );
+        }
+    } else if prog.contains('{') {
+        push(
+            problems,
+            format!("{key}[0]"),
+            format!("{prog}: a program cannot be a placeholder"),
+        );
+    } else if !bare(prog) {
+        match inside(prog) {
+            Ok(rel) => {
+                if cfg!(windows)
+                    && !rel
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+                {
+                    push(
+                        problems,
+                        format!("{key}[0]"),
+                        format!("{prog}: on Windows a program in the folder is an .exe"),
+                    );
+                } else if !has_path(files, links, &rel) {
+                    push(
+                        problems,
+                        format!("{key}[0]"),
+                        format!("{prog} is not in the plugin's folder"),
+                    );
+                }
+            }
+            Err(e) => push(problems, format!("{key}[0]"), e.to_string()),
+        }
+    }
+    check_argv_args(key, argv, files, links, problems);
+}
+
+fn check_argv_args(
+    key: &str,
+    argv: &[String],
+    files: &Files,
+    links: &Links,
+    problems: &mut Vec<Problem>,
+) {
+    for (idx, arg) in argv.iter().enumerate().skip(1) {
+        if let Some(rel_str) = plugin_dir_rel(arg) {
+            match inside(rel_str) {
+                Ok(rel) => {
+                    if !rel.as_os_str().is_empty() && !has_path_or_dir(files, links, &rel) {
+                        push(
+                            problems,
+                            format!("{key}[{idx}]"),
+                            format!("{rel_str} is not in the plugin's folder"),
+                        );
+                    }
+                }
+                Err(e) => push(problems, format!("{key}[{idx}]"), e.to_string()),
+            }
+        }
+    }
+}
+
+fn plugin_dir_rel(arg: &str) -> Option<&str> {
+    let (_, after) = arg.split_once("{plugin_dir}")?;
+    after.strip_prefix(['/', '\\'])
+}
+
+fn has_path_or_dir(files: &Files, links: &Links, rel: &Path) -> bool {
+    has_path(files, links, rel) || files.keys().chain(links.keys()).any(|p| p.starts_with(rel))
 }

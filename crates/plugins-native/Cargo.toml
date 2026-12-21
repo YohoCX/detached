@@ -1,0 +1,22 @@
+[package]
+name = "detached-plugins-native"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "detached-outline"
+path = "src/bin/detached-outline.rs"
+
+[[bin]]
+name = "detached-linear"
+path = "src/bin/detached-linear.rs"
+
+[[bin]]
+name = "detached-slack-ci"
+path = "src/bin/detached-slack-ci.rs"
+
+[dependencies]
+serde_json.workspace = true
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }

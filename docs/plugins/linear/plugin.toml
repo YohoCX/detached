@@ -2,7 +2,7 @@ detached    = 2
 id          = "linear"
 name        = "Linear"
 description = "Linear issues, Kanban board, branch/MR chips, and agent transitions."
-version     = "0.1.0"
+version     = "0.2.0"
 
 [tracker]
-run = ["python3", "{plugin_dir}/linear_tracker.py"]
+run = ["detached-linear"]

@@ -1,9 +1,9 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
 use super::schema::{
-    HOOK_EVENTS, MIN_POLL_SECS, MIN_SCHEDULE_SECS, Manifest, SettingKind, SettingValue,
+    Binary, HOOK_EVENTS, MIN_POLL_SECS, MIN_SCHEDULE_SECS, Manifest, SettingKind, SettingValue,
 };
 use super::{catalog, mcp, other};
 use crate::error::Result;
@@ -159,13 +159,18 @@ pub(super) fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
             }
         }
     }
-    let mcp_run = m.mcp.as_ref().map(|mcp| &mcp.run);
-    let has_mcp_binary = m.mcp.as_ref().is_some_and(|mcp| !mcp.binary.is_empty());
+    if !m.binary.is_empty() && m.mcp.as_ref().is_some_and(|mcp| !mcp.binary.is_empty()) {
+        return Err(other(
+            "Set [binary.<target>] or [mcp.binary.<target>], not both",
+        ));
+    }
+    check_binaries("binary", &m.binary)?;
+    let has_binary = !m.binaries().is_empty();
     for argv in m.commands() {
         let program = argv.first().ok_or_else(|| other("A command is empty"))?;
-        if mcp_run.is_some_and(|r| std::ptr::eq(r, argv)) && program == "{binary}" {
-            if !has_mcp_binary {
-                return Err(other("{binary} requires [mcp.binary.<target>]"));
+        if program == "{binary}" {
+            if !has_binary {
+                return Err(other("{binary} requires [binary.<target>]"));
             }
             continue;
         }
@@ -289,24 +294,7 @@ pub(super) fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
                 return Err(other("An [mcp] always_confirm entry cannot be empty"));
             }
         }
-        for (target, bin) in &mcp.binary {
-            if target.is_empty() {
-                return Err(other("An [mcp.binary] target cannot be empty"));
-            }
-            if bin.url.is_empty() {
-                return Err(other(format!("[mcp.binary.{target}] needs a url")));
-            }
-            if bin.size == 0 {
-                return Err(other(format!(
-                    "[mcp.binary.{target}] needs a non-zero size"
-                )));
-            }
-            if !catalog::is_valid_sha256(&bin.sha256) {
-                return Err(other(format!(
-                    "[mcp.binary.{target}] needs a 64-char hex sha256"
-                )));
-            }
-        }
+        check_binaries("mcp.binary", &mcp.binary)?;
     }
     if let Some(docs) = &m.docs {
         if let Some(run) = &docs.run {
@@ -316,6 +304,26 @@ pub(super) fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
         }
     }
     Ok(m)
+}
+
+fn check_binaries(section: &str, binaries: &BTreeMap<String, Binary>) -> Result<()> {
+    for (target, bin) in binaries {
+        if target.is_empty() {
+            return Err(other(format!("A [{section}] target cannot be empty")));
+        }
+        if bin.url.is_empty() {
+            return Err(other(format!("[{section}.{target}] needs a url")));
+        }
+        if bin.size == 0 {
+            return Err(other(format!("[{section}.{target}] needs a non-zero size")));
+        }
+        if !catalog::is_valid_sha256(&bin.sha256) {
+            return Err(other(format!(
+                "[{section}.{target}] needs a 64-char hex sha256"
+            )));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn check_runner(argv: &[String], section: &str) -> Result<()> {

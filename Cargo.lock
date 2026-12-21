@@ -2056,6 +2056,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "detached-plugins-native"
+version = "0.10.0"
+dependencies = [
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "detached-remote"
 version = "0.10.0"
 dependencies = [

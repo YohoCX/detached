@@ -408,7 +408,7 @@ pub fn prune_binaries(state: &AppState) -> Result<()> {
     let mut referenced = HashSet::new();
     for scope in scopes {
         for p in super::scan(state, &scope)? {
-            for b in p.manifest.mcp.iter().flat_map(|m| m.binary.values()) {
+            for b in p.manifest.binaries().values() {
                 referenced.insert(b.sha256.to_ascii_lowercase());
             }
         }
