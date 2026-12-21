@@ -1418,3 +1418,182 @@ fn jira_detail_ordered_actions_people_block_and_authenticated_avatars(cx: &mut T
         forge.requests()
     );
 }
+
+#[gpui_kit::test]
+fn branch_issue_chip_uses_branch_name_or_own_non_merge_commits_only(cx: &mut TestAppContext) {
+    let forge = Forge::start().unwrap();
+    let cloud_url = forge.jira_cloud();
+    let mut app = open_app_with(cx, |sb| {
+        let r = repo(sb, "app");
+        // Base branch `dev` whose tip is a merge commit naming known key OPS-7.
+        sb.git(&r, &["switch", "-qc", "dev"]);
+        sb.git(&r, &["switch", "-qc", "feat/OPS-7"]);
+        sb.commit(&r, "ops.txt", "1\n", "OPS-7 deploy change");
+        sb.git(&r, &["switch", "-q", "dev"]);
+        sb.git(
+            &r,
+            &[
+                "merge",
+                "--no-ff",
+                "-q",
+                "feat/OPS-7",
+                "-m",
+                "Merge branch 'feat/OPS-7' into 'dev'",
+            ],
+        );
+        sb.git(&r, &["branch", "-D", "feat/OPS-7"]);
+
+        // Branch with its own non-merge commit naming DET-101.
+        sb.git(&r, &["switch", "-qc", "feat/own-commit", "dev"]);
+        sb.commit(&r, "own.txt", "1\n", "DET-101 rewrite login");
+
+        // Branch named with DET-102, cut from dev with no own commits.
+        sb.git(&r, &["branch", "feat/DET-102-named", "dev"]);
+
+        // New branch cut from dev with no own commits (tip is dev's merge commit naming OPS-7).
+        sb.git(&r, &["switch", "-qc", "feat/spec-rewrite", "dev"]);
+
+        jira::save_account(
+            &sb.state,
+            JiraAccountInput {
+                id: None,
+                flavor: JiraFlavor::Cloud,
+                base_url: cloud_url.clone(),
+                email: "dev@example.com".into(),
+                label: "Work Cloud".into(),
+                token: Some("jira-cloud-token".into()),
+            },
+        )
+        .unwrap();
+    });
+    let cx = &mut app;
+    let app_repo = cx.workspace(|w, _| w.repos()[0].path.clone());
+
+    // Open Branches picker: own-commit and named branches show chips, base-tip merge branch does not.
+    cx.update(|w, cx| actions::dispatch(w, cx, "vcs.checkout"));
+    wait_until(cx, |cx| {
+        let labels: Vec<String> = (0usize..10)
+            .filter_map(|i| label(cx, ("branches.row.jira", i)))
+            .collect();
+        labels.iter().any(|l| l == "DET-101 In Progress")
+            && labels.iter().any(|l| l == "DET-102 To Do")
+    });
+    let chip_labels: Vec<String> = (0usize..10)
+        .filter_map(|i| label(cx, ("branches.row.jira", i)))
+        .collect();
+    assert!(
+        !chip_labels.iter().any(|l| l.contains("OPS-7")),
+        "base merge commit must not attach OPS-7 chip to branches: {chip_labels:?}"
+    );
+    cx.update(|w, cx| actions::dispatch(w, cx, "vcs.checkout"));
+    settle(cx);
+
+    // Title bar on `feat/spec-rewrite` must not show OPS-7.
+    assert!(
+        cx.find("branch.jira").is_none(),
+        "branch cut from merge-commit base must show no title-bar chip, got {:?}",
+        label(cx, "branch.jira")
+    );
+
+    // Board default-project guess must not pick OPS from the base merge commit.
+    cx.update(|w, cx| actions::dispatch(w, cx, "panel.jira"));
+    wait_until(cx, |cx| cx.find("jira.mode").is_some());
+    cx.update(|w, cx| w.within("jira.mode").click(1usize, cx));
+    wait_until(cx, |cx| cx.find("jira.board.card.DET-101").is_some());
+    cx.update(|w, cx| actions::dispatch(w, cx, "panel.jira"));
+    settle(cx);
+
+    // Switching to the branch with its own commit naming DET-101 shows the chip.
+    cx.sb.git(
+        std::path::Path::new(&app_repo),
+        &["switch", "feat/own-commit"],
+    );
+    cx.update(|_, cx| kernel::invalidate::status(cx, &app_repo).detach());
+    wait_until(cx, |cx| {
+        label(cx, "branch.jira").as_deref() == Some("DET-101 In Progress")
+    });
+
+    // Switching to the branch named with DET-102 shows the chip.
+    cx.sb.git(
+        std::path::Path::new(&app_repo),
+        &["switch", "feat/DET-102-named"],
+    );
+    cx.update(|_, cx| kernel::invalidate::status(cx, &app_repo).detach());
+    wait_until(cx, |cx| {
+        label(cx, "branch.jira").as_deref() == Some("DET-102 To Do")
+    });
+
+    // Switching back to `feat/spec-rewrite` clears the chip.
+    cx.sb.git(
+        std::path::Path::new(&app_repo),
+        &["switch", "feat/spec-rewrite"],
+    );
+    cx.update(|_, cx| kernel::invalidate::status(cx, &app_repo).detach());
+    wait_until(cx, |cx| cx.find("branch.jira").is_none());
+}
+
+#[gpui_kit::test]
+fn board_default_project_loads_own_commits_for_non_current_repo_and_repicks_ops(
+    cx: &mut TestAppContext,
+) {
+    let forge = Forge::start().unwrap();
+    let cloud_url = forge.jira_cloud();
+    let mut app = open_app_with(cx, |sb| {
+        let _primary = repo(sb, "app");
+        let secondary = repo(sb, "infra");
+        sb.git(&secondary, &["switch", "-qc", "feat/deploy-fix"]);
+        sb.commit(&secondary, "ops.txt", "1\n", "OPS-7 roll out config");
+
+        jira::save_account(
+            &sb.state,
+            JiraAccountInput {
+                id: None,
+                flavor: JiraFlavor::Cloud,
+                base_url: cloud_url.clone(),
+                email: "dev@example.com".into(),
+                label: "Work Cloud".into(),
+                token: Some("jira-cloud-token".into()),
+            },
+        )
+        .unwrap();
+    });
+    let cx = &mut app;
+    let (primary_repo, secondary_repo) = cx.workspace(|w, _| {
+        let primary = w
+            .repos()
+            .iter()
+            .find(|r| r.name == "app")
+            .unwrap()
+            .path
+            .clone();
+        let secondary = w
+            .repos()
+            .iter()
+            .find(|r| r.name == "infra")
+            .unwrap()
+            .path
+            .clone();
+        (primary, secondary)
+    });
+    assert_eq!(
+        cx.workspace(|w, _| w.session_current().map(str::to_owned)),
+        Some(primary_repo)
+    );
+
+    // Open Issues Board: `app` is on `main` (no key), `infra` has an own commit naming OPS-7.
+    // JiraView must load `infra`'s own commits and re-pick the OPS board (board 1, not DET).
+    cx.update(|w, cx| actions::dispatch(w, cx, "panel.jira"));
+    wait_until(cx, |cx| cx.find("jira.mode").is_some());
+    cx.update(|w, cx| w.within("jira.mode").click(1usize, cx));
+    wait_until(cx, |cx| {
+        cx.find("jira.board.card.OPS-7").is_some() && cx.find("jira.board.card.DET-101").is_none()
+    });
+
+    // Moving `infra` back to `main` invalidates the own-commit cache and falls back to DET.
+    cx.sb
+        .git(std::path::Path::new(&secondary_repo), &["switch", "main"]);
+    cx.update(|_, cx| kernel::invalidate::status(cx, &secondary_repo).detach());
+    wait_until(cx, |cx| {
+        cx.find("jira.board.card.DET-101").is_some() && cx.find("jira.board.card.OPS-7").is_none()
+    });
+}

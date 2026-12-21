@@ -1,4 +1,8 @@
+mod own;
+
 use std::path::Path;
+
+pub use own::{own_commit_subjects, own_commit_subjects_for_branches};
 
 use crate::error::{Error, Result};
 use crate::git::checkout::checkout;
@@ -12,9 +16,19 @@ use crate::types::*;
 const FORMAT: &str = "--format=%(refname)%1f%(upstream:short)%1f%(upstream:track,nobracket)%1f%(HEAD)%1f\
                       %(objectname)%1f%(subject)%1f%(authorname)%1f%(committerdate:unix)";
 
+fn split_remote<'a>(full: &'a str, remotes: &[&'a str]) -> Option<(&'a str, &'a str)> {
+    // Remote names may contain `/`: take the longest that prefixes the ref.
+    remotes
+        .iter()
+        .copied()
+        .filter_map(|r| Some((r, full.strip_prefix(r)?.strip_prefix('/')?)))
+        .max_by_key(|(r, _)| r.len())
+}
+
 pub fn list(state: &AppState, repo: &Path) -> Result<Branches> {
     let env = state.env();
-    let remotes = out(&env, repo, &["remote"], Kind::Read)?;
+    let remote_text = out(&env, repo, &["remote"], Kind::Read)?;
+    let remotes: Vec<&str> = remote_text.lines().collect();
     let text = out(
         &env,
         repo,
@@ -50,11 +64,7 @@ pub fn list(state: &AppState, repo: &Path) -> Result<Branches> {
                 last_commit,
             });
         } else if let Some(full) = refname.strip_prefix("refs/remotes/") {
-            // Remote names may contain `/`: take the longest that prefixes the ref.
-            let split = remotes
-                .lines()
-                .filter_map(|r| Some((r, full.strip_prefix(r)?.strip_prefix('/')?)))
-                .max_by_key(|(r, _)| r.len());
+            let split = split_remote(full, &remotes);
             if let Some((remote, name)) = split.filter(|(_, n)| *n != "HEAD") {
                 b.remote.push(RemoteBranch {
                     remote: remote.into(),
