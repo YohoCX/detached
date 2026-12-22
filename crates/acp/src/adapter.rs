@@ -689,6 +689,7 @@ fn handle_permission(
         tool,
         options: r.options.iter().map(|o| o.name.clone()).collect(),
         questions: vec![],
+        danger: None,
     };
     let reply = Reply::new(move |a| _ = tx.send(a));
     on_ask(Event::Ask(

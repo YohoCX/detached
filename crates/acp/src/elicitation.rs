@@ -95,6 +95,7 @@ pub(super) fn parse(
         always: None,
         options: vec![],
         questions,
+        danger: None,
     };
     Some((scope.session_id.to_string(), ask, FormSpec { fields }))
 }

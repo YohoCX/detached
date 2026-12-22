@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -8,6 +8,8 @@ use serde_json::Value;
 use super::command::Scene;
 use super::shell;
 use super::{Danger, Kind, Record, Rules, process};
+use crate::error::Result;
+use crate::os::ProcessTree;
 use crate::state::AppState;
 
 /// Tells which acts of one chat's agent are the owner's to allow.
@@ -18,6 +20,8 @@ pub struct Guard {
     agent: AtomicU32,
     /// By tool call: what it makes, kept once it succeeds.
     begun: Mutex<HashMap<String, Vec<(Kind, String)>>>,
+    /// The tool calls that the owner allowed.
+    passed: Mutex<HashSet<String>>,
 }
 
 /// A tool call as the guard reads it.
@@ -69,6 +73,7 @@ impl Guard {
             mark,
             agent: AtomicU32::new(0),
             begun: Mutex::default(),
+            passed: Mutex::default(),
         }
     }
 
@@ -77,8 +82,18 @@ impl Guard {
         (process::MARK.into(), self.mark.clone())
     }
 
-    pub fn runs_as(&self, agent: u32) {
-        self.agent.store(agent, Ordering::Relaxed);
+    pub fn runs_as(&self, agent: ProcessTree) {
+        self.agent.store(agent.pid, Ordering::Relaxed);
+    }
+
+    /// The mission started the program `pid`.
+    pub fn started(&self, pid: u32) -> Result<()> {
+        self.made.add(Kind::Process, process::key(pid))
+    }
+
+    /// Whether the mission started the program `pid`; reads the process table.
+    pub fn owns(&self, pid: u32) -> bool {
+        self.scene().owns(pid)
     }
 
     fn begun(&self) -> MutexGuard<'_, HashMap<String, Vec<(Kind, String)>>> {
@@ -94,8 +109,21 @@ impl Guard {
         }
     }
 
-    /// The first danger of `act` that the owner has not allowed; blocks on git and the network.
-    pub fn check(&self, act: &Act) -> Option<Danger> {
+    /// The owner allowed the call `id`: it does not ask again.
+    pub fn pass(&self, id: &str) {
+        self.passed().insert(id.into());
+    }
+
+    fn passed(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.passed.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The first danger of the call `id` that the owner has not allowed; blocks on git and the
+    /// network.
+    pub fn check(&self, id: &str, act: &Act) -> Option<Danger> {
+        if self.passed().contains(id) {
+            return None;
+        }
         let scene = self.scene();
         let mut dangers = match &act.script {
             Some(script) => scene.dangers(script, &act.dir),
@@ -129,6 +157,7 @@ impl Guard {
 
     /// The call `id` ended: what it made is the mission's own when it succeeded.
     pub fn ended(&self, id: &str, succeeded: bool) {
+        self.passed().remove(id);
         let makes = self.begun().remove(id);
         for (kind, name) in makes.into_iter().flatten().filter(|_| succeeded) {
             if let Err(e) = self.made.add(kind, name) {

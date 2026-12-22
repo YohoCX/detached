@@ -131,6 +131,7 @@ fn connect(
         )));
     }
     let mut vars = proc::env(CODEX.env, proc::parent(&env));
+    spec.mark(&mut vars);
     if spec.local_git {
         vars.push((crate::git::ALLOW_PROTOCOL.into(), "".into()));
     }
@@ -269,8 +270,7 @@ fn start(
             "Codex offers no reasoning effort {effort} for this model."
         )));
     }
-
-    let (sandbox, policy, approval, reviewer) = policy(mode, spec.kind);
+    let (sandbox, policy, approval, reviewer) = policy(mode, spec.kind, spec.guard.is_some());
     let mut params = json!({
         "cwd": cwd,
         "approvalPolicy": approval,
@@ -329,6 +329,7 @@ fn start(
         .ok_or_else(|| Error::Other("Codex returned no matching thread id.".into()))?
         .to_string();
     let settings = Settings {
+        guarded: spec.guard.is_some(),
         mode,
         model: text(&opened["model"]).into(),
         effort: opened["reasoningEffort"].as_str().map(String::from),

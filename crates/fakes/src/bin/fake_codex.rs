@@ -346,6 +346,11 @@ impl Fake {
                 "params":{"threadId": self.id, "turnId":self.turn, "itemId":run, "command":"echo ask",
                           "cwd":self.cwd, "availableDecisions":["accept","decline","cancel"]}
             })),
+            s if s.starts_with("run ") => send(json!({
+                "id":"permission", "method":"item/commandExecution/requestApproval",
+                "params":{"threadId": self.id, "turnId":self.turn, "itemId":run, "command":&s[4..],
+                          "cwd":self.cwd, "availableDecisions":["accept","decline","cancel"]}
+            })),
             "question" => send(json!({
                 "id":"question", "method":"item/tool/requestUserInput",
                 "params":{"threadId": self.id, "turnId":self.turn, "itemId":"ask",

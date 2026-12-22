@@ -664,6 +664,14 @@ pub fn provision(core: &AppState, job: Job<'_>, override_branch: Option<&str>) -
         (set, ready)
     };
     if ready {
+        if let Some(branch) = override_branch.or(member.branch.as_deref()) {
+            crate::asks::Record::of(core, job.ws, job.id)?.checkout(
+                core,
+                Path::new(job.repo),
+                branch,
+                &member.path,
+            )?;
+        }
         (job.progress)("Ready");
     }
     Ok(set)

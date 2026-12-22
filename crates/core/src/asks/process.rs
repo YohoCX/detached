@@ -4,9 +4,11 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use super::Kind;
+use super::command::Scene;
 use super::shell::{self, Cmd};
 use crate::env::Env;
-use crate::os::ProcessSnapshot;
+use crate::os::{ProcessSnapshot, ProcessTree};
 
 /// In the environment of everything a chat starts, with the name of its mission; it outlives the
 /// agent that started the program.
@@ -30,11 +32,25 @@ pub(super) fn probe(env: &Env, dir: &Path, program: &str, args: &[&str]) -> Opti
     out.status.success().then_some(text)
 }
 
-/// Whether `pid` or a program under it was started by a chat marked `mark`, or under `agent`.
-pub(super) fn own(pid: u32, mark: &str, agent: Option<u32>) -> bool {
-    let table = ProcessSnapshot::read();
-    agent.is_some_and(|agent| table.tree(agent).contains(&pid))
-        || table.tree(pid).into_iter().any(|pid| marked(pid, mark))
+/// `pid` as the record names it: with its start where the system tells it, as numbers come back.
+pub(super) fn key(pid: u32) -> String {
+    ProcessTree::new(pid).map_or(pid.to_string(), |p| format!("{pid}:{}", p.started))
+}
+
+impl Scene<'_> {
+    /// Whether the mission started `pid`: it is under one of its programs, or bears its mark.
+    pub(super) fn owns(&self, pid: u32) -> bool {
+        let table = ProcessSnapshot::read();
+        let made = self.made.read().unwrap_or_default();
+        let made = made.get(&Kind::Process).into_iter().flatten();
+        let started = made.filter_map(|name| {
+            let pid = name.split(':').next()?.parse().ok()?;
+            (key(pid) == *name).then_some(pid)
+        });
+        let mut roots = started.chain(self.agent);
+        roots.any(|root| root == pid || table.tree(root).contains(&pid))
+            || table.tree(pid).into_iter().any(|p| marked(p, self.mark))
+    }
 }
 
 #[cfg(target_os = "linux")]
