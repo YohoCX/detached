@@ -1,6 +1,7 @@
 //! Every component in every state, for the owner's eye and for the layout test.
 
 mod basis;
+mod choices;
 mod controls;
 mod frame;
 mod overlays;
@@ -46,6 +47,7 @@ pub fn sections() -> impl Iterator<Item = &'static Section> {
     [
         basis::SECTIONS,
         controls::SECTIONS,
+        choices::SECTIONS,
         overlays::SECTIONS,
         frame::SECTIONS,
     ]

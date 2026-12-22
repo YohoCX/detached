@@ -8,9 +8,9 @@ use gpui_kit::{
 };
 
 use crate::basis::{Icon, body, code, column, raised, row, small};
-use crate::controls::{Button, ring};
+use crate::controls::{Button, ring, tick};
 use crate::theme::colors;
-use crate::tokens::{ICON, radius, space};
+use crate::tokens::{radius, space};
 
 #[derive(IntoElement)]
 pub struct Ask {
@@ -142,23 +142,11 @@ impl Choice {
 impl RenderOnce for Choice {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = colors(cx);
-        let mark = div()
-            .flex()
-            .flex_none()
-            .size(ICON)
+        let mark = tick(self.picked.then_some(Icon::Check), c)
             .mt(space::XS / 2.)
-            .border_1()
             .map(|d| match self.many {
-                true => d.rounded(radius::SM / 2.),
+                true => d.rounded(radius::XS),
                 false => d.rounded_full(),
-            })
-            .map(|d| match self.picked {
-                true => d
-                    .border_color(c.main)
-                    .bg(c.main)
-                    .text_color(c.on_main)
-                    .child(Icon::Check),
-                false => d.border_color(c.dim),
             });
         let words = column()
             .flex_1()

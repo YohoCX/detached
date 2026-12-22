@@ -32,6 +32,8 @@ pub mod space {
 pub mod radius {
     use gpui_kit::{Pixels, px};
 
+    /// What is no bigger than a letter: a check box, a key.
+    pub const XS: Pixels = px(4.);
     pub const SM: Pixels = px(8.);
     pub const MD: Pixels = px(12.);
     pub const LG: Pixels = px(16.);
@@ -68,6 +70,11 @@ pub mod height {
 
     use super::grown;
 
+    /// A tag, a key, the cross of a tab.
+    pub fn tag() -> Pixels {
+        grown(20.)
+    }
+
     pub fn control() -> Pixels {
         grown(30.)
     }
@@ -84,14 +91,64 @@ pub mod height {
     pub fn bar() -> Pixels {
         grown(36.)
     }
+
+    /// The most a menu takes; the rest scrolls.
+    pub fn menu() -> Pixels {
+        grown(420.)
+    }
+}
+
+pub mod width {
+    use gpui_kit::Pixels;
+
+    use super::grown;
+
+    /// The most a tag or a tab takes before its words are cut.
+    pub fn tag() -> Pixels {
+        grown(160.)
+    }
+
+    pub fn menu() -> Pixels {
+        grown(200.)
+    }
+
+    pub fn menu_most() -> Pixels {
+        grown(320.)
+    }
+
+    /// A page's text is not read wider.
+    pub fn page() -> Pixels {
+        grown(760.)
+    }
+
+    pub fn meter() -> Pixels {
+        grown(120.)
+    }
+
+    /// Room for `n` letters or digits of a table.
+    pub fn letters(n: usize) -> Pixels {
+        grown(8. * n as f32)
+    }
 }
 
 pub const ICON: Pixels = px(16.);
 pub const SPINNER: Pixels = px(10.);
+/// A signal, an unsaved file.
+pub const DOT: Pixels = px(8.);
+/// The mark in a check box.
+pub const CHECK: Pixels = px(12.);
+/// The track of a switch and the knob in it.
+pub const SWITCH: (Pixels, Pixels) = (px(34.), px(20.));
+pub const KNOB: Pixels = px(16.);
+/// A menu's edge around its rows.
+pub const MENU: Pixels = px(6.);
+/// How thick a meter is.
+pub const METER: Pixels = px(4.);
 /// How wide a caret is.
 pub const CARET: Pixels = px(2.);
 /// The ring around what has the keyboard.
 pub const RING: Pixels = px(2.);
+
 pub mod window {
     use gpui_kit::Pixels;
 

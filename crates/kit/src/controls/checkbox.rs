@@ -1,0 +1,113 @@
+//! A box with a word beside it: ticked, not, or some of what it stands for.
+
+use gpui_kit::base::{Checkbox as Base, CheckboxState};
+use gpui_kit::{
+    App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+};
+
+use super::{ring, tip};
+use crate::basis::{Icon, body};
+use crate::theme::{Colors, colors};
+use crate::tokens::{CHECK, ICON, height, radius, space};
+
+type Change = Box<dyn Fn(bool, &mut Window, &mut App)>;
+
+#[derive(IntoElement)]
+pub struct Checkbox {
+    id: ElementId,
+    label: SharedString,
+    state: CheckboxState,
+    disabled: bool,
+    tip: Option<SharedString>,
+    on_change: Option<Change>,
+}
+
+pub fn checkbox(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Checkbox {
+    Checkbox {
+        id: id.into(),
+        label: label.into(),
+        state: CheckboxState::Unchecked,
+        disabled: false,
+        tip: None,
+        on_change: None,
+    }
+}
+
+impl Checkbox {
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.state = if checked {
+            CheckboxState::Checked
+        } else {
+            CheckboxState::Unchecked
+        };
+        self
+    }
+
+    /// Some of what it stands for is ticked; a press ticks all.
+    pub fn partly(mut self) -> Self {
+        self.state = CheckboxState::Indeterminate;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Why it cannot be changed.
+    pub fn tip(mut self, tip: impl Into<SharedString>) -> Self {
+        self.tip = Some(tip.into());
+        self
+    }
+
+    pub fn on_change(mut self, f: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_change = Some(Box::new(f));
+        self
+    }
+}
+
+/// The square or the circle before what can be picked, with `mark` when it is.
+pub(crate) fn tick(mark: Option<Icon>, c: Colors) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(ICON)
+        .map(|d| match mark {
+            Some(_) => d.bg(c.main).text_color(c.on_main),
+            None => d.border_1().border_color(c.dim),
+        })
+        .children(mark.map(|m| m.size(CHECK)))
+}
+
+impl RenderOnce for Checkbox {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = colors(cx);
+        let mark = match self.state {
+            CheckboxState::Unchecked => None,
+            CheckboxState::Checked => Some(Icon::Check),
+            CheckboxState::Indeterminate => Some(Icon::Minus),
+        };
+        Base::new(self.id)
+            .accessibility_label(self.label.clone())
+            .state(self.state)
+            .disabled(self.disabled)
+            .flex()
+            .items_center()
+            .min_w_0()
+            .h(height::control())
+            .gap(space::SM)
+            .rounded(radius::SM)
+            .when(self.disabled, |b| b.opacity(0.5))
+            .when(!self.disabled, |b| b.cursor_pointer())
+            .focus_visible(|s| ring(s, c))
+            .child(tick(mark, c).rounded(radius::XS))
+            .child(body(self.label))
+            .when_some(self.tip, |b, t| b.tooltip(tip(t)))
+            .when_some(self.on_change, |b, f| {
+                b.on_change(move |to, _, window, cx| f(to == CheckboxState::Checked, window, cx))
+            })
+    }
+}

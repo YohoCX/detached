@@ -44,3 +44,16 @@ pub fn stage<E: IntoElement>(
     });
     cx
 }
+
+/// Lets what has changed show.
+pub fn settle(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|w, cx| w.render_frame(cx));
+}
+
+pub fn press(cx: &mut VisualTestContext, keys: &[&str]) {
+    for key in keys {
+        cx.update(|w, cx| w.press(key, cx));
+        settle(cx);
+    }
+}

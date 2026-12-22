@@ -1,0 +1,160 @@
+//! One of several: a button with the chosen one on it, which opens a menu of all.
+
+use std::rc::Rc;
+
+use gpui_kit::base::Button as Base;
+use gpui_kit::{
+    App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement, Styled, Window, prelude::FluentBuilder,
+};
+
+use super::menu::{item, menu, under};
+use super::{ring, tip};
+use crate::basis::{Icon, small};
+use crate::theme::colors;
+use crate::tokens::{height, radius, space, width};
+
+type Pick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+#[derive(IntoElement)]
+pub struct Select {
+    id: ElementId,
+    label: SharedString,
+    options: Vec<SharedString>,
+    picked: Option<usize>,
+    disabled: bool,
+    tip: Option<SharedString>,
+    on_pick: Pick,
+}
+
+/// The label is read out, and shown while nothing is chosen. Its options are `("option", n)`.
+pub fn select<S: Into<SharedString>>(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    options: impl IntoIterator<Item = S>,
+) -> Select {
+    Select {
+        id: id.into(),
+        label: label.into(),
+        options: options.into_iter().map(Into::into).collect(),
+        picked: None,
+        disabled: false,
+        tip: None,
+        on_pick: Rc::new(|_, _, _| {}),
+    }
+}
+
+impl Select {
+    pub fn picked(mut self, n: impl Into<Option<usize>>) -> Self {
+        self.picked = n.into();
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Why it cannot be changed.
+    pub fn tip(mut self, tip: impl Into<SharedString>) -> Self {
+        self.tip = Some(tip.into());
+        self
+    }
+
+    pub fn on_pick(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_pick = Rc::new(f);
+        self
+    }
+}
+
+impl RenderOnce for Select {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (id, off) = (self.id.clone(), self.disabled);
+        let chosen = self.picked.and_then(|n| self.options.get(n).cloned());
+        let (options, picked, on_pick) = (self.options, self.picked, self.on_pick);
+        let make = Rc::new(move |_: &mut App| {
+            options.iter().enumerate().fold(menu(), |m, (n, option)| {
+                let on_pick = on_pick.clone();
+                m.item(
+                    item(("option", n), option.clone())
+                        .checked(picked == Some(n))
+                        .on_click(move |window, cx| on_pick(n, window, cx)),
+                )
+            })
+        });
+        under(id, make, window, cx, move |open, show, cx| {
+            let c = colors(cx);
+            let words = chosen.clone().unwrap_or_else(|| self.label.clone());
+            Base::new(self.id)
+                .role(Role::ComboBox)
+                .accessibility_label(self.label)
+                .when_some(chosen, |b, v| b.aria_value(v))
+                .aria_expanded(open)
+                .disabled(off)
+                .h(height::control())
+                .max_w(width::menu_most())
+                .pl(space::MD)
+                .pr(space::SM)
+                .gap(space::SM)
+                .rounded(radius::SM)
+                .bg(c.fill)
+                .when(off, |b| b.opacity(0.5))
+                .when(!off, |b| {
+                    b.cursor_pointer()
+                        .hover(|s| s.bg(c.fill.blend(c.ink.opacity(0.08))))
+                })
+                .focus_visible(|s| ring(s, c))
+                .child(small(words).strong())
+                .child(Icon::Down)
+                .when_some(self.tip, |b, t| b.tooltip(tip(t)))
+                .on_click(show)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{TestAppContext, div};
+
+    use super::*;
+    use crate::stage::{press, settle, stage};
+
+    #[gpui_kit::test]
+    fn it_marks_the_chosen_one_and_takes_another(cx: &mut TestAppContext) {
+        let picked = Rc::new(Cell::new(1));
+        let now = picked.clone();
+        let mut cx = stage(cx, move |_, _| {
+            let set = now.clone();
+            let of = ["Low", "High", "Max"];
+            (div().child(select("off", "Off", of).disabled(true))).child(
+                select("effort", "Effort", of)
+                    .picked(Some(now.get()))
+                    .on_pick(move |n, window, _| {
+                        set.set(n);
+                        window.refresh();
+                    }),
+            )
+        });
+        cx.update(|w, cx| {
+            w.click("off", cx);
+            assert!(w.try_find(("menu", 0_usize)).is_none());
+            w.focus_next(cx);
+        });
+        press(&mut cx, &["down"]);
+        cx.update(|w, _| {
+            assert_eq!(w.find("effort").value(), Some("High"));
+            assert_eq!(w.find(("option", 1_usize)).checked(), Some(true));
+            assert_eq!(w.find(("option", 0_usize)).checked(), Some(false));
+        });
+        press(&mut cx, &["end", "enter"]);
+        settle(&mut cx);
+        assert_eq!(picked.get(), 2);
+        cx.update(|w, _| {
+            assert_eq!(w.find("effort").value(), Some("Max"));
+            assert_eq!(w.find("effort").focused(), Some(true));
+        });
+    }
+}

@@ -1,8 +1,8 @@
 //! The words that come up under the pointer.
 
 use gpui_kit::{
-    AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, SharedString, Styled,
-    Window,
+    AnyView, App, AppContext, Context, IntoElement, ParentElement, Pixels, Render, SharedString,
+    Styled, Window,
 };
 
 use crate::basis::{panel, small};
@@ -24,4 +24,11 @@ impl Render for Tip {
 pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
     let text = text.into();
     move |_, cx| cx.new(|_| Tip(text.clone())).into()
+}
+
+/// Whether `text` does not fit into `most` and needs a tip with all of it.
+pub(crate) fn wider(text: &SharedString, size: Pixels, most: Pixels, window: &Window) -> bool {
+    let run = window.text_style().to_run(text.len());
+    let line = (window.text_system()).shape_line(text.clone(), size, &[run], None);
+    line.width() > most
 }

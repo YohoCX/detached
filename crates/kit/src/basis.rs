@@ -2,12 +2,14 @@
 
 mod hold;
 pub mod icon;
+mod keyboard;
 mod scroll;
 mod surface;
 mod text;
 
 pub use hold::hold;
 pub use icon::{Icon, spinner};
+pub(crate) use keyboard::{KEYS, walks};
 pub use scroll::{List, Scroll, list, scroll};
-pub use surface::{column, divider, panel, raised, row, surface};
+pub use surface::{On, column, divider, panel, raised, row, surface};
 pub use text::{Text, body, code, heading, small, tiny, title};

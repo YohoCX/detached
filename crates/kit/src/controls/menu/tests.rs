@@ -1,0 +1,242 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{Bounds, Pixels, TestAppContext, VisualTestContext, div, px};
+
+use super::*;
+use crate::controls::button;
+use crate::stage::{press, settle, stage};
+
+type Ran = Rc<RefCell<Vec<&'static str>>>;
+
+fn sample(ran: &Ran) -> Menu {
+    let does = |id: &'static str| {
+        let ran = ran.clone();
+        item(id, id).on_click(move |_, _| ran.borrow_mut().push(id))
+    };
+    menu()
+        .group("Branch")
+        .item(does("rename"))
+        .item(does("merge").disabled(true).tip("Checks are running"))
+        .line()
+        .item(item("move", "Move to").inside(menu().item(does("up")).item(does("down"))))
+        .item(does("delete").danger())
+}
+
+fn opened(cx: &mut TestAppContext) -> (VisualTestContext, Ran) {
+    let ran = Ran::default();
+    let log = ran.clone();
+    let mut cx = stage(cx, move |_, _| {
+        let log = log.clone();
+        div()
+            .flex()
+            .child(menu_button(button("more", "More"), move |_| sample(&log)))
+    });
+    cx.update(|w, cx| w.click("more", cx));
+    settle(&mut cx);
+    (cx, ran)
+}
+
+fn shown(cx: &mut VisualTestContext, id: &'static str) -> bool {
+    cx.update(|w, _| w.try_find(id).is_some())
+}
+
+fn back_at_the_button(cx: &mut VisualTestContext) -> bool {
+    cx.update(|w, _| w.find("more").focused() == Some(true))
+}
+
+#[gpui_kit::test]
+fn arrows_pass_what_is_off_and_enter_acts(cx: &mut TestAppContext) {
+    let (mut cx, ran) = opened(cx);
+    assert!(shown(&mut cx, "rename"));
+    assert_eq!(cx.update(|w, _| w.find("more").expanded()), Some(true));
+    press(&mut cx, &["down", "down", "down", "enter"]);
+    assert_eq!(*ran.borrow(), ["delete"]);
+    assert!(!shown(&mut cx, "rename"));
+    assert!(back_at_the_button(&mut cx));
+}
+
+#[gpui_kit::test]
+fn it_opens_from_the_keyboard_and_walks_around(cx: &mut TestAppContext) {
+    let (mut cx, ran) = opened(cx);
+    press(&mut cx, &["escape"]);
+    assert!(!shown(&mut cx, "rename") && back_at_the_button(&mut cx));
+    press(&mut cx, &["down", "space"]);
+    press(&mut cx, &["enter", "up", "enter"]);
+    press(&mut cx, &["enter", "end", "home", "enter"]);
+    assert_eq!(*ran.borrow(), ["rename", "delete", "rename"]);
+}
+
+#[gpui_kit::test]
+fn an_item_that_is_off_does_nothing_and_says_it_is_off(cx: &mut TestAppContext) {
+    let (mut cx, ran) = opened(cx);
+    assert_eq!(cx.update(|w, _| w.find("merge").disabled()), Some(true));
+    cx.update(|w, cx| w.click("merge", cx));
+    settle(&mut cx);
+    assert!(ran.borrow().is_empty() && shown(&mut cx, "merge"));
+}
+
+#[gpui_kit::test]
+fn a_menu_inside_opens_by_arrow_and_by_pointer(cx: &mut TestAppContext) {
+    let (mut cx, ran) = opened(cx);
+    press(&mut cx, &["down", "down", "right"]);
+    assert!(shown(&mut cx, "up"));
+    press(&mut cx, &["left"]);
+    assert!(!shown(&mut cx, "up") && shown(&mut cx, "rename"));
+    press(&mut cx, &["right", "escape"]);
+    assert!(!shown(&mut cx, "up") && shown(&mut cx, "rename"));
+    cx.update(|w, cx| w.hover("rename", cx));
+    cx.update(|w, cx| w.hover("move", cx));
+    settle(&mut cx);
+    cx.update(|w, cx| w.click("down", cx));
+    settle(&mut cx);
+    assert_eq!(*ran.borrow(), ["down"]);
+    assert!(!shown(&mut cx, "rename"));
+}
+
+#[gpui_kit::test]
+fn a_click_elsewhere_only_closes_it(cx: &mut TestAppContext) {
+    let (mut cx, ran) = opened(cx);
+    cx.simulate_click(gpui_kit::point(px(600.), px(500.)), Default::default());
+    settle(&mut cx);
+    assert!(!shown(&mut cx, "rename") && ran.borrow().is_empty());
+    assert!(back_at_the_button(&mut cx));
+}
+
+#[gpui_kit::test]
+fn a_long_one_is_found_by_typing(cx: &mut TestAppContext) {
+    let picked = Rc::new(Cell::new(0));
+    let log = picked.clone();
+    let mut cx = stage(cx, move |_, _| {
+        let log = log.clone();
+        menu_button(button("more", "More"), move |_| {
+            (1..=40).fold(menu().group("Branches"), |m, n| {
+                let log = log.clone();
+                m.item(
+                    item(("branch", n as usize), format!("feat/{n}"))
+                        .on_click(move |_, _| log.set(n)),
+                )
+            })
+        })
+    });
+    cx.update(|w, cx| w.click("more", cx));
+    settle(&mut cx);
+    press(&mut cx, &["up"]);
+    let (last, list) = cx.update(|w, _| (w.find(("branch", 40_usize)), w.find(("menu", 0_usize))));
+    assert!(
+        last.bounds().bottom() <= list.bounds().bottom(),
+        "the lit one is in view"
+    );
+    cx.update(|w, cx| w.input("t/2", cx));
+    settle(&mut cx);
+    cx.update(|w, _| {
+        assert!(w.try_find(("branch", 21_usize)).is_some());
+        assert!(w.try_find(("branch", 31_usize)).is_none());
+    });
+    press(&mut cx, &["down", "enter"]);
+    assert_eq!(picked.get(), 20);
+    assert!(back_at_the_button(&mut cx));
+}
+
+/// Where a menu and the one inside it stand, opened in each corner and at each edge.
+fn placed(cx: &mut TestAppContext, by_pointer: bool) -> Vec<(Bounds<Pixels>, Bounds<Pixels>)> {
+    let spots = [
+        (0., 0.),
+        (1., 0.),
+        (0., 1.),
+        (1., 1.),
+        (0.5, 0.),
+        (0.5, 1.),
+        (0., 0.5),
+        (1., 0.5),
+    ];
+    let spot = Rc::new(Cell::new(spots[0]));
+    let at = spot.clone();
+    let mut cx = stage(cx, move |window, _| {
+        let room = window.viewport_size();
+        let (x, y) = at.get();
+        let button = button("more", "More");
+        let make = |_: &mut App| sample(&Ran::default());
+        let place = div()
+            .absolute()
+            .left((room.width - px(80.)) * x)
+            .top((room.height - px(40.)) * y);
+        match by_pointer {
+            true => place.child(context_menu("menu", button, make)),
+            false => place.child(menu_button(button, make)),
+        }
+    });
+    let one = |to| {
+        spot.set(to);
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            if by_pointer {
+                w.right_click("more", cx)
+            } else {
+                w.click("more", cx)
+            }
+        });
+        settle(&mut cx);
+        press(&mut cx, &["home", "down", "right"]);
+        let found = cx.update(|w, _| {
+            let room = Bounds::new(Default::default(), w.viewport_size());
+            let [outer, inner] = [0_usize, 1].map(|n| w.find(("menu", n)).bounds());
+            for menu in [outer, inner] {
+                assert!(
+                    menu.is_contained_within(&room),
+                    "{to:?}: {menu:?} in {room:?}"
+                );
+            }
+            assert!(
+                !w.find("more").bounds().intersects(&outer) || by_pointer,
+                "{to:?} is covered"
+            );
+            (outer, inner)
+        });
+        press(&mut cx, &["escape", "escape"]);
+        found
+    };
+    spots.map(one).into()
+}
+
+#[gpui_kit::test]
+fn near_every_edge_it_stays_in_the_window_and_off_its_button(cx: &mut TestAppContext) {
+    let placed = placed(cx, false);
+    let (outer, inner) = placed[3];
+    assert!(
+        inner.left() < outer.left(),
+        "no room on the right: it opens on the left"
+    );
+}
+
+#[gpui_kit::test]
+fn at_the_pointer_it_stays_in_the_window_too(cx: &mut TestAppContext) {
+    placed(cx, true);
+}
+
+#[gpui_kit::test]
+fn the_keyboard_comes_back_past_a_sheet_the_menu_opened(cx: &mut TestAppContext) {
+    let open = Rc::new(Cell::new(false));
+    let shown = open.clone();
+    let mut cx = stage(cx, move |_, _| {
+        let (show, hide) = (shown.clone(), shown.clone());
+        let make = move |_: &mut App| {
+            let show = show.clone();
+            menu().item(item("finish", "Finish").on_click(move |_, _| show.set(true)))
+        };
+        (div().child(menu_button(button("more", "More"), make))).children(shown.get().then(|| {
+            crate::patterns::sheet("sheet", "Finish", move |window, _| {
+                hide.set(false);
+                window.refresh();
+            })
+        }))
+    });
+    cx.update(|w, cx| w.click("more", cx));
+    settle(&mut cx);
+    press(&mut cx, &["down", "enter"]);
+    assert!(open.get());
+    press(&mut cx, &["escape"]);
+    assert!(!open.get());
+    assert!(back_at_the_button(&mut cx));
+}

@@ -1,0 +1,312 @@
+//! An open menu: its levels, the keys that walk in it and where it stands.
+
+use std::rc::Rc;
+
+use gpui_kit::base::actions::{Cancel, Confirm, SelectDown, SelectLeft, SelectRight, SelectUp};
+use gpui_kit::base::{
+    Align, FocusTrapElement, POPUP_PRIORITY, Placement, Positioner, TestSupportExt,
+};
+use gpui_kit::{
+    Anchor, AnyElement, App, AppContext, AvailableSpace, Context, Div, Element, ElementId, Entity,
+    Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Point, Role,
+    ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window, anchored, canvas,
+    deferred, div, point, prelude::FluentBuilder, px, size,
+};
+
+use super::Menu;
+use super::rows::reveal;
+use crate::basis::{KEYS, divider, hold, panel};
+use crate::controls::{FieldEvent, FieldState, search};
+use crate::tokens::{MENU, height, space, width};
+
+#[derive(Clone, Copy)]
+pub(super) enum Place {
+    Under,
+    Beside,
+    At(Point<Pixels>),
+}
+
+/// The menu that was opened, or one opened from its items.
+struct Level {
+    menu: Rc<Menu>,
+    shown: Vec<usize>,
+    lit: Option<usize>,
+    scroll: ScrollHandle,
+}
+
+impl Level {
+    fn new(menu: Rc<Menu>) -> Self {
+        Self {
+            shown: menu.found(""),
+            menu,
+            lit: None,
+            scroll: ScrollHandle::new(),
+        }
+    }
+
+    fn walk(&mut self, from: Option<usize>, back: bool) {
+        self.lit = self.menu.next(&self.shown, from, back);
+        reveal(&self.scroll, &self.shown, self.lit);
+    }
+
+    /// The menu inside the lit item.
+    fn inside(&self) -> Option<Rc<Menu>> {
+        self.menu.at(self.lit?)?.inside.clone()
+    }
+}
+
+struct Open {
+    levels: Vec<Level>,
+    place: Place,
+    find: Option<(Entity<FieldState>, Subscription)>,
+}
+
+#[derive(Default)]
+pub(super) struct Opener(Option<Open>);
+
+impl Opener {
+    pub fn of(id: ElementId, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        window.use_keyed_state((id, "menu"), cx, |_, _| Self::default())
+    }
+
+    /// How many menus are open, one from another.
+    pub fn depth(&self) -> usize {
+        self.0.as_ref().map_or(0, |o| o.levels.len())
+    }
+
+    /// Opened by a key, its first item is lit.
+    pub fn show(&mut self, menu: Menu, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        let find = menu.is_long().then(|| {
+            let find = cx.new(|cx| FieldState::new(window, cx).placeholder("Find"));
+            let typed = cx.subscribe(&find, |s, find, e: &FieldEvent, cx| {
+                if matches!(e, FieldEvent::Change) {
+                    s.search(&find.read(cx).value(), cx);
+                }
+            });
+            (find, typed)
+        });
+        let mut level = Level::new(Rc::new(menu));
+        if window.last_input_was_keyboard() {
+            level.walk(None, false);
+        }
+        self.0 = Some(Open {
+            levels: vec![level],
+            place,
+            find,
+        });
+        cx.notify();
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.0 = None;
+        cx.notify();
+    }
+
+    fn search(&mut self, typed: &str, cx: &mut Context<Self>) {
+        if let Some(open) = &mut self.0 {
+            open.levels.truncate(1);
+            let first = &mut open.levels[0];
+            first.shown = first.menu.found(typed);
+            first.walk(None, false);
+            cx.notify();
+        }
+    }
+
+    /// In the last level, where the keyboard is: from its lit row, or from an end.
+    fn walk(&mut self, ends: bool, back: bool, cx: &mut Context<Self>) {
+        if let Some(level) = self.0.as_mut().and_then(|o| o.levels.last_mut()) {
+            level.walk(level.lit.filter(|_| !ends), back);
+            cx.notify();
+        }
+    }
+
+    /// Lights what is under the pointer and opens what is inside it.
+    fn point(&mut self, depth: usize, n: usize, cx: &mut Context<Self>) {
+        let deeper = self.depth() > depth + 1;
+        let Some(open) = &mut self.0 else { return };
+        let Some(level) = open.levels.get_mut(depth) else {
+            return;
+        };
+        let lit = level.menu.at(n).filter(|i| !i.disabled).map(|_| n);
+        let moved = level.lit != lit;
+        level.lit = lit;
+        let inside = level.inside();
+        if moved || inside.is_some() != deeper {
+            open.levels.truncate(depth + 1);
+            open.levels.extend(inside.map(Level::new));
+            cx.notify();
+        }
+    }
+
+    /// Goes into the lit item's menu, if it has one.
+    fn enter(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(open) = &mut self.0 else {
+            return false;
+        };
+        let Some(inside) = open.levels.last().and_then(Level::inside) else {
+            return false;
+        };
+        let mut level = Level::new(inside);
+        level.walk(None, false);
+        open.levels.push(level);
+        cx.notify();
+        true
+    }
+
+    /// Comes out of the last level, but not of the first.
+    fn leave(&mut self, cx: &mut Context<Self>) -> bool {
+        let inner = self.0.as_mut().filter(|o| o.levels.len() > 1);
+        let left = inner.and_then(|o| o.levels.pop()).is_some();
+        if left {
+            cx.notify();
+        }
+        left
+    }
+
+    /// Does what the lit item is for.
+    fn press(this: &Entity<Self>, window: &mut Window, cx: &mut App) {
+        if this.update(cx, |s, cx| s.enter(cx)) {
+            return;
+        }
+        let last = (this.read(cx).0.as_ref()).and_then(|o| o.levels.last());
+        let Some((menu, lit)) = last.and_then(|l| Some((l.menu.clone(), l.lit?))) else {
+            return;
+        };
+        this.update(cx, |s, cx| s.close(cx));
+        if let Some(item) = menu.at(lit) {
+            item.press(window, cx);
+        }
+    }
+
+    /// The open menu, to stand in what it opens at.
+    pub fn drawn(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        let open = this.read(cx).0.as_ref()?;
+        let place = open.place;
+        let find = open.find.as_ref().map(|f| f.0.clone());
+        let first = find.as_ref().map(|f| f.focus_handle(cx));
+        let focus = hold("menu", first, window, cx);
+        let find = find.map(|f| {
+            let line = div().flex_none().px(MENU + space::SM);
+            line.child(search("find", &f, "Find", cx).bare())
+        });
+        let out = this.clone();
+        let list = level(this, 0, find, window, cx);
+        let list = keyed(list, this).focus_trap(("menu", 0_usize), &focus);
+        let list = afloat(place, list.into_any_element());
+        let behind = div()
+            .w(window.viewport_size().width)
+            .h(window.viewport_size().height)
+            .occlude()
+            .on_any_mouse_down(move |_, _, cx| out.update(cx, |s, cx| s.close(cx)));
+        let behind = anchored().position(point(px(0.), px(0.))).child(behind);
+        let behind = deferred(behind).with_priority(POPUP_PRIORITY - 1);
+        let both = div().absolute().inset_0().child(behind).child(list);
+        Some(both.into_any_element())
+    }
+}
+
+/// `list`, where Up and Down call `walk`, with whether it is back, also from a field in it.
+pub(crate) fn finds<E: InteractiveElement>(list: E, walk: impl Fn(bool, &mut App) + 'static) -> E {
+    let walk = Rc::new(walk);
+    let down = walk.clone();
+    list.key_context(KEYS)
+        .on_action(move |_: &SelectUp, _, cx| walk(true, cx))
+        .on_action(move |_: &SelectDown, _, cx| down(false, cx))
+}
+
+fn keyed<E: InteractiveElement>(list: E, this: &Entity<Opener>) -> E {
+    let [walk, right, left, enter, escape, ends] = std::array::from_fn(|_| this.clone());
+    finds(list, move |back, cx| {
+        walk.update(cx, |s, cx| s.walk(false, back, cx))
+    })
+    .on_action(move |_: &SelectRight, _, cx| {
+        right.update(cx, |s, cx| s.enter(cx));
+    })
+    .on_action(move |_: &SelectLeft, _, cx| {
+        left.update(cx, |s, cx| s.leave(cx));
+    })
+    .on_action(move |_: &Confirm, window, cx| Opener::press(&enter, window, cx))
+    .on_action(move |_: &Cancel, _, cx| {
+        escape.update(cx, |s, cx| {
+            if !s.leave(cx) {
+                s.close(cx);
+            }
+        });
+    })
+    .on_key_down(move |e: &KeyDownEvent, _, cx| {
+        let back = match e.keystroke.key.as_str() {
+            "home" => false,
+            "end" => true,
+            _ => return,
+        };
+        cx.stop_propagation();
+        ends.update(cx, |s, cx| s.walk(true, back, cx));
+    })
+}
+
+/// `content` over everything and wholly in the window, beside what this fills.
+fn afloat(place: Place, content: AnyElement) -> impl IntoElement {
+    canvas(
+        move |bounds, window, cx| {
+            let side = |placement| {
+                Positioner::side(bounds)
+                    .placement(placement)
+                    .align(Align::Start)
+                    .offset(space::XS)
+            };
+            let place = match place {
+                Place::Under => side(Placement::Bottom),
+                Place::Beside => side(Placement::Right),
+                Place::At(at) => Positioner::corner(Anchor::TopLeft, at),
+            };
+            let mut place = (place.margin(space::SM).occlude())
+                .child(content)
+                .into_any_element();
+            let room = AvailableSpace::MaxContent;
+            place.layout_as_root(size(room, room), window, cx);
+            window.defer_draw(place, window.element_offset(), POPUP_PRIORITY, None);
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
+fn level(
+    this: &Entity<Opener>,
+    depth: usize,
+    find: Option<Div>,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl Element + InteractiveElement + ParentElement + Styled + use<> {
+    let deeper = this.read(cx).depth() > depth + 1;
+    let mut inside = deeper.then(|| {
+        let inside = level(this, depth + 1, None, window, cx).into_any_element();
+        afloat(Place::Beside, inside).into_any_element()
+    });
+    let most = (window.viewport_size().height - space::SM * 2.).min(height::menu());
+    let open = this.read(cx).0.as_ref();
+    let rows = open.and_then(|o| o.levels.get(depth)).map(|l| {
+        l.menu
+            .drawn(&l.shown, l.lit, &l.scroll, cx, |n, item, line| {
+                let (point, press) = (this.clone(), this.clone());
+                let lit = l.lit == Some(n);
+                line.when(item.inside.is_some(), |b| b.aria_expanded(lit && deeper))
+                    .on_mouse_move(move |_, _, cx| point.update(cx, |s, cx| s.point(depth, n, cx)))
+                    .on_click(move |_, window, cx| {
+                        press.update(cx, |s, cx| s.point(depth, n, cx));
+                        Opener::press(&press, window, cx);
+                    })
+                    .children(lit.then(|| inside.take()).flatten())
+            })
+    });
+    panel(cx)
+        .id(("menu", depth))
+        .test_support()
+        .role(Role::Menu)
+        .min_w(width::menu())
+        .max_w(width::menu_most())
+        .max_h(most)
+        .when_some(find, |d, find| d.child(find).child(divider(cx)))
+        .children(rows)
+}

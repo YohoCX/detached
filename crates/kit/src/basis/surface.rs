@@ -1,8 +1,8 @@
 //! Surfaces and the lines things stand in.
 
-use gpui_kit::{App, BoxShadow, Div, Styled, div, point, px};
+use gpui_kit::{App, BoxShadow, Div, Hsla, Styled, div, point, px};
 
-use crate::theme::colors;
+use crate::theme::{Colors, colors};
 use crate::tokens::{radius, space};
 
 /// Things side by side, centered on one line.
@@ -54,4 +54,28 @@ pub fn panel(cx: &App) -> Div {
 
 pub fn divider(cx: &App) -> Div {
     div().h(px(1.)).w_full().flex_none().bg(colors(cx).line())
+}
+
+/// What a row stands on, which tells its color under the pointer and when it is picked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum On {
+    Ground,
+    Sheet,
+    Raised,
+}
+
+impl On {
+    pub fn pointed(self, c: Colors) -> Hsla {
+        match self {
+            On::Ground | On::Sheet => c.raised,
+            On::Raised => c.fill,
+        }
+    }
+
+    pub fn picked(self, c: Colors) -> Hsla {
+        match self {
+            On::Ground => c.picked,
+            On::Sheet | On::Raised => c.fill,
+        }
+    }
 }

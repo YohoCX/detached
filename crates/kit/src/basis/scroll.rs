@@ -25,14 +25,14 @@ fn place(body: impl IntoElement, handle: &(impl ScrollbarHandle + Clone)) -> Div
 pub struct Scroll {
     id: ElementId,
     handle: Option<ScrollHandle>,
-    body: AnyElement,
+    body: Vec<AnyElement>,
 }
 
 pub fn scroll(id: impl Into<ElementId>, body: impl IntoElement) -> Scroll {
     Scroll {
         id: id.into(),
         handle: None,
-        body: body.into_any_element(),
+        body: vec![body.into_any_element()],
     }
 }
 
@@ -41,6 +41,13 @@ impl Scroll {
     pub fn track(mut self, handle: &ScrollHandle) -> Self {
         self.handle = Some(handle.clone());
         self
+    }
+}
+
+/// More under the body: a handle can bring each into view.
+impl ParentElement for Scroll {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.body.extend(elements);
     }
 }
 
@@ -55,7 +62,7 @@ impl RenderOnce for Scroll {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&handle)
-            .child(self.body);
+            .children(self.body);
         place(body, &handle)
     }
 }

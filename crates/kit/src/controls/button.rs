@@ -32,6 +32,8 @@ pub struct Button {
     picked: bool,
     busy: bool,
     disabled: bool,
+    expanded: Option<bool>,
+    tab_stop: bool,
     on_click: Option<Click>,
 }
 
@@ -46,6 +48,8 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Butto
         picked: false,
         busy: false,
         disabled: false,
+        expanded: None,
+        tab_stop: true,
         on_click: None,
     }
 }
@@ -101,6 +105,21 @@ impl Button {
         self
     }
 
+    pub(crate) fn id(&self) -> &ElementId {
+        &self.id
+    }
+
+    /// It opens a menu, which is open now or not.
+    pub(crate) fn expanded(mut self, open: bool) -> Self {
+        self.expanded = Some(open);
+        self
+    }
+
+    pub(crate) fn tab_stop(mut self, stop: bool) -> Self {
+        self.tab_stop = stop;
+        self
+    }
+
     pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Box::new(f));
         self
@@ -109,12 +128,21 @@ impl Button {
 
 /// The ring around what has the keyboard, outside its edge.
 pub(crate) fn ring<S: Styled>(place: S, c: Colors) -> S {
+    rung(place, c, false)
+}
+
+/// The same inside the edge, for what stands in a scrolling place that would cut it.
+pub(crate) fn ring_inside<S: Styled>(place: S, c: Colors) -> S {
+    rung(place, c, true)
+}
+
+fn rung<S: Styled>(place: S, c: Colors, inset: bool) -> S {
     place.shadow(vec![BoxShadow {
         color: c.runs,
         offset: point(px(0.), px(0.)),
         blur_radius: px(0.),
         spread_radius: RING,
-        inset: false,
+        inset,
     }])
 }
 
@@ -138,6 +166,8 @@ impl RenderOnce for Button {
             .accessibility_label(self.label.clone())
             .disabled(off)
             .selected(self.picked)
+            .tab_stop(self.tab_stop)
+            .when_some(self.expanded, |b, open| b.aria_expanded(open))
             .flex_none()
             .h(size)
             .rounded(radius::SM)

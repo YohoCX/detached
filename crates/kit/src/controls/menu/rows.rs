@@ -1,0 +1,173 @@
+//! The rows of a menu: which are shown, which one is lit and how they look. The palette's are the
+//! same.
+
+use gpui_kit::base::Button as Base;
+use gpui_kit::{
+    AnyElement, App, Div, IntoElement, ParentElement, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+};
+
+use super::{Item, Menu, Row};
+use crate::Tone;
+use crate::basis::{Icon, On, Scroll, divider, panel, scroll, small, tiny};
+use crate::controls::{keys::chord, tip};
+use crate::theme::colors;
+use crate::tokens::{ICON, MENU, height, radius, space, width};
+
+/// More items than this are found by typing.
+const LONG: usize = 12;
+
+impl Menu {
+    pub(super) fn is_long(&self) -> bool {
+        (0..self.0.len()).filter(|n| self.at(*n).is_some()).count() > LONG
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(crate) fn at(&self, n: usize) -> Option<&Item> {
+        match self.0.get(n) {
+            Some(Row::Item(item)) => Some(item),
+            _ => None,
+        }
+    }
+
+    /// Every row, or the items in whose label `typed` is.
+    pub(super) fn found(&self, typed: &str) -> Vec<usize> {
+        let typed = typed.trim().to_lowercase();
+        let named = |i: &Item| i.label.to_lowercase().contains(&typed);
+        (0..self.0.len())
+            .filter(|n| typed.is_empty() || self.at(*n).is_some_and(named))
+            .collect()
+    }
+
+    /// The next of the `shown` that can be pressed, around the end; the first or the last from
+    /// nowhere.
+    pub(crate) fn next(&self, shown: &[usize], lit: Option<usize>, back: bool) -> Option<usize> {
+        let ways: Vec<_> = (shown.iter().copied())
+            .filter(|n| self.at(*n).is_some_and(|i| !i.disabled))
+            .collect();
+        let n = ways.len();
+        let to = match ways.iter().position(|w| Some(*w) == lit) {
+            Some(at) => (at + if back { n - 1 } else { 1 }) % n,
+            None if back => n.checked_sub(1)?,
+            None => 0,
+        };
+        ways.get(to).copied()
+    }
+
+    /// The `shown` rows, `lit` lit. `act` gives an item what it does.
+    pub(crate) fn drawn(
+        &self,
+        shown: &[usize],
+        lit: Option<usize>,
+        handle: &ScrollHandle,
+        cx: &App,
+        mut act: impl FnMut(usize, &Item, Base) -> Base,
+    ) -> Scroll {
+        let edge = || div().h(MENU);
+        let any = |has: fn(&Item) -> bool| shown.iter().any(|n| self.at(*n).is_some_and(has));
+        let (checks, icons) = (any(|i| i.checked.is_some()), any(|i| i.icon.is_some()));
+        let rows = shown.iter().map(|n| match &self.0[*n] {
+            Row::Group(name) => (div().px(MENU + space::SM).pt(space::SM).pb(space::XS))
+                .child(tiny(name.clone()).dim())
+                .into_any_element(),
+            Row::Line => (div().px(MENU).py(space::XS))
+                .child(divider(cx))
+                .into_any_element(),
+            Row::Item(item) => {
+                let line = act(*n, item, line(item, checks, icons, lit == Some(*n), cx));
+                div().px(MENU).child(line).into_any_element()
+            }
+        });
+        let rows: Vec<AnyElement> = rows.collect();
+        let none = rows.is_empty().then(|| {
+            div()
+                .px(MENU + space::SM)
+                .py(space::SM)
+                .child(small("Nothing found").dim())
+        });
+        scroll("rows", edge())
+            .track(handle)
+            .children(rows)
+            .children(none)
+            .child(edge())
+    }
+}
+
+impl Menu {
+    /// The open menu without what opened it.
+    pub(crate) fn face(self, lit: usize, cx: &App) -> Div {
+        let rows = self.drawn(
+            &self.found(""),
+            Some(lit),
+            &ScrollHandle::new(),
+            cx,
+            |_, _, l| l,
+        );
+        (panel(cx).min_w(width::menu()).max_w(width::menu_most())).child(rows)
+    }
+}
+
+/// Brings the row lit among the `shown` into view.
+pub(crate) fn reveal(handle: &ScrollHandle, shown: &[usize], lit: Option<usize>) {
+    if let Some(at) = shown.iter().position(|n| Some(*n) == lit) {
+        // Before the rows is the edge.
+        handle.scroll_to_item(at + 1);
+    }
+}
+
+impl Item {
+    pub(crate) fn press(&self, window: &mut Window, cx: &mut App) {
+        if let Some(act) = &self.on_click {
+            act(window, cx);
+        }
+    }
+}
+
+/// With room for a check and for an icon when other items have one.
+fn line(item: &Item, checks: bool, icons: bool, lit: bool, cx: &App) -> Base {
+    let c = colors(cx);
+    let tone = if item.danger { Tone::Bad } else { Tone::Ink };
+    let keys = (item.keys.as_ref()).map(|k| SharedString::from(chord(k, cx)));
+    let slot = |icon: Option<Icon>| div().flex_none().size(ICON).children(icon);
+    let checked = (item.checked == Some(true)).then_some(Icon::Check);
+    let words = (div()
+        .flex()
+        .flex_1()
+        .items_baseline()
+        .min_w_0()
+        .gap(space::SM))
+    .child(small(item.label.clone()))
+    .children(item.place.clone().map(|p| tiny(p).dim()));
+    Base::new(item.id.clone())
+        .role(match item.checked {
+            Some(_) => Role::MenuItemCheckBox,
+            None => Role::MenuItem,
+        })
+        .accessibility_label(item.label.clone())
+        .disabled(item.disabled)
+        .focusable(false)
+        .relative()
+        .w_full()
+        .justify_start()
+        .h(height::control())
+        .px(space::SM)
+        .gap(space::SM)
+        .rounded(radius::SM)
+        .text_color(tone.color(cx))
+        .when_some(item.checked, |b, on| b.aria_toggled(on.into()))
+        .when_some(keys.clone(), |b, k| b.aria_keyshortcuts(k))
+        .when(item.disabled, |b| b.opacity(0.5))
+        .when(!item.disabled, |b| b.cursor_pointer())
+        .when(lit, |b| {
+            b.bg(On::Raised.pointed(c)).aria_active_descendant()
+        })
+        .children(checks.then(|| slot(checked)))
+        .children(icons.then(|| slot(item.icon)))
+        .child(words)
+        .children(keys.map(|k| div().flex_none().child(tiny(k).dim())))
+        .children(item.inside.is_some().then_some(Icon::Chevron))
+        .when_some(item.tip.clone(), |b, t| b.tooltip(tip(t)))
+}

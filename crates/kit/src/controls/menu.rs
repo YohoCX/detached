@@ -1,0 +1,243 @@
+//! A menu: rows that act, at a button or at the pointer, over everything and wholly in the window.
+
+mod open;
+mod rows;
+
+use std::rc::Rc;
+
+use gpui_kit::base::actions::SelectDown;
+use gpui_kit::{
+    AnyElement, App, ClickEvent, Div, ElementId, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement, RenderOnce, SharedString, Styled, Window, div,
+};
+
+use super::Button;
+use crate::basis::{Icon, KEYS};
+pub(crate) use open::finds;
+use open::{Opener, Place};
+pub(crate) use rows::reveal;
+
+type Act = Rc<dyn Fn(&mut Window, &mut App)>;
+type Show = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+pub(super) type Make = Rc<dyn Fn(&mut App) -> Menu>;
+
+pub struct Item {
+    id: ElementId,
+    label: SharedString,
+    icon: Option<Icon>,
+    keys: Option<SharedString>,
+    place: Option<SharedString>,
+    tip: Option<SharedString>,
+    checked: Option<bool>,
+    danger: bool,
+    disabled: bool,
+    inside: Option<Rc<Menu>>,
+    on_click: Option<Act>,
+}
+
+pub fn item(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Item {
+    Item {
+        id: id.into(),
+        label: label.into(),
+        icon: None,
+        keys: None,
+        place: None,
+        tip: None,
+        checked: None,
+        danger: false,
+        disabled: false,
+        inside: None,
+        on_click: None,
+    }
+}
+
+impl Item {
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// The chord that does the same, as the keymap writes it.
+    pub fn keys(mut self, chord: impl Into<SharedString>) -> Self {
+        self.keys = Some(chord.into());
+        self
+    }
+
+    /// Where it is, dim after its name.
+    pub fn place(mut self, place: impl Into<SharedString>) -> Self {
+        self.place = Some(place.into());
+        self
+    }
+
+    /// One that is on or off, or one of several.
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = Some(checked);
+        self
+    }
+
+    /// It takes something away.
+    pub fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Why it is off.
+    pub fn tip(mut self, tip: impl Into<SharedString>) -> Self {
+        self.tip = Some(tip.into());
+        self
+    }
+
+    /// It opens a menu beside it.
+    pub fn inside(mut self, menu: Menu) -> Self {
+        self.inside = Some(Rc::new(menu));
+        self
+    }
+
+    pub fn on_click(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(f));
+        self
+    }
+}
+
+enum Row {
+    Group(SharedString),
+    Line,
+    Item(Item),
+}
+
+#[derive(Default)]
+pub struct Menu(Vec<Row>);
+
+pub fn menu() -> Menu {
+    Menu::default()
+}
+
+impl Menu {
+    pub fn item(mut self, item: Item) -> Self {
+        self.0.push(Row::Item(item));
+        self
+    }
+
+    /// The name of the items after it.
+    pub fn group(mut self, name: impl Into<SharedString>) -> Self {
+        self.0.push(Row::Group(name.into()));
+        self
+    }
+
+    pub fn line(mut self) -> Self {
+        self.0.push(Row::Line);
+        self
+    }
+}
+
+/// `button` with a menu under it, which is made anew each time it opens.
+pub fn menu_button(button: Button, make: impl Fn(&mut App) -> Menu + 'static) -> MenuButton {
+    MenuButton {
+        button,
+        make: Rc::new(make),
+    }
+}
+
+#[derive(IntoElement)]
+pub struct MenuButton {
+    button: Button,
+    make: Make,
+}
+
+impl RenderOnce for MenuButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        under(
+            self.button.id().clone(),
+            self.make,
+            window,
+            cx,
+            |open, show, _| self.button.expanded(open).on_click(show),
+        )
+    }
+}
+
+/// `draw`'s trigger over the place its menu opens at; Down opens it too. `draw` gets whether it is
+/// open and what opens it.
+pub(super) fn under<E: IntoElement>(
+    id: ElementId,
+    make: Make,
+    window: &mut Window,
+    cx: &mut App,
+    draw: impl FnOnce(bool, Show, &App) -> E,
+) -> Div {
+    let opener = Opener::of(id, window, cx);
+    let show = {
+        let opener = opener.clone();
+        Rc::new(move |window: &mut Window, cx: &mut App| {
+            let menu = make(cx);
+            opener.update(cx, |o, cx| o.show(menu, Place::Under, window, cx));
+        })
+    };
+    let by_key = show.clone();
+    let open = opener.read(cx).depth() > 0;
+    div()
+        .relative()
+        .flex()
+        .flex_none()
+        .key_context(KEYS)
+        .on_action(move |_: &SelectDown, window, cx| by_key(window, cx))
+        .child(draw(
+            open,
+            Box::new(move |_, window, cx| show(window, cx)),
+            cx,
+        ))
+        .children(Opener::drawn(&opener, window, cx))
+}
+
+/// `place` with a menu at the pointer on a right click, or under it on Shift+F10.
+pub fn context_menu(
+    id: impl Into<ElementId>,
+    place: impl IntoElement,
+    make: impl Fn(&mut App) -> Menu + 'static,
+) -> ContextMenu {
+    ContextMenu {
+        id: id.into(),
+        place: place.into_any_element(),
+        make: Rc::new(make),
+    }
+}
+
+#[derive(IntoElement)]
+pub struct ContextMenu {
+    id: ElementId,
+    place: AnyElement,
+    make: Make,
+}
+
+impl RenderOnce for ContextMenu {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let opener = Opener::of(self.id, window, cx);
+        let (at_pointer, by_key) = (opener.clone(), opener.clone());
+        let (make, make_by_key) = (self.make.clone(), self.make);
+        div()
+            .relative()
+            .min_w_0()
+            .on_mouse_down(MouseButton::Right, move |e, window, cx| {
+                cx.stop_propagation();
+                let (menu, at) = (make(cx), Place::At(e.position));
+                at_pointer.update(cx, |o, cx| o.show(menu, at, window, cx));
+            })
+            .on_key_down(move |e: &KeyDownEvent, window, cx| {
+                if e.keystroke.key == "f10" && e.keystroke.modifiers.shift {
+                    cx.stop_propagation();
+                    let menu = make_by_key(cx);
+                    by_key.update(cx, |o, cx| o.show(menu, Place::Under, window, cx));
+                }
+            })
+            .child(self.place)
+            .children(Opener::drawn(&opener, window, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests;
