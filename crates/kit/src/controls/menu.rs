@@ -165,7 +165,7 @@ impl RenderOnce for MenuButton {
 
 /// `draw`'s trigger over the place its menu opens at; Down opens it too. `draw` gets whether it is
 /// open and what opens it.
-pub(super) fn under<E: IntoElement>(
+pub(crate) fn under<E: IntoElement>(
     id: ElementId,
     make: Make,
     window: &mut Window,

@@ -170,10 +170,9 @@ impl RenderOnce for ListRow {
                 .as_ref()
                 .is_some_and(|f| f.contains_focused(window, cx));
         let (fill, over) = fills(self.picked, c);
-        let name = match self.unread {
-            true => format!("{}, unread", self.title).into(),
-            false => self.title.clone(),
-        };
+        let place = self.folder.clone().unwrap_or_default();
+        let unread = if self.unread { ", unread" } else { "" };
+        let name = format!("{place}{}{unread}", self.title);
         let quiet = self.on == On::Ground && !self.picked && !self.unread;
         let title = small(self.title).tone(if quiet { Tone::Dim } else { Tone::Ink });
         let title = match self.unread && self.on != On::Ground {
