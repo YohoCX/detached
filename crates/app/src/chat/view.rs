@@ -47,7 +47,6 @@ use super::state::{Attached, Composer, Draft, HostDrafts};
 use crate::files::DragFile;
 use ask::{Choice, Telling};
 use composer::{Suggest, placeholder};
-use format::model_label;
 use transcript::{CachedText, Lru, TEXT_CACHE_CAP, Transcript};
 
 /// An item by its session's place in the chat and its own in the session.
@@ -356,27 +355,6 @@ impl ChatView {
 
     pub(crate) fn shows(&self, chat: &Entity<Chat>) -> bool {
         &self.session == chat
-    }
-
-    /// `<provider> · <model>` for the chat-only title bar, and whether it can move to a terminal.
-    pub(crate) fn heading(&self, cx: &App) -> (String, bool) {
-        let chat = self.session.read(cx);
-        let s = chat.current().map(|s| s.read(cx));
-        let opened = s.filter(|s| s.version.is_some());
-        let models = s.map_or(&[][..], |s| &s.models);
-        let model = (opened.map_or(chat.model.as_deref(), |s| s.option("model")))
-            .filter(|m| *m != "default")
-            .map(|m| model_label(m, models));
-        let label = match model {
-            Some(m) => format!("{} · {m}", chat.provider.name),
-            None => chat.provider.name.to_string(),
-        };
-        (label, chat.can_continue_in_terminal(cx))
-    }
-
-    pub(crate) fn continue_in_terminal(view: &Entity<Self>, window: &Window, cx: &mut App) {
-        let chat = view.read(cx).session.clone();
-        super::session::continue_in_terminal(&chat, window, cx);
     }
 
     pub(super) fn input_focus(&self, cx: &App) -> FocusHandle {

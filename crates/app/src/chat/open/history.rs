@@ -6,7 +6,7 @@ use detached_core::sessions::{self, MAIN};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{App, AppContext, Entity, IntoElement, ParentElement, Styled, Window, div};
 use kernel::calls::{ArchiveHistory, ChatAction, HistoryEdit, OpenChat, Scope, ScopeId};
-use kernel::chat::{self as model, State, provider, provider_config};
+use kernel::chat::{self as model, provider, provider_config};
 use kernel::doc::Doc;
 use kernel::session::Session;
 use kernel::workspace::Workspace;
@@ -86,28 +86,6 @@ impl SessionChat {
             .as_ref()
             .and_then(|c| c.read(cx).topic(cx))
             .unwrap_or("New chat")
-    }
-
-    pub fn state(&self, cx: &App) -> State {
-        if let Some(chat) = &self.tab.chat {
-            return chat.read(cx).state(cx);
-        }
-        if let Some(worker) = &self.worker {
-            let run = worker.read(cx);
-            if run.is_waiting() {
-                return State::Waiting;
-            }
-            if run.busy() {
-                return State::Working;
-            }
-            return match run.state {
-                kernel::session::State::Ended(
-                    kernel::session::End::Crashed(_) | kernel::session::End::Failed(_),
-                ) => State::Failed,
-                _ => State::Idle,
-            };
-        }
-        State::Idle
     }
 
     pub fn history(&self, cx: &App) -> Option<ConversationHistory> {

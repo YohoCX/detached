@@ -75,11 +75,6 @@ impl EventEmitter<Open> for Opener {}
 
 impl EventEmitter<Close> for Opener {}
 
-#[derive(Default)]
-struct OpenWindows(HashSet<WindowId>);
-
-impl Global for OpenWindows {}
-
 struct GlobalOpener(Entity<Opener>);
 
 impl Global for GlobalOpener {}
@@ -360,7 +355,6 @@ impl Host {
             },
         );
         self.dialog = Some((dialog, closed));
-        cx.default_global::<OpenWindows>().0.insert(self.window);
         cx.notify();
     }
 
@@ -399,7 +393,6 @@ impl Host {
             set_active_pages(HashSet::new(), cx);
             set_repo_target(RepoTarget::Closed, cx);
             self.save_open(cx);
-            cx.default_global::<OpenWindows>().0.remove(&self.window);
             cx.notify();
         }
     }

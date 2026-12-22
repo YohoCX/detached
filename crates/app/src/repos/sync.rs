@@ -127,21 +127,17 @@ fn failure(operation: &str, name: &str, error: String, cx: &mut App) {
     });
 }
 
-pub(crate) fn pull(scope: Scope, repo: String, expected: RepoStatus, cx: &mut App) {
-    sync(scope, Kind::Pull, repo, Some(expected), cx);
-}
-
 pub fn sync_one(kind: Kind, repo: String, cx: &mut App) {
     sync_one_in(Workspace::get(cx).scope().clone(), kind, repo, cx);
 }
 
 pub(super) fn sync_one_in(scope: Scope, kind: Kind, repo: String, cx: &mut App) {
-    sync(scope, kind, repo, None, cx);
+    sync(scope, kind, repo, cx);
 }
 
-fn sync(scope: Scope, kind: Kind, repo: String, expected: Option<RepoStatus>, cx: &mut App) {
+fn sync(scope: Scope, kind: Kind, repo: String, cx: &mut App) {
     let name = super::feedback_name(Workspace::get(cx), scope.id(), &repo).to_owned();
-    let done = run(&scope, kind, repo.clone(), expected, cx);
+    let done = run(&scope, kind, repo.clone(), None, cx);
     kernel::spawn(cx, async move |cx| {
         let o = outcome(done.await);
         cx.update(|cx| {

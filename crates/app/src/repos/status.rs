@@ -8,7 +8,7 @@ pub(crate) enum CheckoutStatus<'a> {
     Loading,
     /// The last loaded status, kept while a refresh runs so views do not flicker.
     Checked(&'a RepoStatus),
-    Failed(&'a str),
+    Failed,
     Offline(Option<&'a RepoStatus>),
 }
 
@@ -20,7 +20,7 @@ impl<'a> CheckoutStatus<'a> {
         }
         match result {
             Some(Ok(s)) => Self::Checked(s),
-            Some(Err(e)) => Self::Failed(e),
+            Some(Err(_)) => Self::Failed,
             None => Self::Loading,
         }
     }
@@ -29,13 +29,6 @@ impl<'a> CheckoutStatus<'a> {
         match self {
             Self::Checked(s) => Some(s),
             Self::Offline(s) => s,
-            _ => None,
-        }
-    }
-
-    pub(crate) fn checked(self) -> Option<&'a RepoStatus> {
-        match self {
-            Self::Checked(s) => Some(s),
             _ => None,
         }
     }

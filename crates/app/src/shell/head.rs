@@ -137,7 +137,7 @@ fn mission_menu(shell: gpui_kit::WeakEntity<Shell>, cx: &mut App) -> Menu {
         .find(|s| s.id == w.session_id())
         .cloned();
     let mut menu = match &set {
-        Some(set) => acts(set, Spot::Head, shell),
+        Some(set) => acts(set, Spot::Head, shell, cx),
         None => main_acts(),
     };
     let Some(chat) = shown_chat(cx) else {

@@ -15,9 +15,7 @@ use super::state::CreatingMission;
 use super::tabs::{find, next_owned_number, open, owned_here, registered, session_tabs, tabs};
 use crate::dock;
 pub(super) use control::active_stoppable;
-pub(crate) use control::{
-    answer, command, confirm_stop, connected, route, send_to_host_session, stop,
-};
+pub(crate) use control::{answer, command, confirm_stop, connected, route, stop};
 
 /// The local chat on `repo` numbered `n`, made for its owner by `owner_of` when there is none.
 pub fn session(repo: &str, n: u32, cx: &mut App) -> Entity<Chat> {

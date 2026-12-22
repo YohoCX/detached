@@ -239,8 +239,8 @@ fn mission(
     context_menu(
         SharedString::from(format!("sessions.menu.{id}")),
         row,
-        move |_| match &about {
-            Some(set) => acts(set, Spot::Menu, shell.clone()),
+        move |cx| match &about {
+            Some(set) => acts(set, Spot::Menu, shell.clone(), cx),
             None => main_acts(),
         },
     )
@@ -266,7 +266,7 @@ pub(super) fn main_acts() -> Menu {
 }
 
 /// What is done with a whole mission, for its row and for the `…` of its head.
-pub(super) fn acts(set: &Workset, spot: Spot, shell: WeakEntity<Shell>) -> Menu {
+pub(super) fn acts(set: &Workset, spot: Spot, shell: WeakEntity<Shell>, cx: &App) -> Menu {
     let with = |act: fn(&mut Window, &mut App)| {
         let id = set.id.clone();
         move |window: &mut Window, cx: &mut App| {
@@ -289,6 +289,20 @@ pub(super) fn acts(set: &Workset, spot: Spot, shell: WeakEntity<Shell>) -> Menu 
                 sessions::provision::cleanup(scope, set.clone(), window, cx);
             }),
         );
+    }
+    if set.members.len() > 1 {
+        let without = set.members.iter().fold(menu(), |menu, member| {
+            let repo = member.repo.clone();
+            let name = Workspace::get(cx).name_of(&repo).to_owned();
+            let id = SharedString::from(format!("without-{repo}"));
+            let of = set.id.clone();
+            let less = move |window: &mut Window, cx: &mut App| {
+                sessions::select(&of, window, cx);
+                sessions::provision::remove_member(repo.clone(), window, cx);
+            };
+            menu.item(item(id, name).on_click(less))
+        });
+        acts = acts.item(item("without", "Take out a repository").inside(without));
     }
     let broken = |m: &detached_core::sessions::Member| !m.state.usable();
     if set
