@@ -24,7 +24,7 @@ impl Searched for EditorState {
     type Text = Rope;
     type Place = Range<usize>;
 
-    fn searched(&self) -> Rope {
+    fn searched(&self, _: &App) -> Rope {
         self.text().clone()
     }
 
@@ -138,7 +138,7 @@ impl Finder {
         let (Some(_), Some(words)) = (find.present(cx), find.pattern(cx)) else {
             return;
         };
-        let (text, with) = (self.state.read(cx).searched(), self.with.read(cx).value());
+        let (text, with) = (self.state.read(cx).searched(cx), self.with.read(cx).value());
         let old = text.clone();
         let new = cx.background_spawn(async move {
             let text = text.to_string();

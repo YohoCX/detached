@@ -6,7 +6,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 
-use crate::basis::{Icon, ring_inside, small, spinner};
+use crate::basis::{Icon, ring_inside, small, spinner, unfocused};
 use crate::theme::colors;
 use crate::tokens::{CHEVRON, height, radius, space};
 
@@ -68,7 +68,7 @@ impl RenderOnce for Work {
             .size(CHEVRON)
             .text_color(c.t3)
             .child(mark);
-        Base::new(self.id)
+        unfocused(Base::new(self.id))
             .accessibility_label(format!("{}, {}", self.words, self.note))
             .aria_expanded(self.open)
             .max_w_full()

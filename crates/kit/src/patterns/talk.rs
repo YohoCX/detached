@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 
 use crate::Tone;
-use crate::basis::{Icon, column, ring_inside, row, small, tiny};
+use crate::basis::{Icon, column, ring_inside, row, small, tiny, unfocused};
 use crate::controls::{Button, icon_button, tip};
 use crate::theme::colors;
 use crate::tokens::{height, prose, radius, space, width};
@@ -118,7 +118,7 @@ impl RenderOnce for Held {
         let c = colors(cx);
         let color = self.tone.color(cx);
         let pressed = self.on_click.is_some();
-        let word = Base::new(self.id)
+        let word = unfocused(Base::new(self.id))
             .accessibility_label(self.name.clone())
             .min_w_0()
             .h_full()

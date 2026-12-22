@@ -2,12 +2,14 @@
 
 use gpui_kit::base::{Button as Base, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
+    AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder,
 };
 
-use crate::basis::{Icon, code, column, fills, heading, raised, ring_inside, row, small};
+use crate::basis::{
+    Icon, code, column, fills, heading, raised, ring_inside, row, small, tiny, unfocused,
+};
 use crate::controls::{Button, tick};
 use crate::theme::colors;
 use crate::tokens::{radius, space};
@@ -18,6 +20,9 @@ pub struct Ask {
     title: SharedString,
     why: Option<SharedString>,
     exactly: Option<SharedString>,
+    aside: Option<SharedString>,
+    most: Option<Pixels>,
+    parts: Vec<AnyElement>,
     choices: Vec<AnyElement>,
     answers: Vec<Button>,
 }
@@ -28,6 +33,9 @@ pub fn ask(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Ask {
         title: title.into(),
         why: None,
         exactly: None,
+        aside: None,
+        most: None,
+        parts: Vec::new(),
         choices: Vec::new(),
         answers: Vec::new(),
     }
@@ -42,6 +50,24 @@ impl Ask {
     /// The command or the change itself.
     pub fn exactly(mut self, exactly: impl Into<SharedString>) -> Self {
         self.exactly = Some(exactly.into());
+        self
+    }
+
+    /// Its place among others that wait, at the end of the title.
+    pub fn aside(mut self, aside: impl Into<SharedString>) -> Self {
+        self.aside = Some(aside.into());
+        self
+    }
+
+    /// Something of the caller's own before the choices.
+    pub fn part(mut self, part: impl IntoElement) -> Self {
+        self.parts.push(part.into_any_element());
+        self
+    }
+
+    /// No higher than this: what is asked scrolls, the answers stay in sight.
+    pub fn most(mut self, height: Pixels) -> Self {
+        self.most = Some(height);
         self
     }
 
@@ -61,10 +87,38 @@ impl ParentElement for Ask {
 
 impl RenderOnce for Ask {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let words = column()
-            .gap(space::XS / 2.)
+        let title = row()
+            .items_start()
+            .justify_between()
             .child(heading(self.title.clone()).wraps())
+            .children(self.aside.map(|a| div().flex_none().child(tiny(a).faint())));
+        let words = column()
+            .flex_none()
+            .gap(space::XS / 2.)
+            .child(title)
             .children(self.why.map(|why| small(why).dim().wraps()));
+        let choices = (!self.choices.is_empty()).then(|| {
+            column()
+                .flex_none()
+                .gap(space::XS / 2.)
+                .mx(-space::SM)
+                .children(self.choices)
+        });
+        let parts = self.parts.into_iter();
+        let parts = parts.map(|part| div().flex_none().child(part));
+        let body = column()
+            .id("body")
+            .flex_initial()
+            .min_h_0()
+            // Room for the choices, which reach out to the sides.
+            .mx(-space::SM)
+            .px(space::SM)
+            .overflow_y_scroll()
+            .gap(space::MD)
+            .child(words)
+            .children(self.exactly.map(|exactly| code(exactly).dim().wraps()))
+            .children(parts)
+            .children(choices);
         raised(cx)
             .id(self.id)
             .test_support()
@@ -72,18 +126,10 @@ impl RenderOnce for Ask {
             .aria_label(self.title)
             .w_full()
             .gap(space::MD)
-            .child(words)
-            .children(self.exactly.map(|exactly| code(exactly).dim().wraps()))
-            .when(!self.choices.is_empty(), |d| {
-                d.child(
-                    column()
-                        .gap(space::XS / 2.)
-                        .mx(-space::SM)
-                        .children(self.choices),
-                )
-            })
+            .when_some(self.most, |d, most| d.max_h(most))
+            .child(body)
             .when(!self.answers.is_empty(), |d| {
-                d.child(row().flex_wrap().children(self.answers))
+                d.child(row().flex_none().flex_wrap().children(self.answers))
             })
     }
 }
@@ -150,7 +196,7 @@ impl RenderOnce for Choice {
             .gap_0()
             .child(small(self.label.clone()).strong().wraps())
             .children(self.note.map(|note| small(note).dim().wraps()));
-        Base::new(self.id)
+        unfocused(Base::new(self.id))
             .accessibility_label(self.label)
             .role(if self.many {
                 Role::CheckBox

@@ -6,7 +6,7 @@ pub mod caret;
 pub mod code;
 pub mod controls;
 pub mod diff;
-mod find;
+pub mod find;
 pub mod frame;
 pub mod gallery;
 pub mod highlight;

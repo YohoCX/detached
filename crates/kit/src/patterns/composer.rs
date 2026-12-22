@@ -157,9 +157,6 @@ impl RenderOnce for Composer {
             .pt(space::INPUT)
             .pb(space::LG + space::XS)
             .cursor_text()
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                typed.update(cx, |s, cx| s.focus(window, cx));
-            })
             .child(written);
         let act = self.on_sent.unwrap_or_else(|| Rc::new(|_, _, _| {}));
         let round = match (self.works, empty) {
@@ -192,6 +189,9 @@ impl RenderOnce for Composer {
             .test_support()
             .w_full()
             .gap_0()
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                typed.update(cx, |s, cx| s.focus(window, cx));
+            })
             .rounded(radius::INPUT)
             .bg(c.input)
             .when(c.grounded || !c.dark(), |d| d.shadow(vec![float(c)]))
