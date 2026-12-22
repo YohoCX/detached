@@ -20,7 +20,7 @@ use gpui_kit::{
     App, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight, Global, HighlightStyle,
     Image, ImageSource, InteractiveElement, IntoElement, ListOffset, ParentElement, Pixels, Point,
     Render, SharedString, SharedUri, StyleRefinement, Styled, Task, WeakEntity, Window, div, px,
-    relative,
+    relative, transparent_black,
 };
 
 pub use self::image::{data_image, percent_decode};
@@ -488,6 +488,7 @@ fn style(page: bool, cx: &App) -> TextViewStyle {
                 // The language and Copy have a line of their own.
                 .pt(space::SM + height::control()),
         )
+        .with_table(StyleRefinement::default().bg(transparent_black()))
         .with_blockquote_style(
             StyleRefinement::default()
                 .border_l(prose::QUOTE)
