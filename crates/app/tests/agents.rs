@@ -10,7 +10,7 @@ use detached_app::terminal::Terminals;
 use detached_core::adapters::testutil::{self, Fixture};
 use detached_core::adapters::{self, CLAUDE, CODEX, Config};
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{ScrollDelta, TestAppContext, VisualTestContext, point, px};
+use gpui_kit::{TestAppContext, VisualTestContext};
 use kernel::agents::Agents;
 
 fn label(cx: &mut VisualTestContext, id: &str) -> Option<String> {
@@ -20,11 +20,6 @@ fn label(cx: &mut VisualTestContext, id: &str) -> Option<String> {
 
 fn wait_for(cx: &mut VisualTestContext, id: &str, text: &str) {
     wait_until(cx, |cx| label(cx, id).as_deref() == Some(text));
-}
-
-fn scroll(cx: &mut VisualTestContext, dy: f32) {
-    let delta = ScrollDelta::Pixels(point(px(0.), px(dy)));
-    cx.update(|w, cx| w.scroll("settings.body", delta, cx));
 }
 
 #[gpui_kit::test]
