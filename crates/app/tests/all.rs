@@ -9,6 +9,7 @@ mod council;
 mod council_entry;
 mod dock;
 mod docs;
+mod events;
 mod files;
 mod finish_workspace;
 mod forge;

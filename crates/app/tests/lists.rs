@@ -92,32 +92,6 @@ fn past(sb: &Sandbox, cwd: &Path, id: &str, title: &str, age: u64) -> PathBuf {
 }
 
 #[gpui_kit::test]
-fn events_list_virtualizes_off_screen_rows(cx: &mut TestAppContext) {
-    let cx = &mut open_app(cx);
-    cx.simulate_resize(size(px(1000.), px(420.)));
-    cx.activity(|s, cx| {
-        for i in 0..80 {
-            s.say(format!("Event {i}"), true, cx);
-        }
-    });
-    open_tab(cx, "bottom.Events");
-    wait_until(cx, |cx| cx.find(("events.row", 0usize)).is_some());
-    assert!(
-        cx.find(("events.row", 79usize)).is_none(),
-        "off-screen event row should stay unmounted"
-    );
-
-    for _ in 0..12 {
-        if cx.find(("events.row", 79usize)).is_some() {
-            break;
-        }
-        scroll_down(cx, "events.list", 500.);
-    }
-    assert!(cx.find(("events.row", 79usize)).is_some());
-    assert!(cx.find(("events.row", 0usize)).is_none());
-}
-
-#[gpui_kit::test]
 fn processes_log_virtualizes_off_screen_lines(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         let main = repo(sb, "main");
