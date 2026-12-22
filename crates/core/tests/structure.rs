@@ -48,6 +48,7 @@ const APP_ORDER: &[&str] = &[
     "forge",
     "sessions",
     "session_cli",
+    "today",
     // composition
     "shell",
 ];
@@ -93,6 +94,7 @@ const VERTICALS: &[&str] = &[
     "waiting",
     "forge",
     "sessions",
+    "today",
 ];
 
 const PROTOCOL_WORDS: &[&str] = &[

@@ -27,6 +27,7 @@ pub mod settings;
 pub mod shell;
 pub mod status_bar;
 pub mod terminal;
+pub mod today;
 pub mod tour;
 pub mod usage;
 pub mod util;
