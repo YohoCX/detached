@@ -166,7 +166,7 @@ crates/kernel/src/finish.rs finish_session 149
 crates/kernel/src/host.rs snapshot 180
 crates/kernel/src/invalidate.rs pass 131
 crates/kernel/src/plugins.rs change 150
-crates/kernel/src/proc.rs define 128
+crates/kernel/src/proc/define.rs define 128
 crates/kernel/src/pty.rs spawn 161
 crates/kernel/src/remote/client.rs follow 190
 crates/kernel/src/remote/devices.rs command_on_host 128
