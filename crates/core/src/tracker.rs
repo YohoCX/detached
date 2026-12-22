@@ -30,6 +30,15 @@ impl TrackerSource {
         matches!(self, Self::Jira { .. })
     }
 
+    /// My open issues.
+    pub fn default_query(&self) -> &'static str {
+        if self.is_jira() {
+            crate::jira::DEFAULT_JQL
+        } else {
+            ""
+        }
+    }
+
     pub fn storage_key(&self) -> String {
         match self {
             Self::Jira { account_id } => account_id.clone(),

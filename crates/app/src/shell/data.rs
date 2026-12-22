@@ -1,11 +1,9 @@
 //! Read-only data feeds for the Stillness shell (left rail, right rail, Overview, title bar).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::time::Duration;
 
 use detached_core::council::record::{End, Gate, Of, Started};
 use detached_core::council::track::Fate;
-use detached_core::run_record::Metrics;
 use detached_core::sessions::{MAIN, MemberState, Workset};
 use detached_core::types::{Pipeline, PipelineStatus};
 use gpui_kit::{App, Global};
@@ -14,18 +12,13 @@ use kernel::repo::Repo;
 use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::waiting::Waiting;
-use kernel::workset::acceptance;
 use kernel::workspace::Workspace;
 
-use super::readiness;
 use crate::repos::status::{CheckoutStatus, listing_note};
 pub(crate) use crate::today::{
-    LiveTurn, chat_session, format_duration, has_commits_ahead, live_turns, session_asks,
-    session_work, turn_elapsed, turn_model,
+    LiveTurn, has_commits_ahead, live_turns, session_asks, session_work,
 };
-pub(crate) use crate::waiting::{
-    act_on_fix, answer, answer_question, answer_questions, ask_item, council_blocked, single_choice,
-};
+pub(crate) use crate::waiting::{act_on_fix, answer, answer_questions, ask_item, council_blocked};
 use crate::{chat, sessions, util};
 use ui::Signal;
 
@@ -102,165 +95,6 @@ pub(crate) fn workspace_repos(cx: &App) -> Vec<(String, String, String, String)>
         }
     }
     out
-}
-
-fn run_summary(cx: &App, session_id: &str) -> Option<String> {
-    let workspace = Workspace::get(cx).id()?;
-    let chats = chat::open(cx);
-    let sessions = chats
-        .iter()
-        .map(|(.., chat)| chat.read(cx))
-        .filter(|c| c.owned_by(workspace, session_id))
-        .flat_map(|c| &c.sessions)
-        .map(|s| s.read(cx));
-    if let Some((s, _)) = sessions
-        .clone()
-        .filter_map(|s| Some((s, s.turn_at()?)))
-        .max_by_key(|(_, began)| *began)
-    {
-        return Some(format!("{} · {}", turn_model(s), turn_elapsed(s, cx)?));
-    }
-
-    let (s, record) = sessions
-        .filter_map(|s| Some((s, s.last_run()?)))
-        .max_by_key(|(_, record)| record.finished_at_ms)?;
-    let model = record
-        .metrics
-        .model
-        .as_deref()
-        .unwrap_or(s.spec.provider.name);
-    Some(format!(
-        "{model} · {}",
-        format_duration(Duration::from_millis(record.metrics.duration_ms))
-    ))
-}
-
-fn turn_stat(metrics: &Metrics) -> String {
-    let mut parts = vec![format_duration(Duration::from_millis(metrics.duration_ms))];
-    if let Some(model) = &metrics.model {
-        parts.push(model.clone());
-    }
-    if metrics.tokens.is_some() {
-        parts.push(format!("{} tokens", metrics.total_tokens()));
-    }
-    parts.extend(
-        metrics
-            .limit_share
-            .iter()
-            .map(|share| format!("{:.1}% of {}", share.percent, share.window)),
-    );
-    parts.join(" · ")
-}
-
-#[derive(Clone)]
-pub struct MissionCard {
-    pub session_id: String,
-    pub title: String,
-    pub signal: Signal,
-    pub pill_signal: Signal,
-    pub pill_label: String,
-    pub line2: String,
-    pub foot_left: String,
-    pub foot_right: String,
-    pub merge_summary: Option<String>,
-}
-
-pub(crate) fn mission_cards(cx: &App) -> (Vec<MissionCard>, Vec<MissionCard>) {
-    let w = Workspace::get(cx);
-    let mut ready = Vec::new();
-    let mut working = Vec::new();
-
-    for set in w.sessions().iter().filter(|s| s.visible()) {
-        let work = session_work(&set.id, cx);
-        let gone = set.worktrees_gone();
-        let usable = set.members.iter().filter(|m| m.state.usable()).count();
-        let problems = !gone
-            && set.members.iter().any(|m| {
-                m.state != MemberState::Ready
-                    || Repo::get(cx, &m.path)
-                        .and_then(Repo::status)
-                        .is_some_and(|s| s.in_progress.is_some())
-            });
-        let (changed, ahead) = set
-            .members
-            .iter()
-            .filter_map(|m| Repo::get(cx, &m.path).and_then(Repo::status))
-            .fold((0, 0), |(c, a), s| (c + s.changes.len(), a + s.ahead));
-
-        let repo_summary = match usable {
-            0 => "no repos".into(),
-            1 => "1 repo".into(),
-            n => format!("{n} repos"),
-        };
-        let branch = sessions::shared_branch(set).unwrap_or(&set.name);
-        let status_part = if gone {
-            "worktree removed".into()
-        } else if problems {
-            "needs attention".into()
-        } else if changed > 0 {
-            format!("{changed} changed")
-        } else {
-            "clean".into()
-        };
-        let line2 = format!("{branch} · {repo_summary} · {status_part}");
-        let review_ahead = has_commits_ahead(set, cx);
-        let foot_left = if ahead > 0 {
-            format!("{ahead} commit{} ahead", if ahead == 1 { "" } else { "s" })
-        } else if changed > 0 {
-            format!(
-                "{changed} file{} touched",
-                if changed == 1 { "" } else { "s" }
-            )
-        } else if review_ahead {
-            "Commits ahead of the review base".into()
-        } else {
-            "Up to date".into()
-        };
-        let foot_right = run_summary(cx, &set.id).unwrap_or_default();
-        let merge_summary = acceptance::loaded_preview(cx, set).map(readiness::summary);
-
-        if work.is_some() || gone || problems || changed > 0 || !review_ahead {
-            let (signal, pill_signal, pill_label) = if let Some((signal, label)) = work {
-                (signal, signal, label)
-            } else if gone {
-                (Signal::Wait, Signal::Wait, "Worktree removed".into())
-            } else if problems {
-                (Signal::Fail, Signal::Fail, "Needs attention".into())
-            } else if changed > 0 {
-                (Signal::Neutral, Signal::Neutral, "Changes present".into())
-            } else {
-                (Signal::Neutral, Signal::Neutral, "No activity".into())
-            };
-            working.push(MissionCard {
-                session_id: set.id.clone(),
-                title: set.name.clone(),
-                signal,
-                pill_signal,
-                pill_label,
-                line2,
-                foot_left,
-                foot_right,
-                merge_summary,
-            });
-        } else {
-            ready.push(MissionCard {
-                session_id: set.id.clone(),
-                title: set.name.clone(),
-                signal: Signal::Ready,
-                pill_signal: Signal::Ready,
-                pill_label: "Ready for review".into(),
-                line2,
-                foot_left,
-                foot_right,
-                merge_summary: Some(
-                    merge_summary
-                        .unwrap_or_else(|| "Open Review to check merge availability".into()),
-                ),
-            });
-        }
-    }
-
-    (ready, working)
 }
 
 pub struct SessionRowMeta {

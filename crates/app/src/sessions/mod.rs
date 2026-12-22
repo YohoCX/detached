@@ -192,11 +192,10 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     });
     [
         (
-            "mission.new",
-            "New Mission",
-            crate::chat::new_mission as fn(&mut Window, &mut App),
+            "session.adopt",
+            "Adopt Worktrees…",
+            sheet::adopt as fn(&mut Window, &mut App),
         ),
-        ("session.adopt", "Adopt Worktrees…", sheet::adopt),
         ("session.archive", "History", |w, cx| {
             provision::dismiss_new(cx);
             open_archive(w, cx);

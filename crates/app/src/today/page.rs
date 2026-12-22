@@ -1,0 +1,191 @@
+//! The page: a title in words, the field, then what is not empty.
+
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+
+use detached_core::api::SessionBase;
+use detached_core::sessions::acceptance::Row;
+use detached_core::types::MrFilter;
+use gpui_kit::{
+    AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Task,
+    Window, div, prelude::FluentBuilder,
+};
+use kernel::forge::Listed;
+use kernel::resource::Interest;
+use kernel::waiting::Waiting;
+use kernel::workset::acceptance;
+use kernel::workspace::Workspace;
+use kit::basis::{column, row, tiny};
+use kit::patterns::page;
+use kit::tokens::space;
+
+use super::asks::Picks;
+use super::needs::{self, Need};
+use super::start::Field;
+use super::{away, reviews, work};
+use crate::pages;
+
+const SECOND: Duration = Duration::from_secs(1);
+const CALM: Duration = Duration::from_secs(20);
+
+pub(super) struct Today {
+    pub(super) field: Entity<Field>,
+    pub(super) picks: Picks,
+    /// The mission whose merge into several repositories was asked for once.
+    pub(super) confirm: Option<String>,
+    pub(super) reviews: HashMap<String, Interest<Listed>>,
+    pub(super) previews: HashMap<String, Interest<Vec<Row>>>,
+    bases: HashMap<String, Interest<SessionBase>>,
+    /// Runs while the page is on screen.
+    shown: Option<Task<()>>,
+    _watch: Vec<Subscription>,
+}
+
+impl Today {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let watch = vec![
+            cx.observe(&Workspace::global(cx), |this: &mut Self, _, cx| {
+                this.changed(cx)
+            }),
+            cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify()),
+            cx.observe(&kernel::settings::Settings::global(cx), |_, _, cx| {
+                cx.notify()
+            }),
+            cx.observe(&kernel::inbox::Messages::global(cx), |_, _, cx| cx.notify()),
+            cx.observe_global::<kernel::chat::Chats>(|_, cx| cx.notify()),
+            kernel::council::live::observe_all(cx, |_, cx| cx.notify()),
+            kernel::council::fixes::observe_all(cx, |_, cx| cx.notify()),
+            cx.observe_window_activation(window, |_, window, cx| {
+                away::activated(window.is_window_active(), cx);
+                cx.notify();
+            }),
+        ];
+        away::activated(true, cx);
+        Self {
+            field: cx.new(|cx| Field::new(window, cx)),
+            picks: Picks::new(),
+            confirm: None,
+            reviews: HashMap::new(),
+            previews: HashMap::new(),
+            bases: HashMap::new(),
+            shown: None,
+            _watch: watch,
+        }
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        if self.shown.is_some() {
+            self.follow(cx);
+        }
+        cx.notify();
+    }
+
+    /// Holds what the page shows from the forge and git, for the missions and repositories there
+    /// are now.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let w = Workspace::get(cx);
+        let scope = w.scope().clone();
+        if !scope.is_connected() {
+            return;
+        }
+        let main = w
+            .repos()
+            .iter()
+            .filter(|r| r.worktree_of.is_none() && !r.read_only);
+        let main: Vec<_> = main.map(|r| r.path.clone()).collect();
+        let sets: Vec<_> = w
+            .sessions()
+            .iter()
+            .filter(|s| s.visible())
+            .cloned()
+            .collect();
+        self.reviews.retain(|repo, _| main.contains(repo));
+        for repo in main {
+            self.reviews.entry(repo).or_insert_with_key(|repo| {
+                let filter = MrFilter::ReviewRequested;
+                let list = kernel::forge::mrs(cx, scope.clone(), repo, filter);
+                Interest::shared_view(list, cx)
+            });
+        }
+        let members = sets.iter().flat_map(|s| &s.members);
+        let members: Vec<_> = members.filter(|m| m.state.usable()).cloned().collect();
+        self.bases
+            .retain(|path, _| members.iter().any(|m| m.path == *path));
+        for member in members {
+            self.bases.entry(member.path.clone()).or_insert_with(|| {
+                let base = kernel::workset::compare_base(cx, &member);
+                Interest::observe_view(base, false, |this, cx| this.changed(cx), cx)
+            });
+        }
+        let mut ahead = HashSet::new();
+        let sets = sets.iter().filter(|s| work::has_commits_ahead(s, cx));
+        for set in sets.collect::<Vec<_>>() {
+            let key = format!("{}\0{:?}", set.id, set.members);
+            self.previews.entry(key.clone()).or_insert_with(|| {
+                Interest::shared_view(acceptance::preview(cx, scope.clone(), set), cx)
+            });
+            ahead.insert(key);
+        }
+        self.previews.retain(|key, _| ahead.contains(key));
+    }
+
+    /// Keeps the page fresh, and lets go of all it holds once another one is open.
+    fn watch(&self, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
+            loop {
+                let pause = this.update_in(cx, |this, window, cx| {
+                    if !pages::is_open(pages::TODAY, window, cx) {
+                        this.reviews.clear();
+                        this.previews.clear();
+                        this.bases.clear();
+                        this.shown = None;
+                        return None;
+                    }
+                    this.follow(cx);
+                    cx.notify();
+                    let works = !work::live_turns(cx).is_empty();
+                    Some(if works { SECOND } else { CALM })
+                });
+                let Ok(Some(pause)) = pause else { return };
+                cx.background_executor().timer(pause).await;
+            }
+        })
+    }
+
+    fn needs(&self, needs: &[Need], cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let mut cards = Vec::new();
+        for (i, need) in needs.iter().enumerate() {
+            let named = i == 0 || needs[i - 1].of != need.of || need.of.is_none();
+            cards.extend(self.need(i, need, named, cx));
+        }
+        let head = row()
+            .px(space::SM)
+            .child(tiny("Needs you").faint())
+            .child(tiny(needs.len().to_string()).faint());
+        column().gap(space::SM).child(head).children(cards)
+    }
+}
+
+impl Render for Today {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.shown.is_none() {
+            self.shown = Some(self.watch(window, cx));
+        }
+        let needs = needs::needs(cx);
+        self.picks
+            .retain(|id, _| Waiting::get(cx).ask(id).is_some());
+        let cards = (!needs.is_empty()).then(|| self.needs(&needs, cx));
+        let ready = self.ready(cx);
+        let working = work::working(cx);
+        let reviews = reviews::section_of(&self.reviews, cx);
+        let away = away::section_of(cx);
+        page("today", needs::title(&needs))
+            .child(div().pb(space::SM).child(self.field.clone()))
+            .children(cards)
+            .children(ready)
+            .children(working)
+            .children(reviews)
+            .children(away)
+            .map(|page| div().size_full().child(page))
+    }
+}

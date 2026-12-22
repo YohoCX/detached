@@ -244,11 +244,9 @@ impl JiraView {
     }
 
     fn default_query_for(source: Option<&TrackerSource>) -> String {
-        if source.is_none_or(TrackerSource::is_jira) {
-            DEFAULT_JQL.to_string()
-        } else {
-            String::new()
-        }
+        source
+            .map_or(DEFAULT_JQL, TrackerSource::default_query)
+            .into()
     }
 
     fn placeholder_for(source: Option<&TrackerSource>) -> &'static str {

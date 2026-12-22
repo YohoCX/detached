@@ -9,8 +9,8 @@ use ui::key_hints::HintClick;
 use ui::{self, DrawnMenu, Icon, radius, space, text, theme, theme::mono};
 
 use super::super::{
-    apply_transition, ask_agent_for_issue, create_branch_for_issue, new_session_for_issue,
-    open_in_browser, start_mission_for_issue, status_bg, status_color, transition_target,
+    apply_transition, ask_agent_for_issue, create_branch_for_issue, open_in_browser,
+    start_mission_for_issue, status_bg, status_color, transition_target,
 };
 use super::JiraView;
 use crate::util::{ago, now};
@@ -52,8 +52,7 @@ fn detail_actions(issue: &Issue, cx: &App) -> AnyElement {
             .px(space::MD)
             .bg(t.card)
     };
-    let (i_chat, i_branch, i_session, i_mission) =
-        (issue.clone(), issue.clone(), issue.clone(), issue.clone());
+    let (i_chat, i_branch, i_mission) = (issue.clone(), issue.clone(), issue.clone());
     div()
         .id("jira.detail.actions")
         .test_support()
@@ -80,14 +79,7 @@ fn detail_actions(issue: &Issue, cx: &App) -> AnyElement {
             ),
         )
         .child(
-            secondary("jira.newSession", "Session", "New session").on_hint_click(
-                move |_, w, cx| {
-                    new_session_for_issue(i_session.clone(), w, cx);
-                },
-            ),
-        )
-        .child(
-            secondary("jira.startMission", "Mission", "Start mission").on_hint_click(
+            secondary("jira.startMission", "Mission", "New mission").on_hint_click(
                 move |_, w, cx| {
                     start_mission_for_issue(i_mission.clone(), w, cx);
                 },

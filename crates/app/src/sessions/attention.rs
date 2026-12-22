@@ -12,7 +12,7 @@ use crate::{chat, util};
 use ui::key_hints::HintClick;
 use ui::{self, space, text};
 
-enum Attention {
+pub(crate) enum Attention {
     Failed(Entity<chat::Chat>),
     Plan(Box<StepView>),
 }
@@ -20,7 +20,7 @@ enum Attention {
 pub(crate) struct MissionAttention {
     pub scope: ScopeId,
     pub session: String,
-    item: Attention,
+    pub item: Attention,
 }
 
 pub(crate) fn pending(cx: &App) -> Vec<MissionAttention> {

@@ -61,6 +61,20 @@ impl Page {
     }
 }
 
+/// New work as another place words it: a branch for an issue, a repository, a first message.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Work {
+    pub text: String,
+    /// Paths; none leaves what is picked.
+    pub repos: Vec<String>,
+    pub branch: Option<String>,
+}
+
+#[derive(Default)]
+pub struct NewWork(Option<Work>);
+
+impl Global for NewWork {}
+
 #[derive(Clone)]
 pub struct PageSpec {
     pub id: SharedString,
@@ -169,6 +183,20 @@ pub fn open_page(page: Page, window: &mut Window, cx: &mut App) {
     }
     open.forward.clear();
     window.refresh();
+}
+
+/// Opens Today with `work` in its field.
+pub fn new_work(work: Work, window: &mut Window, cx: &mut App) {
+    cx.set_global(NewWork(Some(work)));
+    open(TODAY, window, cx);
+    window.refresh();
+}
+
+/// The work Today was opened for, once.
+pub fn take_work(cx: &mut App) -> Option<Work> {
+    // To take tells the observers, and one of them is who asks.
+    cx.try_global::<NewWork>()?.0.as_ref()?;
+    cx.global_mut::<NewWork>().0.take()
 }
 
 pub fn can_step(forward: bool, window: &Window, cx: &App) -> bool {

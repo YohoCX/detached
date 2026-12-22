@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use detached_core::adapters::Provider;
 use detached_core::sessions::{self, MAIN};
 use gpui_kit::{App, Entity, Task, Window};
-use kernel::calls::{EARLIER, Earlier, OpenChat, Scope, ScopeId};
+use kernel::calls::{EARLIER, Earlier, OpenChat, Scope, ScopeId, Start};
 use kernel::chat::{self as model, Chat, Chats, provider_config};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
@@ -232,26 +232,6 @@ pub(crate) fn new_worktree_chat(path: String, window: &mut Window, cx: &mut App)
     }
 }
 
-pub(crate) fn new_mission(_: &mut Window, cx: &mut App) {
-    new_mission_draft(None, cx);
-}
-
-pub(crate) fn new_mission_with(draft: String, _: &mut Window, cx: &mut App) {
-    new_mission_draft(Some(draft), cx);
-}
-
-fn new_mission_draft(draft: Option<String>, cx: &mut App) {
-    if cx.has_global::<CreatingMission>()
-        || Workspace::get(cx).switching()
-        || !crate::sessions::provision::dismiss_new(cx)
-    {
-        return;
-    }
-    let scope = Workspace::get(cx).scope().clone();
-    cx.set_global(CreatingMission);
-    open_chat_with(scope, OpenChat::Mission, draft, cx);
-}
-
 /// Starts a new mission that goes on with a past conversation, its first message ready to send.
 pub(crate) fn go_on(scope: Scope, chat: Earlier, cx: &mut App) {
     if cx.has_global::<CreatingMission>() {
@@ -266,11 +246,20 @@ pub(crate) fn open_chat(scope: Scope, open: OpenChat, cx: &mut App) {
     open_chat_with(scope, open, None, cx);
 }
 
+/// Starts a mission with its first message and shows its chat; false when it could not.
+pub(crate) fn begin(scope: Scope, start: Start, cx: &mut App) -> Task<bool> {
+    opening(scope, OpenChat::Start(Box::new(start)), None, cx)
+}
+
 fn open_chat_with(scope: Scope, open: OpenChat, draft: Option<String>, cx: &mut App) {
-    let mission = matches!(open, OpenChat::Mission | OpenChat::GoOn(_));
+    opening(scope, open, draft, cx).detach();
+}
+
+fn opening(scope: Scope, open: OpenChat, draft: Option<String>, cx: &mut App) -> Task<bool> {
+    let mission = matches!(open, OpenChat::GoOn(_));
     let selected = Workspace::get(cx).scope().id().clone();
     let done = scope.open_chat(cx, open);
-    kernel::spawn(cx, async move |cx| {
+    let open = async move |cx: &mut gpui_kit::AsyncApp| {
         let done = done.await;
         let opened = cx.update(|cx| {
             if mission {
@@ -284,7 +273,7 @@ fn open_chat_with(scope: Scope, open: OpenChat, draft: Option<String>, cx: &mut 
                 }
             }
         });
-        let Some(opened) = opened else { return };
+        let Some(opened) = opened else { return false };
         let target = ScopeId {
             workspace: opened.workspace,
             ..scope.id().clone()
@@ -299,7 +288,7 @@ fn open_chat_with(scope: Scope, open: OpenChat, draft: Option<String>, cx: &mut 
                     show_chat(&chat, cx);
                 }
             });
-            return;
+            return true;
         }
         let wait = cx.update(|cx| projected(target, opened.id, cx));
         if let Some(chat) = wait.await {
@@ -314,8 +303,9 @@ fn open_chat_with(scope: Scope, open: OpenChat, draft: Option<String>, cx: &mut 
         } else {
             cx.update(|cx| kernel::activity::say("Waiting for the host chat", true, cx));
         }
-    })
-    .detach();
+        true
+    };
+    kernel::spawn_or(cx, || false, open)
 }
 
 pub(super) fn projected(scope: ScopeId, id: String, cx: &mut App) -> Task<Option<Entity<Chat>>> {

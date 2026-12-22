@@ -165,6 +165,10 @@ fn checkout_notice(repo: &str, name: &str, r: CheckoutResult) -> (Notice, Option
     }
 }
 
+pub(crate) fn add_folder(window: &mut Window, cx: &mut App) {
+    add_folders(false, window, cx);
+}
+
 pub(crate) fn add_folder_items(menu: ui::DrawnMenu) -> ui::DrawnMenu {
     menu.item("Add folder…", |w, cx| add_folders(false, w, cx))
         .item("Add knowledge base folder…", |w, cx| {

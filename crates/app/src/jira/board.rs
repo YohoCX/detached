@@ -28,8 +28,8 @@ use ui::{self, DrawnMenu, Icon, Menu, radius, space, text, theme, theme::mono};
 use super::chip::{OwnCommits, branch_link_chip, mr_link_chip};
 use super::view::{JiraView, ViewMode};
 use super::{
-    ask_agent_for_issue, copy_issue_key, create_branch_for_issue, new_session_for_issue,
-    open_in_browser, start_mission_for_issue, transition_target,
+    ask_agent_for_issue, copy_issue_key, create_branch_for_issue, open_in_browser,
+    start_mission_for_issue, transition_target,
 };
 use crate::keymap;
 
@@ -1402,15 +1402,11 @@ impl JiraView {
                         let i = issue.clone();
                         move |w, cx| create_branch_for_issue(i.clone(), w, cx)
                     })
-                    .item("New session", {
-                        let i = issue.clone();
-                        move |w, cx| new_session_for_issue(i.clone(), w, cx)
-                    })
                     .item("Ask agent", {
                         let i = issue.clone();
                         move |w, cx| ask_agent_for_issue(i.clone(), w, cx)
                     })
-                    .item("Start mission", {
+                    .item("New mission", {
                         let i = issue.clone();
                         move |w, cx| start_mission_for_issue(i.clone(), w, cx)
                     });

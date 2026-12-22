@@ -13,7 +13,7 @@ use gpui_kit::{
 
 use crate::basis::{column, edged, row, shade};
 use crate::caret::{GLIDE, around};
-use crate::controls::{AreaState, chord, edits, look, send, stop};
+use crate::controls::{AreaState, button, chord, edits, look, send, stop};
 use crate::theme::{Colors, colors};
 use crate::tokens::{height, radius, space, text};
 
@@ -40,6 +40,7 @@ pub struct Composer {
     holds: bool,
     off: bool,
     buttons: [ElementId; 2],
+    says: Option<SharedString>,
     over: Vec<AnyElement>,
     lead: Vec<AnyElement>,
     trail: Vec<AnyElement>,
@@ -59,6 +60,7 @@ pub fn composer(
         holds: false,
         off: false,
         buttons: ["send".into(), "stop".into()],
+        says: None,
         over: Vec::new(),
         lead: Vec::new(),
         trail: Vec::new(),
@@ -88,6 +90,12 @@ impl Composer {
     /// The ids of Send and Stop.
     pub fn buttons(mut self, send: impl Into<ElementId>, stop: impl Into<ElementId>) -> Self {
         self.buttons = [send.into(), stop.into()];
+        self
+    }
+
+    /// The button in words in the place of the round one: what is sent begins something.
+    pub fn says(mut self, words: impl Into<SharedString>) -> Self {
+        self.says = Some(words.into());
         self
     }
 
@@ -162,11 +170,16 @@ impl RenderOnce for Composer {
             })
             .child(written);
         let act = self.on_sent.unwrap_or_else(|| Rc::new(|_, _, _| {}));
-        let round = match (self.works, empty) {
-            (true, true) => {
-                stop(stop_id, "Stop").on_click(move |_, window, cx| act(Sent::Stop, window, cx))
-            }
-            (works, _) => {
+        let end = match (self.says, self.works, empty) {
+            (Some(words), ..) => button(send_id, words)
+                .main()
+                .disabled(empty || self.off)
+                .on_click(move |_, window, cx| act(Sent::Next, window, cx))
+                .into_any_element(),
+            (None, true, true) => stop(stop_id, "Stop")
+                .on_click(move |_, window, cx| act(Sent::Stop, window, cx))
+                .into_any_element(),
+            (None, works, _) => {
                 let name = match works {
                     true => format!("Queue, or now with {}", chord("secondary-enter", cx)),
                     false => "Send".into(),
@@ -177,6 +190,7 @@ impl RenderOnce for Composer {
                         let now = works && e.modifiers().secondary(cx);
                         act(if now { Sent::Now } else { Sent::Next }, window, cx);
                     })
+                    .into_any_element()
             }
         };
         let foot = row()
@@ -186,7 +200,7 @@ impl RenderOnce for Composer {
             .children(self.lead)
             .child(div().flex_1())
             .children(self.trail)
-            .child(div().flex_none().ml(space::ICON).child(round));
+            .child(div().flex_none().ml(space::ICON).child(end));
         let frame = edged(column(), if c.dark() { c.line } else { c.ring })
             .id(self.id)
             .test_support()

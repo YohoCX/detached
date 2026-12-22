@@ -9,15 +9,7 @@ use crate::{panel, settings};
 type View = fn(&Page, &mut Window, &mut App) -> AnyView;
 
 pub(super) fn register(cx: &mut App) {
-    let pages: [(&'static str, &'static str, Icon, Place, View); 10] = [
-        (
-            pages::TODAY,
-            "Today",
-            Icon::Today,
-            Place::Menu(10),
-            // The window draws it.
-            |_, _, cx| cx.new(|_| gpui_kit::Empty).into(),
-        ),
+    let pages: [(&'static str, &'static str, Icon, Place, View); 9] = [
         (
             pages::REPOSITORIES,
             "Repositories",

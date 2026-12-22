@@ -5,13 +5,12 @@ use std::collections::HashSet;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, StyleRefinement, Styled, WeakEntity, Window,
-    div, prelude::FluentBuilder,
+    IntoElement, ParentElement, Render, StyleRefinement, Styled, WeakEntity, Window, div,
+    prelude::FluentBuilder,
 };
 use kernel::council::{self as kernel_council, fixes, live};
 use kernel::repo::Repo;
 use kernel::resource::Interest;
-use kernel::waiting::Waiting;
 use kernel::workspace::Workspace;
 use kernel::{forge as kernel_forge, session};
 use kit::basis::column;
@@ -20,12 +19,10 @@ use kit::theme::within;
 use kit::tokens::{height, space, window as size};
 
 use super::{
-    Shell, close_overlay, current_view, data, events, ground, menu, mission, overview, popups,
-    remote_state,
+    Shell, close_overlay, current_view, data, events, ground, menu, mission, popups, remote_state,
 };
 use crate::{actions, chat, dock, keymap, pages, sessions, window};
 use ui::key_hints;
-use ui::theme;
 
 /// All but the ground, so that a ground that moves draws nothing else again.
 pub(super) struct Content(WeakEntity<Shell>);
@@ -77,7 +74,7 @@ impl Shell {
         self.path.update(cx, |_, cx| cx.notify());
     }
 
-    fn sync_watchers(&mut self, [on_today, events]: [bool; 2], cx: &mut Context<Self>) {
+    fn sync_watchers(&mut self, events: bool, cx: &mut Context<Self>) {
         let scope = Workspace::get(cx).scope().clone();
         let places = chat::history_places(scope.id(), cx);
         if self.chat_history.is_empty() || &self.plugins.0 != scope.id() {
@@ -135,31 +132,12 @@ impl Shell {
                     false,
                     |this, _| {
                         this.synced = None;
-                        this.cached_cards = None;
                     },
                     cx,
                 )
             });
         }
         self.review_bases.retain(|id, _| bases.contains(id));
-        let mut previews = HashSet::new();
-        if on_today && scope.is_connected() {
-            let sets: Vec<_> = Workspace::get(cx)
-                .sessions()
-                .iter()
-                .filter(|set| set.listed() && data::has_commits_ahead(set, cx))
-                .cloned()
-                .collect();
-            for set in sets {
-                let preview = kernel::workset::acceptance::preview(cx, scope.clone(), &set);
-                let id = preview.entity_id();
-                previews.insert(id);
-                self.review_previews.entry(id).or_insert_with(|| {
-                    Interest::observe_view(preview, false, |this, _| this.cached_cards = None, cx)
-                });
-            }
-        }
-        self.review_previews.retain(|id, _| previews.contains(id));
         let repos = data::workspace_repos(cx);
         self.remote_rounds.retain(|(id, path), _| {
             id == scope.id() && repos.iter().any(|(repo, ..)| repo == path)
@@ -228,11 +206,10 @@ impl Shell {
             seen.insert(id);
             self.observed.entry(id).or_insert_with(|| {
                 let mut last = session_summary(s.read(cx));
-                cx.observe(&s, move |this, s, cx| {
+                cx.observe(&s, move |_, s, cx| {
                     let next = session_summary(s.read(cx));
                     if next != last {
                         last = next;
-                        this.cached_cards = None;
                         cx.notify();
                     }
                 })
@@ -267,59 +244,7 @@ impl Shell {
         });
     }
 
-    fn overview_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page.id != pages::TODAY || self.overlay_layer.read(cx).active().is_some() {
-            return;
-        }
-        let m = &e.keystroke.modifiers;
-        if m.control || m.alt || m.platform {
-            return;
-        }
-        let key = e.keystroke.key.as_str();
-        if !matches!(key, "up" | "down" | "enter") {
-            return;
-        }
-        let (mut cards, working) = data::mission_cards(cx);
-        cards.extend(working);
-        if cards.is_empty() {
-            return;
-        }
-        let current = self.overview_state.read(cx).focused_card.clone();
-        let idx = current
-            .as_deref()
-            .and_then(|id| cards.iter().position(|c| c.session_id == id));
-        match key {
-            "up" | "down" => {
-                let len = cards.len() as isize;
-                let next = match (idx, key) {
-                    (Some(i), "down") => (i as isize + 1).rem_euclid(len) as usize,
-                    (Some(i), "up") => (i as isize - 1).rem_euclid(len) as usize,
-                    (None, "up") => cards.len() - 1,
-                    (None, _) => 0,
-                    _ => 0,
-                };
-                let sid = cards[next].session_id.clone();
-                self.overview_state.update(cx, |st, cx| {
-                    st.focused_card = Some(sid);
-                    cx.notify();
-                });
-                cx.stop_propagation();
-            }
-            "enter" => {
-                if let Some(i) = idx {
-                    let sid = cards[i].session_id.clone();
-                    window.defer(cx, move |w, cx| sessions::resume(&sid, w, cx));
-                    cx.stop_propagation();
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn sync_caches(&mut self, on_today: bool, events: bool, cx: &App) {
-        if on_today && self.cached_cards.is_none() {
-            self.cached_cards = Some(data::mission_cards(cx));
-        }
+    fn sync_caches(&mut self, events: bool, cx: &App) {
         if !events {
             self.cached_events = None;
         } else if self
@@ -331,33 +256,14 @@ impl Shell {
         }
     }
 
-    fn today(&self, room: gpui_kit::Pixels, cx: &App) -> AnyElement {
-        let waiting = Waiting::get(cx).entries().cloned().collect::<Vec<_>>();
-        let attention = sessions::attention::pending(cx);
-        let (ready, working) = match &self.cached_cards {
-            Some((ready, working)) => (ready.as_slice(), working.as_slice()),
-            None => (&[][..], &[][..]),
-        };
-        overview::render(
-            &waiting,
-            &attention,
-            (ready, working),
-            data::live_turns(cx).len(),
-            room >= theme::rail::TWO_COL,
-            &self.overview_state,
-            cx,
-        )
-        .into_any_element()
-    }
-
     fn events(&self, window: &mut Window, cx: &mut App) -> AnyElement {
         let none = data::RailEvents {
             recent: vec![],
             older: vec![],
         };
         let shown = self.cached_events.as_ref().map_or(&none, |(_, e)| e);
-        let state = self.overview_state.read(cx);
-        let (anchored, all) = (state.anchored_event.clone(), state.show_all_events);
+        let state = self.events_state.read(cx);
+        let (anchored, all) = (state.anchored.clone(), state.all);
         let popover = self.overlay_layer.read(cx).active() == Some(popups::event_popover::ID);
         let gone = |id: &str| !shown.contains_id(id, all);
         if popover && anchored.as_deref().is_some_and(gone) {
@@ -368,9 +274,8 @@ impl Shell {
     }
 
     /// The open page, when it is not the mission.
-    fn page(&self, beside: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn page(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let body = match self.page.id.as_ref() {
-            pages::TODAY => self.today(mission::room(beside, window), cx),
             pages::EVENTS => self.events(window, cx),
             _ => div()
                 .size_full()
@@ -414,7 +319,7 @@ impl Shell {
         } else if self.page.id == pages::MISSION {
             mission::parts(self, beside, band, window, cx)
         } else {
-            let page = self.page(beside, window, cx);
+            let page = self.page(window, cx);
             alone(
                 sheet()
                     .children(band)
@@ -444,12 +349,12 @@ impl Shell {
 
     fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.follow_page(window, cx);
-        let (on_today, on_events) = (self.page.id == pages::TODAY, self.page.id == pages::EVENTS);
+        let on_events = self.page.id == pages::EVENTS;
         if self.synced.is_none() {
             self.synced = Some(());
-            self.sync_watchers([on_today, on_events], cx);
+            self.sync_watchers(on_events, cx);
         }
-        self.sync_caches(on_today, on_events, cx);
+        self.sync_caches(on_events, cx);
         if std::mem::take(&mut self.labels_after_palette) {
             // Wait for the underlying controls to paint after the palette closes.
             window.on_next_frame(|window, cx| actions::dispatch(window, cx, "hints.open"));
@@ -475,7 +380,6 @@ impl Shell {
         div()
             .key_context(keymap::CONTEXT)
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::overview_key))
             .capture_any_mouse_down(cx.listener(|this, _, w, cx| {
                 keymap::DoubleShift::reset(cx);
                 if this.labels.clear(cx) {

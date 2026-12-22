@@ -58,14 +58,14 @@ pub(crate) fn current_view(window: &Window, cx: &App) -> Option<ShellView> {
 }
 
 pub(crate) fn anchored_event(window: &Window, cx: &App) -> Option<String> {
-    shell(window, cx).and_then(|s| s.read(cx).overview_state.read(cx).anchored_event.clone())
+    shell(window, cx).and_then(|s| s.read(cx).events_state.read(cx).anchored.clone())
 }
 
 pub(crate) fn set_anchored_event(id: Option<String>, window: &Window, cx: &mut App) {
     if let Some(shell) = shell(window, cx) {
-        let state = shell.read(cx).overview_state.clone();
+        let state = shell.read(cx).events_state.clone();
         state.update(cx, |st, cx| {
-            st.anchored_event = id;
+            st.anchored = id;
             cx.notify();
         });
     }
@@ -73,9 +73,9 @@ pub(crate) fn set_anchored_event(id: Option<String>, window: &Window, cx: &mut A
 
 pub(crate) fn toggle_all_events(window: &Window, cx: &mut App) {
     if let Some(shell) = shell(window, cx) {
-        let state = shell.read(cx).overview_state.clone();
+        let state = shell.read(cx).events_state.clone();
         state.update(cx, |st, cx| {
-            st.show_all_events = !st.show_all_events;
+            st.all = !st.all;
             cx.notify();
         });
     }

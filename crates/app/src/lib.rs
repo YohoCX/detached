@@ -91,6 +91,7 @@ pub fn register(cx: &mut App) {
         processes::register(cx),
         plugins::register(cx),
         sessions::register(cx),
+        today::register(cx),
         tour::register(cx),
     ];
     usage::register(cx);

@@ -3,15 +3,18 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use detached_core::sessions::{MAIN, Workset};
-use gpui_kit::{App, Entity, Window};
+use detached_core::sessions::{MAIN, MemberState, Workset};
+use gpui_kit::{App, Entity, IntoElement, SharedString, Window};
 use kernel::calls::ScopeId;
 use kernel::council::{fixes, live};
 use kernel::doc::Doc;
+use kernel::repo::Repo;
 use kernel::session::resources::Usage;
 use kernel::session::{Item, Session, State as RunState};
 use kernel::waiting::{Entry, Kind, Waiting};
 use kernel::workspace::Workspace;
+use kit::controls::{State, mark};
+use kit::patterns::{list_row, section};
 
 use crate::{chat, dock, util, waiting};
 use ui::Signal;
@@ -20,6 +23,20 @@ pub(crate) fn has_commits_ahead(set: &Workset, cx: &App) -> bool {
     set.members
         .iter()
         .any(|m| m.state.usable() && kernel::workset::has_commits_ahead(cx, m))
+}
+
+/// Its work is committed and nothing of it runs, waits or is broken.
+pub(crate) fn is_ready(set: &Workset, cx: &App) -> bool {
+    let calm = |m: &detached_core::sessions::Member| {
+        let status = Repo::get(cx, &m.path).and_then(Repo::status);
+        m.state == MemberState::Ready
+            && status.is_none_or(|s| s.in_progress.is_none() && s.changes.is_empty())
+    };
+    set.visible()
+        && !set.worktrees_gone()
+        && set.members.iter().all(calm)
+        && has_commits_ahead(set, cx)
+        && session_work(&set.id, cx).is_none()
 }
 
 #[derive(Clone)]
@@ -120,6 +137,10 @@ fn stop_agent(scope: &ScopeId, entry: &str, cx: &App) {
 
 #[derive(Clone)]
 pub struct LiveTurn {
+    /// The id of its mission.
+    pub mission: String,
+    /// The name of its mission.
+    pub place: String,
     pub title: String,
     pub detail: String,
     pub elapsed: Option<String>,
@@ -157,6 +178,8 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
         let session_label = chat_session(c, cx);
         let model = turn_model(s);
         out.push(LiveTurn {
+            mission: c.owner().map_or(MAIN, |(_, id)| id).into(),
+            place: session_label.clone(),
             title,
             detail,
             elapsed,
@@ -176,6 +199,8 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
             .and_then(|(_, sid)| session_name(w, sid))
             .unwrap_or_else(|| chat::label(&s.spec.repo, cx));
         out.push(LiveTurn {
+            mission: (s.who.workset.as_ref()).map_or(MAIN, |(_, id)| id).into(),
+            place: session_label.clone(),
             title: format!("{} worker", s.spec.provider.name),
             detail: active_detail(s).unwrap_or_else(|| chat::label(&s.spec.repo, cx)),
             elapsed: turn_elapsed(s, cx),
@@ -191,7 +216,7 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
         if !matches!(c.phase, live::Phase::Preparing | live::Phase::Running) {
             continue;
         }
-        let (_, session_label) = repo_session(w, &c.repo);
+        let (mission, session_label) = repo_session(w, &c.repo);
         for m in c.live.iter().filter(|m| m.status == live::Status::Running) {
             let Some((entry, resources)) = m.activity(cx) else {
                 continue;
@@ -213,6 +238,8 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
                 Session::is_waiting,
             );
             out.push(LiveTurn {
+                mission: mission.clone(),
+                place: session_label.clone(),
                 title: m.name.clone(),
                 detail,
                 elapsed,
@@ -242,10 +269,12 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
         if s.state != RunState::Running || s.workspace() != w.scope().id() {
             continue;
         }
-        let (_, session_label) = repo_session(w, &f.repo);
+        let (mission, session_label) = repo_session(w, &f.repo);
         let detail = active_detail(s).unwrap_or_else(|| f.task.clone());
         let elapsed = turn_elapsed(s, cx);
         out.push(LiveTurn {
+            mission,
+            place: session_label.clone(),
             title: format!("fix · {}", f.finding),
             detail,
             elapsed,
@@ -377,4 +406,37 @@ pub(crate) fn format_duration(d: Duration) -> String {
     } else {
         format!("{mins}m {rem:02}s")
     }
+}
+
+/// Missions at work: what each does now and for how long.
+pub(super) fn working(cx: &App) -> Option<impl IntoElement + use<>> {
+    let mut turns: Vec<(LiveTurn, usize)> = Vec::new();
+    for turn in live_turns(cx).into_iter().filter(|t| !t.waiting) {
+        match turns.iter_mut().find(|(t, _)| t.mission == turn.mission) {
+            Some((_, more)) => *more += 1,
+            None => turns.push((turn, 0)),
+        }
+    }
+    let rows: Vec<_> = turns
+        .into_iter()
+        .map(|(turn, more)| {
+            let under = match more {
+                0 => turn.detail,
+                more => format!("{}, and {more} more at work", turn.detail),
+            };
+            let row = list_row(
+                SharedString::from(format!("today.working.{}", turn.mission)),
+                turn.place,
+            )
+            .under(under)
+            .leading(mark(State::Running));
+            let row = match turn.elapsed {
+                Some(elapsed) => row.aside(elapsed),
+                None => row,
+            };
+            let target = turn.target;
+            row.on_click(move |_, window, cx| target.open(window, cx))
+        })
+        .collect();
+    (!rows.is_empty()).then(|| section("today.working", "Working now").rows(rows))
 }
