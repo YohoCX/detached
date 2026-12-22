@@ -14,11 +14,10 @@ use kernel::session;
 use kernel::workspace::Workspace;
 use kit::basis::column;
 use kit::frame::{frame, grab};
-use kit::theme::within;
 use kit::tokens::{height, space, window as size};
 
 use super::{Shell, current_view, data, ground, menu, mission, remote_state};
-use crate::{actions, chat, dock, keymap, pages, window};
+use crate::{actions, chat, dock, keymap, pages, settings, window};
 use ui::key_hints;
 
 /// All but the ground, so that a ground that moves draws nothing else again.
@@ -271,14 +270,7 @@ impl Shell {
             .when_some(parts.panel, |frame, (view, width)| {
                 frame.panel(view, width, mission::resize)
             });
-        let plain = kit::theme(cx).colors;
-        let framed = ground::dim(framed, has_panel, plain, cx);
-        let colors = if ground::grounded(cx) && !plain.grounded {
-            plain.over_ground()
-        } else {
-            plain
-        };
-        within(colors, framed).into_any_element()
+        settings::ground::stand(framed, has_panel, cx)
     }
 
     fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -296,10 +288,14 @@ impl Shell {
                 w.refresh();
             }
         });
-        let framed = self.framed(window, cx);
+        // Settings take its place on the same ground.
+        let framed = match settings::shown(window, cx) {
+            true => gpui_kit::Empty.into_any_element(),
+            false => self.framed(window, cx),
+        };
         let labels = self.labels.render(window, cx, label_scroll);
         // Without the menu there is no foot to say it in.
-        let menu = super::menu_beside(window, cx) || self.menu_over;
+        let menu = super::menu_beside(window, cx) || self.menu_over || settings::shown(window, cx);
         let status = (!menu).then(|| {
             div()
                 .absolute()
@@ -344,8 +340,12 @@ impl Render for Shell {
             .content
             .get_or_insert_with(|| cx.new(|cx| Content::new(&shell, cx)))
             .clone();
-        let menu = super::menu_beside(window, cx);
-        let on_mission = pages::is_open(pages::MISSION, window, cx);
+        let settings = settings::shown(window, cx);
+        let menu = match settings {
+            true => !kit::frame::narrow(window),
+            false => super::menu_beside(window, cx),
+        };
+        let on_mission = !settings && pages::is_open(pages::MISSION, window, cx);
         let columns = on_mission.then(|| dock::columns(mission::room(menu, window), cx));
         let panel = columns.filter(|c| c.chat).and_then(|c| c.panel);
         let c = kit::theme(cx).colors;

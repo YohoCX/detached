@@ -11,7 +11,7 @@ use gpui_kit::{
     deferred, div, point, prelude::FluentBuilder, px,
 };
 use kernel::workspace::Workspace;
-use kit::basis::{Icon, column, row, surface};
+use kit::basis::{Icon, column, row};
 use kit::controls::icon_button;
 use kit::frame::{frame, narrow};
 use kit::tokens::{space, width};
@@ -355,7 +355,7 @@ impl Render for Screen {
                     .p(space::XL)
                     .child(inner),
             );
-        let page = frame(surface(cx).size_full().children(menu).child(body));
+        let page = frame(column().size_full().gap_0().children(menu).child(body));
         let page = if !small || self.menu {
             let this = cx.weak_entity();
             page.rail(self.nav(cx), move |_, cx| {
@@ -385,7 +385,7 @@ impl Render for Screen {
                     cx.emit(DismissEvent);
                 }
             }))
-            .child(page);
+            .child(super::ground::stand(page, false, cx));
         let all = div().w(vp.width).h(vp.height).child(
             div()
                 .size_full()
