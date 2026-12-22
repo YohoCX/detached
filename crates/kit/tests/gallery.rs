@@ -16,11 +16,11 @@ use kit::theme::names;
 fn main() {
     match std::env::var_os("SHOTS") {
         Some(dir) => shots(Path::new(&dir)),
-        None => nothing_leaves_its_place_at_any_width_and_text_size(),
+        None => nothing_leaves_its_place_at_any_width_text_size_and_theme(),
     }
 }
 
-fn nothing_leaves_its_place_at_any_width_and_text_size() {
+fn nothing_leaves_its_place_at_any_width_text_size_and_theme() {
     let mut cx = HeadlessAppContext::new(current_platform(true).text_system());
     cx.update(gpui_kit::init);
     cx.update(kit::init);
@@ -28,9 +28,13 @@ fn nothing_leaves_its_place_at_any_width_and_text_size() {
         let (window, gallery) = cx
             .update(|cx| open(size(px(width), px(20_000.)), cx))
             .unwrap();
-        for text in TEXTS {
+        let all = names().flat_map(|n| [(n, true), (n, false)]);
+        let themes = all.take(if width == 1200. { usize::MAX } else { 1 });
+        for ((theme, dark), text) in themes.flat_map(|t| TEXTS.map(|text| (t, text))) {
             cx.update(|cx| {
-                gallery.update(cx, |g, _| (g.text, g.screen) = (text, false));
+                gallery.update(cx, |g, _| {
+                    (g.theme, g.dark, g.text, g.screen) = (theme, dark, text, false);
+                });
                 gallery.read(cx).clone().install(cx);
             });
             cx.run_until_parked();
@@ -41,7 +45,7 @@ fn nothing_leaves_its_place_at_any_width_and_text_size() {
             let faults = faults.unwrap();
             assert!(
                 faults.is_empty(),
-                "{width} px, text {text}:\n{}",
+                "{width} px, {theme}, dark {dark}, text {text}:\n{}",
                 faults.join("\n")
             );
         }
@@ -117,7 +121,13 @@ fn shots(dir: &Path) {
         .unwrap();
     cx.update(|cx| gallery.update(cx, |g, _| g.bar = false));
     if let Ok(behind) = std::env::var("GROUND") {
-        let grounds = [Ground::Depth, Ground::Aurora, Ground::Sunset, Ground::Snow];
+        let grounds = [
+            Ground::None,
+            Ground::Depth,
+            Ground::Aurora,
+            Ground::Sunset,
+            Ground::Snow,
+        ];
         let ground = grounds.into_iter().find(|g| g.name() == behind);
         let ground = ground.expect("GROUND is a ground");
         cx.update(|cx| gallery.update(cx, |g, _| g.ground.ground = ground));

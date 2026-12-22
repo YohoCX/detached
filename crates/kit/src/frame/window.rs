@@ -264,7 +264,7 @@ impl RenderOnce for Frame {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
 
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{TestAppContext, VisualTestContext, point, px, size};
@@ -315,6 +315,33 @@ mod tests {
             assert_eq!(at("under page"), at("page"));
             assert_eq!(at("under panel").right(), at("panel").right());
         });
+    }
+
+    #[derive(IntoElement)]
+    struct Probe(&'static str, Rc<RefCell<Vec<(&'static str, bool)>>>);
+
+    impl RenderOnce for Probe {
+        fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+            self.1.borrow_mut().push((self.0, colors(cx).grounded));
+            div()
+        }
+    }
+
+    #[gpui_kit::test]
+    fn beside_a_ground_the_page_and_the_panel_keep_their_plain_colors(cx: &mut TestAppContext) {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        stage(cx, move |_, cx| {
+            log.borrow_mut().clear();
+            let plain = colors(cx);
+            let page = frame(Probe("page", log.clone()))
+                .panel(Probe("panel", log.clone()), px(300.), |_, _, _| {})
+                .ground_beside(div(), plain);
+            within(plain.over_ground(), page)
+        });
+        let mut seen = seen.take();
+        seen.sort();
+        assert_eq!(seen, [("page", false), ("panel", false)]);
     }
 
     #[gpui_kit::test]
