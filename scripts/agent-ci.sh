@@ -29,7 +29,7 @@ real() {
 }
 # Claude's floor: the manifest's, or the signed catalog's when that is higher.
 floor() {
-  { grep -m1 -o 'min_cli: Version::new([0-9, ]*)' crates/core/src/adapters.rs | tr -dc '0-9,' | tr , .
+  { grep -m1 -o 'min_cli: Version::new([0-9, ]*)' crates/core/src/adapters/providers.rs | tr -dc '0-9,' | tr , .
     echo
     jq -r '.cli[]? | select(.name == "claude") | .min_cli // empty' adapters/adapters.json
   } | sort -V | tail -1
