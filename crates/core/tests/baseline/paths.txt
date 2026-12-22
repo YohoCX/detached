@@ -24,9 +24,10 @@ path_base crates/app/src/council/live/form/steps.rs 1
 path_base crates/app/src/council/mod.rs 1
 path_base crates/app/src/council/outcome.rs 1
 path_base crates/app/src/council/round/findings.rs 1
+path_base crates/app/src/dock/chats.rs 1
 path_base crates/app/src/dock/doc.rs 1
 path_base crates/app/src/dock/hooks.rs 1
-path_base crates/app/src/dock/mod.rs 5
+path_base crates/app/src/dock/mod.rs 3
 path_base crates/app/src/dock/panes.rs 5
 path_base crates/app/src/dock/panes/split.rs 2
 path_base crates/app/src/dock/skin.rs 4
@@ -151,6 +152,7 @@ path_base crates/app/src/settings/updates.rs 1
 path_base crates/app/src/settings/workspace.rs 1
 path_base crates/app/src/settings/worktrees.rs 1
 path_base crates/app/src/shell/controls.rs 1
+path_base crates/app/src/shell/mission.rs 1
 path_base crates/app/src/shell/overview.rs 1
 path_base crates/app/src/shell/overview/sections.rs 1
 path_base crates/app/src/shell/popups/ask_sheet.rs 1
@@ -253,11 +255,12 @@ path_dock crates/app/src/council/api.rs 1
 path_dock crates/app/src/council/mod.rs 6
 path_dock crates/app/src/council/round.rs 1
 path_dock crates/app/src/council/task.rs 1
+path_dock crates/app/src/dock/chats.rs 1
 path_dock crates/app/src/dock/doc.rs 1
 path_dock crates/app/src/dock/hooks.rs 1
 path_dock crates/app/src/dock/mod.rs 1
 path_dock crates/app/src/dock/panes.rs 3
-path_dock crates/app/src/dock/panes/split.rs 10
+path_dock crates/app/src/dock/panes/split.rs 7
 path_dock crates/app/src/dock/skin.rs 1
 path_dock crates/app/src/dock/skin/tab_bar.rs 3
 path_dock crates/app/src/docs.rs 2
@@ -323,8 +326,9 @@ path_dock crates/app/src/settings/mod.rs 4
 path_dock crates/app/src/settings/project.rs 1
 path_dock crates/app/src/settings/updates.rs 2
 path_dock crates/app/src/shell.rs 20
-path_dock crates/app/src/shell/controls.rs 2
+path_dock crates/app/src/shell/controls.rs 1
 path_dock crates/app/src/shell/data.rs 1
+path_dock crates/app/src/shell/mission.rs 7
 path_dock crates/app/src/shell/popups/event_popover.rs 2
 path_dock crates/app/src/shell/popups/quick_look.rs 1
 path_dock crates/app/src/shell/popups/quick_look/sections.rs 1
@@ -332,8 +336,6 @@ path_dock crates/app/src/shell/rails.rs 1
 path_dock crates/app/src/shell/rails/left.rs 1
 path_dock crates/app/src/shell/rails/right.rs 1
 path_dock crates/app/src/shell/title_bar.rs 1
-path_dock crates/app/src/shell/view.rs 1
-path_dock crates/app/src/shell/view/panes.rs 1
 path_dock crates/app/src/terminal/api.rs 7
 path_dock crates/app/src/terminal/mod.rs 16
 path_dock crates/app/src/usage/mod.rs 1

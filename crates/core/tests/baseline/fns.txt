@@ -91,7 +91,7 @@ crates/app/src/sessions/overview/checkouts.rs checkout 247
 crates/app/src/sessions/overview/checkouts.rs checkouts 207
 crates/app/src/sessions/overview/room.rs commits_section 123
 crates/app/src/sessions/overview/room.rs session_turns 136
-crates/app/src/sessions/overview/room.rs snapshot_bar 257
+crates/app/src/sessions/overview/room.rs snapshot_bar 255
 crates/app/src/sessions/overview/screens/ci.rs detail 215
 crates/app/src/sessions/overview/screens/council.rs detail 183
 crates/app/src/sessions/overview/screens/processes.rs detail 302
@@ -155,7 +155,6 @@ crates/core/src/processes/gate.rs run_check 159
 crates/core/src/sessions/acceptance.rs accept 125
 crates/core/src/sessions/acceptance/draft.rs one_turn 195
 crates/core/src/skills.rs load_in 129
-crates/kernel/src/calls/chat.rs open 198
 crates/kernel/src/calls/dispatch.rs dispatch_write 182
 crates/kernel/src/calls/serve.rs serve_request 177
 crates/kernel/src/council.rs history 126
@@ -179,6 +178,7 @@ crates/kernel/src/session/plan_loop/worker.rs worker 183
 crates/kernel/src/session/tools.rs host_tools 453
 crates/kernel/src/session/work.rs start 242
 crates/kernel/src/workset/acceptance.rs start 128
+crates/kit/src/basis/icon.rs svg 143
 crates/ui/src/grip.rs render 181
 crates/ui/src/overlay.rs render 272
 crates/ui/src/popup.rs button 218

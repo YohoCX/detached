@@ -24,9 +24,8 @@ px_literal crates/app/src/chat/view/ask.rs 1
 px_literal crates/app/src/chat/view/transcript/item.rs 4
 px_literal crates/app/src/chat/view/transcript/status.rs 1
 px_literal crates/app/src/council/mod.rs 1
-px_literal crates/app/src/dock/mod.rs 1
-px_literal crates/app/src/dock/panes.rs 10
-px_literal crates/app/src/dock/skin.rs 2
+px_literal crates/app/src/dock/panes.rs 1
+px_literal crates/app/src/dock/skin.rs 1
 px_literal crates/app/src/docs.rs 1
 px_literal crates/app/src/events.rs 1
 px_literal crates/app/src/files/diff.rs 2
@@ -61,6 +60,7 @@ px_literal crates/app/src/settings/remote/net_check.rs 1
 px_literal crates/app/src/settings/sharing.rs 1
 px_literal crates/app/src/settings/skills.rs 1
 px_literal crates/app/src/shell.rs 6
+px_literal crates/app/src/shell/controls.rs 1
 px_literal crates/app/src/shell/remote_state.rs 2
 px_literal crates/app/src/shell/review.rs 1
 px_literal crates/app/src/shell/view.rs 2
