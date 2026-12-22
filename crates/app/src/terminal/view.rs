@@ -15,7 +15,7 @@ use kernel::remote::LinkState;
 
 use ui::key_hints::HintClick;
 
-use super::ghostty::{Cell, Gesture, MatchSpan, Rgb, Term};
+use super::ghostty::{Cell, Cursor, Gesture, MatchSpan, Rgb, Shape, Term};
 use super::links;
 use super::session::{Grid, Session};
 use ui::theme::{Theme, mono};
@@ -45,6 +45,7 @@ impl Render for Session {
         let theme = theme(cx);
         let a11y_active = window.is_a11y_active() || cx.is_test();
         let (rows, cursor, accessible) = self.frame_data(window, cx, a11y_active, &theme);
+        let caret = self.caret(cursor, cell, window, cx);
         let mut row_labels = row_labels(&rows, a11y_active).map(Vec::into_iter);
         if let Some(hovered) = &self.hovered_link
             && !self.links.contains(hovered)
@@ -86,12 +87,7 @@ impl Render for Session {
         let measure = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
             this.update(cx, |s, cx| {
                 s.layout = Some((bounds, cell));
-                s.ime.anchor = cursor.map(|(row, col)| {
-                    Bounds::new(
-                        bounds.origin + gpui_kit::point(cell.width * col as f32, line * row as f32),
-                        cell,
-                    )
-                });
+                s.ime.anchor = cursor.map(|c| Bounds::new(bounds.origin + c.at(cell), cell));
                 let grid = Grid {
                     cols: (bounds.size.width / cell.width) as usize,
                     rows: (bounds.size.height / cell.height) as usize,
@@ -155,21 +151,19 @@ impl Render for Session {
                             }))
                     }))
                     .children(link_overlays)
-                    .when_some(
-                        cursor.filter(|_| !self.ime.text.is_empty()),
-                        |view, (row, col)| {
-                            view.child(
-                                div()
-                                    .absolute()
-                                    .left(cell.width * col as f32)
-                                    .top(line * row as f32)
-                                    .bg(theme.panel_bg)
-                                    .text_color(theme.fg)
-                                    .underline()
-                                    .child(self.ime.text.clone()),
-                            )
-                        },
-                    )
+                    .child(caret)
+                    .when_some(cursor.filter(|_| !self.ime.text.is_empty()), |view, c| {
+                        view.child(
+                            div()
+                                .absolute()
+                                .left(c.at(cell).x)
+                                .top(c.at(cell).y)
+                                .bg(theme.panel_bg)
+                                .text_color(theme.fg)
+                                .underline()
+                                .child(self.ime.text.clone()),
+                        )
+                    })
                     .children(hover_plate)
                     .children(self.host_status().map(|status| {
                         let status = format!("{status} Terminal input is paused.");
@@ -225,7 +219,7 @@ fn attach_a11y<E: StatefulInteractiveElement>(
 }
 
 type A11yOutput = (String, (usize, usize));
-type FrameData = (Vec<Vec<Piece>>, Option<(usize, usize)>, Option<A11yOutput>);
+type FrameData = (Vec<Vec<Piece>>, Option<Cursor>, Option<A11yOutput>);
 
 impl Session {
     fn frame_data(
@@ -615,7 +609,8 @@ fn style(c: &Cell, focused: bool, hit: MatchKind, t: &Theme) -> Style {
     if c.selected {
         bg = Some(t.text_selection);
     }
-    if c.cursor && focused {
+    let shape = c.cursor.map(|c| c.shape);
+    if shape == Some(Shape::Block) && focused {
         (fg, bg) = (bg.unwrap_or(t.panel_bg), Some(t.fg));
     }
     Style {
@@ -623,7 +618,7 @@ fn style(c: &Cell, focused: bool, hit: MatchKind, t: &Theme) -> Style {
         bg,
         bold: a.bold,
         italic: a.italic,
-        underline: a.underline || c.cursor && !focused,
+        underline: a.underline || shape.is_some_and(|s| s == Shape::Underline || !focused),
         strike: a.strike,
     }
 }
@@ -646,14 +641,12 @@ fn rows(
     focused: bool,
     matches: &[MatchSpan],
     t: &Theme,
-) -> (Vec<Vec<Piece>>, Option<(usize, usize)>) {
+) -> (Vec<Vec<Piece>>, Option<Cursor>) {
     term.set_colors(t.ansi.map(rgb_of), rgb_of(t.fg), rgb_of(t.panel_bg));
     let mut cursor = None;
     let mut rows: Vec<Vec<Piece>> = Vec::new();
     term.screen(|c| {
-        if c.cursor {
-            cursor = Some((c.row, c.col));
-        }
+        cursor = cursor.or(c.cursor);
         if rows.len() <= c.row {
             rows.resize_with(c.row + 1, Vec::new);
         }

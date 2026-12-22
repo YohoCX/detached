@@ -66,6 +66,7 @@ pub struct Session {
     pub memory: Option<u64>,
     pub focus: FocusHandle,
     pub(super) ime: Composition,
+    pub(super) typing: super::caret::Typing,
     pub(super) find: Option<super::find::FindBar>,
     pub(super) a11y: super::a11y::A11yState,
     pub(super) a11y_trailing: Option<Task<()>>,
@@ -290,6 +291,7 @@ impl Session {
             memory: None,
             focus: cx.focus_handle(),
             ime: Composition::default(),
+            typing: Default::default(),
             find: None,
             a11y: super::a11y::A11yState::default(),
             a11y_trailing: None,
@@ -449,6 +451,7 @@ impl Session {
         if !self.write(bytes, cx) {
             return;
         }
+        self.typing.last = Some(cx.background_executor().now());
         let mut term = super::lock(&self.term);
         term.scroll_to_bottom();
         term.clear_selection();

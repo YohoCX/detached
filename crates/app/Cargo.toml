@@ -20,6 +20,7 @@ test = false
 detached-core.workspace = true
 detached-remote = { path = "../remote" }
 kernel = { package = "detached-kernel", path = "../kernel" }
+kit = { package = "detached-kit", path = "../kit" }
 render = { package = "detached-render", path = "../render" }
 ui = { package = "detached-ui", path = "../ui" }
 serde.workspace = true

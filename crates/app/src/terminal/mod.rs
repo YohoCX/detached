@@ -2,6 +2,7 @@
 
 mod a11y;
 pub(crate) mod api;
+mod caret;
 mod find;
 mod font;
 mod ghostty;

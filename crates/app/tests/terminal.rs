@@ -1,8 +1,11 @@
+use std::time::Duration;
+
 use crate::common::*;
 use detached_app::terminal::{Rgb, Session, Terminals};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    Modifiers, MouseButton, Role, ScrollDelta, TestAppContext, VisualTestContext, point, px, size,
+    Bounds, Modifiers, MouseButton, Pixels, Role, ScrollDelta, TestAppContext, VisualTestContext,
+    point, px, size,
 };
 
 /// A plain shell, so no rc file slows the tests or changes the prompt.
@@ -600,6 +603,78 @@ fn colors_come_from_the_theme_and_the_app(cx: &mut TestAppContext) {
     assert_eq!(cells[1].fg, Some(Rgb { r: 1, g: 2, b: 3 }));
 }
 
+/// The terminal's caret: where it was painted and how lit.
+fn caret(cx: &mut VisualTestContext) -> Option<(Bounds<Pixels>, f32)> {
+    cx.update(|w, cx| {
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        let (scale, fg) = (w.scale_factor(), ui::theme(cx).fg);
+        let width = kit::tokens::CARET.scale(scale);
+        w.painted_quads().into_iter().find_map(|q| {
+            let color = q.background.as_solid()?;
+            let ours = color.alpha(1.) == fg.alpha(1.)
+                && q.bounds.size.width == width
+                && q.corner_radii.top_left.as_f32() > 0.;
+            ours.then(|| (q.bounds.map(|v| px(v.as_f32() / scale)), color.a))
+        })
+    })
+}
+
+/// Where the terminal's caret belongs: the left edge of its cell.
+fn cursor_cell(cx: &mut VisualTestContext) -> Bounds<Pixels> {
+    session(cx, |s| {
+        let mut at = None;
+        s.term.lock().unwrap().screen(|c| at = at.or(c.cursor));
+        let (screen, cell) = s.layout.unwrap();
+        Bounds::new(screen.origin + at.unwrap().at(cell), cell)
+    })
+}
+
+/// The program's bytes, past the shell, and whether the caret stands where they put the cursor.
+fn stands_after(cx: &mut VisualTestContext, bytes: &str) -> bool {
+    session(cx, |s| s.term.lock().unwrap().advance(bytes.as_bytes()));
+    let off = caret(cx).unwrap().0.origin - cursor_cell(cx).origin;
+    off.x.abs() <= px(1.) && off.y.abs() <= px(1.)
+}
+
+#[gpui_kit::test]
+fn the_bar_glides_after_a_key_and_jumps_when_a_program_moves_it(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+    wait_until(cx, |cx| caret(cx).is_some());
+    cx.executor().advance_clock(Duration::from_secs(1));
+    assert!(stands_after(cx, "\x1b[2J\x1b[3;1Hab"));
+    assert!(stands_after(cx, "\x1b[3;20H"), "no key was pressed");
+    cx.update(|_, cx| {
+        let s = Terminals::global(cx)
+            .read(cx)
+            .docked
+            .last()
+            .unwrap()
+            .clone();
+        s.update(cx, |s, cx| s.input(b"x".to_vec(), cx));
+    });
+    assert!(!stands_after(cx, "\x1b[3;40H"), "it glides to its place");
+    cx.executor().advance_clock(kit::caret::GLIDE);
+    assert!(stands_after(cx, ""));
+    assert!(stands_after(cx, "\x1b[5;1H"), "another line");
+    assert!(stands_after(cx, "\x1b[?1049h\x1b[5;1H"));
+    assert!(stands_after(cx, "\x1b[5;30H"), "the alternate screen");
+}
+
+#[gpui_kit::test]
+fn a_block_or_a_hidden_cursor_leaves_no_bar(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    wait_until(cx, |cx| caret(cx).is_some());
+    let mut lit = |bytes: &[u8]| {
+        session(cx, |s| s.term.lock().unwrap().advance(bytes));
+        caret(cx).map(|c| c.1)
+    };
+    assert_eq!(lit(b"\x1b[2 q"), None);
+    assert_eq!(lit(b"\x1b[6 q"), Some(1.));
+    assert_eq!(lit(b"\x1b[?25l"), None);
+}
+
 #[gpui_kit::test]
 fn a_wide_character_takes_two_columns(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
@@ -903,7 +978,7 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
                 .term
                 .lock()
                 .unwrap()
-                .screen(|c| cells.push((c.row, c.col, c.text.to_owned(), c.cursor)));
+                .screen(|c| cells.push((c.row, c.col, c.text.to_owned(), c.cursor.is_some())));
             (
                 (session.grid.cols, session.grid.rows),
                 session.mode(),

@@ -28,7 +28,7 @@ crates/app/src/settings/sharing.rs src 971
 crates/app/src/shell/data.rs src 1778
 crates/app/src/shell/popups/ask_sheet.rs src 1110
 crates/app/src/shell/review.rs src 1023
-crates/app/src/terminal/ghostty.rs src 979
+crates/app/src/terminal/ghostty.rs src 972
 crates/app/src/usage/view.rs src 1284
 crates/core/src/adapters.rs src 1252
 crates/core/src/backend.rs src 1399

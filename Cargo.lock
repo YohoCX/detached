@@ -1960,6 +1960,7 @@ dependencies = [
  "detached-core",
  "detached-forge-fake",
  "detached-kernel",
+ "detached-kit",
  "detached-remote",
  "detached-render",
  "detached-ui",
@@ -2053,6 +2054,13 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "detached-kit"
+version = "0.10.1"
+dependencies = [
+ "gpui-kit",
 ]
 
 [[package]]

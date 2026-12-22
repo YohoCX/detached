@@ -1,3 +1,4 @@
+use super::cursor::RawCursor;
 use super::*;
 
 unsafe extern "C" {
@@ -28,7 +29,7 @@ fn handwritten_layouts_match_the_linked_ghostty_headers() {
         layout!(ModeConfig, mode, value),
         layout!(Style, colors, flags, reserved),
         layout!(
-            Cursor, size, has_value, x, y, wide_tail, visible, blinking, password, style
+            RawCursor, size, has_value, x, y, wide_tail, visible, blinking, password, style
         ),
         layout!(RowSelection, size, start, end),
         layout!(Content, mime, data),

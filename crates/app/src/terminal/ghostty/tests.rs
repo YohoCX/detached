@@ -190,3 +190,40 @@ fn osc133_and_osc7_track_running_cwd_and_snapshot_restore() {
         Some(Path::new("/tmp/my dir"))
     );
 }
+
+#[test]
+fn the_cursor_is_a_blinking_bar_until_the_program_says_otherwise() {
+    let mut term = Term::new(None, None).unwrap();
+    let mut after = |bytes: &[u8]| {
+        term.advance(bytes);
+        let mut cursor = None;
+        term.screen(|c| cursor = cursor.or(c.cursor));
+        cursor.map(|c| (c.row, c.col, c.shape, c.blinks))
+    };
+    assert_eq!(after(b"ab"), Some((0, 2, Shape::Bar, true)));
+    assert_eq!(after(b"\x1b[2 q"), Some((0, 2, Shape::Block, false)));
+    assert_eq!(after(b"\x1b[3 q"), Some((0, 2, Shape::Underline, true)));
+    assert_eq!(after(b"\x1b[0 q"), Some((0, 2, Shape::Bar, true)));
+    assert_eq!(after(b"\x1b[?25l"), None);
+    assert_eq!(
+        after("\x1b[?25h\r\n中\x08".as_bytes()),
+        Some((1, 0, Shape::Bar, true))
+    );
+}
+
+#[test]
+fn a_viewer_gets_the_cursor_of_the_host() {
+    let mut host = Term::new(Some(pty::Io::new().input()), None).unwrap();
+    let shape = |term: &mut Term| {
+        let mut shape = None;
+        term.screen(|c| shape = shape.or(c.cursor.map(|c| c.shape)));
+        shape
+    };
+    for (set, shown) in [(&b""[..], Shape::Bar), (b"\x1b[2 q", Shape::Block)] {
+        host.advance(set);
+        let mut viewer = Term::new(None, None).unwrap();
+        let snapshot = host.snapshot().unwrap();
+        viewer.restore(&snapshot, pty::INITIAL_SIZE.into()).unwrap();
+        assert_eq!(shape(&mut viewer), Some(shown));
+    }
+}

@@ -12,6 +12,7 @@ use kernel::pty::{self, Change, Input};
 use super::session::{Event, GRID, Grid};
 
 mod clipboard;
+mod cursor;
 #[cfg(test)]
 mod layout;
 mod links;
@@ -28,6 +29,8 @@ use shell::SemanticPrompt;
 use shell::{PROMPT_REDRAW, PromptStep};
 
 pub(super) use clipboard::osc52_reply;
+pub use cursor::{Cursor, Shape};
+
 #[cfg(test)]
 use clipboard::{ClipboardRead, ClipboardReadReply, ClipboardReply, ClipboardWrite, Content};
 pub(super) use links::ViewportLinkMeta;
@@ -117,20 +120,6 @@ struct Style {
     colors: [u8; 12],
     flags: u16,
     reserved: u16,
-}
-
-#[repr(C)]
-#[derive(Default)]
-struct Cursor {
-    size: usize,
-    has_value: bool,
-    x: u16,
-    y: u16,
-    wide_tail: bool,
-    visible: bool,
-    blinking: bool,
-    password: bool,
-    style: c_int,
 }
 
 #[repr(C)]
@@ -240,6 +229,8 @@ mod opt {
     pub const COLOR_BACKGROUND: c_int = 13;
     pub const COLOR_PALETTE: c_int = 15;
     pub const SELECTION: c_int = 22;
+    pub const CURSOR_STYLE: c_int = 23;
+    pub const CURSOR_BLINK: c_int = 24;
     pub const PWD_CHANGED: c_int = 26;
     pub const CLIPBOARD_WRITE: c_int = 27;
     pub const SCROLLBACK_MAX_BYTES: c_int = 28;
@@ -324,7 +315,7 @@ pub struct Cell<'a> {
     pub bg: Option<Rgb>,
     pub attrs: Attrs,
     pub selected: bool,
-    pub cursor: bool,
+    pub cursor: Option<Cursor>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -348,6 +339,8 @@ pub struct Mode {
     pub mouse_drag: bool,
     pub sgr_mouse: bool,
     pub alt_screen: bool,
+    /// The program holds its frame back until it is whole.
+    pub synced: bool,
     pub alt_scroll: bool,
     pub focus_events: bool,
     pub kitty_flags: u8,
@@ -460,6 +453,8 @@ impl Term {
                 value: true,
             };
             ghostty_terminal_set(term.t, opt::MODE_DEFAULT, ptr(&clusters));
+            ghostty_terminal_set(term.t, opt::CURSOR_STYLE, ptr(&cursor::STYLE_BAR));
+            ghostty_terminal_set(term.t, opt::CURSOR_BLINK, ptr(&true));
             if term.listener.input.is_some() {
                 ghostty_terminal_set(
                     term.t,
@@ -618,6 +613,7 @@ impl Term {
             mouse_drag,
             sgr_mouse: on(1006),
             alt_screen: screen == 1,
+            synced: on(2026),
             alt_scroll: on(1007),
             focus_events: on(1004),
             kitty_flags,
@@ -767,10 +763,7 @@ impl Term {
 
     /// Takes the screen as it is now, cell by cell.
     pub fn screen(&mut self, mut each: impl FnMut(Cell)) {
-        let mut cursor = Cursor {
-            size: size_of::<Cursor>(),
-            ..Cursor::default()
-        };
+        let mut cursor = cursor::RawCursor::new();
         let mut buf = [0u8; 64];
         let (mut rows, mut cells) = (self.rows, self.cells);
         // SAFETY: live handles; the iterators are filled from the render state just updated and read
@@ -779,7 +772,7 @@ impl Term {
             self.woken = false;
             ghostty_render_state_update(self.render, self.t);
             ghostty_render_state_get(self.render, data::CURSOR, out(&mut cursor));
-            let cursor = (cursor.visible && cursor.has_value).then_some((cursor.y, cursor.x));
+            let cursor = cursor.shown();
             ghostty_render_state_get(self.render, data::ROW_ITERATOR, out(&mut rows));
             let mut row = 0;
             while ghostty_render_state_row_iterator_next(rows) {
@@ -842,7 +835,7 @@ impl Term {
                         bg,
                         attrs: attrs(style.flags),
                         selected: (sel.start..=sel.end).contains(&x),
-                        cursor: cursor == Some((row as u16, x)),
+                        cursor: cursor.filter(|c| (c.row, c.col) == (row, x.into())),
                     });
                 }
                 row += 1;
