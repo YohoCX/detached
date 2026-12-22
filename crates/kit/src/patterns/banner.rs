@@ -35,6 +35,7 @@ impl Banner {
         self
     }
 
+    /// The last one stands at the end.
     pub fn button(mut self, button: Button) -> Self {
         self.buttons.push(button);
         self

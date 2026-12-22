@@ -1,81 +1,23 @@
 //! The chats of a mission, beside its panel: one is on screen, the others wait behind it.
 
-use gpui_kit::base::dock::{Panel, PanelInfo, PanelState};
 use gpui_kit::{App, Entity, Focusable, Window};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
-use serde::{Deserialize, Serialize};
 
-use super::{DocTab, Layouts, areas, doc, doc_kind, docs, layout_key, panes, saved_chat};
+use super::held::{self, Held};
+use super::{DocTab, Layouts, areas, doc_kind, docs, layout_key, panes};
 
-#[derive(Default)]
-pub(super) struct Chats {
-    pub(super) tabs: Vec<Entity<DocTab>>,
-    shown: usize,
-    /// Whether the keyboard is in the chat, not in the panel.
-    focused: bool,
-}
-
-#[derive(Default, Serialize, Deserialize)]
-pub(super) struct SavedChats {
-    pub(super) tabs: Vec<PanelState>,
-    shown: usize,
-    focused: bool,
-}
-
-impl Chats {
-    pub(super) fn load(saved: SavedChats, cx: &mut App) -> Self {
-        let tabs = saved.tabs.iter();
-        Chats {
-            tabs: tabs
-                .filter_map(|state| doc::load(state, cx)?.view().downcast().ok())
-                .collect(),
-            shown: saved.shown,
-            focused: saved.focused,
-        }
-    }
-
-    pub(super) fn dump(&self, cx: &App) -> SavedChats {
-        SavedChats {
-            tabs: self.tabs.iter().map(|tab| tab.read(cx).dump(cx)).collect(),
-            shown: self.shown,
-            focused: self.focused,
-        }
-    }
-
-    fn shown(&self) -> Option<&Entity<DocTab>> {
-        self.tabs.get(self.shown).or_else(|| self.tabs.first())
-    }
-}
-
-/// Takes the chats out of a layout where they stood among the other tabs.
-pub(super) fn take(panel: &mut PanelState, workspace: &str, session: &str) -> Vec<PanelState> {
-    let (mut chats, mut rest) = (vec![], vec![]);
-    for mut child in std::mem::take(&mut panel.children) {
-        if saved_chat(&child, workspace, session).is_some() {
-            chats.push(child);
-        } else {
-            chats.extend(take(&mut child, workspace, session));
-            rest.push(child);
-        }
-    }
-    if let PanelInfo::Tabs { active_index } = &mut panel.info {
-        *active_index = (*active_index).min(rest.len().saturating_sub(1));
-    }
-    panel.children = rest;
-    chats
-}
-
-fn current(cx: &App) -> Option<&Chats> {
+fn current(cx: &App) -> Option<&Held> {
     cx.try_global::<Layouts>()?.chats.get(&layout_key(cx))
 }
 
-/// Every tab of every session, the chats included.
+/// Every tab of every session, the chats and the files included.
 pub(super) fn all_tabs(cx: &App) -> Vec<Entity<DocTab>> {
-    let chats = cx.try_global::<Layouts>().into_iter();
-    let chats = chats.flat_map(|l| l.chats.values().flat_map(|c| c.tabs.iter().cloned()));
+    let held = cx.try_global::<Layouts>().into_iter();
+    let held = held.flat_map(|l| l.chats.values().chain(l.files.values()));
+    let held = held.flat_map(|h| h.tabs.iter().cloned());
     let panel = areas(cx).into_iter().flat_map(|a| docs(a.read(cx)));
-    chats.chain(panel.map(|(_, tab)| tab)).collect()
+    held.chain(panel.map(|(_, tab)| tab)).collect()
 }
 
 /// The chat on screen in the current session.
@@ -165,21 +107,10 @@ pub(crate) fn click(cx: &mut App) {
 
 /// Drops the tab when it is a chat; false when it is not.
 pub(super) fn remove(tab: &Entity<DocTab>, window: &mut Window, cx: &mut App) -> bool {
-    let layouts = cx.global_mut::<Layouts>();
-    let Some((key, at)) = layouts.chats.iter().find_map(|(key, chats)| {
-        let at = chats.tabs.iter().position(|t| t == tab)?;
-        Some((key.clone(), at))
-    }) else {
+    let Some(key) = held::remove(cx.global_mut::<Layouts>().chats.iter_mut(), tab) else {
         return false;
     };
-    if let Some(chats) = layouts.chats.get_mut(&key) {
-        chats.tabs.remove(at);
-        if at < chats.shown || chats.shown >= chats.tabs.len() {
-            chats.shown = chats.shown.saturating_sub(1);
-        }
-    }
-    let focused = tab.read(cx).focus_handle(cx).contains_focused(window, cx);
-    tab.update(cx, |tab, cx| tab.on_removed(window, cx));
+    let focused = held::closed(tab, window, cx);
     super::persist_key(&key, cx);
     if key == layout_key(cx) {
         if focused {

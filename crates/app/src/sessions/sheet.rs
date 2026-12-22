@@ -146,11 +146,7 @@ impl Sheet {
                                 Workspace::global(cx).update(cx, |w, cx| {
                                     w.select_saved_session(scope.id(), &set.id, cx)
                                 });
-                                crate::files::choose_explorer(
-                                    crate::files::ExplorerMode::Files,
-                                    window,
-                                    cx,
-                                );
+                                crate::files::show_tree(window, cx);
                             }
                         }
                     }

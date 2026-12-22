@@ -4,23 +4,26 @@ use std::rc::Rc;
 
 use gpui_kit::base::{Button as Base, TestSupportExt};
 use gpui_kit::{
-    App, Axis, ElementId, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+    App, Axis, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement,
     Styled, Window, div, prelude::FluentBuilder,
 };
 
 use crate::basis::{Icon, ring_inside, row, small, tiny, walks};
-use crate::controls::{tip, wider};
+use crate::controls::{Menu, context_menu, tip, wider};
 use crate::theme::{Colors, colors};
 use crate::tokens::{CHEVRON, DOT, height, space, text, width};
 
 type OnTab = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+type Acts = Rc<dyn Fn(usize, &mut App) -> Menu>;
 
 pub struct Tab {
     id: ElementId,
     title: SharedString,
     count: Option<usize>,
     dirty: bool,
+    passing: bool,
+    tip: Option<SharedString>,
 }
 
 pub fn tab(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Tab {
@@ -29,6 +32,8 @@ pub fn tab(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Tab {
         title: title.into(),
         count: None,
         dirty: false,
+        passing: false,
+        tip: None,
     }
 }
 
@@ -43,6 +48,17 @@ impl Tab {
         self.dirty = dirty;
         self
     }
+
+    /// The next thing looked at takes its place, unless it is kept.
+    pub fn passing(mut self, passing: bool) -> Self {
+        self.passing = passing;
+        self
+    }
+
+    pub fn tip(mut self, tip: impl Into<SharedString>) -> Self {
+        self.tip = Some(tip.into());
+        self
+    }
 }
 
 #[derive(IntoElement)]
@@ -52,6 +68,8 @@ pub struct Tabs {
     picked: usize,
     on_pick: OnTab,
     on_close: Option<OnTab>,
+    on_again: Option<OnTab>,
+    menu: Option<Acts>,
 }
 
 /// The cross of a tab is `("close", n)`.
@@ -62,6 +80,8 @@ pub fn tabs(id: impl Into<ElementId>, tabs: impl IntoIterator<Item = Tab>) -> Ta
         picked: 0,
         on_pick: Rc::new(|_, _, _| {}),
         on_close: None,
+        on_again: None,
+        menu: None,
     }
 }
 
@@ -79,6 +99,18 @@ impl Tabs {
     /// Lets tabs be closed, by the cross or by Delete.
     pub fn on_close(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_close = Some(Rc::new(f));
+        self
+    }
+
+    /// A second click on a tab, which keeps a passing one.
+    pub fn on_again(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_again = Some(Rc::new(f));
+        self
+    }
+
+    /// What can be done with a tab, on a right click.
+    pub fn menu(mut self, make: impl Fn(usize, &mut App) -> Menu + 'static) -> Self {
+        self.menu = Some(Rc::new(make));
         self
     }
 }
@@ -116,15 +148,25 @@ impl RenderOnce for Tabs {
                     .on_close
                     .clone()
                     .map(|f| cross(ix, &tab, ix == picked, f, c));
-                let pick = self.on_pick.clone();
-                face(tab, ix == picked, window, cx)
+                let (pick, again) = (self.on_pick.clone(), self.on_again.clone());
+                let id = tab.id.clone();
+                let face = face(tab, ix == picked, window, cx)
                     .aria_position_in_set(ix + 1)
                     .aria_size_of_set(n)
                     .focusable(ix == picked)
                     .when(ix == picked, |b| b.track_focus(&focus))
                     .when(close.is_none(), |b| b.pr(space::TAB))
                     .children(close)
-                    .on_click(move |_, window, cx| pick(ix, window, cx))
+                    .on_click(move |e: &ClickEvent, window, cx| match &again {
+                        Some(again) if e.click_count() > 1 => again(ix, window, cx),
+                        _ => pick(ix, window, cx),
+                    });
+                match self.menu.clone() {
+                    Some(make) => context_menu(id, face, move |cx| make(ix, cx))
+                        .flex_none()
+                        .into_any_element(),
+                    None => face.into_any_element(),
+                }
             })
             .collect();
         let go = self.on_pick;
@@ -175,7 +217,11 @@ fn face(tab: Tab, picked: bool, window: &Window, cx: &App) -> Base {
         .when(picked, |b| b.bg(c.sel))
         .when(!picked, |b| b.hover(|s| s.bg(c.hov).text_color(c.t1)))
         .focus_visible(|s| ring_inside(s, c))
-        .when(cut, |b| b.tooltip(tip(tab.title.clone())))
+        .when_some(
+            tab.tip.or_else(|| cut.then(|| tab.title.clone())),
+            |b, t| b.tooltip(tip(t)),
+        )
+        .when(tab.passing, |b| b.italic())
         .child(div().max_w(most).child(small(tab.title).strong()))
         .children(tab.count.map(|n| tiny(n.to_string()).faint()))
 }

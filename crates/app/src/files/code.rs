@@ -3,13 +3,11 @@
 use detached_core::drafts::Draft;
 use detached_core::git::diff::{format_text, text_version};
 use detached_core::types::Content;
-use gpui_kit::base::{ObservedElement, TestSupportExt};
-use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffState};
-use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position, RopeExt};
+use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::input::{Position, RopeExt};
 use gpui_kit::{
-    App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, RenderOnce, Role, Stateful, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, div, point, px,
+    App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
+    Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, point, px,
 };
 
 use super::content::{self, Loaded, TabContent};
@@ -18,8 +16,13 @@ use crate::keymap;
 use kernel::blocking;
 use kernel::calls::{FileSource, Scope, TextWrite, WriteOutcome};
 use kernel::resource::Resource;
-use ui::key_hints::HintClick;
-use ui::{self, theme};
+use kit::Tone;
+use kit::code::{EditorState, code};
+use kit::controls::{Button, FieldEvent as InputEvent, button};
+use kit::diff::{File, Mode, State as DiffState, diff};
+use kit::highlight::Language;
+use kit::patterns::{Banner, banner};
+use kit::tokens::radius;
 
 const SAVE_CONFLICT: &str =
     "The file changed on disk. Choose which version to keep in the file tab.";
@@ -250,7 +253,7 @@ impl Code {
             .map(|disk| disk.map(String::from));
         self.disk = draft.base;
         self.dirty = true;
-        let lang = render::language_for(path);
+        let lang = Language::of_path(path).name;
         self.editor.update(cx, |e, cx| {
             if e.language_name() != lang {
                 e.set_highlighter(lang, cx);
@@ -293,7 +296,7 @@ impl Code {
         self.external = None;
         self.compare = None;
         let text = text.unwrap_or_default();
-        let lang = render::language_for(path);
+        let lang = Language::of_path(path).name;
         self.editor.update(cx, |e, cx| {
             if e.language_name() != lang {
                 e.set_highlighter(lang, cx);
@@ -388,26 +391,22 @@ impl Code {
         }
     }
 
+    /// Only while there is something to save.
     pub(super) fn save_button(
         code: &Entity<Self>,
         resource: &Entity<Resource<TabContent>>,
         window: &Window,
         cx: &App,
-    ) -> Option<ObservedElement<Stateful<Div>>> {
+    ) -> Option<Button> {
         let state = code.read(cx);
         if !state.editable || !state.dirty || state.saving || state.reload_requested {
             return None;
         }
         let resource = resource.clone();
-        Some(
-            ui::button("file.save", "Save", cx)
-                .test_support()
-                .role(Role::Button)
-                .aria_label("Save")
-                .on_hint_click(window.listener_for(code, move |c, _, _, cx| {
-                    c.save(resource.clone(), cx).detach();
-                })),
-        )
+        let save = window.listener_for(code, move |c, _, _, cx| {
+            c.save(resource.clone(), cx).detach();
+        });
+        Some(button("file.save", "Save").main().on_click(save))
     }
 
     fn toggle_compare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -431,31 +430,23 @@ impl Code {
             Some(FileSource::Repo { path, .. }) | Some(FileSource::Loose(path)) => path.clone(),
             None => String::from("file"),
         };
-        let lang = render::language_for(&path);
+        let language = Language::of_path(&path);
         let state = self.compare.get_or_insert_with(|| {
-            cx.new(|cx| {
-                DiffState::new([], cx)
-                    .with_context_lines(None)
-                    .with_mode(DiffMode::Split)
-            })
+            let mode = Mode::Split;
+            cx.new(|cx| DiffState::new(mode, cx))
         });
         let target = state.clone();
         let job = blocking::run(cx, move || {
             let patch = detached_core::git::patch::unified(&path, &path, Some(&disk), Some(&draft));
-            DiffFile::parse(&patch)
-                .map(|files| {
-                    files
-                        .into_iter()
-                        .map(|f| f.with_language(lang))
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
+            File::parse(&patch, language)
         });
         self._compare = cx.spawn(async move |this, cx| {
-            let files = job.await;
+            let file = job.await;
             let _ = this.update(cx, |c, cx| {
-                if c.compare.as_ref() == Some(&target) {
-                    target.update(cx, |s, cx| s.set_files(files, cx));
+                if c.compare.as_ref() == Some(&target)
+                    && let Ok(file) = file
+                {
+                    target.update(cx, |s, cx| s.set_file(file, cx));
                     cx.notify();
                 }
             });
@@ -463,144 +454,73 @@ impl Code {
         cx.notify();
     }
 
+    /// What to do with a draft whose file was changed on disk.
     pub(super) fn conflict_bar(
         code: &Entity<Self>,
         resource: &Entity<Resource<TabContent>>,
         window: &Window,
         cx: &App,
-    ) -> Option<ObservedElement<Stateful<Div>>> {
+    ) -> Option<Banner> {
         let state = code.read(cx);
         if !state.editable || state.saving {
             return None;
         }
         let disk = state.external.as_ref()?;
-        let (title, detail, keep_tip, reload_label, reload_tip) = if disk.is_some() {
-            (
-                "File changed on disk",
-                "Reload replaces your unsaved draft with the latest disk version. Keep the draft to overwrite the file on your next Save.",
-                "Keep your unsaved draft and overwrite the file on your next Save",
-                "Reload from disk",
-                "Replace your unsaved draft with the latest version from disk",
-            )
-        } else {
-            (
-                "File deleted on disk",
-                "Discard your unsaved draft to accept the deletion. Keep the draft to recreate the file on your next Save.",
-                "Keep your unsaved draft and recreate the file on your next Save",
-                "Discard draft",
-                "Discard your unsaved draft and accept the deletion",
-            )
-        };
-        let t = theme(cx);
-        let bar = div()
-            .id("code.changed")
-            .test_support()
-            .aria_label(title)
-            .flex()
-            .flex_wrap()
-            .flex_none()
-            .min_w_0()
-            .items_center()
-            .justify_between()
-            .gap(ui::space::SM)
-            .min_h(ui::theme::control::height() + ui::space::XS)
-            .px(ui::space::LG)
-            .py(ui::space::XXS)
-            .bg(t.card)
-            .border_b_1()
-            .border_color(t.line)
-            .child(
-                div()
-                    .id("code.changed.title")
-                    .flex()
-                    .flex_grow(1.)
-                    .min_w_0()
-                    .items_center()
-                    .gap(ui::space::SM)
-                    .tooltip(ui::tooltip::for_text(detail))
-                    .child(ui::signal_dot(ui::Signal::Wait, cx))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(ui::text::small())
-                            .child(title),
-                    ),
-            );
-        if state.reload_requested {
-            return Some(
-                bar.child(
-                    div()
-                        .flex_none()
-                        .text_size(ui::text::small())
-                        .text_color(t.muted)
-                        .child("Reading the disk version…"),
-                ),
-            );
-        }
-        let keep = ui::primary_button("code.keep", "Keep draft", cx)
-            .role(Role::Button)
-            .aria_label("Keep draft")
-            .tooltip(ui::tooltip::for_text(keep_tip))
-            .test_support()
-            .on_hint_click(window.listener_for(code, |c, _, window, cx| {
-                if let Some(disk) = c.external.take() {
-                    c.disk = disk;
-                    if c.compare.take().is_some() {
-                        c.focus(window, cx);
-                    }
-                    cx.notify();
-                }
-            }));
-        let compare = disk.as_ref().map(|_| {
-            let (label, compare_tip) = if state.compare.is_some() {
-                (
-                    "Hide diff",
-                    "Hide the Disk ↔ Draft diff and return to your draft",
-                )
-            } else {
-                (
-                    "Compare",
-                    "Compare disk version with your unsaved draft (Disk ↔ Draft)",
-                )
-            };
-            ui::button("code.compare", label, cx)
-                .role(Role::Button)
-                .aria_label(label)
-                .tooltip(ui::tooltip::for_text(compare_tip))
-                .test_support()
-                .on_hint_click(window.listener_for(code, |c, _, window, cx| {
-                    c.toggle_compare(window, cx);
-                }))
-        });
-        let resource = resource.clone();
-        let reload = ui::button("code.reload", reload_label, cx)
-            .role(Role::Button)
-            .aria_label(reload_label)
-            .tooltip(ui::tooltip::for_text(reload_tip))
-            .test_support()
-            .on_hint_click(window.listener_for(code, move |c, _, window, cx| {
-                if c.external.is_some() {
-                    c.reload_requested = true;
-                    if c.compare.take().is_some() {
-                        c.focus(window, cx);
-                    }
-                    resource.update(cx, |r, cx| r.refresh(cx));
-                    cx.notify();
-                }
-            }));
-        Some(
-            bar.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .min_w_0()
-                    .items_center()
-                    .gap(ui::space::XS)
-                    .child(keep)
-                    .children(compare)
-                    .child(reload),
+        let (words, keep_tip, reload, reload_tip) = match disk {
+            Some(_) => (
+                "The file changed on disk while you edited it.",
+                "Your next Save writes your text over the one on disk",
+                "Take the one on disk",
+                "Your text is dropped",
             ),
+            None => (
+                "The file was deleted on disk while you edited it.",
+                "Your next Save writes the file again",
+                "Drop my text",
+                "The file stays deleted",
+            ),
+        };
+        let bar = banner("code.changed", words).tone(Tone::Waits);
+        if state.reload_requested {
+            return Some(banner("code.changed", "Reading the file on disk…"));
+        }
+        let keep = window.listener_for(code, |c, _, window, cx| {
+            if let Some(disk) = c.external.take() {
+                c.disk = disk;
+                if c.compare.take().is_some() {
+                    c.focus(window, cx);
+                }
+                cx.notify();
+            }
+        });
+        let compare = window.listener_for(code, |c, _, window, cx| c.toggle_compare(window, cx));
+        let compare_words = match state.compare {
+            Some(_) => "Back to my text",
+            None => "Compare",
+        };
+        let resource = resource.clone();
+        let take = window.listener_for(code, move |c, _, window, cx| {
+            if c.external.is_some() {
+                c.reload_requested = true;
+                if c.compare.take().is_some() {
+                    c.focus(window, cx);
+                }
+                resource.update(cx, |r, cx| r.refresh(cx));
+                cx.notify();
+            }
+        });
+        let bar = match disk {
+            Some(_) => bar.button(button("code.compare", compare_words).on_click(compare)),
+            None => bar,
+        };
+        Some(
+            bar.button(button("code.reload", reload).tip(reload_tip).on_click(take))
+                .button(
+                    button("code.keep", "Keep mine")
+                        .main()
+                        .tip(keep_tip)
+                        .on_click(keep),
+                ),
         )
     }
 }
@@ -640,41 +560,22 @@ impl Render for Code {
                 None => window.request_animation_frame(),
             }
         }
-        if let Some(diff) = &self.compare {
-            let t = theme(cx);
-            let body = window.with_rem_size(Some(ui::text::body()), |window| {
-                Diff::new(diff)
-                    .header_visible(false)
-                    .soft_wrap(true)
-                    .bg(t.code)
-                    .border_0()
-                    .render(window, cx)
-                    .into_any_element()
-            });
-            return div()
+        let shown = match &self.compare {
+            Some(state) => div()
                 .id("code.diff")
                 .test_support()
-                .aria_label("Disk ↔ Draft")
-                .flex()
-                .flex_col()
-                .size_full()
-                .child(div().flex_1().min_h_0().child(body))
-                .into_any_element();
-        }
-        div()
-            .id("viewer.code")
-            .key_context(keymap::VIEWER)
-            .flex()
-            .flex_col()
+                .aria_label("On disk and yours")
+                .child(diff("On disk and yours", state)),
+            None => div()
+                .id("viewer.code")
+                .test_support()
+                .key_context(keymap::VIEWER)
+                .child(code("Text of the file", &self.editor).editable(self.editable)),
+        };
+        shown
             .size_full()
-            .child(
-                div().flex_1().min_h_0().child(
-                    Editor::new(&self.editor)
-                        .readonly(!self.editable)
-                        .bordered(false)
-                        .h_full(),
-                ),
-            )
-            .into_any_element()
+            .min_h_0()
+            .rounded(radius::ROW)
+            .overflow_hidden()
     }
 }

@@ -12,7 +12,8 @@ use gpui_kit::{
 use kernel::blocking;
 use kernel::calls::{FileData, FileSource, Scope};
 use kernel::resource::{self, On, Policy, Resource};
-use ui::{space, theme};
+use kit::theme::colors;
+use kit::tokens::{radius, space};
 
 #[derive(Clone)]
 pub(super) enum Loaded {
@@ -175,7 +176,8 @@ pub(super) fn image(data: &Arc<RenderImage>, label: &str, cx: &App) -> impl Into
         .aria_label(label.to_string())
         .size_full()
         .p(space::LG)
-        .bg(theme(cx).code)
+        .rounded(radius::CARD)
+        .bg(colors(cx).code)
         .child(
             img(data.clone())
                 .id("image")

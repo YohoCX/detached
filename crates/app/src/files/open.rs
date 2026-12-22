@@ -109,6 +109,9 @@ pub(super) fn open_in(cx: &mut App, paths: Vec<PathBuf>, from: OpenFrom) {
                             loc.line = line;
                             kernel::nav::visit_in(cx, &id, loc);
                         }
+                        if from_os {
+                            cx.set_global(super::view::FromOutside(target.doc.clone()));
+                        }
                         workspace.update(cx, |w, cx| {
                             w.show_in_scope(id.clone(), session, target.doc, true, cx);
                         });

@@ -7,12 +7,14 @@ mod content;
 mod diff;
 mod file;
 mod goto;
+mod head;
 mod loose;
 mod markdown;
 mod open;
 mod report;
 mod settings;
 mod tree;
+mod view;
 mod viewer;
 
 pub use api::*;
@@ -21,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use detached_core::error::Result as CoreResult;
-use gpui_kit::{App, Global, Task, WeakFocusHandle, Window};
+use gpui_kit::{App, AppContext, Global, Task, WeakFocusHandle, Window};
 use kernel::activity::{Level, Notice};
 use kernel::blocking;
 use kernel::doc::Doc;
@@ -29,8 +31,11 @@ use kernel::workspace::Workspace;
 
 use crate::actions::{self, Group, Registration};
 use crate::dock;
+use crate::pages::{self, PageSpec, Place};
 use crate::panel::{self, Shelf, ToolSpec};
+use crate::repos::{self, RepoTab};
 use loose::LooseDocs;
+use view::{Files, Of};
 use viewer::ViewerDocs;
 
 type RevealFn = Arc<dyn Fn(&Path) -> CoreResult<()> + Send + Sync>;
@@ -147,11 +152,36 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         shelf: Shelf::Pinned(30),
         action: None,
         badge: None,
-        view: api::explorer,
+        view: |w, cx| cx.new(|cx| Files::new(Of::Session, w, cx)).into(),
         shown: None,
         repo: None,
     };
     panel::register_tool(cx, project);
+    pages::register(
+        cx,
+        PageSpec {
+            id: pages::FILE.into(),
+            title: "File".into(),
+            icon: kit::basis::Icon::File,
+            place: Place::Hidden,
+            badge: None,
+            view: |_, w, cx| cx.new(|cx| Files::new(Of::Open, w, cx)).into(),
+            whole: false,
+        },
+    );
+    repos::register_tab(
+        cx,
+        RepoTab {
+            name: view::TAB,
+            title: "Files",
+            order: 10,
+            view: |repo, w, cx| {
+                let of = Of::Repo(repo.to_owned());
+                cx.new(|cx| Files::new(of, w, cx)).into()
+            },
+        },
+    );
+    dock::register_file_page(cx, view::on_page);
     dock::register_doc(cx, "file", ViewerDocs);
     dock::register_doc(cx, "diff", ViewerDocs);
     dock::register_doc(cx, "loose", LooseDocs);
@@ -165,7 +195,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     );
     vec![
         actions::register(cx, "panel.project", "Files", Group::View, |w, cx| {
-            choose_explorer(ExplorerMode::Files, w, cx);
+            show_tree(w, cx);
         }),
         actions::register_with_context(
             cx,

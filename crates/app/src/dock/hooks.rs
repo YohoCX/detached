@@ -53,6 +53,8 @@ pub(crate) type NewTabBuilder = fn(DrawnMenu, PaneTarget, &App) -> DrawnMenu;
 pub(crate) type ChatVisibilityFn = fn(&[(String, u32)], &mut App);
 pub(crate) type LiveWorkFn = fn(&App) -> Vec<String>;
 pub(crate) type FocusBlockerFn = fn(&App) -> bool;
+/// Whether the page in sight shows the file itself, so that the mission need not come forward.
+pub(crate) type FilePageFn = fn(&kernel::doc::Doc, &mut Window, &mut App) -> bool;
 pub(crate) type AppOpenerFn = fn(&mut Window, &mut App);
 
 #[derive(Clone, Copy)]
@@ -90,6 +92,7 @@ struct Hooks {
     terminal_below: Option<TerminalBelow>,
     checkout_picker: Option<CheckoutPicker>,
     chat_visibility: Option<ChatVisibilityFn>,
+    file_page: Option<FilePageFn>,
     live_work: Vec<(&'static str, LiveWorkFn)>,
     focus_blockers: Vec<(&'static str, FocusBlockerFn)>,
     openers: HashMap<&'static str, AppOpenerFn>,
@@ -112,6 +115,15 @@ pub(crate) fn register_path_reveal(cx: &mut App, reveal: PathReveal) {
 
 pub(crate) fn register_strip_ends(cx: &mut App, ends: StripEnds) {
     cx.default_global::<Hooks>().strip_ends = Some(ends);
+}
+
+pub(crate) fn register_file_page(cx: &mut App, page: FilePageFn) {
+    cx.default_global::<Hooks>().file_page = Some(page);
+}
+
+pub(super) fn on_file_page(doc: &kernel::doc::Doc, window: &mut Window, cx: &mut App) -> bool {
+    let page = cx.try_global::<Hooks>().and_then(|h| h.file_page);
+    page.is_some_and(|page| page(doc, window, cx))
 }
 
 pub(crate) fn register_terminal_below(cx: &mut App, below: TerminalBelow) {
@@ -268,6 +280,7 @@ pub(crate) fn missing_hooks(cx: &App) -> Vec<&'static str> {
         terminal_below,
         checkout_picker,
         chat_visibility,
+        file_page,
         live_work,
         focus_blockers,
         openers,
@@ -284,6 +297,7 @@ pub(crate) fn missing_hooks(cx: &App) -> Vec<&'static str> {
         ("terminal_below", terminal_below.is_some()),
         ("checkout_picker", checkout_picker.is_some()),
         ("chat_visibility", chat_visibility.is_some()),
+        ("file_page", file_page.is_some()),
         ("live_work", !live_work.is_empty()),
         ("focus_blockers", !focus_blockers.is_empty()),
         ("opener:terminal", openers.contains_key("terminal")),

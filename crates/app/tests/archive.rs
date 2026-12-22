@@ -336,7 +336,7 @@ fn archive_keeps_legacy_tabs_and_opens_the_transcript_read_only(cx: &mut TestApp
     };
     cx.update(|_, cx| detached_app::files::open(cx, loc));
     wait_until(cx, |cx| cx.find("doc.file.notes.txt").is_some());
-    cx.update(|w, cx| w.within("doc.file.notes.txt").click("tab.close", cx));
+    close_tab(cx, "doc.file.notes.txt");
     wait_until(cx, |cx| cx.find("doc.file.notes.txt").is_none());
     let future: Option<serde_json::Value> = cx.update(|_, cx| ui_state::get("future.key", cx));
     assert_eq!(future, Some(json!({"keep": true})));

@@ -1064,6 +1064,20 @@ pub fn choose(cx: &mut VisualTestContext, id: &str, option: &str) {
     cx.click(("option", n));
 }
 
+/// Clicks the cross of the tab `id` in a strip of the kit.
+pub fn close_tab(cx: &mut VisualTestContext, id: impl Into<ElementId>) {
+    let id = id.into();
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        let cross = (0usize..99).map(|ix| ("close", ix));
+        let cross = cross
+            .into_iter()
+            .find(|c| w.within(id.clone()).try_find(*c).is_some());
+        w.within(id).click(cross.expect("the tab is drawn"), cx);
+    });
+    settle(cx);
+}
+
 /// Drives the window as a user does; each step runs the app until it is idle.
 pub trait Drive {
     fn click(&mut self, id: impl Into<ElementId>);

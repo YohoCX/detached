@@ -237,40 +237,6 @@ pub(super) fn header(
         )
 }
 
-pub(super) fn markdown_toggle(
-    on: bool,
-    change: impl Fn(bool, &mut Window, &mut App) + 'static,
-    cx: &App,
-) -> impl IntoElement {
-    ui::segmented(
-        "viewer.md",
-        &[(false, "Source"), (true, "Preview")],
-        on,
-        change,
-        cx,
-    )
-    .flex_none()
-}
-
-pub(super) fn conflict_bar(cx: &App) -> impl IntoElement {
-    let t = theme(cx);
-    let text = "This file has merge conflicts.";
-    div()
-        .id("viewer.conflict")
-        .test_support()
-        .aria_label(text)
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(ui::space::MD)
-        .px(ui::space::XL)
-        .py(ui::space::SM)
-        .bg(t.conflict.opacity(0.14))
-        .border_b_1()
-        .border_color(t.line)
-        .child(text)
-}
-
 /// Files and diffs: they share the center's preview tab, whose viewer shows the next in place.
 pub struct ViewerDocs;
 

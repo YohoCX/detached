@@ -194,7 +194,7 @@ fn head(
 impl RenderOnce for Table {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = colors(cx);
-        let lines = Lines::of(self.id.clone(), self.count, self.picked, window, cx);
+        let lines = Lines::of(self.id.clone(), self.count, self.picked, None, window, cx);
         let room = SharedString::from(format!("{}.room", self.id));
         let room = window.use_keyed_state(room, cx, |_, _| None::<Pixels>);
         let kept = kept(&self.columns, *room.read(cx));

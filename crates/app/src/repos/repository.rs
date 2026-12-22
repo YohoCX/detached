@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use detached_core::sessions::MAIN;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement,
@@ -65,7 +66,10 @@ pub(super) fn register(cx: &mut App) {
 /// Opens the page of the repository at `path`, which becomes the current one.
 pub fn open(path: &str, window: &mut Window, cx: &mut App) {
     let current = Some(path.to_owned());
-    Workspace::global(cx).update(cx, |w, cx| w.set_current(current, cx));
+    Workspace::global(cx).update(cx, |w, cx| {
+        w.switch_session(MAIN, cx);
+        w.set_current(current, cx);
+    });
     pages::open_page(Page::of(pages::REPOSITORY, path.to_owned()), window, cx);
 }
 
@@ -191,6 +195,11 @@ impl Render for Repository {
             let back = button("repository.back", "Repositories")
                 .on_click(|_, w, cx| pages::open(pages::REPOSITORIES, w, cx));
             return page.child(empty("This repository is not on the list.").button(back));
+        }
+        // Back and forward come here from a mission too.
+        if Workspace::get(cx).session_id() != MAIN {
+            let path = self.path.clone();
+            window.defer(cx, move |window, cx| open(&path, window, cx));
         }
         let view = self.view(window, cx);
         let all = cx.default_global::<Tabs>().0.clone();

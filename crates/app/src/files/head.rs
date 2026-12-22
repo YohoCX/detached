@@ -1,0 +1,99 @@
+//! What stands over an open file and in place of its text.
+
+use gpui_kit::base::TestSupportExt;
+use gpui_kit::{
+    AnyElement, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+};
+use kit::Tone;
+use kit::basis::{row, small};
+use kit::controls::{Segmented, segmented, tag, tip};
+use kit::patterns::{Banner, banner, empty};
+use kit::tokens::{height, space};
+
+use crate::util::{base_name, dir_name};
+
+/// Where the file is, dim, and its name; what is put in after them stands at the right.
+pub(super) fn head(path: &str, place: Option<&str>, read_only: bool) -> Div {
+    let name: SharedString = base_name(path).to_owned().into();
+    let folder = dir_name(path);
+    let place = [place.unwrap_or_default(), folder].join(" / ");
+    let place = place.trim_matches([' ', '/']).to_owned();
+    let words = row()
+        .id("viewer.header")
+        .test_support()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .gap(space::XS)
+        .tooltip(tip(path.to_owned()))
+        .when(!place.is_empty(), |d| {
+            d.child(
+                div()
+                    .id("viewer.place")
+                    .test_support()
+                    .aria_label(place.clone())
+                    .min_w_0()
+                    .child(small(format!("{place} /")).faint()),
+            )
+        })
+        .child(
+            div()
+                .id("viewer.name")
+                .test_support()
+                .aria_label(name.clone())
+                .flex_none()
+                .child(small(name).strong()),
+        )
+        .when(read_only, |d| {
+            d.child(
+                div()
+                    .id("viewer.readOnly")
+                    .test_support()
+                    .aria_label("Read only")
+                    .flex_none()
+                    .child(tag("Read only")),
+            )
+        });
+    row()
+        .flex_none()
+        .w_full()
+        .min_w_0()
+        .min_h(height::control())
+        .gap(space::SM)
+        .px(space::XS)
+        .child(words)
+}
+
+/// Between the text of a Markdown file as it reads and as it is written.
+pub(super) fn reading(
+    reads: bool,
+    change: impl Fn(bool, &mut Window, &mut gpui_kit::App) + 'static,
+) -> Segmented {
+    segmented("viewer.md", "How the file is shown", ["Read", "Source"])
+        .picked(usize::from(!reads))
+        .on_pick(move |n, window, cx| change(n == 0, window, cx))
+}
+
+pub(super) fn conflicts() -> Banner {
+    banner("viewer.conflict", "This file has merge conflicts.").tone(Tone::Waits)
+}
+
+/// Why there is no text to show.
+pub(super) fn instead(words: SharedString) -> AnyElement {
+    div()
+        .id("file.placeholder")
+        .test_support()
+        .aria_label(words.clone())
+        .size_full()
+        .child(empty(words))
+        .into_any_element()
+}
+
+pub(super) fn loading() -> AnyElement {
+    div()
+        .id("file.loading")
+        .test_support()
+        .child(empty("Reading the file…"))
+        .into_any_element()
+}

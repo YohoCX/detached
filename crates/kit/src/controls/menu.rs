@@ -285,6 +285,11 @@ impl Shared {
         }
     }
 
+    /// The menu when it is open, for a place that is no `context_menu`.
+    pub fn drawn(&self, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        Opener::drawn(&self.opener, window, cx).map(IntoElement::into_any_element)
+    }
+
     pub fn at(&self, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
         let menu = (self.make)(cx);
         (self.opener).update(cx, |o, cx| o.show(menu, Place::At(at), window, cx));

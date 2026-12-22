@@ -290,7 +290,7 @@ fn edit_loose(cx: &mut TestApp, name: &str, text: &str) -> (PathBuf, SharedStrin
     cx.input("X");
     wait_until(cx, |cx| {
         cx.find(tab.clone())
-            .and_then(|t| t.label().map(|l| l.ends_with('•')))
+            .and_then(|t| t.label().map(|l| l.ends_with(", not saved")))
             == Some(true)
     });
     (file, tab)
@@ -302,7 +302,7 @@ fn restart_now_asks_about_unsaved_edits_before_installing(cx: &mut TestAppContex
     let (file, tab) = edit_loose(cx, "notes.txt", "orig");
     let dirty = |cx: &mut VisualTestContext| {
         cx.find(tab.clone())
-            .and_then(|t| t.label().map(|l| l.ends_with('•')))
+            .and_then(|t| t.label().map(|l| l.ends_with(", not saved")))
             == Some(true)
     };
     let (key, sign) = keys();

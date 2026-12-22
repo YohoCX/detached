@@ -141,11 +141,12 @@ fn select(
     area.select_panel(id, w, cx);
     if let Some(panel) = area.panel(id) {
         if let Ok(tab) = panel.view().downcast::<DocTab>() {
+            let tab = super::inner(&tab, cx);
             tab.update(cx, super::visit);
             let doc = tab.read(cx).doc.clone();
             Workspace::global(cx).update(cx, |work, cx| work.set_shown(Some(doc), cx));
             if keyboard {
-                w.focus(&panel.focus_handle(cx), cx);
+                w.focus(&tab.focus_handle(cx), cx);
                 tab.update(cx, |tab, cx| tab.take_focus(w, cx));
             }
         } else if keyboard {
@@ -165,6 +166,7 @@ pub(super) fn click(node: NodeId, w: &mut Window, cx: &mut App) {
                 .panel(*id)
                 .and_then(|p| p.view().downcast::<DocTab>().ok())
             {
+                let tab = super::inner(&tab, cx);
                 tab.update(cx, super::visit);
                 let doc = tab.read(cx).doc.clone();
                 Workspace::global(cx).update(cx, |w, cx| w.set_shown(Some(doc), cx));
@@ -181,6 +183,19 @@ pub(super) fn measure(node: NodeId, bounds: Bounds<Pixels>, cx: &mut App) {
 
 fn bounds(node: NodeId, cx: &App) -> Option<Bounds<Pixels>> {
     cx.try_global::<Panes>()?.bounds.get(&node).copied()
+}
+
+/// Puts `doc` in front of its half; the keyboard stays where it is.
+pub(super) fn bring(a: &mut DockArea, doc: Doc, w: &mut Window, cx: &mut Context<DockArea>) {
+    let held = super::docs(a).into_iter();
+    let mut held = held.filter(|(_, tab)| tab.read(cx).doc == doc);
+    let id = held.next().map(|(id, _)| id);
+    let tree = a.layout(DockPlacement::Center);
+    if let Some((node, id)) = id.and_then(|id| Some((tree?.find_panel_node(id)?, id))) {
+        select(a, node, id, false, w, cx);
+    } else if let Some(kind) = super::doc_kind(doc.kind(), cx) {
+        show_doc(a, doc, kind, Open::Keep, None, w, cx);
+    }
 }
 
 /// Puts the tools every mission's panel has first in its strip; the tab in front stays.
@@ -345,6 +360,9 @@ fn room(node: NodeId, cx: &mut App) -> bool {
 }
 
 pub(super) fn step_tab(by: isize, w: &mut Window, cx: &mut App) {
+    if super::file_tabs::step(by, w, cx) {
+        return;
+    }
     super::with(cx, |a, cx| {
         if let Some((node, tabs, ix)) = groups(a).into_iter().find(|g| is_focused(a, g.0, cx))
             && !tabs.is_empty()
@@ -522,15 +540,15 @@ pub(super) fn confirm_close(
         .into_iter()
         .filter(|tab| ids.contains(&tab.panel_id(cx)))
         .collect();
-    let chats = tabs.clone();
+    let held = tabs.clone();
     let busy: Vec<_> = tabs.iter().filter_map(|t| t.read(cx).running(cx)).collect();
     let changed: Vec<_> = tabs
         .into_iter()
         .filter(|t| t.read(cx).unsaved(cx))
         .collect();
     let close = move |w: &mut Window, cx: &mut App| {
-        for tab in chats {
-            super::chats::remove(&tab, w, cx);
+        for tab in held {
+            _ = super::chats::remove(&tab, w, cx) || super::file_tabs::remove(&tab, w, cx);
         }
         area.update(cx, |a, cx| {
             if let Some(pane) = pane {

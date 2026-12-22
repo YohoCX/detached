@@ -1,44 +1,45 @@
-//! The Project tool: the repo's files in the working tree or at a ref.
+//! The files of the session's repositories, or of one of them, in the working tree or at a ref.
 
 use std::collections::{HashMap, HashSet};
-use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use detached_core::git::files::TreeSettings;
-use detached_core::sessions::MemberState;
-use detached_core::types::FileChange;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription, Task,
-    UniformListScrollHandle, Window, div, uniform_list,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
+    div, prelude::FluentBuilder,
 };
-use serde::{Deserialize, Serialize};
-
-use super::api::{DiffDoc, Location, Side, show_diff};
 use kernel::blocking;
 use kernel::calls::ScopeId;
+use kernel::doc::{Doc, Location};
 use kernel::repo::Repo;
 use kernel::resource::{self, Interest, On, Policy, Resource};
 use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::workspace::{Event, Workspace};
-use ui::key_hints::HintClick;
-use ui::suggest::{Commit, Focused};
-use ui::{self, Suggest, space, text, theme};
+use kit::basis::{Icon, column, raised, row, small};
+use kit::controls::{Menu, button, icon_button, item, menu, menu_button};
+use kit::patterns::{empty, tree};
+use kit::tokens::space;
 
-mod header;
-mod input;
+use crate::{actions, dock};
+
+mod at;
 mod model;
 mod rows;
 #[cfg(test)]
 mod tests;
 
+use at::{Browse, Done};
 use model::{Dir, Row, build_tree, directory, flatten, rules};
-use rows::{TreeRow, TreeRowKind};
+use rows::{Kind, Line};
 
-const MODE: &str = "tree.mode";
+const NESTING: &str = "tree.nesting";
+
+/// A file was picked in the tree.
+pub(super) struct Opened;
 
 /// A file row dragged out of the tree: its path on disk.
 #[derive(Clone)]
@@ -47,33 +48,11 @@ pub struct DragFile(pub PathBuf);
 impl Render for DragFile {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let name = self.0.file_name().map(|n| n.to_string_lossy().into_owned());
-        ui::glass(div(), cx)
-            .px(ui::theme::segment::PAD)
+        raised(cx)
+            .px(space::MD)
             .py(space::XS)
-            .child(name.unwrap_or_default())
+            .child(small(name.unwrap_or_default()))
     }
-}
-
-#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
-pub(crate) enum ExplorerMode {
-    Files,
-    Changes,
-}
-
-pub(crate) fn explorer_mode(cx: &App) -> ExplorerMode {
-    ui_state::get(MODE, cx).unwrap_or_else(|| {
-        if ui_state::get("tree.changes", cx).unwrap_or(false) {
-            ExplorerMode::Changes
-        } else {
-            ExplorerMode::Files
-        }
-    })
-}
-
-pub(crate) fn choose_explorer(mode: ExplorerMode, window: &mut Window, cx: &mut App) {
-    ui_state::set(MODE, mode, cx);
-    crate::panel::open_tool("project", window, cx);
-    cx.refresh_windows();
 }
 
 struct Listing {
@@ -92,169 +71,107 @@ impl Listing {
 }
 
 type HiddenMatcher = Rc<dyn Fn(&str) -> bool>;
-type RowsKey = (ExplorerMode, bool, Option<u64>);
+type LinesKey = (bool, Option<u64>);
 
-pub struct Tree {
-    live: bool,
-    browse: bool,
-    clean_open: bool,
-    repo_scope: crate::repos::RepoScope,
+pub(super) struct Tree {
+    /// The one repository to show; without it those of the session.
+    only: Option<String>,
     focus: FocusHandle,
-    scroll: UniformListScrollHandle,
-    field: Entity<Suggest>,
-    sel: Option<(String, String)>,
-    opened: Option<(String, String)>,
-    fade: Option<Task<()>>,
-    key: Option<(String, Option<String>)>,
+    browse: Option<(Entity<Browse>, Subscription)>,
     roots: HashMap<String, Listing>,
     scope: ScopeId,
     hidden: Option<(ScopeId, Option<u64>, HiddenMatcher)>,
-    rows: Option<(RowsKey, Rc<Vec<TreeRow>>)>,
-    _subscriptions: Vec<Subscription>,
+    lines: Option<(LinesKey, Rc<Vec<Line>>)>,
+    _subscriptions: [Subscription; 3],
 }
 
+impl EventEmitter<Opened> for Tree {}
+
 impl Tree {
-    pub fn new(live: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(only: Option<String>, cx: &mut Context<Self>) -> Self {
         let workspace = Workspace::global(cx);
-        let this = cx.weak_entity();
-        let field = cx.new(|cx| {
-            let field = Suggest::new(
-                move |cx| {
-                    this.upgrade()
-                        .and_then(|t| t.read(cx).ref_repo(cx))
-                        .and_then(|repo| Repo::get(cx, &repo))
-                        .and_then(|r| r.branch_names.as_ref())
-                        .into_iter()
-                        .flatten()
-                        .map(|n| n.clone().into())
-                        .collect()
-                },
-                window,
-                cx,
-            );
-            field.set_placeholder("Working tree", window, cx);
-            field
-        });
-        let subscriptions = vec![
-            cx.observe_in(&workspace, window, |this, _, window, cx| {
-                this.sync(window, cx);
-                cx.notify();
-            }),
-            cx.subscribe_in(&workspace, window, |this, _, _: &Event, window, cx| {
-                this.sync(window, cx);
-                cx.notify();
-            }),
+        let subscriptions = [
+            cx.observe(&workspace, |this, _, cx| this.sync(cx)),
+            cx.subscribe(&workspace, |this, _, _: &Event, cx| this.sync(cx)),
             cx.observe(&Settings::global(cx), |this, _, cx| {
                 this.hidden = None;
-                this.rows = None;
+                this.lines = None;
                 cx.notify();
-            }),
-            cx.subscribe(&field, |this, _, Commit(value), cx| {
-                if let Some(repo) = this.ref_repo(cx) {
-                    set_ref(&repo, value, cx);
-                    if !value.trim().is_empty() {
-                        this.expand(&repo, "", true, cx);
-                    }
-                }
-            }),
-            cx.subscribe(&field, |this, _, _: &Focused, cx| {
-                if let Some(repo) = this.ref_repo(cx) {
-                    Repo::update(cx, &repo, |r, cx| r.load_branch_names(cx));
-                }
             }),
         ];
         let mut this = Tree {
-            live,
-            browse: false,
-            clean_open: false,
-            repo_scope: crate::repos::RepoScope::Follow,
-            focus: cx.focus_handle(),
-            scroll: UniformListScrollHandle::new(),
-            field,
-            sel: None,
-            opened: None,
-            fade: None,
-            key: None,
+            only,
+            focus: cx.focus_handle().tab_stop(true),
+            browse: None,
             roots: HashMap::new(),
             scope: workspace.read(cx).scope().id().clone(),
             hidden: None,
-            rows: None,
+            lines: None,
             _subscriptions: subscriptions,
         };
-        this.sync(window, cx);
+        this.sync(cx);
         this
     }
 
-    fn ref_repo(&self, cx: &App) -> Option<String> {
-        self.repo_scope
-            .resolve(Workspace::get(cx))
-            .map(String::from)
+    pub fn focus(&self) -> &FocusHandle {
+        &self.focus
     }
 
-    fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.rows = None;
-        let w = Workspace::get(cx);
-        if w.scope().id() != &self.scope {
-            self.scope = w.scope().id().clone();
+    /// The paths of the repositories whose files it shows.
+    fn repos(&self, cx: &App) -> Vec<String> {
+        if let Some(only) = &self.only {
+            return vec![only.clone()];
+        }
+        let repos = Workspace::get(cx).session_repos().iter();
+        repos.map(|r| r.path.clone()).collect()
+    }
+
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        let scope = Workspace::get(cx).scope().id();
+        if scope != &self.scope {
+            self.scope = scope.clone();
             self.roots.clear();
-            self.clean_open = false;
-            self.sel = None;
-            self.opened = None;
-            self.fade = None;
-            self.key = None;
+            self.browse = None;
         }
-        let revision = |path: &str| Repo::get(cx, path).and_then(|r| r.tree_ref.clone());
-        let key = self.ref_repo(cx).map(|path| {
-            let rev = revision(&path);
-            (path, rev)
-        });
         self.sync_roots(cx);
-        if key != self.key {
-            self.key = key;
-            let at = self.key.as_ref().and_then(|k| k.1.as_deref());
-            self.field.update(cx, |f, cx| {
-                f.set_value(at.unwrap_or(""), window, cx);
-                f.set_highlighted(at.is_some());
-            });
-        }
+        cx.notify();
     }
 
     fn sync_roots(&mut self, cx: &mut Context<Self>) {
-        self.rows = None;
-        let w = Workspace::get(cx);
-        let current = w.session_current();
-        let roots: Vec<_> = w
-            .session_repos()
-            .iter()
-            .filter(|r| root_open(&r.path, current, cx))
+        self.lines = None;
+        let current = Workspace::get(cx).session_current();
+        let repos = self.repos(cx);
+        let alone = repos.len() == 1;
+        let roots: Vec<_> = repos
+            .into_iter()
+            .filter(|r| alone || root_open(r, current, cx))
             .map(|r| {
-                (
-                    r.path.clone(),
-                    Repo::get(cx, &r.path).and_then(|r| r.tree_ref.clone()),
-                )
+                let rev = Repo::get(cx, &r).and_then(|r| r.tree_ref.clone());
+                (r, rev)
             })
             .collect();
         self.roots
             .retain(|path, _| roots.iter().any(|(repo, _)| repo == path));
         for (repo, rev) in roots {
-            if self.roots.get(&repo).is_none_or(|r| r.rev != rev) {
-                let file = files(cx, &repo, rev.clone());
-                let prev = self.roots.get(&repo).and_then(|root| {
-                    root.files
-                        .loaded(cx)
-                        .map(|_| root.files.resource().clone())
-                        .or_else(|| root.prev.clone())
-                });
-                self.roots.insert(
-                    repo,
-                    Listing {
-                        rev,
-                        files: Interest::observe_view(file, true, |this, _| this.rows = None, cx),
-                        children: HashMap::new(),
-                        prev,
-                    },
-                );
+            let old = self.roots.get(&repo);
+            if old.is_some_and(|r| r.rev == rev) {
+                continue;
             }
+            let prev = old.and_then(|root| {
+                let loaded = root.files.loaded(cx);
+                loaded
+                    .map(|_| root.files.resource().clone())
+                    .or_else(|| root.prev.clone())
+            });
+            let file = files(cx, &repo, rev.clone());
+            let files = Interest::observe_view(file, true, |this, _| this.lines = None, cx);
+            let listing = Listing {
+                rev,
+                files,
+                children: HashMap::new(),
+                prev,
+            };
+            self.roots.insert(repo, listing);
         }
     }
 
@@ -305,7 +222,6 @@ impl Tree {
                 status: None,
                 open: false,
                 kids: false,
-                parent: None,
                 error: Some(error.clone().into()),
             }];
         }
@@ -332,30 +248,22 @@ impl Tree {
         flatten(root, &expanded, &rules, &loaded, hidden)
     }
 
-    fn cached_rows(&mut self, cx: &App) -> Rc<Vec<TreeRow>> {
-        let key = (
-            explorer_mode(cx),
-            ui_state::get("tree.nesting", cx).unwrap_or(true),
-            self.settings_rev(cx),
-        );
-        if let Some((cached_key, rows)) = &self.rows
-            && *cached_key == key
+    fn lines(&mut self, cx: &App) -> Rc<Vec<Line>> {
+        let nest = ui_state::get(NESTING, cx).unwrap_or(true);
+        let key = (nest, self.settings_rev(cx));
+        if let Some((cached, lines)) = &self.lines
+            && *cached == key
         {
-            return Rc::clone(rows);
+            return Rc::clone(lines);
         }
         let hidden = self.hidden_matcher(cx);
-        let rows = Rc::new(self.build_rows(key.0, key.1, hidden.as_ref(), cx));
-        self.rows = Some((key, Rc::clone(&rows)));
-        rows
+        let lines = Rc::new(self.build_lines(nest, hidden.as_ref(), cx));
+        self.lines = Some((key, Rc::clone(&lines)));
+        lines
     }
 
     fn expand(&mut self, repo: &str, path: &str, on: bool, cx: &mut Context<Self>) {
-        self.rows = None;
-        if repo.is_empty() {
-            self.clean_open = on;
-            cx.notify();
-            return;
-        }
+        self.lines = None;
         if path.is_empty() {
             ui_state::set(&self.scope.ui_key("tree.root", &[repo]), on, cx);
             self.sync_roots(cx);
@@ -365,11 +273,6 @@ impl Tree {
                 tree_state("tree.expanded", repo, cx).unwrap_or_default();
             if on {
                 set.insert(path.into());
-                self.opened = Some((repo.into(), path.into()));
-                self.fade = Some(cx.spawn(async |this, cx| {
-                    cx.background_executor().timer(ui::motion::FAST).await;
-                    _ = this.update(cx, |t, _| t.opened = None);
-                }));
             } else {
                 let sub = format!("{path}/");
                 set.retain(|p| p != path && !p.starts_with(&sub));
@@ -379,222 +282,218 @@ impl Tree {
         cx.notify();
     }
 
-    fn activate(
-        &mut self,
-        repo: &str,
-        path: &str,
-        expand: Option<bool>,
-        keep: bool,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        w.focus(&self.focus, cx);
-        self.sel = Some((repo.into(), path.into()));
-        if let Some(open) = expand {
-            if path.is_empty() || self.roots.contains_key(repo) {
-                self.expand(repo, path, !open, cx);
+    /// Shows the file; `keep` when it is to stay open and take the keyboard.
+    fn open(&self, line: &Line, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(listing) = self.roots.get(&line.repo).filter(|_| line.is_file()) else {
+            return;
+        };
+        let loc = Location {
+            repo: line.repo.clone(),
+            rev: listing.rev.clone(),
+            path: line.path().into(),
+            line: None,
+            doc: None,
+        };
+        kernel::nav::visit(cx, &loc);
+        cx.emit(Opened);
+        window.defer(cx, move |w, cx| dock::open_doc(loc.into(), keep, w, cx));
+    }
+
+    fn choose_ref(&mut self, repo: String, window: &mut Window, cx: &mut Context<Self>) {
+        let browse = cx.new(|cx| Browse::new(repo.clone(), window, cx));
+        let done = cx.subscribe_in(&browse, window, move |this, _, _: &Done, window, cx| {
+            this.browse = None;
+            if this.repos(cx).len() > 1 {
+                this.expand(&repo, "", true, cx);
             }
-        } else if !path.is_empty()
-            && let Some(listing) = self.roots.get(repo)
-        {
-            let loc = Location {
-                repo: repo.into(),
-                rev: listing.rev.clone(),
-                path: path.into(),
-                line: None,
-                doc: None,
-            };
-            kernel::nav::visit(cx, &loc);
-            Workspace::global(cx).update(cx, |w, cx| w.show_tab(loc.into(), keep, cx));
+            window.focus(&this.focus, cx);
+            cx.notify();
+        });
+        self.browse = Some((browse, done));
+        cx.notify();
+    }
+
+    /// Reads the folders of the open lines that are listed only on demand.
+    fn sync_children(&mut self, lines: &[Line], cx: &mut Context<Self>) {
+        let mut changed = false;
+        for (repo, listing) in &mut self.roots {
+            let open = lines.iter().filter_map(|line| match &line.kind {
+                Kind::File(row) if line.repo == *repo && row.lazy && row.open => Some(&row.path),
+                _ => None,
+            });
+            let open: HashSet<_> = open.collect();
+            let before = listing.children.len();
+            listing.children.retain(|path, _| open.contains(path));
+            changed |= listing.children.len() != before;
+            if listing.rev.is_some() {
+                continue;
+            }
+            for path in open {
+                if !listing.children.contains_key(path) {
+                    let child = children(cx, repo, path);
+                    let child =
+                        Interest::observe_view(child, true, |this, _| this.lines = None, cx);
+                    listing.children.insert(path.clone(), child);
+                    changed = true;
+                }
+            }
         }
-        cx.notify();
+        if changed {
+            self.lines = None;
+        }
     }
 
-    fn open_change(&mut self, repo: &str, c: &FileChange, w: &mut Window, cx: &mut Context<Self>) {
-        w.focus(&self.focus, cx);
-        self.sel = Some((repo.into(), c.path.clone()));
-        show_diff(
-            cx,
-            DiffDoc {
-                repo: repo.into(),
-                path: c.path.clone(),
-                orig_path: c.orig_path.clone(),
-                left: Side::Head,
-                right: Side::Worktree,
-            },
-            false,
-        );
-        cx.notify();
+    fn more(&self, repos: &[String], this: &WeakEntity<Self>, cx: &App) -> Menu {
+        let nest = ui_state::get(NESTING, cx).unwrap_or(true);
+        let find = item("find", "Find in files…")
+            .keys(crate::keymap::chord_for("find.inFiles", cx))
+            .on_click(|w, cx| actions::dispatch(w, cx, "find.inFiles"));
+        let nesting = item("nesting", "Related files under their main one")
+            .checked(nest)
+            .on_click(move |_, cx| {
+                ui_state::set(NESTING, !nest, cx);
+                cx.refresh_windows();
+            });
+        let at = |repo: &String| Repo::get(cx, repo).is_some_and(|r| r.tree_ref.is_some());
+        let away: Vec<_> = repos.iter().filter(|r| at(r)).cloned().collect();
+        let all = menu().item(find);
+        let all = match repos {
+            [] => all,
+            [repo] => all.item(rows::browse(repo, this)),
+            _ => all.item(item("browse", "Browse a branch or tag").inside(
+                repos.iter().enumerate().fold(menu(), |all, (ix, repo)| {
+                    let name = Workspace::get(cx).name_of(repo).to_owned();
+                    all.item(item(("browse", ix), name).on_click(rows::browses(repo, this)))
+                }),
+            )),
+        };
+        let all = match away.is_empty() {
+            true => all,
+            false => all.item(
+                item("back", "Back to the working tree").on_click(move |_, cx| {
+                    for repo in &away {
+                        set_ref(repo, "", cx);
+                    }
+                }),
+            ),
+        };
+        all.line().item(nesting)
     }
 
-    fn selected(&self, repo: &str, path: &str) -> bool {
-        self.sel
-            .as_ref()
-            .is_some_and(|(r, p)| r == repo && p == path)
+    fn header(&self, repos: Vec<String>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let head = row()
+            .id("tree.header")
+            .test_support()
+            .flex_none()
+            .w_full()
+            .min_w_0()
+            .gap(space::XS);
+        let head = match &repos[..] {
+            [repo] => {
+                let at = Repo::get(cx, repo).and_then(|r| r.tree_ref.clone());
+                let away = at.is_some();
+                let (choose, back) = (repo.clone(), repo.clone());
+                let words = at.unwrap_or_else(|| "Working tree".into());
+                head.child(
+                    div().min_w_0().child(
+                        button("tree.ref", words)
+                            .quiet()
+                            .shrinks()
+                            .icon(Icon::Branch)
+                            .opens()
+                            .tip("Browse a branch, tag or commit")
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.choose_ref(choose.clone(), w, cx);
+                            })),
+                    ),
+                )
+                .when(away, |d| {
+                    d.child(
+                        icon_button("tree.back", Icon::Close, "Back to the working tree")
+                            .on_click(move |_, _, cx| set_ref(&back, "", cx)),
+                    )
+                })
+            }
+            repos => {
+                let count = ui::fmt::count(repos.len(), "repository", "repositories");
+                head.pl(space::SM).child(small(count).dim())
+            }
+        };
+        let more = icon_button("tree.more", Icon::More, "More");
+        let this = cx.weak_entity();
+        head.child(div().flex_1())
+            .child(menu_button(more, move |cx| {
+                let tree = this.upgrade();
+                tree.map_or_else(menu, |tree| tree.read(cx).more(&repos, &this, cx))
+            }))
     }
 }
 
 impl Render for Tree {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mode = explorer_mode(cx);
-        let panel = div()
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let panel = column()
             .id("tree")
             .test_support()
-            .flex()
-            .flex_col()
             .size_full()
-            .pb(ui::GAP / 2.)
-            .child(self.header(mode, window, cx));
-        let rows = self.cached_rows(cx);
-        let selected_reveal = rows
-            .iter()
-            .find(|r| self.selected(&r.repo, r.path()))
-            .and_then(|r| r.reveal_path(cx));
-        match selected_reveal {
-            Some(path) => super::bind_reveal(&self.focus, super::RevealTarget::Path(path), cx),
-            None => super::unbind_reveal(&self.focus, cx),
-        }
-        let mut children_changed = false;
-        for (repo, listing) in &mut self.roots {
-            let visible = rows.iter().filter_map(|entry| match &entry.kind {
-                TreeRowKind::File(row) if entry.repo == *repo && row.lazy && row.open => {
-                    Some(&row.path)
-                }
-                _ => None,
-            });
-            let paths: HashSet<_> = visible.collect();
-            let before = listing.children.len();
-            listing.children.retain(|path, _| paths.contains(path));
-            children_changed |= listing.children.len() != before;
-            if listing.rev.is_none() {
-                for path in paths {
-                    if !listing.children.contains_key(path) {
-                        let child = children(cx, repo, path);
-                        listing.children.insert(
-                            path.clone(),
-                            Interest::observe_view(child, true, |this, _| this.rows = None, cx),
-                        );
-                        children_changed = true;
-                    }
-                }
-            }
-        }
-        if children_changed {
-            self.rows = None;
-        }
-        // Keep focus on empty frames so reconnect rebuilds do not drop keys.
-        let body = div()
-            .id(if rows.is_empty() {
-                "tree.empty"
-            } else {
-                "tree.rows"
-            })
-            .test_support()
-            .track_focus(&self.focus)
-            .flex_1()
             .min_h_0()
-            .on_key_down(cx.listener(Self::key_down));
-        let body = if rows.is_empty() {
-            let message = "No repositories";
-            body.aria_label(message)
-                .p(space::LG)
-                .text_color(theme(cx).muted)
-                .child(message)
-                .into_any_element()
-        } else {
-            let focused = self.focus.contains_focused(window, cx);
-            let list = uniform_list(
-                "tree.list",
-                rows.len(),
-                cx.processor(move |this, range: Range<usize>, _, cx| {
-                    range
-                        .map(|i| this.row(&rows[i], focused, cx))
-                        .collect::<Vec<_>>()
-                }),
-            )
-            .track_scroll(&self.scroll)
-            .size_full()
-            .px(space::SM);
-            body.role(Role::Tree).child(list).into_any_element()
+            .gap(space::XS);
+        if let Some((browse, _)) = &self.browse {
+            return panel.child(browse.clone());
+        }
+        let lines = self.lines(cx);
+        self.sync_children(&lines, cx);
+        let repos = self.repos(cx);
+        let panel = panel.child(self.header(repos.clone(), cx));
+        if lines.is_empty() {
+            let words = match repos.is_empty() {
+                true => "No repositories here.",
+                false => "Reading the files…",
+            };
+            // Holds the keyboard while the tree is read again.
+            return panel.child(
+                div()
+                    .id("tree.empty")
+                    .test_support()
+                    .aria_label(words)
+                    .track_focus(&self.focus)
+                    .child(empty(words)),
+            );
+        }
+        let w = Workspace::get(cx);
+        let local = w.scope().id().is_local();
+        let shown = match w.shown() {
+            Some(Doc::File(loc)) => lines.iter().position(|line| {
+                let rev = self.roots.get(&line.repo).and_then(|r| r.rev.as_ref());
+                line.repo == loc.repo && line.path() == loc.path && rev == loc.rev.as_ref()
+            }),
+            _ => None,
         };
-        let session_notice = {
-            let w = Workspace::get(cx);
-            w.sessions()
-                .iter()
-                .find(|s| s.id == w.session_id() && s.archived.is_none())
-                .and_then(|set| {
-                    let problem_repos: Vec<_> = set
-                        .members
-                        .iter()
-                        .filter(|m| m.state != MemberState::Ready)
-                        .map(|m| m.repo.clone())
-                        .collect();
-                    if problem_repos.is_empty() {
-                        return None;
-                    }
-                    let gone = set.worktrees_gone();
-                    let label = if gone {
-                        "Worktree removed"
-                    } else {
-                        "Checkout problem"
-                    };
-                    let (archive_id, drop_id) = (set.id.clone(), set.id.clone());
-                    let t = theme(cx);
-                    Some(
-                        ui::card(div(), cx)
-                            .id("tree.session.state")
-                            .test_support()
-                            .aria_label(label)
-                            .mx(space::SM)
-                            .mt(space::SM)
-                            .p(space::MD)
-                            .flex()
-                            .flex_col()
-                            .gap(space::SM)
-                            .child(
-                                div()
-                                    .text_size(text::small())
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(if gone { t.fg } else { t.wait })
-                                    .child(label),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap(space::XS)
-                                    .child(
-                                        ui::quiet_button(
-                                            "tree.session.archive",
-                                            "Archive session",
-                                            cx,
-                                        )
-                                        .test_support()
-                                        .on_hint_click(
-                                            move |_, _, cx| {
-                                                crate::sessions::provision::archive_now(
-                                                    archive_id.clone(),
-                                                    cx,
-                                                );
-                                            },
-                                        ),
-                                    )
-                                    .child(
-                                        ui::button("tree.session.drop", "Drop from session", cx)
-                                            .test_support()
-                                            .on_hint_click(move |_, _, cx| {
-                                                crate::sessions::provision::drop_members_now(
-                                                    drop_id.clone(),
-                                                    problem_repos.clone(),
-                                                    cx,
-                                                );
-                                            }),
-                                    ),
-                            ),
-                    )
-                })
+        let open = |keep: bool| {
+            let (lines, this) = (lines.clone(), cx.weak_entity());
+            move |ix: usize, w: &mut Window, cx: &mut App| {
+                this.update(cx, |this, cx| this.open(&lines[ix], keep, w, cx))
+                    .ok();
+            }
         };
-        panel.child(body).children(session_notice)
+        let (pick, keep) = (open(false), open(true));
+        let (nodes, menus, folds) = (lines.clone(), lines.clone(), lines.clone());
+        let (this, tree_of) = (cx.weak_entity(), cx.weak_entity());
+        let files = tree("tree.files", "Files", lines.len(), move |ix, _| {
+            nodes[ix].node(local)
+        })
+        .focus(&self.focus)
+        .picked(shown)
+        .on_pick(pick)
+        .on_open(keep)
+        .on_fold(move |ix, open, _, cx| {
+            let line = &folds[ix];
+            let fold = |this: &mut Self, cx: &mut Context<Self>| {
+                this.expand(&line.repo, line.path(), open, cx);
+            };
+            this.update(cx, fold).ok();
+        })
+        .menu(move |ix, cx| menus[ix].menu(&tree_of, cx));
+        panel.child(div().flex_1().min_h_0().child(files))
     }
 }
 

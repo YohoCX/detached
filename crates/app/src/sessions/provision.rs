@@ -767,7 +767,7 @@ fn resumed(scope: &Scope, set: &Workset, window: &mut Window, cx: &mut App) {
     let scope = scope.id().clone();
     window.defer(cx, move |window, cx| {
         if Workspace::get(cx).scope().id() == &scope {
-            crate::files::choose_explorer(crate::files::ExplorerMode::Files, window, cx);
+            crate::files::show_tree(window, cx);
         }
     });
 }
