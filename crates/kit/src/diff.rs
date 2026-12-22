@@ -13,7 +13,7 @@ mod state;
 mod tests;
 mod view;
 
-use gpui_kit::{Hsla, Pixels, SharedString};
+use gpui_kit::Hsla;
 
 pub use file::File;
 pub use keys::init;
@@ -21,6 +21,7 @@ pub use parse::ParseError;
 pub use state::{Pressed, State};
 pub use view::{Diff, diff};
 
+pub use crate::code::Metrics;
 use crate::highlight;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -76,13 +77,4 @@ pub struct Colors {
     pub removed_words: Hsla,
     /// Where one side has no line for the other's.
     pub absent: Hsla,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Metrics {
-    pub font: SharedString,
-    pub text: Pixels,
-    pub line: Pixels,
-    /// Between a number, a sign and the text.
-    pub gap: Pixels,
 }

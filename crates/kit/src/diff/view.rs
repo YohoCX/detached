@@ -5,8 +5,8 @@ use std::{ops::Range, rc::Rc, sync::Arc};
 
 use gpui_kit::{
     AnyElement, App, Axis, Context, Div, ElementId, Entity, Focusable, HighlightStyle,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Window,
     accesskit::Role,
     base::{
         ScrollBounce, ScrollableMask, Scrollbar, TestSupportExt, TextSelectionHandle,
@@ -60,7 +60,7 @@ pub fn diff(
 }
 
 impl Diff {
-    /// Draws something under a line, as wide as its side.
+    /// Draws something under a line, as wide as what is in view of its side.
     pub fn note<E: IntoElement>(
         mut self,
         line: Line,
@@ -111,7 +111,8 @@ impl Diff {
         let frame = Frame::new(self, state, cx);
         let (rows, wraps) = (state.rows.clone(), frame.wraps());
         let (scroll, along) = (state.list.clone(), state.along.clone());
-        let width = state.widest + frame.beside_text();
+        let numbers = if frame.is_single() { 1 } else { 2 };
+        let width = state.widest + frame.before_text(numbers) + metrics.gap;
         let list = list(scroll.clone(), move |ix, window, cx| {
             frame.row(ix, rows[ix], window, cx)
         });
@@ -190,6 +191,7 @@ struct Frame {
     selected: Option<(Side, Range<usize>)>,
     /// The side of the selected text.
     text_side: Option<Side>,
+    along: ScrollHandle,
     number: Pixels,
 }
 
@@ -216,6 +218,7 @@ impl Frame {
             runs: state.runs.clone(),
             selected: state.selected_rows(),
             text_side: selected_bytes(&state.text, cx).map(|(side, _)| side),
+            along: state.along.clone(),
             number: metrics.text * 0.7 * digits + metrics.gap * 2.,
             diff,
         }
@@ -230,14 +233,13 @@ impl Frame {
         !self.file.0.has_changes
     }
 
-    /// How much of a unified row is not its text.
-    fn beside_text(&self) -> Pixels {
+    /// Where the text starts after so many line numbers.
+    fn before_text(&self, numbers: usize) -> Pixels {
         let Metrics {
             text, line, gap, ..
         } = self.diff.metrics;
-        let numbers = if self.is_single() { 1. } else { 2. };
         let marker = if self.diff.marker.is_some() { 1. } else { 0. };
-        self.number * numbers + line * marker + text + gap * 2.
+        self.number * numbers as f32 + line * marker + text + gap
     }
 
     fn row(&self, row: usize, content: Row, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -310,7 +312,7 @@ impl Frame {
         let other = cell.other.filter(|_| cell.changed);
         let ending = self.file.ending(cell.side, cell.ix, other);
         let ending = ending.map(|text| {
-            let left = self.number * cell.numbers.len() as f32;
+            let left = self.before_text(cell.numbers.len());
             div().pl(left).text_color(dim).child(text)
         });
         let lines: Vec<_> = self.lines(&cell).collect();
@@ -320,7 +322,16 @@ impl Frame {
             .iter()
             .filter(|(line, _)| lines.contains(line));
         let notes = notes.map(|(_, draw)| {
-            let note = div().w_full().border_y_1().border_color(edge);
+            // As wide as the view and in it, however far the lines are scrolled.
+            let note = div()
+                .border_y_1()
+                .border_color(edge)
+                .map(|this| match self.wraps() {
+                    true => this.w_full(),
+                    false => this
+                        .w(self.along.bounds().size.width)
+                        .ml(-self.along.offset().x),
+                });
             note.whitespace_normal().child(draw(window, cx))
         });
         let notes: Vec<_> = notes.collect();

@@ -131,6 +131,7 @@ fn a_line_says_how_it_ends_when_that_matters() {
     assert_eq!(ending(Side::Old, 0), Some("Ends with CRLF"));
     assert_eq!(ending(Side::New, 0), Some("Ends with LF"));
     assert_eq!(ending(Side::Old, 1), None);
+    assert_eq!(ending(Side::Old, 2), None);
     assert_eq!(ending(Side::New, 2), Some("No newline at the end"));
     assert_eq!(file.line(Side::Old, 0).shown, "same");
 }
@@ -511,6 +512,20 @@ fn notes_and_markers_belong_to_their_line(cx: &mut TestAppContext) {
     assert!(hovered.take().ends_with(&[Some(new(1)), Some(new(3))]));
     stand.act(|window, cx| window.pointer_move(point(px(300.), px(400.)), None, cx));
     assert_eq!(hovered.take(), [None]);
+}
+
+#[gpui_kit::test]
+fn a_note_stays_in_view_while_long_lines_scroll(cx: &mut TestAppContext) {
+    let long = |word: &str, _| format!("{word} ").repeat(100);
+    let mut stand = Stand::new(replaced(2, long), Mode::Unified, cx);
+    let host = stand.host.clone();
+    stand.act(|_, cx| host.update(cx, |host, _| host.note = Some(old(1))));
+    stand.click(super::view::id("text", old(1)), ClickOptions::new());
+    for _ in 0..3 {
+        let note = stand.act(|window, _| window.find("note").bounds());
+        assert_eq!((note.left(), note.right()), (px(0.), px(600.)));
+        stand.press("right");
+    }
 }
 
 #[gpui_kit::test]

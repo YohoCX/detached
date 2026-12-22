@@ -141,7 +141,7 @@ impl File {
         let (line, ending) = text(side, ix);
         let only_ending = other
             .map(|ix| text(side.other(), ix))
-            .is_some_and(|(other, end)| other == line && end != ending);
+            .is_some_and(|(other, end)| other == line && !end.is_empty() && end != ending);
         match ending {
             "" => Some("No newline at the end"),
             "\r\n" if only_ending => Some("Ends with CRLF"),

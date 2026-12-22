@@ -3,6 +3,7 @@
 
 pub mod basis;
 pub mod caret;
+pub mod code;
 pub mod controls;
 pub mod diff;
 pub mod frame;
