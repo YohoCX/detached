@@ -21,6 +21,7 @@ pub use copy::{Copy, copy};
 pub(crate) use dot::signal;
 pub use dot::{Dot, dot};
 pub use field::{AreaState, Field, FieldEvent, FieldState, field, search};
+pub(crate) use field::{edits, look};
 pub use keys::{Keys, keys};
 pub use menu::{Item, Menu, context_menu, item, menu, menu_button};
 pub(crate) use menu::{finds, reveal};

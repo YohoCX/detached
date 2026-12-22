@@ -130,6 +130,18 @@ fn a_long_file_is_drawn_before_it_is_parsed(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_menu_of_code_only_to_read_changes_nothing(cx: &mut TestAppContext) {
+    let mut acts = |editable| {
+        let mut stand = Stand::new("let a = 1;".into(), editable, cx);
+        press("shift-f10", &mut stand);
+        let has = |act: &'static str| stand.cx.update(|w, _| w.try_find(act).is_some());
+        ["Undo", "Redo", "Cut", "Copy", "Paste", "Select all"].map(has)
+    };
+    assert_eq!(acts(true), [true; 6]);
+    assert_eq!(acts(false), [false, false, false, true, false, true]);
+}
+
+#[gpui_kit::test]
 fn brackets_and_indent_follow_the_language(cx: &mut TestAppContext) {
     let mut typed = |tag, text: &str, keys: &[&str]| {
         // Compiles the grammar, without which strings are not told from code.

@@ -58,11 +58,11 @@ const KIT_ORDER: &[&str] = &[
     "basis",
     "caret",
     "highlight",
-    "code",
-    "diff",
     "controls",
     "patterns",
     "markdown",
+    "code",
+    "diff",
     "frame",
     "gallery",
 ];

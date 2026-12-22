@@ -7,8 +7,9 @@ use std::rc::Rc;
 
 use gpui_kit::base::actions::SelectDown;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, RenderOnce, SharedString, Styled, Window, div,
+    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement, Refineable, RenderOnce, SharedString,
+    StyleRefinement, Styled, Window, div, prelude::FluentBuilder,
 };
 
 use super::Button;
@@ -204,6 +205,8 @@ pub fn context_menu(
         id: id.into(),
         place: place.into_any_element(),
         make: Rc::new(make),
+        focus: None,
+        style: StyleRefinement::default(),
     }
 }
 
@@ -212,6 +215,22 @@ pub struct ContextMenu {
     id: ElementId,
     place: AnyElement,
     make: Make,
+    focus: Option<FocusHandle>,
+    style: StyleRefinement,
+}
+
+impl ContextMenu {
+    /// Holds the keyboard inside it while the menu is open.
+    pub(super) fn focus(mut self, focus: FocusHandle) -> Self {
+        self.focus = Some(focus);
+        self
+    }
+}
+
+impl Styled for ContextMenu {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
 }
 
 impl RenderOnce for ContextMenu {
@@ -219,23 +238,27 @@ impl RenderOnce for ContextMenu {
         let opener = Opener::of(self.id, window, cx);
         let (at_pointer, by_key) = (opener.clone(), opener.clone());
         let (make, make_by_key) = (self.make.clone(), self.make);
-        div()
-            .relative()
-            .min_w_0()
-            .on_mouse_down(MouseButton::Right, move |e, window, cx| {
+        let drawn = Opener::drawn(&opener, window, cx);
+        let mut base = div().relative().min_w_0();
+        base.style().refine(&self.style);
+        base.on_mouse_down(MouseButton::Right, move |e, window, cx| {
+            cx.stop_propagation();
+            let (menu, at) = (make(cx), Place::At(e.position));
+            at_pointer.update(cx, |o, cx| o.show(menu, at, window, cx));
+        })
+        .on_key_down(move |e: &KeyDownEvent, window, cx| {
+            if e.keystroke.key == "f10" && e.keystroke.modifiers.shift {
                 cx.stop_propagation();
-                let (menu, at) = (make(cx), Place::At(e.position));
-                at_pointer.update(cx, |o, cx| o.show(menu, at, window, cx));
-            })
-            .on_key_down(move |e: &KeyDownEvent, window, cx| {
-                if e.keystroke.key == "f10" && e.keystroke.modifiers.shift {
-                    cx.stop_propagation();
-                    let menu = make_by_key(cx);
-                    by_key.update(cx, |o, cx| o.show(menu, Place::Under, window, cx));
-                }
-            })
-            .child(self.place)
-            .children(Opener::drawn(&opener, window, cx))
+                let menu = make_by_key(cx);
+                by_key.update(cx, |o, cx| o.show(menu, Place::Under, window, cx));
+            }
+        })
+        .child(self.place)
+        .children(drawn.map(|menu| {
+            div()
+                .when_some(self.focus, |d, f| d.track_focus(&f))
+                .child(menu)
+        }))
     }
 }
 

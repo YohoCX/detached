@@ -13,8 +13,9 @@ use gpui_kit::{
     div,
 };
 
+use crate::controls::{edits, look};
 use crate::theme::{colors, theme};
-use crate::tokens::{height, space, text};
+use crate::tokens::{self, height, space};
 use crate::{caret, highlight};
 
 type FoldMark = Rc<dyn Fn(usize, bool) -> AnyElement>;
@@ -65,19 +66,14 @@ impl RenderOnce for Code {
             state.set_readonly(!self.editable, cx);
         });
         let style = InputEditorStyle {
-            foreground: c.ink,
-            muted_foreground: c.dim,
-            background: c.sheet,
-            border: c.line(),
-            selection: c.selection(),
-            caret: c.ink,
             highlight_styles: Arc::new(highlight::Colors::of(c)),
             editor_active_line: self.editable.then_some(c.raised),
             editor_gutter_background: Some(c.sheet),
             fold_icon_renderer: self.fold_mark,
-            ..Default::default()
+            ..look(c, c.sheet)
         };
         let editor = Editor::new(&self.state);
+        let text = caret::around(&self.state, editor, style, caret::GLIDE, window, cx).size_full();
         let typed = self.state.clone();
         let id = ("code", self.state.entity_id());
         div()
@@ -87,14 +83,14 @@ impl RenderOnce for Code {
             .bg(c.sheet)
             .text_color(c.ink)
             .font_family(theme(cx).mono.clone())
-            .text_size(text::code())
+            .text_size(tokens::text::code())
             .line_height(height::line())
             .capture_key_down(move |event, window, cx| {
                 if typed.update(cx, |state, cx| wrap(state, event, window, cx)) {
                     cx.stop_propagation();
                 }
             })
-            .child(caret::around(&self.state, editor, style, caret::GLIDE, window, cx).size_full())
+            .child(edits(&self.state, text, window, cx).size_full())
     }
 }
 

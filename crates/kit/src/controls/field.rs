@@ -4,22 +4,24 @@ use std::time::Duration;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::base::input::{
-    InputAccessibility, InputBaseState, InputEditorStyle, InputMode, InputModeKind,
+    Copy, Cut, InputAccessibility, InputBaseState, InputEditorStyle, InputMode, InputModeKind,
+    Paste, Redo, SelectAll, Undo,
 };
 use gpui_kit::{
-    AnyElement, App, ElementId, Entity, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, RenderOnce, Role, SharedString, Styled, Window, div, prelude::FluentBuilder,
-    relative,
+    Action, AnyElement, App, ElementId, Entity, Focusable, Hsla, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, RenderOnce, Role, SharedString, Styled, Window, div,
+    prelude::FluentBuilder, relative,
 };
 
 pub use gpui_kit::base::input::{
     InputEvent as FieldEvent, InputState as FieldState, TextareaState as AreaState,
 };
 
-use super::{icon_button, ring};
+use super::menu::ContextMenu;
+use super::{context_menu, icon_button, item, menu, ring};
 use crate::basis::{Icon, column, small};
 use crate::caret::{GLIDE, around};
-use crate::theme::{Tone, colors};
+use crate::theme::{Colors, Tone, colors};
 use crate::tokens::{height, radius, space, text};
 
 #[derive(IntoElement)]
@@ -113,6 +115,68 @@ impl<M: InputModeKind> Field<M> {
     }
 }
 
+/// `text`, which shows `state`, with a menu for what can be done to a text.
+pub(crate) fn edits<M: InputModeKind>(
+    state: &Entity<InputBaseState<M>>,
+    text: impl IntoElement,
+    window: &mut Window,
+    cx: &mut App,
+) -> ContextMenu {
+    let id = ("edits", state.entity_id());
+    let of = state.clone();
+    // The selection stays in sight while the menu has the keyboard.
+    let focus = window.use_keyed_state(id, cx, |_, cx| {
+        let focus = cx.focus_handle();
+        of.update(cx, |s, cx| s.set_selection_focus(Some(focus.clone()), cx));
+        focus
+    });
+    let state = state.clone();
+    let make = move |cx: &mut App| {
+        let s = state.read(cx);
+        let (editable, copyable) = (s.presentation().is_editable(), s.is_copyable());
+        let act = |label: &'static str, keys: &'static str, action: Box<dyn Action>| {
+            let focus = s.focus_handle(cx);
+            let act = move |window: &mut Window, cx: &mut App| {
+                focus.dispatch_action(action.as_ref(), window, cx);
+            };
+            item(label, label).keys(keys).on_click(act)
+        };
+        let copy = act("Copy", "secondary-c", Box::new(Copy)).disabled(!copyable);
+        let all = act("Select all", "secondary-a", Box::new(SelectAll));
+        if !editable {
+            return menu().item(copy).item(all);
+        }
+        let redo = if cfg!(target_os = "macos") {
+            "secondary-shift-z"
+        } else {
+            "secondary-y"
+        };
+        menu()
+            .item(act("Undo", "secondary-z", Box::new(Undo)))
+            .item(act("Redo", redo, Box::new(Redo)))
+            .line()
+            .item(act("Cut", "secondary-x", Box::new(Cut)).disabled(!copyable))
+            .item(copy)
+            .item(act("Paste", "secondary-v", Box::new(Paste)))
+            .line()
+            .item(all)
+    };
+    context_menu(id, text, make).focus(focus.read(cx).clone())
+}
+
+/// How the kit's editors look on `under`.
+pub(crate) fn look(c: Colors, under: Hsla) -> InputEditorStyle {
+    InputEditorStyle {
+        foreground: c.ink,
+        muted_foreground: c.dim,
+        background: under,
+        border: c.line(),
+        selection: c.selection(),
+        caret: c.ink,
+        ..InputEditorStyle::default()
+    }
+}
+
 impl<M: InputModeKind> RenderOnce for Field<M> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = colors(cx);
@@ -128,15 +192,6 @@ impl<M: InputModeKind> RenderOnce for Field<M> {
                 InputAccessibility::new(Some(role)).with_label(Some(self.name.clone())),
             );
         });
-        let style = InputEditorStyle {
-            foreground: c.ink,
-            muted_foreground: c.dim,
-            background: c.raised,
-            border: c.line(),
-            selection: c.selection(),
-            caret: c.ink,
-            ..InputEditorStyle::default()
-        };
         let focused = self
             .state
             .read(cx)
@@ -149,7 +204,7 @@ impl<M: InputModeKind> RenderOnce for Field<M> {
         let text = around(
             &self.state,
             self.state.clone(),
-            style,
+            look(c, c.raised),
             self.glide,
             window,
             cx,
@@ -188,6 +243,7 @@ impl<M: InputModeKind> RenderOnce for Field<M> {
                 self.trail
                     .map(|t| div().flex_none().mr(-space::SM).child(t)),
             );
+        let place = edits(&self.state, place, window, cx);
         column()
             .gap(space::XS)
             .w_full()
@@ -198,11 +254,11 @@ impl<M: InputModeKind> RenderOnce for Field<M> {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::test::{TestQueryExt, TestWindowExt};
-    use gpui_kit::{AppContext, TestAppContext, VisualTestContext};
+    use gpui_kit::test::{ClickOptions, TestQueryExt, TestWindowExt};
+    use gpui_kit::{AppContext, TestAppContext, VisualTestContext, point};
 
     use super::*;
-    use crate::stage::stage;
+    use crate::stage::{press, settle, stage};
 
     fn typed(
         cx: &mut TestAppContext,
@@ -222,7 +278,7 @@ mod tests {
     fn a_click_anywhere_in_the_field_lets_one_type(cx: &mut TestAppContext) {
         let (mut cx, state) = typed(cx, |s, _| field("branch", s, "Branch").lead(Icon::Branch));
         cx.update(|w, cx| {
-            w.click_at("branch", gpui_kit::point(space::XS, space::XS), cx);
+            w.click_at("branch", point(space::XS, space::XS), cx);
             w.input("feat/x", cx);
             assert_eq!(state.read(cx).value(), "feat/x");
         });
@@ -250,6 +306,35 @@ mod tests {
             w.input("a", cx);
             assert_eq!(state.read(cx).value(), "a");
         });
+    }
+
+    #[gpui_kit::test]
+    fn the_menu_edits_and_the_keyboard_stays(cx: &mut TestAppContext) {
+        let (mut cx, state) = typed(cx, |s, _| field("branch", s, "Branch"));
+        cx.update(|w, cx| {
+            w.click("branch", cx);
+            w.input("main", cx);
+        });
+        let mut pick = |label: &'static str| {
+            let on_text = ClickOptions::new()
+                .with_button(MouseButton::Right)
+                .with_offset(point(space::LG, space::LG));
+            cx.update(|w, cx| w.click_with_options("branch", on_text, cx));
+            settle(&mut cx);
+            cx.update(|w, cx| {
+                let selects = state.read(cx).has_selection_focus(w, cx);
+                assert!(selects, "the selection stays in sight");
+                w.click(label, cx);
+            });
+            settle(&mut cx);
+        };
+        pick("Select all");
+        pick("Cut");
+        pick("Paste");
+        pick("Paste");
+        pick("Undo");
+        press(&mut cx, &["x"]);
+        cx.update(|_, cx| assert_eq!(state.read(cx).value(), "xmain"));
     }
 
     #[gpui_kit::test]
