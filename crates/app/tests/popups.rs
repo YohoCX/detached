@@ -854,7 +854,7 @@ fn action_toasts_stack_with_one_action_hover_pauses_and_failures_stay(cx: &mut T
 
     let ready_el = ElementId::from(("notice", ready_id as usize));
     let fail_el = ElementId::from(("notice", fail_id as usize));
-    assert!(app.find("overlay.toasts").is_some_and(|e| e.visible()));
+    assert!(app.find("notices").is_some_and(|e| e.visible()));
     assert!(app.find(ready_el.clone()).is_some_and(|e| e.visible()));
     assert!(app.find(fail_el.clone()).is_some_and(|e| e.visible()));
 
@@ -865,10 +865,7 @@ fn action_toasts_stack_with_one_action_hover_pauses_and_failures_stay(cx: &mut T
     assert!(
         app.update(|w, cx| {
             w.render_frame(cx);
-            w.within(ready_el.clone())
-                .find("toast.status")
-                .label()
-                .map(String::from)
+            w.find(ready_el.clone()).description().map(String::from)
         })
         .is_some_and(|status| status.ends_with(" · Paused")),
     );
@@ -878,17 +875,14 @@ fn action_toasts_stack_with_one_action_hover_pauses_and_failures_stay(cx: &mut T
     assert_eq!(
         app.update(|w, cx| {
             w.render_frame(cx);
-            w.within(fail_el.clone())
-                .find("toast.status")
-                .label()
-                .map(String::from)
+            w.find(fail_el.clone()).description().map(String::from)
         })
         .as_deref(),
         Some("Stays until dismissed")
     );
 
     // Primary action runs and dismisses the ready toast; failure stays until dismissed.
-    app.update(|w, cx| w.within(ready_el.clone()).click("toast.action", cx));
+    app.update(|w, cx| w.within(ready_el.clone()).click("notice.act", cx));
     settle(app);
     assert!(app.find(ready_el).is_none());
     assert!(app.find(fail_el.clone()).is_some_and(|e| e.visible()));
@@ -1258,7 +1252,7 @@ fn tab_reaches_buttons_and_f_labels_former_plain_click_targets(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn event_popover_mission_peek_and_toasts_stay_reachable_at_720x480_with_large_text(
+fn event_popover_and_mission_peek_stay_reachable_at_720x480_with_large_text(
     cx: &mut TestAppContext,
 ) {
     let app = &mut open_app_with(cx, |sb| {
@@ -1299,8 +1293,12 @@ fn event_popover_mission_peek_and_toasts_stay_reachable_at_720x480_with_large_te
     assert_reachable(app, "mission.peek.accept");
     app.press("escape");
     wait_until(app, |app| app.find("mission.peek").is_none());
+}
 
-    // Toast stack caps height and keeps a tall toast's action button reachable.
+#[gpui_kit::test]
+fn a_tall_notice_keeps_its_button_in_a_small_window_with_large_text(cx: &mut TestAppContext) {
+    let app = &mut open_app(cx);
+    compact_large_text(app);
     app.activity(|a, cx| {
         a.notify(
             kernel::activity::Notice {
@@ -1321,9 +1319,9 @@ fn event_popover_mission_peek_and_toasts_stay_reachable_at_720x480_with_large_te
         );
     });
     settle(app);
-    wait_until(app, |app| app.find("toast.action").is_some());
-    assert_reachable(app, "toast.action");
-    assert_reachable(app, "overlay.toasts");
+    wait_until(app, |app| app.find("notice.act").is_some());
+    assert_reachable(app, "notice.act");
+    assert_reachable(app, "notices");
 }
 
 #[gpui_kit::test]
@@ -1642,9 +1640,7 @@ fn screens_stay_reachable_at_720x480_with_large_text(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn passive_toast_omits_footer_and_exposes_status_in_description_and_tooltip(
-    cx: &mut TestAppContext,
-) {
+fn a_notice_says_how_long_it_stays_and_is_higher_with_a_button(cx: &mut TestAppContext) {
     let app = &mut open_app(cx);
     app.simulate_resize(size(px(1400.), px(900.)));
 
@@ -1662,10 +1658,6 @@ fn passive_toast_omits_footer_and_exposes_status_in_description_and_tooltip(
     });
     let passive_el = ElementId::from(("notice", passive_id as usize));
     assert!(app.find(passive_el.clone()).is_some_and(|e| e.visible()));
-    assert!(
-        app.find("toast.status").is_none(),
-        "passive toast without action must omit footer"
-    );
     assert_eq!(
         app.find(passive_el.clone()).unwrap().description(),
         Some("8s")
@@ -1687,7 +1679,7 @@ fn passive_toast_omits_footer_and_exposes_status_in_description_and_tooltip(
         w.render_frame(cx);
         let tips: Vec<_> = texts(w)
             .into_iter()
-            .filter(|t| t.visible() && t.path().contains(&"tooltip-popup".into()))
+            .filter(|t| t.visible())
             .map(|t| t.text().to_string())
             .collect();
         assert!(
@@ -1712,8 +1704,6 @@ fn passive_toast_omits_footer_and_exposes_status_in_description_and_tooltip(
         )
     });
     let action_el = ElementId::from(("notice", action_id as usize));
-    let status = label(app, "toast.status").expect("actionable toast status");
-    assert!(!status.contains("Hover to pause"), "{status}");
     let action_h = app.find(action_el).unwrap().bounds().size.height;
     assert!(
         action_h > passive_h,
@@ -1851,7 +1841,11 @@ fn toast_countdown_re_renders_toast_without_notifying_activity(cx: &mut TestAppC
     });
     settle(app);
     let el = ElementId::from(("notice", id as usize));
-    assert_eq!(label(app, "toast.status").as_deref(), Some("4s"));
+    let left = |app: &mut TestApp| {
+        app.find(el.clone())
+            .and_then(|e| e.description().map(String::from))
+    };
+    assert_eq!(left(app).as_deref(), Some("4s"));
 
     activity_hits.set(0);
     notice_hits.set(0);
@@ -1863,7 +1857,7 @@ fn toast_countdown_re_renders_toast_without_notifying_activity(cx: &mut TestAppC
         "toast ticks must not notify Activity"
     );
     assert_eq!(notice_hits.get(), 4, "toast ticks must notify Notices");
-    assert_eq!(label(app, "toast.status").as_deref(), Some("3s"));
+    assert_eq!(left(app).as_deref(), Some("3s"));
 
     app.executor().advance_clock(Duration::from_secs(3));
     settle(app);

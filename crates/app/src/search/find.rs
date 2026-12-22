@@ -403,7 +403,7 @@ fn said(id: &'static str, words: String) -> impl IntoElement {
 }
 
 impl Render for Find {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.open {
             return div();
         }

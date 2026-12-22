@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::input::{Backspace, Enter, MoveDown, MoveLeft, MoveRight, MoveUp};
 use gpui_kit::{
-    App, AppContext, Context, Entity, InteractiveElement, IntoElement, KeyBinding,
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, KeyBinding,
     KeyBindingContextPredicate, ParentElement, Pixels, Point, Render, ScrollStrategy, SharedString,
     Subscription, UniformListScrollHandle, Window, div, prelude::FluentBuilder,
 };
@@ -55,6 +55,7 @@ pub fn walk(count: usize, at: usize, back: bool, can: impl Fn(usize) -> bool) ->
 
 type Act = Rc<dyn Fn(&mut Window, &mut App)>;
 type Inside = Rc<dyn Fn(&mut App) -> Level>;
+type Drawn = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 type OnMenu = Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
 
 #[derive(Clone)]
@@ -66,13 +67,13 @@ enum Lead {
 /// A row, or the name over the rows after it.
 #[derive(Clone)]
 pub struct Line {
-    id: SharedString,
     label: SharedString,
     typed: Vec<usize>,
     group: bool,
     lead: Option<Lead>,
     place: Option<SharedString>,
     aside: Option<SharedString>,
+    end: Option<Drawn>,
     tip: Option<SharedString>,
     off: Option<SharedString>,
     here: bool,
@@ -81,15 +82,15 @@ pub struct Line {
     menu: Option<OnMenu>,
 }
 
-pub fn line(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Line {
+pub fn line(label: impl Into<SharedString>) -> Line {
     Line {
-        id: id.into(),
         label: label.into(),
         typed: Vec::new(),
         group: false,
         lead: None,
         place: None,
         aside: None,
+        end: None,
         tip: None,
         off: None,
         here: false,
@@ -99,10 +100,10 @@ pub fn line(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Line
     }
 }
 
-pub fn group(id: impl Into<SharedString>, name: impl Into<SharedString>) -> Line {
+pub fn group(name: impl Into<SharedString>) -> Line {
     Line {
         group: true,
-        ..line(id, name)
+        ..line(name)
     }
 }
 
@@ -129,6 +130,12 @@ impl Line {
 
     pub fn aside(mut self, aside: Option<impl Into<SharedString>>) -> Self {
         self.aside = aside.map(Into::into);
+        self
+    }
+
+    /// After its words, with keys of its own.
+    pub fn end(mut self, end: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> Self {
+        self.end = Some(Rc::new(end));
         self
     }
 
@@ -211,7 +218,7 @@ struct Left {
     lit: usize,
 }
 
-type End = Box<dyn Fn(&mut Window, &mut App) -> Option<gpui_kit::AnyElement>>;
+type End = Box<dyn Fn(&mut Window, &mut App) -> Option<AnyElement>>;
 
 pub struct Chooser {
     id: SharedString,
@@ -264,7 +271,7 @@ impl Chooser {
     /// Beside the field on the first level.
     pub fn end(
         mut self,
-        end: impl Fn(&mut Window, &mut App) -> Option<gpui_kit::AnyElement> + 'static,
+        end: impl Fn(&mut Window, &mut App) -> Option<AnyElement> + 'static,
     ) -> Self {
         self.end = Some(Box::new(end));
         self
@@ -383,19 +390,23 @@ impl Chooser {
         }
     }
 
+    /// `rank` is its place among the rows, or among the names over them.
     fn row(
         &self,
         n: usize,
         line: &Line,
-        lit: bool,
+        (rank, lit): (usize, bool),
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let id = line.id.clone();
+    ) -> AnyElement {
+        let id = |part: &str| (SharedString::from(format!("{}.{part}", self.id)), rank);
         if line.group {
-            return found_group(id, line.label.clone(), line.aside.clone()).into_any_element();
+            let aside = line.aside.clone();
+            return found_group(id("group"), line.label.clone(), aside).into_any_element();
         }
         let menu = line.menu.clone();
-        found(id, line.label.clone(), &line.typed)
+        let end = line.end.as_ref().map(|end| end(window, cx));
+        found(id("row"), line.label.clone(), &line.typed)
             .lit(lit)
             .off(line.off.clone())
             .aside(line.aside.clone().unwrap_or_default())
@@ -405,9 +416,10 @@ impl Chooser {
                 Lead::Icon(icon) => r.lead(icon),
                 Lead::Dot(tone, says) => r.lead(dot(tone, says)),
             })
+            .when_some(end, |r, end| r.end(end))
             .when(line.inside.is_some() && line.act.is_some(), |r| {
                 let name = format!("More for {}", line.label);
-                let into = icon_button(("more", n), Icon::Chevron, name);
+                let into = icon_button(id("more"), Icon::Chevron, name);
                 r.act(into.on_click(cx.listener(move |this, _, window, cx| {
                     this.lit = Some(n);
                     this.enter_lit(window, cx);
@@ -458,11 +470,11 @@ impl Render for Chooser {
             0 => face.none("chooser.none", self.level.none.clone()),
             count => {
                 let me = cx.weak_entity();
-                face.rows("chooser.rows", count, &self.scroll, move |n, _, cx| {
+                face.rows("chooser.rows", count, &self.scroll, move |n, window, cx| {
                     let row = me.update(cx, |this, cx| {
-                        lines
-                            .get(n)
-                            .map(|l| this.row(n, l, n == at, cx).into_any_element())
+                        let line = lines.get(n)?;
+                        let rank = lines[..n].iter().filter(|l| l.group == line.group).count();
+                        Some(this.row(n, line, (rank, n == at), window, cx))
                     });
                     div().children(row.ok().flatten())
                 })
@@ -483,7 +495,13 @@ impl Render for Chooser {
             .on_action(cx.listener(|this, _: &NextGroup, _, cx| this.step_group(false, cx)))
             .on_action(cx.listener(|this, _: &PrevGroup, _, cx| this.step_group(true, cx)))
             .on_action(cx.listener(|this, _: &RowMenu, window, cx| this.open_menu(window, cx)))
-            .on_action(cx.listener(|this, pick: &Pick, window, cx| this.pick(pick.0, window, cx)))
+            .on_action(cx.listener(|this, pick: &Pick, window, cx| {
+                let lines = this.lines(cx);
+                let mut rows = (0..lines.len()).filter(|n| !lines[*n].group);
+                if let Some(n) = rows.nth(pick.0) {
+                    this.pick(n, window, cx);
+                }
+            }))
             .capture_action(cx.listener(|this, _: &Enter, window, cx| {
                 let at = this.at(&this.lines(cx));
                 this.pick(at, window, cx);
@@ -517,7 +535,7 @@ mod tests {
     use gpui_kit::{AnyView, TestAppContext, VisualTestContext};
 
     use super::*;
-    use crate::stage::{press, settle, stage};
+    use crate::stage::{click_held, press, settle, stage};
 
     type Ran = Rc<RefCell<Vec<String>>>;
 
@@ -532,11 +550,11 @@ mod tests {
             ] {
                 let found: Vec<_> = all.into_iter().filter(|b| b.contains(typed)).collect();
                 if !found.is_empty() {
-                    lines.push(group(name, name));
+                    lines.push(group(name));
                 }
                 lines.extend(found.into_iter().map(|b| {
                     let (ran, inner) = (ran.clone(), ran.clone());
-                    line(b, b)
+                    line(b)
                         .off((b == "old").then_some("Gone"))
                         .on_pick(move |_, _| ran.borrow_mut().push(b.into()))
                         .inside(move |_| {
@@ -546,7 +564,7 @@ mod tests {
                                 let act = move |_: &mut Window, _: &mut App| {
                                     ran.borrow_mut().push(format!("delete {b}"))
                                 };
-                                vec![line("delete", "Delete").on_pick(act)]
+                                vec![line("Delete").on_pick(act)]
                             })
                         })
                 }));
@@ -575,8 +593,7 @@ mod tests {
                 }))
                 .children(shown.borrow().clone())
         });
-        cx.update(|w, cx| w.click("open", cx));
-        settle(&mut cx);
+        click_held(&mut cx, "open");
         (cx, ran)
     }
 
@@ -628,7 +645,7 @@ mod tests {
             w.click("open", cx);
         });
         settle(&mut cx);
-        press(&mut cx, &["secondary-2"]);
+        press(&mut cx, &["secondary-1"]);
         assert_eq!(*ran.borrow(), ["main"]);
     }
 }

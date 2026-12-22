@@ -6,7 +6,7 @@ use gpui_kit::{Bounds, Pixels, TestAppContext, VisualTestContext, div, px};
 
 use super::*;
 use crate::controls::button;
-use crate::stage::{press, settle, stage};
+use crate::stage::{click_held, press, settle, stage};
 
 type Ran = Rc<RefCell<Vec<&'static str>>>;
 
@@ -33,8 +33,7 @@ fn opened(cx: &mut TestAppContext) -> (VisualTestContext, Ran) {
             .flex()
             .child(menu_button(button("more", "More"), move |_| sample(&log)))
     });
-    cx.update(|w, cx| w.click("more", cx));
-    settle(&mut cx);
+    click_held(&mut cx, "more");
     (cx, ran)
 }
 
@@ -120,8 +119,7 @@ fn a_long_one_is_found_by_typing(cx: &mut TestAppContext) {
             })
         })
     });
-    cx.update(|w, cx| w.click("more", cx));
-    settle(&mut cx);
+    click_held(&mut cx, "more");
     press(&mut cx, &["up"]);
     let (last, list) = cx.update(|w, _| (w.find(("branch", 40_usize)), w.find(("menu", 0_usize))));
     assert!(
@@ -232,8 +230,7 @@ fn the_keyboard_comes_back_past_a_sheet_the_menu_opened(cx: &mut TestAppContext)
             })
         }))
     });
-    cx.update(|w, cx| w.click("more", cx));
-    settle(&mut cx);
+    click_held(&mut cx, "more");
     press(&mut cx, &["down", "enter"]);
     assert!(open.get());
     press(&mut cx, &["escape"]);

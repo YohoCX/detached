@@ -755,7 +755,7 @@ pub fn assert_reachable(cx: &mut VisualTestContext, id: impl Into<ElementId>) {
                         name.as_ref(),
                         "overlay"
                             | "overlay.panel"
-                            | "overlay.toasts"
+                            | "notices"
                             | "modal.panel"
                             | "popup.panel"
                     )

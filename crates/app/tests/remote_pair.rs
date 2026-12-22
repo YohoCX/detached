@@ -707,7 +707,7 @@ fn a_pair_broadcast_can_revoke_the_new_device_from_another_workspace(cx: &mut Te
         app.update(|_, cx| office_remote.read(cx).state() == &LinkState::Online)
     });
     assert!(
-        office.find("toast.action").is_none(),
+        office.find("notice.act").is_none(),
         "the initial roster is silent"
     );
 
@@ -733,10 +733,10 @@ fn a_pair_broadcast_can_revoke_the_new_device_from_another_workspace(cx: &mut Te
                 .notices
                 .iter()
                 .any(|n| n.title == "New device paired: Laptop")
-        }) && label(app, "toast.action").as_deref() == Some("Revoke")
+        }) && label(app, "notice.act").as_deref() == Some("Revoke")
     });
     assert!(office.workspace(|w, _| w.scope().id().is_local()));
-    office.click("toast.action");
+    office.click("notice.act");
     wait_until(&mut laptop, |app| {
         app.update(|_, cx| laptop_remote.read(cx).state() == &LinkState::Refused(Access::Revoked))
     });
@@ -749,7 +749,7 @@ fn a_pair_broadcast_can_revoke_the_new_device_from_another_workspace(cx: &mut Te
                 .any(|n| n.title == "Device revoked: Laptop")
         })
     });
-    assert!(office.find("toast.action").is_none());
+    assert!(office.find("notice.act").is_none());
 }
 
 #[gpui_kit::test]

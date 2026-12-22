@@ -150,7 +150,7 @@ mod tests {
 
     use super::*;
     use crate::controls::button;
-    use crate::stage::stage;
+    use crate::stage::{click_held, stage};
 
     /// A button that opens a sheet with two acts.
     fn opened(cx: &mut TestAppContext) -> (VisualTestContext, Rc<Cell<bool>>) {
@@ -172,10 +172,7 @@ mod tests {
                     .act(button("yes", "Finish").main())
                 }))
         });
-        cx.update(|w, cx| {
-            w.click("open", cx);
-            w.render_frame(cx);
-        });
+        click_held(&mut cx, "open");
         assert!(open.get());
         (cx, open)
     }
