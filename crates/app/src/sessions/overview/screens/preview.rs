@@ -14,7 +14,7 @@ use kernel::workspace::Workspace;
 
 use super::{FAMILY, QuickLookItem, open_quick_look, open_source, screen_repos, toggle_room};
 use crate::files::{Links, markdown_options_in};
-use render::{Markdown, MarkdownMode, is_markdown};
+use kit::markdown::{Markdown, is_markdown};
 use ui::{self, Row, Screen, space, text, theme};
 
 type LoadedPreview = ((String, String), Result<Entity<Markdown>, String>);
@@ -175,7 +175,7 @@ impl PreviewState {
                                 rev: None,
                                 path: key.1.clone(),
                             };
-                            let opts = markdown_options_in(scope, links, MarkdownMode::File, false);
+                            let opts = markdown_options_in(scope, links, false);
                             Ok(cx.new(|cx| Markdown::new(text, opts, cx)))
                         }
                         Ok(_) => Err("This file cannot be previewed as markdown.".into()),

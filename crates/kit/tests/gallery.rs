@@ -116,9 +116,12 @@ fn shots(dir: &Path) {
             gallery.update(cx, |g, _| (g.theme, g.dark) = (name, dark));
             gallery.read(cx).clone().install(cx);
         });
-        cx.run_until_parked();
-        cx.update_window(window, |_, w, cx| w.render_frame(cx))
-            .unwrap();
+        // A diagram is drawn again once a frame has asked for it in the new colors.
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| w.render_frame(cx))
+                .unwrap();
+        }
         let mode = if dark { "dark" } else { "light" };
         let file = dir.join(format!("{}-{mode}.png", name.to_lowercase()));
         cx.capture_screenshot(window).unwrap().save(&file).unwrap();

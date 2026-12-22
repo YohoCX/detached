@@ -20,7 +20,7 @@ use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
-use render::{Markdown, MarkdownOptions};
+use kit::markdown::{Markdown, Options};
 use ui::key_hints::HintClick;
 use ui::{self, DrawnMenu, Icon, radius, space, text, theme, theme::mono};
 
@@ -534,10 +534,10 @@ impl JiraView {
                 .is_none_or(|(k, _)| k != &desc_key)
             {
                 let body = issue.description.clone();
-                let opts = MarkdownOptions {
+                let opts = Options {
                     breaks: true,
                     escape_html: true,
-                    ..MarkdownOptions::default()
+                    ..Options::default()
                 };
                 let md = cx.new(|cx| Markdown::new(body, opts, cx));
                 self.description_md = Some((desc_key, md));
@@ -563,10 +563,10 @@ impl JiraView {
             self.comment_mds = wanted
                 .into_iter()
                 .map(|(k, body)| {
-                    let opts = MarkdownOptions {
+                    let opts = Options {
                         breaks: true,
                         escape_html: true,
-                        ..MarkdownOptions::default()
+                        ..Options::default()
                     };
                     let md = cx.new(|cx| Markdown::new(body, opts, cx));
                     (k, md)

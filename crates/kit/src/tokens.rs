@@ -65,6 +65,34 @@ pub mod text {
     }
 }
 
+/// Text that is read: an answer, a file.
+pub mod prose {
+    use gpui_kit::{Pixels, px};
+
+    use super::grown;
+
+    pub const LEADING: f32 = 1.6;
+    /// The mark beside a quotation.
+    pub const QUOTE: Pixels = px(3.);
+
+    pub fn body() -> Pixels {
+        grown(15.)
+    }
+
+    /// The column of a whole file.
+    pub fn width() -> Pixels {
+        grown(820.)
+    }
+
+    pub fn h1() -> Pixels {
+        grown(26.)
+    }
+
+    pub fn h2() -> Pixels {
+        grown(20.)
+    }
+}
+
 pub mod height {
     use gpui_kit::Pixels;
 

@@ -2,7 +2,7 @@
 
 use detached_core::links::{self, LinkTarget, Refusal};
 use gpui_kit::App;
-use render::{has_scheme, is_web};
+use kit::markdown::{has_scheme, is_web};
 
 use super::super::api::Links;
 

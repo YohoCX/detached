@@ -10,7 +10,7 @@ use gpui_kit::{
 use kernel::calls::{Scope, ScopeId};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
-use render::{Markdown, MarkdownMode, MarkdownOptions, is_web};
+use kit::markdown::{Markdown, Options, is_web};
 use ui::key_hints::HintClick;
 use ui::{self, Icon, space, text, theme};
 
@@ -151,15 +151,10 @@ impl View {
             let _ = this.update(cx, |v, cx| {
                 match result {
                     Ok(doc) => {
-                        let opts = MarkdownOptions {
-                            mode: MarkdownMode::File,
-                            breaks: false,
+                        let opts = Options {
+                            page: true,
                             escape_html: true,
-                            resolve_url: None,
-                            allow_image: None,
-                            load_image: None,
-                            on_link: None,
-                            on_link_menu: None,
+                            ..Options::default()
                         };
                         let md = cx.new(|cx| Markdown::new(doc.markdown.clone(), opts, cx));
                         v.doc = Some(doc);

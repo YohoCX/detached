@@ -62,6 +62,7 @@ fn streaming_tail_text_reuses_transcript_and_earlier_markdown_rows(
         crate::keymap::bind(&BTreeMap::new(), cx);
         kernel::init(Arc::new(state), cx);
         crate::register(cx);
+        ui::theme::init_active(None, cx);
     });
 
     let (chat, session) = cx.update(|cx| {

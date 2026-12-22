@@ -9,6 +9,7 @@ pub mod diff;
 pub mod frame;
 pub mod gallery;
 pub mod highlight;
+pub mod markdown;
 pub mod patterns;
 #[cfg(test)]
 mod stage;

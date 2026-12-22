@@ -42,10 +42,12 @@ fn a_live_review_starts_from_the_council_app_and_ends_with_a_verified_card_whose
     let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let log = asked.clone();
     app.update(|_, cx| {
-        cx.set_global(render::ImageFetch(std::sync::Arc::new(move |url: &str| {
-            log.lock().unwrap().push(url.into());
-            None
-        })))
+        cx.set_global(detached_app::files::ImageFetch(std::sync::Arc::new(
+            move |url: &str| {
+                log.lock().unwrap().push(url.into());
+                None
+            },
+        )))
     });
     open_tab(&mut app, "tab.council");
     app.click("council.new");

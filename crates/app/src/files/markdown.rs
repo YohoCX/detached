@@ -1,6 +1,7 @@
-//! App-specific markdown link resolution and scoped inline image loading on top of `render::Markdown`.
+//! App-specific markdown link resolution and scoped inline image loading on top of `kit::markdown`.
 
 mod policy;
+pub mod web;
 
 use std::any::Any;
 use std::ffi::{OsStr, OsString};
@@ -14,9 +15,9 @@ use detached_core::links::{self, is_network_path as network_path};
 use detached_core::os;
 use detached_core::state::AppState;
 use gpui_kit::{App, Image, Pixels, Point, Task, WeakEntity, Window};
-use render::{
-    Markdown, MarkdownMode, MarkdownOptions, data_image, has_scheme, is_secure_image,
-    percent_decode,
+use kit::markdown::{
+    ImageLoader, ImagePolicy, LinkHandler, LinkMenuHandler, Markdown, Options, UrlResolver,
+    data_image, has_scheme, is_safe_image, percent_decode,
 };
 use url::Url;
 
@@ -31,61 +32,50 @@ use kernel::workspace::Workspace;
 
 type Fetched = Option<Arc<Image>>;
 
-/// Builds `render::MarkdownOptions` for `links` in the current workspace scope.
-pub fn markdown_options(links: Links, breaks: bool, cx: &App) -> MarkdownOptions {
-    let scope = Workspace::get(cx).scope().clone();
-    let mode = match links {
-        Links::Repo { .. } | Links::Loose { .. } => MarkdownMode::File,
-        Links::Agent { .. } | Links::Forge { .. } => MarkdownMode::Inline,
-    };
-    markdown_options_in(scope, links, mode, breaks)
+/// In the current workspace.
+pub fn markdown_options(links: Links, cx: &App) -> Options {
+    markdown_options_in(Workspace::get(cx).scope().clone(), links, false)
 }
 
-/// Builds `render::MarkdownOptions` for `links` in an explicit workspace `scope`.
-pub fn markdown_options_in(
-    scope: Scope,
-    links: Links,
-    mode: MarkdownMode,
-    breaks: bool,
-) -> MarkdownOptions {
+/// Links in a `chat` open HTML of another machine as a report.
+pub fn markdown_options_in(scope: Scope, links: Links, chat: bool) -> Options {
+    let page = matches!(links, Links::Repo { .. } | Links::Loose { .. });
     let escape_html = matches!(links, Links::Agent { .. });
     let resolve_url = match &links {
         Links::Forge { .. } => {
             let links = links.clone();
-            Some(Arc::new(move |url: &str| resolve_url(url, &links)) as render::UrlResolver)
+            Some(Arc::new(move |url: &str| resolve_url(url, &links)) as UrlResolver)
         }
         _ => None,
     };
     let allow_image = {
         let links = links.clone();
-        Some(Arc::new(move |url: &str| image_url(&links, url)) as render::ImagePolicy)
+        Some(Arc::new(move |url: &str| image_url(&links, url)) as ImagePolicy)
     };
-    let load_image = matches!(links, Links::Repo { .. } | Links::Loose { .. }).then(|| {
+    let load_image = page.then(|| {
         let (scope, links) = (scope.clone(), links.clone());
         Rc::new(
             move |url: String, from: String, md: WeakEntity<Markdown>, cx: &mut App| {
                 load_inline(&scope, &links, url, from, md, cx)
             },
-        ) as render::ImageLoader
+        ) as ImageLoader
     });
     let on_link = (!matches!(links, Links::Forge { .. })).then(|| {
         let (scope, links) = (scope.clone(), links.clone());
-        let chat = mode == MarkdownMode::Chat;
         Rc::new(move |url: &str, window: &mut Window, cx: &mut App| {
             open_link(&scope, &links, chat, url, window, cx);
-        }) as render::LinkHandler
+        }) as LinkHandler
     });
     let on_link_menu = (!matches!(links, Links::Forge { .. })).then(|| {
-        let chat = mode == MarkdownMode::Chat;
         Rc::new(
             move |url: &str, pos: Point<Pixels>, window: &mut Window, cx: &mut App| {
                 link_menu(&scope, &links, chat, url, pos, window, cx);
             },
-        ) as render::LinkMenuHandler
+        ) as LinkMenuHandler
     });
-    MarkdownOptions {
-        mode,
-        breaks,
+    Options {
+        page,
+        breaks: !page,
         escape_html,
         resolve_url,
         allow_image,
@@ -317,9 +307,9 @@ fn image_url(links: &Links, url: &str) -> Option<String> {
     match links {
         Links::Agent { .. } => None,
         Links::Repo { path, .. } if !has_scheme(url) => repo_path(url, path),
-        Links::Repo { .. } => is_secure_image(url).then(|| url.into()),
+        Links::Repo { .. } => is_safe_image(url).then(|| url.into()),
         Links::Loose { path } => {
-            (is_secure_image(url) || loose_image_path(url, path).is_some()).then(|| url.into())
+            (is_safe_image(url) || loose_image_path(url, path).is_some()).then(|| url.into())
         }
         Links::Forge {
             project_url,
@@ -328,7 +318,7 @@ fn image_url(links: &Links, url: &str) -> Option<String> {
         } => {
             let url = resolve_url(url, links);
             let upload = format!("{}/uploads/", project_url.trim_end_matches('/'));
-            (is_secure_image(&url) && !(*gitlab && url.starts_with(&upload))).then_some(url)
+            (is_safe_image(&url) && !(*gitlab && url.starts_with(&upload))).then_some(url)
         }
     }
 }
@@ -762,14 +752,8 @@ mod tests {
     use gpui_kit::TestAppContext;
 
     fn prepare(text: &str, links: &Links, breaks: bool) -> String {
-        markdown_options_in(
-            Scope::local(String::new()),
-            links.clone(),
-            MarkdownMode::Inline,
-            breaks,
-        )
-        .prepare(text)
-        .0
+        let options = markdown_options_in(Scope::local(String::new()), links.clone(), false);
+        Options { breaks, ..options }.prepare(text)
     }
 
     fn repo(path: &str) -> Links {

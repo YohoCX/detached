@@ -4,6 +4,7 @@ mod basis;
 mod choices;
 mod controls;
 mod frame;
+mod markdown;
 mod overlays;
 mod patterns;
 
@@ -51,6 +52,7 @@ pub fn sections() -> impl Iterator<Item = &'static Section> {
         choices::SECTIONS,
         patterns::SECTIONS,
         overlays::SECTIONS,
+        markdown::SECTIONS,
         frame::SECTIONS,
     ]
     .into_iter()

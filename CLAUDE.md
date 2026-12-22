@@ -20,7 +20,7 @@ fast-forwards and branch pushes for an MR set. The host makes the same writes on
 - `crates/kit`: the app's own components (`detached-kit`, lib `kit`), in place of `ui` and `render` as
   screens move to it; see [the decision](docs/decisions/2026-12-22-own-kit.md).
 - `crates/ui`: the theme and shared widgets (`detached-ui`, lib `ui`) on GPUI (gpui-kit); knows no feature.
-- `crates/render`: markdown, mermaid and syntax-highlighted code (`detached-render`, lib `render`) on `ui` and GPUI (gpui-kit).
+- `crates/render`: the old read-only code view (`detached-render`, lib `render`), until the files move to `kit`.
 - `crates/app`: the client on GPUI (gpui-kit), binary `detached`; see [the native client decision](docs/decisions/2026-12-07-native-client.md).
 - `crates/cli`: `detached-cli`, the console client on `core` alone.
 - `crates/remote`: the iroh link between desktop and host, on its own Tokio runtime.

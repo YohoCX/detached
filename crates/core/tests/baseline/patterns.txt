@@ -67,7 +67,6 @@ px_literal crates/app/src/shell/view.rs 2
 px_literal crates/app/src/status_bar.rs 2
 px_literal crates/app/src/terminal/view.rs 1
 px_literal crates/app/src/waiting/api.rs 1
-px_literal crates/render/src/markdown.rs 3
 test_sleep crates/core/src/council/run.rs 2
 test_sleep crates/core/src/git/checkout.rs 1
 test_sleep crates/core/src/git/runner.rs 2

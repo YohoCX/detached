@@ -1,7 +1,11 @@
 // Moved from gpui-component 0.9.0, `highlighter/highlighter.rs` (Apache-2.0, see `LICENSE-gpui-component.txt`).
 //! A text and the trees its grammars made of it.
 
-use std::{ops::Range, sync::atomic::AtomicBool};
+use std::{
+    ops::Range,
+    sync::atomic::AtomicBool,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::base::input::{HighlightStyleResolver, Rope};
 use tree_sitter::{InputEdit, Query, QueryCursor, StreamingIterator, Tree};
@@ -11,6 +15,9 @@ use super::{
     grammar::{Pace, node_text},
     injections::{Layer, layers},
 };
+
+/// What a parse may take of the UI thread.
+pub(super) const AT_ONCE: Duration = Duration::from_millis(2);
 
 /// A named part of a text.
 pub(crate) type Capture = (Range<usize>, &'static str);
@@ -39,6 +46,13 @@ impl Syntax {
         syntax.text = Rope::from_str(text);
         let parsed = syntax.parsed(&Pace::Unless(&AtomicBool::new(false)));
         parsed.unwrap_or(syntax)
+    }
+
+    /// As `of`, for the UI thread: None when it takes longer than a frame can spare.
+    pub fn at_once(language: &'static Language, text: &str) -> Option<Self> {
+        let mut syntax = Self::new(language);
+        syntax.text = Rope::from_str(text);
+        syntax.parsed(&Pace::Until(Instant::now() + AT_ONCE))
     }
 
     /// Moves the trees along with the edits that led to `text`. They are old until the next parse,

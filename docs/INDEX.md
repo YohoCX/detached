@@ -70,6 +70,6 @@ docs/decisions/2026-11-12-docs-mechanism.md and 2026-12-07-repo-layout.md decide
 - docs/crates/kernel/src/waiting.md — crates/kernel/src/waiting.rs, crates/app/src/waiting.rs, crates/app/src/shell — read when changing Needs you, the Dock badge or waiting-first chat and session lists.
 - docs/crates/kernel/src/workset.md — crates/kernel/src/workset.rs, crates/kernel/src/workset/tasks.rs — read when changing why a session change is refused while work runs, the running-work list on quit, a member's comparison base or commits ahead, or a session's task list.
 - docs/crates/kernel/src/workspace.md — crates/kernel/src/workspace.rs, crates/kernel/src/repo.rs, crates/kernel/src/settings.rs, crates/kernel/src/nav.rs, crates/app/src/dock — read when switching machines or applying a scoped status or settings snapshot.
+- docs/crates/kit/src/markdown.md — crates/kit/src/markdown, crates/app/src/files/markdown — read when changing how Markdown, diagrams or their images and links are shown.
 - docs/crates/remote/src.md — crates/remote/src, crates/app/src/remote.rs — read when connecting or restoring a paired host, changing relays or diagnosing the active path.
-- docs/crates/render/src/lib.md — crates/render/src — read when changing Markdown rendering, Mermaid diagrams, image fetching or syntax-highlighting grammars.
 - docs/crates/server/src.md — crates/server/src, crates/server/packaging, crates/server/Dockerfile — read when installing or operating an own relay or wiring the host and joining device to it.

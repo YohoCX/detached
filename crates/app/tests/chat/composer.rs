@@ -258,7 +258,7 @@ fn the_composer_stays_with_its_content_in_empty_and_active_chats(cx: &mut TestAp
                 .painted_quads()
                 .into_iter()
                 .find(|q| {
-                    q.border_color == ui::theme(cx).line
+                    q.border_color == kit::theme::colors(cx).line()
                         && q.border_widths.left.as_f32() > 0.
                         && q.border_widths.right.as_f32() > 0.
                         && q.bounds.top() <= heading.top()

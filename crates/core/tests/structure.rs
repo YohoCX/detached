@@ -62,6 +62,7 @@ const KIT_ORDER: &[&str] = &[
     "diff",
     "controls",
     "patterns",
+    "markdown",
     "frame",
     "gallery",
 ];

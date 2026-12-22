@@ -35,7 +35,7 @@ pub fn raised(cx: &App) -> Div {
 pub fn panel(cx: &App) -> Div {
     let c = colors(cx);
     // Black shows less on a dark sheet.
-    let depth = if c.sheet.l < 0.5 { 1. } else { 0.4 };
+    let depth = if c.dark() { 1. } else { 0.4 };
     let shadow = |y, blur, alpha: f32| BoxShadow {
         color: gpui_kit::black().opacity(alpha * depth),
         offset: point(px(0.), px(y)),

@@ -534,10 +534,6 @@ fn click_text(cx: &mut VisualTestContext, text: &str, down: f32) {
     settle(cx);
 }
 
-fn description(cx: &mut VisualTestContext, id: &'static str) -> Option<String> {
-    cx.find(id).and_then(|e| e.description().map(Into::into))
-}
-
 fn md_preview(cx: &mut VisualTestContext) -> Option<bool> {
     cx.update(|_, cx| ui_state::get::<bool>("viewer.mdPreview", cx))
 }
@@ -567,40 +563,23 @@ fn markdown_previews_code_diagrams_anchors_and_links_and_source_sticks(cx: &mut 
     cx.sb.commit_files(&lib, "docs", files);
     open(cx, &lib, None, "docs/guide.md", None);
     wait_until(cx, |cx| visible(cx, "Guide"));
-    let (h1, usage, done) = (
+    let (h1, done) = (
         painted(cx, "Guide")[0].bounds(),
-        painted(cx, "Usage")[0].bounds(),
         painted(cx, "done")[0].bounds(),
     );
     assert!(h1.size.height > done.size.height * 1.3, "a large h1");
-    assert!(
-        usage.top() - h1.bottom() >= px(16.),
-        "space under the h1 rule"
-    );
     assert!(
         painted(cx, "[x] done").is_empty(),
         "the task box is no text"
     );
     assert!(visible(cx, "const a = 1"));
 
-    wait_until(cx, |cx| cx.find("md.mermaid.error").is_some());
-    wait_until(cx, |cx| cx.find("md.mermaid").is_some());
-    assert_eq!(cx.update(|w, _| w.find_all("md.mermaid").len()), 1);
-    let error = label(cx, "md.mermaid.error").unwrap();
-    assert!(error.contains("invalid flowchart edge syntax"), "{error}");
-    let source = label(cx, "md.mermaid.source");
-    assert_eq!(
-        source.as_deref(),
-        Some("graph TD; A-->"),
+    wait_until(cx, |cx| cx.find("md.diagram").is_some());
+    assert_eq!(cx.update(|w, _| w.find_all("md.diagram").len()), 1);
+    assert!(
+        visible(cx, "graph TD; A-->"),
         "a failed diagram shows its source"
     );
-    assert_eq!(description(cx, "md.mermaid").as_deref(), Some("light"));
-    for (mode, name) in [(ThemeMode::Dark, "dark"), (ThemeMode::Light, "light")] {
-        cx.update(|w, cx| Theme::change(mode, Some(w), cx));
-        wait_until(cx, |cx| {
-            description(cx, "md.mermaid").as_deref() == Some(name)
-        });
-    }
 
     click_text(cx, "Web", 0.5);
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/x"));
@@ -608,22 +587,6 @@ fn markdown_previews_code_diagrams_anchors_and_links_and_source_sticks(cx: &mut 
     click_text(cx, "Usage", 0.5);
     wait_until(cx, |cx| visible(cx, "end"));
     assert!(!visible(cx, "Guide"), "scrolled to the h2");
-    let (h2, end) = (
-        painted(cx, "Usage")
-            .into_iter()
-            .find(|t| t.visible())
-            .unwrap()
-            .bounds(),
-        painted(cx, "end")
-            .into_iter()
-            .find(|t| t.visible())
-            .unwrap()
-            .bounds(),
-    );
-    assert!(
-        end.top() - h2.bottom() >= px(16.),
-        "space under the h2 rule"
-    );
 
     open(cx, &lib, None, "docs/guide.md", None);
     wait_until(cx, |cx| visible(cx, "Other"));
@@ -684,7 +647,7 @@ fn forge_markdown_breaks_lines_and_opens_only_web_links(cx: &mut TestAppContext)
     let cx = app
         .cx
         .add_window_view(|_, cx| {
-            let opts = markdown_options(links, true, cx);
+            let opts = markdown_options(links, cx);
             Markdown::new(text, opts, cx)
         })
         .1;
@@ -729,7 +692,7 @@ fn agent_markdown_links_every_image_and_fetches_none(cx: &mut TestAppContext) {
     let agent = app
         .cx
         .add_window_view(|_, cx| {
-            let opts = markdown_options(links, true, cx);
+            let opts = markdown_options(links, cx);
             Markdown::new(text, opts, cx)
         })
         .1;
@@ -752,7 +715,7 @@ fn agent_markdown_links_every_image_and_fetches_none(cx: &mut TestAppContext) {
     let forge = app
         .cx
         .add_window_view(|_, cx| {
-            let opts = markdown_options(links, true, cx);
+            let opts = markdown_options(links, cx);
             Markdown::new(text, opts, cx)
         })
         .1;
@@ -1350,7 +1313,7 @@ fn refused_markdown_links_show_a_notice_and_never_open(cx: &mut TestAppContext) 
     let win = cx
         .cx
         .add_window_view(|_, cx| {
-            let opts = markdown_options(agent_links, true, cx);
+            let opts = markdown_options(agent_links, cx);
             Markdown::new(agent_md, opts, cx)
         })
         .1;

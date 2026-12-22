@@ -27,7 +27,7 @@ use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
-use render::Markdown;
+use kit::markdown::Markdown;
 use serde::{Deserialize, Serialize};
 use ui::key_hints::HintClick;
 use ui::page::{self, button};
@@ -243,7 +243,7 @@ impl MrPage {
         if self.mr.as_ref().map(|o| &o.description) != Some(&m.description) {
             let (text, links) = (m.description.clone(), links(&m));
             self.description = (!text.trim().is_empty()).then(|| {
-                let opts = markdown_options(links, true, cx);
+                let opts = markdown_options(links, cx);
                 cx.new(|cx| Markdown::new(text, opts, cx))
             });
         }

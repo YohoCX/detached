@@ -44,7 +44,7 @@ log, and external-doc tabs and run global actions.
 2. A tab's folder is the bound repo, else the workspace's first folder, else (locally) home.
 3. A table reads rows from its source and reloads on Refresh, after an action, or on its
    `poll_secs` interval while the tab is visible. Optional `detail` docks a right-hand
-   `render::Markdown` pane for the selected row; optional `url` adds an Open in browser button,
+   `kit::markdown` pane for the selected row; optional `url` adds an Open in browser button,
    a `plugin.<id>.<tab>.open-in-browser` action, and Enter-to-open for `http(s)` URLs. A
    destructive action with a manifest confirmation shows the filled message and resolved argv
    first; running it rechecks the install and argv on the same machine.

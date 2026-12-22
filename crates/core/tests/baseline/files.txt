@@ -4,7 +4,7 @@ crates/app/src/dock/mod.rs src 1308
 crates/app/src/dock/panes.rs src 1344
 crates/app/src/files/changes.rs src 973
 crates/app/src/files/diff.rs src 994
-crates/app/src/files/markdown.rs src 1212
+crates/app/src/files/markdown.rs src 1196
 crates/app/src/forge/chip.rs src 861
 crates/app/src/forge/mr_page.rs src 1606
 crates/app/src/history/log.rs src 1275
@@ -67,6 +67,5 @@ crates/kernel/src/pty.rs src 1465
 crates/kernel/src/remote/devices.rs src 892
 crates/kernel/src/resource.rs src 843
 crates/kernel/src/workset.rs src 915
-crates/render/src/markdown.rs src 948
 crates/ui/src/lib.rs src 1301
 crates/ui/src/overlay.rs src 1473

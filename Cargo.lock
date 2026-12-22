@@ -1975,6 +1975,7 @@ dependencies = [
  "sha2 0.11.1",
  "tempfile",
  "toml 1.1.8+spec-1.1.0",
+ "ureq",
  "url",
 ]
 
@@ -2060,7 +2061,10 @@ dependencies = [
 name = "detached-kit"
 version = "0.10.1"
 dependencies = [
+ "futures",
  "gpui-kit",
+ "markdown",
+ "mermaid-rs-renderer",
  "similar",
  "tree-sitter",
  "tree-sitter-bash",
@@ -2121,13 +2125,9 @@ dependencies = [
 name = "detached-render"
 version = "0.10.1"
 dependencies = [
- "detached-ui",
- "futures",
+ "detached-kit",
  "gpui-kit",
- "markdown",
- "mermaid-rs-renderer",
  "tree-sitter-containerfile",
- "ureq",
 ]
 
 [[package]]

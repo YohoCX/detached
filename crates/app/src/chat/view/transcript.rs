@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 use kernel::session::{Item, State};
 use kernel::workspace::Workspace;
-use render::{Markdown, MarkdownMode};
+use kit::markdown::Markdown;
 use ui::theme::control;
 use ui::{self, Icon, space, theme};
 
@@ -300,7 +300,7 @@ impl ChatView {
             folder: repo.into(),
             rev: None,
         };
-        let opts = markdown_options_in(scope, links, MarkdownMode::Chat, true);
+        let opts = markdown_options_in(scope, links, true);
         let md = cx.new(|cx| Markdown::new(source.clone(), opts, cx));
         self.texts.insert(
             key,

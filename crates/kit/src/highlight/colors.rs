@@ -26,6 +26,25 @@ pub struct Colors {
     pub link: Hsla,
 }
 
+impl Colors {
+    pub fn of(c: crate::theme::Colors) -> Self {
+        Self {
+            keyword: c.keyword,
+            string: c.string,
+            constant: c.number,
+            type_: c.runs,
+            function: c.ink,
+            number: c.number,
+            comment: c.dim,
+            variable: c.ink,
+            punctuation: c.dim,
+            title: c.ink,
+            literal: c.string,
+            link: c.runs,
+        }
+    }
+}
+
 impl HighlightStyleResolver for Colors {
     fn style(&self, name: &str) -> Option<HighlightStyle> {
         let color = match name {

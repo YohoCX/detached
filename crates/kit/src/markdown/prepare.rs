@@ -1,4 +1,5 @@
-//! Markdown AST preparation, HTML sanitization, piece splitting, and heading anchor lookup.
+//! The text as it is given to the view: links and images decided, raw HTML made safe, a long one cut
+//! into pieces.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -6,9 +7,7 @@ use std::ops::Range;
 use gpui_kit::base::markdown_ast::Node;
 use markdown::ParseOptions;
 
-use crate::code::fence_language;
-
-use super::{ImagePolicy, MarkdownOptions, UrlResolver, is_secure_image};
+use super::{ImagePolicy, Options, UrlResolver, is_safe_image};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum Def {
@@ -18,10 +17,12 @@ pub(super) enum Def {
 
 pub(super) struct Prepared {
     pub(super) pieces: Vec<String>,
-    pub(super) wide: bool,
     pub(super) links: Vec<String>,
     pub(super) defs: Vec<Def>,
-    pub(super) mermaids: HashSet<String>,
+    /// What stands in its code blocks.
+    pub(super) codes: HashSet<String>,
+    /// Diagrams written to their end.
+    pub(super) diagrams: HashSet<String>,
 }
 
 #[derive(Clone)]
@@ -32,8 +33,8 @@ pub(super) struct Prep {
     allow_image: Option<ImagePolicy>,
 }
 
-impl From<&MarkdownOptions> for Prep {
-    fn from(o: &MarkdownOptions) -> Self {
+impl From<&Options> for Prep {
+    fn from(o: &Options) -> Self {
         Self {
             breaks: o.breaks,
             escape_html: o.escape_html,
@@ -54,12 +55,12 @@ impl Prep {
     pub(super) fn image(&self, url: &str) -> Option<String> {
         match &self.allow_image {
             Some(f) => f(url),
-            None => is_secure_image(url).then(|| url.into()),
+            None => is_safe_image(url).then(|| url.into()),
         }
     }
 }
 
-/// Raw HTML whose content a browser does not show, but the kit would as text.
+/// Raw HTML whose content a browser does not show, but the view would as text.
 const HIDDEN: &[&str] = &[
     "script", "style", "iframe", "noscript", "template", "svg", "math", "title", "object", "video",
     "audio", "noembed", "noframes", "xmp",
@@ -69,16 +70,14 @@ pub(super) fn prepare(text: &str, prep: &Prep, split: bool) -> Prepared {
     let Ok(root) = markdown::to_mdast(text, &ParseOptions::gfm()) else {
         return Prepared {
             pieces: vec![text.into()],
-            wide: false,
             links: vec![],
             defs: vec![],
-            mermaids: HashSet::new(),
+            codes: HashSet::new(),
+            diagrams: HashSet::new(),
         };
     };
     let mut code = vec![];
-    let mut wide = false;
     visit(&root, &mut |n| {
-        wide |= matches!(n, Node::Code(_) | Node::Table(_));
         if let Node::Code(_) | Node::InlineCode(_) = n
             && let Some(p) = n.position()
         {
@@ -113,7 +112,7 @@ pub(super) fn prepare(text: &str, prep: &Prep, split: bool) -> Prepared {
     });
     let mut edits = vec![];
     let mut links = vec![];
-    let mut mermaids = HashSet::new();
+    let (mut codes, mut diagrams) = (HashSet::new(), HashSet::new());
     visit(&root, &mut |n| {
         match n {
             Node::Link(l) => links.push(l.url.clone()),
@@ -138,10 +137,10 @@ pub(super) fn prepare(text: &str, prep: &Prep, split: bool) -> Prepared {
                 edits.push((span, escape_html(&h.value)));
             }
             Node::Code(c) => {
-                if c.lang.as_deref() == Some("mermaid") && is_closed_fence(text, span.clone()) {
-                    mermaids.insert(c.value.clone());
+                if c.lang.as_deref() == Some("mermaid") && is_closed_fence(text, span) {
+                    diagrams.insert(c.value.clone());
                 }
-                edits.extend(fence(text, span, c.lang.as_deref()));
+                codes.insert(c.value.clone());
             }
             Node::Image(i) => edits.extend(image_link(prep, &i.url, &i.alt, span)),
             Node::ImageReference(r) => {
@@ -177,10 +176,10 @@ pub(super) fn prepare(text: &str, prep: &Prep, split: bool) -> Prepared {
     };
     Prepared {
         pieces,
-        wide,
         links,
         defs,
-        mermaids,
+        codes,
+        diagrams,
     }
 }
 
@@ -248,7 +247,7 @@ fn hidden<'a>(text: &'a str, code: &'a [Range<usize>]) -> impl Iterator<Item = R
     })
 }
 
-/// About how much text the kit lays out in a frame.
+/// About how much text is laid out in a frame.
 pub(super) const PIECE: usize = 4 << 10;
 
 fn split_root(root: &Node, text: &str) -> Vec<String> {
@@ -266,7 +265,7 @@ fn split_root(root: &Node, text: &str) -> Vec<String> {
 }
 
 /// `text` cut before top-level blocks into pieces of about `PIECE` bytes, or whole when it has
-/// definitions, as the kit resolves references only within a piece.
+/// definitions, as the view resolves references only within a piece.
 pub(super) fn pieces(text: String) -> Vec<String> {
     let Ok(root) = markdown::to_mdast(&text, &ParseOptions::gfm()) else {
         return vec![text];
@@ -286,17 +285,6 @@ pub(super) fn visit(node: &Node, f: &mut impl FnMut(&Node)) {
     for child in node.children().into_iter().flatten() {
         visit(child, f);
     }
-}
-
-fn fence(text: &str, span: Range<usize>, lang: Option<&str>) -> Option<(Range<usize>, String)> {
-    let lang = lang?;
-    let name = fence_language(lang).filter(|name| *name != lang)?;
-    let line = text[span.clone()].lines().next()?;
-    let at = line.find(|c: char| !matches!(c, ' ' | '\t' | '`' | '~'))?;
-    let start = span.start + at;
-    line[at..]
-        .starts_with(lang)
-        .then(|| (start..start + lang.len(), name.to_string()))
 }
 
 fn image_link(
@@ -376,10 +364,10 @@ pub(super) fn slug(text: &str) -> String {
         .collect()
 }
 
-/// The first heading whose slug is `id`: its top-level block, a row of the kit's list, and its
+/// The first heading whose slug is `id`: its top-level block, a row of the view's list, and its
 /// source range.
 pub(super) fn heading(source: &str, id: &str) -> Option<(usize, Range<usize>)> {
-    // The kit's options, so the blocks are its rows.
+    // The view's own options, so the blocks are its rows.
     let mut options = ParseOptions::gfm();
     options.constructs.math_text = true;
     options.constructs.math_flow = true;

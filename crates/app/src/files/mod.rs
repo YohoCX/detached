@@ -132,6 +132,7 @@ fn resolve_reveal(window: Option<&Window>, cx: &App) -> Option<ResolvedReveal> {
 }
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
+    markdown::web::register(cx);
     crate::settings::register_page(
         cx,
         "files",

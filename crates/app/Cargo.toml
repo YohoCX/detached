@@ -28,6 +28,7 @@ serde_json.workspace = true
 tempfile.workspace = true
 gpui-kit = { version = "=0.9.0" }
 futures = "0.3"
+ureq = "3.5"
 url = "2.5"
 
 [[test]]

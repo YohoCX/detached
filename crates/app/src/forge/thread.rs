@@ -11,7 +11,7 @@ use super::mr_page::MrPage;
 use super::now;
 use crate::files::{Links, markdown_options};
 use crate::util::ago;
-use render::Markdown;
+use kit::markdown::Markdown;
 use ui::key_hints::HintClick;
 use ui::page::button;
 use ui::{self, radius, space, text, theme};
@@ -109,7 +109,7 @@ impl Thread {
         if self.thread.as_ref().map(|t| &t.notes) != Some(&thread.notes) {
             let md = |n: &types::Note, cx: &mut Context<Self>| {
                 let (body, links) = (n.body.clone(), links.clone());
-                let opts = markdown_options(links, true, cx);
+                let opts = markdown_options(links, cx);
                 cx.new(|cx| Markdown::new(body, opts, cx))
             };
             self.notes = thread.notes.iter().map(|n| md(n, cx)).collect();

@@ -15,7 +15,7 @@ use kernel::doc::Doc;
 use kernel::plugins::TabRef;
 use kernel::resource::{Interest, Resource};
 use kernel::workspace::Workspace;
-use render::Markdown;
+use kit::markdown::Markdown;
 
 use crate::actions::{self, Registration};
 use crate::dock::DocKind;

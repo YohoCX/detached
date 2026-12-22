@@ -22,9 +22,8 @@ use kernel::workspace::Workspace;
 use crate::dock;
 use crate::files::{DiffOptions, DiffView, Links, image_format, markdown_options_in};
 use crate::util::Status;
-use render::{
-    CodeView, Markdown, MarkdownMode, MarkdownOptions, data_image, is_markdown, language_for,
-};
+use kit::markdown::{Markdown, Options, data_image, is_markdown};
+use render::{CodeView, language_for};
 use ui::key_hints::HintClick;
 use ui::overlay::{Kind, Layer};
 use ui::theme::{mono, segment};
@@ -309,11 +308,11 @@ impl QuickLook {
             }
             QuickLookItem::Note { body, .. } => {
                 let bytes = body.len();
-                let opts = MarkdownOptions {
-                    mode: MarkdownMode::File,
+                let opts = Options {
+                    page: true,
                     breaks: true,
                     escape_html: true,
-                    ..MarkdownOptions::default()
+                    ..Options::default()
                 };
                 let view = cx.new(|cx| Markdown::new(body, opts, cx));
                 self.loaded = Loaded::Markdown { bytes, view };
@@ -349,7 +348,7 @@ impl QuickLook {
                     RawLoaded::Markdown { links, text } => {
                         let bytes = text.len();
                         let scope = ql.scope.clone();
-                        let opts = markdown_options_in(scope, links, MarkdownMode::File, false);
+                        let opts = markdown_options_in(scope, links, false);
                         let view = cx.new(|cx| Markdown::new(text, opts, cx));
                         Loaded::Markdown { bytes, view }
                     }

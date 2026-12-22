@@ -296,10 +296,12 @@ fn an_agent_reply_s_images_are_links_and_nothing_is_fetched(cx: &mut TestAppCont
     let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let log = asked.clone();
     cx.update(|_, cx| {
-        cx.set_global(render::ImageFetch(std::sync::Arc::new(move |url: &str| {
-            log.lock().unwrap().push(url.into());
-            None
-        })))
+        cx.set_global(detached_app::files::ImageFetch(std::sync::Arc::new(
+            move |url: &str| {
+                log.lock().unwrap().push(url.into());
+                None
+            },
+        )))
     });
     say(
         cx,

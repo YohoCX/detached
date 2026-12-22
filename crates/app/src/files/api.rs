@@ -14,6 +14,7 @@ pub use super::changes::open_compare_for;
 pub(crate) use super::changes::{Compared, compared};
 pub(crate) use super::content::format as image_format;
 pub use super::diff::DiffView;
+pub use super::markdown::web::ImageFetch;
 pub(crate) use super::markdown::{agent_link_menu, first_agent_file_link, reveal_agent_link};
 pub use super::markdown::{markdown_options, markdown_options_in};
 pub use super::open::{cli_paths, listen, open_paths, url_paths};
@@ -27,6 +28,7 @@ use kernel::doc::Doc;
 pub use kernel::doc::{DiffDoc, DocRef, Location};
 use kernel::nav;
 use kernel::workspace::Workspace;
+use kit::markdown::Markdown;
 
 /// The OS-specific label for `file.reveal`.
 pub const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
@@ -61,7 +63,7 @@ pub(crate) fn reveal_menu_item(path: PathBuf) -> impl Fn(&mut Window, &mut App) 
 pub(crate) enum RevealTarget {
     Path(PathBuf),
     AgentLink {
-        md: WeakEntity<render::Markdown>,
+        md: WeakEntity<Markdown>,
         folder: PathBuf,
     },
 }

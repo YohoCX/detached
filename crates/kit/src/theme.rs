@@ -79,6 +79,10 @@ impl Colors {
         }
     }
 
+    pub fn dark(&self) -> bool {
+        self.sheet.l < 0.5
+    }
+
     /// Edges and separators.
     pub fn line(&self) -> Hsla {
         self.ink.opacity(0.1)

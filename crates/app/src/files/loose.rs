@@ -26,7 +26,7 @@ use kernel::doc::Doc;
 use kernel::resource::Interest;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
-use render::{Markdown, MarkdownMode, is_markdown};
+use kit::markdown::{Markdown, is_markdown};
 use ui;
 use ui::key_hints::HintClick;
 
@@ -179,12 +179,11 @@ impl Loose {
                     path: PathBuf::from(&self.path),
                 };
                 let text = self.code.read(cx).text(cx);
-                let opts =
-                    markdown_options_in(self.scope.clone(), links, MarkdownMode::File, false);
+                let opts = markdown_options_in(self.scope.clone(), links, false);
                 cx.new(|cx| Markdown::new(text, opts, cx))
             });
             if focus {
-                preview.update(cx, |m, cx| m.focus(window, cx));
+                preview.read(cx).focus_handle(cx).focus(window, cx);
             }
         } else {
             self.preview = None;

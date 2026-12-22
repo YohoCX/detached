@@ -1,0 +1,521 @@
+//! Markdown to read: an agent's answer as it comes, a description, a whole file. Its text can be
+//! selected; code and tables can be copied.
+
+mod diagram;
+mod image;
+mod paint;
+mod prepare;
+#[cfg(test)]
+mod tests;
+
+use std::any::Any;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use futures::StreamExt;
+use futures::channel::mpsc::{UnboundedSender, unbounded};
+use gpui_kit::base::{TestSupportExt, TextView, TextViewState, TextViewStyle};
+use gpui_kit::{
+    App, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight, Global, HighlightStyle,
+    Image, ImageSource, InteractiveElement, IntoElement, ListOffset, ParentElement, Pixels, Point,
+    Render, SharedString, SharedUri, StyleRefinement, Styled, Task, WeakEntity, Window, div, px,
+    relative,
+};
+
+pub use self::image::{data_image, percent_decode};
+
+use self::diagram::Diagram;
+use self::paint::{Code, Paint};
+use self::prepare::{Def, PIECE, Prep, Prepared, heading};
+use crate::basis::{row, small};
+use crate::controls::{Copy, copy};
+use crate::highlight;
+use crate::theme::{Colors, colors, theme};
+use crate::tokens::{height, prose, radius, space, text};
+
+/// The address an image is loaded from; None makes it a link.
+pub type ImagePolicy = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+/// Rewrites the address of a link or an image before it is shown or opened.
+pub type UrlResolver = Arc<dyn Fn(&str) -> String + Send + Sync>;
+
+/// Takes links that lead neither to the web nor to a heading.
+pub type LinkHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
+/// A right click on such a link, with its place.
+pub type LinkMenuHandler = Rc<dyn Fn(&str, Point<Pixels>, &mut Window, &mut App)>;
+
+/// Loads the image written as the first address from the second, neither `https:` nor `data:`, and
+/// hands it to `set_image`, again whenever it changes. What it returns lives as long as the text.
+pub type ImageLoader =
+    Rc<dyn Fn(String, String, WeakEntity<Markdown>, &mut App) -> Option<Box<dyn Any>>>;
+
+type OpenWeb = dyn Fn(&str, &mut App);
+type WebImage = dyn Fn(String, &mut App) -> Task<Option<Arc<Image>>>;
+
+/// What the app does for every text. Without it web images do not show and links do not open.
+#[derive(Clone)]
+pub struct Web {
+    pub open: Rc<OpenWeb>,
+    pub image: Rc<WebImage>,
+}
+
+impl Global for Web {}
+
+#[derive(Clone, Default)]
+pub struct Options {
+    /// Takes the whole place, scrolls and keeps its column in the middle.
+    pub page: bool,
+    /// A lone new line is a break.
+    pub breaks: bool,
+    /// Raw HTML is shown as text and its images as links.
+    pub escape_html: bool,
+    pub resolve_url: Option<UrlResolver>,
+    /// Without it `https:` and `data:` images are.
+    pub allow_image: Option<ImagePolicy>,
+    pub load_image: Option<ImageLoader>,
+    pub on_link: Option<LinkHandler>,
+    pub on_link_menu: Option<LinkMenuHandler>,
+}
+
+impl Options {
+    /// The text as the view is given it.
+    pub fn prepare(&self, text: &str) -> String {
+        prepare::prepare(text, &Prep::from(self), false)
+            .pieces
+            .concat()
+    }
+}
+
+/// What drawing found missing.
+enum Want {
+    Image(String),
+    Colors(Code),
+}
+
+pub struct Markdown {
+    options: Options,
+    prep: Prep,
+    state: Entity<TextViewState>,
+    links: Vec<String>,
+    defs: Vec<Def>,
+    /// By address as written; None while loading, or when it is no image.
+    images: Arc<HashMap<String, Option<Arc<Image>>>>,
+    paint: Option<Paint>,
+    codes: HashSet<String>,
+    /// Sources of the diagrams written to their end.
+    closed: HashSet<String>,
+    /// By source, with the colors it was drawn in.
+    diagrams: HashMap<String, (Colors, Diagram)>,
+    drawing: HashMap<String, (Colors, Task<()>)>,
+    want: UnboundedSender<Want>,
+    /// A page's side padding, which keeps its column in the middle.
+    pad: Pixels,
+    /// A long text's pieces still to show, last first, and the length shown so far.
+    rest: Vec<String>,
+    fed: usize,
+    preparing: Option<Task<()>>,
+    pending: Option<SharedString>,
+    kept: Vec<Box<dyn Any>>,
+    _wanted: Task<()>,
+    #[cfg(test)]
+    reparses: usize,
+}
+
+impl Markdown {
+    pub fn new(text: impl Into<SharedString>, options: Options, cx: &mut Context<Self>) -> Self {
+        let (want, mut wanted) = unbounded();
+        let answer = cx.spawn(async move |this, cx| {
+            while let Some(want) = wanted.next().await {
+                let got = this.update(cx, |m: &mut Self, cx| match want {
+                    Want::Image(url) => m.load(url, cx),
+                    Want::Colors(code) => m.color(code, cx),
+                });
+                if got.is_err() {
+                    break;
+                }
+            }
+        });
+        let mut md = Self {
+            prep: Prep::from(&options),
+            options,
+            state: cx.new(|cx| TextViewState::markdown("", cx)),
+            links: vec![],
+            defs: vec![],
+            images: Arc::default(),
+            paint: None,
+            codes: HashSet::new(),
+            closed: HashSet::new(),
+            diagrams: HashMap::new(),
+            drawing: HashMap::new(),
+            want,
+            pad: space::XL,
+            rest: vec![],
+            fed: 0,
+            preparing: None,
+            pending: None,
+            kept: vec![],
+            _wanted: answer,
+            #[cfg(test)]
+            reparses: 0,
+        };
+        md.set_text(text, cx);
+        md
+    }
+
+    /// The whole text; one that goes on from the last is only added to.
+    pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let text = text.into();
+        if self.preparing.is_some() && text.len() >= PIECE {
+            self.pending = Some(text);
+            return;
+        }
+        self.pending = None;
+        let prep = self.prep.clone();
+        if text.len() < PIECE {
+            self.preparing = None;
+            return self.show(prepare::prepare(&text, &prep, false), cx);
+        }
+        let first = self.fed == 0;
+        let job = cx
+            .background_executor()
+            .spawn(async move { prepare::prepare(&text, &prep, first) });
+        self.preparing = Some(cx.spawn(async move |this, cx| {
+            let prepared = job.await;
+            this.update(cx, |m, cx| {
+                m.preparing = None;
+                m.show(prepared, cx);
+                if let Some(text) = m.pending.take() {
+                    m.set_text(text, cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    // Bounds the first layout (https://github.com/longbridge/gpui-kit/issues/3695).
+    fn show(&mut self, prepared: Prepared, cx: &mut Context<Self>) {
+        let mut pieces = prepared.pieces.into_iter();
+        let text = pieces.next().unwrap_or_default();
+        self.rest = pieces.rev().collect();
+        // A definition can change blocks before it, which the view's parse of the tail misses.
+        let reparse = self.fed != 0 && prepared.defs != self.defs;
+        #[cfg(test)]
+        if reparse {
+            self.reparses += 1;
+        }
+        self.fed = text.len();
+        self.links = prepared.links;
+        self.defs = prepared.defs;
+        self.codes = prepared.codes;
+        self.closed = prepared.diagrams;
+        self.diagrams
+            .retain(|source, _| self.closed.contains(source));
+        if let Some(paint) = &self.paint {
+            paint.keep(&self.codes);
+        }
+        self.state.update(cx, |s, cx| {
+            if reparse {
+                s.set_text("", cx);
+            }
+            s.set_text(&text, cx);
+        });
+        cx.notify();
+    }
+
+    /// Adds the next piece once the last is laid out.
+    fn feed(&mut self, cx: &mut Context<Self>) {
+        let shown = self.state.read(cx).rendered_text().source().len();
+        if shown == self.fed
+            && let Some(piece) = self.rest.pop()
+        {
+            self.fed += piece.len();
+            self.state.update(cx, |s, cx| s.push_str(&piece, cx));
+        }
+    }
+
+    pub fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.state.read(cx).focus_handle().clone()
+    }
+
+    pub fn links(&self) -> &[String] {
+        &self.links
+    }
+
+    pub fn set_image(&mut self, url: String, image: Option<Arc<Image>>, cx: &mut Context<Self>) {
+        Arc::make_mut(&mut self.images).insert(url, image);
+        self.state
+            .update(cx, |s, cx| s.invalidate_inline_layout(cx));
+    }
+
+    fn load(&mut self, url: String, cx: &mut Context<Self>) {
+        if self.images.contains_key(&url) {
+            return;
+        }
+        Arc::make_mut(&mut self.images).insert(url.clone(), None);
+        let Some(from) = self.prep.image(&url) else {
+            return;
+        };
+        let scheme = from.to_ascii_lowercase();
+        let image = if scheme.starts_with("data:") {
+            cx.background_executor()
+                .spawn(async move { data_image(&from) })
+        } else if scheme.starts_with("https:") {
+            let Some(web) = cx.try_global::<Web>().cloned() else {
+                return;
+            };
+            (web.image)(from, cx)
+        } else {
+            if let Some(load) = self.options.load_image.clone() {
+                self.kept.extend(load(url, from, cx.weak_entity(), cx));
+            }
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let image = image.await;
+            this.update(cx, |m, cx| m.set_image(url, image, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn color(&mut self, code: Code, cx: &mut Context<Self>) {
+        let Some(colors) = self.paint.as_ref().map(|p| p.colors) else {
+            return;
+        };
+        let of = code.clone();
+        let styles = cx
+            .background_executor()
+            .spawn(async move { paint::styles(&of, colors) });
+        cx.spawn(async move |this, cx| {
+            let styles = styles.await;
+            this.update(cx, |m, cx| {
+                if let Some(paint) = m.paint.as_mut().filter(|p| p.colors == colors) {
+                    paint.ready(code, styles);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn draw(&mut self, source: String, colors: Colors, cx: &mut Context<Self>) {
+        let under_way = self.drawing.get(&source).is_some_and(|d| d.0 == colors);
+        if !self.closed.contains(&source) || under_way {
+            return;
+        }
+        let (of, key) = (source.clone(), source.clone());
+        let diagram = cx
+            .background_executor()
+            .spawn(async move { diagram::draw(&of, colors) });
+        let task = cx.spawn(async move |this, cx| {
+            let diagram = diagram.await;
+            this.update(cx, |m, cx| {
+                m.drawing.remove(&source);
+                if m.closed.contains(&source) {
+                    m.diagrams.insert(source, (colors, diagram));
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        self.drawing.insert(key, (colors, task));
+    }
+
+    fn click(
+        &mut self,
+        url: &str,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let url = self.prep.resolve(url);
+        if let Some(anchor) = url.strip_prefix('#') {
+            if !event.is_secondary() {
+                self.go_to(anchor, cx);
+            }
+            return;
+        }
+        let own = !is_web(&url);
+        if event.is_secondary() {
+            if let Some(menu) = self.options.on_link_menu.clone().filter(|_| own) {
+                menu(&url, event.position(), window, cx);
+            }
+        } else if let Some(open) = self.options.on_link.clone().filter(|_| own) {
+            open(&url, window, cx);
+        } else if let Some(web) = cx.try_global::<Web>().cloned() {
+            (web.open)(&url, cx);
+        }
+    }
+
+    fn go_to(&self, anchor: &str, cx: &mut App) {
+        let id = percent_decode(anchor);
+        let id = String::from_utf8_lossy(&id);
+        self.state.update(cx, |s, cx| {
+            let text = s.rendered_text();
+            let Some((block, range)) = heading(text.source(), &id) else {
+                return;
+            };
+            // Puts the heading at the top; `reveal_range` alone scrolls only until it is seen.
+            s.list_state().scroll_to(ListOffset {
+                item_ix: block,
+                offset_in_item: px(0.),
+            });
+            if let Some(range) = text.range_for_source(range) {
+                s.reveal_range(range, cx).ok();
+            }
+            cx.notify();
+        });
+    }
+
+    /// Those loaded; it asks for the others.
+    fn image_source(&self) -> impl Fn(&SharedUri) -> ImageSource + Send + Sync + 'static {
+        let (images, want, prep) = (self.images.clone(), self.want.clone(), self.prep.clone());
+        move |url| {
+            let image = images.get(url.as_ref());
+            if image.is_none() && prep.image(url).is_some() {
+                want.unbounded_send(Want::Image(url.to_string())).ok();
+            }
+            match image {
+                Some(Some(image)) => ImageSource::Image(image.clone()),
+                _ => ImageSource::Custom(Arc::new(|_, _| None)),
+            }
+        }
+    }
+
+    fn view(&mut self, cx: &mut Context<Self>) -> TextView {
+        let colors = highlight::Colors::of(colors(cx));
+        let paint = match self.paint.take() {
+            Some(paint) if paint.colors == colors => paint,
+            _ => Paint::new(colors, self.want.clone()),
+        };
+        let painter = self.paint.insert(paint).painter.clone();
+        let (this, click) = (cx.weak_entity(), cx.weak_entity());
+        TextView::new(&self.state)
+            .style(style(self.options.page, cx))
+            .text_size(prose::body())
+            .line_height(relative(prose::LEADING))
+            .image_source(self.image_source())
+            .shared_code_block_highlighter(painter)
+            .code_block_actions(|block, _, cx| {
+                acts(
+                    block.lang(),
+                    copy("md.copy", "Copy the code", block.code()),
+                    cx,
+                )
+            })
+            .table_actions(|table, _, cx| {
+                let table = table.markdown.to_string();
+                acts(None, copy("md.copy", "Copy the table", table), cx)
+            })
+            .on_link_click(move |url, event, window, cx| {
+                click
+                    .update(cx, |m, cx| m.click(url, event, window, cx))
+                    .ok();
+            })
+            .markdown_block_parser(|node, _| diagram::block(node))
+            .markdown_block_renderer("mermaid", move |node, _, cx| {
+                diagram::diagram(&this, node, cx)
+            })
+    }
+}
+
+impl Render for Markdown {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.feed(cx);
+        let view = self.view(cx);
+        let root = div().id("markdown").test_support();
+        if !self.options.page {
+            return root.child(view);
+        }
+        // Padding and not a narrower view: the scrollbar stays at the edge.
+        let list = self.state.read(cx).list_state().clone();
+        let width = list.viewport_bounds().size.width + self.pad * 2.;
+        self.pad = ((width - prose::width()) / 2.).max(space::XL);
+        root.size_full()
+            .on_scroll(move |e, window, _| {
+                if !list.viewport_bounds().contains(&e.position) {
+                    list.scroll_by(-e.delta.pixel_delta(text::body()).y);
+                    window.refresh();
+                }
+            })
+            .child(view.scrollable(true).size_full().py(space::XL).px(self.pad))
+    }
+}
+
+/// A block's language and what can be done with it.
+fn acts(language: Option<SharedString>, act: Copy, cx: &App) -> impl IntoElement + use<> {
+    row()
+        .font_family(theme(cx).font.clone())
+        .justify_end()
+        .children(language.map(|l| small(l).dim()))
+        .child(act)
+}
+
+fn style(page: bool, cx: &App) -> TextViewStyle {
+    let c = colors(cx);
+    let mono = StyleRefinement::default()
+        .font_family(theme(cx).mono.clone())
+        .text_size(text::small());
+    let sizes = match page {
+        true => [prose::h1(), prose::h2()],
+        false => [text::heading(); 2],
+    };
+    TextViewStyle::default()
+        .with_foreground(c.ink)
+        .with_muted_foreground(c.dim)
+        .with_link(c.runs)
+        .with_selection(c.runs.opacity(0.3))
+        .with_code_background(c.raised)
+        .with_border(c.line())
+        .with_dark(c.dark())
+        .with_heading(move |level| {
+            let size = sizes.get(level as usize - 1).copied();
+            StyleRefinement::default()
+                .text_size(size.unwrap_or(prose::body()))
+                .font_weight(FontWeight::SEMIBOLD)
+        })
+        .with_inline_code(HighlightStyle {
+            background_color: Some(c.raised),
+            ..HighlightStyle::default()
+        })
+        .with_inline_code_style(mono.clone().rounded(space::XS).px(space::XS))
+        .with_code_block(
+            mono.border_0()
+                .rounded(radius::SM)
+                .p(space::MD)
+                // The language and Copy have a line of their own.
+                .pt(space::SM + height::control()),
+        )
+        .with_blockquote_style(
+            StyleRefinement::default()
+                .border_l(prose::QUOTE)
+                .border_color(c.line())
+                .pl(space::MD),
+        )
+}
+
+pub fn is_markdown(path: &str) -> bool {
+    highlight::Language::of_path(path).name == "markdown"
+}
+
+pub fn is_safe_image(url: &str) -> bool {
+    let url = url.to_ascii_lowercase();
+    url.starts_with("https:") || url.starts_with("data:")
+}
+
+pub fn has_scheme(url: &str) -> bool {
+    let scheme = url.split_once(':').map(|(s, _)| s);
+    url.starts_with("//")
+        || scheme.is_some_and(|s| {
+            s.starts_with(|c: char| c.is_ascii_alphabetic())
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+        })
+}
+
+pub fn is_web(url: &str) -> bool {
+    let url = url.to_ascii_lowercase();
+    url.starts_with("http://") || url.starts_with("https://")
+}

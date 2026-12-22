@@ -330,7 +330,7 @@ pub(super) fn room_counts(
             counts.docs += st
                 .changes
                 .iter()
-                .filter(|c| render::is_markdown(&c.path))
+                .filter(|c| kit::markdown::is_markdown(&c.path))
                 .count();
         }
         counts.running_procs += procs::runs_in(cx, scope_id, &r.path)

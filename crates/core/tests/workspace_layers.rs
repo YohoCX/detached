@@ -45,7 +45,7 @@ fn workspace_dependencies_follow_the_crate_layers() {
                 "detached-remote",
             ],
             "detached-cli" => &["detached-core"],
-            "detached-render" => &["detached-ui"],
+            "detached-render" => &["detached-kit"],
             "detached-ui" => &["detached-kit"],
             "detached-kit" => &[],
             "detached-kernel" => &["detached-core", "detached-acp"],

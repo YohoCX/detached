@@ -9,8 +9,9 @@ use gpui_kit::{
 
 use super::State;
 
+// Names are global to the app, and the old kit has `diff::`.
 actions!(
-    diff,
+    kit_diff,
     [
         Up, Down, Left, Right, PageUp, PageDown, First, Last, ExtendUp, ExtendDown
     ]

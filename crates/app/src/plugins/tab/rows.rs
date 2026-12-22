@@ -7,7 +7,7 @@ use gpui_kit::{
     ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder, uniform_list,
 };
-use render::{Markdown, MarkdownOptions};
+use kit::markdown::{Markdown, Options};
 
 use super::View;
 use ui::key_hints::HintClick;
@@ -29,10 +29,10 @@ impl View {
 
     pub(super) fn sync_detail(&mut self, body: &str, cx: &mut Context<Self>) {
         if self.detail_md.as_ref().is_none_or(|(k, _)| k != body) {
-            let opts = MarkdownOptions {
+            let opts = Options {
                 breaks: true,
                 escape_html: true,
-                ..MarkdownOptions::default()
+                ..Options::default()
             };
             let md = cx.new(|cx| Markdown::new(body.to_owned(), opts, cx));
             self.detail_md = Some((body.to_owned(), md));

@@ -2,6 +2,7 @@
 
 mod button;
 mod checkbox;
+mod copy;
 mod dot;
 mod field;
 mod keys;
@@ -16,6 +17,7 @@ pub use button::{Button, button, icon_button};
 pub(crate) use button::{ring, ring_inside};
 pub(crate) use checkbox::tick;
 pub use checkbox::{Checkbox, checkbox};
+pub use copy::{Copy, copy};
 pub(crate) use dot::signal;
 pub use dot::{Dot, dot};
 pub use field::{AreaState, Field, FieldEvent, FieldState, field, search};

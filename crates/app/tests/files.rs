@@ -13,13 +13,12 @@ use std::sync::{Arc, Mutex};
 use crate::common::*;
 use detached_app::actions::{self, Group, Registration};
 use detached_app::files::{
-    self, Annotation, DiffDoc, DiffOptions, DiffSide, DiffView, Links, Location, Side,
+    self, Annotation, DiffDoc, DiffOptions, DiffSide, DiffView, ImageFetch, Links, Location, Side,
     markdown_options,
 };
 use detached_core::git::runner::{Kind, Opts, run};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::base::test_support::{TextSnapshot, texts};
-use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::test::{ElementSnapshot, TestQueryExt, TestWindowExt};
 use gpui_kit::{
     AppContext, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render, Styled,
@@ -29,7 +28,7 @@ use kernel::doc::Doc;
 use kernel::invalidate;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
-use render::{ImageFetch, Markdown};
+use kit::markdown::Markdown;
 
 fn diff(app: &TestApp, path: &str, orig_path: Option<&str>) -> DiffDoc {
     DiffDoc {

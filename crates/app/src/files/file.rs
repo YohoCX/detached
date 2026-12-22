@@ -24,7 +24,7 @@ use kernel::doc::Location;
 use kernel::resource::Interest;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
-use render::{Markdown, MarkdownMode, is_markdown};
+use kit::markdown::{Markdown, is_markdown};
 use ui;
 use ui::key_hints::HintClick;
 
@@ -340,10 +340,10 @@ impl FileView {
                 path: l.path.clone(),
             };
             let text = self.code.read(cx).text(cx);
-            let opts = markdown_options_in(self.scope.clone(), links, MarkdownMode::File, false);
+            let opts = markdown_options_in(self.scope.clone(), links, false);
             let preview = cx.new(|cx| Markdown::new(text, opts, cx));
             if focus {
-                preview.update(cx, |m, cx| m.focus(window, cx));
+                preview.read(cx).focus_handle(cx).focus(window, cx);
             }
             self.preview = Some(preview);
         }

@@ -11,7 +11,7 @@ use gpui_kit::component::input::{Enter, Escape, InputState};
 use gpui_kit::{AnyElement, ClipboardItem, FocusHandle};
 use kernel::calls::{CouncilAction, CouncilRef, Scope};
 use kernel::council::live;
-use render::{Markdown, MarkdownMode};
+use kit::markdown::Markdown;
 use ui::key_hints::HintClick;
 
 pub(super) struct CouncilDocs;
@@ -577,7 +577,7 @@ impl RunView {
             }
         );
         let scope = self.scope.clone();
-        let opts = markdown_options_in(scope, links, MarkdownMode::Inline, true);
+        let opts = markdown_options_in(scope, links, false);
         self.markdown = Some(cx.new(|cx| Markdown::new(body, opts, cx)));
         self.range = range.clone();
         let (left, right) = range.map_or((Side::Head, Side::Worktree), |(a, b)| {

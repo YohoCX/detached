@@ -21,9 +21,8 @@ use gpui_kit::{
 };
 use tree_sitter::{InputEdit, Node, Point, Tree};
 
-use super::{Language, Styles, Syntax, grammar::Pace};
+use super::{Language, Styles, Syntax, grammar::Pace, syntax::AT_ONCE};
 
-const AT_ONCE: Duration = Duration::from_millis(2);
 const AT_ONCE_BYTES: usize = 256 * 1024;
 const DEBOUNCE: Duration = Duration::from_millis(150);
 
