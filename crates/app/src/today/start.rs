@@ -270,7 +270,7 @@ impl Field {
                 )
                 .quiet()
                 .icon(Icon::Repo)
-                .picked(self.picked.contains(&path))
+                .toggles(self.picked.contains(&path))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle(&path, cx)))
                 .into_any_element()
             })
