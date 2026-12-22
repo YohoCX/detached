@@ -395,8 +395,8 @@ fn plugin_readme(plugin_id: &str, title: &str, template: Template) -> String {
          ```\n\n\
          {extra}\n\
          ## Install in Detached\n\n\
-         1. Open **Settings › Plugins**.\n\
-         2. Click **Add a plugin…** and select this folder.\n\
+         1. Open **Settings › Catalog**.\n\
+         2. Press **From a folder** and choose this one.\n\
          3. Review the command and click **Allow**.\n"
     )
 }

@@ -342,10 +342,10 @@ columns = [["name", "Database"], ["owner", "Owner"]]
         )
         .unwrap();
     });
-    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
-    wait_until(&mut app, |cx| cx.find("plugins.add.global").is_some());
+    app.update(|_, cx| detached_app::settings::open(cx, "catalog"));
+    wait_until(&mut app, |cx| cx.find("plugins.add").is_some());
     let plugin = app.sb.path("local-postgres");
-    app.click("plugins.add.global");
+    app.click("plugins.add");
     wait_until(&mut app, |_| cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(move |_| Some(vec![plugin]));
     wait_until(&mut app, |_| cx.has_pending_prompt());

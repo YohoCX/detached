@@ -7,7 +7,7 @@ branch/commit/MR chips, MR-open transition offer, and agent `tracker*` tools to
 
 ## Configuration
 
-`detached-linear` reads these variables; set the API key on **Settings › Plugins** (or export it in
+`detached-linear` reads these variables; set the API key on **Settings › Installed** (or export it in
 your login shell):
 
 - `LINEAR_API_KEY` (required) — Personal API key from Linear (**Settings › Account › Security & Access**).
@@ -18,7 +18,7 @@ your login shell):
 
 ### From the catalog (recommended)
 
-1. In Detached, open **Settings › Plugins** and install **Linear** from the catalog (Detached
+1. In Detached, open **Settings › Installed** and install **Linear** from the catalog (Detached
    downloads and SHA-256 verifies the prebuilt `detached-linear` binary for your platform).
 2. Review the plugin and click **Allow**.
 3. Enter the API key in the plugin's fields.
@@ -32,4 +32,4 @@ The committed `plugin.toml` invokes `detached-linear` on `PATH`:
 cargo install --path crates/plugins-native --bin detached-linear
 ```
 
-Then in **Settings › Plugins**, click **Add a plugin…** and choose `docs/plugins/linear`.
+Then in **Settings › Catalog**, press **From a folder** and choose `docs/plugins/linear`.

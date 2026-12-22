@@ -1,8 +1,8 @@
 use std::fs;
 
 use crate::common::*;
-use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt;
+use gpui_kit::{SharedString, TestAppContext};
 use serde_json::json;
 
 fn fixture(sb: &Sandbox) {
@@ -62,12 +62,28 @@ tui = ["pg-dev", "tui"]
     .unwrap();
 }
 
+/// Shows the settings of the plugin that is both everywhere and in this workspace.
+fn open_configurable(app: &mut TestApp) {
+    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
+    for part in ["plugins.section.global", "plugins.section.workspace"] {
+        wait_until(app, |cx| cx.find(part).is_some());
+        app.update(|w, cx| w.within(part).click("plugins.more.configurable", cx));
+    }
+}
+
+/// Shows what else can be done to a plugin.
+fn more(app: &mut TestApp, plugin: &str) {
+    let id = SharedString::from(format!("plugins.more.{plugin}"));
+    wait_until(app, |cx| cx.find(id.clone()).is_some());
+    app.click(id);
+}
+
 fn open(cx: &mut TestAppContext) -> TestApp {
     let mut app = open_app_with(cx, fixture);
-    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
-    wait_until(&mut app, |cx| cx.find("plugins.add.global").is_some());
+    app.update(|_, cx| detached_app::settings::open(cx, "catalog"));
+    wait_until(&mut app, |cx| cx.find("plugins.add").is_some());
     let plugin = app.sb.path("local-postgres");
-    app.click("plugins.add.global");
+    app.click("plugins.add");
     wait_until(&mut app, |_| cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(move |_| Some(vec![plugin]));
     wait_until(&mut app, |_| cx.has_pending_prompt());
@@ -315,9 +331,9 @@ fn host_plugins_install_read_act_and_open_a_tui_on_the_host(cx: &mut TestAppCont
         w.set_current(Some(cwd.display().to_string()), cx);
     });
 
-    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
-    wait_until(app, |cx| cx.find("plugins.add.global").is_some());
-    app.click("plugins.add.global");
+    app.update(|_, cx| detached_app::settings::open(cx, "catalog"));
+    wait_until(app, |cx| cx.find("plugins.add").is_some());
+    app.click("plugins.add");
     wait_until(app, |cx| cx.find("plugins.hostPath").is_some());
     app.click("plugins.hostPath");
     app.input(source.to_str().unwrap());
@@ -398,13 +414,14 @@ fn plugin_actions_wrap_in_subrow_within_page_at_130_percent(cx: &mut TestAppCont
     });
     app.simulate_resize(gpui_kit::size(gpui_kit::px(900.), gpui_kit::px(768.)));
     let plugin = app.sb.path("local-postgres");
-    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
-    wait_until(&mut app, |cx| cx.find("plugins.add.global").is_some());
-    app.click("plugins.add.global");
+    app.update(|_, cx| detached_app::settings::open(cx, "catalog"));
+    wait_until(&mut app, |cx| cx.find("plugins.add").is_some());
+    app.click("plugins.add");
     wait_until(&mut app, |_| cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(move |_| Some(vec![plugin]));
     wait_until(&mut app, |_| cx.has_pending_prompt());
     app.simulate_prompt_answer("Allow");
+    more(&mut app, "local-postgres");
     wait_until(&mut app, |cx| {
         cx.find("plugins.folder.local-postgres").is_some()
     });
@@ -460,9 +477,9 @@ tui = ["definitely-missing-tui-bin"]
     app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
 
     let plugin = app.sb.path("cwd-probe");
-    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
-    wait_until(app, |cx| cx.find("plugins.add.global").is_some());
-    app.click("plugins.add.global");
+    app.update(|_, cx| detached_app::settings::open(cx, "catalog"));
+    wait_until(app, |cx| cx.find("plugins.add").is_some());
+    app.click("plugins.add");
     wait_until(app, |_| cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(move |_| Some(vec![plugin]));
     wait_until(app, |_| cx.has_pending_prompt());
@@ -615,13 +632,14 @@ run = ["fake-mcp", "--long-tool"]
     });
 
     let plugin = app.sb.path("mcp-demo");
-    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
-    wait_until(&mut app, |cx| cx.find("plugins.add.global").is_some());
-    app.click("plugins.add.global");
+    app.update(|_, cx| detached_app::settings::open(cx, "catalog"));
+    wait_until(&mut app, |cx| cx.find("plugins.add").is_some());
+    app.click("plugins.add");
     wait_until(&mut app, |_| cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(move |_| Some(vec![plugin]));
     wait_until(&mut app, |_| cx.has_pending_prompt());
     app.simulate_prompt_answer("Allow");
+    more(&mut app, "mcp-demo");
     wait_until(&mut app, |cx| {
         cx.find("plugins.secrets.mcp-demo").is_some() && cx.find("plugins.test.mcp-demo").is_some()
     });
@@ -691,19 +709,19 @@ run = ["fake-mcp", "--long-tool"]
         app.find("plugins.tool.mode.mcp-demo.read_item")
             .unwrap()
             .label(),
-        Some("Read-only")
+        Some("Only reads")
     );
     assert_eq!(
         app.find("plugins.tool.mode.mcp-demo.write_item")
             .unwrap()
             .label(),
-        Some("Confirms")
+        Some("Asks")
     );
     assert_eq!(
         app.find("plugins.tool.mode.mcp-demo.delete_item")
             .unwrap()
             .label(),
-        Some("Always confirms")
+        Some("Always asks")
     );
     assert!(app.find("plugins.error").is_none());
 
@@ -736,11 +754,14 @@ run = ["fake-mcp", "--long-tool"]
 
     // A plugin exposing a tool name over 36 characters is refused with a clear error on Test.
     let long_plugin = app.sb.path("long-tool-demo");
-    app.click("plugins.add.global");
+    app.update(|_, cx| detached_app::settings::open(cx, "catalog"));
+    wait_until(&mut app, |cx| cx.find("plugins.add").is_some());
+    app.click("plugins.add");
     wait_until(&mut app, |_| cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(move |_| Some(vec![long_plugin]));
     wait_until(&mut app, |_| cx.has_pending_prompt());
     app.simulate_prompt_answer("Allow");
+    more(&mut app, "long-tool-demo");
     wait_until(&mut app, |cx| {
         cx.find("plugins.test.long-tool-demo").is_some()
     });
@@ -1019,9 +1040,9 @@ source = ["echo", "[]"]
     let c1 = app.sb.git(&work, &["rev-parse", "HEAD"]);
     let url = bare.display().to_string();
 
-    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
-    wait_until(app, |cx| cx.find("plugins.addGit.global").is_some());
-    app.click("plugins.addGit.global");
+    app.update(|_, cx| detached_app::settings::open(cx, "catalog"));
+    wait_until(app, |cx| cx.find("plugins.addGit").is_some());
+    app.click("plugins.addGit");
     wait_until(app, |cx| {
         cx.find("plugins.git.url").is_some()
             && cx.find("plugins.git.rev").is_some()
@@ -1036,6 +1057,7 @@ source = ["echo", "[]"]
 
     wait_until(app, |_| cx.has_pending_prompt());
     app.simulate_prompt_answer("Allow");
+    more(app, "git-demo");
     wait_until(app, |cx| {
         cx.find("plugins.disable.git-demo").is_some()
             && cx.find("plugins.review.git-demo").is_none()
@@ -1414,12 +1436,13 @@ run = ["pg-dev", "hook"]
         .unwrap();
     });
     app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
+    more(&mut app, "ci-hook");
     wait_until(&mut app, |cx| {
         cx.find("plugins.hook.ci-hook.red-ci").is_some()
     });
     assert_eq!(
         app.find("plugins.hook.ci-hook.red-ci").unwrap().label(),
-        Some("red-ci · pipeline.failed, mr.merged (main, release/*)")
+        Some("Hook red-ci: pipeline.failed, mr.merged (main, release/*)")
     );
     app.click("plugins.logs.ci-hook");
     wait_until(&mut app, |cx| {
@@ -1487,16 +1510,19 @@ required = false
     .unwrap();
 
     let dev_dir = app.sb.path("my-dev-plugin");
-    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
-    wait_until(&mut app, |cx| cx.find("plugins.add_dev.global").is_some());
-    app.click("plugins.add_dev.global");
+    app.update(|_, cx| detached_app::settings::open(cx, "catalog"));
+    wait_until(&mut app, |cx| cx.find("plugins.add_dev").is_some());
+    app.click("plugins.add_dev");
     wait_until(&mut app, |_| cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(move |_| Some(vec![dev_dir]));
 
-    // Dev mode links immediately without a consent prompt, shows DEV badge, hides Update.
+    // Dev mode links immediately without a consent prompt, says so, hides Update.
+    more(&mut app, "dev-demo");
     wait_until(&mut app, |cx| {
-        cx.find("plugins.dev.dev-demo").is_some()
-            && cx.find("plugins.logs.dev-demo").is_some()
+        cx.find("plugins.state.dev-demo").is_some_and(|e| {
+            e.label()
+                .is_some_and(|l| l.contains("works from its folder"))
+        }) && cx.find("plugins.logs.dev-demo").is_some()
             && cx.find("plugins.test.dev-demo").is_some()
     });
     assert!(!cx.has_pending_prompt());
@@ -1573,7 +1599,7 @@ fn plugin_catalog_browses_installs_and_updates_with_consent(cx: &mut TestAppCont
 
     // An untrusted signature shows an error and never lists unverified entries.
     f.publish_signed_by(&other_signer(), 1, std::slice::from_ref(&v1));
-    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
+    app.update(|_, cx| detached_app::settings::open(cx, "catalog"));
     wait_until(&mut app, |cx| cx.find("plugins.catalog.browse").is_some());
     app.click("plugins.catalog.browse");
     wait_until(&mut app, |cx| cx.find("plugins.catalog.error").is_some());
@@ -1591,11 +1617,12 @@ fn plugin_catalog_browses_installs_and_updates_with_consent(cx: &mut TestAppCont
     wait_until(&mut app, |_| cx.has_pending_prompt());
     app.simulate_prompt_answer("Allow");
     wait_until(&mut app, |cx| {
-        cx.find("plugins.disable.demo").is_some()
-            && cx.find("plugins.review.demo").is_none()
-            && cx
-                .find("plugins.catalog.status.demo")
-                .is_some_and(|e| e.label() == Some("Installed"))
+        cx.find("plugins.disable.demo").is_some() && cx.find("plugins.review.demo").is_none()
+    });
+    app.update(|_, cx| detached_app::settings::open(cx, "catalog"));
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.catalog.status.demo")
+            .is_some_and(|e| e.label() == Some("Installed"))
     });
     let installed = app.update(|_, cx| plugins::list(kernel::core(cx), None).unwrap());
     assert_eq!(installed.len(), 1);
@@ -1615,27 +1642,25 @@ fn plugin_catalog_browses_installs_and_updates_with_consent(cx: &mut TestAppCont
     f.publish(2, std::slice::from_ref(&v2));
     app.click("plugins.catalog.browse");
     wait_until(&mut app, |cx| {
-        cx.find("plugins.update_available.demo")
-            .is_some_and(|e| e.label() == Some("Update available"))
-            && cx.find("plugins.catalog_update.demo").is_some()
+        cx.find("plugins.catalog.update.demo").is_some()
     });
-    // A failed refresh keeps the previously verified catalog's Update available badge.
+    // A failed refresh keeps what the last good catalog said.
     f.publish_signed_by(&other_signer(), 3, &[v2]);
     app.click("plugins.catalog.browse");
     wait_until(&mut app, |cx| cx.find("plugins.catalog.error").is_some());
-    app.click("plugins.catalog.close");
-    wait_until(&mut app, |cx| cx.find("plugins.catalog.close").is_none());
-    assert_eq!(
-        app.find("plugins.update_available.demo")
-            .and_then(|e| e.label().map(str::to_owned))
-            .as_deref(),
-        Some("Update available")
-    );
+    assert!(app.find("plugins.catalog.update.demo").is_some());
+    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.catalog_update.demo").is_some()
+            && cx
+                .find("plugins.state.demo")
+                .is_some_and(|e| e.label() == Some("On, 0.1.0, 0.2.0 is out"))
+    });
     app.click("plugins.catalog_update.demo");
     wait_until(&mut app, |_| cx.has_pending_prompt());
     app.simulate_prompt_answer("Allow");
     wait_until(&mut app, |cx| {
-        cx.find("plugins.update_available.demo").is_none()
+        cx.find("plugins.catalog_update.demo").is_none()
             && cx.find("plugins.disable.demo").is_some()
             && cx.find("plugins.review.demo").is_none()
     });
@@ -1728,9 +1753,9 @@ size = 12
     let scope = app.update(|_, cx| remote.read(cx).scope().id().clone());
     app.workspace(|w, cx| w.switch_scope(&scope, cx));
 
-    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
-    wait_until(app, |cx| cx.find("plugins.add.global").is_some());
-    app.click("plugins.add.global");
+    app.update(|_, cx| detached_app::settings::open(cx, "catalog"));
+    wait_until(app, |cx| cx.find("plugins.add").is_some());
+    app.click("plugins.add");
     wait_until(app, |cx| cx.find("plugins.hostPath").is_some());
     app.click("plugins.hostPath");
     app.input(source.to_str().unwrap());
@@ -1744,11 +1769,11 @@ size = 12
     );
     app.simulate_prompt_answer("Cancel");
     wait_until(app, |cx| {
-        cx.find("plugins.add.global")
+        cx.find("plugins.add")
             .is_some_and(|b| b.disabled().is_none())
     });
 
-    app.click("plugins.add.global");
+    app.click("plugins.add");
     wait_until(app, |cx| cx.find("plugins.hostPath").is_some());
     app.click("plugins.hostPath");
     app.press("secondary-a");
@@ -1795,10 +1820,10 @@ size = 12
         .unwrap();
     });
 
-    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
-    wait_until(&mut app, |cx| cx.find("plugins.add.global").is_some());
+    app.update(|_, cx| detached_app::settings::open(cx, "catalog"));
+    wait_until(&mut app, |cx| cx.find("plugins.add").is_some());
     let local_hook = app.sb.path("local-bin-hook");
-    app.click("plugins.add.global");
+    app.click("plugins.add");
     wait_until(&mut app, |_| cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(move |_| Some(vec![local_hook]));
     wait_until(&mut app, |_| cx.has_pending_prompt());
@@ -2293,7 +2318,7 @@ source = ["pg-dev", "env", "--values"]
         plugins::accept(&sb.state, &ws_installed).unwrap();
     });
 
-    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
+    open_configurable(&mut app);
     wait_until(&mut app, |cx| {
         cx.find("plugins.setting.global.configurable.query")
             .is_some()
@@ -2329,9 +2354,11 @@ source = ["pg-dev", "env", "--values"]
                 .is_some_and(|e| e.checked() == Some(false))
     });
 
-    app.click("plugins.setting.global.configurable.format");
-    wait_until(&mut app, |cx| cx.find("option:json").is_some());
-    app.click("option:json");
+    choose(
+        &mut app,
+        "plugins.setting.global.configurable.format",
+        "json",
+    );
 
     app.click("plugins.setting.global.configurable.query");
     app.input(" status:active");
@@ -2358,7 +2385,7 @@ source = ["pg-dev", "env", "--values"]
 
     // Close and reopen Settings to prove all persisted values reload into the controls.
     app.update(|_, cx| detached_app::settings::close(cx));
-    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
+    open_configurable(&mut app);
     wait_until(&mut app, |cx| {
         cx.find("plugins.setting.global.configurable.strict")
             .is_some_and(|e| e.checked() == Some(true))
@@ -2413,7 +2440,9 @@ source = ["pg-dev", "env", "--values"]
 }
 
 #[gpui_kit::test]
-fn empty_plugin_sections_collapse_and_tab_uses_dense_rows_and_copy_icon(cx: &mut TestAppContext) {
+fn a_new_plugin_goes_to_the_installed_and_its_tab_uses_dense_rows_and_copy_icon(
+    cx: &mut TestAppContext,
+) {
     use gpui_kit::base::test_support::texts;
     use gpui_kit::px;
     use std::time::Duration;
@@ -2421,60 +2450,18 @@ fn empty_plugin_sections_collapse_and_tab_uses_dense_rows_and_copy_icon(cx: &mut
     let mut app = open_app_with(cx, fixture);
     app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
     wait_until(&mut app, |cx| {
-        cx.find("plugins.section.global").is_some()
-            && cx.find("plugins.section.workspace").is_some()
+        detail_has(
+            cx,
+            "No plugins yet. The Catalog has some, and takes your own",
+        )
     });
+    assert!(app.find("plugins.section.workspace").is_none());
 
-    // Empty Global and Workspace sections collapse to single-line headers with inline Add buttons.
-    for (section_id, add_id, git_id, dev_id) in [
-        (
-            "plugins.section.global",
-            "plugins.add.global",
-            "plugins.addGit.global",
-            "plugins.add_dev.global",
-        ),
-        (
-            "plugins.section.workspace",
-            "plugins.add.workspace",
-            "plugins.addGit.workspace",
-            "plugins.add_dev.workspace",
-        ),
-    ] {
-        let sec = app.find(section_id).unwrap().bounds();
-        assert!(
-            sec.size.height < px(44.),
-            "empty {section_id} should collapse to one line: {sec:?}"
-        );
-        for btn_id in [add_id, git_id, dev_id] {
-            let btn = app.find(btn_id).unwrap().bounds();
-            assert!(
-                btn.top() >= sec.top() - px(1.) && btn.bottom() <= sec.bottom() + px(1.),
-                "{btn_id} should sit inside {section_id} header: {btn:?} vs {sec:?}"
-            );
-        }
-    }
-    app.update(|w, cx| w.hover("plugins.add.global", cx));
-    settle(&app);
-    app.executor().advance_clock(Duration::from_secs(1));
-    settle(&app);
-    app.update(|w, cx| {
-        w.render_frame(cx);
-        let visible: Vec<_> = texts(w)
-            .into_iter()
-            .filter(|t| t.visible())
-            .map(|t| t.text().to_string())
-            .collect();
-        assert!(
-            visible
-                .iter()
-                .any(|t| t.contains("Add a plugin from a folder")),
-            "Add button tooltip should explain action; got {visible:?}"
-        );
-    });
-
-    // Install a plugin: the Add button stays in the section header above the installed row.
+    // One from a folder goes to the list of what is installed.
     let plugin = app.sb.path("local-postgres");
-    app.click("plugins.add.global");
+    app.update(|_, cx| detached_app::settings::open(cx, "catalog"));
+    wait_until(&mut app, |cx| cx.find("plugins.add").is_some());
+    app.click("plugins.add");
     wait_until(&mut app, |_| cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(move |_| Some(vec![plugin]));
     wait_until(&mut app, |_| cx.has_pending_prompt());
@@ -2483,12 +2470,7 @@ fn empty_plugin_sections_collapse_and_tab_uses_dense_rows_and_copy_icon(cx: &mut
         cx.find("plugins.disable.local-postgres").is_some()
             && cx.find("plugins.review.local-postgres").is_none()
     });
-    let add_bounds = app.find("plugins.add.global").unwrap().bounds();
-    let disable_bounds = app.find("plugins.disable.local-postgres").unwrap().bounds();
-    assert!(
-        add_bounds.bottom() <= disable_bounds.top(),
-        "Add button should stay in the section header above plugin rows: {add_bounds:?} vs {disable_bounds:?}"
-    );
+    assert!(app.find("plugins.add").is_none());
     app.update(|_, cx| detached_app::settings::close(cx));
 
     // Open the table tab: copy is a compact icon with tooltip and rows are dense.
@@ -2571,6 +2553,7 @@ fn broken_plugin_offers_remove_and_open_only_and_keyless_catalog_is_muted(cx: &m
     });
 
     app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
+    more(&mut app, "broken-plug");
     wait_until(&mut app, |cx| {
         cx.find("plugins.remove.broken-plug").is_some()
     });
@@ -2581,11 +2564,10 @@ fn broken_plugin_offers_remove_and_open_only_and_keyless_catalog_is_muted(cx: &m
     assert!(app.find("plugins.enable.broken-plug").is_none());
     assert!(app.find("plugins.disable.broken-plug").is_none());
 
-    app.click("plugins.catalog.browse");
+    app.update(|_, cx| detached_app::settings::open(cx, "catalog"));
     wait_until(&mut app, |cx| {
-        cx.find("plugins.catalog.unavailable").is_some_and(|e| {
-            e.label() == Some("The plugins catalog is not available in this build")
-        })
+        cx.find("plugins.catalog.unavailable")
+            .is_some_and(|e| e.label() == Some("This build has no catalog"))
     });
     assert!(app.find("plugins.catalog.error").is_none());
 }
@@ -2606,6 +2588,9 @@ fn a_broken_plugin_with_a_source_keeps_its_update_actions(cx: &mut TestAppContex
             .unwrap();
     });
     app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
+    for plugin in ["by-hand", "from-git", "from-folder"] {
+        more(&mut app, plugin);
+    }
     wait_until(&mut app, |cx| cx.find("plugins.remove.by-hand").is_some());
     assert!(app.find("plugins.check.from-git").is_some());
     assert!(app.find("plugins.update.from-folder").is_some());
@@ -2665,11 +2650,11 @@ default = "https://api.example"
         fs::write(docs_only.join("playbooks/release.md"), "# Release\n").unwrap();
     });
 
-    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
-    wait_until(&mut app, |cx| cx.find("plugins.add.global").is_some());
+    app.update(|_, cx| detached_app::settings::open(cx, "catalog"));
+    wait_until(&mut app, |cx| cx.find("plugins.add").is_some());
 
     let full = app.sb.path("full-plugin");
-    app.click("plugins.add.global");
+    app.click("plugins.add");
     wait_until(&mut app, |_| cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(move |_| Some(vec![full]));
     wait_until(&mut app, |_| cx.has_pending_prompt());
@@ -2692,12 +2677,12 @@ default = "https://api.example"
         cx.find("plugins.review.full-plugin")
             .is_some_and(|b| b.disabled().is_none())
             && cx
-                .find("plugins.add.global")
+                .find("plugins.add")
                 .is_some_and(|b| b.disabled().is_none())
     });
 
     let docs_only = app.sb.path("docs-only");
-    app.click("plugins.add.global");
+    app.click("plugins.add");
     wait_until(&mut app, |_| cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(move |_| Some(vec![docs_only]));
     wait_until(&mut app, |_| cx.has_pending_prompt());

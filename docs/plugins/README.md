@@ -18,7 +18,7 @@ my-plugin/
 ```
 
 - **Consent**: Any plugin with commands, `skills/`, or `playbooks/` requires one folder-hash
-  consent in **Settings › Plugins** ("this plugin runs code as you"). Pure `themes` plugins run
+  consent in **Settings › Installed** ("this plugin runs code as you"). Pure `themes` plugins run
   without consent. Any file edit or update revokes consent and stops running daemons/schedules.
 - **Scopes**: Global installs live in `config/plugins/<id>`, workspace installs in
   `data/workspaces/<ws>/plugins/<id>` and shadow global installs of the same `id`.
@@ -45,7 +45,7 @@ detached-cli plugin dev ./my-plugin                  # link in memory into a run
 - **Dev mode** (**Add dev plugin…** or `detached-cli plugin dev <dir>`) links a local folder in
   memory only (badged `DEV`, local machine only, not persisted across restarts), reloads on save
   via `core::watch`, and restarts running daemons.
-- **Test & Logs**: Each card on **Settings › Plugins** has **Test** (verifies `[mcp]` and refreshes
+- **Test & Logs**: Each card on **Settings › Installed** has **Test** (verifies `[mcp]` and refreshes
   cached `tools/list`) and **Logs** (opens the redacted ring log in a following read-only tab).
 
 ---
@@ -188,7 +188,7 @@ workspace plugin > global plugin > built-in Jira.
 ### `[[secrets]]` (`detached = 2`)
 
 Stored encrypted under `plugin:global:<id>` / `plugin:ws:<ws>:<id>`, edited as masked fields on
-**Settings › Plugins**, deleted on remove, and redacted in logs. Injected into the environment of
+**Settings › Installed**, deleted on remove, and redacted in logs. Injected into the environment of
 every command the plugin runs; a secret left unset leaves the variable as the login shell has it.
 
 | Key | Type | Default | Notes / example |
@@ -213,7 +213,7 @@ Runs on kernel state transitions (desktop and headless modes) with typed event J
 
 ### `[[settings]]`
 
-Rendered on **Settings › Plugins**, persisted under the `plugins` settings block, and passed to
+Rendered on **Settings › Installed**, persisted under the `plugins` settings block, and passed to
 every command/server of the plugin as `PLUGIN_OPT_<UPPER_KEY>`.
 
 | Key | Type | Default | Notes / example |
