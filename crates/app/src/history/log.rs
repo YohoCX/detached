@@ -8,10 +8,10 @@ use std::time::Duration;
 use detached_core::error::Error;
 use detached_core::types::{LogQuery, LogRefs, LogRow};
 use gpui_kit::base::TestSupportExt;
+use gpui_kit::component::IndexPath;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
-use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
-use gpui_kit::component::{IndexPath, Sizable};
+use gpui_kit::component::input::{Escape, InputEvent, InputState};
+use gpui_kit::component::select::{SelectEvent, SelectItem, SelectState};
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
     FontWeight, Global, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels,
@@ -772,7 +772,8 @@ impl Log {
                     .child(div().font_family(theme::mono(cx)).child(short)),
             )
             .child(
-                field(Input::new(&self.name).id("log.branch"), cx)
+                ui::input(&self.name, cx)
+                    .id("log.branch")
                     .flex_1()
                     .min_w(theme::history::BRANCH_MIN)
                     .max_w(theme::history::branch_max()),
@@ -994,14 +995,6 @@ impl Log {
 }
 
 /// A kit input or select in the look of ours.
-fn field<E: Styled + Sizable>(e: E, cx: &App) -> E {
-    let t = theme(cx);
-    e.small()
-        .bg(t.input)
-        .rounded(radius::ITEM)
-        .text_size(text::small())
-}
-
 impl Render for Log {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
@@ -1036,17 +1029,16 @@ impl Render for Log {
                 )
             })
             .flatten();
-        let refs = ui::key_hints::hint_select(
-            field(Select::new(&self.refs).id("log.refs"), cx),
-            &self.refs,
-        );
+        let refs = ui::page::select(&self.refs, "log.refs", cx);
         let range = match &self.filters.refs {
             LogRefs::Lines { start, end, .. } => Some(format!("Lines {start}–{end}")),
             _ => None,
         };
         let ranged = range.is_some();
         let inputs = self.inputs.iter().zip(FIELDS).map(|(input, (id, _, w))| {
-            field(Input::new(input).id(id).disabled(ranged), cx)
+            ui::input(input, cx)
+                .id(id)
+                .disabled(ranged)
                 .flex_1()
                 .min_w(theme::history::FILTER_MIN)
                 .max_w(theme::scale(px(w)))

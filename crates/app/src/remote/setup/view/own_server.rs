@@ -178,9 +178,7 @@ impl SetupSheet {
             .test_support()
             .role(Role::Button)
             .aria_label(label)
-            .when(self.install_kind == kind, |b| {
-                b.border_color(t.selected_ring)
-            })
+            .when(self.install_kind == kind, |b| b.bg(t.selected))
             .on_hint_click(cx.listener(move |this, _, _, cx| {
                 this.install_kind = kind;
                 cx.notify();
