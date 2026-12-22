@@ -883,6 +883,43 @@ fn a_council_call_is_refused_to_a_participant_and_where_the_setting_is_never(
 }
 
 #[gpui::test]
+fn a_past_conversation_goes_on_as_a_new_mission_that_can_read_it(cx: &mut TestAppContext) {
+    use crate::calls::{EARLIER, Earlier, OpenChat};
+
+    let f = boot(cx, &[]);
+    f.list(cx);
+    let project = f.dir.path().join("claude-config/projects/older");
+    std::fs::create_dir_all(&project).unwrap();
+    let lines = [
+        json!({"type":"user", "uuid":"a", "message":{"content":"sum it up"}}),
+        json!({"type":"assistant", "uuid":"b", "parentUuid":"a", "message":{"content":[{"type":"text","text":"all done"}]}}),
+    ];
+    std::fs::write(
+        project.join("past.jsonl"),
+        lines.map(|l| l.to_string()).join("\n"),
+    )
+    .unwrap();
+    let earlier = Earlier {
+        provider: CLAUDE.id.into(),
+        repo: "/gone".into(),
+        id: "past".into(),
+        title: "The old chat".into(),
+    };
+    let scope = cx.read(|cx| Workspace::get(cx).scope().clone());
+    let open = cx.read(|cx| scope.open_chat(cx, OpenChat::GoOn(earlier)));
+    let opened = cx.foreground_executor().block_test(open).unwrap();
+    cx.read(|cx| {
+        let sets = Workspace::get(cx).sessions();
+        let set = sets.iter().find(|s| s.id == opened.workset).unwrap();
+        assert_eq!(set.name, "The old chat");
+        let chat = crate::chat::by_id(scope.id(), &opened.id, cx).unwrap();
+        let text = std::fs::read_to_string(Path::new(&chat.read(cx).repo).join(EARLIER)).unwrap();
+        assert!(text.contains("## The person\n\nsum it up"), "{text}");
+        assert!(text.contains("## The agent\n\nall done"), "{text}");
+    });
+}
+
+#[gpui::test]
 fn remote_transcript_larger_than_one_frame_survives_attach_and_reconnect(cx: &mut TestAppContext) {
     use crate::chat;
     use crate::remote::{LinkState, Remote};

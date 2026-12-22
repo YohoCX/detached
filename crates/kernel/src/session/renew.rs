@@ -1,0 +1,111 @@
+//! A new process under the same conversation, on the agent's version installed since.
+
+use detached_core::adapters::{BLOCK, Config, Version};
+use detached_core::backend::Kind;
+use gpui::Context;
+use serde::{Deserialize, Serialize};
+
+use super::{End, Session, State};
+use crate::agents::Agents;
+use crate::settings::Settings;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(super) struct Renewal {
+    newer: Option<String>,
+    /// Asked for; it comes once the session is free.
+    asked: bool,
+    /// This process takes another one's place and is not ready yet.
+    pub(super) replaces: bool,
+    /// The version already tried, which is not offered again when the agent still reports the old.
+    tried: Option<String>,
+}
+
+impl Session {
+    /// The installed version to restart on, when it is newer than the one that runs.
+    pub fn newer(&self) -> Option<&str> {
+        self.renewal.newer.as_deref()
+    }
+
+    pub fn renewing(&self) -> bool {
+        self.renewal.asked
+    }
+
+    pub fn can_renew(&self) -> bool {
+        self.id.is_some()
+            && self.version.is_some()
+            && !matches!(self.state, State::Ended(_))
+            && !self.is_worker()
+            && self.seat.is_none()
+            && self.spec.kind == Kind::Chat
+    }
+
+    /// Swaps the process once the turn and the agent's background commands have ended.
+    pub fn renew(&mut self, cx: &mut Context<Self>) {
+        if self.is_mirror() || !self.can_renew() {
+            return;
+        }
+        self.renewal.asked = true;
+        self.renew_if_free(cx);
+        cx.notify();
+    }
+
+    /// Compares its version with the installed one; left to run by itself, it moves on by itself.
+    pub(crate) fn find_newer(&mut self, cx: &mut Context<Self>) {
+        let config: Config = Settings::get(cx).block(BLOCK).unwrap_or_default();
+        let agents = Agents::global(cx).read(cx);
+        let running = self
+            .version
+            .as_deref()
+            .and_then(|v| v.parse::<Version>().ok());
+        let newer = agents
+            .usable(self.spec.provider, &config)
+            .filter(|v| {
+                self.can_renew() && self.spec.wsl.is_none() && running.is_some_and(|r| **v > r)
+            })
+            .map(Version::to_string)
+            .filter(|v| self.renewal.tried.as_ref() != Some(v));
+        if self.renewal.newer != newer {
+            self.renewal.newer = newer;
+            cx.notify();
+        }
+        if self.renewal.newer.is_some() && !self.renewal.asked && self.unattended() {
+            self.renew(cx);
+        }
+    }
+
+    pub(super) fn renew_if_free(&mut self, cx: &mut Context<Self>) -> bool {
+        let free = self.renewal.asked
+            && self.state == State::Idle
+            && self.open.is_some()
+            && self.tasks.is_empty()
+            && self.steering.is_none()
+            && self.replies.is_empty()
+            && !self.recovering()
+            && !self.finishing;
+        if free {
+            self.renewal = Renewal {
+                replaces: true,
+                tried: self.renewal.newer.take().or(self.renewal.tried.take()),
+                ..Renewal::default()
+            };
+            self.restart_at = Some(cx.background_executor().now());
+            self.close(End::Hibernated, cx);
+        }
+        free
+    }
+
+    /// A new process that did not start keeps the queue for the next try.
+    pub(super) fn holds_queue(&self) -> bool {
+        self.renewal.replaces && matches!(self.state, State::Ended(_))
+    }
+
+    pub(super) fn renewed(&mut self) {
+        if std::mem::take(&mut self.renewal.replaces) {
+            let version = self.version.as_deref().unwrap_or_default();
+            self.note(format!(
+                "Restarted on {} {version}.",
+                self.spec.provider.short_name
+            ));
+        }
+    }
+}

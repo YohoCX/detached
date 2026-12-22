@@ -1,0 +1,203 @@
+//! What stays of a mission: name, dates, repositories and spending, never the text of a conversation.
+
+use super::*;
+use crate::store;
+use crate::usage::{Period, Report, Totals, report};
+
+/// Dates are in milliseconds since the epoch.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Line {
+    pub id: String,
+    pub workspace: String,
+    pub name: String,
+    pub repos: Vec<String>,
+    pub created: i64,
+    pub archived: Option<i64>,
+    pub deleted: Option<i64>,
+    pub spent: Totals,
+}
+
+impl Line {
+    fn of(workspace: &str, set: &Workset) -> Self {
+        Self {
+            id: set.id.clone(),
+            workspace: workspace.into(),
+            name: set.name.clone(),
+            repos: set.members.iter().map(|m| folder(&m.repo)).collect(),
+            created: set.created,
+            archived: set.archived.map(|at| at * 1000),
+            deleted: None,
+            spent: Totals::default(),
+        }
+    }
+
+    /// When it was last deleted, archived or, still open, created.
+    pub fn at(&self) -> i64 {
+        self.deleted.or(self.archived).unwrap_or(self.created)
+    }
+}
+
+fn folder(repo: &str) -> String {
+    Path::new(repo)
+        .file_name()
+        .map_or_else(|| repo.into(), |n| n.to_string_lossy().into_owned())
+}
+
+fn dir(core: &AppState) -> Result<PathBuf> {
+    Ok(store::real_root(&core.data_dir)?.join("missions"))
+}
+
+fn deleted(core: &AppState) -> Result<Vec<Line>> {
+    let dir = dir(core)?;
+    store::no_links(&dir)?;
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(entries
+        .flatten()
+        .filter_map(|e| serde_json::from_slice(&fs::read(e.path()).ok()?).ok())
+        .collect())
+}
+
+fn standing(core: &AppState) -> Result<Vec<Line>> {
+    Ok(collect_manifests(core, &mut vec![])?
+        .into_iter()
+        .filter(|(_, set)| !set.draft)
+        .map(|(ws, set)| Line::of(&folder(&ws.to_string_lossy()), &set))
+        .collect())
+}
+
+/// The names of all missions, deleted ones included, by id.
+pub(crate) fn names(core: &AppState) -> Result<HashMap<String, String>> {
+    Ok(deleted(core)?
+        .into_iter()
+        .chain(standing(core)?)
+        .map(|line| (line.id, line.name))
+        .collect())
+}
+
+/// Every mission of every workspace with what it spent, the latest first.
+pub fn lines(core: &AppState) -> Result<Vec<Line>> {
+    let mut lines = deleted(core)?;
+    let report = report(core, Period::All)?;
+    for mut line in standing(core)? {
+        // A deletion that stopped between its line and its folder counts once.
+        if lines.iter().all(|l| l.id != line.id) {
+            line.spent = spent(&report, &line.id);
+            lines.push(line);
+        }
+    }
+    lines.sort_by(|a, b| (b.at(), &b.id).cmp(&(a.at(), &a.id)));
+    Ok(lines)
+}
+
+fn spent(report: &Report, id: &str) -> Totals {
+    let row = report.by_mission.iter().find(|r| r.key == id);
+    row.map(|r| r.totals.clone()).unwrap_or_default()
+}
+
+/// Leaves the line of a mission that is being deleted.
+pub(super) fn leave(core: &AppState, workspace: &str, set: &Workset) -> Result<()> {
+    let line = Line {
+        deleted: Some(crate::os::now_ms() as i64),
+        spent: spent(&report(core, Period::All)?, &set.id),
+        ..Line::of(workspace, set)
+    };
+    let path = dir(core)?.join(format!("{}.json", set.id));
+    store::no_links(&path)?;
+    fs::create_dir_all(dir(core)?)?;
+    store::atomic(&path, &serde_json::to_vec(&line)?)
+}
+
+/// Erases the line of a deleted mission; its turns stay in Usage without a name.
+pub fn erase(core: &AppState, id: &str) -> Result<()> {
+    if !segment(id) {
+        return Err(Error::Other("Invalid session id".into()));
+    }
+    let path = dir(core)?.join(format!("{id}.json"));
+    store::no_links(&path)?;
+    match fs::remove_file(&path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat_index::{self, Home};
+    use crate::git::testutil::Sandbox;
+    use crate::run_record::{Metrics, Store, TurnKind, TurnOutcome, TurnRecord};
+
+    fn spend(core: &AppState, id: &str, session: &str, mission: Option<&str>) {
+        let turn = TurnRecord {
+            id: id.into(),
+            session: session.into(),
+            provider: "claude".into(),
+            kind: TurnKind::Mission,
+            finished_at_ms: 1,
+            metrics: Metrics {
+                tokens: Some((100, 20)),
+                ..Metrics::default()
+            },
+            outcome: TurnOutcome::Interrupted,
+            cost: Some(0.5),
+            cost_per_turn: true,
+            scope: None,
+            effort: None,
+            mission: mission.map(String::from),
+        };
+        Store::open_global(core).unwrap().save_turn(&turn).unwrap();
+    }
+
+    #[test]
+    fn a_deleted_mission_leaves_a_line_with_what_it_spent() {
+        let sb = Sandbox::new();
+        let (ws, set) = new_mission(&sb.state, None).unwrap();
+        rename(&sb.state, &ws, &set.id, "Billing").unwrap();
+        spend(&sb.state, "worker", "s-worker", Some(&set.id));
+        // A turn from before missions were recorded is found through its chat's home.
+        spend(&sb.state, "older", "s-chat", None);
+        let home = Home {
+            workspace: ws.clone(),
+            session: set.id.clone(),
+            ..Home::default()
+        };
+        chat_index::place(&sb.state, "s-chat", "/gone", home).unwrap();
+        spend(&sb.state, "other", "s-other", None);
+
+        let live = lines(&sb.state).unwrap();
+        assert_eq!((live.len(), live[0].name.as_str()), (1, "Billing"));
+        assert_eq!((live[0].archived, live[0].deleted), (None, None));
+        assert_eq!(live[0].spent.total_tokens(), 240);
+
+        archive(&sb.state, &ws, &set.id).unwrap();
+        assert!(lines(&sb.state).unwrap()[0].archived.is_some());
+
+        delete_record(&sb.state, &ws, &set.id).unwrap();
+        assert!(get(&sb.state, &ws, &set.id).is_err());
+        let left = lines(&sb.state).unwrap();
+        assert_eq!((left.len(), left[0].name.as_str()), (1, "Billing"));
+        assert!(left[0].deleted.is_some());
+        assert_eq!(left[0].spent.reported_cost, Some(1.0));
+        let report = report(&sb.state, Period::All).unwrap();
+        let rows: Vec<_> = report.by_mission.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(rows, ["Billing", "No mission"]);
+
+        erase(&sb.state, &set.id).unwrap();
+        assert!(lines(&sb.state).unwrap().is_empty());
+        assert!(erase(&sb.state, "../x").is_err());
+    }
+
+    #[test]
+    fn a_mission_whose_line_cannot_be_written_is_not_deleted() {
+        let sb = Sandbox::new();
+        let (ws, set) = new_mission(&sb.state, None).unwrap();
+        archive(&sb.state, &ws, &set.id).unwrap();
+        fs::write(sb.state.data_dir.join("missions"), "").unwrap();
+        assert!(delete_record(&sb.state, &ws, &set.id).is_err());
+        assert!(get(&sb.state, &ws, &set.id).is_ok());
+    }
+}

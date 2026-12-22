@@ -196,6 +196,7 @@ mod tests {
             cost_per_turn: true,
             scope: None,
             effort: None,
+            mission: None,
         };
         Store::open(&sb.state, &repo)
             .unwrap()

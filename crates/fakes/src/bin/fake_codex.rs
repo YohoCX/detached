@@ -1,5 +1,6 @@
 //! Scripted Codex app-server for Detached's tests. The files `no-limits` and `refuse-clean` in its
-//! home make it ignore `account/rateLimits/read` and refuse `thread/backgroundTerminals/clean`.
+//! home make it ignore `account/rateLimits/read` and refuse `thread/backgroundTerminals/clean`;
+//! `fake-version` there is the version it reports.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, Read, Write};
@@ -14,7 +15,11 @@ use serde_json::{Value, json};
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("--version") => return println!("codex-cli 0.166.0"),
+        Some("--version") => {
+            let home = std::env::var_os("CODEX_HOME").map(PathBuf::from);
+            let version = home.and_then(|h| fs::read_to_string(h.join("fake-version")).ok());
+            return println!("codex-cli {}", version.as_deref().unwrap_or("0.166.0"));
+        }
         Some("login") => return println!("Logged in using ChatGPT"),
         Some("--background") => {
             let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());

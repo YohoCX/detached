@@ -25,6 +25,7 @@ use crate::workspace::Workspace;
 mod feed;
 mod index;
 mod registry;
+mod renew;
 mod settings;
 mod snapshot;
 
@@ -40,6 +41,8 @@ pub use registry::{
     Chats, all, by_host_id, by_id, close, close_under, close_workspace, find, local, locals,
 };
 pub(crate) use registry::{close_under_task, next_number, observe_host};
+pub use renew::outdated;
+pub(crate) use renew::renew_all;
 use settings::{COMMANDS, defaults, prune_commands};
 pub use settings::{
     cached_efforts, can_start, default_provider_in, provider, provider_config, provider_config_in,
@@ -324,9 +327,19 @@ impl Chat {
             })
     }
 
+    /// Whether `restart` works: on an agent that failed, or on a live one, whose process it swaps.
+    pub fn restartable(&self, cx: &App) -> bool {
+        self.can_restart(cx)
+            || !self.terminal && self.current().is_some_and(|s| s.read(cx).can_renew())
+    }
+
     pub fn restart(&mut self, cx: &mut Context<Self>) {
-        if !self.is_mirror() && self.can_restart(cx) {
-            self.reopen(cx);
+        if self.is_mirror() || !self.restartable(cx) {
+            return;
+        }
+        match self.live(cx) {
+            Some(s) => s.update(cx, |s, cx| s.renew(cx)),
+            None => self.reopen(cx),
         }
     }
 

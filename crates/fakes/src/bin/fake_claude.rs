@@ -50,6 +50,7 @@
 //! without one runs its first prompt's `fake-resume: <steps>` line, as a model remembers its brief,
 //! and the host's wake, `You have new messages`, its `fake-wake: <steps>` line.
 //!
+//! `fake-version` in the config dir is the version it reports.
 //! `fake.json` in the config dir sets what `initialize` answers as `account`, the `rate_limits`
 //! and `context` of `get_usage` and `get_context_usage`, and the requests it `lacks` from the start;
 //! `context_wait` names a file its `get_context_usage` reply waits for.
@@ -150,6 +151,11 @@ fn send(out: &Out, v: Value) {
     let _ = o.flush();
 }
 
+fn version(config: &Path) -> String {
+    std::fs::read_to_string(config.join("fake-version"))
+        .map_or_else(|_| VERSION.into(), |v| v.trim().into())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -161,11 +167,7 @@ fn main() {
                 let names = std::env::vars_os().map(|(k, _)| k.to_string_lossy().into_owned());
                 std::fs::write(log, names.collect::<Vec<_>>().join("\n")).unwrap();
             }
-            let version = std::fs::read_to_string(config.join("fake-version"));
-            return println!(
-                concat!("{} (Claude", " Code)"),
-                version.as_deref().map_or(VERSION, str::trim)
-            );
+            return println!(concat!("{} (Claude", " Code)"), version(&config));
         }
         Some("auth") if args[1..] == ["status", "--json"] => {
             let logged_out = config_dir().join("fake-logged-out").is_file();
@@ -452,7 +454,7 @@ fn initialize(s: &Shared) -> Value {
         "models": models,
         "commands": commands,
         "account": account,
-        "claude_code_version": VERSION,
+        "claude_code_version": version(&config_dir()),
         "current_permission_mode": s.mode,
         "pid": std::process::id(),
     })

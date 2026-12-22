@@ -443,6 +443,7 @@ impl Session {
             wake_pending: false,
             wake_due: None,
             trust_wake: false,
+            renewal: Default::default(),
             restarts: vec![],
             restart_at: None,
             resume: false,
@@ -695,6 +696,7 @@ impl Session {
         for setting in std::mem::take(&mut self.picked) {
             let _ = self.set(setting);
         }
+        self.renewed();
         let resume = take(&mut self.resume);
         let assembly = self.assembly_resume.take();
         if assembly

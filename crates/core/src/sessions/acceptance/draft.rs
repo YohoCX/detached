@@ -241,11 +241,9 @@ fn one_turn(
     let mut reported_cost = false;
     let save = |session_id: &str, mut metrics: Metrics, cost, outcome, effort: Option<String>| {
         metrics.duration_ms = began.elapsed().as_millis() as u64;
-        let id = if session_id.is_empty() {
-            backend::random()
-        } else {
-            session_id.to_owned()
-        };
+        let id = Some(session_id)
+            .filter(|id| !id.is_empty())
+            .map_or_else(backend::random, str::to_owned);
         let record = TurnRecord {
             id: backend::random(),
             session: id,
@@ -258,6 +256,7 @@ fn one_turn(
             cost_per_turn: true,
             scope: None,
             effort,
+            mission: None,
         };
         if let Ok(store) = RunStore::open_global(core) {
             let _ = store.save_turn(&record);

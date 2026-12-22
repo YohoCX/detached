@@ -52,16 +52,17 @@ fn multi_repo_provisioning_progress_uses_names_and_branches() {
 #[test]
 fn a_dropped_pipe_on_a_remote_delete_preview_says_to_update_the_host() {
     for text in ["call pipe closed", "invalid call frame"] {
-        let error = older_host(Error::Other(text.into()), true);
-        assert!(error.to_string().contains("update it"));
+        let error = older_host(Error::Other(text.into()), true, "update it");
+        assert!(error.to_string() == "update it");
         assert_eq!(
-            older_host(Error::Other(text.into()), false).to_string(),
+            older_host(Error::Other(text.into()), false, "update it").to_string(),
             text
         );
     }
     let other = older_host(
         Error::Other("Only an archived session can be deleted".into()),
         true,
+        "update it",
     );
     assert!(other.to_string().starts_with("Only an archived"));
 }
@@ -138,6 +139,15 @@ fn deleting_sessions_deletes_their_chats_unless_a_worktree_stays(cx: &mut TestAp
     assert!(index[&seeded[0].1].owner.is_none());
     assert!(sessions::get(&state, &ws, &seeded[1].0).is_ok());
     assert!(index[&seeded[1].1].owner.is_some());
+    let lines = cx
+        .foreground_executor()
+        .block_test(cx.read(|cx| scope.ledger(cx)))
+        .unwrap();
+    let lines: Vec<_> = lines
+        .iter()
+        .map(|l| (l.name.as_str(), l.deleted.is_some()))
+        .collect();
+    assert_eq!(lines, [("clean", true), ("dirty", false)]);
     assert!(seeded[1].2.join("draft").exists());
 }
 
@@ -453,4 +463,40 @@ fn cancelling_delete_sessions_stops_the_batch(cx: &mut TestAppContext) {
         assert!(sessions::get(&state, &ws, id).is_ok());
         assert!(tree.is_dir());
     }
+}
+
+#[gpui::test]
+fn a_connected_host_sends_its_ledger_and_usage_and_erases_a_line(cx: &mut TestAppContext) {
+    let _client = crate::boot(cx);
+    let sb = Sandbox::new();
+    let (home, gone) = sessions::new_mission(&sb.state, None).unwrap();
+    sessions::archive(&sb.state, &home, &gone.id).unwrap();
+    sessions::delete_record(&sb.state, &home, &gone.id).unwrap();
+    let other = sb.state.save_workspace("Other".into(), None).unwrap();
+    let (_, live) = sessions::new_mission(&sb.state, Some(&other)).unwrap();
+    let Sandbox { dir: _host, state } = sb;
+    let mut host = cx.new_app();
+    host.update(|cx| crate::init(Arc::new(state), cx));
+    wait_until(&mut host, |cx| !invalidate::rescanning(cx));
+    let remote =
+        host.read(|server| cx.update(|cx| Remote::loopback("home".into(), home, server, cx)));
+    wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+    let scope = cx.read(|cx| remote.read(cx).scope().clone());
+    let executor = cx.foreground_executor().clone();
+    let ids = |cx: &TestAppContext| {
+        let lines = executor.block_test(cx.read(|cx| scope.ledger(cx))).unwrap();
+        lines.into_iter().map(|l| l.id).collect::<Vec<_>>()
+    };
+
+    let mut both = ids(cx);
+    both.sort();
+    let mut want = vec![gone.id.clone(), live.id.clone()];
+    want.sort();
+    assert_eq!(both, want);
+    let usage = executor.block_test(cx.read(|cx| scope.usage(cx, Period::All)));
+    assert_eq!(usage.unwrap().totals.turns, 0);
+
+    let erase = cx.read(|cx| scope.edit_session(cx, EditSession::EraseLine(gone.id.clone())));
+    executor.block_test(erase).unwrap();
+    assert_eq!(ids(cx), [live.id]);
 }

@@ -1,3 +1,5 @@
+mod open;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -15,6 +17,9 @@ use crate::inbox::{self, MessageAction};
 use crate::session::{self, Answer, Item, PromptState, RestoreAction, Submission};
 use crate::waiting::{self, Waiting};
 use crate::workspace::Workspace;
+
+pub use open::EARLIER;
+pub(super) use open::open;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum ChatQuery {
@@ -60,9 +65,20 @@ pub struct ChatRef {
     pub id: String,
 }
 
+/// A past conversation, whether its folder is there or not.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Earlier {
+    pub provider: String,
+    pub repo: String,
+    pub id: String,
+    pub title: String,
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum OpenChat {
     Mission,
+    /// A new mission that knows a past conversation.
+    GoOn(Earlier),
     Worker {
         entry: String,
     },
@@ -421,229 +437,6 @@ pub(super) fn query(core: &AppState, workspace: &str, query: ChatQuery) -> Resul
     }
 }
 
-pub(super) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> Task<Result<Reply>> {
-    let scope = scope.clone();
-    let core = crate::core(cx).clone();
-    if let OpenChat::Worker { entry } = &open {
-        let Some(run) = session::all(cx).find(|s| {
-            let s = s.read(cx);
-            s.workspace() == &scope && s.entry_id() == entry && s.is_worker()
-        }) else {
-            return Task::ready(Err(error("The worker has ended")));
-        };
-        if let Some(chat) = chat::all(&scope, cx).find(|c| c.read(cx).sessions.contains(&run)) {
-            let workset = chat.read(cx).owner().map_or(MAIN, |(_, id)| id).into();
-            return Task::ready(Ok(opened(chat, &scope, workset, cx)));
-        }
-        let s = run.read(cx);
-        let workset: String = s.who.workset.as_ref().map_or(MAIN, |(_, id)| id).into();
-        let repo = s.spec.repo.clone();
-        let number = chat::next_number(&scope, &repo, cx);
-        let checkouts = s.who.repos_in(&scope, cx).to_vec();
-        let chat = chat::local(
-            scope.workspace.clone(),
-            workset.clone(),
-            repo,
-            number,
-            checkouts,
-            cx,
-        );
-        chat.update(cx, |chat, cx| chat.attach_worker(run, cx));
-        return Task::ready(Ok(opened(&chat, &scope, workset, cx)));
-    }
-    if let OpenChat::Mission = open {
-        if !chat::can_start(cx) {
-            return Task::ready(Err(error("Enable an agent to start a mission")));
-        }
-        let done = crate::blocking::run(cx, move || -> Result<_> {
-            let workspace = (!scope.workspace.is_empty()).then_some(scope.workspace.as_str());
-            let (workspace, set) = sessions::new_mission(&core, workspace)?;
-            let repo = scratch(&core, &workspace, &set.id)?;
-            Ok((workspace, set, repo))
-        });
-        return crate::spawn_or(
-            cx,
-            || Err(crate::app_closed()),
-            async move |cx| {
-                let (workspace, set, repo) = done.await?;
-                cx.update(|cx| {
-                    let scope = ScopeId::local(workspace);
-                    crate::workset::publish(&scope, Some(&set), cx);
-                    let chat =
-                        chat::local(scope.workspace.clone(), set.id.clone(), repo, 0, vec![], cx);
-                    chat.update(cx, Chat::check_trust);
-                    Ok(opened(&chat, &scope, set.id, cx))
-                })
-            },
-        );
-    }
-
-    crate::spawn_or(
-        cx,
-        || Err(crate::app_closed()),
-        async move |cx| {
-            let scope_for_job = scope.clone();
-            let prepared = cx
-                .update(|cx| {
-                    crate::blocking::run(cx, move || -> Result<_> {
-                        let ws = &scope_for_job.workspace;
-                        match open {
-                            OpenChat::New {
-                                workset,
-                                repo,
-                                prompt,
-                            } => {
-                                let repo = match repo {
-                                    Some(repo) => Some(repo),
-                                    None if workset == MAIN => None,
-                                    None => Some(scratch(&core, ws, &workset)?),
-                                };
-                                Ok(Some((workset, repo, None, prompt)))
-                            }
-                            OpenChat::Resume {
-                                workset,
-                                repo,
-                                provider: p,
-                                id,
-                            } => {
-                                let provider = provider(&p)?;
-                                if !Path::new(&repo).is_dir() {
-                                    let _ = detached_core::chat_index::archive(&core, &id, true);
-                                    return Ok(None);
-                                }
-                                let spec = Spec::new(provider, &repo, Kind::Chat);
-                                if !session::listed(&core, &spec)?.iter().any(|p| p.id == id) {
-                                    return Err(error("The conversation is no longer available"));
-                                }
-                                let workset = sessions::chat_owner(&core, &repo)
-                                    .filter(|(workspace, _)| workspace == ws)
-                                    .map_or(workset, |(_, id)| id.to_owned());
-                                Ok(Some((workset, Some(repo), Some((provider, id)), None)))
-                            }
-                            OpenChat::Mission | OpenChat::Worker { .. } => unreachable!(),
-                        }
-                    })
-                })
-                .await?;
-            let Some((workset, repo, past, prompt)) = prepared else {
-                cx.update(session::history_changed);
-                return Err(error(
-                    "Folder is gone; open this chat read-only from the Archive.",
-                ));
-            };
-            cx.update(|cx| {
-                if !chat::can_start(cx) {
-                    return Err(error("Enable an agent to open a chat"));
-                }
-                let workspace = Workspace::get(cx);
-                if workset != MAIN
-                    && !workspace
-                        .sessions_in(&scope)
-                        .iter()
-                        .any(|s| s.id == workset && s.visible())
-                {
-                    return Err(error("The workset is no longer available"));
-                }
-                if let Some((provider, id)) = &past {
-                    if !chat::provider_config(cx).shows(provider) {
-                        return Err(error("This agent is disabled on the host"));
-                    }
-                    if let Some(chat) = chat::all(&scope, cx)
-                        .find(|c| c.read(cx).provider.id == provider.id && c.read(cx).shows(id, cx))
-                        .cloned()
-                    {
-                        let workset = chat.read(cx).owner().map_or(MAIN, |(_, id)| id).to_owned();
-                        return Ok(opened(&chat, &scope, workset, cx));
-                    }
-                }
-                if let Some((receipt, _)) = &prompt
-                    && let Some(existing) = chat::all(&scope, cx).find(|c| {
-                        c.read(cx).owned_by(&scope.workspace, &workset)
-                            && c.read(cx).prompt_state(receipt, cx).is_some()
-                    })
-                {
-                    return Ok(opened(existing, &scope, workset, cx));
-                }
-                let checkouts: Vec<_> = Waiting::get(cx)
-                    .checkouts(&scope.workspace, &workset)
-                    .cloned()
-                    .collect();
-                let main_session = workset == MAIN && repo.is_none();
-                let repo = match repo {
-                    Some(repo) => repo,
-                    None => {
-                        main_chat_folder(&checkouts).ok_or_else(|| error("Select a checkout"))?
-                    }
-                };
-                let place = Path::new(&repo);
-                let checkout = checkouts.iter().any(|r| {
-                    r.path == repo
-                        || workset == MAIN
-                            && Path::new(&r.path).starts_with(place)
-                            && place.starts_with(&r.folder)
-                }) || workset == MAIN
-                    && crate::settings::Settings::get(cx)
-                        .workspaces
-                        .iter()
-                        .find(|w| w.id == scope.workspace)
-                        .is_some_and(|w| w.folders.iter().any(|folder| Path::new(folder) == place));
-                let scratch = sessions::chat_owner(crate::core(cx), &repo)
-                    == Some((&scope.workspace, &workset));
-                if !place.is_absolute() || !(checkout || scratch) {
-                    return Err(error("The chat folder is outside this workset"));
-                }
-                let n = chat::next_number(&scope, &repo, cx);
-                let chat = chat::local(
-                    scope.workspace.clone(),
-                    workset.clone(),
-                    repo,
-                    n,
-                    checkouts,
-                    cx,
-                );
-                chat.update(cx, |chat, cx| -> Result<()> {
-                    if main_session {
-                        chat.all_repos = true;
-                    }
-                    if let Some((provider, id)) = past {
-                        chat.open_past(provider, id, cx);
-                    }
-                    chat.check_trust(cx);
-                    if let Some((receipt, prompt)) = prompt {
-                        send(chat, Submission::new(prompt, Some(receipt)), cx)?;
-                    }
-                    Ok(())
-                })?;
-                Ok(opened(&chat, &scope, workset, cx))
-            })
-        },
-    )
-}
-
-fn main_chat_folder(checkouts: &[detached_core::types::RepoInfo]) -> Option<String> {
-    let first = checkouts.first()?;
-    if checkouts.iter().all(|r| r.folder == first.folder) {
-        Some(first.folder.clone())
-    } else {
-        Some(first.path.clone())
-    }
-}
-
-fn scratch(core: &AppState, workspace: &str, workset: &str) -> Result<String> {
-    let root =
-        sessions::chat_root(core, workspace, workset).ok_or_else(|| error("Select a checkout"))?;
-    Ok(root.join(&random()[..16]).to_string_lossy().into_owned())
-}
-
-fn opened(chat: &Entity<Chat>, scope: &ScopeId, workset: String, cx: &App) -> Reply {
-    let chat = chat.read(cx);
-    Reply::ChatOpened(ChatRef {
-        workspace: scope.workspace.clone(),
-        workset,
-        id: chat.id().into(),
-    })
-}
-
 pub(super) fn stop_agent(entry: String, scope: &ScopeId, cx: &mut App) -> Task<Result<Reply>> {
     let Some(agent) = session::all(cx).find(|s| {
         let s = s.read(cx);
@@ -721,7 +514,7 @@ fn apply(chat: &mut Chat, action: ChatAction, cx: &mut gpui::Context<Chat>) -> R
             }
         }
         ChatAction::Stop { entry } if current(&entry, cx) => chat.stop(cx),
-        ChatAction::Restart { entry } if current(&entry, cx) && chat.can_restart(cx) => {
+        ChatAction::Restart { entry } if current(&entry, cx) && chat.restartable(cx) => {
             chat.restart(cx)
         }
         ChatAction::StopTask { entry, task } if current(&entry, cx) => {
