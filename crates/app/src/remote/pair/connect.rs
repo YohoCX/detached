@@ -3,27 +3,25 @@ mod view;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use detached_core::error::{Error, Result};
+use detached_core::remote::shared_words;
 use detached_remote::{EndpointId, OwnedRelay, RelayGrant, RelayUrl};
+use futures::channel::oneshot;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::{
-    AnyElement, App, AppContext, AsyncApp, Context, Entity, Subscription, Task, Window,
-};
+use gpui_kit::{AnyElement, AppContext, AsyncApp, Context, Entity, Subscription, Task, Window};
 use kernel::calls::Pipe;
 use kernel::remote::{LinkState, Remote, knock};
 
-use super::super::{client, connect, open, remember_host};
+use super::super::{client, client_fingerprint, client_id, connect, open, remember_host};
 use super::{
     Invitation, PipeOpener, deadline_from, default_device_name, endpoint_addr, pipe_opener,
     sheet_header,
 };
-use ui::Signal;
 
 enum ConnectStep {
-    Paste,
-    Verify {
-        invitation: Box<Invitation>,
-        deadline: Option<Instant>,
-    },
+    /// What is to be connected.
+    Choose,
+    /// Where the code of `Way` is pasted.
+    Paste(Way),
     Waiting {
         invitation: Box<Invitation>,
         device_name: String,
@@ -37,13 +35,76 @@ enum ConnectStep {
     },
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    Computer,
+    Server,
+}
+
 enum WaitStatus {
     Knocking,
-    Syncing,
-    Failed {
-        heading: &'static str,
-        detail: String,
+    /// Both sides read the words; `say` is gone once this one has answered.
+    Words {
+        words: [String; 4],
+        say: Option<oneshot::Sender<bool>>,
     },
+    /// An older host asks nothing here: its owner compares this computer's own words.
+    OwnWords([String; 4]),
+    Syncing,
+    Failed(Failure),
+}
+
+struct Failure {
+    what: &'static str,
+    /// What to check.
+    check: String,
+    /// The same code may be tried again.
+    again: bool,
+}
+
+impl Failure {
+    fn of(detail: &str) -> Self {
+        let lower = detail.to_ascii_lowercase();
+        let has = |word: &str| lower.contains(word);
+        let (what, check, again) = if has("denied") {
+            (
+                "They said no",
+                "Nothing was connected. Ask who is at the other computer.",
+                false,
+            )
+        } else if has("differ") {
+            (
+                "The words differ",
+                "Nothing was connected: someone may stand between the two. Make a new code there and try once more.",
+                false,
+            )
+        } else if has("access is off") {
+            (
+                "It lets nobody in",
+                "On the other computer turn on Settings › Network › Let other computers in.",
+                true,
+            )
+        } else if has("expired") || has("already used") || has("already resolved") {
+            (
+                "The code is over",
+                "A code works once, for five minutes. Make a new one there.",
+                false,
+            )
+        } else if has("version") {
+            ("The versions differ", detail, false)
+        } else {
+            (
+                "It did not answer",
+                "Check that the other computer is on, is online and has Detached running.",
+                true,
+            )
+        };
+        Self {
+            what,
+            check: check.into(),
+            again,
+        }
+    }
 }
 
 pub(super) struct ConnectSheet {
@@ -71,14 +132,14 @@ impl ConnectSheet {
             _ => {}
         });
         let name_sub = cx.subscribe(&name_input, |this, _, e: &InputEvent, cx| match e {
-            InputEvent::PressEnter { .. } => this.start_knock(cx),
+            InputEvent::PressEnter { .. } => this.decode_and_continue(cx),
             InputEvent::Change if this.error.take().is_some() => cx.notify(),
             _ => {}
         });
         Self {
             code_input,
             name_input,
-            step: ConnectStep::Paste,
+            step: ConnectStep::Choose,
             error: None,
             _knock_task: None,
             _tick_task: None,
@@ -87,105 +148,73 @@ impl ConnectSheet {
         }
     }
 
-    fn decode_and_continue(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.step, ConnectStep::Paste) {
-            return;
-        }
-        let raw = self.code_input.read(cx).value().to_string();
-        match Invitation::decode(&raw) {
-            Ok(invitation) => {
-                let deadline = invitation
-                    .expires_at
-                    .map(|secs| deadline_from(UNIX_EPOCH + Duration::from_secs(secs), cx));
-                if deadline.is_some_and(|d| d <= cx.background_executor().now()) {
-                    self.error = Some("Invitation has already expired.".into());
-                    cx.notify();
-                    return;
-                }
-                self.error = None;
-                self.step = ConnectStep::Verify {
-                    invitation: Box::new(invitation),
-                    deadline,
-                };
-                if deadline.is_some() {
-                    self.start_tick(cx);
-                }
-                cx.notify();
-            }
-            Err(err) => {
-                self.error = Some(err.to_string());
-                cx.notify();
-            }
-        }
-    }
-
-    fn back_to_paste(&mut self, cx: &mut Context<Self>) {
-        self._knock_task = None;
-        self._tick_task = None;
-        self._remote_sub = None;
-        self.error = None;
-        self.step = ConnectStep::Paste;
-        cx.notify();
-    }
-
-    fn replace_invitation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.back_to_paste(cx);
-        self.code_input
-            .update(cx, |input, cx| input.set_value("", window, cx));
+    fn choose(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
+        self.step = ConnectStep::Paste(way);
         let input = self.code_input.clone();
         window.defer(cx, move |window, cx| {
             input.update(cx, |input, cx| input.focus(window, cx))
         });
+        cx.notify();
     }
 
-    fn cancel_knock(&mut self, cx: &mut Context<Self>) {
+    fn back(&mut self, cx: &mut Context<Self>) {
+        self.stop();
+        self.step = ConnectStep::Choose;
+        cx.notify();
+    }
+
+    /// Dropping the request takes it back from the host.
+    fn stop(&mut self) {
         self._knock_task = None;
+        self._tick_task = None;
         self._remote_sub = None;
-        let prev = std::mem::replace(&mut self.step, ConnectStep::Paste);
-        if let ConnectStep::Waiting {
-            invitation,
-            deadline,
-            ..
-        } = prev
-        {
-            self.step = ConnectStep::Verify {
-                invitation,
-                deadline,
-            };
-            if deadline.is_some() {
-                self.start_tick(cx);
-            }
+        self.error = None;
+    }
+
+    /// Asks for a code again, with the last one kept when `same`.
+    fn retry(&mut self, same: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop();
+        self.choose(Way::Computer, window, cx);
+        if same {
+            return self.decode_and_continue(cx);
+        }
+        self.code_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+    }
+
+    fn say(&mut self, same: bool, cx: &mut Context<Self>) {
+        let ConnectStep::Waiting { status, .. } = &mut self.step else {
+            return;
+        };
+        let WaitStatus::Words { say, .. } = status else {
+            return;
+        };
+        if let Some(say) = say.take() {
+            _ = say.send(same);
         }
         cx.notify();
     }
 
-    fn start_knock(&mut self, cx: &mut Context<Self>) {
-        let ConnectStep::Verify {
-            invitation,
-            deadline,
-        } = &self.step
-        else {
+    fn decode_and_continue(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.step, ConnectStep::Paste(_)) {
             return;
+        }
+        let raw = self.code_input.read(cx).value().to_string();
+        let name = self.name_input.read(cx).value().trim().to_owned();
+        let fault = match Invitation::decode(&raw) {
+            Err(e) => e.to_string(),
+            Ok(_) if name.is_empty() => "Give this computer a name.".into(),
+            Ok(_) if name.len() > 128 => "The name is too long.".into(),
+            Ok(invitation) => return self.knock(invitation, name, cx),
         };
-        let invitation = (**invitation).clone();
-        let deadline = *deadline;
-        if deadline.is_some_and(|d| d <= cx.background_executor().now()) {
-            self.error =
-                Some("The invitation has expired. Enter a new invitation to continue.".into());
-            cx.notify();
-            return;
-        }
-        let device_name = self.name_input.read(cx).value().trim().to_owned();
-        if device_name.is_empty() {
-            self.error = Some("Enter a name for this device.".into());
-            cx.notify();
-            return;
-        }
-        if device_name.len() > 128 {
-            self.error = Some("Device name must be 128 characters or fewer.".into());
-            cx.notify();
-            return;
-        }
+        self.error = Some(fault);
+        cx.notify();
+    }
+
+    fn knock(&mut self, invitation: Invitation, device_name: String, cx: &mut Context<Self>) {
+        let deadline = invitation
+            .expires_at
+            .map(|secs| deadline_from(UNIX_EPOCH + Duration::from_secs(secs), cx));
         self.error = None;
         self.step = ConnectStep::Waiting {
             invitation: Box::new(invitation.clone()),
@@ -193,6 +222,9 @@ impl ConnectSheet {
             deadline,
             status: WaitStatus::Knocking,
         };
+        if deadline.is_some_and(|d| d <= cx.background_executor().now()) {
+            return self.fail_knock("Invitation expired", cx);
+        }
         if deadline.is_some() {
             self.start_tick(cx);
         }
@@ -214,15 +246,29 @@ impl ConnectSheet {
                 }
             };
             let expires_at = pairing.knock.expires_at;
+            let both = pairing.knock.host.is_some();
+            let (say, said) = oneshot::channel();
             _ = this.update(cx, |this, cx| {
                 let next = deadline_from(expires_at, cx);
-                if let ConnectStep::Waiting { deadline, .. } = &mut this.step {
+                let own = client_id(cx).unwrap_or_default();
+                if let ConnectStep::Waiting {
+                    deadline, status, ..
+                } = &mut this.step
+                {
                     *deadline = Some(next);
+                    *status = match both {
+                        true => WaitStatus::Words {
+                            words: shared_words(&invitation.host, &own),
+                            say: Some(say),
+                        },
+                        false => WaitStatus::OwnWords(client_fingerprint(cx)),
+                    };
                 }
                 this.start_tick(cx);
                 cx.notify();
             });
-            match pairing.wait().await {
+            let same = async move { said.await.unwrap_or(false) };
+            match pairing.wait(same).await {
                 Ok(()) => {
                     _ = this.update(cx, |this, cx| {
                         this.on_approved(invitation, device_name, opener, cx);
@@ -245,7 +291,7 @@ impl ConnectSheet {
     ) {
         self._tick_task = None;
         let Some(addr) = endpoint_addr(&invitation) else {
-            self.fail_knock("Host endpoint address is invalid.", cx);
+            self.fail_knock("The code has no address", cx);
             return;
         };
         let remote = match opener {
@@ -287,7 +333,7 @@ impl ConnectSheet {
         match state {
             LinkState::Online => {
                 self._remote_sub = None;
-                let prev = std::mem::replace(&mut self.step, ConnectStep::Paste);
+                let prev = std::mem::replace(&mut self.step, ConnectStep::Choose);
                 if let ConnectStep::Waiting {
                     invitation,
                     device_name,
@@ -310,7 +356,7 @@ impl ConnectSheet {
                 self._remote_sub = None;
                 self.fail_knock(
                     &format!(
-                        "Version mismatch: client {} vs host {}",
+                        "This computer has version {}, the other one {}. Update the older one.",
                         client.build, host.build
                     ),
                     cx,
@@ -318,7 +364,7 @@ impl ConnectSheet {
             }
             LinkState::Down => {
                 self._remote_sub = None;
-                self.fail_knock("Approved, but could not sync the host workspace.", cx);
+                self.fail_knock("It let this computer in and then went away", cx);
             }
             LinkState::Connecting | LinkState::Reconnecting => {}
         }
@@ -327,19 +373,8 @@ impl ConnectSheet {
     fn fail_knock(&mut self, detail: &str, cx: &mut Context<Self>) {
         self._knock_task = None;
         self._tick_task = None;
-        let lower = detail.to_ascii_lowercase();
-        let heading = if lower.contains("denied") {
-            "Pairing denied"
-        } else if lower.contains("expired") {
-            "Invitation expired"
-        } else {
-            "Pairing failed"
-        };
         if let ConnectStep::Waiting { status, .. } = &mut self.step {
-            *status = WaitStatus::Failed {
-                heading,
-                detail: detail.to_owned(),
-            };
+            *status = WaitStatus::Failed(Failure::of(detail));
             cx.notify();
         }
     }
@@ -351,24 +386,14 @@ impl ConnectSheet {
                     .update(cx, |this, cx| {
                         let now = cx.background_executor().now();
                         match &mut this.step {
-                            ConnectStep::Verify {
-                                deadline: Some(d), ..
-                            } => {
-                                let rem = d.saturating_duration_since(now);
-                                cx.notify();
-                                (!rem.is_zero()).then(|| rem.min(Duration::from_secs(1)))
-                            }
                             ConnectStep::Waiting {
                                 deadline: Some(d),
-                                status: status @ WaitStatus::Knocking,
+                                status,
                                 ..
-                            } => {
+                            } if !matches!(status, WaitStatus::Failed(_) | WaitStatus::Syncing) => {
                                 let rem = d.saturating_duration_since(now);
                                 if rem.is_zero() {
-                                    *status = WaitStatus::Failed {
-                                        heading: "Invitation expired",
-                                        detail: "The one-time invitation expired before it was approved.".into(),
-                                    };
+                                    *status = WaitStatus::Failed(Failure::of("expired"));
                                     this._knock_task = None;
                                     cx.notify();
                                     None
@@ -390,61 +415,43 @@ impl ConnectSheet {
         }));
     }
 
-    pub(super) fn render_header(&self, cx: &App) -> AnyElement {
-        let (signal, title, sub): (Option<Signal>, String, String) = match &self.step {
-            ConnectStep::Paste => (
-                None,
-                "Connect to a host".into(),
-                "Step 1 of 3 · Paste or type an invitation from any paired client".into(),
+    pub(super) fn render_header(&self) -> AnyElement {
+        let (title, sub) = match &self.step {
+            ConnectStep::Choose => ("Connect a machine", "What do you want to connect?".into()),
+            ConnectStep::Paste(Way::Computer) => (
+                "A computer with Detached",
+                "Paste the code it shows you".into(),
             ),
-            ConnectStep::Verify {
-                deadline: Some(deadline),
-                ..
-            } if *deadline <= cx.background_executor().now() => (
-                Some(Signal::Fail),
-                "Invitation expired".into(),
-                "Enter a new invitation to continue with the same device name.".into(),
-            ),
-            ConnectStep::Verify { invitation, .. } => (
-                None,
-                "Verify host fingerprint".into(),
-                format!(
-                    "Step 2 of 3 · Confirm this matches {} before knocking",
-                    invitation.name
-                ),
+            ConnectStep::Paste(Way::Server) => (
+                "A server without a screen",
+                "Paste the code its terminal shows".into(),
             ),
             ConnectStep::Waiting {
-                device_name,
-                status,
-                ..
-            } => match status {
-                WaitStatus::Knocking => (
-                    None,
-                    "Waiting for confirmation…".into(),
-                    format!("Step 3 of 3 · Approve {device_name} on any paired device"),
-                ),
-                WaitStatus::Syncing => (
-                    None,
-                    "Syncing host workspace…".into(),
-                    format!("Step 3 of 3 · {device_name} was approved"),
-                ),
-                WaitStatus::Failed { heading, .. } => (
-                    Some(Signal::Fail),
-                    (*heading).into(),
-                    "Step 3 of 3 · Could not complete pairing".into(),
-                ),
-            },
+                invitation, status, ..
+            } => {
+                let name = &invitation.name;
+                match status {
+                    WaitStatus::Knocking => ("Connecting", format!("Reaching {name}")),
+                    WaitStatus::Words { say: Some(_), .. } => {
+                        ("Compare the words", format!("Does {name} show the same?"))
+                    }
+                    WaitStatus::Words { say: None, .. } | WaitStatus::OwnWords(_) => {
+                        ("Compare the words", format!("Now answer on {name}"))
+                    }
+                    WaitStatus::Syncing => ("Connecting", format!("Opening {name}")),
+                    WaitStatus::Failed(_) => ("Not connected", name.clone()),
+                }
+            }
             ConnectStep::Connected {
                 invitation,
                 device_name,
                 ..
             } => (
-                Some(Signal::Ready),
-                format!("Connected to {}", invitation.name),
-                format!("{device_name} is now paired with full access"),
+                "Connected",
+                format!("{device_name} and {}", invitation.name),
             ),
         };
-        sheet_header(signal, title, sub, None, cx)
+        sheet_header(title, sub, None)
     }
 }
 

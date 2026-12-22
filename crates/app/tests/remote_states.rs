@@ -311,7 +311,7 @@ fn local_has_no_host_chip_and_switcher_groups_hosts_and_opens_connect_sheet(
     cx.click(("places.row", connect_ix));
     assert!(cx.find("places").is_none());
     assert!(cx.find("remote.connect.sheet").is_some());
-    assert!(cx.find("remote.connect.fingerprint").is_some());
+    assert!(cx.find("remote.connect.computer").is_some());
 
     cx.press("escape");
     assert!(cx.find("remote.connect.sheet").is_none());
@@ -644,7 +644,9 @@ fn revoked_device_shows_fingerprint_and_supports_pair_switch_and_remove(cx: &mut
             knock: pairing.knock.id.clone(),
         },
     );
-    cx.foreground_executor().block_test(pairing.wait()).unwrap();
+    cx.foreground_executor()
+        .block_test(pairing.wait(std::future::ready(true)))
+        .unwrap();
 
     let remote = cx.update(|_, cx| {
         let remote = Remote::connect("home-auth".into(), home.clone(), open_pipe, cx);

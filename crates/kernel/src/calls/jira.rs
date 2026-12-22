@@ -226,7 +226,7 @@ pub(super) fn edit(edit: JiraEdit, scope: &ScopeId, cx: &mut App) -> Task<Result
         let ws = (!workspace.is_empty()).then_some(workspace.as_str());
         match edit {
             JiraEdit::SaveAccount(input) => {
-                jira::save_account(&core, input).map(Reply::JiraAccountSaved)
+                jira::sign_in(&core, input).map(Reply::JiraAccountSaved)
             }
             JiraEdit::RemoveAccount(id) => {
                 jira::remove_account(&core, &id).map(|()| Reply::Written)

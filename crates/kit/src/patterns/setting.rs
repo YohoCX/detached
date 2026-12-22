@@ -11,7 +11,7 @@ type Observed = ObservedElement<Stateful<Div>>;
 use crate::Tone;
 use crate::basis::{column, heading, row, small, title};
 use crate::controls::Button;
-use crate::tokens::{height, space};
+use crate::tokens::{height, space, width};
 
 #[derive(IntoElement)]
 pub struct Setting {
@@ -110,6 +110,26 @@ pub fn said(id: impl Into<ElementId>, line: impl Into<SharedString>, tone: Tone)
         .aria_label(line.clone())
         .min_w_0()
         .child(small(line).tone(tone).wraps())
+}
+
+/// A number between the buttons that take from it and add to it.
+pub fn stepper(
+    id: impl Into<ElementId>,
+    value: impl Into<SharedString>,
+    less: Button,
+    more: Button,
+) -> impl IntoElement {
+    let value = value.into();
+    let shown = div()
+        .id(id)
+        .test_support()
+        .aria_label(value.clone())
+        .flex_none()
+        .min_w(width::letters(5))
+        .flex()
+        .justify_center()
+        .child(small(value));
+    row().child(less).child(shown).child(more)
 }
 
 /// A page of settings: its name with what can be done at the right, over its groups. It does not

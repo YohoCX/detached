@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use crate::common::*;
 use detached_app::chat;
-use detached_app::{files, settings, terminal};
+use detached_app::{files, pages, settings, terminal};
 use detached_core::adapters::Version;
 use detached_core::os::canonical;
 use detached_core::update::testutil::{Server, keys};
@@ -432,22 +432,10 @@ fn host_update_confirm_sheet_pins_footer_at_720x480_with_large_text(cx: &mut Tes
             update.feed.key = key;
         });
         serve_host(Installer, cx);
-        settings::open(cx, "updates");
     });
+    cx.update(|w, cx| pages::open(pages::MACHINES, w, cx));
     wait_until(cx, |cx| cx.find("settings.hostUpdate.install").is_some());
-    if let (Some(body), Some(el)) = (
-        cx.find("settings.body"),
-        cx.find("settings.hostUpdate.install"),
-    ) {
-        let dy = body.bounds().center().y - el.bounds().center().y;
-        cx.update(|w, cx| {
-            w.scroll(
-                "settings.body",
-                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), dy)),
-                cx,
-            );
-        });
-    }
+    reveal(cx, "body", "settings.hostUpdate.install");
     cx.click("settings.hostUpdate.install");
     wait_until(cx, |cx| cx.find("settings.hostUpdate.accept").is_some());
     assert_reachable(cx, "settings.hostUpdate.cancel");

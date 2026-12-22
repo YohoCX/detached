@@ -961,7 +961,7 @@ impl Render for JiraView {
                 .p(space::XL)
                 .child(
                     div().text_color(t.muted).child(
-                        "No issue tracker configured. Add a Jira account in Settings › Accounts or enable a tracker plugin in Settings › Plugins.",
+                        "No issue tracker configured. Add a Jira account in Settings › Accounts or enable a tracker plugin in Settings › Installed.",
                     ),
                 )
                 .child(

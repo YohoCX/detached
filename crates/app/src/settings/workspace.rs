@@ -1,337 +1,284 @@
-//! The Workspace settings page: current workspace repos, knowledge base, removed repos, and defaults.
+//! Workspaces: each with its repositories, and for the one in use its knowledge base and what
+//! Councils may trust.
 
-use detached_core::chat_settings::Preset;
 use detached_core::council::marks::{self, Council};
-use detached_core::knowledge;
-use gpui_kit::base::TestSupportExt;
+use detached_core::settings::Workspace as Saved;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
+    AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window,
+    div, prelude::FluentBuilder,
 };
-use kernel::calls::{Machine, WorkspaceEdit};
+use kernel::calls::{Machine, Scope, ScopeId, WorkspaceEdit};
 use kernel::settings::Settings;
 use kernel::sharing::{SharingEdit, TrustEdit, TrustTarget};
 use kernel::workspace::Workspace;
+use kit::Tone;
+use kit::controls::{FieldEvent, FieldState, button, field, toggle};
+use kit::patterns::{said, setting, settings, settings_page};
+use kit::tokens::width;
 
-use ui::page::{Tone, button, card, empty_section, item, layout, muted, path, state, tag};
-use ui::{self, Icon, space, theme};
+use super::notice_failure;
+use crate::repos::workspace_then;
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|cx| Page {
-        busy: false,
-        _workspace: Workspace::observe(cx, |_, cx| cx.notify()),
-        _settings: cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
+    cx.new(|cx| {
+        Workspace::observe(cx, |_, cx| cx.notify()).detach();
+        cx.observe(&Settings::global(cx), |_, _, cx| cx.notify())
+            .detach();
+        Page {
+            naming: None,
+            deleting: None,
+        }
     })
     .into()
 }
 
 struct Page {
-    busy: bool,
-    _workspace: Subscription,
-    _settings: Subscription,
+    /// The name being written, of the workspace with this id or of a new one.
+    naming: Option<(Option<String>, Entity<FieldState>)>,
+    /// The workspace that waits for a yes.
+    deleting: Option<String>,
+}
+
+fn edit(scope: &Scope, edit: WorkspaceEdit, cx: &App) {
+    workspace_then(scope, edit, cx, |_, _| {}).detach();
+}
+
+fn trust(scope: &Scope, workspace: String, edit: TrustEdit, cx: &mut App) {
+    let target = TrustTarget::Workspace(workspace);
+    let done = scope.edit_sharing(cx, SharingEdit::Trust { target, edit });
+    notice_failure(done, cx);
+}
+
+fn count(n: usize) -> String {
+    match n {
+        0 => "No folders".into(),
+        1 => "1 folder".into(),
+        n => format!("{n} folders"),
+    }
 }
 
 impl Page {
-    fn edit_trust(&mut self, workspace_id: String, edit: TrustEdit, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        let scope = Workspace::get(cx).scope().clone();
-        let done = scope.edit_sharing(
-            cx,
-            SharingEdit::Trust {
-                target: TrustTarget::Workspace(workspace_id),
-                edit,
-            },
-        );
-        self.busy = true;
-        cx.notify();
-        kernel::spawn_entity(cx, async move |this, cx| {
-            let result = done.await;
-            _ = this.update(cx, |this, cx| {
-                this.busy = false;
-                if let Err(e) = result {
-                    kernel::activity::say(e.to_string(), true, cx);
-                }
-                cx.notify();
-            });
+    fn name(&mut self, of: Option<&Saved>, window: &mut Window, cx: &mut Context<Self>) {
+        let name = of.map(|w| w.name.clone()).unwrap_or_default();
+        let field = cx.new(|cx| {
+            FieldState::new(window, cx)
+                .placeholder("Name")
+                .default_value(name)
+        });
+        cx.subscribe(&field, |page, _, e: &FieldEvent, cx| {
+            if matches!(e, FieldEvent::PressEnter { .. }) {
+                page.save_name(cx);
+            }
         })
         .detach();
+        field.update(cx, |f, cx| f.focus(window, cx));
+        self.naming = Some((of.map(|w| w.id.clone()), field));
+        cx.notify();
+    }
+
+    fn save_name(&mut self, cx: &mut Context<Self>) {
+        let Some((from, field)) = self.naming.take() else {
+            return;
+        };
+        let name = field.read(cx).value().trim().to_string();
+        if !name.is_empty() {
+            let scope = Workspace::get(cx).scope().clone();
+            edit(&scope, WorkspaceEdit::Save { name, from }, cx);
+        }
+        cx.notify();
+    }
+
+    fn name_row(&self, field_: &Entity<FieldState>, cx: &Context<Self>) -> impl IntoElement {
+        let new = self.naming.as_ref().is_some_and(|n| n.0.is_none());
+        let name = if new { "New workspace" } else { "New name" };
+        setting("settings.workspace.naming", name)
+            .control(div().w(width::letters(30)).child(field(
+                "settings.workspace.name",
+                field_,
+                "Name",
+            )))
+            .control(
+                button("cancel", "Cancel")
+                    .quiet()
+                    .on_click(cx.listener(|page, _, _, cx| {
+                        page.naming = None;
+                        cx.notify();
+                    })),
+            )
+            .control(
+                button("save", if new { "Create" } else { "Rename" })
+                    .main()
+                    .on_click(cx.listener(|page, _, _, cx| page.save_name(cx))),
+            )
+    }
+
+    fn all(&self, all: &[Saved], scope: &Scope, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let now = scope.id().workspace.clone();
+        let rows = all.iter().enumerate().map(|(n, w)| {
+            let (open, gone, named) = (w.id.clone(), w.id.clone(), w.clone());
+            let current = w.id == now;
+            let about = match current {
+                true => format!("{} · In use", count(w.folders.len())),
+                false => count(w.folders.len()),
+            };
+            let row = setting(("settings.workspace.row", n), w.name.clone()).about(about);
+            if self.deleting.as_ref() == Some(&w.id) {
+                let scope = scope.clone();
+                return row
+                    .about("Its folders stay on the disk")
+                    .control(
+                        button("keep", "Keep it").on_click(cx.listener(|page, _, _, cx| {
+                            page.deleting = None;
+                            cx.notify();
+                        })),
+                    )
+                    .control(button("confirm", "Delete").bad().on_click(cx.listener(
+                        move |page, _, _, cx| {
+                            page.deleting = None;
+                            edit(&scope, WorkspaceEdit::Remove(gone.clone()), cx);
+                            cx.notify();
+                        },
+                    )));
+            }
+            let rename = button("rename", "Rename").quiet().on_click(cx.listener(
+                move |page, _, window, cx| {
+                    page.name(Some(&named), window, cx);
+                },
+            ));
+            let machine = scope.id().machine.clone();
+            row.control(rename).when(!current, |row| {
+                row.control(button("use", "Use").on_click(move |_, _, cx| {
+                    let (machine, workspace) = (machine.clone(), open.clone());
+                    crate::repos::switch_only(ScopeId { machine, workspace }, cx)
+                }))
+                .control(button("delete", "Delete").quiet().on_click(cx.listener(
+                    move |page, _, _, cx| {
+                        page.deleting = Some(gone.clone());
+                        cx.notify();
+                    },
+                )))
+            })
+        });
+        settings()
+            .children((self.naming.as_ref()).map(|(_, field)| self.name_row(field, cx)))
+            .children(rows.collect::<Vec<_>>())
     }
 }
 
 impl Render for Page {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let w = Workspace::get(cx);
         let scope = w.scope().clone();
-        let ws_id = scope.id().workspace.clone();
-        let ws_name = w.name(cx).unwrap_or("Workspace").to_owned();
-        let repos: Vec<_> = w
-            .repos()
-            .iter()
-            .filter(|r| r.worktree_of.is_none())
-            .cloned()
-            .collect();
-        let settings = Settings::in_scope(cx, scope.id());
-        let workspaces = settings.map_or(&[][..], |s| s.workspaces.as_slice());
-        let current_ws = workspaces.iter().find(|ws| ws.id == ws_id);
-        let folders = current_ws.map_or(&[][..], |ws| ws.folders.as_slice());
+        let id = scope.id().workspace.clone();
+        let name = w.name(cx).unwrap_or("Workspace").to_owned();
+        let saved = Settings::in_scope(cx, scope.id());
+        let all = saved.map_or_else(Vec::new, |s| s.workspaces.clone());
+        let host = match &scope.id().machine {
+            Machine::Host(host) => {
+                let line = format!("On {}", crate::remote::host_name(host, cx));
+                Some(said("settings.workspace.host", line, Tone::Dim))
+            }
+            Machine::Local => None,
+        };
 
-        let title = format!("Workspace · {ws_name}");
-        let mut page = layout(
-            "settings.workspace",
-            &title,
-            "Repositories, knowledge base, and defaults for this workspace.",
-            None,
-            cx,
-        )
-        .aria_label(title);
-        if let Machine::Host(host) = &scope.id().machine {
-            page = page.child(tag("settings.workspace.host", host.clone(), cx));
-        }
-
-        let mut repo_rows: Vec<_> = repos
-            .iter()
-            .enumerate()
-            .map(|(i, r)| {
-                let repo_path = r.path.clone();
-                let label = div()
-                    .flex()
-                    .min_w_0()
-                    .items_center()
-                    .gap(space::SM)
-                    .when(r.read_only, |d| {
-                        d.child(
-                            div()
-                                .text_color(t.muted)
-                                .child(Icon::Book.size(ui::theme::control::ICON)),
-                        )
-                    })
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(r.name.clone()),
-                    )
-                    .when(r.read_only, |d| {
-                        d.child(ui::badge("Read only", t.muted, cx))
+        let mains = w.repos().iter().filter(|r| r.worktree_of.is_none());
+        let repos: Vec<_> = (mains.enumerate())
+            .map(|(n, r)| {
+                let (path, read) = (r.path.clone(), r.path.clone());
+                let read_only = r.read_only;
+                let of = scope.clone();
+                let base = toggle("knowledge", "Knowledge base")
+                    .on(read_only)
+                    .tip("Knowledge base: agents read it, nothing writes to it")
+                    .on_change(move |read_only, _, cx| {
+                        let path = read.clone();
+                        edit(&of, WorkspaceEdit::SetReadOnly { path, read_only }, cx);
                     });
-                item(label, None, cx)
-                    .id(("settings.workspace.repo", i))
-                    .test_support()
-                    .aria_label(r.name.clone())
-                    .child(path(
-                        ("settings.workspace.repo.path", i),
-                        r.path.clone(),
-                        cx,
-                    ))
-                    .child(button(
-                        ("settings.workspace.repo.open", i),
-                        "Project settings",
-                        true,
-                        cx,
-                        move |_, _, cx| super::open_project(cx, repo_path.clone()),
-                    ))
-                    .into_any_element()
+                setting(("settings.workspace.repo", n), r.name.clone())
+                    .about(match read_only {
+                        true => format!("{} · Knowledge base, only read", r.path),
+                        false => r.path.clone(),
+                    })
+                    .control(
+                        button("open", "Settings")
+                            .quiet()
+                            .on_click(move |_, _, cx| super::open_project(cx, path.clone())),
+                    )
+                    .control(base)
             })
             .collect();
-        if repo_rows.is_empty() {
-            repo_rows.push(
-                item(muted("No repositories in this workspace.", cx), None, cx).into_any_element(),
-            );
-        }
-        let folders_about = (!folders.is_empty()).then(|| {
-            let n = folders.len();
-            format!(
-                "{n} {} watched in this workspace.",
-                if n == 1 { "folder" } else { "folders" }
-            )
-            .into()
+        let none = (repos.is_empty())
+            .then(|| said("settings.workspace.empty", "No repositories yet", Tone::Dim));
+        let add = button("settings.workspace.add", "Add a folder").on_click(|_, window, cx| {
+            super::close(cx);
+            crate::repos::open_add(window, cx);
         });
-        page = page.child(card(Some("Repositories"), folders_about, repo_rows, cx));
+        let repositories = settings()
+            .title(format!("Repositories of {name}"))
+            .about("The switch makes one a knowledge base: agents read it, nothing writes to it")
+            .action(add)
+            .children(none)
+            .children(repos);
 
-        let kb_entries = settings
-            .map(|s| knowledge::paths(s, &ws_id))
-            .unwrap_or_default();
-        let kb_rows: Vec<_> = kb_entries
-            .into_iter()
+        let removed: Vec<_> = (all.iter())
+            .flat_map(|ws| ws.excluded_repos.iter().map(move |path| (ws, path)))
             .enumerate()
-            .map(|(i, entry)| {
-                let p = entry.clone();
-                let scope = scope.clone();
-                item(path("path", entry.clone(), cx), None, cx)
-                    .id(("settings.knowledge.entry", i))
-                    .test_support()
-                    .aria_label(entry)
-                    .child(ui::badge("Read only", t.muted, cx))
-                    .child(button(
-                        "writable",
-                        "Make writable",
-                        true,
-                        cx,
-                        move |_, _, cx| {
-                            let edit = WorkspaceEdit::SetReadOnly {
-                                path: p.clone(),
-                                read_only: false,
-                            };
-                            crate::repos::workspace_then(&scope, edit, cx, |_, _| {}).detach();
-                        },
-                    ))
-                    .into_any_element()
+            .map(|(n, (ws, path))| {
+                let (of, scope) = (ws.id.clone(), scope.clone());
+                let to = path.clone();
+                let back = button("restore", "Bring back").on_click(move |_, _, cx| {
+                    let (workspace, path) = (of.clone(), to.clone());
+                    edit(&scope, WorkspaceEdit::IncludeRepo { workspace, path }, cx);
+                });
+                setting(("settings.excluded", n), path.clone())
+                    .when(all.len() > 1, |row| row.about(ws.name.clone()))
+                    .control(back)
             })
             .collect();
-        let kb_about =
-            "Agents read knowledge base repositories for context; nothing writes to them.";
-        let kb = if kb_rows.is_empty() {
-            empty_section(
-                "settings.knowledge",
-                "Knowledge base",
-                "No read-only knowledge base repositories in this workspace.",
-                Some(kb_about),
-                cx,
-            )
-            .relative()
-            .child(ui::anchor("settings.knowledge"))
-            .into_any_element()
-        } else {
-            card(Some("Knowledge base"), Some(kb_about.into()), kb_rows, cx)
-                .id("settings.knowledge")
-                .test_support()
-                .relative()
-                .child(ui::anchor("settings.knowledge"))
-                .into_any_element()
-        };
-        page = page.child(kb);
 
-        let several = workspaces.len() > 1;
-        let removed_rows: Vec<_> = workspaces
-            .iter()
-            .flat_map(|ws| {
-                ws.excluded_repos
-                    .iter()
-                    .map(move |p| (ws.name.clone(), ws.id.clone(), p.clone()))
-            })
-            .enumerate()
-            .map(|(i, (ws, id, path_))| {
-                let (w, p) = (id, path_.clone());
-                let scope = scope.clone();
-                item(path("path", path_.clone(), cx), None, cx)
-                    .id(("settings.excluded", i))
-                    .test_support()
-                    .aria_label(path_)
-                    .when(several, |r| r.child(tag("workspace", ws, cx)))
-                    .child(button("restore", "Restore", true, cx, move |_, _, cx| {
-                        let edit = WorkspaceEdit::IncludeRepo {
-                            workspace: w.clone(),
-                            path: p.clone(),
-                        };
-                        crate::repos::workspace_then(&scope, edit, cx, |_, _| {}).detach();
-                    }))
-                    .into_any_element()
-            })
-            .collect();
-        let removed_about = "Taken off the sidebar; Restore lists one again.";
-        let removed = if removed_rows.is_empty() {
-            empty_section(
-                "settings.removed",
-                "Removed repositories",
-                "None.",
-                Some(removed_about),
-                cx,
-            )
-            .into_any_element()
-        } else {
-            card(
-                Some("Removed repositories"),
-                Some(removed_about.into()),
-                removed_rows,
-                cx,
-            )
-            .id("settings.removed")
-            .test_support()
-            .into_any_element()
-        };
-        page = page.child(removed);
-
-        let council: Council = settings
+        let council: Council = saved
             .and_then(|s| s.block(marks::BLOCK))
             .unwrap_or_default();
-        let mark = council.workspace_mark(&ws_id, &ws_name);
-        let trusted = mark.is_some();
-        let trust_id = ws_id.clone();
-        let mut default_rows = vec![
-            item(
-                "Council trust",
-                Some(
-                    "Trusted workspaces run councils unsandboxed across their repositories.".into(),
-                ),
-                cx,
-            )
-            .child(if trusted {
-                state("trusted", Tone::Good, cx)
-            } else {
-                state("not trusted", Tone::Muted, cx)
-            })
-            .child(button(
-                "settings.workspace.trust",
-                if trusted { "Stop trusting" } else { "Trust" },
-                !self.busy,
-                cx,
-                move |this, _, cx| {
-                    this.edit_trust(trust_id.clone(), TrustEdit::Trusted(!trusted), cx);
-                },
-            ))
-            .into_any_element(),
-        ];
-        if let Some(mark) = mark {
-            let forks = mark.forks;
-            let forks_id = ws_id.clone();
-            default_rows.push(
-                item("Include forks in trusted councils", None, cx)
-                    .child(ui::page::toggle_when(
-                        "settings.workspace.forks",
-                        forks,
-                        !self.busy,
-                        "Include forks",
-                        window,
-                        cx,
-                        move |this, _, cx| {
-                            this.edit_trust(forks_id.clone(), TrustEdit::Forks(!forks), cx);
-                        },
-                    ))
-                    .into_any_element(),
-            );
-        }
-        let preset = Settings::in_scope(cx, scope.id())
-            .map(Preset::read)
-            .unwrap_or_default();
-        let provider_summary = if preset.provider.is_empty() {
-            "Default provider".to_owned()
-        } else {
-            let model = preset
-                .providers
-                .get(&preset.provider)
-                .and_then(|c| c.model.as_deref())
-                .unwrap_or("provider default");
-            format!("{} · {model}", preset.provider)
+        let mark = council.workspace_mark(&id, &name);
+        let forks = mark.map(|mark| {
+            let (of, scope) = (id.clone(), scope.clone());
+            let forks = toggle("settings.workspace.forks", "Include forks")
+                .on(mark.forks)
+                .on_change(move |on, _, cx| trust(&scope, of.clone(), TrustEdit::Forks(on), cx));
+            setting("settings.workspace.forks.row", "Include forks")
+                .about("Merge requests from forks too")
+                .control(forks)
+        });
+        let trusted = {
+            let scope = scope.clone();
+            toggle("settings.workspace.trust", "Council trust")
+                .on(mark.is_some())
+                .on_change(move |on, _, cx| trust(&scope, id.clone(), TrustEdit::Trusted(on), cx))
         };
-        default_rows.push(
-            item("Session chat defaults", Some(provider_summary.into()), cx)
-                .child(button(
-                    "settings.workspace.chatDefaults",
-                    "Edit in Chat",
-                    true,
-                    cx,
-                    |_, _, cx| super::switch_page(cx, "chat"),
-                ))
-                .into_any_element(),
-        );
-        page.child(
-            card(Some("Session defaults"), None, default_rows, cx)
-                .id("settings.workspace.defaults")
-                .test_support(),
-        )
+        let councils = settings()
+            .title("Councils")
+            .child(
+                setting("settings.workspace.trust.row", format!("Trust {name}"))
+                    .about("Councils over its repositories work without a sandbox")
+                    .control(trusted),
+            )
+            .children(forks);
+
+        let new = button("settings.workspace.new", "New workspace")
+            .disabled(self.naming.is_some())
+            .on_click(cx.listener(|page, _, window, cx| page.name(None, window, cx)));
+        settings_page("settings.workspace", "Workspaces", [new])
+            .children(host)
+            .child(self.all(&all, &scope, cx))
+            .child(
+                div()
+                    .relative()
+                    .child(repositories)
+                    .child(ui::anchor("settings.knowledge")),
+            )
+            .when(!removed.is_empty(), |page| {
+                page.child(settings().title("Taken off the list").children(removed))
+            })
+            .child(councils)
     }
 }

@@ -85,7 +85,7 @@ pub struct Provider {
     pub api_host: &'static str,
     /// Env vars whose URL overrides `api_host` for reachability probes.
     pub api_url_env: &'static [&'static str],
-    /// Optional tour anchor placed on this provider's row in Settings > Agents.
+    /// Optional tour anchor placed on this provider's row in Settings › Installed agents.
     pub name_anchor: Option<&'static str>,
     /// Untrusted Council sandboxes deny the shared temp root rather than per-peer dirs.
     pub shared_sandbox_tmp: bool,

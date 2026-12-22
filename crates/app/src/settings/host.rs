@@ -11,8 +11,8 @@ use kernel::workspace::Workspace;
 
 use super::screen::Screen;
 use super::{
-    Close, GlobalOpener, Open, OpenTarget, OpenWindows, RepoTarget, current_repo_target,
-    set_active_pages, set_repo_target,
+    Close, GlobalOpener, Open, OpenTarget, RepoTarget, current_repo_target, set_active_pages,
+    set_repo_target,
 };
 
 /// Holds the screen while it is open; it takes no room.
@@ -126,7 +126,6 @@ impl Host {
             },
         );
         self.screen = Some((screen, closed));
-        cx.default_global::<OpenWindows>().0.insert(self.window);
         cx.notify();
     }
 
@@ -140,7 +139,7 @@ impl Host {
                 .filter(|(p, _)| {
                     matches!(
                         p.id,
-                        "accounts" | "git" | "chat" | "agents" | "env" | "files" | "sharing"
+                        "accounts" | "chat" | "agents" | "env" | "files" | "sharing"
                     )
                 })
                 .map(|(p, view)| (p.id, view.clone()))
@@ -165,7 +164,6 @@ impl Host {
             set_active_pages(HashSet::new(), cx);
             set_repo_target(RepoTarget::Closed, cx);
             self.save_open(cx);
-            cx.default_global::<OpenWindows>().0.remove(&self.window);
             cx.notify();
         }
     }

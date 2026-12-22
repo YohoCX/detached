@@ -1,78 +1,82 @@
-//! The Project settings page: one unified page per project, embedding existing views as sections
-//! with a small "Changed" badge on sections that differ from defaults.
+//! A repository's page: where it is, what fetches and trusts it, whose accounts it uses; the
+//! longer lists open under their rows.
 
 use std::collections::HashSet;
 use std::time::Duration;
 
 use detached_core::council::marks::{self, Council};
-use detached_core::git::files::TreeSettings;
-use detached_core::processes::Entry as ProcessEntry;
+use detached_core::git::pull::auto_fetches;
 use detached_core::secrets::Profiles;
 use detached_core::skills::{self as core_skills, Skills, Source as SkillSource};
 use detached_core::store::Scope as StoreScope;
+use detached_core::types::Account;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, AnyView, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder,
+    AnyView, Context, EntityId, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder,
 };
-use kernel::calls::{Machine, ScopeId, WorkspaceEdit, WorktreeRecipe};
+use kernel::calls::{Machine, Scope, SettingsEdit, SettingsPage, WorkspaceEdit, WorktreeRecipe};
 use kernel::doc::Doc;
 use kernel::repo::Repo;
 use kernel::resource::{self, Interest, On, Policy};
 use kernel::settings::Settings;
 use kernel::sharing::{Sharing, SharingEdit, TrustEdit, TrustTarget};
 use kernel::workspace::Workspace;
+use kit::Tone;
+use kit::basis::Icon;
+use kit::controls::{button, icon_button, select, tag, toggle};
+use kit::patterns::{Setting, empty, said, setting, settings, settings_page};
+use kit::tokens::space;
 
-use ui::key_hints::HintClick;
-use ui::page::{Tone, button, card, heading, item, layout, muted, path, state, tag};
-use ui::{self, Icon, space, text, theme};
+use super::notice_failure;
+use crate::repos::workspace_then;
 
+/// The parts of the page that are views of their own.
 pub(super) struct Embedded {
-    pub(super) repository: Option<AnyView>,
     pub(super) worktrees: Option<AnyView>,
     pub(super) env: AnyView,
-    pub(super) files: Option<AnyView>,
     pub(super) skills: Option<AnyView>,
     pub(super) sharing: Option<AnyView>,
 }
 
 pub(super) struct Page {
-    target: Option<(ScopeId, String)>,
+    target: Option<(Scope, String)>,
     embedded: Embedded,
-    focus_section: Option<&'static str>,
-    collapsed: HashSet<&'static str>,
-    busy: bool,
+    /// The part a link led to, first on the page.
+    first: Option<&'static str>,
+    open: HashSet<&'static str>,
+    removing: bool,
+    data: Option<SettingsPage>,
+    _load: Task<()>,
     sharing: Option<Interest<Sharing>>,
     recipe: Option<Interest<Option<WorktreeRecipe>>>,
-    env_layers: Option<Interest<[Profiles; 2]>>,
-    processes: Option<Interest<Vec<ProcessEntry>>>,
+    env: Option<Interest<[Profiles; 2]>>,
     skills: Option<Interest<Skills>>,
-    _workspace: Subscription,
-    _settings: Subscription,
 }
 
 impl Page {
     pub(super) fn new(embedded: Embedded, cx: &mut Context<Self>) -> Self {
+        super::observe_repo(cx, |page: &mut Page, cx| page.follow(cx)).detach();
+        cx.observe(&Settings::global(cx), |page, _, cx| page.reload(cx))
+            .detach();
         let mut page = Self {
             target: None,
             embedded,
-            focus_section: None,
-            collapsed: HashSet::new(),
-            busy: false,
+            first: None,
+            open: HashSet::new(),
+            removing: false,
+            data: None,
+            _load: Task::ready(()),
             sharing: None,
             recipe: None,
-            env_layers: None,
-            processes: None,
+            env: None,
             skills: None,
-            _workspace: super::observe_repo(cx, |this: &mut Page, cx| this.follow(cx)),
-            _settings: cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
         };
         page.follow(cx);
         page
     }
 
-    pub(super) fn env_entity_id(&self) -> gpui_kit::EntityId {
+    pub(super) fn env_entity_id(&self) -> EntityId {
         self.embedded.env.entity_id()
     }
 
@@ -81,496 +85,436 @@ impl Page {
         section: Option<&'static str>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(sec) = section {
-            self.collapsed.remove(sec);
-        }
-        self.focus_section = section;
+        self.first = section;
+        self.open.extend(section);
         self.follow(cx);
-        cx.notify();
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let w = Workspace::get(cx);
-        let scope = w.scope().clone();
-        let target = super::target_repo(cx).map(|repo| (scope.id().clone(), repo));
-        if self.target != target {
-            self.sharing = target
-                .as_ref()
-                .map(|(_, repo)| Interest::view(kernel::sharing::get(cx, scope.clone(), repo), cx));
-            self.recipe = target.as_ref().map(|(_, repo)| {
-                let repo = repo.clone();
-                let res = resource::named(
-                    cx,
-                    scope.clone(),
-                    format!("worktree recipe:{repo}"),
-                    Policy {
-                        fresh_for: Some(Duration::ZERO),
-                        poll: None,
-                    },
-                    vec![On::Status(repo.clone())],
-                    move |scope, cx| scope.worktree_recipe(cx, repo.clone()),
-                );
-                Interest::view(res, cx)
-            });
-            self.env_layers = target.as_ref().map(|(_, repo)| {
-                Interest::view(kernel::secrets::overrides_in(cx, scope.clone(), repo), cx)
-            });
-            self.processes = target.as_ref().map(|(_, repo)| {
-                Interest::view(kernel::proc::definitions_in(cx, scope.clone(), repo), cx)
-            });
-            self.skills = target.as_ref().map(|(_, repo)| {
-                Interest::view(
-                    kernel::skills::get(cx, scope.clone(), Some(repo.clone())),
-                    cx,
-                )
-            });
-            self.target = target;
-        }
-        cx.notify();
-    }
-
-    fn toggle_trust(&mut self, repo: String, trusted: bool, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
         let scope = Workspace::get(cx).scope().clone();
-        let done = scope.edit_sharing(
-            cx,
-            SharingEdit::Trust {
-                target: TrustTarget::Repo(repo),
-                edit: TrustEdit::Trusted(!trusted),
-            },
-        );
-        self.busy = true;
+        let repo = super::target_repo(cx);
+        let same = |(s, r): &(Scope, String)| s.id() == scope.id() && Some(r) == repo.as_ref();
+        if !self.target.as_ref().is_some_and(same) || repo.is_none() {
+            self.target = repo.map(|repo| (scope, repo));
+            self.watch(cx);
+            self.data = None;
+            self.removing = false;
+            self.reload(cx);
+        }
         cx.notify();
-        kernel::spawn_entity(cx, async move |this, cx| {
-            let result = done.await;
-            _ = this.update(cx, |this, cx| {
-                this.busy = false;
-                if let Err(e) = result {
-                    kernel::activity::say(e.to_string(), true, cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
-    fn section_block(
-        &self,
-        id: &'static str,
-        title: &'static str,
-        changed: bool,
-        body: AnyElement,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let t = theme(cx);
-        let collapsed = self.collapsed.contains(id);
-        let header = ui::pressable(SharedString::from(format!("project.section.{id}.toggle")))
-            .test_support()
-            .role(Role::Button)
-            .aria_label(title)
-            .aria_expanded(!collapsed)
-            .flex()
-            .items_center()
-            .gap(space::SM)
-            .py(space::XS)
-            .on_hint_click(cx.listener(move |this, _, _, cx| {
-                if !this.collapsed.remove(id) {
-                    this.collapsed.insert(id);
-                }
-                cx.notify();
-            }))
-            .child(ui::tree::chevron(!collapsed))
-            .child(heading(title, cx))
-            .when(changed, |d| {
-                d.child(
-                    ui::badge("Changed", t.accent, cx)
-                        .id(SharedString::from(format!("project.changed.{id}")))
-                        .test_support()
-                        .aria_label("Changed"),
-                )
-            })
-            .when(id == "overview", |d| {
-                d.relative().child(ui::anchor("project.overview"))
-            });
-        div()
-            .id(SharedString::from(format!("project.section.{id}")))
-            .test_support()
-            .flex()
-            .flex_col()
-            .gap(space::SM)
-            .pt(space::MD)
-            .border_t_1()
-            .border_color(t.line)
-            .child(header)
-            .when(!collapsed, |d| d.child(body))
-            .into_any_element()
-    }
-
-    fn overview_body(&self, scope: &ScopeId, repo: &str, cx: &Context<Self>) -> (AnyElement, bool) {
-        let t = theme(cx);
-        let w = Workspace::get(cx);
-        let read_only = w.is_read_only_in(scope, repo);
-        let remotes = self
-            .sharing
-            .as_ref()
-            .and_then(|s| s.read(cx).value.as_ref())
-            .map(|v| v.remotes.clone())
-            .unwrap_or_default();
-        let remotes_text = if remotes.is_empty() {
-            "None".to_owned()
-        } else {
-            remotes.join(", ")
+    fn watch(&mut self, cx: &mut Context<Self>) {
+        let Some((scope, repo)) = self.target.clone() else {
+            (self.sharing, self.recipe, self.env, self.skills) = (None, None, None, None);
+            return;
         };
+        let of = repo.clone();
+        let recipe = resource::named(
+            cx,
+            scope.clone(),
+            format!("worktree recipe:{repo}"),
+            Policy {
+                fresh_for: Some(Duration::ZERO),
+                poll: None,
+            },
+            vec![On::Status(repo.clone())],
+            move |scope, cx| scope.worktree_recipe(cx, of.clone()),
+        );
+        self.recipe = Some(Interest::view(recipe, cx));
+        let sharing = kernel::sharing::get(cx, scope.clone(), &repo);
+        self.sharing = Some(Interest::view(sharing, cx));
+        let env = kernel::secrets::overrides_in(cx, scope.clone(), &repo);
+        self.env = Some(Interest::view(env, cx));
+        let skills = kernel::skills::get(cx, scope, Some(repo));
+        self.skills = Some(Interest::view(skills, cx));
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        let Some((scope, repo)) = &self.target else {
+            return;
+        };
+        let read = scope.read_settings(cx, Some(repo.clone()));
+        self._load = kernel::spawn_entity(cx, async move |this, cx| {
+            let read = read.await;
+            _ = this.update(cx, |page, cx| {
+                match read {
+                    Ok(data) => {
+                        let fault = data.accounts_error.as_ref().or(data.repo_error.as_ref());
+                        if let Some(e) = fault {
+                            kernel::activity::say(e.clone(), true, cx);
+                        }
+                        page.data = Some(data);
+                    }
+                    Err(e) => kernel::activity::say(e.to_string(), true, cx),
+                }
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
+    fn overview(&self, scope: &Scope, repo: &str, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let read_only = Workspace::get(cx).is_read_only_in(scope.id(), repo);
+        let saved = Settings::in_scope(cx, scope.id());
+        let remotes = (self.sharing.as_ref())
+            .and_then(|s| Some(s.read(cx).value.as_ref()?.remotes.join(", ")))
+            .filter(|remotes| !remotes.is_empty());
         let branch = Repo::get(cx, repo)
             .and_then(|r| r.status())
             .and_then(|s| s.branch.clone());
-        let council: Council = Settings::in_scope(cx, scope)
+        let council: Council = saved
             .and_then(|s| s.block(marks::BLOCK))
             .unwrap_or_default();
-        let trusted = council.repos.iter().any(|m| m.name == repo);
+        let mark = council.repos.iter().find(|m| m.name == repo);
 
-        let path_row = item(
-            "Path",
-            branch.map(|b| SharedString::from(format!("Branch {b}"))),
-            cx,
-        )
-        .child(path("project.overview.path", repo.to_owned(), cx));
-
-        let remote_row = item("Remotes", None, cx).child(
-            div()
-                .id("project.overview.remotes")
-                .test_support()
-                .aria_label(remotes_text.clone())
-                .font_family(theme::mono(cx))
-                .text_size(text::small())
-                .text_color(t.muted)
-                .child(remotes_text),
-        );
-
-        let kb_label = div()
-            .flex()
-            .items_center()
-            .gap(space::SM)
-            .when(read_only, |d| {
-                d.child(
-                    div()
-                        .text_color(t.muted)
-                        .child(Icon::Book.size(ui::theme::control::ICON)),
-                )
+        let place = setting("project.overview.place", "On the disk")
+            .says("project.overview.path", repo.to_owned());
+        let place = (branch.into_iter().chain(remotes)).fold(place, |row, w| row.control(tag(w)));
+        let of = (scope.clone(), repo.to_owned());
+        let fetch = toggle("project.fetch", "Fetch in the background")
+            .on(saved.is_some_and(|s| auto_fetches(s, repo)))
+            .on_change(move |on, _, cx| {
+                let edit = SettingsEdit::AutoFetch {
+                    repo: of.1.clone(),
+                    on,
+                };
+                notice_failure(of.0.edit_settings(cx, edit), cx);
+            });
+        let of = (scope.clone(), repo.to_owned());
+        let base = toggle("settings.repo.knowledge", "Knowledge base")
+            .on(read_only)
+            .on_change(move |read_only, _, cx| {
+                let path = of.1.clone();
+                let edit = WorkspaceEdit::SetReadOnly { path, read_only };
+                workspace_then(&of.0, edit, cx, |_, _| {}).detach();
+            });
+        let trust = |id: &'static str, name, on, edit: fn(bool) -> TrustEdit| {
+            let of = (scope.clone(), repo.to_owned());
+            toggle(id, name).on(on).on_change(move |on, _, cx| {
+                let edit = SharingEdit::Trust {
+                    target: TrustTarget::Repo(of.1.clone()),
+                    edit: edit(on),
+                };
+                notice_failure(of.0.edit_sharing(cx, edit), cx);
             })
-            .child("Knowledge base")
-            .when(read_only, |d| d.child(ui::badge("Read only", t.muted, cx)));
-        let kb_about = if read_only {
-            "Read-only knowledge base: agents can read it; Detached and agents never write to it."
-        } else {
-            "Writable repository: mark as knowledge base to keep it read-only for agents."
         };
-        let kb_path = repo.to_owned();
-        let kb_scope = w.scope().clone();
-        let kb_row = item(kb_label, Some(kb_about.into()), cx)
-            .id("settings.knowledge.current")
-            .test_support()
-            .child(button(
-                "settings.repo.knowledge",
-                if read_only {
-                    "Make writable"
-                } else {
-                    "Use as knowledge base"
-                },
-                true,
-                cx,
-                move |_, _, cx| {
-                    let edit = WorkspaceEdit::SetReadOnly {
-                        path: kb_path.clone(),
-                        read_only: !read_only,
-                    };
-                    crate::repos::workspace_then(&kb_scope, edit, cx, |_, _| {}).detach();
-                },
-            ));
-
-        let trust_repo = repo.to_owned();
-        let trust_row = item(
-            "Council trust",
-            Some("Trusted repositories run councils unsandboxed.".into()),
-            cx,
-        )
-        .child(if trusted {
-            state("trusted", Tone::Good, cx)
-        } else {
-            state("not trusted", Tone::Muted, cx)
-        })
-        .child(button(
+        let trusted = trust(
             "project.overview.trust",
-            if trusted { "Stop trusting" } else { "Trust" },
-            !self.busy,
-            cx,
-            move |this, _, cx| this.toggle_trust(trust_repo.clone(), trusted, cx),
-        ));
-
-        let changed = read_only || trusted;
-        let el = card(
-            None,
-            None,
-            [
-                path_row.into_any_element(),
-                remote_row.into_any_element(),
-                kb_row.into_any_element(),
-                trust_row.into_any_element(),
-            ],
-            cx,
-        )
-        .id("project.overview")
-        .test_support()
-        .into_any_element();
-        (el, changed)
+            "Council trust",
+            mark.is_some(),
+            TrustEdit::Trusted,
+        );
+        let forks = mark.map(|mark| {
+            let forks = trust(
+                "project.overview.forks",
+                "Include forks",
+                mark.forks,
+                TrustEdit::Forks,
+            );
+            setting("project.overview.forks.row", "Include forks")
+                .about("Merge requests from forks too")
+                .control(forks)
+        });
+        let rows = settings()
+            .child(place)
+            .child(
+                setting("project.fetch.row", "Fetch in the background")
+                    .about("Its branches and merge requests stay fresh by themselves")
+                    .control(fetch),
+            )
+            .child(
+                setting("settings.knowledge.current", "Knowledge base")
+                    .about("Agents read it, nothing writes to it")
+                    .control(base),
+            )
+            .child(
+                setting("project.overview.trust.row", "Council trust")
+                    .about("Councils here work without a sandbox")
+                    .control(trusted),
+            )
+            .children(forks);
+        div()
+            .id("project.overview")
+            .test_support()
+            .relative()
+            .child(rows)
+            .child(ui::anchor("project.overview"))
     }
 
-    fn processes_body(&self, repo: &str, cx: &Context<Self>) -> (AnyElement, bool) {
-        let entries = self
-            .processes
-            .as_ref()
-            .and_then(|p| p.read(cx).value.as_ref())
-            .cloned()
-            .unwrap_or_default();
-        let changed = !entries.is_empty();
-        let mut rows: Vec<AnyElement> = entries
-            .iter()
-            .enumerate()
-            .map(|(i, e)| {
-                let scope_tag = format!("{:?}", e.item.scope).to_lowercase();
-                let detail = match &e.def {
-                    Ok(def) => def.command.clone(),
-                    Err(why) => why.clone(),
+    /// Whose accounts git and the merge requests use.
+    fn accounts(&self, scope: &Scope, repo: &str) -> impl IntoElement + use<> {
+        let data = self.data.as_ref();
+        let accounts = data.map_or(&[][..], |d| &d.accounts);
+        let pick = |id: (&'static str, usize),
+                    host: &str,
+                    first: String,
+                    fits: Vec<&Account>,
+                    chosen: Option<&String>,
+                    edit: fn(String, String, Option<String>) -> SettingsEdit| {
+            let ids: Vec<_> = fits.iter().map(|a| a.id.clone()).collect();
+            let at = chosen.and_then(|c| ids.iter().position(|id| id == c));
+            let names = std::iter::once(first).chain(fits.iter().map(|a| named(a)));
+            let of = (scope.clone(), repo.to_owned(), host.to_owned());
+            select(id, "Account", names.collect::<Vec<_>>())
+                .picked(at.map_or(0, |n| n + 1))
+                .on_pick(move |n, _, cx| {
+                    let account = n.checked_sub(1).map(|n| ids[n].clone());
+                    let edit = edit(of.1.clone(), of.2.clone(), account);
+                    notice_failure(of.0.edit_settings(cx, edit), cx);
+                })
+        };
+        let hosts = data.map_or(&[][..], |d| &d.hosts);
+        let git: Vec<_> = (hosts.iter().enumerate())
+            .map(|(n, h)| {
+                let fits = accounts.iter().filter(|a| a.base_url.contains(&h.host));
+                let first = match h.ambiguous {
+                    true => "Choose an account",
+                    false => "Automatic",
                 };
-                let label = div()
-                    .flex()
-                    .min_w_0()
-                    .items_center()
-                    .gap(space::SM)
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(e.name.clone()),
-                    )
-                    .child(tag(("project.proc.scope", i), scope_tag, cx));
-                item(label, Some(detail.into()), cx)
-                    .id(("project.proc", i))
-                    .test_support()
-                    .aria_label(e.name.clone())
-                    .into_any_element()
+                let set = |repo, _, account| SettingsEdit::RepoAccount { repo, account };
+                let id = ("settings.account", n);
+                let chosen = h.account_id.as_ref();
+                let select = pick(id, &h.host, first.into(), fits.collect(), chosen, set);
+                setting(("settings.host", n), format!("Git over https, {}", h.host))
+                    .about(h.remotes.join(", "))
+                    .control(select)
             })
             .collect();
-        let prompt = if rows.is_empty() {
-            "No defined processes for this repository."
-        } else {
-            "Manage definitions and logs in the Processes tab."
-        };
-        let open_repo = repo.to_owned();
-        rows.push(
-            item(muted(prompt, cx), None, cx)
-                .child(button(
-                    "project.processes.open",
-                    "Open Processes…",
-                    true,
-                    cx,
-                    move |_, window, cx| {
-                        super::close(cx);
-                        crate::dock::open_doc(
-                            Doc::Process {
-                                repo: open_repo.clone(),
-                            },
-                            true,
-                            window,
-                            cx,
-                        );
-                    },
-                ))
-                .into_any_element(),
-        );
-        (
-            card(None, None, rows, cx)
-                .id("project.processes")
-                .test_support()
-                .into_any_element(),
-            changed,
+        let forge = data.and_then(|d| Some((d, d.forge.as_ref().filter(|f| !f.hosts.is_empty())?)));
+        let mut mrs: Vec<Setting> = vec![];
+        if let Some((data, forge)) = forge {
+            let found = (forge.mr_remote.as_ref())
+                .map_or("Choose a remote".into(), |r| format!("Automatic ({r})"));
+            let remotes: Vec<_> = (forge.hosts.iter())
+                .flat_map(|h| h.remotes.clone())
+                .collect();
+            let chosen = data.settings.mr_remotes.get(repo);
+            let at = chosen.and_then(|c| remotes.iter().position(|r| r == c));
+            let names = std::iter::once(found).chain(remotes.clone());
+            let of = (scope.clone(), repo.to_owned());
+            let remote = select("settings.mrRemote", "Remote", names.collect::<Vec<_>>())
+                .picked(at.map_or(0, |n| n + 1))
+                .on_pick(move |n, _, cx| {
+                    let edit = SettingsEdit::MrRemote {
+                        repo: of.1.clone(),
+                        remote: n.checked_sub(1).map(|n| remotes[n].clone()),
+                    };
+                    notice_failure(of.0.edit_settings(cx, edit), cx);
+                });
+            mrs.push(
+                setting("settings.mrRemote.row", "Merge requests from")
+                    .about("The remote they are read from")
+                    .control(remote),
+            );
+            let own = data.settings.forge_accounts.get(repo);
+            mrs.extend(forge.hosts.iter().enumerate().map(|(n, h)| {
+                let auto = accounts
+                    .iter()
+                    .find(|a| h.account_id.as_ref() == Some(&a.id));
+                let first = match auto {
+                    _ if h.ambiguous => "Choose an account".into(),
+                    Some(a) => format!("Automatic ({})", named(a)),
+                    None => "No account fits".into(),
+                };
+                let set = |repo, host, account| SettingsEdit::ForgeAccount {
+                    repo,
+                    host,
+                    account,
+                };
+                let id = ("settings.forgeAccount", n);
+                let chosen = own.and_then(|c| c.get(&h.host));
+                let select = pick(id, &h.host, first, accounts.iter().collect(), chosen, set);
+                setting(("settings.forge", n), format!("Merge requests, {}", h.host))
+                    .about("Read and answered as this account")
+                    .control(select)
+            }));
+        }
+        let none = data.is_some() && git.is_empty() && mrs.is_empty();
+        let none = none.then(|| {
+            said(
+                "settings.repo.none",
+                "Git uses its own keys here, and no remote is on GitLab or GitHub",
+                Tone::Dim,
+            )
+        });
+        let group = settings()
+            .title("Accounts")
+            .children(none)
+            .children(git)
+            .children(mrs);
+        div().id("settings.repo").test_support().child(group)
+    }
+
+    /// A row whose list opens under it.
+    fn part(
+        &self,
+        id: &'static str,
+        name: &'static str,
+        about: &'static str,
+        own: bool,
+        view: Option<AnyView>,
+        cx: &Context<Self>,
+    ) -> Option<Setting> {
+        let view = view?;
+        let open = self.open.contains(id);
+        let show = icon_button(
+            SharedString::from(format!("project.section.{id}.toggle")),
+            if open { Icon::Down } else { Icon::Chevron },
+            name,
         )
+        .on_click(cx.listener(move |page, _, _, cx| {
+            if !page.open.remove(id) {
+                page.open.insert(id);
+            }
+            cx.notify();
+        }));
+        let own = own.then(|| {
+            div()
+                .id(SharedString::from(format!("project.changed.{id}")))
+                .test_support()
+                .aria_label("Set here")
+                .child(tag("Set here"))
+        });
+        let row = setting(SharedString::from(format!("project.section.{id}")), name)
+            .about(about)
+            .when_some(own, Setting::control)
+            .control(show);
+        Some(row.when(open, |row| row.under(div().py(space::SM).child(view))))
+    }
+
+    fn parts(&self, scope: &Scope, repo: &str, cx: &Context<Self>) -> Vec<Setting> {
+        let recipe = (self.recipe.as_ref()).and_then(|r| r.read(cx).value.as_ref());
+        let env = (self.env.as_ref()).and_then(|l| l.read(cx).value.as_ref());
+        let sharing = (self.sharing.as_ref()).and_then(|s| s.read(cx).value.as_ref());
+        let skills = (self.skills.as_ref()).and_then(|s| s.read(cx).value.as_ref());
+        let saved = Settings::in_scope(cx, scope.id());
+        let council: Council = saved
+            .and_then(|s| s.block(marks::BLOCK))
+            .unwrap_or_default();
+        let config: core_skills::Config = saved
+            .and_then(|s| s.block(core_skills::BLOCK))
+            .unwrap_or_default();
+        let shares = sharing.is_some_and(|v| {
+            !v.items.is_empty() || v.defaults.values().any(|s| *s == StoreScope::Shared)
+        });
+        let of_its_own = |s: &SkillSource| {
+            use SkillSource::*;
+            matches!(s, Local | Shared | Project)
+        };
+        let teaches = skills.is_some_and(|s| s.all.iter().any(|s| of_its_own(&s.source)));
+        let mut parts = vec![
+            self.part(
+                "env",
+                "Environments",
+                "The variables and secrets its missions and terminals get",
+                env.is_some_and(|layers| layers.iter().any(|l| !l.is_empty())),
+                Some(self.embedded.env.clone()),
+                cx,
+            ),
+            self.part(
+                "worktrees",
+                "New worktrees",
+                "What a new worktree is given: copied files, an install, a clean up",
+                recipe.is_some_and(Option::is_some),
+                self.embedded.worktrees.clone(),
+                cx,
+            ),
+            self.part(
+                "skills",
+                "Skills",
+                "What its agents know how to do",
+                !config.agents || teaches,
+                self.embedded.skills.clone(),
+                cx,
+            ),
+            self.part(
+                "sharing",
+                "Sharing",
+                "What is kept in the repository for the team, and what only here",
+                shares || council.branches.iter().any(|b| b.repo == repo),
+                self.embedded.sharing.clone(),
+                cx,
+            ),
+        ];
+        let first = ["env", "worktrees", "skills", "sharing"]
+            .iter()
+            .position(|id| Some(*id) == self.first);
+        if let Some(n) = first {
+            parts[..=n].rotate_right(1);
+        }
+        parts.into_iter().flatten().collect()
+    }
+}
+
+fn named(a: &Account) -> String {
+    match a.label.is_empty() {
+        true => a.username.clone(),
+        false => a.label.clone(),
     }
 }
 
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some((scope, repo)) = self.target.clone() else {
-            return layout(
-                "settings.project",
-                "Repository Settings…",
-                "Select a project from the sidebar to configure it.",
-                None,
-                cx,
-            )
-            .child(
+            return settings_page("settings.project", "Repository", []).child(
                 div()
                     .relative()
-                    .child(muted("No project selected.", cx))
+                    .child(empty("Choose a repository in the menu"))
                     .child(ui::anchor("project.overview")),
             );
         };
-        let w = Workspace::get(cx);
-        let name = w.name_of_in(&scope, &repo).to_owned();
-        let settings = Settings::in_scope(cx, &scope);
-
-        let (overview_el, overview_changed) = self.overview_body(&scope, &repo, cx);
-
-        let repo_changed = settings.is_some_and(|s| {
-            s.repo_accounts.contains_key(&repo)
-                || s.mr_remotes.contains_key(&repo)
-                || s.forge_accounts
-                    .get(&repo)
-                    .is_some_and(|hosts| !hosts.is_empty())
-        });
-
-        let has_recipe = self
-            .recipe
-            .as_ref()
-            .and_then(|r| r.read(cx).value.as_ref())
-            .is_some_and(Option::is_some);
-        let main = w
-            .repos()
-            .iter()
-            .find(|r| r.path == repo)
-            .map(|r| r.worktree_of.as_ref().unwrap_or(&r.path));
-        let has_worktrees = w
-            .repos()
-            .iter()
-            .any(|r| main.is_some() && r.worktree_of.as_ref() == main);
-        let worktrees_changed = has_recipe || has_worktrees;
-
-        let env_changed = self
-            .env_layers
-            .as_ref()
-            .and_then(|l| l.read(cx).value.as_ref())
-            .is_some_and(|layers| !layers[0].is_empty() || !layers[1].is_empty());
-
-        let (processes_el, processes_changed) = self.processes_body(&repo, cx);
-
-        let files_changed = settings.is_some_and(|s| {
-            s.block::<TreeSettings>("files")
-                .is_some_and(|f| !f.hidden.is_empty())
-                || !s.file_nesting.is_empty()
-        });
-
-        let skills_cfg: core_skills::Config = settings
-            .and_then(|s| s.block(core_skills::BLOCK))
-            .unwrap_or_default();
-        let skills_changed = !skills_cfg.agents
-            || self
-                .skills
-                .as_ref()
-                .and_then(|s| s.read(cx).value.as_ref())
-                .is_some_and(|skills| {
-                    skills.all.iter().any(|sk| {
-                        matches!(
-                            sk.source,
-                            SkillSource::Local | SkillSource::Shared | SkillSource::Project
-                        )
-                    })
-                });
-
-        let council: Council = settings
-            .and_then(|s| s.block(marks::BLOCK))
-            .unwrap_or_default();
-        let sharing_changed = council.repos.iter().any(|m| m.name == repo)
-            || council.branches.iter().any(|b| b.repo == repo)
-            || self
-                .sharing
-                .as_ref()
-                .and_then(|s| s.read(cx).value.as_ref())
-                .is_some_and(|v| {
-                    !v.items.is_empty() || v.defaults.values().any(|s| *s == StoreScope::Shared)
-                });
-
-        let mut sections: Vec<(&'static str, &'static str, bool, AnyElement)> =
-            vec![("overview", "Overview", overview_changed, overview_el)];
-        if let Some(view) = &self.embedded.repository {
-            sections.push((
-                "repository",
-                "Accounts & Merge requests",
-                repo_changed,
-                view.clone().into_any_element(),
-            ));
+        let name = Workspace::get(cx).name_of_in(scope.id(), &repo).to_owned();
+        let host = match &scope.id().machine {
+            Machine::Host(host) => {
+                let line = format!("On {}", crate::remote::host_name(host, cx));
+                Some(said("settings.project.host", line, Tone::Dim))
+            }
+            Machine::Local => None,
+        };
+        let of = repo.clone();
+        let processes = setting("project.section.processes", "Processes")
+            .about("Servers and watchers that run beside its missions")
+            .control(
+                button("project.processes.open", "Open").on_click(move |_, window, cx| {
+                    super::close(cx);
+                    let doc = Doc::Process { repo: of.clone() };
+                    crate::dock::open_doc(doc, true, window, cx);
+                }),
+            );
+        let ask = |id: &'static str, label: &'static str, on: bool| {
+            button(id, label).on_click(cx.listener(move |page, _, _, cx| {
+                page.removing = on;
+                cx.notify();
+            }))
+        };
+        let (of, out) = (scope.clone(), repo.clone());
+        let remove = setting("project.remove.row", "Take it off the list")
+            .about("Its folder stays on the disk")
+            .map(|row| match self.removing {
+                false => row.control(ask("project.remove", "Remove", true).quiet()),
+                true => row
+                    .control(ask("project.remove.cancel", "Keep it", false))
+                    .control(button("project.remove.confirm", "Remove").bad().on_click(
+                        move |_, _, cx| {
+                            let edit = WorkspaceEdit::ExcludeRepo(out.clone());
+                            workspace_then(&of, edit, cx, |_, cx| {
+                                super::switch_page(cx, "workspace");
+                            })
+                            .detach();
+                        },
+                    )),
+            });
+        let parts = settings().children(self.parts(&scope, &repo, cx));
+        let page = settings_page("settings.project", name, []).children(host);
+        let (over, accounts) = (
+            self.overview(&scope, &repo, cx),
+            self.accounts(&scope, &repo),
+        );
+        match self.first.is_some_and(|f| f != "repository") {
+            true => page.child(parts).child(over).child(accounts),
+            false => page.child(over).child(accounts).child(parts),
         }
-        if let Some(view) = &self.embedded.worktrees {
-            sections.push((
-                "worktrees",
-                "Worktrees",
-                worktrees_changed,
-                view.clone().into_any_element(),
-            ));
-        }
-        sections.push((
-            "env",
-            "Env profiles",
-            env_changed,
-            self.embedded.env.clone().into_any_element(),
-        ));
-        sections.push((
-            "processes",
-            "Defined processes",
-            processes_changed,
-            processes_el,
-        ));
-        if let Some(view) = &self.embedded.files {
-            sections.push((
-                "files",
-                "Hidden files",
-                files_changed,
-                view.clone().into_any_element(),
-            ));
-        }
-        if let Some(view) = &self.embedded.skills {
-            sections.push((
-                "skills",
-                "Skills",
-                skills_changed,
-                view.clone().into_any_element(),
-            ));
-        }
-        if let Some(view) = &self.embedded.sharing {
-            sections.push((
-                "sharing",
-                "Sharing",
-                sharing_changed,
-                view.clone().into_any_element(),
-            ));
-        }
-
-        // Deep-linked sections (e.g. from Worktrees… or Review in Sharing) surface first.
-        if let Some(focus) = self.focus_section
-            && let Some(pos) = sections.iter().position(|(id, ..)| *id == focus)
-        {
-            let focused = sections.remove(pos);
-            let at = if focus == "repository" { 1 } else { 0 };
-            sections.insert(at.min(sections.len()), focused);
-        }
-
-        let mut page = layout(
-            "settings.project",
-            &name,
-            "Project settings and overrides for this repository.",
-            None,
-            cx,
-        )
-        .aria_label(format!("Project · {name}"));
-        if let Machine::Host(host) = &scope.machine {
-            page = page.child(tag("settings.project.host", host.clone(), cx));
-        }
-        page.children(
-            sections
-                .into_iter()
-                .map(|(id, title, changed, body)| self.section_block(id, title, changed, body, cx)),
-        )
+        .child(settings().child(processes).child(remove))
     }
 }

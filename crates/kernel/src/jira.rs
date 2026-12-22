@@ -249,7 +249,7 @@ enum PreparedOp {
 fn prepare_act(core: &AppState, ws: Option<&str>, act: &TrackerAct) -> Result<Prepared, String> {
     if tracker::sources(core, ws).is_empty() {
         return Err(
-            "No Jira account or tracker plugin configured. Connect one in Settings › Accounts or Plugins."
+            "No Jira account or tracker plugin configured. Connect one in Settings › Accounts or add a plugin in Settings › Catalog."
                 .into(),
         );
     }

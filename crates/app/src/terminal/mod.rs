@@ -2,6 +2,7 @@
 
 mod a11y;
 pub(crate) mod api;
+mod beside;
 mod caret;
 mod find;
 mod font;
@@ -16,6 +17,7 @@ mod shell;
 mod view;
 
 pub use api::*;
+pub(crate) use beside::{Said, beside, beside_for_agent};
 
 use std::path::PathBuf;
 

@@ -236,7 +236,7 @@ fn skills_repo_picker_switches_to_other_repo_without_changing_current(cx: &mut T
     cx.update(|_, cx| settings::open(cx, "skills"));
     wait_until(cx, |cx| {
         cx.find("settings.project")
-            .is_some_and(|e| e.label() == Some("Project · api"))
+            .is_some_and(|e| e.label() == Some("api"))
             && cx.find("skills.Shared.api-only").is_some()
     });
     assert!(cx.find("skills.Shared.web-only").is_none());

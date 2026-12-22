@@ -156,9 +156,10 @@ fn host_tty_recovers_remote_access_without_paired_clients(cx: &mut TestAppContex
     use std::io::{Read, Write};
     use std::time::{Duration, Instant};
 
-    use detached_app::remote::{fingerprint_for, pair::Invitation};
+    use detached_app::remote::pair::Invitation;
     use detached_core::git::testutil::Sandbox;
     use detached_core::proc::pty::{self, CommandBuilder, PtySize};
+    use detached_core::remote::shared_words;
     use kernel::calls::{self, Pipe};
     use kernel::remote::{self, devices};
 
@@ -186,6 +187,11 @@ fn host_tty_recovers_remote_access_without_paired_clients(cx: &mut TestAppContex
     cx.update(|cx| {
         kernel::init(Arc::new(state), cx);
         owner::attach(bound, |_, _| Task::ready(Ok(json!(null))), cx).unwrap();
+        let info = |_: &gpui_kit::App| remote::HostInfo {
+            endpoint_id: Some("host-endpoint".into()),
+            ..remote::HostInfo::default()
+        };
+        remote::serve_info(info, cx);
     });
     let run = |args: &[&str]| {
         let mut command = Command::new(cli());
@@ -260,20 +266,20 @@ fn host_tty_recovers_remote_access_without_paired_clients(cx: &mut TestAppContex
             cx.spawn(async move |cx| remote::knock(client, code, name.into(), cx).await)
         });
         let pairing = cx.foreground_executor().block_test(pairing);
-        let prompt = "Approve this device? [y/N]:";
+        let prompt = "Does it show the same words? [y/N]:";
         if approve {
             wait_for_tty(cx, || saw(&mut text, prompt));
             assert!(saw(&mut text, "replacement-endpoint"));
             assert!(saw(
                 &mut text,
-                &fingerprint_for("replacement-endpoint").join(" · ")
+                &shared_words("host-endpoint", "replacement-endpoint").join(" · ")
             ));
             assert!(cx.read(|cx| devices::snapshot(cx).unwrap().paired.is_empty()));
             writer.write_all(b"y\n").unwrap();
         }
         if success {
             cx.foreground_executor()
-                .block_test(pairing.unwrap().wait())
+                .block_test(pairing.unwrap().wait(std::future::ready(true)))
                 .unwrap();
         } else {
             assert!(pairing.is_err());

@@ -28,7 +28,10 @@ const GROUPS: [Group; 5] = [
 
 /// The pages as they stand in their groups, each with the settings that are found by it.
 const PAGES: &[(&str, &[&str])] = &[
-    ("appearance", &["Theme", "Light and dark mode", "Text size"]),
+    (
+        "appearance",
+        &["Theme", "Light and dark mode", "Text size", "Background"],
+    ),
     ("alerts", &["Notifications", "Tell me when I am needed"]),
     (
         "keymap",
@@ -41,6 +44,10 @@ const PAGES: &[(&str, &[&str])] = &[
         "chat",
         &["Model", "Effort", "Permission mode", "Default provider"],
     ),
+    (
+        "asks",
+        &["Push into main", "Deploy", "Always allowed", "Approvals"],
+    ),
     ("usage", &["Tokens", "Costs", "Pricing", "Limits"]),
     ("accounts", &["GitLab", "GitHub", "Jira", "Tokens"]),
     (
@@ -52,7 +59,6 @@ const PAGES: &[(&str, &[&str])] = &[
         &["Devices", "Pairing", "Relay server", "Network check"],
     ),
     ("env", &["Variables", "Secrets"]),
-    ("git", &["Git binary", "Auto-fetch interval"]),
     ("plugins", &["Catalog", "MCP tools", "Hooks"]),
 ];
 
@@ -221,7 +227,7 @@ mod tests {
     #[test]
     fn a_page_is_found_by_a_setting_it_holds() {
         assert_eq!(named("appearance", "text s"), Some("Text size"));
-        assert_eq!(named("git", "THEME"), None);
+        assert_eq!(named("env", "THEME"), None);
         assert_eq!(named("stub", "theme"), None);
         assert!(place("appearance") < place("updates") && place("plugins") < place("stub"));
     }

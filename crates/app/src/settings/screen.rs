@@ -93,10 +93,8 @@ impl Screen {
                 .map(|(_, v)| v.clone())
         };
         let embedded = project::Embedded {
-            repository: view_of("repository"),
             worktrees: view_of("worktrees"),
             env: env::project_page(window, cx),
-            files: view_of("files"),
             skills: view_of("skills"),
             sharing: view_of("sharing"),
         };
@@ -136,9 +134,8 @@ impl Screen {
     }
 
     fn is_repo_page(&self, id: &str) -> bool {
-        self.pages
-            .iter()
-            .any(|(p, _)| p.id == id && p.group == Group::Section)
+        id == "repository"
+            || (self.pages.iter()).any(|(p, _)| p.id == id && p.group == Group::Section)
     }
 
     fn active_project(&self, cx: &App) -> Option<String> {
@@ -248,7 +245,7 @@ impl Screen {
             Some(OpenTarget::Agent { scope, provider }) => {
                 let key = (scope.id().clone(), *provider);
                 self.agent_pages.entry(key.clone()).or_insert_with(|| {
-                    agents::provider_page(scope.clone(), Some(*provider), window, cx)
+                    agents::agent_page(scope.clone(), Some(*provider), window, cx)
                 });
                 self.agent_target = Some(key);
             }

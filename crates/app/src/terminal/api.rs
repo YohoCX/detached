@@ -16,7 +16,7 @@ use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 
 pub use super::ghostty::Rgb;
-pub use super::session::{Grid, Session};
+pub use super::session::{Exited, Grid, Session};
 pub(crate) use super::session::{Started, start_plugin};
 use super::{Global_, docked_session, document_id, input, session, show_tab};
 use crate::dock;
@@ -38,7 +38,7 @@ pub(crate) fn hosted_plugin(
     Ok(session)
 }
 
-fn track_plugin(session: &Entity<Session>, cx: &mut App) {
+pub(super) fn track_plugin(session: &Entity<Session>, cx: &mut App) {
     Terminals::global(cx).update(cx, |t, _| {
         t.plugins.retain(|s| s.upgrade().is_some());
         t.plugins.push(session.downgrade());
@@ -310,7 +310,7 @@ fn workspace_folders<'a>(id: &ScopeId, cx: &'a App) -> &'a [String] {
         .map_or(&[], |ws| &ws.folders)
 }
 
-fn home() -> Option<String> {
+pub(super) fn home() -> Option<String> {
     std::env::home_dir().map(|p| p.display().to_string())
 }
 

@@ -611,7 +611,7 @@ fn pipelines_open_settings_from_other_project_targets_that_repo(cx: &mut TestApp
     assert_eq!(
         cx.find("settings.project")
             .and_then(|e| e.label().map(String::from)),
-        Some("Project · github".into())
+        Some("github".into())
     );
     // GitHub's account was removed while GitLab's remains, so `No account fits` proves Settings
     // targeted `github` rather than the current repo `gitlab`.

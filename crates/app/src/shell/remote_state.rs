@@ -8,7 +8,6 @@ use gpui_kit::{
 use kernel::remote::devices::Access;
 use kernel::remote::{LinkState, Version};
 
-use crate::remote::pair::section_label;
 use crate::remote::{self, HostView};
 use ui::key_hints::HintClick;
 use ui::theme::{mono, segment};
@@ -394,7 +393,7 @@ fn refused_view(host: &HostView, access: Access, cx: &App) -> AnyElement {
         Access::Off => (
             format!("Remote access is off on {}", host.name),
             format!(
-                "Turn remote access back on in Settings › Remote on {} or run detached-cli remote on.",
+                "Let other computers in again in Settings › Network on {} or run detached-cli remote on.",
                 host.name
             ),
         ),
@@ -634,4 +633,12 @@ fn fingerprint_row(id: &'static str, words: &[String; 4], cx: &App) -> impl Into
                 .text_color(t.fg)
                 .child(word)
         }))
+}
+
+fn section_label(label: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_size(text::label())
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme(cx).muted)
+        .child(label.into())
 }

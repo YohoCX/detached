@@ -6,26 +6,18 @@ use gpui_kit::{
     Window, prelude::FluentBuilder,
 };
 use kernel::update::{self, State, Update};
-use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::controls::{Button, button};
 use kit::patterns::{Setting, banner, setting, settings, settings_page};
 
 use super::cli::{Cli, cli};
-use super::host_update::{HostUpdates, host_updates};
-use crate::{actions, dock, terminal};
+use crate::{actions, dock, pages, terminal};
 
 pub(super) fn page(_: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|cx| {
-        let mut page = Updates {
-            warning: None,
-            host: None,
-            cli: cli(cx),
-            _update: cx.observe(&Update::global(cx), |_, _, cx| cx.notify()),
-            _workspace: Workspace::observe(cx, Updates::follow),
-        };
-        page.follow(cx);
-        page
+    cx.new(|cx| Updates {
+        warning: None,
+        cli: cli(cx),
+        _update: cx.observe(&Update::global(cx), |_, _, cx| cx.notify()),
     })
     .into()
 }
@@ -41,27 +33,11 @@ fn restart(w: &mut Window, cx: &mut App) {
 struct Updates {
     /// What a restart would end, once it was asked for.
     warning: Option<Vec<String>>,
-    host: Option<Entity<HostUpdates>>,
     cli: Entity<Cli>,
     _update: Subscription,
-    _workspace: Subscription,
 }
 
 impl Updates {
-    fn follow(&mut self, cx: &mut Context<Self>) {
-        let scope = Workspace::get(cx).scope().clone();
-        if self
-            .host
-            .as_ref()
-            .is_some_and(|host| host.read(cx).scope().id() == scope.id())
-        {
-            return;
-        }
-        self.host =
-            (!scope.id().is_local() || update::serving_host(cx)).then(|| host_updates(scope, cx));
-        cx.notify();
-    }
-
     fn version(&self, cx: &Context<Self>) -> Setting {
         let u = Update::global(cx).read(cx);
         let (deb, state) = (u.install == Some(Install::Deb), &u.state);
@@ -133,6 +109,18 @@ impl Updates {
     }
 }
 
+/// A service is updated where the other machines are.
+fn machines() -> Setting {
+    setting("settings.update.service", "Detached runs here as a service")
+        .about("Its version, update and restart are on Machines")
+        .control(
+            button("settings.update.machines", "Machines").on_click(|_, window, cx| {
+                super::close(cx);
+                pages::open(pages::MACHINES, window, cx);
+            }),
+        )
+}
+
 /// What the page says the updater is doing.
 fn status(u: &Update) -> String {
     let v = u.release.as_ref().map(|r| r.version.to_string());
@@ -174,13 +162,11 @@ impl Render for Updates {
                 "Show the tour",
                 "tour.welcome",
             ));
-        let service = update::serving_host(cx) && Workspace::get(cx).scope().id().is_local();
         settings_page("settings.updates", "Updates", [])
-            .when(!service, |page| {
-                let version = settings().child(self.version(cx));
-                page.child(version.children(self.warning(cx)))
+            .child(match update::serving_host(cx) {
+                true => settings().child(machines()),
+                false => (settings().child(self.version(cx))).children(self.warning(cx)),
             })
-            .children(self.host.clone())
-            .child(settings().child(self.cli.clone()).child(tour))
+            .child(settings().child(self.cli.clone()).child(first).child(tour))
     }
 }

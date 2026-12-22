@@ -4,11 +4,10 @@ use gpui_kit::base::Radio;
 use gpui_kit::{
     App, ClickEvent, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
     RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, relative,
+    prelude::FluentBuilder, px, relative,
 };
 
-use crate::basis::{column, small};
-use crate::controls::ring;
+use crate::basis::{column, focus_of, ring, tiny};
 use crate::theme::{Colors, colors};
 use crate::tokens::{HAIR, METER, RING, radius, space, theme_tile as size};
 
@@ -52,51 +51,53 @@ impl ThemeTile {
 
 fn picture(of: Colors) -> Div {
     let line = |w: f32| div().w(relative(w)).h(METER).rounded_full();
-    let rail = column()
-        .w(size::RAIL)
+    let menu = column()
+        .w(size::MENU)
         .flex_none()
         .gap(space::ICON)
         .p(space::SM)
-        .child(line(0.9).bg(of.ink))
-        .child(line(0.7).bg(of.dim))
-        .child(line(0.8).bg(of.dim));
-    let sheet = column()
+        .child(line(0.9).bg(of.t1))
+        .child(line(0.7).bg(of.t2))
+        .child(line(0.8).bg(of.t2));
+    let chat = column()
         .flex_1()
         .m(space::XS)
         .ml_0()
         .p(space::SM)
         .gap(space::ICON)
-        .rounded(radius::SM)
-        .bg(of.sheet)
-        .child(line(0.5).bg(of.ink))
-        .child(line(0.8).bg(of.dim))
+        .rounded(radius::LETTER)
+        .bg(of.pane)
+        .child(line(0.5).bg(of.t1))
+        .child(line(0.8).bg(of.t2))
         .child(div().flex_1())
         .child(
             div()
                 .self_end()
-                .w(size::RAIL / 2.)
+                .w(size::MENU / 2.)
                 .h(space::SM)
                 .rounded_full()
-                .bg(of.main),
+                .bg(of.pri),
         );
     div()
         .flex()
         .size_full()
-        .rounded(radius::MD)
+        .rounded(radius::TILE)
         .overflow_hidden()
-        .bg(of.ground)
-        .child(rail)
-        .child(sheet)
+        .bg(of.bg)
+        .child(menu)
+        .child(chat)
 }
 
 impl RenderOnce for ThemeTile {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = colors(cx);
+        let focus = focus_of(&self.id, window, cx);
+        let ring = ring(&focus, radius::TILE, window, cx);
         let around = |out: Pixels, line: Pixels| {
             div()
                 .absolute()
                 .inset(-out)
-                .rounded(radius::MD + out)
+                .rounded(radius::TILE + out)
                 .border(line)
         };
         let drawn = div()
@@ -104,25 +105,27 @@ impl RenderOnce for ThemeTile {
             .w_full()
             .h(size::HIGH)
             .children(self.of.map(picture))
-            .child(around(gpui_kit::px(0.), HAIR).border_color(c.line()))
+            .child(around(px(0.), HAIR).border_color(c.ring))
             .when(self.picked, |d| {
-                d.child(around(2. * RING, RING).border_color(c.main))
+                d.child(around(2. * RING, RING).border_color(c.pri))
             });
         Radio::new(self.id)
             .accessibility_label(self.name.clone())
             .checked(self.picked)
+            .track_focus(&focus)
+            .relative()
             .flex()
             .flex_col()
             .items_center()
             .min_w_0()
-            .gap(space::SM)
-            .rounded(radius::MD)
+            .gap(space::ICON)
+            .rounded(radius::TILE)
             .cursor_pointer()
-            .text_color(if self.picked { c.ink } else { c.dim })
-            .hover(|s| s.text_color(c.ink))
-            .focus_visible(|s| ring(s, c))
+            .text_color(if self.picked { c.t1 } else { c.t2 })
+            .hover(|s| s.text_color(c.t1))
+            .children(ring)
             .child(drawn)
-            .child(small(self.name))
+            .child(tiny(self.name))
             .when_some(self.on_click, |b, f| b.on_click(f))
     }
 }

@@ -61,7 +61,7 @@ pub fn render(
         .aria_label("Invitation QR code")
         .aria_description(desc)
         .size(px_size)
-        .rounded(radius::ITEM)
+        .rounded(kit::tokens::radius::TILE)
         .bg(t.card_inset)
         .overflow_hidden()
         .child(

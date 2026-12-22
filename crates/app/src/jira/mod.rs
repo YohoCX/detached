@@ -59,7 +59,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             title: "Jira",
             steps: vec![
                 crate::tour::Step {
-                    target: "jira.accounts.add",
+                    target: "settings.accounts",
                     title: "Add a Jira account",
                     body: "Add a Jira Cloud (email and API token) or Data Center (personal access token) account in Settings › Accounts.",
                     chord: None,

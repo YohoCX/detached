@@ -258,7 +258,7 @@ fn saving_the_current_chat_as_default_persists_its_choices(cx: &mut TestAppConte
     );
     new_chat(cx);
     say(cx, "model; effort");
-    wait_for_item(cx, "opus plan");
+    wait_for_item(cx, "opus manual");
     wait_for_item(cx, "effort low");
 }
 
@@ -335,21 +335,18 @@ fn new_chat_entries_use_the_preset_without_copying_the_current_chat(cx: &mut Tes
 fn settings_chat_applies_to_an_untouched_blank_tab(cx: &mut TestAppContext) {
     let cx = &mut open_seeded(cx, warm);
     cx.update(|_, cx| detached_app::settings::open(cx, "chat"));
-    for (field, option) in [
-        ("chat.defaults.claude.model", "option:opus"),
-        ("chat.defaults.claude.effort", "option:High"),
-        ("chat.defaults.claude.mode", "option:Plan"),
-    ] {
-        cx.click(field);
-        cx.click(option);
-    }
-    cx.click("chat.defaults.save");
+    choose(cx, "chat.defaults.claude.model", "opus");
+    choose(cx, "chat.defaults.claude.effort", "High");
+    cx.update(|w, cx| {
+        w.within("chat.defaults.works")
+            .click(("option", 1usize), cx)
+    });
     wait_until(cx, |cx| {
         cx.settings(|s| {
             Preset::read(s)
                 .providers
                 .get("claude")
-                .is_some_and(|c| c.mode.as_deref() == Some("plan"))
+                .is_some_and(|c| c.mode.as_deref() == Some("ask"))
         })
     });
     cx.update(|_, cx| detached_app::settings::close(cx));
@@ -371,15 +368,12 @@ fn settings_chat_reports_an_empty_model_cache_and_keeps_the_saved_model(cx: &mut
     });
     cx.update(|_, cx| detached_app::settings::open(cx, "chat"));
     settle(cx);
-    assert!(cx.find("chat.defaults.save").is_some());
-    assert_eq!(
-        description(cx, "chat.defaults.claude.model.row").as_deref(),
-        Some("No models reported yet.")
+    assert!(
+        cx.find("about")
+            .is_some_and(|e| e.label().is_some_and(|l| l.contains("first mission")))
     );
-    cx.click("chat.defaults.claude.model");
-    assert!(cx.find("option:Provider default").is_some());
-    assert!(cx.find("option:mine").is_some(), "the saved model stays");
-    assert!(cx.find("option:opus").is_none());
+    let models = choices(cx, "chat.defaults.claude.model");
+    assert_eq!(models, ["Default", "mine"], "the saved model stays");
 }
 
 #[gpui_kit::test]
@@ -393,15 +387,16 @@ fn settings_chat_only_saves_the_fields_edited_on_the_page(cx: &mut TestAppContex
         choices.mode = Some("auto".into());
     })
     .unwrap();
-    cx.click("chat.defaults.claude.mode");
-    cx.click("option:Plan");
-    cx.click("chat.defaults.save");
+    cx.update(|w, cx| {
+        w.within("chat.defaults.works")
+            .click(("option", 1usize), cx)
+    });
     wait_until(cx, |cx| {
         cx.settings(|s| {
             Preset::read(s)
                 .providers
                 .get("claude")
-                .is_some_and(|choices| choices.mode.as_deref() == Some("plan"))
+                .is_some_and(|choices| choices.mode.as_deref() == Some("ask"))
         })
     });
     let preset = Preset::read(&cx.sb.state.get_settings());

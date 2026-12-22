@@ -3,14 +3,10 @@
 use std::rc::Rc;
 
 use detached_core::state::AppState;
-use gpui_kit::{
-    AnyView, App, AppContext, Context, EntityId, Global, Subscription, Task, Window,
-};
+use gpui_kit::{AnyView, App, Context, EntityId, Global, Subscription, Task, Window};
 use kernel::workspace::Workspace;
 
 use super::{Close, GlobalOpener, GlobalPinnedRepo, Open, OpenTarget, Page, Pages, RepoTarget};
-
-pub use super::remote::open_network_check as open_remote_network_check;
 
 /// Where a page is listed, in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -80,15 +76,6 @@ pub fn register_page_after(
     );
 }
 
-/// The view of page `id` in a place of its own.
-pub(crate) fn page_view(id: &str, window: &mut Window, cx: &mut App) -> AnyView {
-    let pages = cx.try_global::<Pages>();
-    match pages.and_then(|p| p.0.iter().find(|p| p.id == id).map(|p| p.view)) {
-        Some(view) => view(window, cx),
-        None => cx.new(|_| gpui_kit::Empty).into(),
-    }
-}
-
 /// Writes through core; a failure is a notice.
 pub(crate) fn save(
     cx: &mut App,
@@ -99,7 +86,10 @@ pub(crate) fn save(
     notice_failure(saved, cx);
 }
 
-pub(crate) fn notice_failure(done: Task<detached_core::error::Result<()>>, cx: &mut App) {
+pub(crate) fn notice_failure<T: 'static>(
+    done: Task<detached_core::error::Result<T>>,
+    cx: &mut App,
+) {
     kernel::spawn(cx, async move |cx| {
         if let Err(e) = done.await {
             cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
@@ -129,6 +119,7 @@ pub(super) fn waits(cx: &App, id: &str) -> Option<&'static str> {
 fn moved(id: &'static str) -> &'static str {
     match id {
         "cli" | "help" => "updates",
+        "git" => "accounts",
         id => id,
     }
 }
@@ -214,44 +205,6 @@ pub(crate) fn observe_repo<V: 'static>(
             cx.observe(&pinned, move |v, _, cx| {
                 if is_active_page(cx.entity_id(), cx) {
                     g(v, cx);
-                }
-            }),
-        ),
-        None => workspace,
-    }
-}
-
-pub(crate) fn observe_repo_in<V: 'static>(
-    window: &mut Window,
-    cx: &mut Context<V>,
-    f: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
-) -> Subscription {
-    let f = Rc::new(f);
-    let g = f.clone();
-    let h = f.clone();
-    let w = Workspace::global(cx);
-    let workspace = Subscription::join(
-        cx.observe_in(&w, window, move |v, _, window, cx| {
-            if is_active_page(cx.entity_id(), cx) {
-                f(v, window, cx);
-            }
-        }),
-        cx.subscribe_in(
-            &w,
-            window,
-            move |v, _, _: &kernel::workspace::Event, window, cx| {
-                if is_active_page(cx.entity_id(), cx) {
-                    g(v, window, cx);
-                }
-            },
-        ),
-    );
-    match cx.try_global::<GlobalPinnedRepo>().map(|p| p.0.clone()) {
-        Some(pinned) => Subscription::join(
-            workspace,
-            cx.observe_in(&pinned, window, move |v, _, window, cx| {
-                if is_active_page(cx.entity_id(), cx) {
-                    h(v, window, cx);
                 }
             }),
         ),

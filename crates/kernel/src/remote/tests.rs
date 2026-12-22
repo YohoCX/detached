@@ -1,3 +1,5 @@
+mod words;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -499,7 +501,9 @@ fn devices_pair_once_and_the_host_cuts_revoked_and_disabled_links(cx: &mut TestA
         },
     )
     .unwrap();
-    foreground.block_test(pairing.wait()).unwrap();
+    foreground
+        .block_test(pairing.wait(std::future::ready(true)))
+        .unwrap();
     assert!(join(cx, &stranger, code).is_err());
 
     let remote = cx.update(|cx| Remote::connect("home".into(), local.workspace.clone(), owner, cx));
@@ -530,7 +534,9 @@ fn devices_pair_once_and_the_host_cuts_revoked_and_disabled_links(cx: &mut TestA
         ),
         WriteOutcome::Confirmed(devices::Reply::Done)
     ));
-    foreground.block_test(pairing.wait()).unwrap();
+    foreground
+        .block_test(pairing.wait(std::future::ready(true)))
+        .unwrap();
     tick(cx, crate::blocking::FRAME);
     cx.read(|cx| {
         assert!(
@@ -689,7 +695,11 @@ fn expired_and_denied_knocks_cannot_be_approved(cx: &mut TestAppContext) {
     let old = pending.knock.id.clone();
     tick(cx, Duration::from_secs(300));
     assert!(join(cx, &open, unused).is_err());
-    assert!(foreground.block_test(pending.wait()).is_err());
+    assert!(
+        foreground
+            .block_test(pending.wait(std::future::ready(true)))
+            .is_err()
+    );
     assert!(manage(cx, Command::Approve { knock: old.clone() }).is_err());
 
     let code = invite(cx);
@@ -702,7 +712,11 @@ fn expired_and_denied_knocks_cannot_be_approved(cx: &mut TestAppContext) {
         },
     )
     .unwrap();
-    assert!(foreground.block_test(pending.wait()).is_err());
+    assert!(
+        foreground
+            .block_test(pending.wait(std::future::ready(true)))
+            .is_err()
+    );
     assert!(join(cx, &open, code).is_err());
     let fresh = join(cx, &open, invite(cx)).unwrap();
     assert!(manage(cx, Command::Approve { knock: denied }).is_err());
@@ -714,7 +728,9 @@ fn expired_and_denied_knocks_cannot_be_approved(cx: &mut TestAppContext) {
         },
     )
     .unwrap();
-    foreground.block_test(fresh.wait()).unwrap();
+    foreground
+        .block_test(fresh.wait(std::future::ready(true)))
+        .unwrap();
 }
 
 #[gpui::test]
@@ -841,7 +857,9 @@ fn admit_tcp_checks_access_own_ports_cap_and_revoke_fires_lost(cx: &mut TestAppC
             },
         )
         .unwrap();
-        foreground.block_test(pairing.wait()).unwrap();
+        foreground
+            .block_test(pairing.wait(std::future::ready(true)))
+            .unwrap();
     };
 
     assert!(cx.update(|cx| admit_tcp(cx, "owner", 8080)).is_err());

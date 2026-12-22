@@ -827,9 +827,7 @@ fn an_opened_chat_starts_nothing_until_the_first_message(cx: &mut TestAppContext
     no_session(&mut app);
 
     app.update(|_, cx| detached_app::settings::open(cx, "chat"));
-    app.click("chat.defaults.claude.model");
-    app.click("option:opus");
-    app.click("chat.defaults.save");
+    choose(&mut app, "chat.defaults.claude.model", "opus");
     wait_until(&mut app, |cx| {
         cx.settings(|s| Preset::read(s).providers["claude"].model.as_deref() == Some("opus"))
     });
@@ -1542,12 +1540,9 @@ fn codex_caches_session_efforts_and_project_commands(cx: &mut TestAppContext) {
     });
     say(cx, "say hello");
     cx.update(|_, cx| detached_app::settings::open(cx, "chat"));
-    cx.click("chat.defaults.codex.model");
-    assert!(cx.find("option:GPT-5.5").is_none());
-    cx.click("option:Provider default");
-    cx.click("chat.defaults.codex.effort");
-    assert!(cx.find("option:High").is_none());
-    cx.press("escape");
+    assert!(!choices(cx, "chat.defaults.codex.model").contains(&"GPT-5.5".into()));
+    choose(cx, "chat.defaults.codex.model", "Default");
+    assert!(!choices(cx, "chat.defaults.codex.effort").contains(&"High".into()));
     drop(gate);
     wait_until(cx, |cx| {
         cx.update(|_, cx| {
@@ -1555,12 +1550,8 @@ fn codex_caches_session_efforts_and_project_commands(cx: &mut TestAppContext) {
                 == ["low", "medium", "high"]
         })
     });
-    cx.click("chat.defaults.codex.model");
-    assert!(cx.find("option:GPT-5.5").is_some());
-    cx.press("escape");
-    cx.click("chat.defaults.codex.effort");
-    cx.click("option:High");
-    cx.click("chat.defaults.save");
+    assert!(choices(cx, "chat.defaults.codex.model").contains(&"GPT-5.5".into()));
+    choose(cx, "chat.defaults.codex.effort", "High");
     wait_until(cx, |cx| {
         cx.settings(|s| {
             let preset = Preset::read(s);

@@ -1,12 +1,10 @@
 //! The Settings layer: App, Workspace, and Projects scopes and pages.
 
-use std::time::Duration;
-
 use crate::common::*;
+use detached_app::pages;
 use detached_app::settings::{self, Group};
 use detached_core::os::KeepAwake;
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, TestAppContext,
@@ -24,30 +22,47 @@ impl Render for Stub {
 #[gpui_kit::test]
 fn keep_awake_defaults_to_auto_and_saves_each_mode(cx: &mut TestAppContext) {
     let app = &mut open_app(cx);
-    app.update(|_, cx| settings::open(cx, "agents"));
-    let keep_awake = gpui_kit::ElementId::from("agents.keepAwake");
-    let picked = |app: &mut VisualTestContext, index: usize| {
+    app.update(|_, cx| settings::open(cx, "usage"));
+    let picked = |app: &mut VisualTestContext, n: usize| {
         app.update(|w, cx| {
             w.render_frame(cx);
-            w.find_all(index)
-                .into_iter()
-                .any(|e| e.path().contains(&keep_awake) && e.checked() == Some(true))
+            w.within("agents.keepAwake").find(("option", n)).checked() == Some(true)
         })
     };
     assert!(picked(app, 0));
     let dir = app.sb.state.config_dir.clone();
-    for (index, mode) in [
+    for (n, mode) in [
         (1usize, KeepAwake::On),
         (2, KeepAwake::Off),
         (0, KeepAwake::Auto),
     ] {
-        app.update(|w, cx| w.within("agents.keepAwake").click(index, cx));
-        wait_until(app, |app| picked(app, index));
+        app.update(|w, cx| w.within("agents.keepAwake").click(("option", n), cx));
+        wait_until(app, |app| picked(app, n));
         assert_eq!(
             KeepAwake::read(&detached_core::settings::Settings::load(&dir)),
             mode
         );
     }
+}
+
+#[gpui_kit::test]
+fn one_limit_holds_for_workers_and_councils(cx: &mut TestAppContext) {
+    use detached_core::settings::WorkLimit;
+
+    let app = &mut open_app(cx);
+    app.update(|_, cx| settings::open(cx, "usage"));
+    let saved = |app: &mut TestApp, want: WorkLimit| {
+        wait_until(app, |app| app.settings(WorkLimit::read) == want);
+    };
+    saved(app, WorkLimit::NoLimit);
+    assert!(app.find("limits.most").is_none());
+    app.update(|w, cx| w.within("limits.workers").click(("option", 1usize), cx));
+    saved(app, WorkLimit::Most(4));
+    app.click("limits.less");
+    saved(app, WorkLimit::Most(3));
+    assert_eq!(app.find("limits.most").unwrap().label(), Some("3"));
+    app.update(|w, cx| w.within("limits.workers").click(("option", 2usize), cx));
+    saved(app, WorkLimit::None);
 }
 
 #[gpui_kit::test]
@@ -78,7 +93,10 @@ fn each_page_opens_by_its_id(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
     let pages = [
         ("accounts", "settings.accounts"),
-        ("git", "settings.git"),
+        ("agents", "settings.agents"),
+        ("asks", "settings.asks"),
+        ("usage", "settings.usage"),
+        ("env", "settings.env"),
         ("appearance", "settings.appearance"),
         ("keymap", "settings.keymap"),
         ("updates", "settings.updates"),
@@ -135,8 +153,8 @@ fn host_update_and_restart_each_require_confirmation(cx: &mut TestAppContext) {
             update.feed.key = key;
         });
         serve_host(Installer(calls.clone()), cx);
-        settings::open(cx, "updates");
     });
+    app.update(|w, cx| pages::open(pages::MACHINES, w, cx));
     wait_until(app, |cx| cx.find("settings.hostUpdate.install").is_some());
     app.click("settings.hostUpdate.install");
     assert!(app.find("settings.hostUpdate.accept").is_some());
@@ -177,13 +195,13 @@ fn the_pages_list_by_group_and_a_registered_one_shows_in_its_own(cx: &mut TestAp
         "Files",
         "Updates",
         "Installed agents",
-        "Chat",
-        "Usage",
+        "New missions",
+        "Asks you first",
+        "Limits and prices",
         "Accounts",
         "Workspaces",
         "Network",
         "Environments",
-        "Git",
         "Stub",
         "Installed",
     ];
@@ -451,141 +469,42 @@ fn env_profiles_follow_the_selected_machine(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn chat_settings_keeps_mode_row_height_and_puts_save_error_below_header(cx: &mut TestAppContext) {
-    use gpui_kit::size;
+fn how_new_missions_work_is_one_answer_for_every_agent(cx: &mut TestAppContext) {
+    use detached_core::chat_settings::{Preset, Works};
 
-    let cx = &mut open_app_with(cx, |sb| {
-        claude(sb, &detached_core::testutil::claude::fake());
-        sb.state.change_text_size(|_| 130).unwrap();
-    });
-    cx.simulate_resize(size(px(900.), px(860.)));
-    cx.update(|_, cx| settings::open(cx, "chat"));
-    wait_until(cx, |cx| cx.find("chat.defaults.claude.mode.row").is_some());
-
-    let default_row = cx.find("chat.defaults.claude.mode.row").unwrap();
-    assert!(
-        default_row.description().is_some_and(|d| !d.is_empty()),
-        "Provider default supplies a 1-line fallback description"
-    );
-    let default_h = default_row.bounds().size.height;
-    let save_before = cx.find("chat.defaults.save").unwrap().bounds();
-
-    cx.click("chat.defaults.claude.mode");
-    cx.click("option:Plan");
-    let plan_h = cx
-        .find("chat.defaults.claude.mode.row")
-        .unwrap()
-        .bounds()
-        .size
-        .height;
-    assert_eq!(
-        plan_h, default_h,
-        "switching from Provider default to Plan does not jump row height"
-    );
-
-    let settings_file = cx.sb.state.config_dir.join("settings.json");
-    let _ = std::fs::remove_file(&settings_file);
-    std::fs::create_dir(&settings_file).unwrap();
-    cx.click("chat.defaults.save");
-    wait_until(cx, |cx| cx.find("chat.defaults.error").is_some());
-    let page = cx.find("settings.chat").unwrap().bounds();
-    let save_after = cx.find("chat.defaults.save").unwrap().bounds();
-    let err = cx.find("chat.defaults.error").unwrap().bounds();
-    assert_eq!(
-        save_after.left(),
-        save_before.left(),
-        "Save button stays in place when error renders"
-    );
-    assert!(
-        save_after.right() <= page.right() + px(1.),
-        "Save button stays inside page: {save_after:?} vs {page:?}"
-    );
-    assert!(
-        err.top() >= save_after.bottom() - px(1.),
-        "error renders below the header: {err:?} vs {save_after:?}"
-    );
-    assert!(
-        err.right() <= page.right() + px(1.),
-        "error stays within page width: {err:?} vs {page:?}"
-    );
-}
-
-#[gpui_kit::test]
-fn chat_settings_compacts_provider_strip_and_moves_mode_details_to_tooltips(
-    cx: &mut TestAppContext,
-) {
     let cx = &mut open_app_with(cx, |sb| {
         claude(sb, &detached_core::testutil::claude::fake());
     });
     cx.update(|_, cx| settings::open(cx, "chat"));
-    wait_until(cx, |cx| cx.find("chat.defaults.claude.mode.row").is_some());
-
-    let provider_row = cx.find("chat.defaults.provider.row").unwrap().bounds();
-    let provider_select = cx.find("chat.defaults.provider").unwrap().bounds();
-    assert!(
-        provider_row.size.height <= provider_select.size.height + px(2.),
-        "Default provider sits in a compact strip without card padding: {provider_row:?} vs {provider_select:?}"
-    );
-
-    let effort_h = cx
-        .find("chat.defaults.claude.effort.row")
-        .unwrap()
-        .bounds()
-        .size
-        .height;
-    let mode_h = cx
-        .find("chat.defaults.claude.mode.row")
-        .unwrap()
-        .bounds()
-        .size
-        .height;
-    assert_eq!(
-        mode_h, effort_h,
-        "Permission mode row stays one line without inline subtitle"
-    );
-
-    let assert_tip = |cx: &mut VisualTestContext, id: &'static str, want: &str| {
-        cx.update(|w, cx| w.hover(id, cx));
-        settle(cx);
-        cx.executor().advance_clock(Duration::from_millis(500));
-        settle(cx);
-        cx.update(|w, cx| {
-            w.render_frame(cx);
-            assert!(
-                texts(w).iter().any(|t| t.visible() && t.text() == want),
-                "missing tooltip {want:?}"
-            );
+    let works = |cx: &mut TestApp, want: Works| {
+        wait_until(cx, |cx| {
+            cx.settings(|s| {
+                let preset = Preset::read(s);
+                detached_core::adapters::PROVIDERS
+                    .iter()
+                    .all(|p| preset.works(p.id) == want)
+            })
         });
     };
-    assert_tip(
-        cx,
-        "chat.defaults.claude.mode.row",
-        "Uses the provider's default permission mode",
-    );
-
-    cx.click("chat.defaults.claude.mode");
-    let plan = cx.find("option:Plan").unwrap();
-    assert_eq!(
-        plan.description(),
-        Some("Explores and plans without changing files")
-    );
-    assert_tip(
-        cx,
-        "option:Plan",
-        "Explores and plans without changing files",
-    );
-    cx.click("option:Plan");
-    assert_eq!(
-        cx.find("chat.defaults.claude.mode.row")
-            .and_then(|e| e.description().map(str::to_owned))
-            .as_deref(),
-        Some("Explores and plans without changing files")
-    );
-    assert_tip(
-        cx,
-        "chat.defaults.claude.mode.row",
-        "Explores and plans without changing files",
-    );
+    works(cx, Works::OnItsOwn);
+    let height = cx
+        .find("chat.defaults.works.row")
+        .unwrap()
+        .bounds()
+        .size
+        .height;
+    cx.update(|w, cx| {
+        w.within("chat.defaults.works")
+            .click(("option", 1usize), cx)
+    });
+    works(cx, Works::StepByStep);
+    let after = cx
+        .find("chat.defaults.works.row")
+        .unwrap()
+        .bounds()
+        .size
+        .height;
+    assert_eq!(after, height, "another answer moves no row");
 }
 
 #[gpui_kit::test]
@@ -625,62 +544,20 @@ fn settings_pages_hold_layout_at_130_percent_for_git_accounts_env_and_appearance
     });
     cx.simulate_resize(size(px(900.), px(768.)));
 
-    cx.update(|_, cx| settings::open(cx, "git"));
-    // The page's load sets the field and would replace typed text.
-    wait_until(cx, |cx| {
-        cx.find("settings.autoFetchSeconds")
-            .is_some_and(|e| e.value() == Some("300"))
-    });
-    let git_page = cx.find("settings.git").unwrap().bounds();
-    let git_input_b = cx.find("settings.gitPath").unwrap().bounds();
-    let git_apply_b = cx.find("settings.apply").unwrap().bounds();
-    assert!(
-        git_input_b.size.width > px(300.),
-        "gitPath input scales with text size: {git_input_b:?}"
-    );
-    assert!(
-        git_apply_b.right() <= git_page.right() + px(1.),
-        "git Apply stays inside page: {git_apply_b:?} vs {git_page:?}"
-    );
-    assert!(
-        (git_apply_b.center().y - git_input_b.center().y).abs() <= px(2.),
-        "Apply stays aligned with gitPath: {git_apply_b:?} vs {git_input_b:?}"
-    );
-
-    cx.click("settings.autoFetchSeconds");
-    cx.press("secondary-a");
-    cx.input("abc");
-    cx.click("settings.applyAutoFetch");
-    wait_until(cx, |cx| cx.find("settings.autoFetch.error").is_some());
-    let input_b = cx.find("settings.autoFetchSeconds").unwrap().bounds();
-    let err_b = cx.find("settings.autoFetch.error").unwrap().bounds();
-    assert!(
-        err_b.size.width > px(300.),
-        "autoFetch error gets full card width: {err_b:?}"
-    );
-    assert!(
-        err_b.top() >= input_b.bottom() - px(1.),
-        "autoFetch error sits below input: {err_b:?} vs {input_b:?}"
-    );
-    assert!(err_b.right() <= git_page.right() + px(1.));
-
     cx.update(|_, cx| settings::open(cx, "accounts"));
     wait_until(cx, |cx| cx.find(("accounts.row", 0usize)).is_some());
     cx.update(|w, cx| w.within(("accounts.row", 0usize)).click("remove", cx));
     settle(cx);
     let acc_page = cx.find("settings.accounts").unwrap().bounds();
-    let (edit_b, cancel_b, confirm_b) = cx.update(|w, _| {
+    let (name, cancel_b, confirm_b) = cx.update(|w, _| {
         let row = w.within(("accounts.row", 0usize));
         (
-            row.find("edit").bounds(),
+            row.find("state").bounds(),
             row.find("cancel").bounds(),
             row.find("confirm").bounds(),
         )
     });
-    assert!(
-        cancel_b.top() >= edit_b.bottom() - px(1.),
-        "remove confirm sits on a sub-row below Edit: {cancel_b:?} vs {edit_b:?}"
-    );
+    assert!(cancel_b.left() >= name.right(), "{cancel_b:?} vs {name:?}");
     assert!(confirm_b.right() <= acc_page.right() + px(1.));
 
     let main = cx.sb.path("repos/main").display().to_string();
@@ -805,7 +682,7 @@ fn settings_repo_picker_switches_repository_env_and_follows_focused_view(cx: &mu
     app.update(|_, cx| settings::open(cx, "repository"));
     wait_until(app, |cx| {
         cx.find("settings.project")
-            .is_some_and(|e| e.label() == Some("Project · api"))
+            .is_some_and(|e| e.label() == Some("api"))
             && cx
                 .find(("settings.account", 0usize))
                 .is_some_and(|e| e.value() == Some("API Account"))
@@ -813,20 +690,17 @@ fn settings_repo_picker_switches_repository_env_and_follows_focused_view(cx: &mu
     pick_project(app, "web");
     wait_until(app, |cx| {
         cx.find("settings.project")
-            .is_some_and(|e| e.label() == Some("Project · web"))
+            .is_some_and(|e| e.label() == Some("web"))
             && cx
                 .find(("settings.account", 0usize))
                 .is_some_and(|e| e.value() == Some("Web Account"))
     });
-    reveal_setting(app, "settings.repo");
-    let option = gpui_kit::ElementId::Name("option:Web Account".into());
-    wait_until(app, |cx| {
-        cx.find(("settings.account", 0usize)).is_some() && {
-            cx.click(("settings.account", 0usize));
-            cx.find(option.clone()).is_some()
-        }
+    app.click(("settings.account", 0usize));
+    let option = (0usize..4).find(|n| {
+        app.find(("option", *n))
+            .is_some_and(|e| e.label() == Some("Web Account"))
     });
-    app.click(option);
+    app.click(("option", option.unwrap()));
     let core = app.update(|_, cx| kernel::core(cx).clone());
     wait_until(app, |_| {
         api::get_settings(&core).repo_accounts.contains_key(&web)
@@ -866,7 +740,7 @@ fn settings_repo_picker_switches_repository_env_and_follows_focused_view(cx: &mu
     app.update(|_, cx| settings::open(cx, "repository"));
     wait_until(app, |cx| {
         cx.find("settings.project")
-            .is_some_and(|e| e.label() == Some("Project · api"))
+            .is_some_and(|e| e.label() == Some("api"))
             && cx
                 .find(("settings.account", 0usize))
                 .is_some_and(|e| e.value() == Some("API Account"))
@@ -892,7 +766,7 @@ fn settings_repo_picker_switches_repository_env_and_follows_focused_view(cx: &mu
     app.update(|_, cx| settings::open(cx, "repository"));
     wait_until(app, |cx| {
         cx.find("settings.project")
-            .is_some_and(|e| e.label() == Some("Project · web"))
+            .is_some_and(|e| e.label() == Some("web"))
     });
     assert_eq!(
         app.workspace(|w, _| w.current().map(String::from)),
@@ -971,17 +845,15 @@ fn settings_layout_and_multi_button_rows_stay_reachable_at_720x480_with_large_te
     assert_reachable(cx, "worktrees.force.0");
     assert_reachable(cx, "worktrees.remove.0");
 
-    // Agents: CLI row + custom path disclosure and save row.
     cx.update(|_, cx| settings::open(cx, "agents"));
-    wait_until(cx, |cx| cx.find("agents.claude.rescan").is_some());
-    reveal_setting(cx, "agents.claude.rescan");
-    assert_reachable(cx, "agents.claude.rescan");
-    reveal_setting(cx, "agents.claude.customPath");
-    assert_reachable(cx, "agents.claude.customPath");
-    cx.click("agents.claude.customPath");
-    wait_until(cx, |cx| cx.find("agents.claude.save").is_some());
-    reveal_setting(cx, "agents.claude.save");
-    assert_reachable(cx, "agents.claude.save");
+    wait_until(cx, |cx| cx.find("agents.claude.more").is_some());
+    reveal_setting(cx, "agents.claude.more");
+    assert_reachable(cx, "agents.claude.more");
+    cx.click("agents.claude.more");
+    for id in ["agents.claude.rescan", "agents.claude.path"] {
+        reveal_setting(cx, id);
+        assert_reachable(cx, id);
+    }
 }
 
 #[gpui_kit::test]
@@ -1056,7 +928,7 @@ fn project_list_filters_in_settings_nav(cx: &mut TestAppContext) {
     cx.input("web");
     wait_until(cx, |cx| {
         cx.find("settings.project")
-            .is_some_and(|e| e.label() == Some("Project · web"))
+            .is_some_and(|e| e.label() == Some("web"))
     });
     let filtered = nav(cx);
     assert!(filtered.contains(&"web".to_string()));
@@ -1066,21 +938,9 @@ fn project_list_filters_in_settings_nav(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn project_page_shows_its_sections_for_the_selected_repo(cx: &mut TestAppContext) {
-    use detached_core::processes::{self, Definition};
-
     let cx = &mut open_app_with(cx, |sb| {
-        let a = repo(sb, "api");
+        repo(sb, "api");
         repo(sb, "web");
-        processes::create(
-            &sb.state,
-            &a,
-            &Definition {
-                name: "dev".into(),
-                command: "cargo run".into(),
-                ..Default::default()
-            },
-        )
-        .unwrap();
     });
     let (api, web) = cx.workspace(|w, _| {
         let find = |n| w.repos().iter().find(|r| r.name == n).unwrap().path.clone();
@@ -1090,16 +950,17 @@ fn project_page_shows_its_sections_for_the_selected_repo(cx: &mut TestAppContext
     cx.update(|_, cx| settings::open_project(cx, api.clone()));
     wait_until(cx, |cx| {
         cx.find("settings.project")
-            .is_some_and(|e| e.label() == Some("Project · api"))
-            && cx.find(("project.proc", 0usize)).is_some()
+            .is_some_and(|e| e.label() == Some("api"))
+            && cx
+                .find("project.section.processes")
+                .is_some_and(|e| e.label() == Some("Processes"))
     });
     for sec in [
-        "project.section.overview",
-        "project.section.repository",
+        "project.overview",
+        "settings.repo",
         "project.section.worktrees",
         "project.section.env",
         "project.section.processes",
-        "project.section.files",
         "project.section.skills",
         "project.section.sharing",
     ] {
@@ -1110,12 +971,6 @@ fn project_page_shows_its_sections_for_the_selected_repo(cx: &mut TestAppContext
             .and_then(|e| e.label().map(String::from)),
         Some(api)
     );
-    assert_eq!(
-        cx.find(("project.proc", 0usize))
-            .and_then(|e| e.label().map(String::from)),
-        Some("dev".into())
-    );
-
     let web_idx = (0usize..4)
         .find(|&i| {
             cx.find(("settings.nav.project", i))
@@ -1127,12 +982,13 @@ fn project_page_shows_its_sections_for_the_selected_repo(cx: &mut TestAppContext
     cx.click(("settings.nav.project", web_idx));
     wait_until(cx, |cx| {
         cx.find("settings.project")
-            .is_some_and(|e| e.label() == Some("Project · web"))
+            .is_some_and(|e| e.label() == Some("web"))
             && cx
                 .find("project.overview.path")
                 .is_some_and(|e| e.label() == Some(web.as_str()))
     });
-    assert!(cx.find(("project.proc", 0usize)).is_none());
+    cx.click("project.section.env.toggle");
+    wait_until(cx, |cx| cx.find("env.new").is_some());
 }
 
 #[gpui_kit::test]
@@ -1150,7 +1006,7 @@ fn project_settings_from_repo_context_menu_and_palette_opens_that_repo(cx: &mut 
     pick_for_repo(cx, &web, "settings");
     wait_until(cx, |cx| {
         cx.find("settings.project")
-            .is_some_and(|e| e.label() == Some("Project · web"))
+            .is_some_and(|e| e.label() == Some("web"))
     });
     assert_eq!(
         cx.workspace(|w, _| w.current().map(String::from)),
@@ -1162,63 +1018,55 @@ fn project_settings_from_repo_context_menu_and_palette_opens_that_repo(cx: &mut 
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "settings.project"));
     wait_until(cx, |cx| {
         cx.find("settings.project")
-            .is_some_and(|e| e.label() == Some("Project · api"))
+            .is_some_and(|e| e.label() == Some("api"))
     });
 }
 
 #[gpui_kit::test]
-fn project_section_is_marked_changed_after_editing_it(cx: &mut TestAppContext) {
+fn a_section_with_its_own_environments_says_so(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         repo(sb, "api");
     });
     let api = cx.workspace(|w, _| w.repos()[0].path.clone());
     cx.update(|_, cx| settings::open_project(cx, api));
-    wait_until(cx, |cx| cx.find("settings.repo.knowledge").is_some());
-    assert!(cx.find("project.changed.overview").is_none());
-    assert!(cx.find("project.changed.sharing").is_none());
+    wait_until(cx, |cx| cx.find("project.section.env.toggle").is_some());
+    assert!(cx.find("project.changed.env").is_none());
 
-    cx.click("settings.repo.knowledge");
-    wait_until(cx, |cx| cx.find("project.changed.overview").is_some());
-    assert_eq!(
-        cx.find("project.changed.overview")
-            .and_then(|e| e.label().map(String::from)),
-        Some("Changed".into())
-    );
-
-    cx.click("settings.repo.knowledge");
-    wait_until(cx, |cx| cx.find("project.changed.overview").is_none());
-
-    cx.click("project.overview.trust");
+    cx.click("project.section.env.toggle");
+    wait_until(cx, |cx| cx.find("env.new").is_some());
+    cx.click("env.new");
+    cx.click("env.name");
+    cx.input("dev");
+    cx.click("env.var.0.name");
+    cx.input("PORT");
+    cx.click("env.var.0.value");
+    cx.input("4001");
+    cx.click("env.save");
     wait_until(cx, |cx| {
-        cx.find("project.changed.overview").is_some()
-            && cx.find("project.changed.sharing").is_some()
+        cx.find("project.changed.env")
+            .is_some_and(|e| e.label() == Some("Set here"))
     });
 }
 
 #[gpui_kit::test]
-fn off_agent_providers_are_folded_to_one_line(cx: &mut TestAppContext) {
+fn an_agent_that_is_off_is_one_line(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
     cx.update(|_, cx| settings::open(cx, "agents"));
-    wait_until(cx, |cx| cx.find("agents.claude.cli").is_some());
+    wait_until(cx, |cx| cx.find("agents.claude.more").is_some());
     assert_eq!(
-        cx.find("agents.codex.login-status")
+        cx.find("agents.codex.state")
             .and_then(|e| e.label().map(String::from)),
         Some("Off".into())
     );
-    assert!(cx.find("agents.codex.cli").is_none());
-    assert!(cx.find("agents.codex.path").is_none());
-    assert!(cx.find("agents.codex.backend").is_none());
-    assert!(cx.find("agents.antigravity.cli").is_none());
-    let codex_h = cx.find("agents.codex.header").unwrap().bounds().size.height;
-    assert!(
-        codex_h <= px(44.),
-        "folded Off provider is 1 line: {codex_h:?}"
-    );
+    assert!(cx.find("agents.codex.more").is_none());
+    let row = cx.find("agents.codex.row").unwrap().bounds().size.height;
+    assert!(row <= px(64.), "an agent that is off is one row: {row:?}");
 
     cx.click("agents.codex.enabled");
-    wait_until(cx, |cx| {
-        cx.find("agents.codex.cli").is_some() && cx.find("agents.codex.backend").is_some()
-    });
+    wait_until(cx, |cx| cx.find("agents.codex.more").is_some());
+    cx.click("agents.codex.more");
+    wait_until(cx, |cx| cx.find("agents.codex.backend").is_some());
+    assert!(cx.find("agents.codex.path").is_some());
 }
 
 #[gpui_kit::test]
@@ -1280,12 +1128,11 @@ fn project_settings_normalizes_worktrees_to_their_main_repo(cx: &mut TestAppCont
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "settings.project"));
     wait_until(cx, |cx| {
         cx.find("settings.project")
-            .is_some_and(|e| e.label() == Some("Project · api"))
+            .is_some_and(|e| e.label() == Some("api"))
             && cx
                 .find("project.overview.path")
                 .is_some_and(|e| e.label() == Some(main.as_str()))
     });
-    assert!(cx.find("project.changed.overview").is_some());
 
     cx.press("escape");
     wait_until(cx, |cx| cx.find("settings").is_none());
@@ -1294,62 +1141,16 @@ fn project_settings_normalizes_worktrees_to_their_main_repo(cx: &mut TestAppCont
         cx.find("project.overview.path")
             .is_some_and(|e| e.label() == Some(main.as_str()))
     });
-    assert!(cx.find("project.changed.overview").is_some());
 }
 
 #[gpui_kit::test]
-fn empty_repository_settings_collapse_and_hidden_rows_drop_repeated_subtitle(
+fn a_workspace_with_nothing_removed_says_nothing_of_it_and_hidden_rows_are_one_line(
     cx: &mut TestAppContext,
 ) {
     let cx = &mut open_app(cx);
     cx.update(|_, cx| settings::open(cx, "workspace"));
-    wait_until(cx, |cx| cx.find("settings.removed").is_some());
-
-    let removed = cx.find("settings.removed").unwrap();
-    let knowledge = cx.find("settings.knowledge").unwrap();
-    assert!(
-        removed.bounds().size.height < px(44.),
-        "empty Removed repositories must collapse to one muted line: {:?}",
-        removed.bounds()
-    );
-    assert!(
-        knowledge.bounds().size.height < px(44.),
-        "empty Knowledge base must collapse to one muted line: {:?}",
-        knowledge.bounds()
-    );
-    assert!(
-        removed
-            .description()
-            .is_some_and(|d| d.contains("Restore lists one again")),
-        "collapsed Removed repositories keeps explanation in tooltip"
-    );
-    assert!(
-        knowledge
-            .description()
-            .is_some_and(|d| d.contains("nothing writes to them")),
-        "collapsed Knowledge base keeps explanation in tooltip"
-    );
-    for (id, expected) in [
-        ("settings.removed", "Restore lists one again"),
-        ("settings.knowledge", "nothing writes to them"),
-    ] {
-        cx.update(|w, cx| w.hover(id, cx));
-        settle(cx);
-        cx.executor().advance_clock(Duration::from_secs(1));
-        settle(cx);
-        cx.update(|w, cx| {
-            w.render_frame(cx);
-            let visible: Vec<_> = texts(w)
-                .into_iter()
-                .filter(|t| t.visible())
-                .map(|t| t.text().to_string())
-                .collect();
-            assert!(
-                visible.iter().any(|t| t.contains(expected)),
-                "hovering {id} must show {expected:?} in tooltip; got {visible:?}"
-            );
-        });
-    }
+    wait_until(cx, |cx| cx.find("settings.workspace.empty").is_some());
+    assert!(cx.find(("settings.excluded", 0usize)).is_none());
 
     cx.update(|_, cx| settings::open(cx, "files"));
     wait_until(cx, |cx| cx.find("files.hidden.input").is_some());

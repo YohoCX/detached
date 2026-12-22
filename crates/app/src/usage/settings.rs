@@ -1,584 +1,353 @@
-//! Settings › Usage: built-in model rates and per-model overrides for estimated cost.
+//! Limits and prices: how many agents work at once, when the computer stays awake, what a model
+//! costs.
 
 use std::collections::BTreeSet;
 
+use detached_core::os::KeepAwake;
+use detached_core::settings::WorkLimit;
 use detached_core::usage::{self, BLOCK, BUILTIN_PRICES_AS_OF, ModelPrice, Pricing};
-use gpui_kit::component::IndexPath;
-use gpui_kit::component::input::InputState;
-use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    AnyView, App, AppContext, Context, ElementId, Entity, IntoElement, ParentElement, Render,
+    SharedString, Styled, Window, prelude::FluentBuilder,
 };
+use kernel::agents::Edit;
 use kernel::blocking;
+use kernel::calls::{Scope, SettingsEdit};
 use kernel::settings::Settings;
-use ui::page::{
-    Opt, Pick, button, card, error, item, item_actions, labeled, layout, primary, select,
-};
-use ui::{self, space, text, theme, theme::usage as tok};
+use kernel::workspace::Workspace;
+use kit::Tone;
+use kit::basis::{column, row, tiny};
+use kit::controls::{FieldState, button, field, segmented};
+use kit::patterns::{Setting, said, setting, settings, settings_page, stepper};
+use kit::tokens::space;
 
-pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
+use crate::settings::notice_failure;
+
+const AWAKE: [(KeepAwake, &str); 3] = [
+    (KeepAwake::Auto, "Auto"),
+    (KeepAwake::On, "On"),
+    (KeepAwake::Off, "Off"),
+];
+/// What `Up to` starts with.
+const FEW: usize = 4;
+/// The fields of a price, by id and name.
+const RATES: [(&str, &str); 4] = [
+    ("usage.price.inline.input", "Input"),
+    ("usage.price.inline.output", "Output"),
+    ("usage.price.inline.cacheRead", "Cache read"),
+    ("usage.price.inline.cacheWrite", "Cache write"),
+];
+
+pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
-        let pricing: Pricing = Settings::get(cx).block(BLOCK).unwrap_or_default();
-        let model_pick = cx.new(|cx| SelectState::new(vec![], None, window, cx));
-        let input = rate_input(None, window, cx);
-        let output = rate_input(None, window, cx);
-        let cache_read = rate_input(None, window, cx);
-        let cache_write = rate_input(None, window, cx);
-
-        let on_pick = cx.subscribe_in(
-            &model_pick,
-            window,
-            |this: &mut Page, _, e: &SelectEvent<Vec<Opt<String>>>, window, cx| {
-                if let SelectEvent::Confirm(Some(model)) = e {
-                    let price = this.pricing.price_for(model, None);
-                    this.set_form_rates(price, window, cx);
-                    this.error = None;
-                    cx.notify();
+        let scope = Workspace::get(cx).scope().clone();
+        cx.observe(&Settings::global(cx), |_, _, cx| cx.notify())
+            .detach();
+        if let Some(settings) = Settings::entity_in(cx, scope.id())
+            && !scope.id().is_local()
+        {
+            cx.observe(&settings, |_, _, cx| cx.notify()).detach();
+        }
+        let core = kernel::core(cx).clone();
+        let seen = blocking::run(cx, move || usage::seen_models(&core));
+        kernel::spawn_entity(cx, async move |this, cx| {
+            let seen = seen.await;
+            this.update(cx, |page: &mut Page, cx| {
+                match seen {
+                    Ok(models) => page.seen = models,
+                    Err(e) => page.fault = Some(e.to_string()),
                 }
-            },
-        );
-        let on_settings = cx.observe(&Settings::global(cx), |this: &mut Page, s, cx| {
-            this.pricing = s.read(cx).block(BLOCK).unwrap_or_default();
-            cx.notify();
-        });
-
-        let mut page = Page {
-            pricing,
-            seen_models: Vec::new(),
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        Page {
+            scope,
+            seen: vec![],
             editing: None,
-            model_pick,
-            input,
-            output,
-            cache_read,
-            cache_write,
-            error: None,
-            busy: false,
-            _subs: vec![on_pick, on_settings],
-        };
-        page.load_seen(window, cx);
-        page
+            fault: None,
+        }
     })
     .into()
 }
 
-struct InlineEdit {
-    model: String,
-    input: Entity<InputState>,
-    output: Entity<InputState>,
-    cache_read: Entity<InputState>,
-    cache_write: Entity<InputState>,
-}
-
 struct Page {
-    pricing: Pricing,
-    seen_models: Vec<String>,
-    editing: Option<InlineEdit>,
-    model_pick: Pick<String>,
-    input: Entity<InputState>,
-    output: Entity<InputState>,
-    cache_read: Entity<InputState>,
-    cache_write: Entity<InputState>,
-    error: Option<String>,
-    busy: bool,
-    _subs: Vec<Subscription>,
+    /// The machine the limits are of.
+    scope: Scope,
+    seen: Vec<String>,
+    /// The model whose price is typed, and its rates.
+    editing: Option<(String, [Entity<FieldState>; 4])>,
+    fault: Option<String>,
 }
 
-fn rate_input(value: Option<f64>, window: &mut Window, cx: &mut App) -> Entity<InputState> {
-    cx.new(|cx| {
-        let state = InputState::new(window, cx).placeholder("0");
-        match value {
-            Some(v) => state.default_value(fmt_rate(v)),
-            None => state,
-        }
-    })
-}
-
-fn fmt_rate(v: f64) -> String {
-    let mut s = format!("{v:.4}");
-    let min_len = s.find('.').map_or(s.len(), |i| i + 3);
-    while s.len() > min_len && s.ends_with('0') {
+fn shown(rate: f64) -> String {
+    let mut s = format!("{rate:.4}");
+    let least = s.find('.').map_or(s.len(), |i| i + 3);
+    while s.len() > least && s.ends_with('0') {
         s.pop();
     }
     s
 }
 
-fn fmt_price_line(p: ModelPrice) -> String {
+fn price_line(p: ModelPrice) -> String {
     format!(
-        "in ${} · out ${} · cache read ${} · cache write ${} / 1M",
-        fmt_rate(p.input),
-        fmt_rate(p.output),
-        fmt_rate(p.cache_read),
-        fmt_rate(p.cache_write),
+        "in ${} · out ${} · cache read ${} · cache write ${}",
+        shown(p.input),
+        shown(p.output),
+        shown(p.cache_read),
+        shown(p.cache_write),
     )
 }
 
-fn parse_rate(raw: &str, name: &str) -> Result<f64, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(0.0);
+/// What `model` costs, whose word that is.
+fn costs(model: &str, pricing: &Pricing) -> String {
+    let own = |p: &ModelPrice, of: &str| format!("{} · yours{of}", price_line(*p));
+    if let Some(p) = pricing.models.get(model) {
+        return own(p, "");
     }
-    let v: f64 = trimmed
-        .parse()
-        .map_err(|_| format!("{name} must be a non-negative number."))?;
-    if !v.is_finite() || v < 0.0 {
-        return Err(format!("{name} must be a non-negative number."));
+    let Some(b) = usage::lookup_builtin(model) else {
+        return "No price: its cost is not counted".into();
+    };
+    let of = match b.id == model {
+        true => String::new(),
+        false => format!(" ({})", b.id),
+    };
+    match pricing.models.get(b.id) {
+        Some(p) => own(p, &of),
+        None => format!("{} · built-in{of}", price_line(b.base)),
     }
-    Ok(v)
 }
 
-fn read_rates(fields: [&Entity<InputState>; 4], cx: &App) -> Result<ModelPrice, String> {
+fn rate(raw: &str, name: &str) -> Result<f64, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(0.0);
+    }
+    let rate = raw.parse::<f64>().ok();
+    (rate.filter(|v| v.is_finite() && *v >= 0.0))
+        .ok_or_else(|| format!("{name} must be a number, 0 or more."))
+}
+
+fn price(fields: &[Entity<FieldState>; 4], cx: &App) -> Result<ModelPrice, String> {
+    let read = |n: usize| rate(&fields[n].read(cx).value(), RATES[n].1);
     Ok(ModelPrice {
-        input: parse_rate(&fields[0].read(cx).value(), "Input")?,
-        output: parse_rate(&fields[1].read(cx).value(), "Output")?,
-        cache_read: parse_rate(&fields[2].read(cx).value(), "Cache read")?,
-        cache_write: parse_rate(&fields[3].read(cx).value(), "Cache write")?,
+        input: read(0)?,
+        output: read(1)?,
+        cache_read: read(2)?,
+        cache_write: read(3)?,
     })
 }
 
+fn pricing(cx: &App) -> Pricing {
+    Settings::get(cx).block(BLOCK).unwrap_or_default()
+}
+
 impl Page {
-    fn load_seen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let core = kernel::core(cx).clone();
-        let task = blocking::run(cx, move || usage::seen_models(&core));
-        crate::spawn_entity_in(window, cx, async move |this, cx| {
-            let result = task.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                match result {
-                    Ok(models) => {
-                        this.seen_models = models;
-                        let prev = this.selected_model(cx);
-                        let opts: Vec<Opt<String>> = this
-                            .seen_models
-                            .iter()
-                            .map(|m| Opt(m.clone(), m.clone().into()))
-                            .collect();
-                        let next_ix = prev
-                            .as_deref()
-                            .and_then(|p| opts.iter().position(|o| o.0 == p))
-                            .or_else(|| (!opts.is_empty()).then_some(0))
-                            .map(IndexPath::new);
-                        this.model_pick.update(cx, |s, cx| {
-                            s.set_items(opts, window, cx);
-                            s.set_selected_index(next_ix, window, cx);
-                        });
-                        if let Some(model) = this.selected_model(cx) {
-                            let price = this.pricing.price_for(&model, None);
-                            this.set_form_rates(price, window, cx);
-                        }
-                    }
-                    Err(e) => this.error = Some(e.to_string()),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+    fn limit(&self, limit: WorkLimit, cx: &mut App) {
+        let done = self.scope.edit_settings(cx, SettingsEdit::Workers(limit));
+        notice_failure(done, cx);
     }
 
-    fn selected_model(&self, cx: &App) -> Option<String> {
-        self.model_pick.read(cx).selected_value().cloned()
-    }
-
-    fn set_form_rates(&self, price: Option<ModelPrice>, window: &mut Window, cx: &mut App) {
-        let vals = match price {
-            Some(p) => [
-                fmt_rate(p.input),
-                fmt_rate(p.output),
-                fmt_rate(p.cache_read),
-                fmt_rate(p.cache_write),
-            ],
-            None => [String::new(), String::new(), String::new(), String::new()],
+    fn limits(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let saved = Settings::in_scope(cx, self.scope.id());
+        let now = saved.map_or(WorkLimit::NoLimit, WorkLimit::read);
+        let at = match now {
+            WorkLimit::NoLimit => 0,
+            WorkLimit::Most(_) => 1,
+            WorkLimit::None => 2,
         };
-        for (field, val) in [
-            (&self.input, vals[0].as_str()),
-            (&self.output, vals[1].as_str()),
-            (&self.cache_read, vals[2].as_str()),
-            (&self.cache_write, vals[3].as_str()),
-        ] {
-            field.update(cx, |i, cx| i.set_value(val, window, cx));
-        }
+        let choice = segmented("limits.workers", "Workers", ["No limit", "Up to", "None"])
+            .picked(at)
+            .on_pick(cx.processor(|page, n: usize, _, cx| {
+                let limits = [WorkLimit::NoLimit, WorkLimit::Most(FEW), WorkLimit::None];
+                page.limit(limits[n], cx);
+            }));
+        let step = |id: &'static str, label: &'static str, to: Option<usize>| {
+            button(id, label)
+                .disabled(to.is_none())
+                .on_click(cx.listener(move |page, _, _, cx| {
+                    if let Some(to) = to {
+                        page.limit(WorkLimit::Most(to), cx);
+                    }
+                }))
+        };
+        let count = match now {
+            WorkLimit::Most(n) => Some(stepper(
+                "limits.most",
+                n.to_string(),
+                step("limits.less", "−", (n > 1).then(|| n - 1)),
+                step("limits.more", "+", Some(n + 1)),
+            )),
+            _ => None,
+        };
+        let about = match now {
+            WorkLimit::None => "Agents work alone: no workers and no Councils",
+            _ => "How many a mission may have at work at once",
+        };
+        let awake = saved.map_or(KeepAwake::Auto, KeepAwake::read);
+        let keep = segmented("agents.keepAwake", "Keep awake", AWAKE.map(|a| a.1))
+            .picked(AWAKE.iter().position(|a| a.0 == awake).unwrap_or(0))
+            .on_pick(cx.processor(|page, n: usize, _, cx| {
+                let done = page.scope.edit_agents(cx, Edit::KeepAwake(AWAKE[n].0));
+                notice_failure(done, cx);
+            }));
+        settings()
+            .child(
+                setting("limits.workers.row", "Workers and Councils")
+                    .about(about)
+                    .when_some(count, Setting::control)
+                    .control(choice),
+            )
+            .child(
+                setting("limits.awake.row", "Keep awake")
+                    .about("Auto: while agents work or wait for their limit to renew")
+                    .control(keep),
+            )
     }
 
-    fn start_edit(&mut self, model: String, window: &mut Window, cx: &mut Context<Self>) {
-        let p = self.pricing.price_for(&model, None);
-        self.editing = Some(InlineEdit {
-            model,
-            input: rate_input(p.map(|p| p.input), window, cx),
-            output: rate_input(p.map(|p| p.output), window, cx),
-            cache_read: rate_input(p.map(|p| p.cache_read), window, cx),
-            cache_write: rate_input(p.map(|p| p.cache_write), window, cx),
+    fn edit(&mut self, model: String, window: &mut Window, cx: &mut Context<Self>) {
+        let now = pricing(cx).price_for(&model, None);
+        let now = now.map(|p| [p.input, p.output, p.cache_read, p.cache_write]);
+        let fields = std::array::from_fn(|n| {
+            let rate = now.map_or_else(String::new, |rates| shown(rates[n]));
+            cx.new(|cx| {
+                FieldState::new(window, cx)
+                    .placeholder("0")
+                    .default_value(rate)
+            })
         });
-        self.error = None;
+        fields[0].update(cx, |f, cx| f.focus(window, cx));
+        self.editing = Some((model, fields));
+        self.fault = None;
         cx.notify();
     }
 
-    fn cancel_edit(&mut self, cx: &mut Context<Self>) {
-        self.editing = None;
-        self.error = None;
+    /// Keeps `price` as the owner's for `model`; none gives the built-in one back.
+    fn keep(&mut self, model: String, price: Option<ModelPrice>, cx: &mut Context<Self>) {
+        let mut next = pricing(cx);
+        match price {
+            Some(price) => next.models.insert(model, price),
+            None => next.models.remove(&model),
+        };
+        (self.editing, self.fault) = (None, None);
+        crate::settings::save(cx, move |core| core.set_usage_pricing(next));
         cx.notify();
     }
 
-    fn save_inline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let Some((model, fields)) = &self.editing else {
             return;
+        };
+        match price(fields, cx) {
+            Ok(price) => self.keep(model.clone(), Some(price), cx),
+            Err(e) => self.fault = Some(e),
         }
-        let Some(edit) = &self.editing else { return };
-        let parsed = read_rates(
-            [
-                &edit.input,
-                &edit.output,
-                &edit.cache_read,
-                &edit.cache_write,
-            ],
-            cx,
+        cx.notify();
+    }
+
+    fn form(&self, fields: &[Entity<FieldState>; 4], cx: &Context<Self>) -> impl IntoElement {
+        let rates = RATES.iter().zip(fields).map(|((id, name), state)| {
+            let named = column().flex_1().min_w_0().gap(space::XS);
+            named
+                .child(tiny(*name).dim())
+                .child(field(*id, state, *name))
+        });
+        let cancel = button("usage.price.inline.cancel", "Cancel")
+            .quiet()
+            .on_click(cx.listener(|page, _, _, cx| {
+                (page.editing, page.fault) = (None, None);
+                cx.notify();
+            }));
+        let save = button("usage.price.inline.save", "Save")
+            .main()
+            .on_click(cx.listener(|page, _, _, cx| page.save(cx)));
+        row()
+            .items_end()
+            .py(space::SM)
+            .children(rates)
+            .child(cancel)
+            .child(save)
+    }
+
+    fn price(
+        &self,
+        (n, model): (usize, String),
+        pricing: &Pricing,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let of = |what| ElementId::from((what, n));
+        let (own, built_in) = (
+            pricing.models.contains_key(&model),
+            usage::lookup_builtin(&model).is_some(),
         );
-        let price = match parsed {
-            Ok(p) => p,
-            Err(e) => {
-                self.error = Some(e);
-                cx.notify();
-                return;
-            }
+        let form = self.editing.as_ref().filter(|e| e.0 == model);
+        let form = form.map(|(_, fields)| self.form(fields, cx).into_any_element());
+        let row = setting(of("usage.price.row"), model.clone())
+            .says(of("usage.price.about"), costs(&model, pricing));
+        let row = match form {
+            Some(form) => return row.under(form),
+            None => row,
         };
-        let model = edit.model.clone();
-        let mut next = self.pricing.clone();
-        next.models.insert(model.clone(), price);
-        self.editing = None;
-        self.error = None;
-        self.commit(next, Some(model), window, cx);
-    }
-
-    fn save_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        let Some(model) = self.selected_model(cx) else {
-            self.error = Some("Pick a model seen in usage.".into());
-            cx.notify();
-            return;
-        };
-        let price = match read_rates(
-            [
-                &self.input,
-                &self.output,
-                &self.cache_read,
-                &self.cache_write,
-            ],
-            cx,
-        ) {
-            Ok(p) => p,
-            Err(e) => {
-                self.error = Some(e);
-                cx.notify();
-                return;
-            }
-        };
-        let mut next = self.pricing.clone();
-        next.models.insert(model, price);
-        self.error = None;
-        self.commit(next, None, window, cx);
-    }
-
-    fn reset_row(&mut self, model: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        let mut next = self.pricing.clone();
-        next.models.remove(&model);
-        self.error = None;
-        self.commit(next, Some(model), window, cx);
-    }
-
-    fn commit(
-        &mut self,
-        next: Pricing,
-        changed: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let core = kernel::core(cx).clone();
-        let saved = next.clone();
-        self.busy = true;
-        let task = blocking::run(cx, move || core.set_usage_pricing(saved));
-        crate::spawn_entity_in(window, cx, async move |this, cx| {
-            let result = task.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.busy = false;
-                match result {
-                    Ok(()) => {
-                        this.pricing = next;
-                        if let Some(model) = changed
-                            && this.selected_model(cx).as_deref() == Some(model.as_str())
-                        {
-                            let price = this.pricing.price_for(&model, None);
-                            this.set_form_rates(price, window, cx);
-                        }
-                    }
-                    Err(e) => {
-                        this.error = Some(e.to_string());
-                        kernel::activity::say(e.to_string(), true, cx);
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
+        let back = own.then(|| {
+            let model = model.clone();
+            let label = if built_in { "Reset" } else { "Remove" };
+            button(of("usage.price.reset"), label)
+                .quiet()
+                .on_click(cx.listener(move |page, _, _, cx| page.keep(model.clone(), None, cx)))
+        });
+        row.when_some(back, Setting::control).control(
+            button(of("usage.price.override"), "Change").on_click(
+                cx.listener(move |page, _, window, cx| page.edit(model.clone(), window, cx)),
+            ),
+        )
     }
 }
 
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
-        let num_field = |id: &'static str, label: &'static str, state: &Entity<InputState>| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(space::XXS)
-                .w(tok::price_w())
-                .child(
-                    div()
-                        .text_size(text::label())
-                        .text_color(t.muted)
-                        .child(label),
-                )
-                .child(ui::input(state, cx).id(id))
-        };
-
-        let listed: BTreeSet<String> = self
-            .seen_models
-            .iter()
-            .chain(self.pricing.models.keys())
-            .cloned()
+        let pricing = pricing(cx);
+        let models: BTreeSet<_> = self.seen.iter().chain(pricing.models.keys()).collect();
+        let rows: Vec<_> = (models.into_iter().cloned().enumerate())
+            .map(|model| self.price(model, &pricing, cx))
             .collect();
-
-        let rows: Vec<_> = listed
-            .into_iter()
-            .enumerate()
-            .map(|(i, model)| {
-                let builtin = usage::lookup_builtin(&model);
-                let overridden = self.pricing.models.get(&model).copied();
-                let desc = SharedString::from(match (overridden, builtin) {
-                    (Some(p), _) => format!("{} · overridden", fmt_price_line(p)),
-                    (None, Some(b)) => match self.pricing.models.get(b.id) {
-                        Some(p) => format!("{} · overridden ({})", fmt_price_line(*p), b.id),
-                        None if b.id == model => format!("{} · built-in", fmt_price_line(b.base)),
-                        None => format!("{} · built-in ({})", fmt_price_line(b.base), b.id),
-                    },
-                    (None, None) => "Unpriced · no built-in price".into(),
-                });
-                let title =
-                    labeled(("usage.price.row", i), model.clone()).aria_description(desc.clone());
-
-                if let Some(edit) = self.editing.as_ref().filter(|e| e.model == model) {
-                    let row = item(title, Some(desc), cx);
-                    let controls = [
-                        num_field("usage.price.inline.input", "Input $/M", &edit.input)
-                            .into_any_element(),
-                        num_field("usage.price.inline.output", "Output $/M", &edit.output)
-                            .into_any_element(),
-                        num_field(
-                            "usage.price.inline.cacheRead",
-                            "Cache rd $/M",
-                            &edit.cache_read,
-                        )
-                        .into_any_element(),
-                        num_field(
-                            "usage.price.inline.cacheWrite",
-                            "Cache wr $/M",
-                            &edit.cache_write,
-                        )
-                        .into_any_element(),
-                        button(
-                            "usage.price.inline.cancel",
-                            "Cancel",
-                            !self.busy,
-                            cx,
-                            |this, _, cx| this.cancel_edit(cx),
-                        )
-                        .into_any_element(),
-                        primary(
-                            "usage.price.inline.save",
-                            "Save",
-                            !self.busy,
-                            cx,
-                            Self::save_inline,
-                        )
-                        .into_any_element(),
-                    ];
-                    item_actions(row, controls).into_any_element()
-                } else {
-                    let edit_id = model.clone();
-                    let reset_id = model.clone();
-                    let mut row = item(title, Some(desc), cx).child(button(
-                        ("usage.price.override", i),
-                        "Override",
-                        !self.busy,
-                        cx,
-                        move |this, w, cx| this.start_edit(edit_id.clone(), w, cx),
-                    ));
-                    if overridden.is_some() {
-                        let reset_label = if builtin.is_some() {
-                            "Reset to built-in"
-                        } else {
-                            "Remove"
-                        };
-                        row = row.child(button(
-                            ("usage.price.reset", i),
-                            reset_label,
-                            !self.busy,
-                            cx,
-                            move |this, w, cx| this.reset_row(reset_id.clone(), w, cx),
-                        ));
-                    }
-                    row.into_any_element()
-                }
-            })
-            .collect();
-
-        let table_title = format!("Built-in prices (as of {BUILTIN_PRICES_AS_OF})");
-        let table_about = SharedString::from(
-            "Models seen in usage with their current rates. Built-in prices are editable per model.",
-        );
-        let table = if rows.is_empty() {
-            card(
-                Some(&table_title),
-                Some(table_about),
-                vec![
-                    div()
-                        .px(space::MD)
-                        .py(space::LG)
-                        .text_size(text::small())
-                        .text_color(t.muted)
-                        .child(labeled(
-                            "usage.price.empty",
-                            "No models seen in usage yet. Built-in prices apply automatically as turns are recorded.",
-                        ))
-                        .into_any_element(),
-                ],
-                cx,
-            )
-        } else {
-            card(Some(&table_title), Some(table_about), rows, cx)
-        };
-
-        let has_seen = !self.seen_models.is_empty();
-        let can_save = !self.busy && self.selected_model(cx).is_some();
-        let model_control = if has_seen {
-            select(&self.model_pick, "usage.price.model", cx).into_any_element()
-        } else {
-            div()
-                .id("usage.price.model.empty")
-                .text_size(text::small())
-                .text_color(t.muted)
-                .child("No models seen in usage yet")
-                .into_any_element()
-        };
-
-        let form = div()
-            .flex()
-            .flex_col()
-            .gap(space::SM)
-            .p(space::MD)
-            .child(
-                div()
-                    .flex()
-                    .items_end()
-                    .gap(space::SM)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(space::XXS)
-                            .child(
-                                div()
-                                    .text_size(text::label())
-                                    .text_color(t.muted)
-                                    .child("Seen model"),
-                            )
-                            .child(model_control),
-                    )
-                    .child(num_field("usage.price.input", "Input $/M", &self.input))
-                    .child(num_field("usage.price.output", "Output $/M", &self.output))
-                    .child(num_field(
-                        "usage.price.cacheRead",
-                        "Cache rd $/M",
-                        &self.cache_read,
-                    ))
-                    .child(num_field(
-                        "usage.price.cacheWrite",
-                        "Cache wr $/M",
-                        &self.cache_write,
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(space::SM)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(text::label())
-                            .text_color(t.muted)
-                            .child(format!(
-                                "USD per million tokens. Built-in prices (as of {BUILTIN_PRICES_AS_OF}) are editable; overrides win over built-in rates."
-                            )),
-                    )
-                    .child(
-                        div()
-                            .relative()
-                            .flex_none()
-                            .child(primary(
-                                "usage.price.add",
-                                "Save override",
-                                can_save,
-                                cx,
-                                Self::save_form,
-                            ))
-                            .child(ui::anchor("usage.price.add")),
-                    ),
-            );
-
-        layout(
-            "settings.usage",
-            "Usage & pricing",
-            format!(
-                "Built-in model prices (as of {BUILTIN_PRICES_AS_OF}) estimate costs when providers omit them. Override any seen model or reset to built-in."
-            ),
-            None,
-            cx,
+        let none = rows.is_empty().then(|| {
+            let line = "A model is listed here after its first turn";
+            said("usage.price.empty", line, Tone::Dim)
+        });
+        let about: SharedString = format!(
+            "US dollars for a million tokens. Built-in prices are of {BUILTIN_PRICES_AS_OF}"
         )
-        .child(table)
-        .child(card(
-            Some("Override model price"),
-            None,
-            vec![form.into_any_element()],
-            cx,
-        ))
-        .children(
-            self.error
-                .as_deref()
-                .map(|e| error("usage.price.error", e.to_owned(), cx)),
-        )
+        .into();
+        let fault = self.fault.clone();
+        settings_page("settings.usage", "Limits and prices", [])
+            .child(self.limits(cx))
+            .child(
+                settings()
+                    .title("Prices")
+                    .about(about)
+                    .children(rows)
+                    .children(none)
+                    .children(fault.map(|e| said("usage.price.error", e, Tone::Bad))),
+            )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::fmt_rate;
+    use super::shown;
 
     #[test]
-    fn formats_sub_cent_rates_up_to_four_decimals() {
-        assert_eq!(fmt_rate(0.0), "0.00");
-        assert_eq!(fmt_rate(3.0), "3.00");
-        assert_eq!(fmt_rate(3.5), "3.50");
-        assert_eq!(fmt_rate(3.75), "3.75");
-        assert_eq!(fmt_rate(0.075), "0.075");
-        assert_eq!(fmt_rate(0.004), "0.004");
-        assert_eq!(fmt_rate(0.0005), "0.0005");
+    fn a_rate_shows_up_to_four_decimals() {
+        for (rate, want) in [
+            (0.0, "0.00"),
+            (3.0, "3.00"),
+            (3.75, "3.75"),
+            (0.075, "0.075"),
+            (0.004, "0.004"),
+            (0.0005, "0.0005"),
+        ] {
+            assert_eq!(shown(rate), want);
+        }
     }
 }

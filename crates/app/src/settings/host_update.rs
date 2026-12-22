@@ -1,11 +1,11 @@
-//! The version of the machine the window works on, its update and its restart.
+//! The version of a machine, its update and its restart.
 
 use detached_core::error::Error;
 use gpui_kit::{
     App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Window,
     prelude::FluentBuilder,
 };
-use kernel::calls::{HostUpdateTarget, Machine, Scope, WriteOutcome};
+use kernel::calls::{HostUpdateTarget, Scope, WriteOutcome};
 use kernel::update::{HostAction, HostStatus};
 use kit::Tone;
 use kit::controls::button;
@@ -35,10 +35,6 @@ pub(super) struct HostUpdates {
 }
 
 impl HostUpdates {
-    pub(super) fn scope(&self) -> &Scope {
-        &self.scope
-    }
-
     fn check(&mut self, cx: &mut Context<Self>) {
         self.status = None;
         self.message = None;
@@ -160,10 +156,6 @@ impl HostUpdates {
 
 impl Render for HostUpdates {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = match &self.scope.id().machine {
-            Machine::Local => "This machine".to_string(),
-            Machine::Host(host) => host.to_string(),
-        };
         let status = self.status.as_ref().map(|(_, s)| s);
         let version = status.map_or("Detached".into(), |s| format!("Detached {}", s.version));
         let offer = status.and_then(|s| s.offer.as_ref().ok()?.clone());
@@ -196,9 +188,6 @@ impl Render for HostUpdates {
                     .disabled(self.busy)
                     .on_click(cx.listener(|this, _, _, cx| this.check(cx))),
             );
-        settings()
-            .title(title)
-            .child(row)
-            .children(self.question(cx))
+        settings().child(row).children(self.question(cx))
     }
 }

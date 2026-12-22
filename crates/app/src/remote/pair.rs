@@ -11,11 +11,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use detached_core::error::{Error, Result};
 use detached_remote::{EndpointAddr, EndpointId, Link, RelayUrl, Relays, TransportAddr};
-use gpui_kit::base::{TestSupportExt, TestTextExt};
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, AppContext, AsyncApp, Bounds, Entity, FontWeight, Global, InteractiveElement,
-    IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window,
-    canvas, div, fill, point, px, size,
+    AnyElement, App, AppContext, AsyncApp, Bounds, Entity, Global, InteractiveElement, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, fill,
+    point, px, size,
 };
 use kernel::calls::{Pipe, WriteOutcome};
 use kernel::remote::Remote;
@@ -29,9 +29,14 @@ use self::connect::ConnectSheet;
 use self::invite::InviteSheet;
 use super::{RELAY_BLOCK, host, host_key};
 use crate::shell;
+use kit::Tone;
+use kit::basis::{body, column, heading, row, small};
+use kit::controls::Button;
+use kit::patterns::said;
+use kit::theme::colors;
+use kit::tokens::{radius, space};
 use ui::overlay::{Kind, Layer};
-use ui::theme::mono;
-use ui::{self, Signal, radius, space, text, theme};
+use ui::theme;
 
 pub const CONNECT_ID: &str = "remote.connect";
 pub const INVITE_ID: &str = "remote.invite";
@@ -114,14 +119,14 @@ pub fn open_connect(window: &mut Window, cx: &mut App) {
     let body_view = view.clone();
     let layer = Layer::new(
         CONNECT_ID,
-        "Connect to a host",
+        "Connect a machine",
         Kind::sheet(SHEET_WIDTH),
         move |_, _| body_view.clone().into_any_element(),
     )
     .fixed()
     .trigger_key("secondary-shift-c")
     .watch(&view)
-    .header(move |_, cx| header_view.read(cx).render_header(cx));
+    .header(move |_, cx| header_view.read(cx).render_header());
     crate::window::show_overlay(layer, window, cx);
 }
 
@@ -148,7 +153,7 @@ pub fn open_invite_for(target: InviteTarget, window: &mut Window, cx: &mut App) 
     let body_view = view.clone();
     let layer = Layer::new(
         INVITE_ID,
-        "Invite a new device",
+        "Let one connect",
         Kind::sheet(SHEET_WIDTH),
         move |_, _| body_view.clone().into_any_element(),
     )
@@ -165,7 +170,7 @@ pub fn open_confirm(target: InviteTarget, knock: Knock, window: &mut Window, cx:
     let primary_view = view.clone();
     let layer = Layer::new(
         CONFIRM_ID,
-        "Confirm new device",
+        "Compare the words",
         Kind::sheet(SHEET_WIDTH),
         move |_, _| body_view.clone().into_any_element(),
     )
@@ -345,121 +350,66 @@ pub(crate) async fn build_invitation(
 }
 
 pub(crate) fn sheet_header(
-    signal: Option<Signal>,
-    title: String,
+    title: impl Into<SharedString>,
     sub: String,
     sub_id: Option<&'static str>,
-    cx: &App,
 ) -> AnyElement {
-    let t = theme(cx);
-    let sub_el: AnyElement = match sub_id {
-        Some(id) => div()
-            .id(id)
-            .test_support()
-            .aria_label(sub.clone())
-            .truncate()
-            .text_size(text::label())
-            .text_color(t.muted)
-            .child(sub)
-            .into_any_element(),
-        None => div()
-            .truncate()
-            .text_size(text::label())
-            .text_color(t.muted)
-            .child(sub)
-            .into_any_element(),
+    let sub = match sub_id {
+        Some(id) => said(id, sub, Tone::Dim).into_any_element(),
+        None => small(sub).dim().into_any_element(),
     };
-    div()
-        .flex()
-        .flex_col()
-        .gap(space::XXS)
-        .min_w_0()
+    column()
+        .gap(space::XS / 2.)
+        .child(heading(title))
+        .child(sub)
+        .into_any_element()
+}
+
+/// The body of a pairing sheet over its acts, the main one last.
+pub(crate) fn sheet_page(
+    id: &'static str,
+    body: impl IntoElement,
+    acts: Vec<Button>,
+) -> impl IntoElement {
+    column()
+        .id(id)
+        .test_support()
+        .size_full()
+        .gap(space::XS / 2.)
         .child(
             div()
-                .flex()
-                .items_center()
-                .gap(space::SM)
-                .children(signal.map(|s| ui::signal_dot(s, cx)))
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(text::title())
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.fg)
-                        .child(title.clone().test_text(title)),
-                ),
+                .id("body")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p(space::LG)
+                .child(body),
         )
-        .child(sub_el)
-        .into_any_element()
+        .child(
+            row()
+                .flex_none()
+                .justify_end()
+                .px(space::LG)
+                .pb(space::LG)
+                .children(acts),
+        )
 }
 
-pub(crate) fn sheet_footer(left: impl IntoElement, right: impl IntoElement) -> AnyElement {
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap(space::MD)
-        .child(left)
-        .child(right)
-        .into_any_element()
-}
-
-pub(crate) fn esc_hint(label: &'static str, cx: &App) -> gpui_kit::Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(space::SM)
-        .text_size(text::label())
-        .text_color(theme(cx).muted)
-        .child(ui::kbd("Esc", cx))
-        .child(label)
-}
-
-pub(crate) fn section_label(label: impl Into<SharedString>, cx: &App) -> gpui_kit::Div {
-    div()
-        .text_size(text::label())
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme(cx).muted)
-        .child(label.into())
-}
-
-pub(crate) fn error_line(id: &'static str, msg: String, cx: &App) -> AnyElement {
-    div()
+/// The words two people read to each other, large.
+pub(crate) fn words_shown(id: &'static str, words: &[String; 4], cx: &App) -> impl IntoElement {
+    row()
         .id(id)
         .test_support()
-        .aria_label(msg.clone())
-        .text_size(text::small())
-        .text_color(theme(cx).error)
-        .child(msg)
-        .into_any_element()
-}
-
-pub(crate) fn fingerprint_pills(
-    id: &'static str,
-    words: &[String; 4],
-    label: &str,
-    cx: &App,
-) -> AnyElement {
-    let t = theme(cx);
-    div()
-        .id(id)
-        .test_support()
-        .aria_label(label.to_owned())
-        .flex()
+        .aria_label(words.join(" · "))
         .flex_wrap()
-        .gap(space::SM)
         .children(words.iter().cloned().map(|word| {
-            ui::card_inset(div(), cx)
+            div()
                 .px(space::MD)
-                .py(space::XS)
-                .font_family(mono(cx))
-                .text_size(text::small())
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.fg)
-                .child(word)
+                .py(space::SM)
+                .rounded(radius::TILE)
+                .bg(colors(cx).code)
+                .child(body(word).strong())
         }))
-        .into_any_element()
 }
 
 pub(crate) fn deadline_from(expires_at: SystemTime, cx: &App) -> Instant {
@@ -474,30 +424,9 @@ fn unix_secs(time: SystemTime) -> Option<u64> {
     time.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs())
 }
 
-pub(crate) fn format_countdown(remaining: Duration) -> String {
+pub(crate) fn countdown(remaining: Duration) -> String {
     let secs = remaining.as_secs();
-    format!("expires in {:02}:{:02}", secs / 60, secs % 60)
-}
-
-pub(crate) fn short_id(id: &str) -> String {
-    let chars: Vec<char> = id.chars().collect();
-    if chars.len() <= 14 {
-        return id.to_owned();
-    }
-    let head: String = chars[..8].iter().collect();
-    let tail: String = chars[chars.len() - 4..].iter().collect();
-    format!("{head}…{tail}")
-}
-
-pub(crate) fn truncate_middle(s: &str, max: usize) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    if chars.len() <= max {
-        return s.to_owned();
-    }
-    let keep = max.saturating_sub(1) / 2;
-    let head: String = chars[..keep].iter().collect();
-    let tail: String = chars[chars.len() - keep..].iter().collect();
-    format!("{head}…{tail}")
+    format!("The code lives {}:{:02} more", secs / 60, secs % 60)
 }
 
 pub(crate) fn this_device_label() -> &'static str {
@@ -527,32 +456,15 @@ pub fn qr_matrix(data: &[u8]) -> Result<QrMatrix> {
     qr::encode(data)
 }
 
-pub(crate) fn invite_qr_card(id: &'static str, qr: Option<&QrMatrix>, cx: &App) -> AnyElement {
-    let card = ui::card(div(), cx)
-        .w(px(152.))
-        .flex_none()
-        .p(space::LG)
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(space::SM)
-        .text_size(text::label())
-        .text_color(theme(cx).muted);
+pub(crate) fn qr_card(id: &'static str, qr: Option<&QrMatrix>, cx: &App) -> AnyElement {
     match qr {
-        Some(matrix) => card
-            .child(qr::render(id, matrix.clone(), px(116.), cx))
-            .child("Scan on phone")
-            .into_any_element(),
-        None => {
-            let hint = "This invitation is too long for a QR code. Use Copy code to share it.";
-            card.id(SharedString::from(format!("{id}Unavailable")))
-                .test_support()
-                .role(Role::Label)
-                .aria_label(hint)
-                .child(hint)
-                .into_any_element()
-        }
+        Some(matrix) => qr::render(id, matrix.clone(), px(116.), cx).into_any_element(),
+        None => said(
+            SharedString::from(format!("{id}Unavailable")),
+            "Too long for a picture: copy it",
+            Tone::Dim,
+        )
+        .into_any_element(),
     }
 }
 

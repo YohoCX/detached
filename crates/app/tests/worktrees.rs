@@ -331,7 +331,7 @@ fn worktrees_repo_picker_switches_to_other_repo_and_creates_worktree(cx: &mut Te
     cx.update(|_, cx| settings::open(cx, "worktrees"));
     wait_until(cx, |cx| {
         cx.find("settings.project")
-            .is_some_and(|e| e.label() == Some("Project · api"))
+            .is_some_and(|e| e.label() == Some("api"))
             && cx.find("worktrees.branch").is_some()
     });
 
@@ -344,7 +344,7 @@ fn worktrees_repo_picker_switches_to_other_repo_and_creates_worktree(cx: &mut Te
     cx.click(("settings.nav.project", chosen));
     wait_until(cx, |cx| {
         cx.find("settings.project")
-            .is_some_and(|e| e.label() == Some("Project · web"))
+            .is_some_and(|e| e.label() == Some("web"))
     });
 
     reveal_setting(cx, "worktrees.branch");

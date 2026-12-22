@@ -1132,7 +1132,7 @@ fn mr_list_open_settings_targets_picked_repo_without_changing_current(cx: &mut T
     assert_eq!(
         cx.find("settings.project")
             .and_then(|e| e.label().map(String::from)),
-        Some("Project · github".into())
+        Some("github".into())
     );
     wait_until(cx, |cx| {
         value(cx, ("settings.forgeAccount", 0usize)).as_deref() == Some("No account fits")

@@ -1,0 +1,387 @@
+//! Who may connect to the machine the window works on, and the relays that help them meet.
+
+mod check;
+mod relay;
+
+use detached_core::error::{Error, Result};
+use detached_remote::Relays;
+use gpui_kit::{
+    AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled,
+    Subscription, Task, Window, div, prelude::FluentBuilder,
+};
+use kernel::blocking;
+use kernel::calls::{Scope, SettingsEdit, WriteOutcome};
+use kernel::remote::LinkState;
+use kernel::remote::devices::{self, Command, Devices};
+use kernel::settings::Settings;
+use kernel::workspace::Workspace;
+use kit::Tone;
+use kit::controls::{button, toggle};
+use kit::patterns::{banner, said, setting, settings, settings_page};
+
+use self::check::Check;
+use self::relay::Adding;
+use crate::remote::{self, HostView, relay_display_name};
+
+pub(super) fn page(window: &mut Window, cx: &mut App) -> AnyView {
+    cx.new(|cx| Network::new(window, cx)).into()
+}
+
+struct Network {
+    scope: Scope,
+    /// What the system says; none where it cannot start Detached itself.
+    start_at_login: Option<bool>,
+    /// Closing the door on those who are connected waits for a yes.
+    asks_off: bool,
+    adding: Option<Entity<Adding>>,
+    check: Option<Entity<Check>>,
+    busy: bool,
+    fault: Option<String>,
+    task: Option<Task<()>>,
+    _scope_subs: Vec<Subscription>,
+    _subs: Vec<Subscription>,
+}
+
+impl Network {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let handle = window.window_handle();
+        let weak = cx.weak_entity();
+        let devices = devices::observe(cx, move |cx| {
+            let weak = weak.clone();
+            cx.defer(move |cx| {
+                _ = handle.update(cx, |_, _, cx| {
+                    _ = weak.update(cx, |_, cx| cx.notify());
+                });
+            });
+        });
+        let hosts = remote::Hosts::global(cx);
+        let subs = vec![
+            devices,
+            Workspace::observe(cx, |this, cx| {
+                if this.scope.id() != Workspace::get(cx).scope().id() {
+                    this.follow(cx);
+                }
+            }),
+            cx.observe(&hosts, |_, _, cx| cx.notify()),
+            cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
+        ];
+        let mut page = Self {
+            scope: Workspace::get(cx).scope().clone(),
+            start_at_login: cx.is_test().then_some(false),
+            asks_off: false,
+            adding: None,
+            check: None,
+            busy: false,
+            fault: None,
+            task: None,
+            _scope_subs: vec![],
+            _subs: subs,
+        };
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if page.start_at_login.is_none() {
+            #[cfg(target_os = "linux")]
+            let login = blocking::run(cx, crate::owner::service::starts_at_login);
+            #[cfg(target_os = "macos")]
+            let login = blocking::run(cx, detached_core::launchd::starts_at_login);
+            kernel::spawn_entity(cx, async move |this, cx| {
+                let login = login.await;
+                _ = this.update(cx, |this, cx| {
+                    match login {
+                        Ok(on) => this.start_at_login = Some(on),
+                        Err(e) => this.fault = Some(e.to_string()),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        page.follow(cx);
+        page
+    }
+
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        self.scope = Workspace::get(cx).scope().clone();
+        (self.asks_off, self.adding, self.check, self.fault) = (false, None, None, None);
+        self._scope_subs.clear();
+        match self.host(cx) {
+            Some(host) => {
+                self._scope_subs
+                    .push(cx.observe(&host.remote, |_, _, cx| cx.notify()));
+                if let Some(settings) = Settings::entity_in(cx, self.scope.id()) {
+                    self._scope_subs
+                        .push(cx.observe(&settings, |_, _, cx| cx.notify()));
+                }
+            }
+            // Reads who is let in for `devices::snapshot`.
+            None => drop(self.run(devices::local(cx, Command::List), |_, _| {}, cx)),
+        }
+        cx.notify();
+    }
+
+    fn host(&self, cx: &App) -> Option<HostView> {
+        remote::host_for(self.scope.id(), cx)
+    }
+
+    fn devices(&self, cx: &App) -> Option<Devices> {
+        match self.host(cx) {
+            Some(host) => host.remote.read(cx).devices().cloned(),
+            None => devices::snapshot(cx),
+        }
+    }
+
+    fn relays(&self, cx: &App) -> Relays {
+        relays(&self.scope, cx)
+    }
+
+    /// Runs one change at a time; a failure stays on the page.
+    fn run<T: 'static>(
+        &mut self,
+        work: Task<Result<T>>,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        (self.busy, self.fault) = (true, None);
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let done = work.await;
+            _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match done {
+                    Ok(_) => then(this, cx),
+                    Err(e) => this.fault = Some(e.to_string()),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn let_in(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.asks_off = false;
+        let work = manage(self.host(cx).as_ref(), Command::SetEnabled(on), cx);
+        self.run(work, |_, _| {}, cx);
+    }
+
+    fn ask_access(&mut self, on: bool, cx: &mut Context<Self>) {
+        let connected = self.devices(cx).is_some_and(|d| !d.online.is_empty());
+        if on || !(connected || self.host(cx).is_some()) {
+            return self.let_in(on, cx);
+        }
+        self.asks_off = true;
+        cx.notify();
+    }
+
+    fn save_relays(&mut self, relays: &Relays, cx: &mut Context<Self>) {
+        let work = save_relays(&self.scope, relays, cx);
+        self.run(work, |_, _| {}, cx);
+    }
+
+    fn access(&self, name: &str, writes: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let devices = self.devices(cx);
+        let on = devices.as_ref().is_some_and(|d| d.enabled);
+        let known = devices.as_ref().map_or(0, |d| d.paired.len());
+        let line = match (on, known) {
+            (true, 0) => "On. None has connected yet".into(),
+            (true, n) => format!("On. {} may connect", computers(n)),
+            (false, 0) => "Off. A new one needs a code and the same four words".into(),
+            (false, n) => format!("Off. {} could connect before", computers(n)),
+        };
+        let row = setting("network.access.row", "Let other computers in")
+            .says("network.access.state", line)
+            .control(
+                toggle("network.access", "Let other computers in")
+                    .on(on)
+                    .disabled(!writes)
+                    .on_change(cx.processor(|this, on, _, cx| this.ask_access(on, cx))),
+            );
+        let mine = self.host(cx).is_some();
+        settings()
+            .child(row)
+            .when(self.asks_off, |s| {
+                let who = match mine {
+                    true => format!("{name} drops this computer at once. Only someone at {name} can turn it on again."),
+                    false => "Everyone who is connected drops at once.".into(),
+                };
+                s.child(
+                    banner("network.access.confirm", who)
+                        .tone(Tone::Waits)
+                        .button(button("network.access.keep", "Keep").quiet().on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.asks_off = false;
+                                cx.notify();
+                            }),
+                        ))
+                        .button(
+                            button("network.access.off", "Turn off")
+                                .bad()
+                                .on_click(cx.listener(|this, _, _, cx| this.let_in(false, cx))),
+                        ),
+                )
+            })
+            .when(!mine, |s| s.children(self.login(cx)))
+            .when(on, |s| {
+                s.child(
+                    setting("network.machines", "Who may connect")
+                        .about("Each with its last visit, and the way to shut it out")
+                        .control(button("network.machines.open", "Machines").on_click(
+                            |_, window, cx| {
+                                super::close(cx);
+                                crate::pages::open(crate::pages::MACHINES, window, cx);
+                            },
+                        )),
+                )
+            })
+    }
+
+    fn login(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let on = self.start_at_login?;
+        Some(
+            setting("network.login.row", "Start at login")
+                .about("Others can connect after a restart too")
+                .control(
+                    toggle("network.login", "Start at login")
+                        .on(on)
+                        .disabled(self.busy)
+                        .on_change(cx.processor(|this, on, _, cx| {
+                            let work = remote::set_start_at_login(on, cx);
+                            this.run(work, move |this, _| this.start_at_login = Some(on), cx);
+                        })),
+                ),
+        )
+    }
+
+    fn relays_section(&self, writes: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let relays = self.relays(cx);
+        let rows = relays.owned.iter().enumerate().map(|(n, relay)| {
+            let name = relay_display_name(relay.url.as_str());
+            let url = relay.url.clone();
+            setting(("network.relay", n), name)
+                .about(remote::fingerprint_for(&relay.id.to_string()).join(" · "))
+                .control(
+                    button("remove", "Remove")
+                        .quiet()
+                        .disabled(!writes)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let mut relays = this.relays(cx);
+                            relays.owned.retain(|r| r.url != url);
+                            this.save_relays(&relays, cx);
+                        })),
+                )
+        });
+        let add = button("network.relay.add", "Add your own")
+            .disabled(!writes || self.adding.is_some())
+            .on_click(cx.listener(|this, _, window, cx| {
+                let adding = relay::adding(this.scope.clone(), window, cx);
+                this._scope_subs
+                    .push(cx.subscribe(&adding, |this, _, _: &relay::Closed, cx| {
+                        this.adding = None;
+                        cx.notify();
+                    }));
+                this.adding = Some(adding);
+                cx.notify();
+            }));
+        settings()
+            .title("Relays")
+            .about("They pass sealed traffic between two computers that cannot reach each other")
+            .action(add)
+            .child(
+                setting("network.public.row", "Public relays")
+                    .about("Free, slower than your own")
+                    .control(
+                        toggle("network.public", "Public relays")
+                            .on(relays.public)
+                            .disabled(!writes)
+                            .on_change(cx.processor(|this, on, _, cx| {
+                                let relays = Relays {
+                                    public: on,
+                                    ..this.relays(cx)
+                                };
+                                this.save_relays(&relays, cx);
+                            })),
+                    ),
+            )
+            .children(rows)
+            .children(self.adding.clone())
+    }
+
+    fn check_section(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let run = button("network.check", "Check now").on_click(cx.listener(|this, _, _, cx| {
+            this.check = Some(check::check(this.scope.clone(), cx));
+            cx.notify();
+        }));
+        settings()
+            .child(
+                setting("network.check.row", "Check the network")
+                    .about("How this computer reaches others, and how fast the relays answer")
+                    .control(run),
+            )
+            .children(self.check.clone())
+    }
+}
+
+impl Render for Network {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let host = self.host(cx);
+        let name = host
+            .as_ref()
+            .map_or_else(remote::pair::default_host_name, |h| h.name.clone());
+        let online = (host.as_ref()).is_none_or(|h| h.state == LinkState::Online);
+        let writes = online && !self.busy;
+        let title = match &host {
+            Some(host) => format!("Network of {}", host.name),
+            None => "Network".into(),
+        };
+        settings_page("settings.remote", title, [])
+            .when(!online, |page| {
+                page.child(said(
+                    "network.offline",
+                    format!("{name} is not connected, so nothing can change here"),
+                    Tone::Waits,
+                ))
+            })
+            .children((self.fault.clone()).map(|e| said("network.fault", e, Tone::Bad)))
+            .child(
+                div()
+                    .relative()
+                    .child(ui::anchor("settings.nav.remote.page"))
+                    .child(self.access(&name, writes, cx)),
+            )
+            .child(self.relays_section(writes, cx))
+            .child(self.check_section(cx))
+    }
+}
+
+fn computers(n: usize) -> String {
+    ui::fmt::count(n, "computer", "computers")
+}
+
+fn relays(scope: &Scope, cx: &App) -> Relays {
+    Settings::in_scope(cx, scope.id())
+        .and_then(|s| s.block::<Relays>(remote::RELAY_BLOCK))
+        .unwrap_or_default()
+}
+
+fn save_relays(scope: &Scope, relays: &Relays, cx: &mut App) -> Task<Result<()>> {
+    match serde_json::to_value(relays) {
+        Ok(value) => {
+            let saved = scope.edit_settings(cx, SettingsEdit::RemoteRelays(value));
+            cx.spawn(async move |_| saved.await.map(drop))
+        }
+        Err(e) => Task::ready(Err(Error::Other(e.to_string()))),
+    }
+}
+
+/// Asks `host`, or this computer without one, to change who may connect to it.
+pub(super) fn manage(host: Option<&HostView>, command: Command, cx: &mut App) -> Task<Result<()>> {
+    let Some(host) = host else {
+        let done = devices::local(cx, command);
+        return cx.spawn(async move |_| done.await.map(drop));
+    };
+    let done = host.remote.read(cx).manage(command, cx);
+    cx.spawn(async move |_| match done.await {
+        WriteOutcome::Confirmed(_) => Ok(()),
+        WriteOutcome::Refused(e) => Err(e),
+        WriteOutcome::Unknown => Err(Error::Other(
+            "The connection broke before the answer came".into(),
+        )),
+    })
+}

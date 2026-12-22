@@ -16,7 +16,7 @@ use detached_core::owner::{
 };
 use detached_core::plugins::check::{self as plugin_check, Template, TestOptions};
 #[cfg(unix)]
-use detached_core::remote::{Devices, Invitation, InviteStatus, Reply, fingerprint_for};
+use detached_core::remote::{Devices, Invitation, InviteStatus, Reply};
 use detached_core::state::Cancel;
 use detached_core::store::Tiers;
 use serde_json::Value;
@@ -310,12 +310,29 @@ fn revoke(socket: &Path, device: &str) -> Result<()> {
 }
 
 #[cfg(unix)]
+fn yes(question: &str) -> Result<bool> {
+    print!("{question}");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    let answer = answer.trim().to_ascii_lowercase();
+    Ok(matches!(answer.as_str(), "y" | "yes"))
+}
+
+#[cfg(unix)]
 fn pair(socket: &Path) -> Result<()> {
     let stdin = std::io::stdin();
     if !stdin.is_terminal() || !std::io::stdout().is_terminal() {
         return Err(Error::Other(
             "Pairing requires an interactive terminal.".into(),
         ));
+    }
+    if !roster(socket)?.enabled {
+        println!("Other computers cannot connect to this one now.");
+        if !yes("Let them in? [y/N]: ")? {
+            return Ok(());
+        }
+        request::<Reply>(socket, Recovery::RemoteOn)?;
     }
     let encoded: String = request(socket, Recovery::Invite)?;
     let invite = Invitation::decode(&encoded)?;
@@ -339,24 +356,36 @@ fn pair(socket: &Path) -> Result<()> {
         }
     };
     println!("Device: {:?}\nEndpoint: {:?}", knock.name, knock.endpoint);
-    println!(
-        "Device fingerprint: {}",
-        fingerprint_for(&knock.endpoint).join(" · ")
-    );
-    println!("Compare this fingerprint with the one shown on the joining device.");
-    println!("Pairing grants full owner access to this host.");
-    print!("Approve this device? [y/N]: ");
-    std::io::stdout().flush()?;
-    let mut answer = String::new();
-    stdin.read_line(&mut answer)?;
-    if matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
-        request::<Reply>(socket, Recovery::Approve { knock: knock.id })?;
-        println!("Paired {:?}.", knock.name);
-    } else {
+    println!("Words: {}", knock.words().join(" · "));
+    println!("It gets what you have here: repositories, missions, terminals and settings.");
+    if !yes("Does it show the same words? [y/N]: ")? {
         request::<Reply>(socket, Recovery::Deny { knock: knock.id })?;
-        println!("Pairing denied.");
+        println!("Nothing was connected.");
+        return Ok(());
     }
-    Ok(())
+    request::<Reply>(
+        socket,
+        Recovery::Approve {
+            knock: knock.id.clone(),
+        },
+    )?;
+    let mut told = false;
+    loop {
+        let roster = roster(socket)?;
+        if roster.paired.contains_key(&knock.endpoint) {
+            println!("Paired {:?}.", knock.name);
+            return Ok(());
+        }
+        if !roster.pending.iter().any(|k| k.id == knock.id) {
+            return Err(Error::Other(
+                "Its words differ, or it went away. Nothing was connected.".into(),
+            ));
+        }
+        if !std::mem::replace(&mut told, true) {
+            println!("Now say the same on {:?}.", knock.name);
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
 }
 
 /// Runs `cmd` with the profile's variables added to this environment.

@@ -1,23 +1,22 @@
-//! Appearance: the theme, light or dark, how big the text is.
+//! Appearance: the theme, light or dark, how big the text is, what is behind the window.
 
 use detached_core::api;
 use detached_core::settings::{DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE};
-use gpui_kit::base::{RadioGroup, TestSupportExt};
+use gpui_kit::base::RadioGroup;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Window, div,
+    AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, div,
 };
 use kernel::blocking;
 use kernel::settings::Settings;
 use kit::Tone;
-use kit::basis::small;
-use kit::controls::{button, segmented};
-use kit::patterns::{said, setting, settings, settings_page, theme_tile};
+use kit::controls::{button, segmented, toggle};
+use kit::patterns::{said, setting, settings, settings_page, stepper, theme_tile};
 use kit::theme::Colors;
-use kit::tokens::{space, width};
+use kit::tokens::space;
 use ui::theme::{self, Mode};
 
-use super::notice_failure;
+use super::{ground, notice_failure};
 use crate::{actions, appearance};
 
 const MODES: [(Mode, &str); 3] = [
@@ -85,6 +84,39 @@ impl Page {
     }
 }
 
+fn backgrounds(cx: &App) -> impl IntoElement + use<> {
+    let now = ground::background(cx);
+    let still = !now.ground.moves();
+    let motion = toggle("settings.ground.motion", "Motion")
+        .on(now.motion && !still)
+        .disabled(still)
+        .on_change(|on, _, cx| {
+            let mut to = ground::background(cx);
+            to.motion = on;
+            ground::set_background(to, cx);
+        });
+    let behind = toggle("settings.ground.behind", "Behind the chat")
+        .on(now.behind_chat)
+        .on_change(|on, _, cx| {
+            let mut to = ground::background(cx);
+            to.behind_chat = on;
+            ground::set_background(to, cx);
+        });
+    settings()
+        .title("Background")
+        .child(div().py(space::SM).child(ground::tiles(cx)))
+        .child(
+            setting("settings.ground.motion.row", "Motion")
+                .about("Aurora drifts and snow falls while the window is in front")
+                .control(motion),
+        )
+        .child(
+            setting("settings.ground.behind.row", "Behind the chat")
+                .about("Off: the chat and the panel are solid")
+                .control(behind),
+        )
+}
+
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mode = theme::mode(cx);
@@ -98,20 +130,15 @@ impl Render for Page {
                 .disabled(!on)
                 .on_click(move |_, window, cx| actions::dispatch(window, cx, id))
         };
-        let shown = div()
-            .id("settings.textSize")
-            .test_support()
-            .aria_label(size.clone())
-            .flex_none()
-            .min_w(width::letters(5))
-            .flex()
-            .justify_center()
-            .child(small(size));
+        let step = stepper(
+            "settings.textSize",
+            size,
+            act("text.decrease", "−", percent > MIN_TEXT_SIZE),
+            act("text.increase", "+", percent < MAX_TEXT_SIZE),
+        );
         let text = setting("settings.text", "Text size")
             .control(act("text.reset", "Reset", percent != DEFAULT_TEXT_SIZE).quiet())
-            .control(act("text.decrease", "−", percent > MIN_TEXT_SIZE))
-            .control(shown)
-            .control(act("text.increase", "+", percent < MAX_TEXT_SIZE));
+            .control(step);
         let files = setting("settings.files", "Theme files")
             .about("Each file is a theme over the one it extends; an edit shows at once")
             .control(
@@ -136,5 +163,6 @@ impl Render for Page {
                     .child(text)
                     .child(files),
             )
+            .child(backgrounds(cx))
     }
 }

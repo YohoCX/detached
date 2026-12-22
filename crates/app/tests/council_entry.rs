@@ -334,8 +334,8 @@ fn workspace_trust_persists_across_workspace_rename(cx: &mut TestAppContext) {
         cx.workspace(|w, cx| w.name(cx) == Some("Renamed"))
     });
     wait_until(&mut app, |cx| {
-        cx.find("settings.workspace")
-            .is_some_and(|e| e.label() == Some("Workspace · Renamed"))
+        cx.find(("settings.workspace.row", 0usize))
+            .is_some_and(|e| e.label() == Some("Renamed"))
     });
     assert!(app.find("settings.workspace.forks").is_some());
     assert!(app.update(|_, cx| marks::covers(kernel::core(cx), &repo_path)));

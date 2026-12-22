@@ -15,7 +15,7 @@ const SESSION_ACTIONS: &str = " `answer` allows, once, or refuses what a worker 
      for the user.";
 
 const WORKER_ACTIONS: &str = " `work` launches a worker in a trusted worktree of this session under the Council \
-     launch policy (Settings › Agents). Include the brief's `scope` to show Detached's \
+     launch policy. Include the brief's `scope` to show Detached's \
      estimate from comparable runs. The action returns the worker's conversation id and \
      any estimate on dispatch. Read its final report through `detached_read`'s `inbox`. \
      `agent` picks the provider, model and effort of a worker or of every plan step; what \

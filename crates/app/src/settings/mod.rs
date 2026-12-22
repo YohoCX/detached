@@ -1,16 +1,21 @@
 //! Settings: they take the whole window, five groups of short pages.
 
+mod accounts;
 mod agents;
 mod alerts;
 mod api;
 mod appearance;
+mod asks;
 mod cli;
+mod console;
 mod env;
+pub(crate) mod ground;
 mod host;
 mod host_update;
+mod machines;
 mod nav;
+mod network;
 mod project;
-mod remote;
 mod screen;
 mod sharing;
 mod skills;
@@ -142,7 +147,10 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         Group::Agents,
         agents::page,
     );
-    register_page(cx, "remote", "Network", Group::Connections, remote::page);
+    register_page(cx, "asks", "Asks you first", Group::Agents, asks::page);
+    accounts::register(cx);
+    machines::register(cx);
+    register_page(cx, "remote", "Network", Group::Connections, network::page);
     register_page(cx, "env", "Environments", Group::Connections, env::page);
     register_page(
         cx,
@@ -177,7 +185,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             }],
         },
     );
-    agents::register_tours(
+    agents::tours::register_tours(
         cx,
         |w, cx| {
             crate::tour::prepare_overview(w, cx);

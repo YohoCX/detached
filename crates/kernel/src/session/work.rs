@@ -27,9 +27,7 @@ const CANCELLED: &str = "The turn ended or was stopped before the worker started
 pub(super) fn policy(cx: &App) -> Result<CouncilStart, String> {
     let config: adapters::Config = Settings::get(cx).block(adapters::BLOCK).unwrap_or_default();
     match config.council {
-        CouncilStart::Never => {
-            Err("The user does not let agents start workers (Settings › Agents).".into())
-        }
+        CouncilStart::Never => Err("The user does not let agents start workers.".into()),
         other => Ok(other),
     }
 }
@@ -42,7 +40,10 @@ pub(super) fn provider(id: &str, cx: &App) -> Result<&'static Provider, String> 
     let config: adapters::Config = Settings::get(cx).block(adapters::BLOCK).unwrap_or_default();
     match config.shows(provider) {
         true => Ok(provider),
-        false => Err(format!("{} is off in Settings › Agents.", provider.name)),
+        false => Err(format!(
+            "{} is off in Settings › Installed agents.",
+            provider.name
+        )),
     }
 }
 

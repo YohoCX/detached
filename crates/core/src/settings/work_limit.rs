@@ -1,12 +1,14 @@
 //! How many workers and Council participants the agents may have at work.
 
+use serde::{Deserialize, Serialize};
+
 use crate::adapters::{self, CouncilStart};
 use crate::council::marks::{self, Council};
 use crate::error::Result;
 use crate::settings::Settings;
 use crate::state::AppState;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorkLimit {
     NoLimit,
     Most(usize),

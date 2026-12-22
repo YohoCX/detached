@@ -20,8 +20,8 @@ use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::platform::{current_headless_renderer, current_platform};
 use gpui_kit::test::{ElementSnapshot, TestQueryExt, TestWindowExt};
 use gpui_kit::{
-    AnyWindowHandle, App, Context, ElementId, HeadlessAppContext, ScrollDelta, TestAppContext,
-    VisualTestContext, point, px,
+    AnyWindowHandle, App, Context, ElementId, HeadlessAppContext, ScrollDelta, SharedString,
+    TestAppContext, VisualTestContext, point, px,
 };
 use kernel::activity::Activity;
 use kernel::calls::Pipe;
@@ -1018,6 +1018,29 @@ pub fn current_line(cx: &mut VisualTestContext) -> String {
             .find_map(|e| e.label().map(String::from))
             .unwrap_or_default()
     })
+}
+
+/// What the kit's select `id` offers, in its order; its menu is closed again.
+pub fn choices(cx: &mut VisualTestContext, id: &str) -> Vec<String> {
+    let id = SharedString::from(id.to_owned());
+    cx.click(id.clone());
+    let shown = |n: usize| {
+        cx.find(("option", n))
+            .and_then(|e| e.label().map(str::to_owned))
+    };
+    let names = (0..).map_while(shown).collect();
+    cx.press("escape");
+    names
+}
+
+/// Picks `option` in the kit's select `id`.
+#[track_caller]
+pub fn choose(cx: &mut VisualTestContext, id: &str, option: &str) {
+    let names = choices(cx, id);
+    let n = names.iter().position(|o| o == option);
+    let n = n.unwrap_or_else(|| panic!("{option} is not in {names:?}"));
+    cx.click(SharedString::from(id.to_owned()));
+    cx.click(("option", n));
 }
 
 /// Drives the window as a user does; each step runs the app until it is idle.

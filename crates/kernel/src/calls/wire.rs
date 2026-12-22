@@ -504,6 +504,9 @@ pub(crate) enum Request {
         version: Version,
         code: String,
         name: String,
+        /// The device compares the words of both keys and says what it sees.
+        #[serde(default)]
+        both: bool,
     },
     AttachPty {
         workspace: String,

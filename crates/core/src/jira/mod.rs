@@ -16,7 +16,6 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
 use crate::forge;
-#[cfg(test)]
 use crate::types::VerifyResult;
 pub(crate) use avatar::AVATAR_TTL;
 pub use avatar::fetch_avatar;
@@ -348,6 +347,33 @@ pub fn save_account(state: &AppState, input: JiraAccountInput) -> Result<JiraAcc
         }
     })?;
     Ok(account)
+}
+
+/// Saves the account once the service takes its token.
+pub fn sign_in(state: &AppState, input: JiraAccountInput) -> Result<JiraAccount> {
+    let token = input.token.as_deref().map_or("", str::trim);
+    if !token.is_empty() && valid_base_url(&input.base_url) {
+        let account = JiraAccount {
+            id: String::new(),
+            flavor: input.flavor,
+            base_url: input.base_url.trim().into(),
+            email: input.email.trim().into(),
+            label: String::new(),
+        };
+        if let VerifyResult::Failed { status, error } = issues::check(account, token) {
+            return Err(crate::accounts::refused(status, error));
+        }
+    }
+    save_account(state, input)
+}
+
+/// The cloud by the address of its sites, or by the email that only it asks for.
+pub fn flavor_of(base_url: &str, email: &str) -> JiraFlavor {
+    let host = base_url.trim().trim_end_matches('/');
+    match host.ends_with(".atlassian.net") || !email.trim().is_empty() {
+        true => JiraFlavor::Cloud,
+        false => JiraFlavor::DataCenter,
+    }
 }
 
 pub fn remove_account(state: &AppState, id: &str) -> Result<()> {

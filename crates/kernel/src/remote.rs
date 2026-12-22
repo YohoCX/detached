@@ -9,6 +9,7 @@ mod tests;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -19,7 +20,7 @@ use futures::{FutureExt, StreamExt, pin_mut};
 use gpui::{App, AsyncApp, Global, Task};
 use serde::{Deserialize, Serialize};
 
-use crate::calls::{Pipe, Request, closed};
+use crate::calls::{Pipe, Request, closed, decode};
 
 use devices::Access;
 
@@ -187,12 +188,23 @@ pub struct Pairing {
 }
 
 impl Pairing {
-    pub async fn wait(mut self) -> Result<()> {
-        self.pipe
-            .recv::<std::result::Result<(), String>>()
-            .await?
-            .map_err(Error::Other)
+    /// Waits for the host's yes; `same` is this side's word on whether both read the same words,
+    /// which an older host does not ask for.
+    pub async fn wait(mut self, same: impl Future<Output = bool>) -> Result<()> {
+        if self.knock.host.is_some() {
+            let same = pin!(same);
+            match select(self.pipe.rx.next(), same).await {
+                Either::Left((said, _)) => return resolved(said),
+                Either::Right((same, _)) => self.pipe.send(&same).await?,
+            }
+        }
+        resolved(self.pipe.rx.next().await)
     }
+}
+
+fn resolved(said: Option<Vec<u8>>) -> Result<()> {
+    let said: std::result::Result<(), String> = decode(&said.ok_or_else(closed)?)?;
+    said.map_err(Error::Other)
 }
 
 pub async fn knock(mut pipe: Pipe, code: String, name: String, cx: &AsyncApp) -> Result<Pairing> {
@@ -201,6 +213,7 @@ pub async fn knock(mut pipe: Pipe, code: String, name: String, cx: &AsyncApp) ->
             version: Version::current(),
             code,
             name,
+            both: true,
         })
         .await?;
         let knock = pipe
@@ -212,22 +225,27 @@ pub async fn knock(mut pipe: Pipe, code: String, name: String, cx: &AsyncApp) ->
     .await
 }
 
+/// What a device that wants in sends.
+pub(crate) struct Asks {
+    pub(crate) version: Version,
+    pub(crate) code: String,
+    pub(crate) name: String,
+    pub(crate) both: bool,
+}
+
 pub(crate) async fn serve_knock(
     mut pipe: Pipe,
     peer: Option<String>,
-    version: Version,
-    code: String,
-    name: String,
+    asks: Asks,
     cx: &AsyncApp,
 ) -> Result<()> {
     let result = match peer {
-        Some(endpoint) if version.compatible() => {
-            cx.update(|cx| devices::knock(cx, endpoint, code, name))
-                .await
+        Some(endpoint) if asks.version.compatible() => {
+            cx.update(|cx| devices::knock(cx, endpoint, asks)).await
         }
         _ => Err(protocol()),
     };
-    let (knock, resolution) = match result {
+    let (knock, mut resolution) = match result {
         Ok(pairing) => pairing,
         Err(error) => {
             return within(
@@ -241,11 +259,15 @@ pub(crate) async fn serve_knock(
     let knock_id = knock.id.clone();
     let result = async {
         within(cx, DIAL, pipe.send(&Ok::<_, String>(knock))).await?;
-        match select(resolution, pipe.rx.next()).await {
-            Either::Left((result, _)) => {
-                within(cx, DIAL, pipe.send(&result.map_err(|_| closed())?)).await
-            }
-            Either::Right(_) => Err(closed()),
+        loop {
+            let answer = match select(&mut resolution, pipe.rx.next()).await {
+                Either::Left((result, _)) => {
+                    return within(cx, DIAL, pipe.send(&result.map_err(|_| closed())?)).await;
+                }
+                Either::Right((answer, _)) => answer.ok_or_else(closed)?,
+            };
+            let same = decode(&answer)?;
+            devices::answered(&knock_id, same, cx).await?;
         }
     }
     .await;
