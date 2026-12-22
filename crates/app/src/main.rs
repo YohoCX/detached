@@ -206,7 +206,7 @@ fn main() {
             kernel::agents::start(cx);
             kernel::session::probe::start(cx).detach();
             if !headless {
-                detached_app::tour::auto_start(cx);
+                detached_app::settings::welcome(cx);
             }
         }
         if !headless {

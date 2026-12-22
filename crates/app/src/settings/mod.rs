@@ -9,6 +9,7 @@ mod asks;
 mod cli;
 mod console;
 mod env;
+mod first;
 pub(crate) mod ground;
 mod host;
 mod host_update;
@@ -33,6 +34,7 @@ use kernel::workspace::Workspace;
 
 pub use alerts::{Tell, tell};
 pub use api::*;
+pub use first::welcome;
 
 use crate::actions::Registration;
 use crate::{keymap, window};
@@ -150,6 +152,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     register_page(cx, "asks", "Asks you first", Group::Agents, asks::page);
     accounts::register(cx);
     machines::register(cx);
+    first::register(cx);
     register_page(cx, "remote", "Network", Group::Connections, network::page);
     register_page(cx, "env", "Environments", Group::Connections, env::page);
     register_page(

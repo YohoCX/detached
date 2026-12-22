@@ -42,7 +42,8 @@ needs WSL, which is not built yet, so it refuses to start there.
   Archive a session to keep its worktrees and read its tabs later.
 - **Files** open from the tree, the file manager or `detached <file>`. Save edits with Cmd+S,
   preview Markdown and open images in tabs. Auto-fetch refreshes the selected workspace's Git
-  refs every five minutes by default. Set the interval in Settings › Git.
+  refs every five minutes by default. Turn it off for a repository on its page in
+  Settings, or set the interval in `settings.json` (`git.autoFetchSeconds`).
 
 Use Cmd+K to find a session or tab. Cmd+Shift+Space shows the next keys in the default leader
 sequence, and `f` puts two-letter labels on visible controls when navigating. On Linux use Ctrl
@@ -51,7 +52,7 @@ in place of Cmd, with Ctrl+Shift+K for the session switcher. Customize shortcuts
 
 ## Missions and agents
 
-Enable and check your installed CLI in Settings › Agents. Use Claude Code 2.1.322 or later,
+Enable and check your installed CLI in Settings › Installed agents. Use Claude Code 2.1.322 or later,
 Codex 0.166.0 or later, or Antigravity 1.5.0 or later. Repository hooks, permissions and skills
 require per-repo trust.
 
@@ -78,21 +79,21 @@ On macOS, quit any standalone Detached and run `detached-cli host start` to star
 host for the current login. Open Detached normally to show its window. Closing the window leaves
 the host running. Use `detached-cli host status` to inspect the job and `detached-cli host stop`
 to stop it. The CLI is also in `Detached.app/Contents/MacOS/`. To start the host automatically
-at future graphical logins, enable **Settings › Remote › Start at login**. The launch agent uses
+at future graphical logins, turn on **Settings › Network › Start at login**. The launch agent uses
 the app’s installed location and the config, data and cache directories selected when enabled.
 
-1. On the host, open **Settings › Remote › Set up remote…** and enable access. On Linux, **Start at login**
+1. On the host, open **Settings › Network** and turn on **Let other computers in**. On Linux, **Start at login**
    enables the deb or rpm package's user service and linger so it can run after logout and at boot.
    If a standalone window is already running, quit it and start the service with
    `systemctl --user start detached.service`. A desktop launch opens the host's window on request.
-2. Choose **Invite device** and copy the one-time invitation. It expires in five minutes.
-3. On the other desktop, open **Places** (Cmd+O, or Ctrl+O on Linux) and press `c` to choose
-   **Connect a host…**. Paste the invite, compare the
-   host fingerprint and name the device. Compare the new device's fingerprint on the inviting
-   desktop and approve it.
+2. On the host, open **Machines**, press **Connect a machine** and choose **Let one connect to this
+   computer**. It shows a code that works once, for five minutes. On a server without a screen,
+   `detached-cli pair` shows one.
+3. On the other desktop, open **Machines**, press **Connect a machine** and paste the code. Both
+   sides show the same words: compare them and say so on both.
 
 After a restart, paired hosts reappear in **Remote hosts** and reconnect in the background.
-Use **Remove** in the switcher to forget a host on this desktop.
+Remove a host on the **Machines** page to forget it on this desktop.
 
 **Pairing grants full owner access.** A paired desktop can use host repos, files, merge requests
 and pipelines, chats, missions, Council, the plan loop, processes, plugins, Settings and terminals.
@@ -105,12 +106,12 @@ becomes ready.
 
 Direct connections use iroh. Public relays from n0 are enabled by default and carry encrypted
 traffic over TCP 443 when a direct path is unavailable. Add one or more of your own relays in
-**Settings › Remote › Add server…** with the enrollment code and fingerprint from
+**Settings › Network** with the enrollment code and fingerprint from
 `detached-server`. The relay comes as a Debian package or Docker image, with HTTPS on TCP 443,
 address discovery on UDP 7842 and an allowlist the host keeps in sync. Turn off public relays to use your own, or use a
 direct route only by disabling all relays. [Relay setup](docs/crates/server/src.md#flow)
 
-Paired devices can manage access in Settings › Remote. If you lose all paired devices, use
+Paired devices can manage access on the **Machines** page. If you lose all paired devices, use
 `detached-cli devices`, `revoke`, `remote on` and `pair` from a terminal on the running Linux host
 as the service user. The host can also check for signed Debian updates and restart after
 confirmation. [Host setup, updates and recovery](docs/crates/kernel/src/remote.md#flow)

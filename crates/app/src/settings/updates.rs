@@ -1,4 +1,4 @@
-//! Updates: the running version and what the updater does, the command line, the tour.
+//! Updates: the running version and what the updater does, the command line, first start, the tour.
 
 use detached_core::update::{Install, RELEASES};
 use gpui_kit::{
@@ -150,6 +150,14 @@ impl Render for Updates {
         let run = |id, label, action| {
             button(id, label).on_click(move |_, window, cx| actions::dispatch(window, cx, action))
         };
+        let first = setting("settings.first", "First start")
+            .about("Repositories, agents, machines and accounts on one page")
+            .control(
+                button("settings.first.open", "Open").on_click(|_, window, cx| {
+                    super::close(cx);
+                    pages::open(super::first::FIRST, window, cx);
+                }),
+            );
         let tour = setting("settings.tour", "Tour")
             .about("A walk through the app, or what is new in this version")
             .control(run(

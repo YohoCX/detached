@@ -89,6 +89,31 @@ fn nav(cx: &mut TestApp) -> Vec<String> {
 }
 
 #[gpui_kit::test]
+fn first_start_opens_with_nothing_here_and_starts_with_a_repository(cx: &mut TestAppContext) {
+    let app = &mut open_app(cx);
+    app.update(|_, cx| settings::welcome(cx));
+    wait_until(app, |cx| cx.find("first.agents.state").is_some());
+    let disabled = |app: &mut TestApp| app.find("first.start").unwrap().disabled();
+    assert_eq!(disabled(app), Some(true));
+    app.click("first.accounts");
+    wait_until(app, |cx| cx.find("settings.accounts").is_some());
+    app.update(|_, cx| settings::close(cx));
+
+    app.click("first.repositories");
+    wait_until(app, |cx| cx.find("repositories").is_some());
+    let api = repo(&app.sb, "api").display().to_string();
+    let core = app.update(|_, cx| kernel::core(cx).clone());
+    detached_core::api::add_folder(&core, None, api).unwrap();
+    app.update(|_, cx| kernel::invalidate::rescan(cx));
+    wait_until(app, |cx| cx.find("first.start").is_some());
+    assert!(app.find("first.need").is_none());
+    app.click("first.start");
+    wait_until(app, |cx| {
+        cx.update(|w, cx| pages::is_open(pages::TODAY, w, cx)) && cx.find("tour.card").is_some()
+    });
+}
+
+#[gpui_kit::test]
 fn each_page_opens_by_its_id(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
     let pages = [
@@ -97,6 +122,7 @@ fn each_page_opens_by_its_id(cx: &mut TestAppContext) {
         ("asks", "settings.asks"),
         ("usage", "settings.usage"),
         ("env", "settings.env"),
+        ("catalog", "settings.catalog"),
         ("appearance", "settings.appearance"),
         ("keymap", "settings.keymap"),
         ("updates", "settings.updates"),
@@ -204,6 +230,7 @@ fn the_pages_list_by_group_and_a_registered_one_shows_in_its_own(cx: &mut TestAp
         "Environments",
         "Stub",
         "Installed",
+        "Catalog",
     ];
     assert_eq!(nav(cx), pages);
     assert!(cx.find("stub").is_none());
