@@ -35,6 +35,7 @@ mod own_turn;
 #[cfg(unix)]
 mod plans;
 pub(crate) mod real;
+mod renew;
 mod resilience;
 mod room;
 mod steering;

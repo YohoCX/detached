@@ -12,6 +12,7 @@ use gpui::{App, AppContext, Entity};
 use serde::{Deserialize, Serialize};
 
 use super::prompt_rows::PromptRows;
+use super::renew::Renewal;
 use super::transcript::Transcript;
 use super::{PromptState, Session, State, resources};
 use crate::calls::ScopeId;
@@ -114,6 +115,8 @@ pub(crate) struct Snapshot {
     recovering: bool,
     #[serde(default)]
     turn_began_ms: Option<i64>,
+    #[serde(default)]
+    renewal: Renewal,
 }
 
 impl Snapshot {
@@ -160,6 +163,7 @@ impl Snapshot {
             limits_support: s.supports_limits(),
             recovering: s.recovering(),
             turn_began_ms: s.turn_began_ms(),
+            renewal: s.renewal.clone(),
         }
     }
 
@@ -252,6 +256,7 @@ impl Snapshot {
         s.mirrored_resources = self.resources;
         s.mirrored_recovering = self.recovering;
         s.mirrored_turn_began_ms = self.turn_began_ms;
+        s.renewal = self.renewal;
         s.who.session.clone_from(&s.id);
         Ok(())
     }

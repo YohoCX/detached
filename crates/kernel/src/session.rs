@@ -52,6 +52,7 @@ mod prompt_rows;
 use prompt_rows::PromptRows;
 mod recovery;
 pub(crate) use recovery::wake_target;
+mod renew;
 pub mod resources;
 mod snapshot;
 pub(crate) use snapshot::Snapshot;
@@ -363,6 +364,7 @@ pub struct Session {
     /// New messages came while it was busy: it is woken once idle.
     pub(crate) wake_due: Option<Wake>,
     trust_wake: bool,
+    renewal: renew::Renewal,
     /// Restarts after a crash, carried to the session that goes on.
     restarts: Vec<Instant>,
     /// When the crashed agent restarts in a new session.
@@ -673,7 +675,7 @@ impl Session {
     pub fn busy(&self) -> bool {
         self.state == State::Running
             || self.steering.is_some()
-            || !self.queue.is_empty()
+            || !self.queue.is_empty() && !self.holds_queue()
             || !self.mirrored_queue.is_empty()
             || self.recovering()
             || self.mirrored_recovering

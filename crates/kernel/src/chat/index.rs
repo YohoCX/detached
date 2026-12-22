@@ -32,6 +32,7 @@ struct Index {
 impl Global for Index {}
 
 pub(crate) fn init(cx: &mut App) {
+    super::renew::init(cx);
     load_index(cx);
     cx.observe_global::<session::HistoryRevision>(load_index)
         .detach();

@@ -98,7 +98,11 @@ impl Session {
         self.arm_hibernation(cx);
     }
 
+    /// Takes the restart asked for once the session is free, else hibernates a hidden one later.
     pub(super) fn arm_hibernation(&mut self, cx: &mut Context<Self>) {
+        if self.renew_if_free(cx) {
+            return;
+        }
         if !self.hidden || self.state != State::Idle || self.id.is_none() || !self.quiet() {
             self.hibernation = None;
         } else if self.hibernation.is_none() {
@@ -154,7 +158,11 @@ impl Session {
                 self.wake_due = s.wake_due.take();
             }
             self.restarts = take(&mut s.restarts);
-            if s.restart_at.take().is_some() {
+            self.renewal = take(&mut s.renewal);
+            if self.renewal.replaces {
+                self.rules = take(&mut s.rules);
+            }
+            if s.restart_at.take().is_some() || self.renewal.replaces {
                 self.queue.append(&mut s.queue);
                 self.resume = take(&mut s.resume);
                 self.retries = take(&mut s.retries);
@@ -381,7 +389,7 @@ impl Session {
                     }
                 });
             }
-            _ if self.restart_at.is_some() => {}
+            _ if self.restart_at.is_some() || self.renewal.replaces => {}
             _ => self.return_queue(),
         }
         self.interrupt_run(cx);

@@ -721,7 +721,7 @@ fn apply(chat: &mut Chat, action: ChatAction, cx: &mut gpui::Context<Chat>) -> R
             }
         }
         ChatAction::Stop { entry } if current(&entry, cx) => chat.stop(cx),
-        ChatAction::Restart { entry } if current(&entry, cx) && chat.can_restart(cx) => {
+        ChatAction::Restart { entry } if current(&entry, cx) && chat.restartable(cx) => {
             chat.restart(cx)
         }
         ChatAction::StopTask { entry, task } if current(&entry, cx) => {

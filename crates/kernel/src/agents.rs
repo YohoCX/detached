@@ -19,6 +19,7 @@ use crate::calls::{Call, HostedPty, Reply, Scope, ScopeId, WriteOutcome, invalid
 use crate::pty::Ptys;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+const VERSIONS: Duration = Duration::from_secs(10 * 60);
 
 pub struct Agents {
     pub url: String,
@@ -117,9 +118,22 @@ pub(crate) fn init(cx: &mut App) {
     cx.set_global(GlobalAgents(agents));
 }
 
-/// Checks now and then daily.
+/// Checks the catalog now and then daily, and while agents run which versions are installed: a CLI
+/// updates itself under them.
 pub fn start(cx: &mut App) {
     let agents = Agents::global(cx);
+    let versions = agents.clone();
+    crate::spawn(cx, async move |cx| {
+        loop {
+            cx.background_executor().timer(VERSIONS).await;
+            versions.update(cx, |a, cx| {
+                if crate::session::all(cx).any(|s| s.read(cx).can_renew()) {
+                    a.load_with(true, cx);
+                }
+            });
+        }
+    })
+    .detach();
     crate::spawn(cx, async move |cx| {
         loop {
             agents.update(cx, |a, cx| a.check(cx));
@@ -201,6 +215,22 @@ impl Agents {
 
     fn row_mut(&mut self, id: &str) -> Option<&mut Row> {
         self.rows.iter_mut().find(|r| r.provider.id == id)
+    }
+
+    /// The version a new session of `provider` would run on, unless the catalog blocks it.
+    pub(crate) fn usable(&self, provider: &Provider, config: &Config) -> Option<&Version> {
+        let row = self.row(provider.id)?;
+        let cli = row.cli.as_ref()?.version.as_ref()?;
+        let catalog = self.catalog.as_ref();
+        if row.verdict(config, catalog) != Some(Cli::Ok)
+            || adapters::check_own_cli(provider, catalog, cli) != Cli::Ok
+        {
+            return None;
+        }
+        match config.adapter(provider) {
+            Some(_) => row.installed.current.as_ref(),
+            None => Some(cli),
+        }
     }
 
     /// The newest entry the provider's adapter can install by hand, cool-down or not.
@@ -451,8 +481,13 @@ impl Agents {
 pub enum Edit {
     Scan,
     Check,
+    /// Restarts the provider's chats that run on an older version than the installed one.
+    Restart(String),
     Install(String, Version),
-    Cancel { provider: String, op: u64 },
+    Cancel {
+        provider: String,
+        op: u64,
+    },
     Rollback(String),
     Cli(String, String),
     Enabled(String, bool),
@@ -476,6 +511,7 @@ pub(crate) fn edit(edit: Edit, cx: &mut App) -> Task<Result<Reply>> {
             match edit {
                 Edit::Scan => agents.load_with(true, cx),
                 Edit::Check => agents.check(cx),
+                Edit::Restart(id) => crate::chat::renew_all(provider(&id)?, cx),
                 Edit::Install(id, version) => {
                     let id = provider(&id)?.id;
                     let entry = agents
