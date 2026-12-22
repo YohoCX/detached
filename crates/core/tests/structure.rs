@@ -53,7 +53,17 @@ const APP_ORDER: &[&str] = &[
 // Feature verticals in APP_ORDER below frame, excluding `session_cli` and `shell`.
 /// The kit's layers: each names only those before it.
 const KIT_ORDER: &[&str] = &[
-    "tokens", "theme", "basis", "caret", "controls", "patterns", "frame", "gallery",
+    "tokens",
+    "theme",
+    "basis",
+    "caret",
+    "highlight",
+    "code",
+    "diff",
+    "controls",
+    "patterns",
+    "frame",
+    "gallery",
 ];
 
 /// Paths of the old kits, which go as screens move to `kit`.
