@@ -376,7 +376,7 @@ fn next(by: isize, w: &mut Window, cx: &mut App) {
     }
 }
 
-fn focus_half(at: usize, w: &mut Window, cx: &mut App) {
+pub(super) fn focus_half(at: usize, w: &mut Window, cx: &mut App) {
     super::with(cx, |a, cx| {
         if let Some((node, tabs, ix)) = groups(a).get(at)
             && let Some(id) = tabs.get(*ix)
@@ -883,7 +883,7 @@ pub(super) fn new_menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoE
     menu = open(menu, "Project", "project");
     menu = open(menu, "Docs", "docs");
     menu = open(menu, "Repositories", "repos");
-    menu = open(menu, "Events", "events");
+    menu = menu_items(open(menu, "Events", "events").separator(), node, cx);
     let trigger = ui::titled(
         ui::icon_button("pane.new", ui::Icon::Plus, cx)
             .h(theme::segment::height())

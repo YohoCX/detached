@@ -502,15 +502,12 @@ impl ChatView {
         }
     }
 
-    pub(super) fn checkout_label(&self, window: &Window, cx: &App) -> Option<AnyElement> {
+    pub(super) fn checkout_label(&self, cx: &App) -> Option<AnyElement> {
         let s = self.session.read(cx);
         let name = crate::chat::label(&s.repo, cx);
-        if !crate::shell::is_chat_only(window, cx) {
-            let w = Workspace::get(cx);
-            let tab = crate::chat::tab_title(&s.repo, s.number, cx);
-            if name == w.session_name() || name == tab.as_ref() {
-                return None;
-            }
+        let tab = crate::chat::tab_title(&s.repo, s.number, cx);
+        if name == Workspace::get(cx).session_name() || name == tab.as_ref() {
+            return None;
         }
         let icon = if s.checkouts.iter().any(|r| r.path == s.repo) {
             Icon::Repo

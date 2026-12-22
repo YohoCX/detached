@@ -288,7 +288,7 @@ impl ChatView {
                     .overflow_hidden()
                     .gap(size::PAD)
                     .children(stack)
-                    .children(self.checkout_label(window, cx))
+                    .children(self.checkout_label(cx))
                     .child(card),
             )
     }

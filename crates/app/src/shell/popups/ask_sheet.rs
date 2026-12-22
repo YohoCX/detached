@@ -13,8 +13,7 @@ use kernel::session::Answer;
 use kernel::waiting::{Entry, Kind as WaitingKind, Waiting};
 use kernel::workspace::Workspace;
 
-use super::{mission_peek::kbd_on_primary, waiting_hud};
-use crate::shell::rails::section_label;
+use super::{kbd_on_primary, section_label, waiting_hud};
 use crate::shell::{self, data};
 use crate::{chat, waiting};
 use ui::key_hints::HintClick;

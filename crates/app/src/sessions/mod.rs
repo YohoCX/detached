@@ -9,11 +9,11 @@ mod sheet;
 pub(crate) use api::*;
 
 use detached_core::sessions::MAIN;
-use gpui_kit::{App, IntoElement, Window};
+use gpui_kit::{App, Window};
 
 use crate::actions::{self, Group, Registration};
 use crate::dock;
-use crate::window::{self, Side};
+use crate::window;
 use kernel::workspace::Workspace;
 
 fn register_dock(cx: &mut App) {
@@ -23,13 +23,6 @@ fn register_dock(cx: &mut App) {
     dock::register_doc(cx, "session-archive", archive::ArchiveDocs);
     dock::register_doc(cx, "past-chat", archive::ArchiveDocs);
     dock::register_center_page(cx, provision::page);
-    dock::register_pane_more(
-        cx,
-        dock::PaneMore {
-            menu: more_menu,
-            button: |menu, w, cx| more_button(menu, w, cx).into_any_element(),
-        },
-    );
 }
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
@@ -181,7 +174,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             "Archive Session…",
             provision::archive,
         ),
-        ("session.rename", "Rename Session…", sheet::rename),
     ]
     .map(|(id, title, handler)| {
         actions::register_when(cx, id, title, Group::View, has_session, handler)
@@ -197,7 +189,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             provision::dismiss_new(cx);
             archive::toggle_screen(w, cx);
         }),
-        ("panel.sessions", "Show or Hide Sessions", toggle),
         ("panel.changes", "Changes", overview::toggle_changes),
         ("room.preview", "Preview", overview::toggle_preview),
         ("room.council", "Council Findings", overview::toggle_council),
@@ -234,8 +225,4 @@ fn step(by: isize, window: &mut Window, cx: &mut App) {
         .unwrap_or_default();
     let next = ids[(ix as isize + by).rem_euclid(ids.len() as isize) as usize].to_string();
     resume(&next, window, cx);
-}
-
-fn toggle(window: &mut Window, cx: &mut App) {
-    window::toggle_side(Side::Sessions, window, cx);
 }

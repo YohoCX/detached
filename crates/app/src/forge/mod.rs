@@ -28,7 +28,7 @@ use crate::dock::{self, DocKind};
 use crate::panel::{self, Shelf, ToolSpec};
 use crate::settings;
 use crate::util::{first_line, now};
-use crate::window::{self, TopBar};
+use crate::window::{self, Foot};
 use kernel::activity::{Level, Notice};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
@@ -77,10 +77,10 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     panel::register_tool(cx, pipelines);
     dock::register_doc(cx, "mr", MrDocs);
     dock::register_doc(cx, "job", JobDocs);
-    window::top_bar(cx, TopBar::Center, 0, |w, cx| {
+    window::foot(cx, Foot::Center, 0, |w, cx| {
         cx.new(|cx| MrChip::new(w, cx)).into()
     });
-    window::top_bar(cx, TopBar::Center, 1, |w, cx| {
+    window::foot(cx, Foot::Center, 1, |w, cx| {
         cx.new(|cx| PipelineBadge::new(w, cx)).into()
     });
     vec![

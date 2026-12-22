@@ -320,6 +320,9 @@ impl TabGroupRenderer for Group {
             let area = a.read(cx);
             (panes::count(area) <= 1, panes::is_first(area, node))
         });
+        let ends = hooks::strip_ends(cx).filter(|_| first_pane);
+        let lead = ends.and_then(|ends| (ends.lead)(window, cx));
+        let trail = ends.and_then(|ends| (ends.trail)(cx));
         div()
             .id(("tabs", node.as_u64() as usize))
             .flex()
@@ -327,7 +330,7 @@ impl TabGroupRenderer for Group {
             .items_center()
             .gap(space::XS)
             .overflow_hidden()
-            .h(ui::theme::control::height())
+            .h(kit::tokens::height::head())
             .px(space::MD)
             .drag_over::<DragDoc>({
                 let hover = t.hover;
@@ -336,6 +339,7 @@ impl TabGroupRenderer for Group {
             .on_drop(move |d: &DragDoc, window, cx| {
                 super::drop_doc(d.doc.clone(), Some(node), window, cx)
             })
+            .children(lead)
             .child(strip)
             .when(group.is_zoomed(), |d| {
                 let hidden = self
@@ -352,18 +356,8 @@ impl TabGroupRenderer for Group {
                 )
             })
             .child(panes::new_menu(node, window, cx))
+            .children(trail)
             .when(!sole_pane, |d| d.child(panes::menu(node, window, cx)))
-            .when(first_pane, |d| {
-                d.when_some(hooks::pane_more(cx), |d, more| {
-                    let menu = (more.menu)(cx);
-                    let menu = if sole_pane {
-                        panes::menu_items(menu.separator(), node, cx)
-                    } else {
-                        menu
-                    };
-                    d.child((more.button)(menu, window, cx))
-                })
-            })
             .into_any_element()
     }
 

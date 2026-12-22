@@ -150,6 +150,14 @@ impl HintChange for Checkbox {
     }
 }
 
+/// Over a control that has no labels of its own; its parent is `relative`.
+pub fn over(
+    name: impl Into<String>,
+    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl gpui_kit::IntoElement {
+    target(Rc::new(click), Some(name.into()))
+}
+
 fn target(click: Click, name: Option<String>) -> impl gpui_kit::IntoElement {
     canvas(
         |bounds, w, _| w.insert_hitbox(bounds, HitboxBehavior::Normal),

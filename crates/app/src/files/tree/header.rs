@@ -6,7 +6,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
-use super::{Column, ExplorerMode, MODE, Tree, set_ref, shell};
+use super::{ExplorerMode, MODE, Tree, set_ref};
 use crate::actions;
 use kernel::repo::Repo;
 use kernel::ui_state;
@@ -97,17 +97,7 @@ impl Tree {
                         cx.notify();
                     }))
                 });
-                let fold = ui::icon_button("explorer.fold", Icon::PanelLeft.size(ICON), cx);
-                let fold = if current == Files {
-                    ui::titled_action(fold, "Hide files", "panel.project")
-                } else {
-                    ui::titled(fold, "Hide explorer")
-                };
                 d.child(ui::disabled(browse, !can_browse).test_support())
-                    .child(
-                        fold.test_support()
-                            .on_hint_click(|_, w, cx| shell::toggle_side(Column::Explorer, w, cx)),
-                    )
             });
         let modes = div()
             .id("tree.header")

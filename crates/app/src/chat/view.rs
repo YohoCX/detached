@@ -431,7 +431,6 @@ impl Render for ChatView {
             .test_support()
             .relative()
             .size_full()
-            .bg(t.panel_bg)
             .child(measure_panel)
             .child(body)
             .into_any_element()

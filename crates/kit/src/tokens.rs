@@ -319,6 +319,9 @@ pub mod window {
         grown(280.)
     }
 
+    /// What the system's buttons take of the strip on macOS.
+    pub const LIGHTS: Pixels = gpui_kit::px(76.);
+
     /// Under this the menu goes over the page.
     pub fn narrow() -> Pixels {
         grown(900.)

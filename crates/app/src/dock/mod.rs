@@ -17,7 +17,7 @@ pub use doc::{DocKind, DocTab, ViewPosition, doc_kind, register_doc};
 pub(crate) use drafts::pending_drafts;
 use drafts::{confirm_and_discard, discard_tabs, save_drafts, unsaved_tabs};
 pub(crate) use hooks::*;
-pub(crate) use place::{Fill, PANEL, both_fit, columns, hide_panel, place, set_place, toggle_fill};
+pub(crate) use place::{Fill, columns, hide_panel, place, set_place, show_panel, toggle_fill};
 use place::{Place, widen};
 pub(crate) use tabs::tabs_in;
 pub use tabs::tabs_of;
@@ -362,20 +362,13 @@ fn missing(state: &PanelState, cx: &mut App) -> Arc<dyn PanelView> {
     }))
 }
 
-#[derive(Default, PartialEq, Eq)]
-pub(crate) enum ChatVisibility {
-    #[default]
-    Hidden,
-    Dock,
-    Single((String, u32)),
-}
-
 #[derive(Default)]
 struct Layouts {
     current: String,
     window: Option<WindowId>,
     visible: bool,
-    chat_visibility: ChatVisibility,
+    /// Whether the window is on a mission's page.
+    on_mission: bool,
     areas: HashMap<String, Entity<DockArea>>,
     chats: HashMap<String, Chats>,
     places: HashMap<String, Place>,
@@ -1045,10 +1038,9 @@ pub(crate) fn set_visible(visible: bool, cx: &mut App) {
     sync_chat_visibility(cx);
 }
 
-pub(crate) fn set_chat_visibility(visibility: ChatVisibility, cx: &mut App) {
+pub(crate) fn set_on_mission(on: bool, cx: &mut App) {
     let layouts = cx.default_global::<Layouts>();
-    if layouts.chat_visibility != visibility {
-        layouts.chat_visibility = visibility;
+    if std::mem::replace(&mut layouts.on_mission, on) != on {
         sync_chat_visibility(cx);
     }
 }
@@ -1056,15 +1048,10 @@ pub(crate) fn set_chat_visibility(visibility: ChatVisibility, cx: &mut App) {
 pub(crate) fn sync_chat_visibility(cx: &mut App) {
     let mut shown = vec![];
     let mut visible_tabs = HashSet::new();
-    let visibility = cx
+    let on_screen = cx
         .try_global::<Layouts>()
-        .filter(|layouts| layouts.visible)
-        .map(|layouts| &layouts.chat_visibility);
-    if let Some(ChatVisibility::Single(chat)) = visibility {
-        shown.push(chat.clone());
-    } else if matches!(visibility, Some(ChatVisibility::Dock))
-        && let Some(area) = current_area(cx)
-    {
+        .is_some_and(|layouts| layouts.visible && layouts.on_mission);
+    if let Some(area) = current_area(cx).filter(|_| on_screen) {
         if let Some(tab) = chat(cx) {
             visible_tabs.insert(tab.entity_id());
             if let Doc::Chat { repo, n } = &tab.read(cx).doc {

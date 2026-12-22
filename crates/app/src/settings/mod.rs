@@ -181,7 +181,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         cx,
         |w, cx| {
             crate::tour::prepare_overview(w, cx);
-            window::preview_side(window::Side::Sessions, true, w, cx);
+            window::show_menu(w, cx);
         },
         |w, cx| {
             window::close_overlay(w, cx);

@@ -512,8 +512,7 @@ fn doc_icon(doc: &kernel::doc::Doc) -> Option<Icon> {
         kernel::doc::Doc::Mr { .. } => Icon::Mr,
         kernel::doc::Doc::Log { .. } => Icon::Branch,
         kernel::doc::Doc::Terminal { .. } | kernel::doc::Doc::Process { .. } => Icon::Terminal,
-        kernel::doc::Doc::NewTab => return None,
-        _ => Icon::Repo,
+        _ => return None,
     })
 }
 

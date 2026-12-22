@@ -20,7 +20,7 @@ pub use super::markdown::{markdown_options, markdown_options_in};
 pub use super::open::{cli_paths, listen, open_paths, url_paths};
 pub use super::report::open as open_report;
 pub(crate) use super::settings::restore_hidden;
-pub(crate) use super::tree::{DragFile, ExplorerMode, choose_explorer, explorer_mode};
+pub(crate) use super::tree::{DragFile, ExplorerMode, choose_explorer};
 use super::viewer::FocusDiff;
 use super::{RevealRunner, RevealTargets, reveal_error, run_reveal};
 use kernel::calls::Scope;

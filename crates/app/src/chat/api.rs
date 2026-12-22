@@ -9,6 +9,7 @@ pub(crate) use super::open::{
     send_to_host_session, show_chat, show_owned, show_scoped, stop, tab_session, worktree_repo,
 };
 pub use super::open::{ask, compose, new_chat, resume, session, show};
+pub(crate) use super::session::continue_in_terminal;
 #[cfg(target_os = "macos")]
 pub(crate) use super::tabs::unseen_count;
 pub(crate) use super::tabs::{
@@ -17,7 +18,7 @@ pub(crate) use super::tabs::{
 };
 pub use super::tabs::{find, forget, label, live, name_of, open};
 pub(crate) use super::view::{
-    ChatView, ask_diff_in, ask_input, diff_text, render_diff, tool_summary_in, tool_title_in,
+    ask_diff_in, ask_input, diff_text, render_diff, tool_summary_in, tool_title_in,
 };
 pub(crate) use kernel::chat::provider_config;
 pub use kernel::chat::{Chat, State, done, provider, providers};

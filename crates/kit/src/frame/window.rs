@@ -101,6 +101,7 @@ pub struct Frame {
     dims: Option<(AnyElement, AnyElement)>,
     /// The page and the panel on it are solid, in these colors.
     solid: Option<Colors>,
+    corner: Option<AnyElement>,
 }
 
 pub fn frame(page: impl IntoElement) -> Frame {
@@ -111,6 +112,7 @@ pub fn frame(page: impl IntoElement) -> Frame {
         ground: None,
         dims: None,
         solid: None,
+        corner: None,
     }
 }
 
@@ -123,6 +125,12 @@ impl Frame {
     /// `hide` is for a click beside the menu, or Esc, while it is over the page.
     pub fn rail(mut self, rail: Rail, hide: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.rail = Some((rail, Rc::new(hide)));
+        self
+    }
+
+    /// Over the page while the menu is not beside it: the way back to the menu.
+    pub fn corner(mut self, part: impl IntoElement) -> Self {
+        self.corner = Some(part.into_any_element());
         self
     }
 
@@ -143,7 +151,7 @@ impl Frame {
     }
 
     /// `all` behind the whole window, and what dims it behind the page and behind the panel. Each
-    /// fills its place.
+    /// fills its place. `all` is empty where the one who shows the frame draws the ground under it.
     pub fn ground(
         mut self,
         all: impl IntoElement,
@@ -181,7 +189,11 @@ impl RenderOnce for Frame {
             Some((rail, _)) if !over => (Some(rail), None),
             above => (None, above),
         };
-        let lights = cfg!(target_os = "macos") && ours(window) && beside.is_none();
+        let ours = ours(window);
+        let lights = cfg!(target_os = "macos") && ours;
+        let mut back = self.corner.filter(|_| beside.is_none());
+        let bar = top(if ours && !lights { back.take() } else { None }, window, cx);
+        let strip = beside.is_none() && (lights || back.is_some());
         let on_page = self.solid.unwrap_or(c);
         let (under_page, under_panel) = self.dims.unzip();
         let view = within(on_page, self.page).into_any_element();
@@ -210,9 +222,10 @@ impl RenderOnce for Frame {
             .min_h_0()
             .p(space::SM)
             .when(beside.is_some(), |d| d.pl_0())
-            .when(lights, |d| {
+            .when(strip, |d| {
+                let strip = grab("grab", window, cx).flex_none().h(height::bar());
                 d.pt_0()
-                    .child(grab("grab", window, cx).flex_none().h(height::bar()))
+                    .child(strip.when(lights, |d| d.pl(width::LIGHTS)).children(back))
             })
             .child(div().flex_1().min_h_0().child(panes));
         let above = above.map(|(rail, hide)| {
@@ -242,13 +255,13 @@ impl RenderOnce for Frame {
             .relative()
             .gap_0()
             .size_full()
-            .bg(c.bg)
+            .when(self.ground.is_none(), |d| d.bg(c.bg))
             .text_color(c.t1)
             .text_size(text::small())
             .line_height(height::words())
             .font_family(theme(cx).font.clone())
             .children(self.ground.map(|g| div().absolute().inset_0().child(g)))
-            .children(top(window, cx))
+            .children(bar)
             .child(
                 row()
                     .items_stretch()

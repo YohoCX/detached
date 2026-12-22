@@ -17,7 +17,6 @@ use gpui_kit::{
 use serde::{Deserialize, Serialize};
 
 use super::api::{DiffDoc, Location, Side, show_diff};
-use crate::shell::{self, Side as Column};
 use kernel::blocking;
 use kernel::calls::ScopeId;
 use kernel::repo::Repo;
@@ -73,10 +72,7 @@ pub(crate) fn explorer_mode(cx: &App) -> ExplorerMode {
 
 pub(crate) fn choose_explorer(mode: ExplorerMode, window: &mut Window, cx: &mut App) {
     ui_state::set(MODE, mode, cx);
-    if !shell::is_chat_only(window, cx) {
-        shell::enter_session(window, cx);
-    }
-    shell::set_side(Column::Explorer, true, window, cx);
+    crate::panel::open_tool("project", window, cx);
     cx.refresh_windows();
 }
 

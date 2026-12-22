@@ -1,36 +1,47 @@
-//! Shell watchers, column layout, overview keyboard handling and window rendering.
-
-mod panes;
+//! The window: what is watched for it, its frame, its pages.
 
 use std::collections::HashSet;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, EntityId, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Styled, Window, div,
-    prelude::FluentBuilder, px, relative,
+    AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Render, StyleRefinement, Styled, WeakEntity, Window,
+    div, prelude::FluentBuilder,
 };
 use kernel::council::{self as kernel_council, fixes, live};
 use kernel::repo::Repo;
 use kernel::resource::Interest;
-use kernel::waiting::{Entry, Waiting};
+use kernel::waiting::Waiting;
 use kernel::workspace::Workspace;
-use kernel::{forge as kernel_forge, session, ui_state};
+use kernel::{forge as kernel_forge, session};
+use kit::basis::column;
+use kit::frame::{frame, grab};
+use kit::theme::within;
+use kit::tokens::{height, space, window as size};
 
 use super::{
-    Shell, ShellView, Side, data, mission_beside, popups, rails, remote_state, right_rail_allowed,
+    Shell, close_overlay, current_view, data, events, ground, menu, mission, overview, popups,
+    remote_state,
 };
-use crate::actions;
-use crate::{chat, keymap, pages, sessions};
+use crate::{actions, chat, dock, keymap, pages, sessions, window};
 use ui::key_hints;
-use ui::theme::rail;
-use ui::{self, space, text, theme};
+use ui::theme;
 
-struct ShellInput<'a> {
-    columns: [Option<Pixels>; 3],
-    waiting: &'a [Entry],
-    attention: &'a [sessions::attention::MissionAttention],
-    live_turns: usize,
+/// All but the ground, so that a ground that moves draws nothing else again.
+pub(super) struct Content(WeakEntity<Shell>);
+
+impl Content {
+    pub(super) fn new(shell: &Entity<Shell>, cx: &mut Context<Self>) -> Self {
+        cx.observe(shell, |_, _, cx| cx.notify()).detach();
+        Self(shell.downgrade())
+    }
+}
+
+impl Render for Content {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let drawn = self.0.update(cx, |shell, cx| shell.content(window, cx));
+        div().size_full().children(drawn.ok())
+    }
 }
 
 fn session_summary(s: &session::Session) -> (bool, bool, bool, bool) {
@@ -43,19 +54,25 @@ fn session_summary(s: &session::Session) -> (bool, bool, bool, bool) {
 }
 
 impl Shell {
+    /// Takes notice of a page opened since the last frame, by the menu, back or a link.
     fn follow_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match (pages::current(window, cx).id.as_ref(), self.view) {
-            (pages::TODAY, v) if v != ShellView::Overview => {
-                self.set_view(ShellView::Overview, window, cx);
-            }
-            (pages::MISSION, ShellView::Overview) => {
-                self.set_view(ShellView::Session, window, cx);
-            }
-            _ => {}
+        let page = pages::current(window, cx);
+        if self.page == page {
+            return;
         }
+        self.page = page;
+        self.synced = None;
+        let on = self.page.id == pages::MISSION;
+        cx.defer_in(window, move |_, window, cx| {
+            if let Some(view) = current_view(window, cx) {
+                window::set_active_view(view, cx);
+            }
+            cx.defer(move |cx| dock::set_on_mission(on, cx));
+        });
+        self.path.update(cx, |_, cx| cx.notify());
     }
 
-    fn sync_watchers(&mut self, right_open: bool, cx: &mut Context<Self>) {
+    fn sync_watchers(&mut self, [on_today, events]: [bool; 2], cx: &mut Context<Self>) {
         let scope = Workspace::get(cx).scope().clone();
         let places = chat::history_places(scope.id(), cx);
         if self.chat_history.is_empty() || &self.plugins.0 != scope.id() {
@@ -77,7 +94,7 @@ impl Shell {
                 Interest::observe_view(
                     kernel::plugins::list(cx, scope.clone()),
                     true,
-                    |this, _| this.synced_right_open = None,
+                    |this, _| this.synced = None,
                     cx,
                 ),
             );
@@ -112,7 +129,7 @@ impl Shell {
                     base,
                     false,
                     |this, _| {
-                        this.synced_right_open = None;
+                        this.synced = None;
                         this.cached_cards = None;
                     },
                     cx,
@@ -121,7 +138,7 @@ impl Shell {
         }
         self.review_bases.retain(|id, _| bases.contains(id));
         let mut previews = HashSet::new();
-        if matches!(self.view, ShellView::Overview | ShellView::Review) && scope.is_connected() {
+        if on_today && scope.is_connected() {
             let sets: Vec<_> = Workspace::get(cx)
                 .sessions()
                 .iter()
@@ -142,7 +159,7 @@ impl Shell {
         self.remote_rounds.retain(|(id, path), _| {
             id == scope.id() && repos.iter().any(|(repo, ..)| repo == path)
         });
-        if right_open {
+        if events {
             let with_upstream: HashSet<&str> = repos
                 .iter()
                 .map(|(path, ..)| path.as_str())
@@ -188,22 +205,6 @@ impl Shell {
             }
         }
 
-        if self.view == ShellView::ChatOnly
-            && let Some((_, view)) = &self.chat_only
-        {
-            let id = view.entity_id();
-            seen.insert(id);
-            self.observed.entry(id).or_insert_with(|| {
-                let mut last = view.read(cx).heading(cx);
-                cx.observe(view, move |_, view, cx| {
-                    let next = view.read(cx).heading(cx);
-                    if next != last {
-                        last = next;
-                        cx.notify();
-                    }
-                })
-            });
-        }
         let chat_sessions: HashSet<EntityId> = chat::open(cx)
             .into_iter()
             .flat_map(|(.., c)| {
@@ -262,7 +263,7 @@ impl Shell {
     }
 
     fn overview_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.view != ShellView::Overview || self.overlay_layer.read(cx).active().is_some() {
+        if self.page.id != pages::TODAY || self.overlay_layer.read(cx).active().is_some() {
             return;
         }
         let m = &e.keystroke.modifiers;
@@ -270,7 +271,7 @@ impl Shell {
             return;
         }
         let key = e.keystroke.key.as_str();
-        if !matches!(key, "up" | "down" | "space" | "enter") {
+        if !matches!(key, "up" | "down" | "enter") {
             return;
         }
         let (mut cards, working) = data::mission_cards(cx);
@@ -299,13 +300,6 @@ impl Shell {
                 });
                 cx.stop_propagation();
             }
-            "space" => {
-                let sid = idx
-                    .map(|i| cards[i].session_id.clone())
-                    .unwrap_or_else(|| cards[0].session_id.clone());
-                window.defer(cx, move |w, cx| popups::open_mission_peek(sid, w, cx));
-                cx.stop_propagation();
-            }
             "enter" => {
                 if let Some(i) = idx {
                     let sid = cards[i].session_id.clone();
@@ -317,215 +311,140 @@ impl Shell {
         }
     }
 
-    pub(super) fn columns(
-        &self,
-        window: &Window,
-        cx: &App,
-        minimum: Pixels,
-    ) -> [Option<Pixels>; 3] {
-        let [list_size, files_size, right_size] = &self.side_sizes;
-        let width = window.viewport_size().width;
-        let empty = Workspace::get(cx).session_tab_only();
-        let provision = sessions::provision::page(cx).is_some();
-        let overview = self.view == ShellView::Overview;
-        let review = self.view == ShellView::Review;
-        let chat_only = self.view == ShellView::ChatOnly;
-        let wide = width >= rail::NARROW;
-
-        let open_side = |side: Side, default: bool| {
-            self.side_overrides[side as usize]
-                .or_else(|| ui_state::get(side.key_for(width, self.view), cx))
-                .unwrap_or(default)
-        };
-        let prefers_left =
-            !chat_only && open_side(Side::Sessions, wide && self.view != ShellView::Session);
-        let prefers_explorer = !overview
-            && !review
-            && !provision
-            && !empty
-            && open_side(Side::Explorer, !chat_only && wide);
-        let prefers_right = right_rail_allowed(self.view, cx)
-            && open_side(Side::Right, wide && mission_beside(self.view, cx));
-
-        // Reserve outer padding, left gap and the center panel's 1px left+right border.
-        let left_room = width - minimum - space::MD * 3. - px(2.);
-        let fit = |side: Side| self.side_overrides[side as usize] == Some(true);
-        let list = prefers_left.then_some(left_room).and_then(|room| {
-            Side::Sessions.open_width(list_size.read(cx), room, fit(Side::Sessions))
-        });
-        let left_used = if chat_only {
-            px(0.)
-        } else {
-            list.unwrap_or(rail::WIDTH)
-        };
-        let files_room = if chat_only {
-            left_room
-        } else {
-            left_room - left_used - space::MD
-        };
-        let files = prefers_explorer.then_some(files_room).and_then(|room| {
-            Side::Explorer.open_width(files_size.read(cx), room, fit(Side::Explorer))
-        });
-        let files_used = files.map_or(px(0.), |w| w + space::MD);
-        let right = prefers_right
-            .then_some(left_room - left_used - files_used - space::MD)
-            .and_then(|room| Side::Right.open_width(right_size.read(cx), room, fit(Side::Right)));
-        [list, files, right]
-    }
-
-    fn prepare_render(
-        &mut self,
-        columns: [Option<Pixels>; 3],
-        cx: &mut Context<Self>,
-    ) -> (Option<AnyElement>, Option<AnyElement>, Vec<data::LiveTurn>) {
-        let review = self.view == ShellView::Review;
-        if !review && self.review.read(cx).active() {
-            self.review.update(cx, |r, cx| r.release(cx));
+    fn sync_caches(&mut self, on_today: bool, events: bool, cx: &App) {
+        if on_today && self.cached_cards.is_none() {
+            self.cached_cards = Some(data::mission_cards(cx));
         }
-        let [list, _, right_col] = columns;
-        let right_open = right_col.is_some();
-        if self.synced_right_open != Some(right_open) {
-            self.synced_right_open = Some(right_open);
-            self.sync_watchers(right_open, cx);
-        }
-        let chat_only = self.view == ShellView::ChatOnly;
-        let active_host = crate::remote::active_host(cx);
-        let link_banner = active_host
-            .as_ref()
-            .and_then(|h| remote_state::link_banner(h, cx));
-        let blocking = active_host
-            .as_ref()
-            .and_then(|h| remote_state::blocking_view(h, cx));
-        self.blocked = blocking.is_some();
-        self.sync_caches(list.is_some(), right_open, self.blocked, cx);
-        let mission = right_open && !self.blocked && mission_beside(self.view, cx);
-        self.mission = mission.then(|| match self.mission.take() {
-            Some(panel) => panel,
-            None => cx.new(sessions::MissionPanel::new),
-        });
-        let turns = if !chat_only && !review {
-            data::live_turns(cx)
-        } else {
-            vec![]
-        };
-        (link_banner, blocking, turns)
-    }
-
-    fn sync_caches(&mut self, list_open: bool, right_open: bool, blocked: bool, cx: &App) {
-        let chat_only = self.view == ShellView::ChatOnly;
-        let need_cards = self.view == ShellView::Overview || list_open;
-        if self
-            .cached_cards
-            .as_ref()
-            .is_none_or(|(full, ..)| need_cards && !*full)
-        {
-            let (ready, working, ready_count) = if need_cards {
-                let (r, w) = data::mission_cards(cx);
-                let n = r.len();
-                (r, w, n)
-            } else {
-                (vec![], vec![], data::ready_count(cx))
-            };
-            self.cached_cards = Some((need_cards, ready, working, ready_count));
-        }
-        if !chat_only && !blocked && right_open {
-            if self
-                .cached_events
-                .as_ref()
-                .is_none_or(|(key, _)| !data::event_key_matches(key, cx))
-            {
-                self.cached_events = Some((data::event_key(cx), data::right_rail_events(cx)));
-            }
-        } else {
+        if !events {
             self.cached_events = None;
-        }
-    }
-
-    fn left_pane(
-        &self,
-        input: &ShellInput<'_>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<impl IntoElement + use<>> {
-        if self.view == ShellView::ChatOnly {
-            return None;
-        }
-        let [list, files, _] = input.columns;
-        let ready_count = self
-            .cached_cards
+        } else if self
+            .cached_events
             .as_ref()
-            .map_or(0, |(_, _, _, count)| *count);
-        Some(
-            Side::Sessions
-                .pane(&self.side_sizes[0], list)
-                .when(list.is_some(), |pane| {
-                    let row_focus = panes::session_row_focus(window, cx);
-                    let keyboard_row = window
-                        .last_input_was_keyboard()
-                        .then(|| {
-                            row_focus
-                                .iter()
-                                .find(|(_, focus)| focus.row.is_focused(window))
-                        })
-                        .flatten()
-                        .map(|(id, _)| id.as_str());
-                    let plugins = self
-                        .plugins
-                        .1
-                        .loaded(cx)
-                        .and_then(|r| r.value.as_deref())
-                        .unwrap_or_default();
-                    pane.mr(space::MD).in_gap(space::MD).child(rails::full_left(
-                        rails::LeftData {
-                            view: self.view,
-                            explorer_open: files.is_some(),
-                            narrow: list.is_some_and(|width| width < theme::scale(px(245.))),
-                            waiting_count: input.waiting.len() + input.attention.len(),
-                            waiting: input.waiting,
-                            attention: input.attention,
-                            overview: &self.overview_state,
-                            row_focus: &row_focus,
-                            keyboard_row,
-                            ready_count,
-                            plugins,
-                            quota: self.quota.read(cx).value.as_ref(),
-                        },
-                        cx,
-                    ))
-                }),
-        )
+            .is_none_or(|(key, _)| !data::event_key_matches(key, cx))
+        {
+            self.cached_events = Some((data::event_key(cx), data::right_rail_events(cx)));
+        }
     }
-}
 
-impl Render for Shell {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.follow_page(window, cx);
-        let creating = sessions::provision::page(cx).is_some();
-        let columns = self.columns(window, cx, super::controls::PANEL_MINIMUM);
-        let [_, files, right_col] = columns;
-        let right_open = right_col.is_some();
-        let (link_banner, blocking, turns) = self.prepare_render(columns, cx);
-
-        let t = theme(cx);
+    fn today(&self, room: gpui_kit::Pixels, cx: &App) -> AnyElement {
         let waiting = Waiting::get(cx).entries().cloned().collect::<Vec<_>>();
         let attention = sessions::attention::pending(cx);
-        let waiting_count = waiting.len() + attention.len();
-        let input = ShellInput {
-            columns,
-            waiting: &waiting,
-            attention: &attention,
-            live_turns: turns.len(),
+        let (ready, working) = match &self.cached_cards {
+            Some((ready, working)) => (ready.as_slice(), working.as_slice()),
+            None => (&[][..], &[][..]),
         };
-        let slim_zone = self.slim_zone(columns, waiting_count, creating, cx);
-        let left_pane = self.left_pane(&input, window, cx);
-        if self.view == ShellView::Review && !self.blocked && self.focus.is_focused(window) {
-            let focus = self.review_focus.clone();
-            window.defer(cx, move |window, cx| window.focus(&focus, cx));
-        }
-        let explorer = self.explorer_pane(files, creating, cx);
-        let center_body = self.center_body(blocking, &input, window, cx);
-        let right_zone = self.right_zone(right_col, &turns, window, cx);
+        overview::render(
+            &waiting,
+            &attention,
+            (ready, working),
+            data::live_turns(cx).len(),
+            room >= theme::rail::TWO_COL,
+            &self.overview_state,
+            cx,
+        )
+        .into_any_element()
+    }
 
+    fn events(&self, window: &mut Window, cx: &mut App) -> AnyElement {
+        let none = data::RailEvents {
+            recent: vec![],
+            older: vec![],
+        };
+        let shown = self.cached_events.as_ref().map_or(&none, |(_, e)| e);
+        let state = self.overview_state.read(cx);
+        let (anchored, all) = (state.anchored_event.clone(), state.show_all_events);
+        let popover = self.overlay_layer.read(cx).active() == Some(popups::event_popover::ID);
+        let gone = |id: &str| !shown.contains_id(id, all);
+        if popover && anchored.as_deref().is_some_and(gone) {
+            window.defer(cx, close_overlay);
+        }
+        let turns = data::live_turns(cx);
+        events::page(&turns, shown, all, anchored.as_deref(), window, cx)
+    }
+
+    /// The open page, when it is not the mission.
+    fn page(&self, beside: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let body = match self.page.id.as_ref() {
+            pages::TODAY => self.today(mission::room(beside, window), cx),
+            pages::EVENTS => self.events(window, cx),
+            _ => div()
+                .size_full()
+                .children(pages::view(window, cx))
+                .into_any_element(),
+        };
+        column()
+            .id("shell.page")
+            .test_support()
+            .size_full()
+            .gap_0()
+            .child(grab("page.head", window, cx).flex_none().h(space::LG))
+            .child(column().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
+    fn framed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let whole = pages::spec(&self.page.id, cx).is_some_and(|page| page.whole);
+        if whole && let Some(view) = pages::view(window, cx) {
+            return div().size_full().child(view).into_any_element();
+        }
+        let host = crate::remote::active_host(cx);
+        let band = host
+            .as_ref()
+            .and_then(|host| remote_state::link_banner(host, cx));
+        let blocking = host.and_then(|host| remote_state::blocking_view(&host, cx));
+        self.blocked = blocking.is_some();
+        let beside = super::menu_beside(window, cx);
+        let alone = |page: gpui_kit::Div| mission::Parts {
+            page: page.into_any_element(),
+            panel: None,
+        };
+        let sheet = || column().size_full().gap_0();
+        let parts = if let Some(view) = blocking {
+            let head = grab("page.head", window, cx).flex_none().h(height::bar());
+            alone(
+                sheet()
+                    .child(head)
+                    .child(column().flex_1().min_h_0().child(view)),
+            )
+        } else if self.page.id == pages::MISSION {
+            mission::parts(self, beside, band, window, cx)
+        } else {
+            let page = self.page(beside, window, cx);
+            alone(
+                sheet()
+                    .children(band)
+                    .child(div().flex_1().min_h_0().child(page)),
+            )
+        };
+        let menu = (beside || (kit::frame::narrow(window) && self.menu_over))
+            .then(|| self.menu(window, cx));
+        let has_panel = parts.panel.is_some();
+        let framed = frame(parts.page)
+            .corner(menu::menu_button())
+            .when_some(menu, |frame, menu| {
+                frame.rail(menu, |window, cx| super::set_menu(false, window, cx))
+            })
+            .when_some(parts.panel, |frame, (view, width)| {
+                frame.panel(view, width, mission::resize)
+            });
+        let plain = kit::theme(cx).colors;
+        let framed = ground::dim(framed, has_panel, plain, cx);
+        let colors = if ground::grounded(cx) && !plain.grounded {
+            plain.over_ground()
+        } else {
+            plain
+        };
+        within(colors, framed).into_any_element()
+    }
+
+    fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.follow_page(window, cx);
+        let (on_today, on_events) = (self.page.id == pages::TODAY, self.page.id == pages::EVENTS);
+        if self.synced.is_none() {
+            self.synced = Some(());
+            self.sync_watchers([on_today, on_events], cx);
+        }
+        self.sync_caches(on_today, on_events, cx);
         if std::mem::take(&mut self.labels_after_palette) {
             // Wait for the underlying controls to paint after the palette closes.
             window.on_next_frame(|window, cx| actions::dispatch(window, cx, "hints.open"));
@@ -535,7 +454,18 @@ impl Render for Shell {
                 w.refresh();
             }
         });
+        let framed = self.framed(window, cx);
         let labels = self.labels.render(window, cx, label_scroll);
+        // Without the menu there is no foot to say it in.
+        let menu = super::menu_beside(window, cx) || self.menu_over;
+        let status = (!menu).then(|| {
+            div()
+                .absolute()
+                .left(space::LG)
+                .bottom(space::LG)
+                .max_w(size::rail())
+                .child(self.status.clone())
+        });
 
         div()
             .key_context(keymap::CONTEXT)
@@ -553,51 +483,42 @@ impl Render for Shell {
                 }
             })
             .relative()
-            .flex()
-            .flex_col()
             .size_full()
-            .bg(t.window_bg)
-            .text_color(t.fg)
-            .text_size(text::body())
-            .line_height(relative(1.4))
-            .font_weight(FontWeight::NORMAL)
-            .child(self.title_bar(
-                waiting_count,
-                [files.is_some(), right_open],
-                input.live_turns,
-                window,
-                cx,
-            ))
-            .children(link_banner)
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .p(space::MD)
-                    .children(slim_zone)
-                    .children(left_pane)
-                    .children(explorer)
-                    .child(
-                        div()
-                            .id("shell.center")
-                            .test_support()
-                            .relative()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .map(|d| ui::panel(d, cx).overflow_hidden())
-                            .child(center_body)
-                            .child(self.path.clone()),
-                    )
-                    .children(right_zone),
-            )
+            .text_color(ui::theme(cx).fg)
+            .child(framed)
+            .children(status)
             .children(self.overlays.iter().cloned())
             .child(self.overlay_layer.clone())
             .child(self.notices.clone())
             .children(labels)
             .children(key_hints::which_key(keymap::continuations(window, cx), cx))
+            .into_any_element()
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let shell = cx.entity();
+        let content = self
+            .content
+            .get_or_insert_with(|| cx.new(|cx| Content::new(&shell, cx)))
+            .clone();
+        let menu = super::menu_beside(window, cx);
+        let on_mission = pages::is_open(pages::MISSION, window, cx);
+        let columns = on_mission.then(|| dock::columns(mission::room(menu, window), cx));
+        let panel = columns.filter(|c| c.chat).and_then(|c| c.panel);
+        let c = kit::theme(cx).colors;
+        let filled = StyleRefinement::default().size_full();
+        div()
+            .relative()
+            .size_full()
+            .bg(c.bg)
+            .child(div().absolute().inset_0().child(ground::behind(
+                menu,
+                panel.unwrap_or_default(),
+                c,
+                cx,
+            )))
+            .child(AnyView::from(content).cached(filled))
     }
 }

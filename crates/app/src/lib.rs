@@ -148,7 +148,7 @@ mod tests {
             super::register(cx);
             assert!(crate::window::has_controls(cx), "window controls");
             let slots = crate::window::slots(cx);
-            assert!(!slots.top_bar.is_empty(), "window top_bar slots");
+            assert!(!slots.foot.is_empty(), "window foot slots");
             assert!(!slots.overlays.is_empty(), "window overlays");
             assert_eq!(crate::dock::missing_hooks(cx), Vec::<&str>::new());
             assert!(

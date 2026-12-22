@@ -139,7 +139,7 @@ impl DocKind for OverviewDoc {
         if Workspace::get(cx).session_id() == MAIN {
             "Checkouts".into()
         } else {
-            "Session room".into()
+            "Mission".into()
         }
     }
 }

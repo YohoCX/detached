@@ -157,7 +157,6 @@ impl TourOverlay {
                 .map_or((None, None), |s| (Some(s.target), s.prepare))
         };
         cx.set_global(super::ActiveTarget(target));
-        shell::clear_side_previews(window, cx);
         if let Some(prepare) = prepare {
             prepare(window, cx);
         }
@@ -220,7 +219,6 @@ impl TourOverlay {
         record_finished(&active.guide_ids, active.store_version.as_deref(), cx);
         settings::close(cx);
         shell::close_overlay(window, cx);
-        shell::clear_side_previews(window, cx);
         if let Some(focus) = self.return_focus.take() {
             window.focus(&focus, cx);
         }
