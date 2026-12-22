@@ -7,7 +7,7 @@ use ui::theme;
 pub use super::badge::PipelineBadge;
 pub use super::chip::{MrChip, create_mr_for};
 pub use super::job_log::JobLog;
-pub(crate) use super::mr::{bare_title, number, show_mr};
+pub(crate) use super::mr::{number, show_mr};
 pub use super::mr_list::MrList;
 pub use super::mr_page::MrPage;
 pub use super::pipelines::Pipelines;

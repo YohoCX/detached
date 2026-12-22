@@ -95,11 +95,9 @@ scrolling or a focus change dismisses the labels.
 | `tabs.next` / `tabs.prev` | Next / previous tab in the focused pane | Cmd+Shift+] / Cmd+Shift+[ (Ctrl+PgDn / Ctrl+PgUp on Linux) | W4 | F |
 | `panel.sessions` | Show or hide the menu | Cmd+2 | Sessions | F |
 | `panel.changes` | Changes screen | Cmd+3, Cmd+Shift+Space C | Sessions | F |
-| `room.preview` | Preview screen | — | Sessions | F |
-| `room.council` | Council Findings screen | — | Sessions | F |
 | `room.ci` | Checks | Cmd+I, Cmd+Shift+Space I | Sessions | F |
-| `room.processes` | Processes & Files screen | Cmd+6, Cmd+Shift+Space X | Sessions | F |
-| `chat.workers` | Team | Cmd+5, Cmd+Shift+Space K | Sessions | F |
+| `room.processes` | Processes of the mission | Cmd+6, Cmd+Shift+Space X | Sessions | F |
+| `chat.workers` | Team of the mission | Cmd+5, Cmd+Shift+Space K | Sessions | F |
 | `text.increase` | Increase Text Size | Cmd+= / Cmd+Shift+= / Cmd++ | 0.8.0 | F1 |
 | `text.decrease` | Decrease Text Size | Cmd+- | 0.8.0 | F1 |
 | `text.reset` | Reset Text Size | Cmd+0 | 0.8.0 | F1 |
