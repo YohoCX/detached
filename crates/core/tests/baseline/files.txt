@@ -56,7 +56,7 @@ crates/core/src/types.rs src 861
 crates/core/src/watch.rs src 1006
 crates/kernel/src/calls/chat.rs src 911
 crates/kernel/src/forge.rs src 1058
-crates/kernel/src/host/exec.rs src 1357
+crates/kernel/src/host/exec.rs src 1354
 crates/kernel/src/inbox.rs src 1330
 crates/kernel/src/invalidate.rs src 1310
 crates/kernel/src/jira.rs src 817

@@ -49,6 +49,7 @@ fn seed_turn(
         cost_per_turn: true,
         scope: None,
         effort: None,
+        mission: None,
     }
 }
 

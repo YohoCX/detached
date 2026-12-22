@@ -177,6 +177,7 @@ fn estimates_use_five_matching_completed_runs_per_measurement() {
         cost_per_turn: true,
         scope: Some(scope),
         effort: Some("high".into()),
+        mission: None,
     };
     let estimate = || {
         store
@@ -263,6 +264,7 @@ fn turns_and_steps_follow_the_common_git_dir_and_a_step_can_be_updated() {
         cost_per_turn: true,
         scope: None,
         effort: None,
+        mission: None,
     };
     store.save_turn(&turn).unwrap();
     let mut step = StepRecord {

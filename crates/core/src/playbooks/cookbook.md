@@ -105,7 +105,7 @@ Omit `query` to list every active skill; read any listed file with `file(path: "
 ```graphql
 { usage(period: DAYS_7, groupBy: PROVIDER) { totals { turns inputTokens outputTokens cacheReadTokens cacheWriteTokens totalTokens durationMs reportedCostUsd estimatedCostUsd limitShare { window percent } } rows { key label totals { turns totalTokens reportedCostUsd estimatedCostUsd } } } }
 ```
-`period` is `TODAY`, `DAYS_7`, `DAYS_30` or `ALL`; `groupBy` is `PROVIDER`, `MODEL`, `REPO`, `KIND`, `SESSION` or `DAY`.
+`period` is `TODAY`, `DAYS_7`, `DAYS_30` or `ALL`; `groupBy` is `PROVIDER`, `MODEL`, `REPO`, `KIND`, `SESSION`, `MISSION` or `DAY`.
 
 ### Get the schema or a playbook
 ```graphql

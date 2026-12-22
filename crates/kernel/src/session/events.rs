@@ -656,6 +656,7 @@ impl Session {
             cost_per_turn: true,
             scope: turn.scope,
             effort,
+            mission: self.who.workset.as_ref().map(|(_, id)| id.clone()),
         });
         self.last_run = Some(record.clone());
         let to_save = record.clone();

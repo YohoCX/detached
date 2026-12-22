@@ -8,12 +8,14 @@ use detached_core::error::{Error, Result};
 use detached_core::git::worktree::{Cleanup, Preview, check_branch};
 use detached_core::host::AssembleAct;
 use detached_core::sessions::finish;
+use detached_core::sessions::ledger::{self, Line};
 use detached_core::sessions::tasks::{self, Edit as TaskEdit};
 use detached_core::sessions::{
     self, Assembly, Candidate, Job, Member, Overlap, Plan, Request, Workset,
 };
 use detached_core::state::{AppState, Cancel};
 use detached_core::types::{CommitSummary, RepoInfo};
+use detached_core::usage::{Period, Report};
 use gpui::{App, Task};
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +24,8 @@ use crate::activity::Activity;
 use crate::workset::{self, Change};
 use crate::workspace::Workspace;
 use crate::{chat, session};
+
+const NO_LEDGER: &str = "The host sent no history. Update Detached there to see it here.";
 
 type Inspection<T> = std::result::Result<T, String>;
 pub type InspectWorktrees = Vec<(Member, Inspection<Cleanup>)>;
@@ -58,6 +62,8 @@ pub enum WorksetQuery {
     Tasks,
     FinishDraft(String),
     Mission(String),
+    Ledger,
+    Usage(Period),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -90,6 +96,7 @@ pub enum EditSession {
         id: String,
         edit: TaskEdit,
     },
+    EraseLine(String),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -135,6 +142,8 @@ pub(crate) enum WorksetReply {
     Tasks(workset::tasks::Tasks),
     FinishDraft(finish::Summary),
     Mission(workset::MissionView),
+    Ledger(Vec<Line>),
+    Usage(Box<Report>),
 }
 
 impl Scope {
@@ -186,7 +195,27 @@ impl Scope {
             WorksetReply::Deletions(plans) => Some(plans),
             _ => None,
         });
-        cx.spawn(async move |_| task.await.map_err(|e| older_host(e, remote)))
+        let text = "The host could not check the deletion. If it runs an older Detached, update it to delete archived sessions.";
+        cx.spawn(async move |_| task.await.map_err(|e| older_host(e, remote, text)))
+    }
+
+    /// Every mission of the machine, deleted ones included, whatever the workspace.
+    pub fn ledger(&self, cx: &App) -> Task<Result<Vec<Line>>> {
+        let remote = !self.id.is_local();
+        let task = self.workset_query(cx, WorksetQuery::Ledger, |reply| match reply {
+            WorksetReply::Ledger(lines) => Some(lines),
+            _ => None,
+        });
+        cx.spawn(async move |_| task.await.map_err(|e| older_host(e, remote, NO_LEDGER)))
+    }
+
+    pub fn usage(&self, cx: &App, period: Period) -> Task<Result<Report>> {
+        let remote = !self.id.is_local();
+        let task = self.workset_query(cx, WorksetQuery::Usage(period), |reply| match reply {
+            WorksetReply::Usage(report) => Some(*report),
+            _ => None,
+        });
+        cx.spawn(async move |_| task.await.map_err(|e| older_host(e, remote, NO_LEDGER)))
     }
 
     pub(crate) fn workset_overlaps(
@@ -320,6 +349,10 @@ impl Scope {
 
 pub(super) fn query(core: &AppState, ws: &str, query: WorksetQuery) -> Result<Reply> {
     let reply = match query {
+        WorksetQuery::Ledger => WorksetReply::Ledger(ledger::lines(core)?),
+        WorksetQuery::Usage(period) => {
+            WorksetReply::Usage(Box::new(detached_core::usage::report(core, period)?))
+        }
         WorksetQuery::Candidates => WorksetReply::Candidates(sessions::candidates(core, ws)?),
         WorksetQuery::Preview { shared, requests } => WorksetReply::Preview(ProvisionPreview {
             shared: shared.map_or(Ok(()), |(repo, branch)| {
@@ -409,7 +442,7 @@ pub(super) fn edit(edit: EditSession, scope: &ScopeId, cx: &mut App) -> Task<Res
         EditSession::Archive(id) => Some(id.clone()),
         _ => None,
     };
-    let resumed = matches!(&edit, EditSession::Resume(_));
+    let past_changed = matches!(&edit, EditSession::Resume(_) | EditSession::EraseLine(_));
     let dropped_path = match &edit {
         EditSession::Drop { id, repo } => Workspace::get(cx)
             .sessions_in(scope)
@@ -435,6 +468,9 @@ pub(super) fn edit(edit: EditSession, scope: &ScopeId, cx: &mut App) -> Task<Res
                 sessions::add_existing(&core, &ws, &id, &path)?
             }
             EditSession::Archive(id) => sessions::archive(&core, &ws, &id)?,
+            EditSession::EraseLine(id) => {
+                return ledger::erase(&core, &id).map(|()| (None, None));
+            }
             EditSession::Resume(id) => sessions::resume(&core, &ws, &id, false)?,
             EditSession::Drop { id, repo } => sessions::drop_member(&core, &ws, &id, &repo)?,
             EditSession::Assemble { .. } | EditSession::Tasks { .. } | EditSession::Delete(_) => {
@@ -468,7 +504,7 @@ pub(super) fn edit(edit: EditSession, scope: &ScopeId, cx: &mut App) -> Task<Res
                 } else if let Some(root) = dropped {
                     chat::close_under(&scope, vec![root], cx);
                     session::history_changed(cx);
-                } else if resumed {
+                } else if past_changed {
                     session::history_changed(cx);
                 }
             });
@@ -478,11 +514,9 @@ pub(super) fn edit(edit: EditSession, scope: &ScopeId, cx: &mut App) -> Task<Res
 }
 
 /// A host that predates the call drops the pipe on a request it cannot decode.
-fn older_host(error: Error, remote: bool) -> Error {
+fn older_host(error: Error, remote: bool, text: &str) -> Error {
     match error.to_string().as_str() {
-        "call pipe closed" | "invalid call frame" if remote => Error::Other(
-            "The host could not check the deletion. If it runs an older Detached, update it to delete archived sessions.".into(),
-        ),
+        "call pipe closed" | "invalid call frame" if remote => Error::Other(text.into()),
         _ => error,
     }
 }

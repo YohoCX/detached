@@ -614,16 +614,13 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
             "REPO" => detached_core::usage::GroupBy::Repo,
             "KIND" => detached_core::usage::GroupBy::Kind,
             "SESSION" => detached_core::usage::GroupBy::Session,
+            "MISSION" => detached_core::usage::GroupBy::Mission,
             "DAY" => detached_core::usage::GroupBy::Day,
             _ => detached_core::usage::GroupBy::Provider,
         };
         let report = detached_core::usage::report(core, period).map_err(|e| e.to_string())?;
-        Ok(Out::Row(usage_report_row(
-            period_word,
-            group_word,
-            group,
-            &report,
-        )))
+        let row = usage_report_row(period_word, group_word, group, &report);
+        Ok(Out::Row(row))
     }),
     ("UsageReport", "period", |_, n, _| {
         Ok(Out::Value(n.row()["period"].clone()))

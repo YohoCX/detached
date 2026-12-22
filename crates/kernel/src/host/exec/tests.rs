@@ -304,6 +304,7 @@ fn usage_query_returns_period_totals_and_grouped_rows() {
             cost_per_turn: true,
             scope: None,
             effort: None,
+            mission: None,
         })
         .unwrap();
     store
@@ -325,6 +326,7 @@ fn usage_query_returns_period_totals_and_grouped_rows() {
             cost_per_turn: true,
             scope: None,
             effort: None,
+            mission: None,
         })
         .unwrap();
     let _dir = sb.dir;

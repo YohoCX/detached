@@ -519,6 +519,7 @@ pub(super) fn usage_report_row(
         GroupBy::Model => map_rows(&report.by_model),
         GroupBy::Repo => map_rows(&report.by_repo),
         GroupBy::Kind => map_rows(&report.by_kind),
+        GroupBy::Mission => map_rows(&report.by_mission),
         GroupBy::Session => report
             .by_session
             .iter()

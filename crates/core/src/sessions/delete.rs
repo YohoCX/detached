@@ -152,7 +152,7 @@ pub fn delete_checkouts(core: &AppState, ws: &str, id: &str, cancel: &Cancel) ->
     Ok(delete_preview(core, ws, &[id.into()])?.remove(0))
 }
 
-/// Removes the manifest and what sits beside it; `work-history.json` is the workspace's and stays.
+/// Leaves the mission's line in the ledger, then removes the manifest and what sits beside it; `work-history.json` is the workspace's and stays.
 pub fn delete_record(core: &AppState, ws: &str, id: &str) -> Result<()> {
     {
         let _guard = lock(core)?;
@@ -166,6 +166,7 @@ pub fn delete_record(core: &AppState, ws: &str, id: &str) -> Result<()> {
         {
             return Err(Error::Other("The session still holds a worktree".into()));
         }
+        ledger::leave(core, ws, &set)?;
         if let Some(dir) = manifest.parent() {
             fs::remove_dir_all(dir)?;
         }

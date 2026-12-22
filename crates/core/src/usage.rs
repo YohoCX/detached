@@ -12,6 +12,7 @@ use crate::adapters::PROVIDERS;
 use crate::chat_index;
 use crate::error::{Error, Result};
 use crate::run_record::{TurnKind, TurnRecord};
+use crate::sessions;
 use crate::state::AppState;
 use crate::store::{self, RepoStore};
 
@@ -81,6 +82,7 @@ pub enum GroupBy {
     Repo,
     Kind,
     Session,
+    Mission,
     Day,
 }
 
@@ -92,6 +94,7 @@ impl GroupBy {
             Self::Repo => "repo",
             Self::Kind => "kind",
             Self::Session => "session",
+            Self::Mission => "mission",
             Self::Day => "day",
         }
     }
@@ -220,6 +223,8 @@ pub struct Report {
     pub by_repo: Vec<Row>,
     pub by_kind: Vec<Row>,
     pub by_session: Vec<SessionRow>,
+    #[serde(default)]
+    pub by_mission: Vec<Row>,
     pub by_day: Vec<DayRow>,
 }
 
@@ -277,6 +282,11 @@ impl Report {
             GroupBy::Session => {
                 for r in &self.by_session {
                     push(&r.id, &r.title, &r.totals);
+                }
+            }
+            GroupBy::Mission => {
+                for r in &self.by_mission {
+                    push(&r.key, &r.label, &r.totals);
                 }
             }
             GroupBy::Day => {
@@ -385,27 +395,15 @@ pub fn report_at(core: &AppState, period: Period, now_ms: i64) -> Result<Report>
     let mut models = BTreeMap::<String, Totals>::new();
     let mut repos = BTreeMap::<String, (String, Totals)>::new();
     let mut kinds = BTreeMap::<TurnKind, Totals>::new();
-    let mut sessions = HashMap::<String, SessionRow>::new();
+    let mut chats = HashMap::<String, SessionRow>::new();
+    let mut missions = BTreeMap::<Option<String>, Totals>::new();
     let mut days = BTreeMap::<String, DayRow>::new();
 
     let (srcs, loaded) = global::load_all(core)?;
 
     let mut last_legacy_cost = HashMap::<String, f64>::new();
     for (src_idx, rec) in loaded {
-        // Legacy Claude records stored cumulative session total_cost_usd; recover per-turn deltas.
-        let reported = if rec.provider == "claude" && !rec.cost_per_turn {
-            rec.cost
-                .filter(|c| c.is_finite() && *c >= 0.0)
-                .map(|total| {
-                    let prev = last_legacy_cost.insert(rec.session.clone(), total);
-                    match prev {
-                        Some(p) if total >= p => total - p,
-                        _ => total,
-                    }
-                })
-        } else {
-            rec.cost.filter(|c| c.is_finite() && *c >= 0.0)
-        };
+        let reported = turn_cost(&rec, &mut last_legacy_cost);
         if let Some((start, end)) = bounds
             && (rec.finished_at_ms < start || rec.finished_at_ms > end)
         {
@@ -429,6 +427,14 @@ pub fn report_at(core: &AppState, period: Period, now_ms: i64) -> Result<Report>
             .1);
         add(kinds.entry(rec.kind).or_default());
 
+        let entry = index.get(&rec.session);
+        let mission = rec
+            .mission
+            .as_ref()
+            .or_else(|| Some(&entry?.home.as_ref()?.session))
+            .filter(|id| *id != sessions::MAIN);
+        add(missions.entry(mission.cloned()).or_default());
+
         let day = day_key(rec.finished_at_ms);
         let day_row = days.entry(day.clone()).or_insert_with(|| DayRow {
             day,
@@ -438,9 +444,9 @@ pub fn report_at(core: &AppState, period: Period, now_ms: i64) -> Result<Report>
         add(&mut day_row.totals);
         add(day_row.by_provider.entry(rec.provider.clone()).or_default());
 
-        let session = sessions
+        let session = chats
             .entry(rec.session.clone())
-            .or_insert_with(|| session_row(&rec, src, index.get(&rec.session)));
+            .or_insert_with(|| session_row(&rec, src, entry));
         session.last_at_ms = session.last_at_ms.max(rec.finished_at_ms);
         add(&mut session.totals);
     }
@@ -470,7 +476,16 @@ pub fn report_at(core: &AppState, period: Period, now_ms: i64) -> Result<Report>
         label: kind.label().into(),
         totals,
     }));
-    report.by_session = sessions.into_values().collect();
+    let names = sessions::ledger::names(core)?;
+    report.by_mission = rows(missions.into_iter().map(|(id, totals)| Row {
+        label: id.as_ref().map_or_else(
+            || "No mission".into(),
+            |id| names.get(id).cloned().unwrap_or_else(|| short_id(id)),
+        ),
+        key: id.unwrap_or_default(),
+        totals,
+    }));
+    report.by_session = chats.into_values().collect();
     report.by_session.sort_by(|a, b| {
         b.totals
             .total_tokens()
@@ -479,6 +494,16 @@ pub fn report_at(core: &AppState, period: Period, now_ms: i64) -> Result<Report>
     });
     report.by_day = days.into_values().collect();
     Ok(report)
+}
+
+/// Legacy Claude records hold the session's cost so far: the turn's own is the difference.
+fn turn_cost(rec: &TurnRecord, last: &mut HashMap<String, f64>) -> Option<f64> {
+    let cost = rec.cost.filter(|c| c.is_finite() && *c >= 0.0)?;
+    if rec.provider != "claude" || rec.cost_per_turn {
+        return Some(cost);
+    }
+    let before = last.insert(rec.session.clone(), cost);
+    Some(before.filter(|b| cost >= *b).map_or(cost, |b| cost - b))
 }
 
 /// The largest first.
