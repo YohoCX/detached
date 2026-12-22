@@ -1,17 +1,13 @@
+; Moved from gpui-component 0.9.0, `highlighter/languages/markdown_inline/highlights.scm` (Apache-2.0, see `LICENSE-gpui-component.txt`).
 [
   (code_span)
 ] @text.code.span
 
-[
-  (emphasis_delimiter)
-  (code_span_delimiter)
-] @punctuation.delimiter
+(emphasis_delimiter) @punctuation.delimiter
 
-((emphasis) @emphasis
-  (#set! highlight.allow-overlap))
+(emphasis) @emphasis
 
-((strong_emphasis) @emphasis.strong
-  (#set! highlight.allow-overlap))
+(strong_emphasis) @emphasis.strong
 
 [
   (link_destination)

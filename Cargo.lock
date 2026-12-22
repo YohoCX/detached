@@ -2060,22 +2060,13 @@ dependencies = [
 name = "detached-kit"
 version = "0.10.1"
 dependencies = [
- "anyhow",
- "enum-iterator",
  "gpui-kit",
- "gpui-pre-sum-tree",
- "ropey",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "serde_repr",
  "similar",
- "smallvec",
- "tracing",
  "tree-sitter",
  "tree-sitter-bash",
  "tree-sitter-c",
  "tree-sitter-c-sharp",
+ "tree-sitter-containerfile",
  "tree-sitter-cpp",
  "tree-sitter-css",
  "tree-sitter-go",
@@ -2084,6 +2075,7 @@ dependencies = [
  "tree-sitter-java",
  "tree-sitter-javascript",
  "tree-sitter-json",
+ "tree-sitter-language",
  "tree-sitter-lua",
  "tree-sitter-md",
  "tree-sitter-php",
@@ -2093,7 +2085,6 @@ dependencies = [
  "tree-sitter-sequel",
  "tree-sitter-typescript",
  "tree-sitter-yaml",
- "unicode-segmentation",
  "unicode-width",
 ]
 

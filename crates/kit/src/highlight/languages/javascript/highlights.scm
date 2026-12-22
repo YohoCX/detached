@@ -1,3 +1,4 @@
+; Moved from gpui-component 0.9.0, `highlighter/languages/javascript/highlights.scm` (Apache-2.0, see `LICENSE-gpui-component.txt`).
 ; Variables
 ;----------
 

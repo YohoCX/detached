@@ -1,3 +1,4 @@
+; Moved from gpui-component 0.9.0, `highlighter/languages/markdown/highlights.scm` (Apache-2.0, see `LICENSE-gpui-component.txt`).
 ;From nvim-treesitter/nvim-treesitter
 (atx_heading (inline) @title)
 (setext_heading (paragraph) @title)

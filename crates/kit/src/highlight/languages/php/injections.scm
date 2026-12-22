@@ -1,3 +1,4 @@
+; Moved from gpui-component 0.9.0, `highlighter/languages/php/injections.scm` (Apache-2.0, see `LICENSE-gpui-component.txt`).
 ; PHP injection rules
 ; Based on tree-sitter-php injections.scm with added HTML support for text nodes
 

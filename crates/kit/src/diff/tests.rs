@@ -1,630 +1,558 @@
-// Moved from gpui-component 0.9.0, `diff/tests.rs` (Apache-2.0, see `LICENSE-gpui-component.txt`).
+// Moved from gpui-component 0.9.0, the tests of `diff` (Apache-2.0, see `LICENSE-gpui-component.txt`).
 use std::{cell::RefCell, rc::Rc};
 
-use gpui_kit::{AppContext, Empty, ListOffset, TestAppContext, px, size};
-
-use super::{
-    DiffEvent, DiffFile, DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffState,
-    document::fixture, state::DisplayRow,
+use gpui_kit::{
+    AppContext, Context, ElementId, Entity, InteractiveElement, IntoElement, Modifiers,
+    ParentElement, Pixels, Point, Render, ScrollDelta, Styled, TestAppContext, VisualTestContext,
+    Window, WindowOptions,
+    base::{TestSupportExt, TextSelectionLayer},
+    div, point, px, rgb,
+    test::{ClickOptions, TestEventExt, TestWindowExt},
 };
 
-fn document(original: &str, modified: &str) -> DiffFile {
-    fixture::modified("review.txt", original, modified)
+use super::{
+    Colors, File, Line, Metrics, Mode, Pressed, Side, State, diff, init,
+    marks::changed_words,
+    rows::{Row, rows},
+    selection::word,
+};
+use crate::highlight::Language;
+
+const PATCH: &str = "\
+diff --git a/a.txt b/a.txt
+--- a/a.txt
++++ b/a.txt
+@@ -1,4 +1,5 @@
+ one
+-two words
+-three
++two\twords here
++three!
++four
+ end
+@@ -10,2 +11,1 @@ fn far
+-ten
+ eleven
+\\ No newline at end of file
+";
+
+fn file(patch: &str) -> File {
+    File::parse(patch, Language::plain()).unwrap()
 }
 
-fn context_document() -> DiffFile {
-    let original = (1..=30)
-        .map(|line| format!("line {line}\n"))
-        .collect::<String>();
-    let modified = original.replace("line 15\n", "changed 15\n");
-    document(&original, &modified)
+fn old(number: usize) -> Line {
+    Line::new(Side::Old, number)
 }
 
-#[gpui_kit::test]
-fn unified_changes_keep_deletions_before_additions_and_source_selection(cx: &mut TestAppContext) {
-    let state = cx.new(|cx| {
-        DiffState::new(
-            [document(
-                "head\nold one\nold two\ntail\n",
-                "head\nnew one\nnew two\nnew three\ntail\n",
-            )],
-            cx,
-        )
-    });
-    state.update(cx, |state, cx| {
-        assert_eq!(state.mode(), DiffMode::Unified);
-        state.set_mode(DiffMode::Split, cx);
-        state.set_context_lines(None, cx);
-        state.set_selected_lines(
-            Some(DiffLineRange::new("review.txt", DiffSide::Original, 2, 3)),
-            cx,
-        );
-        state.list().scroll_to(ListOffset {
-            item_ix: 2,
-            offset_in_item: px(0.),
-        });
-        state.set_mode(DiffMode::Unified, cx);
-        assert_eq!(state.list().logical_scroll_top().item_ix, 4);
-        let changes = state
-            .rows()
-            .iter()
-            .filter_map(|row| match row {
-                DisplayRow::Code {
-                    original,
-                    modified,
-                    changed: true,
-                    ..
-                } => Some((*original, *modified)),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            changes,
-            [
-                (Some(1), None),
-                (Some(2), None),
-                (None, Some(1)),
-                (None, Some(2)),
-                (None, Some(3))
-            ]
-        );
-        assert_eq!(
-            state.selected_lines(),
-            Some(DiffLineRange::new("review.txt", DiffSide::Original, 2, 3))
-        );
-        assert_eq!(state.selected_text(cx), "old one\nold two\n");
-
-        state.set_mode(DiffMode::Split, cx);
-        assert_eq!(state.list().logical_scroll_top().item_ix, 2);
-        let changes = state
-            .rows()
-            .iter()
-            .filter_map(|row| match row {
-                DisplayRow::Code {
-                    original,
-                    modified,
-                    changed: true,
-                    ..
-                } => Some((*original, *modified)),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            changes,
-            [(Some(1), Some(1)), (Some(2), Some(2)), (None, Some(3))]
-        );
-        assert_eq!(state.selected_text(cx), "old one\nold two\n");
-    });
+fn new(number: usize) -> Line {
+    Line::new(Side::New, number)
 }
 
-#[gpui_kit::test]
-fn context_disclosures_reveal_source_ranges_without_retargeting_selection(cx: &mut TestAppContext) {
-    let state = cx.new(|cx| DiffState::new([context_document()], cx));
-    state.update(cx, |state, cx| {
-        state.set_mode(DiffMode::Split, cx);
-        state.set_context_lines(Some(1), cx);
-        let folds = state
-            .rows()
-            .iter()
-            .filter_map(|row| match row {
-                DisplayRow::Fold { pairs, .. } => Some(pairs.clone()),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(folds, [0..13, 16..30]);
-
-        state.set_selected_lines(
-            Some(DiffLineRange::new("review.txt", DiffSide::Modified, 14, 16)),
-            cx,
-        );
-        state.list().scroll_to(ListOffset {
-            item_ix: 3,
-            offset_in_item: px(0.),
-        });
-        state.expand_fold(0, folds[0].clone(), super::state::FoldExpansion::All, cx);
-        assert_eq!(state.list().logical_scroll_top().item_ix, 15);
-        assert!(matches!(
-            state.rows().get(1),
-            Some(DisplayRow::Code {
-                original: Some(0),
-                modified: Some(0),
-                changed: false,
-                ..
-            })
-        ));
-        assert_eq!(
-            state
-                .rows()
-                .iter()
-                .filter(|row| matches!(row, DisplayRow::Fold { .. }))
-                .count(),
-            1
-        );
-        assert_eq!(state.selected_text(cx), "line 14\nchanged 15\nline 16\n");
-
-        state.scroll_to_line(
-            DiffLinePosition::new("review.txt", DiffSide::Original, 30),
-            cx,
-        );
-        assert_eq!(state.list().logical_scroll_top().item_ix, 30);
-        assert!(
-            !state
-                .rows()
-                .iter()
-                .any(|row| matches!(row, DisplayRow::Fold { .. }))
-        );
-        state.collapse_unchanged(cx);
-        assert_eq!(state.context_lines(), Some(1));
-        assert_eq!(
-            state.selected_lines(),
-            Some(DiffLineRange::new("review.txt", DiffSide::Modified, 14, 16))
-        );
-        state.expand_unchanged(cx);
-        assert_eq!(state.rows().len(), 31);
-        assert!(
-            !state
-                .rows()
-                .iter()
-                .any(|row| matches!(row, DisplayRow::Fold { .. }))
-        );
-
-        // Rebuilt source maps must distinguish deletion and addition rows in
-        // Unified, then point both source sides back to the paired Split row.
-        state.set_mode(DiffMode::Unified, cx);
-        for side in [DiffSide::Original, DiffSide::Modified] {
-            state.scroll_to_line(DiffLinePosition::new("review.txt", side, 15), cx);
-            let row = &state.rows()[state.list().logical_scroll_top().item_ix];
-            assert!(match (side, row) {
-                (
-                    DiffSide::Original,
-                    DisplayRow::Code {
-                        original: Some(14),
-                        modified: None,
-                        ..
-                    },
-                ) => true,
-                (
-                    DiffSide::Modified,
-                    DisplayRow::Code {
-                        original: None,
-                        modified: Some(14),
-                        ..
-                    },
-                ) => true,
-                _ => false,
-            });
-        }
-        state.set_mode(DiffMode::Split, cx);
-        for side in [DiffSide::Original, DiffSide::Modified] {
-            state.scroll_to_line(DiffLinePosition::new("review.txt", side, 15), cx);
-            assert_eq!(state.list().logical_scroll_top().item_ix, 15);
-        }
-
-        // An unavailable source line must not alter the current disclosure state.
-        let count = state.rows().len();
-        state.scroll_to_line(
-            DiffLinePosition::new("review.txt", DiffSide::Original, usize::MAX),
-            cx,
-        );
-        assert_eq!(state.rows().len(), count);
-        state.set_context_lines(Some(0), cx);
-        assert_eq!(state.rows().len(), 4);
-        assert_eq!(state.selected_text(cx), "line 14\nchanged 15\nline 16\n");
-    });
+fn number(line: Line) -> ElementId {
+    let side = if line.side == Side::Old { "old" } else { "new" };
+    (side, line.number).into()
 }
 
-#[gpui_kit::test]
-fn source_selection_clamps_ranges_and_preserves_original_bytes(cx: &mut TestAppContext) {
-    let state = cx.new(|cx| {
-        DiffState::new(
-            [document("\t旧值  \r\n\r\nlast", "\t新值  \r\n\r\nlast")],
-            cx,
-        )
-    });
-    state.update(cx, |state, cx| {
-        state.set_selected_lines(
-            Some(DiffLineRange::new(
-                "review.txt",
-                DiffSide::Original,
-                usize::MAX,
-                0,
-            )),
-            cx,
-        );
-        assert_eq!(
-            state.selected_lines(),
-            Some(DiffLineRange::new("review.txt", DiffSide::Original, 1, 3))
-        );
-        assert_eq!(state.selected_text(cx), "\t旧值  \r\n\r\nlast");
-        state.set_selected_lines(
-            Some(DiffLineRange::new(
-                "review.txt",
-                DiffSide::Modified,
-                2,
-                usize::MAX,
-            )),
-            cx,
-        );
-        assert_eq!(state.selected_text(cx), "\r\nlast");
-        state.set_selected_lines(
-            Some(DiffLineRange::new("review.txt", DiffSide::Original, 20, 30)),
-            cx,
-        );
-        assert_eq!(state.selected_lines(), None);
-        assert_eq!(state.selected_text(cx), "");
-        state.set_selected_lines(None, cx);
-        assert_eq!(state.selected_text(cx), "");
-    });
-
-    let deleted =
-        cx.new(|cx| DiffState::new([fixture::document(Some(("deleted", "one\n")), None)], cx));
-    deleted.update(cx, |state, cx| {
-        state.set_selected_lines(
-            Some(DiffLineRange::new("review.txt", DiffSide::Modified, 1, 2)),
-            cx,
-        );
-        assert!(state.selected_lines().is_none());
-        assert_eq!(state.selected_text(cx), "");
-    });
-    let empty = cx.new(|cx| DiffState::new([document("", "")], cx));
-    empty.update(cx, |state, cx| {
-        state.set_selected_lines(
-            Some(DiffLineRange::new("review.txt", DiffSide::Original, 1, 1)),
-            cx,
-        );
-        assert!(state.selected_lines().is_none());
-        assert_eq!(state.selected_text(cx), "");
-    });
+/// Every line of a file replaced by another one.
+fn replaced(count: usize, line: impl Fn(&str, usize) -> String) -> File {
+    let side = |sign, word| (0..count).map(move |ix| (sign, word, ix));
+    let mut patch = format!("@@ -1,{count} +1,{count} @@\n");
+    for (sign, word, ix) in side('-', "old").chain(side('+', "new")) {
+        patch += &format!("{sign}{}\n", line(word, ix));
+    }
+    file(&patch)
 }
 
-#[gpui_kit::test]
-fn change_navigation_wraps_groups_and_unchanged_documents_stay_in_place(cx: &mut TestAppContext) {
-    let state = cx.new(|cx| {
-        DiffState::new(
-            [document(
-                "head\nold first\nmiddle\nold last\ntail\n",
-                "head\nnew first\nmiddle\nnew last\ntail\n",
-            )],
-            cx,
-        )
-    });
-    state.update(cx, |state, cx| {
-        state.set_mode(DiffMode::Split, cx);
-        state.set_context_lines(None, cx);
-        state.list().scroll_to(ListOffset::default());
-        state.next_change(cx);
-        assert_eq!(state.list().logical_scroll_top().item_ix, 2);
-        state.next_change(cx);
-        assert_eq!(state.list().logical_scroll_top().item_ix, 4);
-        state.next_change(cx);
-        assert_eq!(state.list().logical_scroll_top().item_ix, 2);
-        state.previous_change(cx);
-        assert_eq!(state.list().logical_scroll_top().item_ix, 4);
-        state.previous_change(cx);
-        assert_eq!(state.list().logical_scroll_top().item_ix, 2);
-    });
-
-    let same =
-        cx.new(|cx| DiffState::new([document("one\ntwo\nthree\n", "one\ntwo\nthree\n")], cx));
-    same.update(cx, |state, cx| {
-        state.set_context_lines(None, cx);
-        state.list().scroll_to(ListOffset {
-            item_ix: 1,
-            offset_in_item: px(0.),
-        });
-        state.next_change(cx);
-        state.previous_change(cx);
-        assert_eq!(state.list().logical_scroll_top().item_ix, 1);
-    });
-}
-
-#[gpui_kit::test]
-fn controlled_selection_stays_silent_and_coherent_changes_notify(cx: &mut TestAppContext) {
-    let state = cx.new(|cx| DiffState::new([document("old\n", "new\n")], cx));
-    let events = Rc::new(RefCell::new(Vec::new()));
-    let notifications = Rc::new(RefCell::new(0));
-    let _events = cx.update(|cx| {
-        let events = events.clone();
-        cx.subscribe(&state, move |_, event: &DiffEvent, _| {
-            if let DiffEvent::SelectionChanged(range) = event {
-                events.borrow_mut().push(range.clone());
-            }
-        })
-    });
-    let _notifications = cx.update(|cx| {
-        let notifications = notifications.clone();
-        cx.observe(&state, move |_, _| *notifications.borrow_mut() += 1)
-    });
-    let range = DiffLineRange::new("review.txt", DiffSide::Modified, 1, 1);
-    state.update(cx, |state, cx| {
-        state.set_selected_lines(Some(range.clone()), cx)
-    });
-    assert!(events.borrow().is_empty());
-    assert_eq!(*notifications.borrow(), 1);
-    state.update(cx, |state, cx| state.set_selected_lines(Some(range), cx));
-    assert_eq!(*notifications.borrow(), 1);
-    state.update(cx, |state, cx| state.set_mode(DiffMode::Split, cx));
-    assert!(events.borrow().is_empty());
-    assert_eq!(*notifications.borrow(), 2);
-    state.update(cx, |state, cx| state.set_mode(DiffMode::Split, cx));
-    assert_eq!(*notifications.borrow(), 2);
-    state.update(cx, |state, cx| state.set_selected_lines(None, cx));
-    assert!(events.borrow().is_empty());
-    assert_eq!(*notifications.borrow(), 3);
-}
-
-#[gpui_kit::test]
-fn user_line_selection_extends_on_one_side_and_replacement_resets_silently(
-    cx: &mut TestAppContext,
-) {
-    // This fixture needs a Window for focus and selection cleanup, but never
-    // renders Component content. Rendered pointer/key paths live in Kit tests.
-    let window = cx.open_window(size(px(640.), px(480.)), |_, _| Empty);
-    let state = cx.new(|cx| {
-        DiffState::new(
-            [document(
-                "old one\r\nold two\r\nold three",
-                "new one\r\nnew two\r\nnew three",
-            )],
-            cx,
-        )
-    });
-    let events = Rc::new(RefCell::new(Vec::new()));
-    let _subscription = cx.update(|cx| {
-        let events = events.clone();
-        cx.subscribe(&state, move |_, event: &DiffEvent, _| {
-            if let DiffEvent::SelectionChanged(range) = event {
-                events.borrow_mut().push(range.clone());
-            }
-        })
-    });
-    cx.update_window(window.into(), |_, window, cx| {
-        state.update(cx, |state, cx| {
-            state.click_line(
-                DiffLinePosition::new("review.txt", DiffSide::Original, 2),
-                false,
-                window,
-                cx,
-            );
-            assert!(state.selection().has_local_selection(cx));
-            // Base clears local participation synchronously, before its queued
-            // notification reaches DiffState. Copy must stop immediately while
-            // the retained gutter anchor still supports a subsequent extension.
-            state.selection().set_local_selection(false, cx);
-            assert_eq!(state.selected_text(cx), "");
-            state.keyboard_select(1, true, window, cx);
-            assert_eq!(
-                state.selected_lines(),
-                Some(DiffLineRange::new("review.txt", DiffSide::Original, 2, 3))
-            );
-            assert_eq!(state.selected_text(cx), "old two\r\nold three");
-            state.keyboard_select(-1, true, window, cx);
-            assert_eq!(
-                state.selected_lines(),
-                Some(DiffLineRange::new("review.txt", DiffSide::Original, 2, 2))
-            );
-            // Unified rows follow patch order, so Shift-click crosses sides.
-            state.click_line(
-                DiffLinePosition::new("review.txt", DiffSide::Modified, 3),
-                true,
-                window,
-                cx,
-            );
-            assert_eq!(
-                state.selected_lines(),
-                Some(
-                    DiffLineRange::new("review.txt", DiffSide::Original, 2, 3)
-                        .with_end_side(DiffSide::Modified)
-                )
-            );
-            assert_eq!(
-                state.selected_text(cx),
-                "old two\r\nold three\nnew one\r\nnew two\r\nnew three"
-            );
-            // Split columns are separate; changing side starts a new selection.
-            state.set_mode(DiffMode::Split, cx);
-            state.click_line(
-                DiffLinePosition::new("review.txt", DiffSide::Original, 1),
-                false,
-                window,
-                cx,
-            );
-            state.click_line(
-                DiffLinePosition::new("review.txt", DiffSide::Modified, 3),
-                true,
-                window,
-                cx,
-            );
-            assert_eq!(
-                state.selected_lines(),
-                Some(DiffLineRange::new("review.txt", DiffSide::Modified, 3, 3))
-            );
-            state.select_all(window, cx);
-            assert_eq!(state.selected_text(cx), "new one\r\nnew two\r\nnew three");
-            state.set_files(
-                [fixture::document(Some(("replacement", "one\ntwo\n")), None)],
-                cx,
-            );
-            assert!(state.selected_lines().is_none());
-            assert!(!state.selection().has_local_selection(cx));
-            assert_eq!(state.selected_text(cx), "");
-            assert_eq!(state.list().logical_scroll_top().item_ix, 0);
-            assert_eq!(
-                state.files()[0].original_path().unwrap().as_str(),
-                "replacement"
-            );
-        });
-    })
-    .unwrap();
+#[test]
+fn a_patch_gives_both_texts_their_numbers_and_what_is_hidden() {
+    let file = file(PATCH);
+    let numbers = |side| {
+        let lines = file.side(side).lines.iter();
+        lines.map(|line| line.number).collect::<Vec<_>>()
+    };
+    assert_eq!(numbers(Side::Old), [1, 2, 3, 4, 10, 11]);
+    assert_eq!(numbers(Side::New), [1, 2, 3, 4, 5, 11]);
     assert_eq!(
-        events.borrow().as_slice(),
-        &[
-            Some(DiffLineRange::new("review.txt", DiffSide::Original, 2, 2)),
-            Some(DiffLineRange::new("review.txt", DiffSide::Original, 2, 3)),
-            Some(DiffLineRange::new("review.txt", DiffSide::Original, 2, 2)),
-            Some(
-                DiffLineRange::new("review.txt", DiffSide::Original, 2, 3)
-                    .with_end_side(DiffSide::Modified)
-            ),
-            Some(DiffLineRange::new("review.txt", DiffSide::Original, 1, 1)),
-            Some(DiffLineRange::new("review.txt", DiffSide::Modified, 3, 3)),
-            Some(DiffLineRange::new("review.txt", DiffSide::Modified, 1, 3)),
+        file.side(Side::Old).source,
+        "one\ntwo words\nthree\nend\nten\neleven"
+    );
+    assert_eq!(file.0.hunks[1].hidden, 5);
+    assert_eq!(file.digits(), 2);
+}
+
+#[test]
+fn one_column_has_the_deleted_lines_before_the_added_ones() {
+    let file = file(PATCH);
+    let shown = |mode| {
+        let rows = rows(&file, mode);
+        let at = |side, ix: Option<usize>| ix.map_or(0, |ix| file.at(side, ix).number);
+        let numbers = rows.iter().map(|row| match row {
+            Row::Hidden(count) => (*count, *count),
+            Row::Code(pair) => (at(Side::Old, pair.old), at(Side::New, pair.new)),
+        });
+        numbers.collect::<Vec<_>>()
+    };
+    assert_eq!(
+        shown(Mode::Split),
+        [
+            (1, 1),
+            (2, 2),
+            (3, 3),
+            (0, 4),
+            (4, 5),
+            (5, 5),
+            (10, 0),
+            (11, 11)
         ]
     );
-    cx.update_window(window.into(), |_, window, cx| {
-        state.update(cx, |state, cx| {
-            state.keyboard_select(1, true, window, cx);
-            assert_eq!(
-                state.selected_lines(),
-                Some(DiffLineRange::new("replacement", DiffSide::Original, 1, 1))
-            );
-            state.keyboard_select(-1, true, window, cx);
-            assert_eq!(
-                state.selected_lines(),
-                Some(DiffLineRange::new("replacement", DiffSide::Original, 1, 1))
-            );
-        });
-    })
-    .unwrap();
-    assert_eq!(events.borrow().len(), 8);
+    assert_eq!(
+        shown(Mode::Unified),
+        [
+            (1, 1),
+            (2, 0),
+            (3, 0),
+            (0, 2),
+            (0, 3),
+            (0, 4),
+            (4, 5),
+            (5, 5),
+            (10, 0),
+            (11, 11)
+        ]
+    );
 }
 
-#[gpui_kit::test]
-fn patch_navigation_and_selection_use_supplied_source_coordinates(cx: &mut TestAppContext) {
-    let document = DiffFile::parse(
-        "--- a/review.txt\n+++ b/review.txt\n@@ -100,2 +100,2 @@ first\n context 100\n-old 101\n+new 101\n@@ -200,2 +200,2 @@ second\n context 200\n-old 201\n+new 201\n",
-    )
-    .unwrap()
-    .remove(0);
-    let state = cx.new(|cx| DiffState::new([document], cx));
-    let window = cx.open_window(size(px(640.), px(480.)), |_, _| Empty);
-    cx.update_window(window.into(), |_, window, cx| {
-        state.update(cx, |state, cx| {
-            assert_eq!(
-                state
-                    .rows()
-                    .iter()
-                    .filter(|row| matches!(row, DisplayRow::Hunk { .. }))
-                    .count(),
-                2
-            );
-            assert!(
-                !state
-                    .rows()
-                    .iter()
-                    .any(|row| matches!(row, DisplayRow::Fold { .. }))
-            );
-            state.keyboard_select(1, false, window, cx);
-            assert_eq!(state.selected_lines().unwrap().start(), 100);
-            state.keyboard_select(1, true, window, cx);
-            state.keyboard_select(1, true, window, cx);
-            assert_eq!(
-                state.selected_lines(),
-                Some(DiffLineRange::new(
-                    "review.txt",
-                    DiffSide::Modified,
-                    100,
-                    200
-                ))
-            );
-            assert_eq!(
-                state.selected_text(cx),
-                "context 100\nnew 101\ncontext 200\n"
-            );
-            state.set_selected_lines(
-                Some(DiffLineRange::new(
-                    "review.txt",
-                    DiffSide::Modified,
-                    105,
-                    150,
-                )),
-                cx,
-            );
-            assert_eq!(state.selected_lines(), None);
-            let top = state.list().logical_scroll_top();
-            state.scroll_to_line(
-                DiffLinePosition::new("review.txt", DiffSide::Modified, 150),
-                cx,
-            );
-            assert_eq!(state.list().logical_scroll_top().item_ix, top.item_ix);
-            assert_eq!(
-                state.list().logical_scroll_top().offset_in_item,
-                top.offset_in_item
-            );
-        });
-    })
-    .unwrap();
+#[test]
+fn a_line_says_how_it_ends_when_that_matters() {
+    let file = file(
+        "@@ -1,3 +1,3 @@\n-same\r\n-other\r\n-last\n+same\n+changed\n+last\n\\ No newline at end of file\n",
+    );
+    let ending = |side, ix| file.ending(side, ix, Some(ix));
+    assert_eq!(ending(Side::Old, 0), Some("Ends with CRLF"));
+    assert_eq!(ending(Side::New, 0), Some("Ends with LF"));
+    assert_eq!(ending(Side::Old, 1), None);
+    assert_eq!(ending(Side::New, 2), Some("No newline at the end"));
+    assert_eq!(file.line(Side::Old, 0).shown, "same");
 }
 
-#[gpui_kit::test]
-fn setting_or_clearing_a_syntax_highlighter_prepares_the_files_again(cx: &mut TestAppContext) {
-    use gpui_kit::base::input::HighlightStyleResolver;
-    use gpui_kit::{FontStyle, FontWeight, HighlightStyle};
-    use std::ops::Range;
+#[test]
+fn a_broken_patch_says_where() {
+    let error = |patch: &str| {
+        let error = File::parse(patch, Language::plain()).err().unwrap();
+        (error.line, error.message)
+    };
+    assert_eq!(error("hello"), (1, "this is no patch"));
+    assert_eq!(error("@@ -1 +x @@\n"), (1, "a hunk's header is broken"));
+    assert_eq!(error("@@ -1,2 +1,2 @@\n one\n"), (3, "the hunk ends early"));
+    assert_eq!(
+        error("@@ -1 +1 @@\n one\n two\n"),
+        (3, "more lines than the hunk says")
+    );
+    assert_eq!(
+        error("@@ -1 +1 @@\n-a\n-b\n+c\n"),
+        (3, "more lines than the hunk says")
+    );
+    let overlap = "@@ -5 +5 @@\n a\n@@ -5 +5 @@\n a\n";
+    assert_eq!(error(overlap), (3, "hunks overlap or are out of order"));
+    let two = "--- a\n+++ b\n@@ -1 +1 @@\n-a\n+b\n--- c\n+++ d\n@@ -1 +1 @@\n-a\n+b\n";
+    assert_eq!(error(two), (6, "the patch has more than one file"));
+    assert_eq!(
+        error("@@@ -1 -1 +1 @@@\n"),
+        (1, "a merge's combined diff is not supported")
+    );
+}
 
-    /// Paints GPUI Kit's `keyword` captures italic and nothing else.
-    struct KeywordTheme;
-    impl HighlightStyleResolver for KeywordTheme {
-        fn style(&self, name: &str) -> Option<HighlightStyle> {
-            (name == "keyword").then(|| HighlightStyle {
-                font_style: Some(FontStyle::Italic),
-                ..Default::default()
-            })
-        }
+#[test]
+fn unusual_patches_are_read() {
+    assert!(file("").is_empty());
+    assert!(file("diff --git a/a b/b\nrename from a\nrename to b\n").is_empty());
+    let stripped = file("@@ -1,3 +1,3 @@\n a\n\n b\n");
+    assert_eq!(stripped.side(Side::New).source, "a\n\nb\n");
+    let dashes = file("@@ -1,2 +1,2 @@\n--- a\n-x\n+++ b\n+y\n");
+    assert_eq!(dashes.side(Side::Old).source, "-- a\nx\n");
+    let created = file("@@ -0,0 +1,2 @@\n+a\n+b\n");
+    assert_eq!((created.0.hunks[0].hidden, created.0.pairs.len()), (0, 2));
+    assert!(created.side(Side::Old).lines.is_empty());
+}
+
+#[test]
+fn an_unchanged_text_is_on_both_sides() {
+    for text in ["", "a\n", "a\r\n\nb"] {
+        let file = File::unchanged(text, Language::plain());
+        assert_eq!(file.side(Side::Old).source, text);
+        assert_eq!(file.0.pairs.len(), text.lines().count());
+        assert!(!file.0.has_changes);
     }
-    let first_word = |weight| {
-        let style = HighlightStyle {
-            font_weight: Some(weight),
+}
+
+#[test]
+fn a_tab_is_all_of_its_spaces() {
+    let file = File::unchanged("\té\tx\n", Language::plain());
+    let line = file.line(Side::New, 0);
+    assert_eq!(line.shown, "    é   x");
+    assert_eq!(
+        [0, 3, 4, 6, 8, 9].map(|at| line.byte(at)),
+        [0, 0, 1, 3, 3, 4]
+    );
+    assert_eq!(line.byte(line.shown.len()), 5);
+    assert_eq!(
+        [line.shown(1..3), line.shown(3..4), line.shown(4..5)],
+        [4..6, 6..9, 9..10]
+    );
+}
+
+#[test]
+fn only_changed_words_are_marked() {
+    let marked = |old: &str, new: &str| {
+        let [before, after] = changed_words(old, new);
+        let texts = |text: &str, runs: Vec<std::ops::Range<usize>>| {
+            let runs = runs.into_iter().map(|run| text[run].to_owned());
+            runs.collect::<Vec<_>>().join("|")
+        };
+        (texts(old, before), texts(new, after))
+    };
+    let pair = |old: &str, new: &str| (old.to_owned(), new.to_owned());
+    assert_eq!(marked("let a = 1;", "let b = 2;"), pair("a|1", "b|2"));
+    assert_eq!(
+        marked("x one two y", "x three four y"),
+        pair("one two", "three four")
+    );
+    assert_eq!(marked("all", "nothing(left)"), pair("", ""));
+}
+
+#[test]
+fn a_double_click_takes_a_word_or_the_spaces() {
+    assert_eq!(word("let été_2 = 1", 6), Some(4..11));
+    assert_eq!(word("a   b", 2), Some(1..4));
+    assert_eq!(word("a == b", 2), Some(2..3));
+    assert_eq!(word("ab", 2), None);
+}
+
+const TEXT: Pixels = px(12.);
+const LINE: Pixels = px(20.);
+
+struct Host {
+    state: Entity<State>,
+    note: Option<Line>,
+    hovered: Rc<RefCell<Vec<Option<Line>>>>,
+}
+
+impl Render for Host {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let colors = Colors {
+            added: rgb(0x00ff00).into(),
             ..Default::default()
         };
-        move |_: &str, text: &str| -> Vec<(Range<usize>, HighlightStyle)> {
-            vec![(0..text.find(' ').unwrap_or(text.len()), style)]
+        let metrics = Metrics {
+            font: "Menlo".into(),
+            text: TEXT,
+            line: LINE,
+            gap: px(6.),
+        };
+        let hovered = self.hovered.clone();
+        let mut diff = diff("The change", &self.state, colors, metrics)
+            .marker(|line, _, _| {
+                let marker = div().id(("marker", line.number)).size_2().test_support();
+                (line == new(1)).then(|| marker.into_any_element())
+            })
+            .on_hover(move |line, _, _| hovered.borrow_mut().push(line));
+        if let Some(line) = self.note {
+            diff = diff.note(line, |_, _| div().id("note").h(LINE * 2.).test_support());
         }
-    };
-    let file = document("let a = 1;\n", "let a = 2;\n").with_language("rust");
-    let state = cx.new(|cx| {
-        DiffState::new([file.clone()], cx).with_syntax_highlighter(first_word(FontWeight::BOLD))
-    });
-    let styles = |cx: &mut TestAppContext| {
-        state.update(cx, |state, cx| {
-            state.ensure_presentation(cx);
+        div()
+            .size_full()
+            .child(TextSelectionLayer)
+            .child(div().w(px(600.)).h(px(200.)).child(diff))
+    }
+}
+
+struct Stand {
+    cx: VisualTestContext,
+    host: Entity<Host>,
+    state: Entity<State>,
+}
+
+impl Stand {
+    /// Shows a file; its colors are not ready yet.
+    fn new(file: File, mode: Mode, cx: &mut TestAppContext) -> Self {
+        cx.update(gpui_kit::init);
+        cx.update(init);
+        let state = cx.new(|cx| State::new(mode, cx));
+        let window = cx.update(|cx| {
+            let host = |_: &mut Window, cx: &mut gpui_kit::App| {
+                cx.new(|_| Host {
+                    state: state.clone(),
+                    note: None,
+                    hovered: Rc::default(),
+                })
+            };
+            cx.open_window(WindowOptions::default(), host).unwrap()
         });
+        let host = window.root(cx).unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
-        state.read_with(cx, |state, _| {
-            let presentation = state.presentations()[0]
-                .as_ref()
-                .expect("the file is prepared");
-            let line = &file.lines(DiffSide::Modified)[0];
-            presentation
-                .syntax_highlights(line, DiffSide::Modified, 0, &KeywordTheme)
-                .into_iter()
-                .map(|(_, style)| style)
-                .collect::<Vec<_>>()
+        cx.update(|_, cx| state.update(cx, |state, cx| state.set_file(file, cx)));
+        let mut stand = Self { cx, host, state };
+        stand.draw();
+        stand
+    }
+
+    /// Twice, as the first frame measures for the next one.
+    fn draw(&mut self) {
+        self.act(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+        });
+    }
+
+    fn act<R>(&mut self, act: impl FnOnce(&mut Window, &mut gpui_kit::App) -> R) -> R {
+        self.cx.update(act)
+    }
+
+    fn read<R>(&mut self, read: impl FnOnce(&State, &gpui_kit::App) -> R) -> R {
+        let state = self.state.clone();
+        self.act(|_, cx| read(state.read(cx), cx))
+    }
+
+    fn change(&mut self, change: impl FnOnce(&mut State, &mut Context<State>)) {
+        let state = self.state.clone();
+        self.act(|_, cx| state.update(cx, change));
+        self.draw();
+    }
+
+    fn click(&mut self, id: impl Into<ElementId>, options: ClickOptions) {
+        self.act(|window, cx| window.click_with_options(id, options, cx));
+        self.draw();
+    }
+
+    fn press(&mut self, key: &str) {
+        self.act(|window, cx| window.press(key, cx));
+        self.draw();
+    }
+
+    fn selected(&mut self) -> (Option<(Line, Line)>, String) {
+        self.read(|state, cx| (state.selected_lines(), state.selected_text(cx)))
+    }
+
+    fn shows(&mut self, line: Line) -> bool {
+        self.act(|window, _| window.try_find(super::view::id("text", line)).is_some())
+    }
+
+    /// Where the character `column` of a line starts.
+    fn at(&mut self, line: Line, column: usize) -> Point<Pixels> {
+        let bounds = self.act(|window, _| window.find(super::view::id("text", line)).bounds());
+        let step = bounds.size.width / self.shown(line) as f32;
+        bounds.origin + point(step * column as f32 + px(0.5), LINE / 2.)
+    }
+
+    fn shown(&mut self, line: Line) -> usize {
+        self.read(|state, _| {
+            let ix = state.file.index(line).unwrap();
+            state.file.line(line.side, ix).shown.chars().count()
         })
-    };
-    let weights = |styles: &[HighlightStyle]| {
-        styles
-            .iter()
-            .filter_map(|style| style.font_weight)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(weights(&styles(cx)), [FontWeight::BOLD]);
+    }
+}
 
-    state.update(cx, |state, cx| {
-        state.set_syntax_highlighter(first_word(FontWeight::LIGHT), cx);
+#[gpui_kit::test]
+fn numbers_select_lines_and_shift_extends_on_one_side(cx: &mut TestAppContext) {
+    let mut stand = Stand::new(file(PATCH), Mode::Split, cx);
+    let pressed = Rc::new(RefCell::new(Vec::new()));
+    let (seen, state) = (pressed.clone(), stand.state.clone());
+    let _seen = stand.act(|_, cx| {
+        cx.subscribe(&state, move |_, Pressed(line), _| {
+            seen.borrow_mut().push(*line)
+        })
     });
-    assert_eq!(weights(&styles(cx)), [FontWeight::LIGHT]);
+    let shift = || ClickOptions::new().with_modifiers(Modifiers::shift());
+    stand.click(number(new(4)), ClickOptions::new());
+    assert_eq!(stand.selected(), (Some((new(4), new(4))), "four\n".into()));
+    stand.click(number(new(2)), shift());
+    let text = "two\twords here\nthree!\nfour\n";
+    assert_eq!(stand.selected(), (Some((new(2), new(4))), text.into()));
+    assert_eq!(*pressed.borrow(), [new(4)]);
+    stand.click(number(old(2)), shift());
+    assert_eq!(
+        stand.selected(),
+        (Some((old(2), old(2))), "two words\n".into())
+    );
+    assert_eq!(*pressed.borrow(), [new(4), old(2)]);
+    stand.act(|window, cx| window.drag_to(number(old(2)), number(old(4)), cx));
+    let text = "two words\nthree\nend\n";
+    assert_eq!(stand.selected(), (Some((old(2), old(4))), text.into()));
+    stand.change(State::clear_selection);
+    assert_eq!(stand.selected(), (None, String::new()));
+}
 
-    state.update(cx, |state, cx| state.clear_syntax_highlighter(cx));
-    let cleared = styles(cx);
-    assert!(
-        weights(&cleared).is_empty(),
-        "the application's styles are gone"
+#[gpui_kit::test]
+fn one_column_selects_deleted_and_added_lines_together(cx: &mut TestAppContext) {
+    let mut stand = Stand::new(file(PATCH), Mode::Unified, cx);
+    stand.act(|window, cx| window.drag_to(number(old(3)), number(new(2)), cx));
+    let text = "three\ntwo\twords here\n";
+    assert_eq!(stand.selected(), (Some((old(3), new(2))), text.into()));
+    stand.press("shift-down");
+    stand.press(if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    });
+    let copied = stand.cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.unwrap(), "three\ntwo\twords here\nthree!\n");
+}
+
+#[gpui_kit::test]
+fn dragged_text_is_copied_as_it_is_in_the_file(cx: &mut TestAppContext) {
+    let mut stand = Stand::new(file(PATCH), Mode::Unified, cx);
+    // From the tab, which is shown as one space here, to the middle of the next line.
+    let (from, to) = (stand.at(new(2), 3), stand.at(new(3), 2));
+    stand.act(|window, cx| window.drag(from, to, cx));
+    stand.draw();
+    assert_eq!(stand.selected(), (None, "\twords here\nth".into()));
+    stand.click(number(new(4)), ClickOptions::new());
+    assert_eq!(stand.selected().1, "four\n");
+    let id = super::view::id("text", new(2));
+    let at = ClickOptions::new().with_offset(point(px(2.), LINE / 2.));
+    stand.click(id.clone(), at.with_count(2));
+    assert_eq!(stand.selected(), (None, "two".into()));
+    stand.click(id, at.with_count(3));
+    assert_eq!(stand.selected(), (None, "two\twords here".into()));
+}
+
+#[gpui_kit::test]
+fn the_keyboard_scrolls_and_selects(cx: &mut TestAppContext) {
+    let mut stand = Stand::new(
+        replaced(300, |word, ix| format!("{word} {ix}")),
+        Mode::Split,
+        cx,
     );
-    // With the grammar, GPUI Kit highlights `let` again.
-    assert!(
-        cleared
-            .iter()
-            .any(|style| style.font_style == Some(FontStyle::Italic))
+    stand.click(number(new(1)), ClickOptions::new());
+    stand.press("shift-down");
+    stand.press("shift-down");
+    stand.press("shift-up");
+    assert_eq!(stand.selected().0, Some((new(1), new(2))));
+    stand.press("end");
+    assert!(stand.shows(new(300)) && !stand.shows(new(1)));
+    stand.press("pageup");
+    assert!(!stand.shows(new(300)) && stand.shows(new(285)));
+    stand.press("home");
+    stand.press("down");
+    assert!(!stand.shows(new(1)) && stand.shows(new(2)));
+    stand.press(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    assert_eq!(stand.selected().0, Some((new(1), new(300))));
+}
+
+#[gpui_kit::test]
+fn the_line_at_the_top_stays_when_the_mode_changes(cx: &mut TestAppContext) {
+    let mut stand = Stand::new(
+        replaced(300, |word, ix| format!("{word} {ix}")),
+        Mode::Split,
+        cx,
     );
+    stand.change(|state, cx| state.scroll_to(new(100), cx));
+    assert!(stand.shows(new(100)) && !stand.shows(new(99)));
+    stand.change(|state, cx| state.set_mode(Mode::Unified, cx));
+    assert!(stand.shows(new(100)) && !stand.shows(new(99)));
+    stand.change(|state, cx| state.set_mode(Mode::Split, cx));
+    assert!(stand.shows(new(100)) && !stand.shows(new(99)));
+}
+
+#[gpui_kit::test]
+fn long_lines_scroll_in_one_column_and_wrap_in_two(cx: &mut TestAppContext) {
+    let long = |word: &str, ix| format!("{word} {ix} ").repeat(if ix == 200 { 60 } else { 1 });
+    let mut stand = Stand::new(replaced(300, long), Mode::Unified, cx);
+    let reach = |state: &State, _: &gpui_kit::App| state.along.max_offset().x;
+    assert!(
+        stand.read(reach) > px(1000.),
+        "before the long line is drawn"
+    );
+    let id = super::view::id("text", old(1));
+    let left = |window: &mut Window, _: &mut gpui_kit::App| window.find(id.clone()).bounds().left();
+    stand.click(id.clone(), ClickOptions::new());
+    let before = stand.act(left);
+    stand.press("right");
+    let after = stand.act(left);
+    assert_eq!(before - after, LINE);
+    stand.act(|window, cx| {
+        let by = ScrollDelta::Pixels(point(px(-50.), px(0.)));
+        window.scroll(id.clone(), by, cx);
+    });
+    stand.draw();
+    assert_eq!(after - stand.act(left), px(50.));
+    stand.change(|state, cx| state.set_mode(Mode::Split, cx));
+    stand.change(|state, cx| state.scroll_to(new(201), cx));
+    assert_eq!(stand.read(reach), px(0.));
+    let wrapped = super::view::id("text", new(201));
+    let wrapped = stand.act(|window, _| window.find(wrapped).bounds());
+    assert!(wrapped.size.height >= LINE * 5. && wrapped.right() <= px(600.));
+}
+
+#[gpui_kit::test]
+fn notes_and_markers_belong_to_their_line(cx: &mut TestAppContext) {
+    let mut stand = Stand::new(file(PATCH), Mode::Split, cx);
+    let top = |stand: &mut Stand| {
+        let id = super::view::id("text", new(5));
+        stand.act(|window, _| window.find(id).bounds().top())
+    };
+    let before = top(&mut stand);
+    let host = stand.host.clone();
+    stand.act(|_, cx| host.update(cx, |host, _| host.note = Some(new(4))));
+    stand.draw();
+    let note = stand.act(|window, _| window.find("note").bounds());
+    assert!(note.left() >= px(300.), "on its side");
+    assert!(top(&mut stand) - before >= note.size.height);
+    stand.click(("marker", 1usize), ClickOptions::new());
+    assert_eq!(stand.selected(), (None, String::new()));
+    let id = super::view::id("text", new(3));
+    stand.act(|window, cx| window.hover(id, cx));
+    let hovered = stand.act(|_, cx| host.read(cx).hovered.clone());
+    assert!(hovered.take().ends_with(&[Some(new(1)), Some(new(3))]));
+    stand.act(|window, cx| window.pointer_move(point(px(300.), px(400.)), None, cx));
+    assert_eq!(hovered.take(), [None]);
+}
+
+#[gpui_kit::test]
+fn a_file_without_changes_is_one_column(cx: &mut TestAppContext) {
+    let text = File::unchanged("a\nb\n", Language::plain());
+    let mut stand = Stand::new(text, Mode::Split, cx);
+    assert!(stand.shows(new(2)) && !stand.shows(old(2)));
+    stand.click(number(new(2)), ClickOptions::new());
+    assert_eq!(stand.selected(), (Some((new(2), new(2))), "b\n".into()));
+}
+
+#[gpui_kit::test]
+fn a_long_diff_is_drawn_before_its_colors_are_ready(cx: &mut TestAppContext) {
+    let line = |word: &str, ix| format!("let {word}_{ix} = \"{ix}\";");
+    let mut patch = "@@ -1,5000 +1,5000 @@\n".to_owned();
+    for (sign, word) in [('-', "old"), ('+', "new")] {
+        (0..5000).for_each(|ix| patch += &format!("{sign}{}\n", line(word, ix)));
+    }
+    let rust = Language::of_tag("rust").unwrap();
+    let mut stand = Stand::new(File::parse(&patch, rust).unwrap(), Mode::Unified, cx);
+    // Nothing has run in the background yet, and all the rows have their height.
+    assert!(stand.shows(old(1)));
+    assert!(stand.read(|state, _| state.marks.is_none()));
+    let reach = stand.read(|state, _| state.list.max_offset_for_scrollbar().y);
+    assert_eq!(reach, LINE * 10_000. - px(200.));
+    let drawn = stand.read(|state, _| state.runs.borrow().count());
+    assert!(drawn < 100, "{drawn} lines drawn");
+    stand.cx.run_until_parked();
+    let marks = stand.read(|state, _| state.marks.clone()).unwrap();
+    assert_eq!(marks.parts[0][4999][0], (0..3, "keyword"));
+    assert_eq!(marks.words[0][4999].first(), Some(&(4..12)));
+}
+
+#[gpui_kit::test]
+fn colors_of_a_file_no_longer_shown_do_not_come(cx: &mut TestAppContext) {
+    let mut stand = Stand::new(
+        replaced(300, |word, ix| format!("{word} {ix}")),
+        Mode::Split,
+        cx,
+    );
+    stand.change(|state, cx| state.set_file(file(PATCH), cx));
+    stand.cx.run_until_parked();
+    let marks = stand.read(|state, _| state.marks.clone()).unwrap();
+    assert_eq!(marks.words[1].len(), 6);
 }

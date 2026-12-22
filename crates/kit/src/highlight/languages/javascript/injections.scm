@@ -1,3 +1,4 @@
+; Moved from gpui-component 0.9.0, `highlighter/languages/javascript/injections.scm` (Apache-2.0, see `LICENSE-gpui-component.txt`).
 (((comment) @_jsdoc_comment
   (#match? @_jsdoc_comment "(?s)^/[*][*][^*].*[*]/$")) @injection.content
   (#set! injection.language "jsdoc"))
