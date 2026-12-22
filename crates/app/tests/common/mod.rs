@@ -2,6 +2,8 @@
 //! fake forge, and helpers that drive the window and wait on core's threads.
 #![allow(dead_code)] // Each test file uses some of them.
 
+pub mod mission;
+
 use std::fs;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
