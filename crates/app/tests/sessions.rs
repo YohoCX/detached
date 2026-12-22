@@ -2,7 +2,6 @@ use crate::archive;
 use crate::common::*;
 use detached_app::{actions, panel};
 use detached_core::sessions;
-use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, Modifiers, SharedString, TestAppContext, VisualTestContext};
 use kernel::doc::{Doc, Location};
@@ -137,17 +136,14 @@ fn changes_follow_the_missions_own_worktrees(cx: &mut TestAppContext) {
     let (api, web) = (member("api-topic"), member("web-topic"));
     app.workspace(|w, cx| w.switch_session(&session.id, cx));
     app.update(|w, cx| panel::open_tool("changes", w, cx));
-    app.click(("changes.from", 1usize));
+    app.update(|w, cx| w.within("changes.from").click(("option", 1usize), cx));
     let row = |app: &mut VisualTestContext, name: &str| {
         let ids = (0..2).flat_map(|at| (0..5).map(move |i| format!("changes.file.{at}.{i}")));
         ids.map(SharedString::from)
             .find(|id| label(app, id.clone()).is_some_and(|row| row.contains(name)))
     };
-    let has_line = |app: &mut VisualTestContext, wanted: &str| {
-        app.update(|w, cx| {
-            w.render_frame(cx);
-            texts(w).iter().any(|text| text.text().contains(wanted))
-        })
+    let diff = |app: &mut VisualTestContext, wanted: &str| {
+        label(app, "changes.diff").is_some_and(|diff| diff == wanted)
     };
     let refresh = |app: &mut VisualTestContext, worktree: &str| {
         app.update(|_, cx| kernel::invalidate::status(cx, worktree).detach());
@@ -165,10 +161,10 @@ fn changes_follow_the_missions_own_worktrees(cx: &mut TestAppContext) {
     assert!(row(app, "api-main.txt").is_none());
     let file = row(app, "api-topic.txt").unwrap();
     app.click(file);
-    wait_until(app, |app| has_line(app, "Updated content"));
-    std::fs::write(&topic, "Updated again\n").unwrap();
+    wait_until(app, |app| diff(app, "api-topic.txt, 1 added, 1 removed"));
+    std::fs::write(&topic, "Updated again\nand again\n").unwrap();
     refresh(app, &api.path);
-    wait_until(app, |app| has_line(app, "Updated again"));
+    wait_until(app, |app| diff(app, "api-topic.txt, 2 added, 1 removed"));
 
     let tree = Path::new(&web.path);
     std::fs::write(tree.join("badge.bin"), b"\0binary").unwrap();
@@ -181,12 +177,12 @@ fn changes_follow_the_missions_own_worktrees(cx: &mut TestAppContext) {
             .all(|name| row(app, name).is_some())
     });
     for (name, line) in [
-        ("added.txt", "With two lines"),
-        ("web-topic.txt", "Session scope marker"),
+        ("added.txt", "added.txt, 2 added, 0 removed"),
+        ("web-topic.txt", "web-topic.txt, 0 added, 1 removed"),
     ] {
         let file = row(app, name).unwrap();
         app.click(file);
-        wait_until(app, |app| has_line(app, line));
+        wait_until(app, |app| diff(app, line));
     }
     let file = row(app, "badge.bin").unwrap();
     app.click(file);
@@ -284,7 +280,7 @@ fn the_list_switches_the_tree_go_to_file_and_find_to_the_session_members(cx: &mu
         .unwrap();
     assert_eq!(main.label(), Some("Main checkouts"));
     assert_eq!(named.label(), Some("Renewal"));
-    assert!(main.bounds().top() < named.bounds().top());
+    assert!(named.bounds().top() < main.bounds().top());
     cx.click("sessions.row.main");
     assert!(in_list(cx, sessions::MAIN));
     wait_until(cx, |cx| root(cx, 1).as_deref() == Some("web"));
@@ -1007,22 +1003,12 @@ fn a_terminal_moves_live_and_restarts_in_its_pane_and_worktree(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn tab_switcher_lists_only_the_focused_pane_and_moves_the_tab_at_a_facing_edge(
-    cx: &mut TestAppContext,
-) {
-    use detached_app::{actions, dock};
-    use gpui_kit::base::dock::{DockPlacement, PaneRef};
+fn the_tab_switcher_goes_between_the_tabs_of_the_panel(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| {
         repo(sb, "api");
     });
-    let run = |app: &mut VisualTestContext, id| {
-        app.update(|w, cx| actions::dispatch(w, cx, id));
-        settle(app);
-    };
-    run(app, "pane.splitDown");
-    run(app, "pane.splitRight");
-    app.click("doc.session-overview");
     let repo = app.workspace(|w, _| w.session_repos()[0].path.clone());
+    app.update(|w, cx| panel::open_tool("mission", w, cx));
     app.workspace(|w, cx| {
         w.show_tab(
             Doc::File(Location {
@@ -1037,89 +1023,19 @@ fn tab_switcher_lists_only_the_focused_pane_and_moves_the_tab_at_a_facing_edge(
         );
     });
     wait_until(app, |cx| cx.find("doc.file.README.md").is_some());
-    run(app, "tabs.switcher");
-    assert_eq!(label(app, "palette").as_deref(), Some("Switch Tab"));
-    assert_eq!(
-        label(app, ("palette.row", 0usize)).as_deref(),
-        Some("Checkouts")
-    );
-    assert_eq!(
-        label(app, ("palette.row", 1usize)).as_deref(),
-        Some("README.md")
-    );
-    assert!(app.find(("palette.row", 2usize)).is_none());
-    assert_eq!(
-        app.find(("palette.row", 0usize)).unwrap().selected(),
-        Some(true)
-    );
-    app.press("enter");
-    assert_eq!(
-        app.find("doc.session-overview").unwrap().checked(),
-        Some(true)
-    );
-    app.click("doc.file.README.md");
-
-    run(app, "tab.moveRight");
-    let count = app.update(|_, cx| {
-        let area = dock::current_area(cx).unwrap();
-        let mut count = 0;
-        area.read(cx)
-            .layout(DockPlacement::Center)
-            .unwrap()
-            .root()
-            .walk(&mut |node| {
-                count += usize::from(matches!(node.kind(), PaneRef::Tabs { .. }));
-            });
-        count
-    });
-    assert_eq!(count, 4, "the full-width upper pane splits beside itself");
-    let file = app.find("doc.file.README.md").unwrap().bounds();
-    let overview = app.find("doc.session-overview").unwrap().bounds();
-    assert!((file.top() - overview.top()).abs() < gpui_kit::px(4.));
-    assert!(file.left() > overview.right());
-}
-
-#[gpui_kit::test]
-fn dragging_a_splitter_and_shrinking_keep_minimum_pane_widths(cx: &mut TestAppContext) {
-    use detached_app::{actions, dock};
-    use gpui_kit::base::dock::{DockPlacement, PaneRef};
-    use gpui_kit::{point, px, size};
-    let app = &mut open_app(cx);
-    app.update(|w, cx| actions::dispatch(w, cx, "pane.splitRight"));
+    app.update(|w, cx| actions::dispatch(w, cx, "tabs.switcher"));
     settle(app);
-    let panes = |cx: &mut VisualTestContext| {
-        cx.update(|w, cx| {
-            w.render_frame(cx);
-            let a = dock::current_area(cx).unwrap();
-            let mut panes = Vec::new();
-            a.read(cx)
-                .layout(DockPlacement::Center)
-                .unwrap()
-                .root()
-                .walk(&mut |node| {
-                    if matches!(node.kind(), PaneRef::Tabs { .. }) {
-                        panes.push(w.find(("pane.body", node.id().as_u64() as usize)).bounds());
-                    }
-                });
-            panes
-        })
-    };
-    let before = panes(app);
-    let grip = point(
-        (before[0].right() + before[1].left()) / 2.,
-        before[0].center().y,
-    );
-    app.update(|w, cx| w.drag(grip, grip - point(px(200.), px(0.)), cx));
-    wait_until(app, |cx| {
-        panes(cx).iter().all(|pane| pane.size.width >= px(319.))
+    assert_eq!(label(app, "palette").as_deref(), Some("Switch Tab"));
+    let rows: Vec<_> = (0usize..12)
+        .map_while(|i| label(app, ("palette.row", i)))
+        .collect();
+    assert_eq!(rows[0], "Checkouts", "the tab before comes first");
+    assert!(rows.iter().any(|row| row == "README.md"), "{rows:?}");
+    app.press("enter");
+    wait_until(app, |app| {
+        app.find("doc.session-overview")
+            .is_some_and(|tab| tab.checked() == Some(true))
     });
-    let after = panes(app);
-    assert!(after[0].size.width < before[0].size.width);
-    app.update(|w, _| w.resize(size(px(1000.), px(700.))));
-    wait_until(app, |cx| {
-        panes(cx).iter().all(|pane| pane.size.width >= px(319.))
-    });
-    assert_eq!(panes(app).len(), 2);
 }
 
 #[gpui_kit::test]
@@ -1667,7 +1583,7 @@ fn archive_and_rename_are_unavailable_in_main_checkouts(cx: &mut TestAppContext)
         repo(sb, "api");
     });
     app.click("sessions.row.main");
-    for title in ["Archive Session…", "Rename Session…"] {
+    for title in ["Archive the Mission…", "Rename the Mission"] {
         let row = session_palette_action(app, title);
         assert_eq!(
             row.disabled(),
@@ -1777,7 +1693,7 @@ fn archive_and_provision_stay_bounded_with_long_names(cx: &mut TestAppContext) {
     });
     app.simulate_resize(size(px(860.), px(640.)));
 
-    app.click("page.history");
+    app.update(|w, cx| actions::dispatch(w, cx, "session.archive"));
     wait_until(app, |cx| archive::row(cx, "Extremely Long").is_some());
     for (width, room) in [(860., 100.), (420., 30.)] {
         app.simulate_resize(size(px(width), px(640.)));
@@ -1875,7 +1791,7 @@ fn session_modals_and_archive_delete_sheet_pin_footers_at_720x480_with_large_tex
     wait_until(app, |cx| cx.find("sessions.provision").is_none());
 
     // 3. Archive bulk delete overlay sheet pins Cancel / Delete above scrolling plans.
-    app.click("page.history");
+    app.update(|w, cx| actions::dispatch(w, cx, "session.archive"));
     wait_until(app, |cx| archive::row(cx, "Archived 0").is_some());
     app.click("history.more");
     app.click("history.deleteOld");

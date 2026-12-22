@@ -971,7 +971,15 @@ fn add_mr(
 ) {
     let (source, target) = (source.unwrap_or_default(), target.map(String::from));
     let target = target.unwrap_or_else(|| s.projects[p].default_branch.clone());
-    let sha = |b: &str| s.branches[p].get(b).cloned().unwrap_or_default();
+    let sent = |b: &str| {
+        let refs = std::path::Path::new(s.projects[p].git.as_ref()?).join("refs/heads");
+        let sha = std::fs::read_to_string(refs.join(b)).ok()?;
+        Some(sha.trim().to_owned())
+    };
+    let sha = |b: &str| {
+        let known = s.branches[p].get(b).cloned();
+        known.or_else(|| sent(b)).unwrap_or_default()
+    };
     let m = Mr {
         number: s.projects[p]
             .mrs

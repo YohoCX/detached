@@ -168,11 +168,11 @@ impl Mission {
                         };
                     }
                 }));
-            rows.push(line(
-                tick,
-                way(row),
-                (dirty > 0).then(|| format!("{} not committed", files(dirty))),
-            ));
+            let not = match dirty {
+                0 => unready(row),
+                n => Some(format!("{} not committed", files(n))),
+            };
+            rows.push(line(tick, way(row), not));
         }
         let draft = checkbox("request.draft", "As a draft")
             .checked(request.draft)
@@ -372,6 +372,13 @@ fn line(tick: impl IntoElement, way: String, not: Option<String>) -> impl IntoEl
             .pl(space::XL)
             .child(small(not.map_or(way.clone(), |not| format!("{way} · {not}"))).dim()),
     )
+}
+
+/// Why there can be no merge request for it.
+fn unready(row: &Row) -> Option<String> {
+    let commit = row.commit.as_ref().err();
+    let ahead = || row.commit.as_ref().ok()?.ahead.as_ref().err();
+    row.target.as_ref().err().or(commit).or_else(ahead).cloned()
 }
 
 /// The branch and where it goes.

@@ -5,7 +5,8 @@ use detached_core::types::{Content, DiffSide, FileDiff};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Styled, Subscription, Window, div,
+    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Window, div,
 };
 use kernel::doc::{DiffDoc, Doc, Location};
 use kernel::resource::Interest;
@@ -343,17 +344,31 @@ fn writing(words: &Entity<AreaState>, pane: &Entity<Pane>) -> impl IntoElement +
         )
 }
 
+/// What a reader of the screen hears of a diff.
+fn counted(patch: &str) -> String {
+    let body = patch.lines().skip_while(|line| !line.starts_with("@@"));
+    let (mut added, mut removed) = (0, 0);
+    for line in body {
+        added += usize::from(line.starts_with('+'));
+        removed += usize::from(line.starts_with('-'));
+    }
+    format!(", {added} added, {removed} removed")
+}
+
 impl Render for Pane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let pane = column()
-            .id("changes.diff")
-            .test_support()
-            .size_full()
-            .gap_0();
+        let pane = column().id("changes.diff").size_full().gap_0();
         let Some(doc) = self.doc.clone() else {
-            return pane;
+            return pane.test_support();
         };
-        pane.child(self.head(&doc, cx))
+        let lines = match &self.of {
+            Some(FilePatch::Patch(text)) => counted(text),
+            _ => String::new(),
+        };
+        pane.role(Role::Group)
+            .aria_label(SharedString::from(format!("{}{lines}", doc.path)))
+            .test_support()
+            .child(self.head(&doc, cx))
             .child(div().flex_1().min_h_0().child(self.body(&doc, cx)))
     }
 }

@@ -358,7 +358,9 @@ fn changes_keep_what_was_seen_and_send_notes_to_the_agent(cx: &mut TestAppContex
             .all(|at| app.find(file(at)).is_some())
     });
     app.click(file("0.0"));
-    wait_until(app, |app| shown(app, "100 << attempt.min(6)"));
+    wait_until(app, |app| {
+        label(app, "changes.diff").is_some_and(|diff| diff.contains("1 added, 1 removed"))
+    });
     let diff = app.find("changes.diff").unwrap().bounds();
     let plus =
         |app: &mut VisualTestContext| (1usize..9).find(|&line| app.find(("note", line)).is_some());

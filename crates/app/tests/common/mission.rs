@@ -56,6 +56,7 @@ pub fn topic(sb: &Sandbox, names: &[&str]) -> Topic {
         fs::create_dir_all(repo.join("src")).unwrap();
         sb.commit(&repo, "src/retry.rs", RETRY, "Retry with a delay");
         sb.git(&repo, &["push", "-q", "-u", "origin", "main"]);
+        sb.git(&repo, &["remote", "set-head", "origin", "main"]);
         topic.2.push(sb.git(&repo, &["rev-parse", "HEAD"]));
         sb.git(&repo, &["worktree", "add", "-qb", "retry", &at(&tree)]);
         let better = RETRY.replace("100 * attempt as u64", "100 << attempt.min(6)");
