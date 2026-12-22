@@ -9,7 +9,7 @@ use crate::git::patch::{self, FilePatch};
 use crate::git::runner::{self, Kind};
 use crate::git::snapshot::{self, Restore};
 use crate::git::{
-    branches, checkout as smart, diff, log as logs, pull as pulls, remotes, worktree,
+    branches, checkout as smart, clone, diff, log as logs, pull as pulls, remotes, worktree,
 };
 use crate::search::{find, quick};
 use crate::sessions::Workset;
@@ -51,6 +51,36 @@ pub fn add_folder_with_mode(
     read_only: bool,
 ) -> Result<(String, Vec<RepoInfo>)> {
     crate::knowledge::add_folder(s, workspace, path, read_only)
+}
+
+/// The repositories a folder has, without adding it.
+pub fn find_repos(folder: &str) -> Result<Vec<RepoInfo>> {
+    let path = Path::new(folder);
+    if !path.is_absolute() || !path.is_dir() {
+        return Err(Error::Other(format!("There is no folder {folder}")));
+    }
+    Ok(crate::git::discovery::discover(&[folder.to_owned()], &[]))
+}
+
+/// Clones `url` into a new folder of `parent` and lists it in the workspace, as `add_folder_in`.
+pub fn clone_repo(
+    s: &AppState,
+    workspace: Option<String>,
+    url: &str,
+    parent: &str,
+    op_id: u64,
+    progress: Progress,
+) -> Result<(String, Vec<RepoInfo>)> {
+    let path = s.op(op_id, |c| {
+        clone::clone(s, url, Path::new(parent), c, progress)
+    })?;
+    if let Some(id) = &workspace {
+        let repos = s.list_repos(id);
+        if repos.iter().any(|r| r.path == path) {
+            return Ok((id.clone(), repos));
+        }
+    }
+    s.add_folder_in(workspace, path)
 }
 
 pub fn set_repo_read_only(

@@ -1,6 +1,12 @@
+use std::path::Path;
+
 use detached_core::api;
 use detached_core::error::Result;
-use detached_core::types::{Branches, CheckoutResult, CheckoutTarget, DeleteResult, Folders};
+use detached_core::git::clone;
+use detached_core::state::AppState;
+use detached_core::types::{
+    Branches, CheckoutResult, CheckoutTarget, DeleteResult, Folders, RepoInfo,
+};
 use gpui::{App, Task};
 use serde::{Deserialize, Serialize};
 
@@ -10,15 +16,38 @@ use crate::blocking;
 use crate::invalidate::{self, RepoList};
 use crate::workspace::Workspace;
 
+/// The label of the operation that clones a link.
+pub const CLONE: &str = "Clone";
+
+/// The folder a clone of `url` gets in `parent`; its operation has it for a repository.
+pub fn clone_path(url: &str, parent: &str) -> String {
+    let name = clone::folder_of(url).unwrap_or(url);
+    Path::new(parent).join(name).to_string_lossy().into_owned()
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub enum WorkspaceEdit {
     AddFolder(String),
     AddKnowledgeFolder(String),
+    /// Clones the link into a new folder of `parent`.
+    Clone {
+        url: String,
+        parent: String,
+    },
     RemoveFolder(String),
     ExcludeRepo(String),
-    IncludeRepo { workspace: String, path: String },
-    SetReadOnly { path: String, read_only: bool },
-    Save { name: String, from: Option<String> },
+    IncludeRepo {
+        workspace: String,
+        path: String,
+    },
+    SetReadOnly {
+        path: String,
+        read_only: bool,
+    },
+    Save {
+        name: String,
+        from: Option<String>,
+    },
     Remove(String),
     Refresh,
 }
@@ -57,6 +86,14 @@ impl Scope {
     pub fn folders(&self, cx: &App, path: Option<String>) -> Task<Result<Folders>> {
         self.query(cx, Call::Folders { path }, |reply| match reply {
             Reply::Folders(folders) => Ok(folders),
+            _ => Err(invalid()),
+        })
+    }
+
+    /// The repositories in a folder that is not added yet.
+    pub fn find_repos(&self, cx: &App, folder: String) -> Task<Result<Vec<RepoInfo>>> {
+        self.query(cx, Call::FindRepos { folder }, |reply| match reply {
+            Reply::FoundRepos(repos) => Ok(repos),
             _ => Err(invalid()),
         })
     }
@@ -107,36 +144,11 @@ pub(super) fn edit_workspace(
         WorkspaceEdit::Remove(id) => Some(id.clone()),
         _ => None,
     };
-    let done = blocking::run(cx, move || {
-        let repos = match edit {
-            WorkspaceEdit::AddFolder(path) => {
-                let existing = (!id.is_empty()).then_some(id);
-                let first = existing.is_none();
-                let (id, repos) = api::add_folder_in(&core, existing, path)?;
-                return Ok((first.then_some(id), Some(RepoList::new(repos))));
-            }
-            WorkspaceEdit::AddKnowledgeFolder(path) => {
-                let existing = (!id.is_empty()).then_some(id);
-                let first = existing.is_none();
-                let (id, repos) = api::add_folder_with_mode(&core, existing, path, true)?;
-                return Ok((first.then_some(id), Some(RepoList::new(repos))));
-            }
-            WorkspaceEdit::RemoveFolder(path) => api::remove_folder(&core, id, path)?,
-            WorkspaceEdit::ExcludeRepo(path) => api::exclude_repo(&core, id, path)?,
-            WorkspaceEdit::IncludeRepo { path, .. } => api::include_repo(&core, id, path)?,
-            WorkspaceEdit::SetReadOnly { path, read_only } => {
-                api::set_repo_read_only(&core, id, path, read_only)?
-            }
-            WorkspaceEdit::Save { name, from } => {
-                return api::save_workspace(&core, name, from).map(|id| (Some(id), None));
-            }
-            WorkspaceEdit::Remove(id) => {
-                return api::remove_workspace(&core, id).map(|()| (None, None));
-            }
-            WorkspaceEdit::Refresh => unreachable!(),
-        };
-        Ok((None, Some(RepoList::new(repos))))
-    });
+    let done = if let WorkspaceEdit::Clone { url, parent } = edit {
+        clone_repo(url, parent, scope, cx)
+    } else {
+        blocking::run(cx, move || change_workspace(&core, id, edit))
+    };
     crate::spawn_or(
         cx,
         || Err(crate::app_closed()),
@@ -156,6 +168,57 @@ pub(super) fn edit_workspace(
             Ok(Reply::WorkspaceEdited(id))
         },
     )
+}
+
+type Changed = (Option<String>, Option<RepoList>);
+
+fn change_workspace(core: &AppState, id: String, edit: WorkspaceEdit) -> Result<Changed> {
+    let repos = match edit {
+        WorkspaceEdit::AddFolder(path) => {
+            let existing = (!id.is_empty()).then_some(id);
+            let first = existing.is_none();
+            let (id, repos) = api::add_folder_in(core, existing, path)?;
+            return Ok((first.then_some(id), Some(RepoList::new(repos))));
+        }
+        WorkspaceEdit::AddKnowledgeFolder(path) => {
+            let existing = (!id.is_empty()).then_some(id);
+            let first = existing.is_none();
+            let (id, repos) = api::add_folder_with_mode(core, existing, path, true)?;
+            return Ok((first.then_some(id), Some(RepoList::new(repos))));
+        }
+        WorkspaceEdit::RemoveFolder(path) => api::remove_folder(core, id, path)?,
+        WorkspaceEdit::ExcludeRepo(path) => api::exclude_repo(core, id, path)?,
+        WorkspaceEdit::IncludeRepo { path, .. } => api::include_repo(core, id, path)?,
+        WorkspaceEdit::SetReadOnly { path, read_only } => {
+            api::set_repo_read_only(core, id, path, read_only)?
+        }
+        WorkspaceEdit::Save { name, from } => {
+            return api::save_workspace(core, name, from).map(|id| (Some(id), None));
+        }
+        WorkspaceEdit::Remove(id) => {
+            return api::remove_workspace(core, id).map(|()| (None, None));
+        }
+        WorkspaceEdit::Clone { .. } | WorkspaceEdit::Refresh => unreachable!(),
+    };
+    Ok((None, Some(RepoList::new(repos))))
+}
+
+fn clone_repo(url: String, parent: String, scope: &ScopeId, cx: &mut App) -> Task<Result<Changed>> {
+    let existing = (!scope.workspace.is_empty()).then(|| scope.workspace.clone());
+    let first = existing.is_none();
+    let path = clone_path(&url, &parent);
+    Activity::global(cx).update(cx, |activity, cx| {
+        activity.run_op_in(
+            scope.clone(),
+            &path,
+            CLONE,
+            move |core, id, progress| {
+                let (id, repos) = api::clone_repo(core, existing, &url, &parent, id, progress)?;
+                Ok((first.then_some(id), Some(RepoList::new(repos))))
+            },
+            cx,
+        )
+    })
 }
 
 pub(super) fn edit_branch(

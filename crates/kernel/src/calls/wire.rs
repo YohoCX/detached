@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use detached_core::error::{Error, Result};
 use detached_core::git::diff::TextWrite;
 use detached_core::types::{
-    FileMatch, FindQuery, Folders, LogQuery, LogRow, PullResult, RepoStatus, WorkingLineCounts,
+    FileMatch, FindQuery, Folders, LogQuery, LogRow, PullResult, RepoInfo, RepoStatus,
+    WorkingLineCounts,
 };
 use futures::channel::mpsc;
 use futures::{SinkExt, StreamExt};
@@ -181,6 +182,9 @@ pub enum Call {
     VerifyAccount(String),
     Folders {
         path: Option<String>,
+    },
+    FindRepos {
+        folder: String,
     },
     Branches {
         repo: String,
@@ -385,6 +389,7 @@ impl Call {
             | Self::ReportChunk { .. }
             | Self::VerifyAccount(_)
             | Self::Folders { .. }
+            | Self::FindRepos { .. }
             | Self::Branches { .. }
             | Self::WorktreeRecipe { .. }
             | Self::HostUpdateStatus
@@ -554,6 +559,7 @@ pub(crate) enum Reply {
     MrFetched(String),
     SessionsForMr(Vec<String>),
     Folders(Folders),
+    FoundRepos(Vec<RepoInfo>),
     Branches(detached_core::types::Branches),
     WorktreeRecipe(Option<WorktreeRecipe>),
     SettingsPage(Box<SettingsPage>),
