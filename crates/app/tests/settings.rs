@@ -706,7 +706,7 @@ fn settings_pages_hold_layout_at_130_percent_for_git_accounts_env_and_appearance
         std::fs::create_dir_all(&themes).unwrap();
         std::fs::write(
             themes.join("long.json"),
-            r#"{"name":"Very Long Custom Theme Name That Must Truncate","extends":"Stillness"}"#,
+            r#"{"name":"Very Long Custom Theme Name That Must Truncate","extends":"Graphite"}"#,
         )
         .unwrap();
     });

@@ -16,6 +16,7 @@ use kernel::blocking;
 use kernel::invalidate;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
+use kernel::ui_state::UiState;
 use ui::key_hints::HintClick;
 use ui::page::{button, card, item, labeled, layout, toggle};
 use ui::theme::{Mode, Theme, space};
@@ -57,6 +58,8 @@ pub fn init(cx: &mut App) {
     if !theme::init_active(text_size, cx) {
         return;
     }
+    follow_ground(cx);
+    cx.observe_global::<UiState>(follow_ground).detach();
     cx.observe(&Settings::global(cx), |settings, cx| {
         theme::set_text_size(settings.read(cx).text_size(), cx);
     })
@@ -77,6 +80,10 @@ pub fn init(cx: &mut App) {
         _task: None,
     });
     reload(cx);
+}
+
+fn follow_ground(cx: &mut App) {
+    theme::set_over_ground(kernel::ground::ground(cx).shows_through(), cx);
 }
 
 fn read_sources(user: &theme::Stamp, plugins: &[PathBuf]) -> Vec<theme::ThemeSource> {
