@@ -418,3 +418,43 @@ fn a_remote_mirror_uses_the_hosts_backend_and_caps_from_the_snapshot(cx: &mut Te
         assert!(s.supports_limits());
     });
 }
+
+#[gpui::test]
+fn a_queued_message_waits_for_the_next_turn_until_it_is_given_now(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = open(&f, Kind::Chat, cx);
+    chat.update(cx, |s, cx| {
+        s.prompt("wait go; queued 1; say done".into(), cx)
+    });
+    wait_until(cx, |cx| chat.read(cx).turn.is_some());
+    chat.update(cx, |s, cx| {
+        for text in ["say a", "say b", "say c"] {
+            s.submit(Submission::from(Prompt::from(text)).waits(true), cx);
+        }
+        assert!(!s.is_steering());
+        let c = s.queue[2].queue_key;
+        s.move_queued(c, 0, cx);
+        assert_eq!(s.queued_text(), ["say c", "say a", "say b"]);
+        let a = s.queue[1].queue_key;
+        let edited = s.take_queued(a, false, cx).unwrap();
+        s.reinsert_queued(edited, cx);
+        assert_eq!(s.queued_text(), ["say c", "say a", "say b"]);
+        assert!(!s.is_steering());
+        let b = s.queue[2].queue_key;
+        s.send_queued(b, cx);
+        assert!(s.is_steering());
+        assert_eq!(s.queued_text(), ["say b", "say c", "say a"]);
+    });
+    std::fs::write(f.dir.path().join("claude-config/go"), "").unwrap();
+    wait_until(cx, |cx| {
+        let s = chat.read(cx);
+        s.state == State::Idle && s.queue.is_empty()
+    });
+    chat.read_with(cx, |s, _| {
+        assert_eq!(
+            users(s),
+            ["wait go; queued 1; say done", "say b", "say c", "say a"]
+        );
+        assert_eq!(ends(s), 3);
+    });
+}

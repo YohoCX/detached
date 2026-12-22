@@ -107,7 +107,7 @@ impl Session {
         self.reindex_tools(at);
     }
 
-    fn steer_next(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn steer_next(&mut self, cx: &mut Context<Self>) {
         if !self.step_active()
             || self.steering.is_some()
             || !self.backend.caps().steer
@@ -120,6 +120,9 @@ impl Session {
         let (Some(open), Some(submission)) = (&self.open, self.queue.front()) else {
             return;
         };
+        if submission.waits {
+            return;
+        }
         let (tx, rx) = oneshot::channel();
         if !matches!(
             open.steer(

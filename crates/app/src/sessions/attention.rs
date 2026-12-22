@@ -258,6 +258,7 @@ pub(crate) fn plan_row(scope: &ScopeId, plan: &StepView, cx: &App) -> AnyElement
                             receipt: detached_core::backend::random(),
                             prompt: format!("Resume the paused plan {plan_id} using resume_loop.")
                                 .into(),
+                            waits: false,
                         },
                         cx,
                     );

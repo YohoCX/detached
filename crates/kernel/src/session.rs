@@ -51,6 +51,7 @@ pub mod plan_loop;
 pub mod probe;
 mod prompt_rows;
 use prompt_rows::PromptRows;
+mod queue;
 mod recovery;
 pub(crate) use recovery::wake_target;
 mod renew;
@@ -231,6 +232,8 @@ pub struct Submission {
     pub prompt: Prompt,
     pub(crate) receipt: Option<String>,
     pub queue_key: u64,
+    /// It waits for the next turn, also when the agent could take it in the running one.
+    pub(crate) waits: bool,
 }
 
 impl Submission {
@@ -241,7 +244,13 @@ impl Submission {
             prompt,
             receipt,
             queue_key: NEXT.fetch_add(1, Ordering::Relaxed),
+            waits: false,
         }
+    }
+
+    pub fn waits(mut self, waits: bool) -> Self {
+        self.waits = waits;
+        self
     }
 }
 

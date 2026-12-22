@@ -249,7 +249,15 @@ impl ChatView {
             Some(d.receipt.clone())
         });
         let Some(receipt) = receipt else { return };
-        let done = scope.chat_action(cx, chat, ChatAction::Prompt { receipt, prompt });
+        let done = scope.chat_action(
+            cx,
+            chat,
+            ChatAction::Prompt {
+                receipt,
+                prompt,
+                waits: false,
+            },
+        );
         let entry = entry.downgrade();
         kernel::spawn(cx, async move |cx| {
             let outcome = done.await;
