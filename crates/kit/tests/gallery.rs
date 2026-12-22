@@ -22,6 +22,7 @@ fn main() {
 fn nothing_leaves_its_place_at_any_width_and_text_size() {
     let mut cx = HeadlessAppContext::new(current_platform(true).text_system());
     cx.update(gpui_kit::init);
+    cx.update(kit::init);
     for width in [800., 1200., 1600.] {
         let (window, gallery) = cx
             .update(|cx| open(size(px(width), px(20_000.)), cx))
@@ -107,6 +108,7 @@ fn shots(dir: &Path) {
     let assets = Arc::new(gpui_kit::assets::Assets);
     let mut cx = HeadlessAppContext::with_platform(text, assets, current_headless_renderer);
     cx.update(gpui_kit::init);
+    cx.update(kit::init);
     let height = std::env::var("HEIGHT").map_or(1600., |h| h.parse().expect("HEIGHT is a number"));
     let (window, gallery) = cx
         .update(|cx| open(size(px(1200.), px(height)), cx))

@@ -8,6 +8,7 @@ use gpui_kit::{
 };
 
 use super::State;
+use crate::tokens::height;
 
 // Names are global to the app, and the old kit has `diff::`.
 actions!(
@@ -57,10 +58,10 @@ pub(super) fn answer<E: InteractiveElement>(body: E, cx: &mut Context<State>) ->
         };
     }
     on! {
-        Up => |s, _, _| s.list.scroll_by(-s.step()),
-        Down => |s, _, _| s.list.scroll_by(s.step()),
-        Left => |s, _, _| s.scroll_along(s.step()),
-        Right => |s, _, _| s.scroll_along(-s.step()),
+        Up => |s, _, _| s.list.scroll_by(-height::line()),
+        Down => |s, _, _| s.list.scroll_by(height::line()),
+        Left => |s, _, _| s.scroll_along(height::line()),
+        Right => |s, _, _| s.scroll_along(-height::line()),
         PageUp => |s, _, _| s.list.scroll_by(-s.page()),
         PageDown => |s, _, _| s.list.scroll_by(s.page()),
         First => |s, _, _| s.list.scroll_to(ListOffset::default()),

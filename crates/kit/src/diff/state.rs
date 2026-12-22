@@ -5,18 +5,21 @@ use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
 use gpui_kit::{
     App, AppContext, Context, EventEmitter, FocusHandle, Focusable, ListAlignment, ListOffset,
-    ListState, Pixels, ScrollHandle, Subscription, Task, TextRun, Window, WindowId,
+    ListState, Pixels, ScrollHandle, SharedString, Subscription, Task, TextRun, Window, WindowId,
     base::{TextSelection, TextSelectionEvent, TextSelectionHandle},
     font, px,
 };
 
 use super::{
-    File, Line, Metrics, Mode, Side,
+    File, Line, Mode, Side,
     marks::Marks,
     rows::{Row, places, rows},
     selection::{Runs, follow, selected_bytes},
 };
 use crate::highlight::Language;
+use crate::tokens::{height, text};
+
+type Look = (SharedString, Pixels, Pixels);
 
 /// Keep one for as long as the diff is on screen.
 pub struct State {
@@ -37,7 +40,8 @@ pub struct State {
     /// Where a selection of lines began and where it is now.
     lines: Option<(Line, Line)>,
     is_dragging: bool,
-    metrics: Option<Metrics>,
+    /// The font and the sizes the rows were measured with.
+    look: Option<Look>,
     /// The width of the list when its rows last got their expected height.
     expected_at: Option<Pixels>,
     notes: Vec<Line>,
@@ -91,7 +95,7 @@ impl State {
             focus,
             lines: None,
             is_dragging: false,
-            metrics: None,
+            look: None,
             expected_at: None,
             notes: Vec::new(),
             window: None,
@@ -108,7 +112,7 @@ impl State {
     pub fn set_file(&mut self, file: File, cx: &mut Context<Self>) {
         self.clear_selection(cx);
         self.file = file.clone();
-        self.metrics = None;
+        self.look = None;
         self.marks = None;
         let marks = cx.background_spawn(async move { Marks::of(&file) });
         self._marking = cx.spawn(async move |state, cx| {
@@ -309,13 +313,14 @@ impl State {
     }
 
     /// Before the rows are drawn: measures again what the frame's look changed.
-    pub(super) fn prepare(&mut self, metrics: &Metrics, notes: Vec<Line>, window: &mut Window) {
+    pub(super) fn prepare(&mut self, font: SharedString, notes: Vec<Line>, window: &mut Window) {
         self.window = Some(window.window_handle().window_id());
-        if self.metrics.as_ref() != Some(metrics) {
-            self.metrics = Some(metrics.clone());
+        let look = (font, text::code(), height::line());
+        if self.look.as_ref() != Some(&look) {
             self.list.remeasure();
             self.expect_height();
-            self.widest = widest(&self.file, metrics, window);
+            self.widest = widest(&self.file, &look, window);
+            self.look = Some(look);
         }
         if self.notes != notes {
             for line in self.notes.iter().chain(&notes) {
@@ -343,10 +348,6 @@ impl State {
         }
     }
 
-    pub(super) fn step(&self) -> Pixels {
-        self.metrics.as_ref().map_or(px(0.), |metrics| metrics.line)
-    }
-
     pub(super) fn page(&self) -> Pixels {
         self.list.viewport_bounds().size.height * 0.9
     }
@@ -358,24 +359,20 @@ impl State {
     }
 
     fn expect_height(&self) {
-        if let Some(metrics) = &self.metrics {
-            let _ = self.list.clone().with_uniform_item_height(metrics.line);
-        }
+        let _ = self.list.clone().with_uniform_item_height(height::line());
     }
 }
 
-fn widest(file: &File, metrics: &Metrics, window: &Window) -> Pixels {
+fn widest(file: &File, (family, size, _): &Look, window: &Window) -> Pixels {
     let run = TextRun {
         len: file.0.widest.len(),
-        font: font(metrics.font.clone()),
+        font: font(family.clone()),
         color: Default::default(),
         background_color: None,
         underline: None,
         strikethrough: None,
     };
     let text = file.0.widest.clone();
-    let shaped = window
-        .text_system()
-        .shape_line(text, metrics.text, &[run], None);
+    let shaped = window.text_system().shape_line(text, *size, &[run], None);
     shaped.width
 }

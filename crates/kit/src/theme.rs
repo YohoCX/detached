@@ -87,6 +87,11 @@ impl Colors {
     pub fn line(&self) -> Hsla {
         self.ink.opacity(0.1)
     }
+
+    /// Behind selected text.
+    pub fn selection(&self) -> Hsla {
+        self.runs.opacity(0.3)
+    }
 }
 
 #[derive(Clone)]
@@ -131,7 +136,7 @@ impl Theme {
         (to.background, to.foreground, to.surface) = (c.sheet, c.ink, c.raised);
         (to.primary, to.primary_foreground, to.ring) = (c.main, c.on_main, c.runs);
         (to.muted_foreground, to.border) = (c.dim, c.line());
-        to.selection = c.runs.opacity(0.3);
+        to.selection = c.selection();
         self.share(cx);
         cx.refresh_windows();
     }

@@ -6,17 +6,18 @@ use gpui_kit::{
     ParentElement, Pixels, Point, Render, ScrollDelta, Styled, TestAppContext, VisualTestContext,
     Window, WindowOptions,
     base::{TestSupportExt, TextSelectionLayer},
-    div, point, px, rgb,
+    div, point, px,
     test::{ClickOptions, TestEventExt, TestWindowExt},
 };
 
 use super::{
-    Colors, File, Line, Metrics, Mode, Pressed, Side, State, diff, init,
+    File, Line, Mode, Pressed, Side, State, diff,
     marks::changed_words,
     rows::{Row, rows},
     selection::word,
 };
 use crate::highlight::Language;
+use crate::stage::dress;
 
 const PATCH: &str = "\
 diff --git a/a.txt b/a.txt
@@ -229,7 +230,6 @@ fn a_double_click_takes_a_word_or_the_spaces() {
     assert_eq!(word("ab", 2), None);
 }
 
-const TEXT: Pixels = px(12.);
 const LINE: Pixels = px(20.);
 
 struct Host {
@@ -240,18 +240,8 @@ struct Host {
 
 impl Render for Host {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let colors = Colors {
-            added: rgb(0x00ff00).into(),
-            ..Default::default()
-        };
-        let metrics = Metrics {
-            font: "Menlo".into(),
-            text: TEXT,
-            line: LINE,
-            gap: px(6.),
-        };
         let hovered = self.hovered.clone();
-        let mut diff = diff("The change", &self.state, colors, metrics)
+        let mut diff = diff("The change", &self.state)
             .marker(|line, _, _| {
                 let marker = div().id(("marker", line.number)).size_2().test_support();
                 (line == new(1)).then(|| marker.into_any_element())
@@ -276,8 +266,7 @@ struct Stand {
 impl Stand {
     /// Shows a file; its colors are not ready yet.
     fn new(file: File, mode: Mode, cx: &mut TestAppContext) -> Self {
-        cx.update(gpui_kit::init);
-        cx.update(init);
+        cx.update(dress);
         let state = cx.new(|cx| State::new(mode, cx));
         let window = cx.update(|cx| {
             let host = |_: &mut Window, cx: &mut gpui_kit::App| {

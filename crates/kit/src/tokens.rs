@@ -63,6 +63,11 @@ pub mod text {
     pub fn tiny() -> Pixels {
         grown(12.)
     }
+
+    /// Code to read or edit, and a diff.
+    pub fn code() -> Pixels {
+        grown(13.)
+    }
 }
 
 /// Text that is read: an answer, a file.
@@ -97,6 +102,11 @@ pub mod height {
     use gpui_kit::Pixels;
 
     use super::grown;
+
+    /// A line of code.
+    pub fn line() -> Pixels {
+        grown(20.)
+    }
 
     /// A tag, a key, the cross of a tab.
     pub fn tag() -> Pixels {

@@ -9,7 +9,8 @@ mod syntax;
 #[cfg(test)]
 mod tests;
 
-pub use colors::{Colors, Styles, flatten};
+pub(crate) use colors::Colors;
+pub use colors::{Styles, flatten};
 pub use editor::factory;
 pub use language::Language;
 pub(crate) use syntax::Capture;

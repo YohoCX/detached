@@ -1,14 +1,14 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
-    AppContext, Context, Entity, Hsla, IntoElement, ParentElement, Render, Styled, TestAppContext,
-    VisualTestContext, Window, WindowOptions, base::input::EditorState, div, px, rgb,
+    AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, TestAppContext,
+    VisualTestContext, Window, WindowOptions, base::input::EditorState, div, px,
     test::TestWindowExt,
 };
 
-use super::{Colors, Metrics, code};
-
-const CARET: u32 = 0xff0000;
+use super::code;
+use crate::stage::dress;
+use crate::theme::colors;
 
 struct Host {
     state: Entity<EditorState>,
@@ -19,19 +19,8 @@ struct Host {
 
 impl Render for Host {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let colors = Colors {
-            text: rgb(0x111111).into(),
-            caret: rgb(CARET).into(),
-            ..Default::default()
-        };
-        let metrics = Metrics {
-            font: "Menlo".into(),
-            text: px(12.),
-            line: px(20.),
-            gap: px(6.),
-        };
         let folds = self.folds.clone();
-        let code = code("main.rs", &self.state, colors, metrics)
+        let code = code("main.rs", &self.state)
             .editable(self.editable)
             .fold_mark(move |_, _| {
                 folds.set(folds.get() + 1);
@@ -50,7 +39,7 @@ struct Stand {
 impl Stand {
     /// Draws a text once, before anything ran in the background.
     fn new(text: String, editable: bool, cx: &mut TestAppContext) -> Self {
-        cx.update(gpui_kit::init);
+        cx.update(dress);
         let folds = Rc::default();
         let window = cx.update(|cx| {
             cx.open_window(WindowOptions::default(), |window, cx| {
@@ -89,8 +78,8 @@ impl Stand {
     }
 
     fn has_caret(&mut self) -> bool {
-        let color: Hsla = rgb(CARET).into();
-        self.cx.update(|window, _| {
+        self.cx.update(|window, cx| {
+            let color = colors(cx).ink;
             let quads = window.painted_quads();
             let solid = quads.iter().filter_map(|quad| quad.background.as_solid());
             solid

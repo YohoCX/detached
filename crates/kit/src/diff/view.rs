@@ -17,14 +17,16 @@ use gpui_kit::{
 };
 
 use super::{
-    Colors, File, Line, Metrics, Mode, Side, State,
+    File, Line, Mode, Side, State,
     file::Pair,
     keys,
     marks::Marks,
     rows::Row,
     selection::{LineText, Selectable, selected_bytes},
 };
-use crate::highlight::Styles;
+use crate::highlight::{self, Styles};
+use crate::theme::{Colors, colors, theme};
+use crate::tokens::{height, space, text};
 
 type Draw = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 type Marker = Rc<dyn Fn(Line, &mut Window, &mut App) -> Option<AnyElement>>;
@@ -34,25 +36,16 @@ type Hover = Rc<dyn Fn(Option<Line>, &mut Window, &mut App)>;
 pub struct Diff {
     name: SharedString,
     state: Entity<State>,
-    colors: Colors,
-    metrics: Metrics,
     notes: Vec<(Line, Draw)>,
     marker: Option<Marker>,
     on_hover: Option<Hover>,
 }
 
 /// The diff of `state`, as large as its place. `name` is what a screen reader calls it.
-pub fn diff(
-    name: impl Into<SharedString>,
-    state: &Entity<State>,
-    colors: Colors,
-    metrics: Metrics,
-) -> Diff {
+pub fn diff(name: impl Into<SharedString>, state: &Entity<State>) -> Diff {
     Diff {
         name: name.into(),
         state: state.clone(),
-        colors,
-        metrics,
         notes: Vec::new(),
         marker: None,
         on_hover: None,
@@ -105,14 +98,14 @@ impl Diff {
         cx: &mut Context<State>,
     ) -> impl IntoElement + use<> {
         let lines = self.notes.iter().map(|(line, _)| *line).collect();
-        state.prepare(&self.metrics, lines, window);
+        state.prepare(theme(cx).mono.clone(), lines, window);
         let leave = self.on_hover.clone();
-        let (name, colors, metrics) = (self.name.clone(), self.colors, self.metrics.clone());
+        let (name, c) = (self.name.clone(), colors(cx));
         let frame = Frame::new(self, state, cx);
         let (rows, wraps) = (state.rows.clone(), frame.wraps());
         let (scroll, along) = (state.list.clone(), state.along.clone());
         let numbers = if frame.is_single() { 1 } else { 2 };
-        let width = state.widest + frame.before_text(numbers) + metrics.gap;
+        let width = state.widest + frame.before_text(numbers) + space::SM;
         let list = list(scroll.clone(), move |ix, window, cx| {
             frame.row(ix, rows[ix], window, cx)
         });
@@ -139,7 +132,8 @@ impl Diff {
         };
         let entity = cx.entity();
         let settle = canvas(
-            move |_, _, cx| entity.update(cx, |state, cx| state.settle(cx)),
+            // A notify while the window draws is lost.
+            move |_, _, cx| cx.defer(move |cx| entity.update(cx, |state, cx| state.settle(cx))),
             |_, (), _, _| {},
         );
         let end =
@@ -155,11 +149,11 @@ impl Diff {
             .key_context(keys::CONTEXT)
             .role(Role::Document)
             .aria_label(name)
-            .bg(colors.background)
-            .text_color(colors.text)
-            .font_family(metrics.font)
-            .text_size(metrics.text)
-            .line_height(metrics.line)
+            .bg(c.sheet)
+            .text_color(c.ink)
+            .font_family(theme(cx).mono.clone())
+            .text_size(text::code())
+            .line_height(height::line())
             .on_mouse_up(MouseButton::Left, cx.listener(end))
             .on_mouse_up_out(MouseButton::Left, cx.listener(end))
             .when_some(leave, |this, tell| {
@@ -186,6 +180,7 @@ struct Frame {
     marks: Option<Arc<Marks>>,
     mode: Mode,
     diff: Diff,
+    colors: Colors,
     text: TextSelectionHandle,
     runs: Rc<std::cell::RefCell<super::selection::Runs>>,
     selected: Option<(Side, Range<usize>)>,
@@ -208,7 +203,6 @@ struct Cell {
 
 impl Frame {
     fn new(diff: Diff, state: &State, cx: &App) -> Self {
-        let metrics = &diff.metrics;
         let digits = state.file.digits() as f32;
         Self {
             file: state.file.clone(),
@@ -219,7 +213,8 @@ impl Frame {
             selected: state.selected_rows(),
             text_side: selected_bytes(&state.text, cx).map(|(side, _)| side),
             along: state.along.clone(),
-            number: metrics.text * 0.7 * digits + metrics.gap * 2.,
+            number: text::code() * 0.7 * digits + space::SM * 2.,
+            colors: colors(cx),
             diff,
         }
     }
@@ -235,11 +230,8 @@ impl Frame {
 
     /// Where the text starts after so many line numbers.
     fn before_text(&self, numbers: usize) -> Pixels {
-        let Metrics {
-            text, line, gap, ..
-        } = self.diff.metrics;
         let marker = if self.diff.marker.is_some() { 1. } else { 0. };
-        self.number * numbers as f32 + line * marker + text + gap
+        self.number * numbers as f32 + height::line() * marker + text::code() + space::SM
     }
 
     fn row(&self, row: usize, content: Row, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -248,8 +240,8 @@ impl Frame {
             Row::Hidden(count) => {
                 let lines = if count == 1 { "line" } else { "lines" };
                 return base
-                    .px(self.diff.metrics.gap)
-                    .text_color(self.diff.colors.dim)
+                    .px(space::SM)
+                    .text_color(self.colors.dim)
                     .child(format!("{count} {lines} not in the patch"))
                     .into_any_element();
             }
@@ -269,9 +261,9 @@ impl Frame {
     }
 
     fn half(&self, row: usize, pair: Pair, side: Side, window: &mut Window, cx: &mut App) -> Div {
-        let edge = |this: Div| this.border_r_1().border_color(self.diff.colors.edge);
+        let edge = |this: Div| this.border_r_1().border_color(self.colors.line());
         let Some(ix) = pair.on(side) else {
-            let absent = div().w_1_2().flex_none().bg(self.diff.colors.absent);
+            let absent = div().w_1_2().flex_none().bg(self.colors.raised);
             return absent.when(side == Side::Old, edge);
         };
         let cell = Cell {
@@ -308,12 +300,11 @@ impl Frame {
 
     /// A line, what there is to say about its end, and the notes under it.
     fn cell(&self, cell: Cell, window: &mut Window, cx: &mut App) -> Div {
-        let Colors { dim, edge, .. } = self.diff.colors;
         let other = cell.other.filter(|_| cell.changed);
         let ending = self.file.ending(cell.side, cell.ix, other);
         let ending = ending.map(|text| {
             let left = self.before_text(cell.numbers.len());
-            div().pl(left).text_color(dim).child(text)
+            div().pl(left).text_color(self.colors.dim).child(text)
         });
         let lines: Vec<_> = self.lines(&cell).collect();
         let notes = self
@@ -325,7 +316,7 @@ impl Frame {
             // As wide as the view and in it, however far the lines are scrolled.
             let note = div()
                 .border_y_1()
-                .border_color(edge)
+                .border_color(self.colors.line())
                 .map(|this| match self.wraps() {
                     true => this.w_full(),
                     false => this
@@ -350,16 +341,13 @@ impl Frame {
 
     fn line(&self, cell: Cell, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
         let Diff {
-            colors,
-            metrics,
-            marker,
-            on_hover,
-            ..
+            marker, on_hover, ..
         } = &self.diff;
+        let c = self.colors;
         let (background, sign, kind) = match (cell.changed, cell.side) {
             (false, _) => (None, "", "Line"),
-            (true, Side::Old) => (Some(colors.removed), "−", "Removed line"),
-            (true, Side::New) => (Some(colors.added), "+", "Added line"),
+            (true, Side::Old) => (Some(c.removed), "−", "Removed line"),
+            (true, Side::New) => (Some(c.added), "+", "Added line"),
         };
         let selected = self.selected.as_ref().is_some_and(|(side, rows)| {
             rows.contains(&cell.row) && (self.mode == Mode::Unified || *side == cell.side)
@@ -369,7 +357,7 @@ impl Frame {
             let drawn = self.lines(&cell).find_map(|line| draw(line, window, cx));
             div()
                 .flex_none()
-                .size(metrics.line)
+                .size(height::line())
                 .flex()
                 .items_center()
                 .justify_center()
@@ -383,7 +371,7 @@ impl Frame {
             side: cell.side,
             ix: cell.ix,
             styles: self.styles(&cell),
-            selected: colors.selection,
+            selected: c.selection(),
             text: self.text.clone(),
             runs: self.runs.clone(),
         };
@@ -402,12 +390,12 @@ impl Frame {
             .id(id("line", at))
             .test_support()
             .w_full()
-            .min_h(metrics.line)
+            .min_h(height::line())
             .flex()
             .items_start()
-            .pr(metrics.gap)
+            .pr(space::SM)
             .when_some(background, |this, color| this.bg(color))
-            .when(selected, |this| this.bg(colors.selection))
+            .when(selected, |this| this.bg(c.selection()))
             .when_some(on_hover.clone(), |this, tell| {
                 this.on_hover(move |on, window, cx| {
                     if *on {
@@ -421,18 +409,18 @@ impl Frame {
                     .map(|(side, ix)| self.number(*side, *ix)),
             )
             .children(marker)
-            .child(div().flex_none().w(metrics.text + metrics.gap).child(sign))
+            .child(div().flex_none().w(text::code() + space::SM).child(sign))
             .child(text)
     }
 
     fn number(&self, side: Side, ix: Option<usize>) -> AnyElement {
-        let place = div().flex_none().w(self.number).h(self.diff.metrics.line);
+        let place = div().flex_none().w(self.number).h(height::line());
         let Some(ix) = ix else {
             return place.into_any_element();
         };
         let line = self.file.at(side, ix);
         let (from, to) = (self.diff.state.clone(), self.diff.state.clone());
-        let colors = self.diff.colors;
+        let c = self.colors;
         let name = match side {
             Side::Old => "old",
             Side::New => "new",
@@ -440,10 +428,10 @@ impl Frame {
         place
             .id((name, line.number))
             .test_support()
-            .px(self.diff.metrics.gap)
+            .px(space::SM)
             .text_right()
-            .text_color(colors.dim)
-            .hover(|this| this.text_color(colors.text))
+            .text_color(c.dim)
+            .hover(move |this| this.text_color(c.ink))
             .role(Role::Button)
             .aria_label(format!("Select {name} line {}", line.number))
             .child(line.number.to_string())
@@ -466,15 +454,15 @@ impl Frame {
         let (Some(marks), side) = (&self.marks, cell.side as usize) else {
             return Vec::new();
         };
-        let colors = &self.diff.colors;
-        let words = [colors.removed_words, colors.added_words][side];
+        let code = highlight::Colors::of(self.colors);
+        let words = [self.colors.bad, self.colors.good][side].opacity(0.3);
         let words = HighlightStyle {
             background_color: Some(words),
             ..Default::default()
         };
         let parts = marks.parts[side][cell.ix].iter();
         let mut styles: Styles = parts
-            .filter_map(|(run, name)| Some((run.clone(), colors.code.style(name)?)))
+            .filter_map(|(run, name)| Some((run.clone(), code.style(name)?)))
             .collect();
         styles.extend(
             marks.words[side][cell.ix]

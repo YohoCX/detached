@@ -18,19 +18,25 @@ impl Render for Stage {
     }
 }
 
+/// The kit with a theme.
+pub fn dress(cx: &mut App) {
+    gpui_kit::init(cx);
+    crate::init(cx);
+    Theme {
+        colors: colors_of("Stillness", true).unwrap(),
+        font: "Inter".into(),
+        mono: "JetBrains Mono".into(),
+        text: 14.,
+    }
+    .install(cx);
+}
+
 pub fn stage<E: IntoElement>(
     cx: &mut TestAppContext,
     draw: impl Fn(&mut Window, &mut App) -> E + 'static,
 ) -> VisualTestContext {
     let window = cx.update(|cx| {
-        gpui_kit::init(cx);
-        Theme {
-            colors: colors_of("Stillness", true).unwrap(),
-            font: "Inter".into(),
-            mono: "JetBrains Mono".into(),
-            text: 14.,
-        }
-        .install(cx);
+        dress(cx);
         let draw: Draw = Box::new(move |w, cx| draw(w, cx).into_any_element());
         let opened = gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
             cx.new(|_| Stage(draw))

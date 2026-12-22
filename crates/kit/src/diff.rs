@@ -13,16 +13,11 @@ mod state;
 mod tests;
 mod view;
 
-use gpui_kit::Hsla;
-
 pub use file::File;
-pub use keys::init;
+pub(crate) use keys::init;
 pub use parse::ParseError;
 pub use state::{Pressed, State};
 pub use view::{Diff, diff};
-
-pub use crate::code::Metrics;
-use crate::highlight;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Side {
@@ -58,23 +53,4 @@ pub enum Mode {
     Split,
     /// One column, deleted lines before the added ones; long lines scroll.
     Unified,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Colors {
-    pub code: highlight::Colors,
-    pub text: Hsla,
-    /// Line numbers and notes about the text.
-    pub dim: Hsla,
-    pub background: Hsla,
-    /// The edge between the sides and around what is under a line.
-    pub edge: Hsla,
-    pub selection: Hsla,
-    /// Behind an added line, and behind the words added in it.
-    pub added: Hsla,
-    pub added_words: Hsla,
-    pub removed: Hsla,
-    pub removed_words: Hsla,
-    /// Where one side has no line for the other's.
-    pub absent: Hsla,
 }

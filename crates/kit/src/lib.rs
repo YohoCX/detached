@@ -17,3 +17,8 @@ pub mod theme;
 pub mod tokens;
 
 pub use theme::{Theme, Tone, colors, theme};
+
+/// Binds the kit's keys. Call it once, after `gpui_kit::init`.
+pub fn init(cx: &mut gpui_kit::App) {
+    diff::init(cx);
+}

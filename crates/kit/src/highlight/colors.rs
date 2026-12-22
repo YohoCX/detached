@@ -9,7 +9,7 @@ use gpui_kit::{FontStyle, FontWeight, HighlightStyle, Hsla, base::input::Highlig
 pub type Styles = Vec<(Range<usize>, HighlightStyle)>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Colors {
+pub(crate) struct Colors {
     pub keyword: Hsla,
     pub string: Hsla,
     pub constant: Hsla,

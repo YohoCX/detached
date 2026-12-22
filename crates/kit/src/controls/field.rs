@@ -133,7 +133,7 @@ impl<M: InputModeKind> RenderOnce for Field<M> {
             muted_foreground: c.dim,
             background: c.raised,
             border: c.line(),
-            selection: c.runs.opacity(0.3),
+            selection: c.selection(),
             caret: c.ink,
             ..InputEditorStyle::default()
         };
