@@ -1,19 +1,19 @@
 //! In-window popup layers: one active layer at a time with Back, closing on Esc, outside click,
-//! its × button and its trigger key, restoring focus to the trigger. Toasts sit in a passive stack.
+//! its × button and its trigger key, restoring focus to the trigger.
 
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::base::{FocusTrapElement, ObservedElement, POPUP_PRIORITY, TestSupportExt};
+use gpui_kit::base::{FocusTrapElement, POPUP_PRIORITY, TestSupportExt};
 use gpui_kit::component::input::{Escape, InputState};
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, Div, Element, ElementId,
     Entity, FocusHandle, Focusable, FontWeight, Global, GlobalElementId, InspectorElementId,
     InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, Keystroke, LayoutId, MouseButton,
-    ParentElement, Pixels, Point, Render, Role, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, Subscription, WeakEntity, Window, WindowId, anchored, deferred, div, point,
+    ParentElement, Pixels, Point, Render, Role, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, WeakEntity, Window, WindowId, anchored, deferred, div, point,
     prelude::FluentBuilder, px,
 };
 
@@ -132,10 +132,7 @@ pub fn back(window: &mut Window, cx: &mut App) {
 
 use super::key_hints::HintClick;
 use super::theme::{control, space};
-use super::{
-    Icon, Signal, appear, glass, icon_button, motion, quiet_button, radius, signal_dot, text,
-    theme, titled,
-};
+use super::{Icon, appear, glass, icon_button, motion, quiet_button, text, theme, titled};
 
 pub mod size {
     use gpui_kit::{Pixels, px};
@@ -148,7 +145,6 @@ pub mod size {
     pub const PEEK_W: Pixels = px(790.);
     pub const PEEK_H: Pixels = px(570.);
     pub const POPOVER: Pixels = px(416.);
-    pub const TOAST: Pixels = px(382.);
     pub const HUD_W: Pixels = px(392.);
     pub const HUD_H: Pixels = px(460.);
 }
@@ -849,92 +845,6 @@ pub fn pinned(body: impl IntoElement, footer: impl Into<Option<AnyElement>>, cx:
         })
 }
 
-/// Passive bottom-right toast stack; draws above Settings and overlays.
-pub fn toast_stack<E: IntoElement>(
-    toasts: impl IntoIterator<Item = E>,
-    window: &Window,
-) -> AnyElement {
-    let vp = window.viewport_size();
-    let max_h = (vp.height - space::XL * 2.).max(space::PAGE * 4.);
-    let stack = div()
-        .id("overlay.toasts")
-        .test_support()
-        .absolute()
-        .right(space::XL)
-        .bottom(space::XL)
-        .w(size::TOAST)
-        .max_w((vp.width - space::XL * 2.).max(space::PAGE * 4.))
-        .max_h(max_h)
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .gap(space::MD)
-        .children(toasts);
-    let layer = div().relative().w(vp.width).h(vp.height).child(stack);
-    deferred(anchored().position(point(px(0.), px(0.))).child(layer))
-        .with_priority(POPUP_PRIORITY + 4)
-        .into_any_element()
-}
-
-/// One toast surface for `toast_stack`, with a leading signal dot, title and optional close button.
-pub fn toast_card(
-    id: impl Into<ElementId>,
-    signal: Signal,
-    title: impl Into<SharedString>,
-    close: Option<AnyElement>,
-    cx: &App,
-) -> ObservedElement<Stateful<Div>> {
-    let t = theme(cx);
-    glass(div(), cx)
-        .shadow(
-            t.shadow
-                .iter()
-                .filter(|shadow| shadow.blur_radius > gpui_kit::px(0.))
-                .cloned()
-                .collect(),
-        )
-        .id(id)
-        .test_support()
-        .relative()
-        .flex_none()
-        .overflow_hidden()
-        .rounded(radius::PANEL)
-        .p(space::LG)
-        .flex()
-        .flex_col()
-        .gap(space::SM)
-        .occlude()
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .items_start()
-                .justify_between()
-                .gap(space::MD)
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_w_0()
-                        .items_center()
-                        .gap(space::MD)
-                        .child(signal_dot(signal, cx))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .line_clamp(2)
-                                .text_ellipsis()
-                                .text_size(text::body())
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(t.fg)
-                                .child(title.into()),
-                        ),
-                )
-                .children(close),
-        )
-}
-
 #[cfg(test)]
 mod tests {
     use gpui_kit::test::TestWindowExt;
@@ -949,7 +859,6 @@ mod tests {
         trigger: FocusHandle,
         outside: FocusHandle,
         overlay: Entity<Overlay>,
-        show_toast: bool,
     }
 
     impl Host {
@@ -958,13 +867,12 @@ mod tests {
                 trigger: cx.focus_handle(),
                 outside: cx.focus_handle().tab_index(0).tab_stop(true),
                 overlay: cx.new(Overlay::new),
-                show_toast: false,
             }
         }
     }
 
     impl Render for Host {
-        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let trigger = div()
                 .id("host.trigger")
                 .test_support()
@@ -977,16 +885,12 @@ mod tests {
                 .track_focus(&self.outside)
                 .size(px(40.))
                 .child("Outside");
-            let toasts = self
-                .show_toast
-                .then(|| toast_card("host.toast", Signal::Ready, "Merged cleanly", None, cx));
             div()
                 .relative()
                 .size_full()
                 .child(trigger)
                 .child(outside)
                 .child(self.overlay.clone())
-                .when_some(toasts, |d, t| d.child(toast_stack([t], window)))
         }
     }
 
@@ -1111,21 +1015,13 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn one_layer_at_a_time_with_back_optional_scrim_and_passive_toasts(cx: &mut TestAppContext) {
-        let (mut cx, host, overlay) = setup(cx);
+    fn one_layer_at_a_time_with_back_and_optional_scrim(cx: &mut TestAppContext) {
+        let (mut cx, _, overlay) = setup(cx);
         cx.update(|w, cx| {
-            host.update(cx, |h, cx| {
-                h.show_toast = true;
-                cx.notify();
-            });
             overlay.update(cx, |o, cx| o.open(sheet("a", "Layer A", "space"), w, cx));
             w.render_frame(cx);
             assert!(w.try_find("body.a").is_some());
             assert!(w.try_find("overlay.back").is_none());
-            assert!(
-                w.try_find("host.toast").is_some(),
-                "toast coexists with sheet"
-            );
             let scrim = theme(cx).scrim;
             assert!(
                 w.painted_quads()
