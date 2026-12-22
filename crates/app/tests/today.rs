@@ -3,6 +3,8 @@
 use std::path::Path;
 
 use detached_app::chat;
+use detached_core::adapters::CLAUDE;
+use detached_core::chat_settings::Preset;
 use detached_core::sessions;
 use detached_core::testutil::claude::fake;
 use gpui_kit::test::TestWindowExt;
@@ -29,6 +31,10 @@ fn open(cx: &mut TestAppContext, names: &[&str]) -> TestApp {
             repo(sb, name);
         }
         claude(sb, &fake());
+        Preset::save(&sb.state, |p| {
+            p.choices(CLAUDE.id).mode = Some("ask".into());
+        })
+        .unwrap();
     });
     app.simulate_resize(size(px(1400.), px(900.)));
     app
@@ -56,7 +62,7 @@ fn new_work_starts_in_the_chat_with_the_picked_repositories(cx: &mut TestAppCont
     assert!(off(app, "today.start"));
     app.click("today.repo.api");
     app.click("today.repo.web");
-    assert_eq!(app.find("today.repo.api").unwrap().selected(), Some(true));
+    assert_eq!(app.find("today.repo.api").unwrap().checked(), Some(true));
     app.press("secondary-n");
     app.input("say Ready to work");
     app.press("enter");
@@ -221,7 +227,12 @@ fn work_at_hand_and_news_follow_the_workspace(cx: &mut TestAppContext) {
 fn finished_work_is_merged_from_its_row(cx: &mut TestAppContext) {
     let mut made = None;
     let app = &mut open_app_with(cx, |sb| {
-        made = Some(topic(sb, &["api", "web"]));
+        let topic = topic(sb, &["api", "web"]);
+        for repo in &topic.repos {
+            let head = "refs/remotes/origin/HEAD";
+            sb.git(repo, &["symbolic-ref", head, "refs/remotes/origin/main"]);
+        }
+        made = Some(topic);
         claude(sb, &fake());
     });
     let topic = made.unwrap();
