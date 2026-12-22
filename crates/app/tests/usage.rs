@@ -14,8 +14,12 @@ fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String>
     cx.find(id)?.label().map(String::from)
 }
 
+fn open_usage(app: &mut VisualTestContext) {
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "panel.usage"));
+}
+
 fn pick_period(app: &mut VisualTestContext, index: usize) {
-    app.update(|w, cx| w.within("usage.period").click(index, cx));
+    app.update(|w, cx| w.within("usage.period").click(("option", index), cx));
 }
 
 fn seed_turn(
@@ -176,7 +180,7 @@ fn settings_lists_seen_models_with_builtin_prices_and_overrides_change_report_co
     app.simulate_resize(size(px(1400.), px(900.)));
 
     // Open Usage screen: built-in gpt-6.2-sol price ($2/M in + $10/M out) estimates $7.00.
-    app.update(detached_app::usage::open_screen);
+    open_usage(&mut app);
     wait_until(&mut app, |app| {
         label(app, "usage.total.cost").as_deref() == Some("Cost: ~$7.00")
     });
@@ -235,7 +239,7 @@ fn settings_lists_seen_models_with_builtin_prices_and_overrides_change_report_co
 
     // Close Settings, reopen Usage, and check the report reflects the overridden cost.
     app.press("escape");
-    app.update(detached_app::usage::open_screen);
+    open_usage(&mut app);
     wait_until(&mut app, |app| {
         label(app, "usage.total.cost").as_deref() == Some("Cost: ~$40.00")
     });
@@ -250,7 +254,7 @@ fn settings_lists_seen_models_with_builtin_prices_and_overrides_change_report_co
         app.find(("usage.price.reset", 1usize)).is_none()
     });
     app.press("escape");
-    app.update(detached_app::usage::open_screen);
+    open_usage(&mut app);
     wait_until(&mut app, |app| {
         label(app, "usage.total.cost").as_deref() == Some("Cost: ~$7.00")
     });
@@ -272,7 +276,7 @@ fn settings_lists_seen_models_with_builtin_prices_and_overrides_change_report_co
         app.find(("usage.price.reset", 1usize)).is_some()
     });
     app.press("escape");
-    app.update(detached_app::usage::open_screen);
+    open_usage(&mut app);
     wait_until(&mut app, |app| {
         label(app, "usage.total.cost").as_deref() == Some("Cost: ~$20.00")
     });
@@ -323,7 +327,7 @@ fn an_alias_row_shows_the_override_of_its_base_id(cx: &mut TestAppContext) {
             .unwrap();
     });
     app.simulate_resize(size(px(1400.), px(900.)));
-    app.update(detached_app::usage::open_screen);
+    open_usage(&mut app);
     wait_until(&mut app, |app| app.find("usage.pricing").is_some());
     app.click("usage.pricing");
     wait_until(&mut app, |app| {
@@ -393,7 +397,7 @@ fn usage_screen_shows_whole_prompt_cache_notes_and_per_period_limit_shares(
         store.save_turn(&a_no_cache).unwrap();
     });
     app.simulate_resize(size(px(1400.), px(900.)));
-    app.update(detached_app::usage::open_screen);
+    open_usage(&mut app);
     wait_until(&mut app, |app| {
         label(app, "usage.total.turns").as_deref() == Some("Turns: 4")
     });

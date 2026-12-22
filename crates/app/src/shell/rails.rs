@@ -58,6 +58,7 @@ fn initials(names: &[&str], at: usize, seen: &mut std::collections::HashSet<Stri
 
 pub(super) fn slim_left(
     view: ShellView,
+    history: bool,
     waiting_count: usize,
     ready_count: usize,
     explorer_folded: bool,
@@ -70,7 +71,7 @@ pub(super) fn slim_left(
         .then(|| sessions::provision::new_page(cx))
         .flatten();
     let browsing = view == ShellView::Session && new.is_none();
-    let archived = browsing && w.shown() == Some(&Doc::SessionArchive);
+    let archived = history;
     let repos_active =
         browsing && matches!(w.shown(), Some(Doc::Tool { name, .. }) if name == "repos");
     let selected_session = if browsing && !archived {
@@ -181,7 +182,6 @@ pub(super) fn slim_left(
         .relative()
         .child(ui::anchor("sessions.archive"))
         .on_hint_click(|_, w, cx| {
-            super::enter_session(w, cx);
             crate::sessions::provision::dismiss_new(cx);
             crate::sessions::open_archive(w, cx);
         });

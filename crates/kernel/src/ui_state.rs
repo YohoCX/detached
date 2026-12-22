@@ -203,7 +203,7 @@ fn archive(values: &mut Map<String, Value>) -> bool {
                 }
             }
             if let Ok(tab) = serde_json::from_value::<ArchivedTab>(saved)
-                && !matches!(tab.doc, Doc::SessionArchive | Doc::PastChat { .. })
+                && !matches!(tab.doc, Doc::NewTab | Doc::PastChat { .. })
             {
                 tabs.push(tab);
             }

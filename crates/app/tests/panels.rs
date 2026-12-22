@@ -204,7 +204,7 @@ fn the_activity_rail_keeps_its_position_as_the_columns_fold(cx: &mut TestAppCont
     );
 
     app.click("sessions.archive");
-    assert!(app.find("sessions.archive.page").is_some());
+    assert!(app.find("history.page").is_some());
 
     app.click("sessions.fold");
     assert_eq!(bounds(app, "shell.rail"), rail_b);

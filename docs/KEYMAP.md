@@ -30,7 +30,7 @@ Press Cmd+Shift+Space (Ctrl+Shift+Space on Linux and Windows) to see the which-k
 Overview, R for Review, S for Switch Session or Tab, T for Terminal, F for navigation labels, H for
 Places, J for Needs you, N for New chat, C for Changes, V for Preview, K for Council Findings, I for CI, X for
 Processes & Files, W for Workers, E for Events, B for Branches, M for Merge Requests, G for Pipelines, U for
-Council, D for Docs, A for Session Archive, P for Ports, L for Jira, Q for Usage, Space for Find Action, Z to
+Council, D for Docs, A for History, P for Ports, L for Jira, Q for Usage, Space for Find Action, Z to
 maximize the pane, ? for Keyboard Shortcuts, or Right / Down to split. Esc dismisses the hint.
 An override can be a sequence of chords separated by spaces, such as `"panel.review": "Ctrl+G R"`.
 Each override replaces all default chords for its action. The leader works everywhere, terminals and
@@ -62,7 +62,7 @@ scrolling or a focus change dismisses the labels.
 | `session.addRepo` | Add Repository… | — | Sessions | F |
 | `session.archiveCurrent` | Archive Session… | — | Sessions | F |
 | `session.rename` | Rename Session… | — | Sessions | F |
-| `session.archive` | Session Archive | Cmd+Shift+Space A | Sessions | F |
+| `session.archive` | History | Cmd+Shift+Space A | Sessions | F |
 | `panel.log` | Log for the focused repository | Cmd+9 | M2 | F |
 | `panel.council` | Council app | Cmd+Shift+Space U | P1 | P1 |
 | `panel.docs` | Docs app | Cmd+Shift+Space D | H7 | H7 |
@@ -149,7 +149,7 @@ scrolling or a focus change dismisses the labels.
 | `jira.board.open` | Open selected Jira card detail pane | Enter | 0.9.4 | Jira |
 | `jira.board.moveLeft` / `jira.board.moveRight` | Move selected Jira card left / right one column | Shift+Left / Shift+Right | 0.9.4 | Jira |
 | `settings.project` | Project Settings… | — | 0.9.4 | Settings |
-| `panel.usage` | Usage report | Cmd+Shift+Space Q | 0.9.4 | Usage |
+| `panel.usage` | Usage | Cmd+Shift+Space Q | 0.9.4 | Usage |
 | `extDoc.attach` | Attach external document to chat | — | 0.9.4 | plugins |
 | `terminal.selectAll` | Select all in the focused terminal | — | 0.10.0 | V7 |
 | `terminal.fontIncrease` | Increase font size in the focused terminal | — | 0.10.0 | V7 |

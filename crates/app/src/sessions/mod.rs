@@ -13,15 +13,27 @@ use gpui_kit::{App, IntoElement, Window};
 
 use crate::actions::{self, Group, Registration};
 use crate::dock;
+use crate::pages::{self, PageSpec, Place};
 use crate::window::{self, Side};
 use kernel::workspace::Workspace;
 
 fn register_dock(cx: &mut App) {
+    pages::register(
+        cx,
+        PageSpec {
+            id: pages::HISTORY.into(),
+            title: "History".into(),
+            icon: kit::basis::Icon::History,
+            place: Place::Menu(40),
+            badge: None,
+            view: |_, w, cx| archive_view(w, cx),
+            whole: false,
+        },
+    );
     window::overlay(cx, sheet::overlay);
     window::overlay(cx, provision::overlay);
     dock::register_doc(cx, "session-overview", overview::OverviewDoc);
-    dock::register_doc(cx, "session-archive", archive::ArchiveDocs);
-    dock::register_doc(cx, "past-chat", archive::ArchiveDocs);
+    dock::register_doc(cx, "past-chat", archive::PastChats);
     dock::register_center_page(cx, provision::page);
     dock::register_pane_more(
         cx,
@@ -141,7 +153,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
                 crate::tour::Step {
                     target: "sessions.archive",
                     title: "What Finish cleans up",
-                    body: "Finishing removes the session's managed worktrees (flagging any uncommitted files), closes its chats, and archives the session here in Archive.",
+                    body: "Finishing removes the session's managed worktrees (flagging any uncommitted files), closes its chats, and archives the session, which stays in History.",
                     chord: Some(crate::tour::Chord::Action("session.archive")),
                     prepare: Some(crate::tour::prepare_overview),
                 },
@@ -193,9 +205,13 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             crate::chat::new_mission as fn(&mut Window, &mut App),
         ),
         ("session.adopt", "Adopt Worktrees…", sheet::adopt),
-        ("session.archive", "Session Archive", |w, cx| {
+        ("session.archive", "History", |w, cx| {
             provision::dismiss_new(cx);
-            archive::toggle_screen(w, cx);
+            open_archive(w, cx);
+        }),
+        ("panel.usage", "Usage", |w, cx| {
+            provision::dismiss_new(cx);
+            open_usage(w, cx);
         }),
         ("panel.sessions", "Show or Hide Sessions", toggle),
         ("panel.changes", "Changes", overview::toggle_changes),

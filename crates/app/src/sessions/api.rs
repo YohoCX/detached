@@ -16,7 +16,11 @@ pub(crate) fn archive_view(window: &mut Window, cx: &mut App) -> AnyView {
 }
 
 pub(crate) fn open_archive(window: &mut Window, cx: &mut App) {
-    dock::show(Doc::SessionArchive, window, cx);
+    super::archive::open(false, window, cx);
+}
+
+pub(crate) fn open_usage(window: &mut Window, cx: &mut App) {
+    super::archive::open(true, window, cx);
 }
 
 pub(crate) fn expanded(cx: &App) -> Vec<String> {
@@ -46,12 +50,7 @@ pub(crate) fn select(id: &str, window: &mut Window, cx: &mut App) {
     provision::dismiss_new(cx);
     set_expanded(id, true, cx);
     crate::window::enter_session(window, cx);
-    let w = Workspace::get(cx);
-    if w.session_id() == id && w.shown() == Some(&Doc::SessionArchive) {
-        dock::show(Doc::SessionOverview, window, cx);
-    } else {
-        Workspace::global(cx).update(cx, |w, cx| w.switch_session(id, cx));
-    }
+    Workspace::global(cx).update(cx, |w, cx| w.switch_session(id, cx));
 }
 
 pub(crate) fn select_from_rail(id: &str, window: &mut Window, cx: &mut App) {
@@ -163,7 +162,7 @@ pub(crate) fn more_menu(cx: &App) -> ui::DrawnMenu {
             finish::open(Some(id.clone()), window, cx);
         });
     }
-    menu.item("Session archive", open_archive)
+    menu.item("History", open_archive)
 }
 
 pub(crate) fn more_button(

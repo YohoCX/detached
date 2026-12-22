@@ -19,8 +19,8 @@ use kernel::workspace::Workspace;
 
 use super::session_row::session_row;
 use super::{explorer_fold_button, nav_item, plugin_row, section_label};
+use crate::shell::ShellView;
 use crate::shell::overview::OverviewState;
-use crate::shell::{self, ShellView};
 use crate::{actions, dock, keymap, sessions, settings, util, waiting};
 use ui::key_hints::HintClick;
 use ui::theme::{control, rail, segment};
@@ -35,6 +35,8 @@ pub(in crate::shell) struct SessionFocus {
 
 pub(in crate::shell) struct LeftData<'a> {
     pub view: ShellView,
+    /// The History page is open.
+    pub history: bool,
     pub explorer_open: bool,
     pub narrow: bool,
     pub waiting_count: usize,
@@ -56,7 +58,7 @@ pub(in crate::shell) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
     let saved = new.as_ref().and_then(|(_, id)| id.as_deref());
     let browsing = d.view == ShellView::Session && new.is_none();
     let in_overview = d.view == ShellView::Overview;
-    let archived = browsing && w.shown() == Some(&Doc::SessionArchive);
+    let archived = d.history;
     let repos_active =
         browsing && matches!(w.shown(), Some(Doc::Tool { name, .. }) if name == "repos");
     let selected_session = if browsing && !archived {
@@ -445,7 +447,6 @@ fn footer_bar(archived: bool, narrow: bool, has_divider: bool, cx: &App) -> AnyE
         .when(archived, |b| b.bg(t.active_bg))
         .when(!archived, |b| b.hover(|s| s.bg(t.hover).text_color(t.fg)))
         .on_hint_click(|_, w, cx| {
-            shell::enter_session(w, cx);
             crate::sessions::provision::dismiss_new(cx);
             crate::sessions::open_archive(w, cx);
         })

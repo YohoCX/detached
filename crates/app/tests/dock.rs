@@ -826,7 +826,6 @@ fn every_registered_kind_has_a_registered_category(cx: &mut TestAppContext) {
         },
         Doc::SessionOverview,
         Doc::NewTab,
-        Doc::SessionArchive,
         Doc::PastChat {
             repo: "/r".into(),
             provider: "claude".into(),

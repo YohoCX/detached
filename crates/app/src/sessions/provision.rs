@@ -382,14 +382,8 @@ pub(crate) fn drop_members_now(id: String, repos: Vec<String>, cx: &mut App) {
     .detach();
 }
 
-pub fn cleanup(set: Workset, window: &mut Window, cx: &mut App) {
-    manage(
-        Workspace::get(cx).scope().clone(),
-        set,
-        Manage::Cleanup(None),
-        window,
-        cx,
-    );
+pub fn cleanup(scope: Scope, set: Workset, window: &mut Window, cx: &mut App) {
+    manage(scope, set, Manage::Cleanup(None), window, cx);
 }
 
 pub fn remove_member(repo: String, window: &mut Window, cx: &mut App) {
@@ -404,18 +398,12 @@ pub fn remove_member(repo: String, window: &mut Window, cx: &mut App) {
     }
 }
 
-pub fn resume(set: Workset, window: &mut Window, cx: &mut App) {
+pub fn resume(scope: Scope, set: Workset, window: &mut Window, cx: &mut App) {
     let recreate = set
         .members
         .iter()
         .any(|m| m.stage != Stage::Pending && !m.state.usable());
-    manage(
-        Workspace::get(cx).scope().clone(),
-        set,
-        Manage::Resume(recreate),
-        window,
-        cx,
-    );
+    manage(scope, set, Manage::Resume(recreate), window, cx);
     if !recreate && let Some(sheet) = sheet(cx) {
         sheet.update(cx, |s, cx| s.commit_manage(window, cx));
     }
@@ -768,6 +756,10 @@ impl Sheet {
                     Ok(Some(set)) => {
                         s.close(cx);
                         if Workspace::get(cx).scope().id() != scope.id() {
+                            if resume {
+                                let place = scope.id().clone();
+                                crate::repos::open_place(place, Some(set.id), window, cx);
+                            }
                             return;
                         }
                         if resume {

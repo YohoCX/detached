@@ -21,7 +21,7 @@ pub(crate) use place::{Fill, PANEL, both_fit, columns, hide_panel, place, set_pl
 use place::{Place, widen};
 pub(crate) use tabs::tabs_in;
 pub use tabs::tabs_of;
-pub(crate) use tabs::{CATEGORIES, close_terminal, unmount_where};
+pub(crate) use tabs::{close_terminal, unmount_where};
 
 use serde::{Deserialize, Serialize};
 use std::{

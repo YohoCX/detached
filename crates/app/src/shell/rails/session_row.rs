@@ -485,7 +485,8 @@ fn session_menu(id: String, set: Option<Workset>, has_repos: bool) -> ui::Menu {
             });
         if set.members.iter().any(|member| member.claims_path()) {
             menu = menu.item("Remove worktrees…", move |window, cx| {
-                sessions::provision::cleanup(cleanup.clone(), window, cx)
+                let scope = Workspace::get(cx).scope().clone();
+                sessions::provision::cleanup(scope, cleanup.clone(), window, cx)
             });
         }
         if set
