@@ -5,10 +5,12 @@ mod changes;
 mod composer;
 mod find;
 mod format;
+mod kept;
 mod layout;
 mod outgoing;
 mod preparing;
 mod queue;
+mod standing;
 #[cfg(test)]
 mod tests;
 mod transcript;
@@ -69,6 +71,8 @@ pub struct ChatView {
     /// How many items there were when it was last on screen, and when it changed after that.
     read: usize,
     changed: Option<Instant>,
+    /// The agent worked when it was last heard of.
+    cut: bool,
     /// The item that was found, marked.
     found: Option<At>,
     suggest: Option<Suggest>,
@@ -129,6 +133,10 @@ impl ChatView {
                     view.session
                         .update(cx, |chat, cx| chat.requeue(edit.original, cx));
                 }
+                let chat = view.session.read(cx);
+                if kernel::chat::by_id(chat.scope(), chat.id(), cx).is_none() {
+                    kept::forget(&view.session.clone(), cx);
+                }
             })
             .detach();
         }
@@ -154,6 +162,17 @@ impl ChatView {
             .detach();
             saved
         };
+        let mut kept = kept::kept(&session, cx);
+        let mut draft = draft;
+        let files = match draft.is_empty() {
+            true => {
+                draft.text = InputContent::from(std::mem::take(&mut kept.text));
+                draft.pasted = std::mem::take(&mut kept.pasted);
+                std::mem::take(&mut kept.files)
+            }
+            false => vec![],
+        };
+        super::session::set_has_draft(&session, !draft.is_empty() || !files.is_empty(), cx);
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 10)
@@ -173,6 +192,7 @@ impl ChatView {
                 }
                 let now = cx.background_executor().now();
                 this.changed.get_or_insert(now);
+                this.keep(cx);
                 if let Some(Prompt { text, parts, .. }) = super::session::returned(&session, cx) {
                     this.attached
                         .extend(parts.into_iter().map(Attached::restored));
@@ -250,6 +270,7 @@ impl ChatView {
             stick: true,
             read: 0,
             changed: None,
+            cut: kept.cut,
             found: None,
             suggest: None,
             open_work: HashSet::new(),
@@ -291,6 +312,9 @@ impl ChatView {
         }
         view.seen = view.transcript(cx).items.len();
         view.read = view.seen;
+        if !files.is_empty() {
+            view.attach(files, false, cx);
+        }
         view
     }
 

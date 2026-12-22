@@ -1,19 +1,28 @@
 //! Chat sidebar, past conversations, replay, notifications, and chats list tests.
 
 use super::*;
-use crate::archive::{bulk, history};
+
+/// The live chat `title` in the list of chats.
+fn live_row(cx: &mut VisualTestContext, title: &str) -> Option<(&'static str, usize)> {
+    (0..8)
+        .map(|n| ("chats.open", n))
+        .find(|row| label(cx, *row).as_deref() == Some(title))
+}
+
+fn pick_in_row(cx: &mut VisualTestContext, row: impl Into<gpui_kit::ElementId>, act: &str) {
+    cx.update(|w, cx| w.right_click(row, cx));
+    cx.update(|w, cx| assert!(menu::pick(act, w, cx)));
+    settle(cx);
+}
 
 #[gpui_kit::test]
-fn the_sidebar_opens_another_chat_and_ending_one_stops_its_session(cx: &mut TestAppContext) {
+fn ending_a_chat_in_the_list_stops_its_session_alone(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     say(cx, "hello");
     wait_for_item(cx, "said hello");
     idle(cx);
     let first = id(cx, 0);
-    cx.update(|w, cx| w.hover("sessions.row.main", cx));
-    cx.click("sessions.newChat.main");
-    settle(cx);
-    assert!(cx.find("palette").is_none());
+    new_chat(cx);
     assert!(!items(cx).iter().any(|i| i.starts_with("You:")));
     say(cx, "again");
     wait_for_item(cx, "said again");
@@ -23,14 +32,10 @@ fn the_sidebar_opens_another_chat_and_ending_one_stops_its_session(cx: &mut Test
     let live = |id: &str| dir.join(format!("{id}.live"));
     let (first, second) = (live(&first), live(&second));
     wait_until(cx, |_| second.exists());
-    let row = |n| SharedString::from(format!("sessions.chat.main.{}.{n}", cx.sb.solo().display()));
-    let (first_row, second_row) = (row(0), row(1));
-    assert!(cx.find(second_row.clone()).is_some());
-    cx.update(|w, cx| w.right_click(first_row.clone(), cx));
-    cx.update(|w, cx| assert!(menu::pick("End chat", w, cx)));
-    settle(cx);
-    assert!(cx.find(first_row).is_none());
-    assert!(cx.find(second_row).is_some());
+    open_tab(cx, "tab.chats");
+    let row = live_row(cx, "hello").unwrap();
+    pick_in_row(cx, row, "End Chat");
+    assert!(live_row(cx, "hello").is_none() && live_row(cx, "again").is_some());
     // Its own CLI ends, and the other's runs on.
     wait_until(cx, |_| !first.exists());
     assert!(second.exists());
@@ -49,7 +54,7 @@ fn the_chats_plus_offers_the_current_repo_then_each_folder_above_it(cx: &mut Tes
     let cx = &mut with_saved_chats(cx, |_| {});
     let api = cx.sb.repo("group/api").display().to_string();
     cx.workspace(|w, cx| w.set_current(Some(api), cx));
-    cx.click("tab.chats");
+    open_tab(cx, "tab.chats");
     cx.click("chats.new");
     let labels: Vec<_> = (0..12usize)
         .filter_map(|n| label(cx, ("menu.item", n)))
@@ -73,19 +78,19 @@ fn the_chats_plus_offers_the_current_repo_then_each_folder_above_it(cx: &mut Tes
 fn an_active_chat_archives_or_deletes_its_conversation_and_ends(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     let index = cx.sb.state.data_dir.join("sessions.json");
-    let read = |f: &Path| std::fs::read_to_string(f).unwrap_or_default();
     say(cx, "hello");
     wait_for_item(cx, "said hello");
     idle(cx);
     let first = id(cx, 0);
-    let row = SharedString::from(format!("sessions.chat.main.{}.0", cx.sb.solo().display()));
-    cx.update(|w, cx| w.right_click(row.clone(), cx));
-    cx.update(|w, cx| assert!(menu::pick("Archive conversation", w, cx)));
+    open_tab(cx, "tab.chats");
+    let row = live_row(cx, "hello").unwrap();
+    pick_in_row(cx, row, "Archive");
     wait_until(cx, |_| {
-        let index: serde_json::Value = serde_json::from_str(&read(&index)).unwrap_or_default();
+        let index = std::fs::read_to_string(&index).unwrap_or_default();
+        let index: serde_json::Value = serde_json::from_str(&index).unwrap_or_default();
         index[&first]["archived"] == true
     });
-    wait_until(cx, |cx| cx.find(row.clone()).is_none());
+    wait_until(cx, |cx| live_row(cx, "hello").is_none());
 
     new_chat(cx);
     say(cx, "again");
@@ -94,12 +99,12 @@ fn an_active_chat_archives_or_deletes_its_conversation_and_ends(cx: &mut TestApp
     let second = id(cx, 0);
     let transcript = project(&cx.sb, &cx.sb.solo()).join(format!("{second}.jsonl"));
     assert!(transcript.exists());
-    cx.update(|w, cx| w.right_click(row.clone(), cx));
-    cx.update(|w, cx| assert!(menu::pick("Delete conversation…", w, cx)));
-    assert!(cx.cx.has_pending_prompt() && transcript.exists());
-    cx.cx.simulate_prompt_answer("Delete");
+    let row = live_row(cx, "again").unwrap();
+    pick_in_row(cx, row, "Delete…");
+    assert!(transcript.exists());
+    cx.click(("chats.open.delete.confirm", row.1));
     wait_until(cx, |_| !transcript.exists());
-    assert!(cx.find(row).is_none());
+    assert!(live_row(cx, "again").is_none());
 }
 
 #[gpui_kit::test]
@@ -265,7 +270,8 @@ fn past_tools_with_unknown_outcomes_show_a_neutral_status(cx: &mut TestAppContex
     let repo = cx.sb.solo().display().to_string();
     cx.update(|_, cx| chat::resume(repo, &CODEX, id.into(), cx));
     wait_for_item(cx, "Found it");
-    assert_eq!(index_of(cx, "lookup outcome unknown"), 0);
+    cx.click(("chat.group", 0usize));
+    assert!(items(cx)[0].contains("lookup outcome unknown"));
     cx.click(("chat.step", 0usize));
     assert_eq!(
         label(cx, ("chat.output", 0usize)).as_deref(),
@@ -412,12 +418,9 @@ fn a_chat_that_needs_you_while_the_window_is_away_opens_a_hud_with_the_ask(
     say(app, ASK);
     wait_for_item(app, "waiting");
     assert!(hud(app).is_none(), "the window has focus");
-    app.press("secondary-j");
-    app.click("ask.sheet.deny");
+    let ask = index_of(app, "waiting");
+    app.click(("chat.deny", ask));
     idle(app);
-    if app.find("ask.sheet").is_some() {
-        app.press("escape");
-    }
 
     app.click("chat.composer");
     say(app, &format!("wait hud-go; {ASK}"));
@@ -455,7 +458,7 @@ fn the_chats_search_keeps_the_rows_that_match_and_escape_clears_it(cx: &mut Test
         past(sb, &sb.solo(), "a", "Fix the build", 60);
         past(sb, &sb.solo(), "b", "Add tests", 120);
     });
-    cx.click("tab.chats");
+    open_tab(cx, "tab.chats");
     wait_until(cx, |cx| cx.find(("chats.past", 1usize)).is_some());
     cx.click("chats.search");
     cx.input("TESTS");
@@ -483,7 +486,7 @@ fn the_chats_app_lists_open_chats_and_past_ones_in_the_workspace(cx: &mut TestAp
         let far = far.display().to_string();
         detached_core::api::add_folder(&sb.state, Some(other), far).unwrap();
     });
-    cx.click("tab.chats");
+    open_tab(cx, "tab.chats");
     wait_until(cx, |cx| cx.find(("chats.past", 0usize)).is_some());
     assert_eq!(
         label(cx, ("chats.past", 0usize)).as_deref(),
@@ -505,7 +508,7 @@ fn the_chats_app_lists_open_chats_and_past_ones_in_the_workspace(cx: &mut TestAp
     cx.update(|w, cx| w.click_at(("chats.past", 0usize), at, cx));
     settle(cx);
     wait_for_item(cx, "fixed");
-    cx.click("tab.chats");
+    open_tab(cx, "tab.chats");
     pick(cx, "chats.new", "Refresh");
     wait_until(cx, |cx| {
         label(cx, ("chats.open", 0usize)).as_deref() == Some("Fix the build")
@@ -517,7 +520,7 @@ fn the_chats_app_lists_open_chats_and_past_ones_in_the_workspace(cx: &mut TestAp
     let other = all.into_iter().find(|w| w.name == "Other").unwrap().id;
     cx.workspace(|w, cx| w.switch(other.clone(), cx));
     wait_until(cx, |cx| cx.workspace(|w, _| w.id() == Some(other.as_str())));
-    cx.click("tab.chats");
+    open_tab(cx, "tab.chats");
     wait_until(cx, |cx| {
         label(cx, ("chats.past", 0usize)).as_deref() == Some("Elsewhere")
     });
@@ -530,7 +533,7 @@ fn the_chats_app_lists_open_chats_and_past_ones_in_the_workspace(cx: &mut TestAp
     wait_until(cx, |cx| {
         cx.workspace(|w, _| w.id() == Some(original.as_str()))
     });
-    cx.click("tab.chats");
+    open_tab(cx, "tab.chats");
     cx.update(|w, cx| w.click_at(("chats.open", 0usize), at, cx));
     let repo = cx.sb.solo().display().to_string();
     wait_until(cx, |cx| {
@@ -547,131 +550,6 @@ fn the_chats_app_lists_open_chats_and_past_ones_in_the_workspace(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
-fn earlier_chats_archive_and_return_to_search_without_a_saved_tab(cx: &mut TestAppContext) {
-    let titles = [
-        "Release notes for the desktop client A",
-        "Release notes for the desktop client B",
-    ];
-    let mut files = vec![];
-    let app = &mut open_seeded(cx, |sb| {
-        for (id, title, age) in [
-            ("a", titles[0], 60),
-            ("b", titles[1], 120),
-            ("other", "Unrelated", 180),
-        ] {
-            files.push(past(sb, &sb.solo(), id, title, age));
-        }
-    });
-    let earlier = "sessions.earlier.main";
-    wait_until(app, |cx| {
-        label(cx, earlier).as_deref() == Some("Chat history (3)")
-    });
-    app.click(earlier);
-    let query = "Release notes";
-    app.input(query);
-    let row = |i: usize| ("palette.row", i);
-    let action = |i: usize| ("palette.history.action", i);
-    let first = label(app, row(0)).unwrap();
-    let second = label(app, row(1)).unwrap();
-    assert!(
-        titles.contains(&first.as_str()) && titles.contains(&second.as_str()) && first != second
-    );
-    assert!(app.find(row(2)).is_none());
-    let back_at = |cx: &mut VisualTestContext, i, title: &str| {
-        let query_field = cx.find("palette.query").unwrap();
-        assert_eq!(query_field.value(), Some(query));
-        assert_eq!(query_field.focused(), Some(true));
-        let selected = cx.find(row(i)).unwrap();
-        assert_eq!(selected.label(), Some(title));
-        assert_eq!(selected.selected(), Some(true));
-        assert!(cx.find("palette.history").is_none());
-    };
-
-    app.press("down");
-    app.press("shift-f10");
-    assert!(app.find("palette.query").is_none());
-    assert_eq!(
-        label(app, "palette.history.title").as_deref(),
-        Some(second.as_str())
-    );
-    app.press("escape");
-    back_at(app, 1, &second);
-
-    let more = ("palette.chat.actions", 1usize);
-    app.press("tab");
-    assert_eq!(app.find(more).unwrap().focused(), Some(true));
-    app.press("enter");
-    app.click(action(2));
-    app.press("enter");
-    assert_eq!(app.find(more).unwrap().focused(), Some(true));
-    app.press("shift-tab");
-    back_at(app, 1, &second);
-
-    app.update(|w, cx| w.right_click(row(0), cx));
-    assert_eq!(
-        label(app, "palette.history.title").as_deref(),
-        Some(first.as_str())
-    );
-    assert_eq!(
-        label(app, action(1)).as_deref(),
-        Some("Archive conversation")
-    );
-    app.click(action(1));
-    wait_until(app, |cx| {
-        cx.find(row(1)).is_none() && label(cx, row(0)) == Some(second.clone())
-    });
-    back_at(app, 0, &second);
-
-    app.click(("palette.chat.actions", 0usize));
-    assert_eq!(
-        label(app, action(2)).as_deref(),
-        Some("Delete conversation…")
-    );
-    app.click(action(2));
-    assert_eq!(
-        label(app, "palette.history.title").as_deref(),
-        Some(second.as_str())
-    );
-    assert_eq!(label(app, action(0)).as_deref(), Some("Cancel"));
-    assert_eq!(app.find(action(0)).unwrap().focused(), Some(true));
-    app.press("enter");
-    back_at(app, 0, &second);
-    assert!(files.iter().all(|f| f.exists()));
-
-    app.press("shift-f10");
-    app.press("down");
-    app.press("down");
-    app.press("enter");
-    app.press("tab");
-    assert_eq!(label(app, action(1)).as_deref(), Some("Delete"));
-    assert_eq!(app.find(action(1)).unwrap().focused(), Some(true));
-    app.press("enter");
-    let deleted = titles.iter().position(|s| *s == second).unwrap();
-    wait_until(app, |cx| {
-        !files[deleted].exists() && cx.find("palette.empty").is_some()
-    });
-    assert!(files[1 - deleted].exists() && files[2].exists());
-    assert_eq!(app.find("palette.query").unwrap().value(), Some(query));
-    assert_eq!(app.find("palette.query").unwrap().focused(), Some(true));
-
-    app.press("escape");
-    history(app);
-    bulk(app, None, "history.chats");
-    let archived = ("archive.pastChat", 0usize);
-    wait_until(app, |cx| {
-        label(cx, archived).as_deref() == Some(first.as_str())
-    });
-    app.update(|w, cx| w.right_click(archived, cx));
-    app.update(|w, cx| assert!(menu::pick("Unarchive conversation", w, cx)));
-    wait_until(app, |cx| {
-        label(cx, earlier).as_deref() == Some("Chat history (2)")
-    });
-    app.click(earlier);
-    app.input(query);
-    assert_eq!(label(app, row(0)), Some(first));
-}
-
-#[gpui_kit::test]
 fn a_past_chat_archives_unarchives_and_deletes_after_a_confirm(cx: &mut TestAppContext) {
     let files = std::cell::RefCell::new(None);
     let cx = &mut with_saved_chats(cx, |sb| {
@@ -685,7 +563,7 @@ fn a_past_chat_archives_unarchives_and_deletes_after_a_confirm(cx: &mut TestAppC
         cx.click((button, row));
     };
     let title = |cx: &mut VisualTestContext, row: usize| label(cx, ("chats.past", row));
-    cx.click("tab.chats");
+    open_tab(cx, "tab.chats");
     wait_until(cx, |cx| title(cx, 1).is_some());
 
     on_hover(cx, 0, "chats.archive");
@@ -725,7 +603,7 @@ fn group_after_restart(cx: &mut VisualTestContext, i: usize) -> Option<bool> {
     cx.update_window(w, |_, w, cx| w.click("sessions.row.main", cx))
         .unwrap();
     settle(cx);
-    cx.update_window(w, |_, w, cx| w.click("tab.chats", cx))
+    cx.update_window(w, |_, w, cx| detached_app::dock::open("chats", w, cx))
         .unwrap();
     let open = move |cx: &mut VisualTestContext| {
         cx.update_window(w, |_, w, cx| {
@@ -750,7 +628,7 @@ fn the_chats_group_by_place_open_ones_first_and_the_newest_groups_start_open(
         past(sb, &sb.repo("lib"), "l", "In lib", 120);
         past(sb, &sb.repo("group/api"), "g", "In api", 240);
     });
-    cx.click("tab.chats");
+    open_tab(cx, "tab.chats");
     wait_until(cx, |cx| group(cx, 4).0.is_some());
     // Solo has the open chat; then newest first, a folder's own chats as a group of their own.
     assert_eq!(group(cx, 0), (Some("solo".into()), Some(true)));
@@ -804,7 +682,7 @@ fn places_of_the_same_name_are_told_apart_by_their_parent(cx: &mut TestAppContex
     let twins = all.into_iter().find(|w| w.name == "Twins").unwrap().id;
     cx.workspace(|w, cx| w.switch(twins.clone(), cx));
     wait_until(cx, |cx| cx.workspace(|w, _| w.id() == Some(twins.as_str())));
-    cx.click("tab.chats");
+    open_tab(cx, "tab.chats");
     let names = |cx: &mut VisualTestContext| -> Vec<String> {
         (0..3usize).filter_map(|i| group(cx, i).0).collect()
     };
@@ -821,7 +699,7 @@ fn a_chat_s_title_takes_the_row_s_width_and_keeps_it_on_hover(cx: &mut TestAppCo
         let long = "A title long enough to want the whole width of the row and more";
         past(sb, &sb.solo(), "a", long, 60);
     });
-    cx.click("tab.chats");
+    open_tab(cx, "tab.chats");
     wait_until(cx, |cx| cx.find(("chats.past", 0usize)).is_some());
     let title =
         |cx: &mut VisualTestContext| cx.find(("chats.past.title", 0usize)).unwrap().bounds();
@@ -843,7 +721,7 @@ fn chats_rows_are_one_line_and_carry_state_and_place_in_tooltips(cx: &mut TestAp
     let cx = &mut with_saved_chats(cx, |sb| {
         past(sb, &sb.solo(), "old1", "Saved topic", 60);
     });
-    cx.click("tab.chats");
+    open_tab(cx, "tab.chats");
     wait_until(cx, |cx| cx.find(("chats.past", 0usize)).is_some());
     let expected = ui::theme::control::height();
     let open = cx.find(("chats.open", 0usize)).unwrap().bounds();
@@ -890,7 +768,7 @@ fn chats_rows_are_one_line_and_carry_state_and_place_in_tooltips(cx: &mut TestAp
 #[gpui_kit::test]
 fn chats_filter_hides_when_a_bucket_is_empty_and_resets_safely(cx: &mut TestAppContext) {
     let cx = &mut with_saved_chats(cx, |_| {});
-    cx.click("tab.chats");
+    open_tab(cx, "tab.chats");
     wait_until(cx, |cx| cx.find(("chats.open", 0usize)).is_some());
     assert!(
         cx.find("chats.filter").is_none(),
@@ -936,7 +814,7 @@ fn a_group_starts_as_the_old_tree_left_its_place(cx: &mut TestAppContext) {
         // The folder's node held app: it says nothing of the folder's own chats.
         kernel::ui_state::set(&format!("chats.tree.{ws}"), false, cx);
     });
-    cx.click("tab.chats");
+    open_tab(cx, "tab.chats");
     wait_until(cx, |cx| group(cx, 2).0.is_some());
     assert_eq!(group(cx, 0), (Some("solo".into()), Some(false)));
     assert_eq!(group(cx, 1), (Some("ws/".into()), Some(true)));
@@ -959,7 +837,7 @@ fn a_group_closes_and_opens_by_click_and_arrows_and_stays_so_after_a_restart(
         past(sb, &sb.solo(), "a", "First", 60);
         past(sb, &sb.solo(), "b", "Second", 120);
     });
-    cx.click("tab.chats");
+    open_tab(cx, "tab.chats");
     wait_until(cx, |cx| cx.find(("chats.past", 1usize)).is_some());
     assert_eq!(group(cx, 0), (Some("solo".into()), Some(true)));
 
@@ -986,7 +864,7 @@ fn the_chats_search_opens_the_groups_it_matches_in_and_hides_the_rest(cx: &mut T
         past(sb, &sb.solo(), "s", "Fix the build", 60);
         past(sb, &sb.repo("app"), "a", "In app", 120);
     });
-    cx.click("tab.chats");
+    open_tab(cx, "tab.chats");
     wait_until(cx, |cx| group(cx, 1).0.is_some());
     cx.click(("chats.group", 0usize));
     assert_eq!(group(cx, 0), (Some("solo".into()), Some(false)));
@@ -1019,7 +897,7 @@ fn a_group_s_chats_past_five_wait_behind_show_more(cx: &mut TestAppContext) {
             );
         }
     });
-    cx.click("tab.chats");
+    open_tab(cx, "tab.chats");
     wait_until(cx, |cx| cx.find(("chats.past", 4usize)).is_some());
     assert!(cx.find(("chats.past", 5usize)).is_none());
     assert_eq!(
@@ -1042,7 +920,7 @@ fn the_keys_walk_the_chats_archive_and_delete_and_the_filter_splits_active_from_
     });
     let second = file.into_inner().unwrap();
     let title = |cx: &mut VisualTestContext, row: usize| label(cx, ("chats.past", row));
-    cx.click("tab.chats");
+    open_tab(cx, "tab.chats");
     wait_until(cx, |cx| title(cx, 1).is_some());
     let open = cx.find(("chats.open", 0usize)).unwrap();
     assert_eq!(open.description(), Some("Idle · solo"), "no turn yet");
@@ -1095,7 +973,7 @@ fn an_open_chat_shows_whether_it_waits_for_you_or_is_done(cx: &mut TestAppContex
     };
     say(cx, ASK);
     wait_for_item(cx, "waiting");
-    cx.click("tab.chats");
+    open_tab(cx, "tab.chats");
     assert_eq!(state(cx).as_deref(), Some("Waiting · solo"));
     cx.update(|w, cx| w.right_click(("chats.open", 0usize), cx));
     cx.update(|w, cx| assert!(!menu::pick("Archive", w, cx)));
@@ -1109,6 +987,6 @@ fn an_open_chat_shows_whether_it_waits_for_you_or_is_done(cx: &mut TestAppContex
     let i = index_of(cx, "waiting");
     cx.click(("chat.allow", i));
     idle(cx);
-    cx.click("tab.chats");
+    open_tab(cx, "tab.chats");
     assert_eq!(state(cx).as_deref(), Some("Done · solo"));
 }

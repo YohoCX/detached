@@ -10,10 +10,8 @@ use gpui_kit::{
     prelude::FluentBuilder, px,
 };
 use kernel::doc::Location;
-use kit::Tone;
 use kit::basis::{Icon, column, row, title};
 use kit::controls::{Menu, button, item, menu};
-use kit::patterns::happened;
 use kit::tokens::{height, space, width};
 use ui::theme::chat as size;
 
@@ -130,7 +128,7 @@ impl ChatView {
                 .w_full()
                 .flex()
                 .justify_center()
-                .px(inset)
+                .px(inset + (width::input() - width::chat()) / 2.)
                 .when(last, |d| d.pb(end_room))
                 .child(
                     div()
@@ -189,7 +187,8 @@ impl ChatView {
                 .flex_col()
                 .items_center()
                 .gap(space::XS)
-                .children(latest)
+                // A press on it does not reach the text under it.
+                .children(latest.map(|latest| div().occlude().child(latest)))
                 .children(removed)
         })
     }
@@ -197,8 +196,9 @@ impl ChatView {
     fn latest_pill(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         button("chat.latest", "Latest")
             .icon(Icon::Next)
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
                 this.follow_end();
+                this.focus(window, cx);
                 cx.notify();
             }))
     }
@@ -211,19 +211,10 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let review = self.review(panel_h * 0.4, cx);
+        let review = self.review(panel_h * 0.3, cx);
         let tasks = self.footer(cx);
         let message = self.message_box(window, cx);
-        let stopped = self.session.read(cx).can_restart(cx).then(|| {
-            let again =
-                button("chat.restart", "Restart").on_click(cx.listener(|this, _, window, cx| {
-                    crate::chat::restart(&this.session, cx);
-                    this.focus(window, cx);
-                }));
-            happened("chat.stopped", "The agent stopped")
-                .tone(Tone::Bad)
-                .action(again)
-        });
+        let standing = self.standing(cx);
         div()
             .flex()
             .flex_none()
@@ -237,7 +228,7 @@ impl ChatView {
                     .max_w(width::input())
                     .children(review)
                     .children(tasks)
-                    .children(stopped)
+                    .children(standing)
                     .child(message),
             )
     }

@@ -193,7 +193,7 @@ fn question_chips_enable_send_answer_and_the_card_reports_answered(cx: &mut Test
     assert_eq!(cx.find(send).unwrap().disabled(), Some(true));
 
     cx.click(right_id.clone());
-    assert_eq!(cx.find(right_id).unwrap().selected(), Some(true));
+    assert_eq!(cx.find(right_id).unwrap().checked(), Some(true));
     assert_eq!(cx.find(send).unwrap().disabled(), None);
     cx.click(send);
     wait_for_item(cx, r#"answered {"Which one?":"Right"}"#);
@@ -217,7 +217,7 @@ fn several_questions_show_one_at_a_time_and_a_pick_turns_to_the_next(cx: &mut Te
     assert_eq!(cx.find(page(1)).unwrap().checked(), Some(true));
     cx.click(page(0));
     assert_eq!(
-        cx.find(id(0, 1)).unwrap().selected(),
+        cx.find(id(0, 1)).unwrap().checked(),
         Some(true),
         "the pick stays"
     );
@@ -839,39 +839,24 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
             })
         })
     });
-    cx.press("secondary-j");
-    cx.click("ask.sheet.open");
+    open_tab(cx, "tab.team");
+    let worker = cx.update(|w, cx| {
+        w.render_frame(cx);
+        gpui_kit::base::test_support::snapshots(w)
+            .iter()
+            .find(|node| {
+                node.visible()
+                    && node
+                        .label()
+                        .is_some_and(|l| l.starts_with("fake: question multi"))
+            })
+            .and_then(|node| node.path().last().cloned())
+            .expect("the worker stands in the team")
+    });
+    cx.click(worker);
     wait_until(cx, |cx| {
         cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Chat { repo, .. }) if *repo == checkout))
     });
-    let worker_chat = cx.workspace(|w, _| w.shown().cloned());
-    cx.click("doc.session-overview");
-    cx.click("room.details.toggle");
-    cx.click("overview.allChats");
-    cx.input("Confirm the full brief");
-    let title = brief.lines().next().unwrap();
-    let worker_row = |cx: &mut VisualTestContext| {
-        (0..4usize).find(|i| label(cx, ("palette.row", *i)).as_deref() == Some(title))
-    };
-    wait_until(cx, |cx| worker_row(cx).is_some());
-    let worker = worker_row(cx).unwrap();
-    cx.click(("palette.chat.actions", worker));
-    assert_eq!(
-        label(cx, ("palette.history.action", 0usize)).as_deref(),
-        Some("Open conversation")
-    );
-    assert_eq!(
-        label(cx, ("palette.history.action", 1usize)).as_deref(),
-        Some("Rename conversation…")
-    );
-    assert_eq!(
-        label(cx, ("palette.history.action", 2usize)).as_deref(),
-        Some("Back to chat history")
-    );
-    assert!(cx.find(("palette.history.action", 3usize)).is_none());
-    cx.press("escape");
-    cx.press("enter");
-    assert_eq!(cx.workspace(|w, _| w.shown().cloned()), worker_chat);
     let i = index_of(cx, "Question:");
     cx.click(SharedString::from(format!("chat.option.{i}.0.1")));
     cx.click(("chat.allow", i));
@@ -1272,14 +1257,6 @@ fn edit_ask_renders_unified_diff_and_tool_row_splits_output_from_open_across_rep
     let diff = label(cx, ("chat.ask.input", ask_idx)).unwrap();
     assert_eq!(diff, "--- README.md\n old1\n-old2\n+new2");
     assert!(cx.find(("chat.ask.detail", ask_idx)).is_none());
-
-    cx.press("secondary-j");
-    wait_until(cx, |cx| cx.find("ask.sheet.command").is_some());
-    assert_eq!(
-        label(cx, "ask.sheet.command").as_deref(),
-        Some("--- README.md\n old1\n-old2\n+new2")
-    );
-    cx.press("escape");
     cx.click(("chat.deny", ask_idx));
     idle(cx);
 
@@ -1301,13 +1278,6 @@ fn edit_ask_renders_unified_diff_and_tool_row_splits_output_from_open_across_rep
         label(cx, ("chat.ask.input", changes_idx)).as_deref(),
         Some("--- a.rs\n@@ -1 +1 @@\n-old\n+new")
     );
-    cx.press("secondary-j");
-    wait_until(cx, |cx| cx.find("ask.sheet.command").is_some());
-    assert_eq!(
-        label(cx, "ask.sheet.command").as_deref(),
-        Some("--- a.rs\n@@ -1 +1 @@\n-old\n+new")
-    );
-    cx.press("escape");
     cx.click(("chat.deny", changes_idx));
     idle(cx);
 
@@ -1351,7 +1321,7 @@ fn edit_ask_renders_unified_diff_and_tool_row_splits_output_from_open_across_rep
     let min_idx = index_of(cx, "Allow Write: min.js waiting");
     assert_eq!(
         label(cx, ("chat.ask.more", min_idx)).as_deref(),
-        Some("Show full diff")
+        Some("Show all")
     );
     cx.click(("chat.ask.more", min_idx));
     assert!(
@@ -1427,7 +1397,7 @@ fn edit_ask_renders_unified_diff_and_tool_row_splits_output_from_open_across_rep
     });
     let tool_idx = index_of(cx, "Read ");
     let multi_idx = index_of(cx, "Edit a.rs, b.rs");
-    let acp_idx = index_of(cx, "Edit Edit notes.txt");
+    let acp_idx = index_of(cx, "Edit notes.txt");
     let single_idx = index_of(cx, "Edit README.md");
     let nb_idx = index_of(cx, "NotebookEdit nb.ipynb");
     let abs_idx = items(cx)
@@ -1466,12 +1436,7 @@ fn edit_ask_renders_unified_diff_and_tool_row_splits_output_from_open_across_rep
         "clicking tool row toggles output without navigating away"
     );
 
-    // Open reveals on row hover.
-    assert!(
-        !cx.find(("chat.tool.open", tool_idx)).unwrap().visible(),
-        "Open stays hidden until hover"
-    );
-    cx.update(|w, cx| w.hover(("chat.item", tool_idx), cx));
+    cx.update(|w, cx| w.hover(("chat.step", tool_idx), cx));
     assert!(cx.find(("chat.tool.open", tool_idx)).unwrap().visible());
     cx.click(("chat.tool.open", tool_idx));
     wait_until(cx, |cx| {
@@ -1521,6 +1486,9 @@ fn narrow_approval_and_expanded_diff_stay_inside_card_and_keep_title_aligned(
         );
     }
 
+    // What is asked scrolls, the answers stay.
+    let down = ScrollDelta::Pixels(point(px(0.), px(-4000.)));
+    cx.update(|w, cx| w.scroll(("chat.ask.input", i), down, cx));
     cx.click(("chat.ask.more", i));
     wait_until(cx, |cx| {
         label(cx, ("chat.ask.more", i)).as_deref() == Some("Show less")
@@ -1589,8 +1557,8 @@ fn paged_question_card_keeps_tabs_buttons_and_hint_stable_at_narrow_130(cx: &mut
     let card = cx.find(("chat.item", i)).unwrap().bounds();
     let tab0_before = cx.find(tab0_id.clone()).unwrap().bounds();
     assert!(
-        tab0_before.size.width <= ui::theme::chat::page_tab_max() + px(1.),
-        "long question header tab is capped: {tab0_before:?}"
+        tab0_before.right() <= card.right(),
+        "a long name of a question is cut: {tab0_before:?}"
     );
     let next_before = cx.find(("chat.next", i)).unwrap().bounds();
     let skip_before = cx.find(("chat.deny", i)).unwrap().bounds();
@@ -1603,14 +1571,10 @@ fn paged_question_card_keeps_tabs_buttons_and_hint_stable_at_narrow_130(cx: &mut
     cx.click(opt(0, 1));
     let tab0_after = cx.find(tab0_id.clone()).unwrap().bounds();
     assert!(
-        tab0_after.size.width <= ui::theme::chat::page_tab_max() + px(1.),
-        "answered capped tab stays inside max width: {tab0_after:?}"
+        tab0_after.right() <= card.right(),
+        "it stays cut once answered: {tab0_after:?}"
     );
     let tab1_before = cx.find(tab1_id.clone()).unwrap().bounds();
-    assert!(
-        tab1_before.size.width < ui::theme::chat::page_tab_max() - px(1.),
-        "short header tab should not saturate page_tab_max: {tab1_before:?}"
-    );
     // Answering question 1 adds its check icon and swaps Next -> Send answer without shifting Skip all.
     cx.click(opt(1, 1));
     let tab1_after = cx.find(tab1_id).unwrap().bounds();

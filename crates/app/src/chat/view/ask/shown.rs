@@ -24,9 +24,12 @@ pub(super) const LINES: f32 = 20.;
 
 impl ChatView {
     /// The terms of a proposal that has them in lines.
-    pub(super) fn ask_lines(&self, tool: &Tool, kind: &Kind) -> Vec<String> {
+    pub(super) fn ask_lines(&self, tool: &Tool, kind: &Kind, cx: &App) -> Vec<String> {
         match kind {
-            Kind::Council => council_lines(tool, None),
+            Kind::Council => {
+                let checkout = crate::chat::chat_place(self.session.read(cx), cx);
+                council_lines(tool, Some(&checkout))
+            }
             Kind::Worktrees => assembly_lines(tool),
             _ => vec![],
         }
@@ -45,13 +48,7 @@ impl ChatView {
         if let Some(brief) = brief {
             return vec![self.ask_mission((i, asked.id), &brief)];
         }
-        let lines = match kind {
-            Kind::Council => {
-                let checkout = crate::chat::chat_place(self.session.read(cx), cx);
-                council_lines(asked.tool, Some(&checkout))
-            }
-            _ => self.ask_lines(asked.tool, kind),
-        };
+        let lines = self.ask_lines(asked.tool, kind, cx);
         if !lines.is_empty() {
             let lines = lines.into_iter().map(|l| small(l).dim().wraps());
             return vec![column().gap(space::XS).children(lines).into_any_element()];

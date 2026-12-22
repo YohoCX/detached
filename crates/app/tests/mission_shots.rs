@@ -28,7 +28,7 @@ fn click(cx: &mut HeadlessAppContext, window: AnyWindowHandle, id: &'static str)
     common::tick(cx);
 }
 
-fn seed(sb: &Sandbox) -> mission::Topic {
+pub fn seed(sb: &Sandbox) -> mission::Topic {
     api::add_folder(&sb.state, None, sb.path("repos").display().to_string()).unwrap();
     let mut topic = mission::topic(sb, &["api", "web"]);
     let jobs = [

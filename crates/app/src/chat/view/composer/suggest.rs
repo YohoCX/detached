@@ -68,6 +68,7 @@ impl ChatView {
         let has_draft =
             !input.value().is_empty() || !self.pasted.is_empty() || !self.attached.is_empty();
         crate::chat::session::set_has_draft(&self.session, has_draft, cx);
+        self.keep(cx);
         self._files = None;
         if self.refresh_slash(cx) {
             cx.notify();

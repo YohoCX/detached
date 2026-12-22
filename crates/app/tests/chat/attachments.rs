@@ -303,8 +303,9 @@ fn a_queued_prompt_of_attachments_is_named_by_its_first_chip(cx: &mut TestAppCon
     paste_item(cx, ClipboardEntry::Image(image.clone()));
     paste_item(cx, ClipboardEntry::Image(image));
     cx.press("enter");
-    wait_until(cx, |cx| cx.find("chat.queue.0").is_some());
-    assert_eq!(label(cx, "chat.queue.0").as_deref(), Some("Image 1 +1"));
+    wait_until(cx, |cx| cx.find("chat.queue.1").is_some());
+    assert_eq!(label(cx, "chat.queue.0").as_deref(), Some("zero"));
+    assert_eq!(label(cx, "chat.queue.1").as_deref(), Some("Image 1 +1"));
 }
 
 #[gpui_kit::test]
@@ -404,7 +405,7 @@ fn multi_repo_session_chat_attachments_mentions_and_relative_links_cover_sibling
     app.click("chat.input");
     app.input("@web-only");
     wait_until(app, |cx| {
-        label(cx, ("chat.suggest", 0usize)).as_deref() == Some("web/web-only.txt")
+        label(cx, ("chat.suggest", 0usize)).as_deref() == Some("web-only.txt")
     });
     app.press("tab");
     assert_eq!(composer(app).value(), Some("@web/web-only.txt "));

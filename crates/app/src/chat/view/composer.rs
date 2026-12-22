@@ -219,6 +219,10 @@ impl ChatView {
             .drag_over::<ExternalPaths>(move |d, _, _, _| taken(d))
             .drag_over::<DragFile>(move |d, _, _, _| taken(d))
             .capture_action(cx.listener(|this, e: &Enter, window, cx| {
+                // The field of a queued message stands in the box too.
+                if !this.input_focus(cx).is_focused(window) {
+                    return;
+                }
                 if let Some(hi) = this.suggest.as_ref().map(|s| s.hi) {
                     cx.stop_propagation();
                     this.accept(hi, window, cx);
@@ -236,8 +240,9 @@ impl ChatView {
             .capture_action(cx.listener(|this, _: &Escape, window, cx| this.escape(window, cx)))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.step(false, cx)))
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.step(true, cx)))
-            .capture_action(cx.listener(|this, _: &Paste, _, cx| {
-                if let Some(item) = cx.read_from_clipboard()
+            .capture_action(cx.listener(|this, _: &Paste, window, cx| {
+                if this.input_focus(cx).is_focused(window)
+                    && let Some(item) = cx.read_from_clipboard()
                     && this.paste(&item, cx)
                 {
                     cx.stop_propagation();

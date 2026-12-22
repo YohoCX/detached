@@ -179,18 +179,18 @@ impl ChatView {
                 }
             }
         };
-        self.row(i, self.ask_words(asked, kind, title))
+        self.row(i, self.ask_words(asked, kind, title, cx))
             .child(card)
             .into_any_element()
     }
 
     /// All of it in a line, for a screen reader.
-    fn ask_words(&self, asked: Asked<'_>, kind: &Kind, title: &str) -> String {
+    fn ask_words(&self, asked: Asked<'_>, kind: &Kind, title: &str, cx: &App) -> String {
         let detail = match title.is_empty() && *kind != Kind::Questions {
             true => (asked.tool.input.as_ref()).map_or_else(String::new, ToString::to_string),
             false => title.to_owned(),
         };
-        let lines = self.ask_lines(asked.tool, kind);
+        let lines = self.ask_lines(asked.tool, kind, cx);
         let lines: String = lines.iter().map(|l| format!(" {l}")).collect();
         let name = kind.name(asked.tool, asked.questions);
         format!("{name}: {detail}{lines} {}", kind.state(asked))
@@ -329,7 +329,7 @@ impl ChatView {
                 .child(place)
                 .children(parts)
         });
-        self.row(i, self.ask_words(asked, kind, title))
+        self.row(i, self.ask_words(asked, kind, title, cx))
             .child(line)
             .children(details)
             .into_any_element()

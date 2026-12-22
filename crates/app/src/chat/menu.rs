@@ -16,7 +16,7 @@ pub(crate) fn restart(chat: &Entity<Chat>, cx: &mut App) {
 
 pub(crate) fn chat_items(chat: &Entity<Chat>, cx: &App) -> Vec<Item> {
     let c = chat.read(cx);
-    let again = c.can_restart(cx).then(|| {
+    let again = c.restartable(cx).then(|| {
         let chat = chat.clone();
         item("chat.again", "Restart").on_click(move |_, cx| restart(&chat, cx))
     });

@@ -3,7 +3,6 @@
 use detached_core::adapters::{LoginStatus, ModeSpec, PROVIDERS, Provider};
 use detached_core::backend::{Limit, Mode, Model, Setting, effort_label};
 use detached_core::chat_settings::Preset;
-use detached_core::limits::reset_time;
 use detached_core::plugins::{Plugin, State as PluginState};
 use gpui_kit::{App, IntoElement, SharedString, Window};
 use kernel::agents::Agents;
@@ -151,7 +150,12 @@ impl ChatView {
 
     pub(super) fn agent_button(&self, cx: &App) -> impl IntoElement + use<> {
         let chosen = self.chosen(cx);
-        let effort = chosen.effort.as_deref().map(effort_label);
+        // A model without efforts leaves the chosen one unused.
+        let effort = chosen
+            .effort
+            .as_deref()
+            .filter(|_| !chosen.efforts.is_empty())
+            .map(effort_label);
         let me = self.me.clone();
         agent("chat.agent", chosen.model(), effort.unwrap_or_default())
             .tip(self.account(chosen.provider, cx))
@@ -294,7 +298,10 @@ impl ChatView {
         if !limits.is_empty() {
             let inside = limits.iter().fold(kit::controls::menu(), |menu, l| {
                 let left = match l.resets {
-                    Some(at) => format!("{:.0}%, new {}", l.used, reset_time(at)),
+                    Some(at) => {
+                        let at = crate::util::at(at as i64 / 1000, crate::util::now());
+                        format!("{:.0}%, new {at}", l.used)
+                    }
                     None => format!("{:.0}%", l.used),
                 };
                 menu.item(item(id("limit", &l.name), l.name.clone()).place(left))

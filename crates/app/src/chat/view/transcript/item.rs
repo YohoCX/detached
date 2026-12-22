@@ -17,6 +17,8 @@ use kit::controls::{context_menu, item, menu};
 use kit::patterns::{happened, held};
 use kit::tokens::{prose, space, width};
 
+use ui::key_hints::over;
+
 use super::super::ask::Asked;
 use super::super::format::resolve_file;
 use super::super::layout::path_items;
@@ -164,7 +166,7 @@ impl ChatView {
                     open_quick_look(looks.to_vec(), look, None, w, cx)
                 })
             };
-            let press = show.clone();
+            let (press, hint) = (show.clone(), show.clone());
             let id = SharedString::from(format!("chat.attachment.{}", c.name));
             let tag = held(id.clone(), c.name.clone())
                 .tip(c.name.clone())
@@ -177,7 +179,9 @@ impl ChatView {
             });
             div()
                 .when_some(ctx.focus.get(&focus), |d, focus| d.track_focus(focus))
+                .relative()
                 .child(menu)
+                .child(over(c.name.clone(), move |_, w, cx| hint(w, cx)))
                 .into_any_element()
         });
         self.row(pos.i, format!("Attached: {}", names.join(", ")))

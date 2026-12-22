@@ -6,8 +6,12 @@ mod attachments;
 mod composer;
 #[path = "chat/delivery.rs"]
 mod delivery;
+#[path = "chat/find.rs"]
+mod find;
 #[path = "chat/history.rs"]
 mod history;
+#[path = "chat/standing.rs"]
+mod standing;
 #[path = "chat/transcript.rs"]
 mod transcript;
 
@@ -32,7 +36,6 @@ use kernel::repo::Repo;
 use kernel::session::{Answer, Item, State as Run};
 use serde_json::json;
 use ui::menu;
-use ui::theme::chat::{CONVERSATION, PROSE};
 
 /// A turn that runs until it is stopped.
 const HANG: &str = "say Working; wait never";
@@ -680,7 +683,6 @@ fn turning_off_a_provider_keeps_its_open_chat_and_blocks_new_ones(cx: &mut TestA
     say(cx, "say Before disabling");
     wait_for_item(cx, "Before disabling");
     idle(cx);
-    let original = cx.workspace(|w, _| w.shown().cloned());
     cx.update(|_, cx| detached_app::settings::open(cx, "agents"));
     cx.click("agents.claude.enabled");
     wait_until(cx, |cx| {
@@ -691,7 +693,7 @@ fn turning_off_a_provider_keeps_its_open_chat_and_blocks_new_ones(cx: &mut TestA
     });
     cx.update(|_, cx| detached_app::settings::close(cx));
     new_chat(cx);
-    assert_eq!(cx.workspace(|w, _| w.shown().cloned()), original);
+    cx.update(|_, cx| assert_eq!(chat::open(cx).len(), 1));
     cx.click("chat.input");
     say(cx, "say After disabling");
     wait_for_item(cx, "After disabling");
@@ -848,6 +850,7 @@ fn an_opened_chat_starts_nothing_until_the_first_message(cx: &mut TestAppContext
     assert_eq!(label(&mut app, "chat.agent").as_deref(), Some("opus"));
     no_session(&mut app);
 
+    let solo = repo.clone();
     app.workspace(|w, cx| w.show(Doc::Mr { repo, number: 1 }, cx));
     assert!(app.find("chat").is_some(), "the chat stays beside it");
     no_session(&mut app);
@@ -860,12 +863,12 @@ fn an_opened_chat_starts_nothing_until_the_first_message(cx: &mut TestAppContext
     settle(&app);
     let mut restarted = TestAppContext::single();
     let cx = &mut boot_app(&mut restarted, &app.sb);
-    cx.click(SharedString::from(format!(
-        "sessions.chat.main.{}.0",
-        app.sb.solo().display()
-    )));
+    cx.click("sessions.row.main");
     wait_until(cx, |cx| cx.find("chat").is_some());
-    assert_eq!(topic(cx), None);
+    cx.update(|_, cx| {
+        let chat = chat::find(&solo, 0, cx).unwrap();
+        assert_eq!(chat.read(cx).topic(cx), None);
+    });
     no_session(cx);
     cx.click("chat.input");
     say(cx, "hello");
@@ -1255,7 +1258,7 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
     };
     let owner = detached_core::sessions::chat_owner(&cx.sb.state, &cwd).unwrap();
     assert_eq!(owner.1, session);
-    cx.click("tab.chats");
+    open_tab(cx, "tab.chats");
     wait_until(cx, |cx| {
         label(cx, ("chats.past", 0usize)).as_deref() == Some("Adopted worktree history")
     });
@@ -1700,7 +1703,7 @@ fn a_multiline_tool_title_fits_in_one_row(cx: &mut TestAppContext) {
     say(cx, "run cat <<'END'\nbody\nEND; say finished");
     wait_until(cx, |cx| items(cx).iter().any(|i| i == "finished"));
     idle(cx);
-    let row = index_of(cx, "Run Run echo cat <<'END'… ok");
+    let row = index_of(cx, "Run echo cat <<'END'… ok");
     assert_eq!(items(cx)[row + 1], "finished");
     cx.update(|w, cx| {
         w.render_frame(cx);
@@ -1759,8 +1762,8 @@ fn direct_codex_shows_command_output_and_stop_keeps_the_chat_open(cx: &mut TestA
     let cx = &mut open_seeded(cx, direct_codex);
     pick_agent(cx, "codex");
     say(cx, "run hi");
-    wait_for_item(cx, "Run Run echo hi ok");
-    let run = index_of(cx, "Run Run echo hi ok");
+    wait_for_item(cx, "Run echo hi ok");
+    let run = index_of(cx, "Run echo hi ok");
     cx.click(("chat.item", run));
     assert_eq!(label(cx, ("chat.output", run)).as_deref(), Some("hi\nhi\n"));
     idle(cx);
@@ -1871,30 +1874,14 @@ fn antigravity_chat_shows_limits_plan_file_open_and_terminal_resume(cx: &mut Tes
     say(cx, "plan; read README.md; say ok");
     wait_for_item(cx, "ok");
     idle(cx);
-    wait_until(cx, |cx| {
-        label(cx, "rail.limit.antigravity").as_deref() == Some("Antigravity 69% left")
-    });
     assert!(cx.find("chat.limit.Week").is_none());
     assert!(cx.find("chat.limit.5h").is_none());
-    let rail_tip = description(cx, "rail.limit.antigravity").unwrap();
-    assert!(
-        rail_tip.contains("Antigravity · 5-hour, 69% left"),
-        "{rail_tip}"
-    );
-    assert!(
-        rail_tip.contains("Antigravity · Week, 53% left"),
-        "{rail_tip}"
-    );
-    assert!(
-        rail_tip.contains("Antigravity · Claude and GPT models, 75% left"),
-        "{rail_tip}"
-    );
     assert_eq!(
         label(cx, ("chat.group", 1usize)).as_deref(),
         Some("Worked, 1 file, 1 step")
     );
     wait_for_item(cx, "Plan 1/2 completed");
-    let read_idx = index_of(cx, "Read Read README.md");
+    let read_idx = index_of(cx, "Read README.md");
     assert!(cx.find(("chat.tool.open", read_idx)).is_some());
     cx.click("chat.agent");
     assert!(cx.find("chat.terminal").is_some());

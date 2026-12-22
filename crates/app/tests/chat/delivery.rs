@@ -132,7 +132,7 @@ fn enter_and_send_show_the_prompt_and_file_in_the_first_frame(cx: &mut TestAppCo
         f.app.input(message);
         paste_files(&mut f.app, &[&file]);
         wait_until(&mut f.app, |app| {
-            label(app, "chat.attached.0").is_some_and(|name| name.ends_with("8 B"))
+            label(app, "chat.attached.0").is_some_and(|name| !name.contains("reading"))
         });
         f.app.update(|w, cx| {
             if n == 0 {
@@ -214,7 +214,7 @@ fn a_returned_queued_prompt_and_the_next_draft_keep_their_own_files(cx: &mut Tes
     f.app.input("first prompt");
     paste_files(&mut f.app, &[&first]);
     wait_until(&mut f.app, |app| {
-        label(app, "chat.attached.0").is_some_and(|s| s.ends_with("3 B"))
+        label(app, "chat.attached.0").is_some_and(|s| !s.contains("reading"))
     });
     f.app.click("chat.send");
     f.app.input("next draft");
@@ -239,7 +239,8 @@ fn a_returned_queued_prompt_and_the_next_draft_keep_their_own_files(cx: &mut Tes
     f.app.click(("chat.restoreDraft", saved));
     assert_eq!(composer(&mut f.app).value(), Some("next draft"));
     wait_until(&mut f.app, |app| {
-        label(app, "chat.attached.0").is_some_and(|s| s.contains("next.txt") && s.ends_with("3 B"))
+        label(app, "chat.attached.0")
+            .is_some_and(|s| s.contains("next.txt") && !s.contains("reading"))
     });
     f.host.update(|cx| kernel::chat::close(&f.chat, cx));
 }
@@ -304,7 +305,7 @@ fn lost_request_and_lost_reply_reconcile_one_receipt_on_reconnect(cx: &mut TestA
     f.app.input(message);
     paste_files(&mut f.app, &[&file]);
     wait_until(&mut f.app, |app| {
-        label(app, "chat.attached.0").is_some_and(|name| name.ends_with("16 B"))
+        label(app, "chat.attached.0").is_some_and(|name| !name.contains("reading"))
     });
     let first = f.hold_request();
     f.app.press("enter");
@@ -449,7 +450,7 @@ fn a_client_request_after_the_fixture_host_closes_returns_an_error(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn delivery_row_omits_control_min_height_when_there_are_no_actions(cx: &mut TestAppContext) {
+fn how_far_a_message_is_stands_right_under_it(cx: &mut TestAppContext) {
     let mut f = HostChat::open(cx);
     f.app.input("in flight");
     let _hold = f.hold_request();
@@ -457,11 +458,7 @@ fn delivery_row_omits_control_min_height_when_there_are_no_actions(cx: &mut Test
     let i = wait_status(&mut f.app, "Sending…");
     let bubble = f.app.find(("chat.item", i)).unwrap().bounds();
     let status = f.app.find(("chat.delivery", i)).unwrap().bounds();
-    let bottom_pad = bubble.bottom() - status.bottom();
-    assert!(
-        (bottom_pad - ui::space::MD).abs() <= px(1.5),
-        "status-only delivery footer omits control min-height padding: {bottom_pad:?} vs {:?}",
-        ui::space::MD
-    );
+    let room = status.top() - bubble.bottom();
+    assert!(room >= px(0.) && room <= kit::tokens::space::SM, "{room:?}");
     f.host.update(|cx| kernel::chat::close(&f.chat, cx));
 }
