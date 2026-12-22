@@ -37,8 +37,8 @@ use access::{Access, AssemblyChange, OpenOpts, Worker};
 mod asks;
 mod chat_history;
 pub use chat_history::{
-    archive, archive_past, delete, history_policy, owned, past, past_in_workset, past_of, retitle,
-    scoped_past, transcript,
+    archive, archive_past, delete, history_policy, messages, owned, past, past_in_workset, past_of,
+    retitle, scoped_past, transcript,
 };
 pub(crate) use chat_history::{chat_folders, history, listed, read_transcript, wait_closed};
 mod events;

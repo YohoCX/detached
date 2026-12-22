@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use crate::blocking::{self, FRAME};
 use crate::inbox;
 use crate::resource::{self, Policy, Resource};
 
-use super::{Sessions, all, backend_for, history_changed};
+use super::{Item, Sessions, all, backend_for, history_changed};
 
 /// The past sessions in the spec's folder, newest first, each archived as the host's index says.
 pub fn past(spec: Spec, cx: &App) -> Task<Result<Vec<backend::Past>>> {
@@ -169,6 +170,42 @@ pub(crate) fn history(
     let mut history = backend_for(core, provider).archive_past(core, provider, folders);
     apply_index(core, provider, &mut history.chats);
     history
+}
+
+/// A transcript as the messages and tool calls it shows, the chunks of each put together.
+pub fn messages(updates: Vec<Update>) -> Vec<Item> {
+    let mut out: Vec<Item> = vec![];
+    let mut split = false;
+    let mut tools = HashMap::new();
+    for update in updates {
+        match update {
+            Update::Tool(tool) => {
+                if let Some(&i) = tools.get(&tool.id) {
+                    if let Item::Tool(was) = &mut out[i] {
+                        was.update(*tool);
+                    }
+                } else {
+                    tools.insert(tool.id.clone(), out.len());
+                    out.push(Item::Tool(*tool));
+                }
+            }
+            Update::User(text) => match out.last_mut() {
+                Some(Item::User(was)) if !split => was.push_str(&text),
+                _ => out.push(Item::User(text)),
+            },
+            Update::Text(text) => match out.last_mut() {
+                Some(Item::Text(was)) if !split => was.push_str(&text),
+                _ => out.push(Item::Text(text)),
+            },
+            Update::Attached(chips) => out.push(Item::Attached(chips)),
+            _ => {
+                split = true;
+                continue;
+            }
+        }
+        split = matches!(out.last(), Some(Item::Tool(_)));
+    }
+    out
 }
 
 pub(crate) fn read_transcript(

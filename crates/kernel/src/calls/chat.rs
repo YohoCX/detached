@@ -18,6 +18,7 @@ use crate::session::{self, Answer, Item, PromptState, RestoreAction, Submission}
 use crate::waiting::{self, Waiting};
 use crate::workspace::Workspace;
 
+pub use open::EARLIER;
 pub(super) use open::open;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -64,9 +65,20 @@ pub struct ChatRef {
     pub id: String,
 }
 
+/// A past conversation, whether its folder is there or not.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Earlier {
+    pub provider: String,
+    pub repo: String,
+    pub id: String,
+    pub title: String,
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum OpenChat {
     Mission,
+    /// A new mission that knows a past conversation.
+    GoOn(Earlier),
     Worker {
         entry: String,
     },

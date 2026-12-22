@@ -3,7 +3,7 @@ mod sections;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use detached_core::adapters::{PROVIDERS, Provider};
-use detached_core::backend::{Kind, Past, Spec, Update};
+use detached_core::backend::{Kind, Past, Spec};
 use detached_core::git::worktree::Cleanup;
 use detached_core::sessions::{MAIN, MemberState, Plan, Tree, Workset, older_than};
 use gpui_kit::base::TestSupportExt;
@@ -960,12 +960,12 @@ impl Transcript {
         let repo = self.repo.clone();
         let id = self.id.clone();
         let read = if self.scope.id().is_local() {
-            kernel::session::transcript(self.provider, repo, id, messages, cx)
+            kernel::session::transcript(self.provider, repo, id, kernel::session::messages, cx)
         } else {
             let read = self
                 .scope
                 .chat_transcript(cx, self.provider.id.into(), repo, id);
-            cx.spawn(async move |_, _| read.await.map(messages))
+            cx.spawn(async move |_, _| read.await.map(kernel::session::messages))
         };
         kernel::spawn_entity(cx, async move |this, cx| {
             let result = read.await.map_err(|e| e.to_string());
@@ -977,41 +977,6 @@ impl Transcript {
         .detach();
         cx.notify();
     }
-}
-
-fn messages(updates: Vec<Update>) -> Vec<Item> {
-    let mut out: Vec<Item> = vec![];
-    let mut split = false;
-    let mut tools = HashMap::new();
-    for update in updates {
-        match update {
-            Update::Tool(tool) => {
-                if let Some(&i) = tools.get(&tool.id) {
-                    if let Item::Tool(was) = &mut out[i] {
-                        was.update(*tool);
-                    }
-                } else {
-                    tools.insert(tool.id.clone(), out.len());
-                    out.push(Item::Tool(*tool));
-                }
-            }
-            Update::User(text) => match out.last_mut() {
-                Some(Item::User(was)) if !split => was.push_str(&text),
-                _ => out.push(Item::User(text)),
-            },
-            Update::Text(text) => match out.last_mut() {
-                Some(Item::Text(was)) if !split => was.push_str(&text),
-                _ => out.push(Item::Text(text)),
-            },
-            Update::Attached(chips) => out.push(Item::Attached(chips)),
-            _ => {
-                split = true;
-                continue;
-            }
-        }
-        split = matches!(out.last(), Some(Item::Tool(_)));
-    }
-    out
 }
 
 impl Render for Transcript {

@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// What an agent reads of the conversation its mission goes on with, in the mission's own folder.
+pub const EARLIER: &str = "earlier-chat.md";
+
 /// A chat to show: its workset, folder, conversation and first prompt.
 type Place = (
     String,
@@ -10,16 +13,13 @@ type Place = (
     Option<(String, Prompt)>,
 );
 
-pub(in crate::calls) fn open(
-    open: OpenChat,
-    scope: &ScopeId,
-    cx: &mut App,
-) -> Task<Result<Reply>> {
+pub(in crate::calls) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> Task<Result<Reply>> {
     let scope = scope.clone();
     let core = crate::core(cx).clone();
     match open {
         OpenChat::Worker { entry } => return Task::ready(worker(&entry, &scope, cx)),
-        OpenChat::Mission => return mission(scope, cx),
+        OpenChat::Mission => return mission(scope, None, cx),
+        OpenChat::GoOn(earlier) => return mission(scope, Some(earlier), cx),
         _ => {}
     }
     crate::spawn_or(
@@ -71,32 +71,69 @@ fn worker(entry: &str, scope: &ScopeId, cx: &mut App) -> Result<Reply> {
     Ok(opened(&chat, scope, workset, cx))
 }
 
-fn mission(scope: ScopeId, cx: &mut App) -> Task<Result<Reply>> {
+fn mission(scope: ScopeId, earlier: Option<Earlier>, cx: &mut App) -> Task<Result<Reply>> {
     if !chat::can_start(cx) {
         return Task::ready(Err(error("Enable an agent to start a mission")));
     }
     let core = crate::core(cx).clone();
     let done = crate::blocking::run(cx, move || -> Result<_> {
+        let earlier = earlier.map(|e| Ok::<_, Error>((provider(&e.provider)?, e.read(&core)?, e)));
+        let earlier = earlier.transpose()?;
         let workspace = (!scope.workspace.is_empty()).then_some(scope.workspace.as_str());
-        let (workspace, set) = sessions::new_mission(&core, workspace)?;
+        let (workspace, mut set) = sessions::new_mission(&core, workspace)?;
         let repo = scratch(&core, &workspace, &set.id)?;
-        Ok((workspace, set, repo))
+        let mut agent = None;
+        if let Some((provider, text, e)) = earlier {
+            sessions::prepare_chat(&core, &repo)?;
+            std::fs::write(Path::new(&repo).join(EARLIER), text)?;
+            if !e.title.trim().is_empty() {
+                set.name = sessions::name_by_prompt(&core, &workspace, &set.id, &e.title)?;
+            }
+            agent = Some(provider);
+        }
+        Ok((workspace, set, repo, agent))
     });
     crate::spawn_or(
         cx,
         || Err(crate::app_closed()),
         async move |cx| {
-            let (workspace, set, repo) = done.await?;
+            let (workspace, set, repo, agent) = done.await?;
             cx.update(|cx| {
                 let scope = ScopeId::local(workspace);
                 crate::workset::publish(&scope, Some(&set), cx);
                 let chat =
                     chat::local(scope.workspace.clone(), set.id.clone(), repo, 0, vec![], cx);
-                chat.update(cx, Chat::check_trust);
+                chat.update(cx, |chat, cx| {
+                    if let Some(agent) = agent {
+                        chat.set_provider(agent, cx);
+                    }
+                    chat.check_trust(cx);
+                });
                 Ok(opened(&chat, &scope, set.id, cx))
             })
         },
     )
+}
+
+impl Earlier {
+    /// The conversation as Markdown: a new conversation cannot take over another folder's, nor
+    /// another agent's.
+    fn read(&self, core: &AppState) -> Result<String> {
+        let updates =
+            session::read_transcript(core, provider(&self.provider)?, &self.repo, &self.id)?;
+        let mut text = format!("# {}\n\nIt was in {}.\n", self.title, self.repo);
+        for item in session::messages(updates) {
+            text += &match item {
+                Item::User(words) => format!("\n## The person\n\n{words}\n"),
+                Item::Text(words) => format!("\n## The agent\n\n{words}\n"),
+                Item::Tool(tool) => {
+                    format!("\n- {}\n", tool.title.or(tool.kind).unwrap_or_default())
+                }
+                _ => continue,
+            };
+        }
+        Ok(text)
+    }
 }
 
 /// None when the conversation's folder is gone.
@@ -134,7 +171,7 @@ fn find(core: &AppState, ws: &str, open: OpenChat) -> Result<Option<Place>> {
                 .map_or(workset, |(_, id)| id.to_owned());
             Ok(Some((workset, Some(repo), Some((provider, id)), None)))
         }
-        OpenChat::Mission | OpenChat::Worker { .. } => unreachable!(),
+        OpenChat::Mission | OpenChat::GoOn(_) | OpenChat::Worker { .. } => unreachable!(),
     }
 }
 
@@ -228,8 +265,8 @@ fn belongs(
             .iter()
             .find(|w| w.id == scope.workspace)
             .is_some_and(|w| w.folders.iter().any(|folder| Path::new(folder) == place));
-    let scratch = sessions::chat_owner(crate::core(cx), folder)
-        == Some((scope.workspace.as_str(), workset));
+    let scratch =
+        sessions::chat_owner(crate::core(cx), folder) == Some((scope.workspace.as_str(), workset));
     place.is_absolute() && (checkout || scratch)
 }
 
