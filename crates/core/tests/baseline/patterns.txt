@@ -27,7 +27,6 @@ px_literal crates/app/src/council/mod.rs 1
 px_literal crates/app/src/dock/mod.rs 1
 px_literal crates/app/src/dock/panes.rs 10
 px_literal crates/app/src/dock/skin.rs 2
-px_literal crates/app/src/docs.rs 1
 px_literal crates/app/src/files/diff.rs 2
 px_literal crates/app/src/files/goto.rs 2
 px_literal crates/app/src/files/report.rs 1

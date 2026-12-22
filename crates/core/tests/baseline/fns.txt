@@ -21,8 +21,6 @@ crates/app/src/council/task.rs render 262
 crates/app/src/council/timeline.rs chart 218
 crates/app/src/council/timeline.rs layout 139
 crates/app/src/council/timeline.rs render 124
-crates/app/src/docs.rs doc 184
-crates/app/src/docs.rs render 187
 crates/app/src/files/code.rs conflict_bar 140
 crates/app/src/files/settings.rs nesting 135
 crates/app/src/files/tree.rs render 161
