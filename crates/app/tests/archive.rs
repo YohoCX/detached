@@ -301,7 +301,7 @@ fn archive_keeps_legacy_tabs_and_opens_the_transcript_read_only(cx: &mut TestApp
         w.render_frame(cx);
         assert!(w.find("markdown").visible());
     });
-    cx.update(|w, cx| w.within("viewer.md").click(0usize, cx));
+    cx.update(|w, cx| w.within("viewer.md").click(("option", 1usize), cx));
     let source = |cx: &mut VisualTestContext| {
         cx.update(|w, cx| {
             w.render_frame(cx);
