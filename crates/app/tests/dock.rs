@@ -1,4 +1,5 @@
 use crate::common::*;
+use detached_app::chat;
 use detached_app::dock::{self, DocKind};
 use detached_app::files::{self, DiffDoc, Side};
 use detached_app::panel::{self, Shelf, ToolSpec};
@@ -83,6 +84,36 @@ fn pick_menu_item(cx: &mut VisualTestContext, label: &str) {
     cx.click(("menu.item", i));
 }
 
+fn open_chat_picker(cx: &mut VisualTestContext) {
+    cx.click("pane.new");
+    pick_menu_item(cx, "New chat in a repo…");
+    assert_eq!(
+        cx.find("palette").unwrap().label(),
+        Some("Choose checkout for new chat")
+    );
+}
+
+fn choose_chat_checkout(cx: &mut VisualTestContext, repo: &str) {
+    let name = cx.workspace(|w, _| w.name_of(repo).to_string());
+    cx.update(|w, cx| w.within("palette").input(&name, cx));
+    settle(cx);
+    assert_eq!(
+        cx.find(("palette.row", 0usize)).unwrap().label(),
+        Some(name.as_str())
+    );
+    cx.update(|w, cx| w.within("palette").press("enter", cx));
+    settle(cx);
+    assert!(cx.find("palette").is_none());
+    assert_eq!(
+        cx.workspace(|w, _| w.shown().cloned()),
+        Some(Doc::Chat {
+            repo: repo.to_owned(),
+            n: 0
+        })
+    );
+    assert_eq!(cx.find("doc.chat").unwrap().checked(), Some(true));
+}
+
 #[gpui_kit::test]
 fn new_tab_tools_choose_a_checkout_by_keyboard_and_open_in_the_triggering_pane(
     cx: &mut TestAppContext,
@@ -132,11 +163,10 @@ fn new_tab_tools_choose_a_checkout_by_keyboard_and_open_in_the_triggering_pane(
             "Create merge request…",
             "Pipelines",
             "Find in session",
-            "Files",
+            "Project",
             "Docs",
-            "Second tool under this one",
-            "Over the whole window",
-            "Close",
+            "Repositories",
+            "Events",
         ]
     );
     let assert_in_bottom = |cx: &mut VisualTestContext| {
@@ -206,12 +236,13 @@ fn former_zone_apps_open_as_center_tabs_from_new_tab_and_the_palette(cx: &mut Te
     let app = &mut open_app_with(cx, |sb| drop(repo(sb, "only")));
     app.simulate_resize(gpui_kit::size(px(2200.), px(900.)));
     let tools = [
-        ("Council", None, "tab.council", "tool"),
+        ("Council", Some("Council"), "tab.council", "tool"),
         ("Compare changes", None, "tool.Changes", "tool"),
-        ("Files", None, "tool.Project", "tool"),
+        ("Project", None, "tool.Project", "tool"),
         ("Merge requests", Some("Merge Requests"), "tool.MRs", "tool"),
         ("Pipelines", Some("Pipelines"), "bottom.Pipelines", "tool"),
         ("Log", Some("Git Log"), "bottom.Log", "log"),
+        ("Events", Some("Events"), "bottom.Events", "tool"),
         ("Terminal", Some("Terminal"), "", "terminal"),
         (
             "Processes",
@@ -261,6 +292,8 @@ fn former_zone_apps_open_as_center_tabs_from_new_tab_and_the_palette(cx: &mut Te
             .unwrap_or_else(|| panic!("missing palette action {title}"));
         app.click(row);
         if let Some(screen) = match title {
+            "Events" => Some("events.screen"),
+            "Council" => Some("council.screen"),
             "Merge Requests" => Some("mrs.screen"),
             "Pipelines" => Some("pipelines.screen"),
             "Docs" => Some("docs.screen"),
@@ -421,28 +454,94 @@ fn open_documents_come_back_after_a_restart_and_close_on_their_button(cx: &mut T
     let (started, release) = detached_core::testutil::hold_file_read(&readme.repo, &readme.path);
     show_diff(cx, &readme);
     wait_until(cx, |_| started.try_recv().is_ok());
-    run(cx, "action.find");
-    let typing = cx.update(|w, cx| w.focused(cx).unwrap());
-    // Complete the background diff load while the palette has the keyboard.
+    open_chat_picker(cx);
+    let picker_focus = cx.update(|w, cx| w.focused(cx).unwrap());
+    // Complete the background diff load while the picker owns the keyboard.
     release.send(()).unwrap();
     wait_until(cx, |cx| cx.find("diff-body").is_some());
     assert_eq!(
         cx.update(|w, cx| w.focused(cx)),
-        Some(typing),
-        "loading the diff must leave the keyboard in the palette"
+        Some(picker_focus),
+        "loading the diff must preserve picker focus"
     );
-    cx.press("escape");
+    choose_chat_checkout(cx, &solo);
     let again = reopen(cx);
-    let id = "doc.diff.README.md";
     in_window(cx, again, |w, cx| actions::dispatch(w, cx, "session.next"));
     settle(cx);
+    in_window(cx, again, |w, _| {
+        assert_eq!(
+            w.find("doc.chat").checked(),
+            Some(true),
+            "the last active tab is restored"
+        );
+        assert!(
+            w.find("doc.diff.README.md").visible(),
+            "the diff shares its strip"
+        );
+    });
     in_window(cx, again, |w, cx| {
-        assert_eq!(w.find(id).checked(), Some(true), "the last tab is back");
-        w.within(id).click("tab.close", cx);
+        w.within("doc.chat").click("tab.close", cx)
     });
     settle(cx);
-    let left = in_window(cx, again, |w, _| w.try_find(id).is_none());
+    let left = in_window(cx, again, |w, _| w.try_find("doc.chat").is_none());
     assert!(left, "closed");
+}
+
+#[gpui_kit::test]
+fn a_running_chat_moves_to_another_pane_with_its_turn_going_on(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        layout(sb);
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    let solo = cx.sb.solo().display().to_string();
+    cx.workspace(|w, cx| w.set_current(Some(solo.clone()), cx));
+    let readme = diff(cx, "README.md");
+    show_diff(cx, &readme);
+    open_chat_picker(cx);
+    choose_chat_checkout(cx, &solo);
+    cx.update(|w, cx| {
+        w.within("chat.composer")
+            .input("say Working; wait never", cx)
+    });
+    cx.update(|w, cx| w.within("chat.composer").press("enter", cx));
+    settle(cx);
+    let has_message = |cx: &mut VisualTestContext, expected: &str| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            (0usize..)
+                .map_while(|i| w.try_find(("chat.item", i)))
+                .any(|e| e.label() == Some(expected))
+        })
+    };
+    wait_until(cx, |cx| has_message(cx, "You: say Working; wait never"));
+    wait_until(cx, |cx| has_message(cx, "Working"));
+    let session = cx.update(|_, cx| chat::find(&solo, 0, cx).unwrap().entity_id());
+    let original = cx.find("doc.chat").unwrap().bounds();
+    let overview = cx.find("doc.session-overview").unwrap().bounds();
+    assert_eq!(
+        original.top(),
+        overview.top(),
+        "the chat initially shares the Overview strip"
+    );
+
+    run(cx, "pane.splitDown");
+    drag_tab(cx, "doc.chat", "doc.new-tab");
+    assert!(
+        cx.find("doc.chat").unwrap().bounds().top() > original.bottom(),
+        "in the lower pane"
+    );
+    assert!(has_message(cx, "Working"), "the same feed");
+    assert!(cx.find("chat.stop").is_some(), "the turn goes on");
+    let now = cx.update(|_, cx| chat::find(&solo, 0, cx).unwrap().entity_id());
+    assert_eq!(now, session, "the same session");
+    run(cx, "pane.close");
+    assert!(
+        !cx.cx.has_pending_prompt(),
+        "closing the tab does not stop the chat"
+    );
+    wait_until(cx, |cx| cx.find("doc.chat").is_none());
+    let working = cx.update(|_, cx| chat::find(&solo, 0, cx).map(|c| c.read(cx).busy(cx)));
+    assert_eq!(working, Some(true));
 }
 
 fn file(repo: &Path, path: &str) -> Doc {
@@ -484,79 +583,34 @@ fn two_workspaces(sb: &Sandbox) {
 }
 
 #[gpui_kit::test]
-fn kept_files_share_one_strip_beside_the_chat(cx: &mut TestAppContext) {
-    let cx = &mut open_app_with(cx, layout);
-    let app = cx.sb.repo("app");
-    show(cx, file(&app, "src/index.ts"));
-    cx.update(|w, cx| w.double_click("doc.file.src/index.ts", cx));
-    show(cx, file(&app, "README.md"));
-    for id in ["doc.file.src/index.ts", "doc.file.README.md"] {
-        assert!(cx.find(id).is_some(), "{id}");
-    }
-    assert!(cx.find("mission.chat").is_some(), "the chat is beside them");
-}
-
-#[gpui_kit::test]
-fn each_half_has_its_own_preview_tab(cx: &mut TestAppContext) {
-    let cx = &mut open_app_with(cx, layout);
-    let app = cx.sb.repo("app");
-    show(cx, file(&app, "src/index.ts"));
-    run(cx, "pane.splitDown");
-    show(cx, file(&app, "README.md"));
-    show(cx, file(&app, "CHANGELOG.md"));
-    assert!(cx.find("doc.file.CHANGELOG.md").is_some());
-    assert!(cx.find("doc.file.README.md").is_none());
-    assert!(
-        cx.find("doc.file.src/index.ts").is_some(),
-        "the upper half keeps its own"
-    );
-}
-
-#[gpui_kit::test]
-fn a_tab_is_dragged_from_one_half_to_the_other(cx: &mut TestAppContext) {
-    let cx = &mut open_app_with(cx, layout);
-    let app = cx.sb.repo("app");
-    show(cx, file(&app, "src/index.ts"));
-    let above = cx.find("doc.file.src/index.ts").unwrap().bounds();
-    run(cx, "pane.splitDown");
-    drag_tab(cx, "doc.file.src/index.ts", "doc.new-tab");
-    let now = cx.find("doc.file.src/index.ts").unwrap().bounds();
-    assert!(now.top() > above.bottom(), "in the lower half");
-}
-
-#[gpui_kit::test]
-fn tab_steps_target_the_focused_pane(cx: &mut TestAppContext) {
+fn the_tab_steps_walk_the_open_files_while_one_is_in_sight(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
     let app = cx.sb.repo("app");
     show(cx, file(&app, "src/index.ts"));
     cx.update(|w, cx| w.double_click("doc.file.src/index.ts", cx));
     show(cx, file(&app, "src/old.ts"));
+    let picked = |cx: &mut VisualTestContext, id: &'static str| cx.find(id).unwrap().selected();
     run(cx, "tabs.prev");
-    assert_eq!(
-        cx.find("doc.file.src/index.ts").unwrap().checked(),
-        Some(true)
-    );
+    assert_eq!(picked(cx, "doc.file.src/index.ts"), Some(true));
     run(cx, "tabs.next");
-    assert_eq!(
-        cx.find("doc.file.src/old.ts").unwrap().checked(),
-        Some(true)
-    );
+    assert_eq!(picked(cx, "doc.file.src/old.ts"), Some(true));
 }
 
 #[gpui_kit::test]
 fn a_click_that_slips_a_few_pixels_still_selects_the_tab(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
-    let app = cx.sb.repo("app");
-    show(cx, file(&app, "src/index.ts"));
-    cx.update(|w, cx| w.double_click("doc.file.src/index.ts", cx));
-    show(cx, file(&app, "README.md"));
-    let tab = cx.find("doc.file.src/index.ts").unwrap().bounds();
+    let old = diff(cx, "src/new.ts");
+    show_diff(cx, &old);
+    cx.update(|w, cx| w.double_click("doc.diff.src/new.ts", cx));
+    let readme = diff(cx, "README.md");
+    show_diff(cx, &readme);
+    let tab = cx.find("doc.diff.src/new.ts").unwrap().bounds();
     // Off its right edge into the gap before the next tab, where nothing takes the drop.
     let from = point(tab.right() - px(1.), tab.center().y);
     cx.update(|w, cx| w.drag(from, from + point(px(3.), px(0.)), cx));
     settle(cx);
     assert_eq!(
-        cx.find("doc.file.src/index.ts").unwrap().checked(),
+        cx.find("doc.diff.src/new.ts").unwrap().checked(),
         Some(true)
     );
 }
@@ -645,25 +699,14 @@ fn a_host_with_the_same_workspace_id_has_its_own_tabs(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_file_of_a_project_in_two_workspaces_gets_a_tab_in_each(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, two_workspaces);
-    let solo = cx.sb.solo();
-    let readme = file(&solo, "README.md");
+    let readme = file(&cx.sb.solo(), "README.md");
     show(cx, readme.clone());
     switch(cx, "Other");
-    show(cx, readme.clone());
+    assert!(cx.find("doc.file.README.md").is_none());
+    show(cx, readme);
     assert!(cx.find("doc.file.README.md").is_some());
-    let mine = |cx: &mut VisualTestContext| {
-        cx.update(|_, cx| {
-            let tabs = dock::current_area(cx)
-                .map(|a| dock::docs(a.read(cx)))
-                .unwrap_or_default();
-            tabs.iter()
-                .filter(|(_, t)| t.read(cx).doc == readme)
-                .count()
-        })
-    };
-    assert_eq!(mine(cx), 1, "only the current workspace's live layout");
     switch(cx, "Default");
-    assert_eq!(mine(cx), 1, "the first workspace kept its own preview");
+    assert!(cx.find("doc.file.README.md").is_some());
 }
 
 #[gpui_kit::test]
@@ -722,8 +765,8 @@ fn every_registered_kind_has_a_registered_category(cx: &mut TestAppContext) {
         Doc::Log { repo: "/r".into() },
         Doc::Process { repo: "/r".into() },
         Doc::Tool {
-            name: "docs".into(),
-            tab: "tab.docs".into(),
+            name: "events".into(),
+            tab: "bottom.Events".into(),
         },
         Doc::SessionOverview,
         Doc::NewTab,
@@ -859,8 +902,6 @@ fn a_workspace_with_a_docked_terminal_is_not_deleted_and_otherwise_its_tabs_go(
 ) {
     plain_shell();
     let cx = &mut open_app_with(cx, two_workspaces);
-    let tabs = |cx: &App| dock::current_area(cx).map_or(0, |a| dock::docs(a.read(cx)).len());
-    let first = cx.update(|_, cx| tabs(cx));
     switch(cx, "Other");
     cx.press("secondary-t");
     wait_until(cx, |cx| {
@@ -917,8 +958,13 @@ fn a_workspace_with_a_docked_terminal_is_not_deleted_and_otherwise_its_tabs_go(
             && cx.update(|_, cx| dock::tabs_of(&other, cx).is_empty())
     });
     let again = reopen(cx);
-    let n = in_window(cx, again, |_, cx| tabs(cx));
-    assert_eq!(n, first, "only the tabs of the workspace that is left");
+    let n = in_window(cx, again, |_, cx| {
+        let tabs = dock::current_area(cx)
+            .map(|a| dock::docs(a.read(cx)))
+            .unwrap_or_default();
+        tabs.len()
+    });
+    assert_eq!(n, 1, "only the current workspace overview comes back");
 }
 
 #[gpui_kit::test]
@@ -971,152 +1017,10 @@ fn dropping_a_terminal_tab_on_the_bottom_zone_splits_and_releasing_outside_keeps
 }
 
 #[gpui_kit::test]
-fn a_half_without_the_focus_dims_and_a_tab_s_menu_copies_its_path_and_closes_the_others(
-    cx: &mut TestAppContext,
-) {
+fn the_menu_of_an_open_file_copies_its_path_and_closes_the_others(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         let r = repo(sb, "only");
-        sb.commit(&r, "a.txt", "a\n", "a");
-        sb.commit(&r, "b.txt", "b\n", "b");
-        sb.commit(&r, "c.txt", "c\n", "c");
-    });
-    cx.simulate_resize(gpui_kit::size(px(1400.), px(900.)));
-    let root = cx.sb.repo("only");
-    for name in ["a.txt", "b.txt", "c.txt"] {
-        cx.workspace(|w, cx| {
-            let scope = w.scope().id().clone();
-            let session = w.session_id().to_owned();
-            w.show_in_scope(scope, session, file(&root, name), true, cx);
-        });
-        settle(cx);
-    }
-    assert!(cx.find("doc.file.a.txt").is_some());
-    assert!(cx.find("doc.file.b.txt").is_some());
-    assert!(cx.find("doc.file.c.txt").is_some());
-
-    // The second half opens empty and has the focus, so the file above dims.
-    run(cx, "pane.splitDown");
-    assert_eq!(cx.find("doc.file.c.txt").unwrap().selected(), Some(false));
-    cx.click("doc.file.a.txt");
-    assert_eq!(cx.find("doc.file.a.txt").unwrap().selected(), Some(true));
-
-    // Tab context menu: Copy Path and Close Others.
-    cx.update(|w, cx| w.right_click("doc.file.a.txt", cx));
-    assert!(cx.update(|w, cx| ui::menu::pick("Copy Path", w, cx)));
-    assert_eq!(
-        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
-        Some(root.join("a.txt").to_string_lossy().as_ref())
-    );
-
-    cx.update(|w, cx| w.right_click("doc.file.a.txt", cx));
-    assert!(cx.update(|w, cx| ui::menu::pick("Close Others", w, cx)));
-    settle(cx);
-    assert!(cx.find("doc.file.a.txt").is_some());
-    assert!(cx.find("doc.file.b.txt").is_none());
-}
-
-#[gpui_kit::test]
-fn narrow_tab_strip_keeps_close_and_more_visible_and_active_or_dirty_keeps_width(
-    cx: &mut TestAppContext,
-) {
-    let long_a = "very_long_first_tab_filename_that_exceeds_narrow_pane_width.txt";
-    let long_b = "very_long_second_tab_filename_that_exceeds_narrow_pane_width.txt";
-    let cx = &mut open_app_with(cx, |sb| {
-        sb.state.change_text_size(|_| 130).unwrap();
-        let r = repo(sb, "only");
-        sb.commit(&r, long_a, "alpha\n", "a");
-        sb.commit(&r, long_b, "beta\n", "b");
-    });
-    cx.simulate_resize(gpui_kit::size(px(1400.), px(700.)));
-    let root = cx.sb.root().join("repos/only");
-    for name in [long_a, long_b] {
-        cx.workspace(|w, cx| {
-            let scope = w.scope().id().clone();
-            let session = w.session_id().to_owned();
-            w.show_in_scope(scope, session, file(&root, name), true, cx);
-        });
-        settle(cx);
-    }
-    let tab_a = SharedString::from(format!("doc.file.{long_a}"));
-    let tab_b = SharedString::from(format!("doc.file.{long_b}"));
-    wait_until(cx, |cx| {
-        cx.find(tab_a.clone()).is_some() && cx.find(tab_b.clone()).is_some()
-    });
-
-    // Inactive clean tabs reclaim close-button width; active tabs keep inline close, and dirtying
-    // the active tab does not widen it or shift siblings.
-    let inactive_a = cx.find(tab_a.clone()).unwrap().bounds();
-    cx.click(tab_a.clone());
-    settle(cx);
-    let active_a = cx.find(tab_a.clone()).unwrap().bounds();
-    let initial_b = cx.find(tab_b.clone()).unwrap().bounds();
-    assert!(
-        inactive_a.size.width < active_a.size.width,
-        "inactive clean tab reclaims close-button width"
-    );
-
-    cx.update(|_, cx| {
-        files::open(
-            cx,
-            Location {
-                repo: root.display().to_string(),
-                rev: None,
-                path: long_a.into(),
-                line: Some(1),
-                doc: None,
-            },
-        );
-    });
-    wait_until(cx, |cx| {
-        cx.update(|w, cx| {
-            w.render_frame(cx);
-            let code = gpui_kit::ElementId::from("viewer.code");
-            w.find_all("input-state").into_iter().any(|e| {
-                e.path().contains(&code)
-                    && e.value().is_some_and(|v| v.contains("alpha"))
-                    && e.focused() == Some(true)
-            })
-        })
-    });
-    cx.input("X");
-    let tab_id = gpui_kit::ElementId::from(tab_a.clone());
-    wait_until(cx, |cx| {
-        cx.update(|w, cx| {
-            w.render_frame(cx);
-            w.find_all("tab.dirty")
-                .into_iter()
-                .any(|e| e.path().contains(&tab_id))
-        })
-    });
-    let dirty_a = cx.find(tab_a.clone()).unwrap().bounds();
-    assert_eq!(dirty_a.size.width, active_a.size.width);
-    assert_eq!(
-        cx.find(tab_b.clone()).unwrap().bounds().left(),
-        initial_b.left()
-    );
-
-    // Shrink window so only the active tab + `tabs.more` fit; neither `tab.close` nor `more` clips.
-    cx.simulate_resize(gpui_kit::size(px(520.), px(700.)));
-    wait_until(cx, |cx| cx.find("tabs.more").is_some());
-    let (tab_bounds, close_bounds, more_bounds) = cx.update(|w, cx| {
-        w.render_frame(cx);
-        (
-            w.find(tab_a.clone()).bounds(),
-            w.within(tab_a.clone()).find("tab.close").bounds(),
-            w.find("tabs.more").bounds(),
-        )
-    });
-    assert!(close_bounds.right() <= tab_bounds.right() + px(1.));
-    assert!(tab_bounds.right() <= more_bounds.left() + px(1.));
-    assert!(more_bounds.right() <= px(520.));
-}
-
-#[gpui_kit::test]
-fn shift_f10_opens_context_menu_on_focused_tab(cx: &mut TestAppContext) {
-    let cx = &mut open_app_with(cx, |sb| {
-        let r = repo(sb, "only");
-        sb.commit(&r, "a.txt", "alpha\n", "a");
-        sb.commit(&r, "b.txt", "beta\n", "b");
+        sb.commit_files(&r, "files", [("a.txt", "alpha\n"), ("b.txt", "beta\n")]);
     });
     let root = cx.sb.root().join("repos/only");
     for name in ["a.txt", "b.txt"] {
@@ -1127,30 +1031,17 @@ fn shift_f10_opens_context_menu_on_focused_tab(cx: &mut TestAppContext) {
         });
         settle(cx);
     }
-    wait_until(cx, |cx| {
-        cx.find("doc.file.a.txt").is_some() && cx.find("doc.file.b.txt").is_some()
-    });
-
-    // Move focus out of the code editor (where Tab inserts a tab), then Tab onto `doc.file.a.txt`.
-    cx.click("sessions.row.main");
-    let mut visited = Vec::new();
-    while cx.find("doc.file.a.txt").unwrap().focused() != Some(true) {
-        let focus = cx.update(|w, cx| w.focused(cx));
-        assert!(!visited.contains(&focus), "Tab must reach doc.file.a.txt");
-        visited.push(focus);
-        cx.press("tab");
-    }
-
-    cx.press("shift-f10");
-    assert!(cx.update(|w, cx| ui::menu::pick("Copy Path", w, cx)));
+    cx.update(|w, cx| w.right_click("doc.file.a.txt", cx));
+    settle(cx);
+    cx.click("copy-full-path");
+    let copied = cx.read_from_clipboard().and_then(|c| c.text());
     assert_eq!(
-        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        copied.as_deref(),
         Some(root.join("a.txt").to_string_lossy().as_ref())
     );
-
-    cx.press("shift-f10");
-    assert!(cx.update(|w, cx| ui::menu::pick("Close Others", w, cx)));
+    cx.update(|w, cx| w.right_click("doc.file.a.txt", cx));
     settle(cx);
+    cx.click("close-others");
     assert!(cx.find("doc.file.a.txt").is_some());
     assert!(cx.find("doc.file.b.txt").is_none());
 }

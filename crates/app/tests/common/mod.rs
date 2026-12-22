@@ -1084,6 +1084,9 @@ pub fn close_tab(cx: &mut VisualTestContext, id: impl Into<ElementId>) {
         let cross = cross
             .into_iter()
             .find(|c| w.within(id.clone()).try_find(*c).is_some());
+        // The mark of what is not saved is in its place until the pointer comes.
+        w.hover(id.clone(), cx);
+        w.render_frame(cx);
         w.within(id).click(cross.expect("the tab is drawn"), cx);
     });
     settle(cx);

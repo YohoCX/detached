@@ -12,7 +12,7 @@ use detached_core::types::{AccountInput, Provider};
 use detached_forge_fake::{Forge, Seed};
 use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{ElementId, TestAppContext, VisualTestContext, point, px, size};
+use gpui_kit::{ElementId, TestAppContext, VisualTestContext, px, size};
 use kernel::activity::{Activity, Level, Message, Notice};
 use kernel::remote::{LinkState, Remote};
 use kernel::repo::Repo;
@@ -297,13 +297,13 @@ fn a_mission_starts_from_the_menu_of_a_repository_and_from_its_page(cx: &mut Tes
     let lib = path(cx.sb.repo("lib"));
     open_repositories(cx);
     pick_for_repo(cx, &lib, "new-mission");
-    assert!(cx.find("sessions.provision").is_some());
+    assert!(cx.find("today.start").is_some());
     open_repositories(cx);
     let api = path(cx.sb.repo("group/api"));
     let id = row(cx, &api);
     cx.click(id);
     cx.click("repository.mission");
-    assert!(cx.find("sessions.provision").is_some());
+    assert!(cx.find("today.start").is_some());
 }
 
 #[gpui_kit::test]

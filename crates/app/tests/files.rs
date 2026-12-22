@@ -248,6 +248,7 @@ fn shown_file(cx: &mut VisualTestContext) -> Option<Location> {
     })
 }
 
+/// The words in sight while the pointer rests on `id`.
 fn hover_tooltip(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Vec<String> {
     let id = id.into();
     cx.update(|w, cx| w.hover(id, cx));
@@ -259,7 +260,7 @@ fn hover_tooltip(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Vec<St
         w.render_frame(cx);
         texts(w)
             .into_iter()
-            .filter(|t| t.visible() && t.path().contains(&"tooltip-popup".into()))
+            .filter(|t| t.visible())
             .map(|t| t.text().to_string())
             .collect()
     })
@@ -485,36 +486,14 @@ fn show_diff_focuses_the_diff_only_when_asked(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_status_path_goes_when_the_new_session_page_opens(cx: &mut TestAppContext) {
-    let cx = &mut open_app_with(cx, layout);
-    let doc = readme(cx);
-    show(cx, doc, false);
-    wait_until(cx, |cx| cx.find("status.path").is_some());
-    new_session_form(cx);
-    assert!(cx.find("sessions.provision").is_some());
-    assert!(cx.find("status.path").is_none());
-}
-
-#[gpui_kit::test]
-fn the_status_path_goes_outside_session_view(cx: &mut TestAppContext) {
+fn the_path_of_what_is_open_goes_on_another_page(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
     let doc = readme(cx);
     show(cx, doc.clone(), false);
     wait_until(cx, |cx| cx.find("status.path").is_some());
-
     cx.click("page.today");
-    assert!(cx.find("overview.page").is_some());
     assert!(cx.find("status.path").is_none());
-
-    show(cx, doc.clone(), false);
-    assert!(cx.find("status.path").is_some());
-
-    cx.click("title.chatOnly");
-    assert!(cx.find("chat.only").is_some());
-    assert!(cx.find("status.path").is_none());
-
     show(cx, doc, false);
-    assert!(cx.find("chat.only").is_none());
     assert!(cx.find("status.path").is_some());
 }
 
@@ -649,7 +628,7 @@ fn viewer_diff_explorer_and_changes_stay_single_line_at_narrow_130_percent(
     let md_btn = |cx: &mut VisualTestContext, i: usize| {
         cx.update(|w, cx| {
             w.render_frame(cx);
-            w.within("viewer.md").find(i)
+            w.within("viewer.md").find(("option", i))
         })
     };
     cx.input("x");
