@@ -6,6 +6,8 @@ use gpui_kit::{App, Entity, EntityId, Global, Window};
 use kernel::blocking;
 use kernel::chat::{Chat, Returned, State};
 
+use crate::settings::{Tell, tell};
+
 #[derive(Default)]
 struct Composer {
     returned: Option<Prompt>,
@@ -52,7 +54,7 @@ pub(super) fn track(chat: &Entity<Chat>, cx: &mut App) {
         {
             composer.unseen = true;
             cx.defer(crate::shell::popups::waiting_hud::refresh);
-            if !focused {
+            if !focused && tell(cx) == Tell::Done {
                 super::tabs::alert_completion(&chat, failed, cx);
             }
         }

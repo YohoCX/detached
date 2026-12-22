@@ -1,10 +1,13 @@
 //! Settings: they take the whole window, five groups of short pages.
 
 mod agents;
+mod alerts;
 mod api;
+mod appearance;
 mod cli;
 mod env;
 mod host;
+mod host_update;
 mod nav;
 mod project;
 mod remote;
@@ -23,6 +26,7 @@ use gpui_kit::{App, AppContext, Entity, EntityId, EventEmitter, Global, WindowId
 use kernel::calls::Scope;
 use kernel::workspace::Workspace;
 
+pub use alerts::{Tell, tell};
 pub use api::*;
 
 use crate::actions::Registration;
@@ -126,8 +130,9 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         "appearance",
         "Appearance",
         Group::General,
-        crate::appearance::page,
+        appearance::page,
     );
+    register_page(cx, "alerts", "Alerts", Group::General, alerts::page);
     register_page(cx, "keymap", "Keys", Group::General, keymap::page);
     register_page(cx, "updates", "Updates", Group::General, updates::page);
     register_page(
@@ -138,7 +143,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         agents::page,
     );
     register_page(cx, "remote", "Network", Group::Connections, remote::page);
-    register_page(cx, "cli", "Command line", Group::General, cli::page);
     register_page(cx, "env", "Environments", Group::Connections, env::page);
     register_page(
         cx,

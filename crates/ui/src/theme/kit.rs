@@ -5,7 +5,7 @@ use kit::theme::Colors;
 
 use super::{Theme, mono, sans, text};
 
-pub(super) fn colors(t: &Theme) -> Colors {
+pub fn colors(t: &Theme) -> Colors {
     Colors {
         bg: t.ground,
         pane: t.panel,

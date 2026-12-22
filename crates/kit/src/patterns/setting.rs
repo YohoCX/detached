@@ -18,7 +18,7 @@ pub struct Setting {
     id: ElementId,
     name: SharedString,
     lead: Option<AnyElement>,
-    about: Option<SharedString>,
+    about: Option<(ElementId, SharedString)>,
     tone: Tone,
     controls: Vec<AnyElement>,
     under: Vec<AnyElement>,
@@ -43,8 +43,13 @@ impl Setting {
         self
     }
 
-    pub fn about(mut self, line: impl Into<SharedString>) -> Self {
-        self.about = Some(line.into());
+    pub fn about(self, line: impl Into<SharedString>) -> Self {
+        self.says("about", line)
+    }
+
+    /// The line about it is news, found by an `id` of its own.
+    pub fn says(mut self, id: impl Into<ElementId>, line: impl Into<SharedString>) -> Self {
+        self.about = Some((id.into(), line.into()));
         self
     }
 
@@ -72,7 +77,7 @@ impl RenderOnce for Setting {
             .flex_1()
             .gap(space::XS / 2.)
             .child(small(self.name.clone()))
-            .children((self.about.clone()).map(|a| small(a).tone(self.tone).wraps()));
+            .children(self.about.map(|(id, line)| said(id, line, self.tone)));
         let line = row()
             .min_h(height::bar())
             .gap(space::MD)
@@ -89,6 +94,22 @@ impl RenderOnce for Setting {
             .child(line)
             .children(self.under)
     }
+}
+
+/// A small line that says how something went, read out as it changes.
+pub fn said(id: impl Into<ElementId>, line: impl Into<SharedString>, tone: Tone) -> Observed {
+    let line = line.into();
+    div()
+        .id(id)
+        .test_support()
+        .role(if tone == Tone::Bad {
+            Role::Alert
+        } else {
+            Role::Status
+        })
+        .aria_label(line.clone())
+        .min_w_0()
+        .child(small(line).tone(tone).wraps())
 }
 
 /// A page of settings: its name with what can be done at the right, over its groups. It does not

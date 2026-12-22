@@ -34,10 +34,8 @@ const PAGES: &[(&str, &[&str])] = &[
         "keymap",
         &["Shortcuts", "Leader key", "Double Shift", "Terminal keys"],
     ),
-    ("files", &["Hidden files", "File nesting rules"]),
-    ("updates", &["Version", "Host updates"]),
-    ("cli", &["Install to PATH"]),
-    ("help", &["Guided tours"]),
+    ("files", &["Hidden files"]),
+    ("updates", &["Version", "Command line", "Tour"]),
     ("agents", &["Log in", "Council", "Adapters", "Keep awake"]),
     (
         "chat",

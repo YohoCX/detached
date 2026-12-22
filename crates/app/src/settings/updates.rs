@@ -1,26 +1,26 @@
-//! The Updates page: the running version, what the updater is doing, and its buttons.
+//! Updates: the running version and what the updater does, the command line, the tour.
 
-use detached_core::error::Error;
 use detached_core::update::{Install, RELEASES};
-use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render,
-    Styled, Subscription, Window, div, prelude::FluentBuilder,
+    AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Subscription,
+    Window, prelude::FluentBuilder,
 };
-use kernel::calls::{HostUpdateTarget, Machine, Scope, WriteOutcome};
-use kernel::update::{self, HostAction, HostStatus, State, Update};
+use kernel::update::{self, State, Update};
 use kernel::workspace::Workspace;
+use kit::Tone;
+use kit::controls::{Button, button};
+use kit::patterns::{Setting, banner, setting, settings, settings_page};
 
-use crate::{dock, terminal};
-use ui::key_hints::HintClick;
-use ui::page::{button, card, item, labeled, layout, primary};
-use ui::{self, space, text, theme};
+use super::cli::{Cli, cli};
+use super::host_update::{HostUpdates, host_updates};
+use crate::{actions, dock, terminal};
 
-pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
+pub(super) fn page(_: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
         let mut page = Updates {
             warning: None,
             host: None,
+            cli: cli(cx),
             _update: cx.observe(&Update::global(cx), |_, _, cx| cx.notify()),
             _workspace: Workspace::observe(cx, Updates::follow),
         };
@@ -39,8 +39,10 @@ fn restart(w: &mut Window, cx: &mut App) {
 }
 
 struct Updates {
+    /// What a restart would end, once it was asked for.
     warning: Option<Vec<String>>,
     host: Option<Entity<HostUpdates>>,
+    cli: Entity<Cli>,
     _update: Subscription,
     _workspace: Subscription,
 }
@@ -51,13 +53,83 @@ impl Updates {
         if self
             .host
             .as_ref()
-            .is_some_and(|host| host.read(cx).scope.id() == scope.id())
+            .is_some_and(|host| host.read(cx).scope().id() == scope.id())
         {
             return;
         }
         self.host =
-            (!scope.id().is_local() || update::serving_host(cx)).then(|| host_controls(scope, cx));
+            (!scope.id().is_local() || update::serving_host(cx)).then(|| host_updates(scope, cx));
         cx.notify();
+    }
+
+    fn version(&self, cx: &Context<Self>) -> Setting {
+        let u = Update::global(cx).read(cx);
+        let (deb, state) = (u.install == Some(Install::Deb), &u.state);
+        let failed = matches!(state, State::Failed(_));
+        let offered = u.release.is_some() && (failed || *state == State::Offered);
+        let act = |id, label, f: fn(&mut Update, &mut Context<Update>)| {
+            button(id, label).on_click(move |_, _, cx| Update::global(cx).update(cx, f))
+        };
+        let ask = |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
+            let live = [dock::running(cx), terminal::live(cx)].concat();
+            match live.is_empty() {
+                true => restart(w, cx),
+                false => this.warning = Some(live),
+            }
+            cx.notify();
+        };
+        let mut acts: Vec<Button> = vec![];
+        if offered && !deb {
+            acts.push(act("settings.update.download", "Download", Update::download).main());
+        }
+        if matches!(state, State::Downloading { .. }) {
+            acts.push(act("settings.update.cancel", "Cancel", |u, _| u.cancel()));
+        }
+        if *state == State::Ready {
+            acts.push(
+                button("settings.update.restart", "Restart now")
+                    .main()
+                    .disabled(self.warning.is_some())
+                    .on_click(cx.listener(move |this, _, w, cx| ask(this, w, cx))),
+            );
+        }
+        if deb {
+            acts.push(
+                button("settings.update.releases", "Open releases page")
+                    .on_click(|_, _, cx| crate::util::open_link(RELEASES, cx)),
+            );
+        }
+        if u.install.is_some() {
+            acts.push(
+                act("settings.update.check", "Check now", Update::check).disabled(!u.can_check()),
+            );
+        }
+        let name = format!("Detached {}", u.feed.version);
+        let row = setting("settings.update.version", name)
+            .says("settings.update.state", status(u))
+            .when(failed, |r| r.tone(Tone::Bad));
+        acts.into_iter().fold(row, Setting::control)
+    }
+
+    fn warning(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let ready = Update::global(cx).read(cx).state == State::Ready;
+        let live = self.warning.as_ref().filter(|_| ready)?;
+        let text = format!("Restarting ends {}.", live.join(", "));
+        let answer = |id: &'static str, label: &'static str, go: bool| {
+            button(id, label).on_click(cx.listener(move |this, _, w, cx| {
+                this.warning = None;
+                if go {
+                    restart(w, cx);
+                }
+                cx.notify();
+            }))
+        };
+        Some(
+            banner("settings.update.warning", text)
+                .tone(Tone::Waits)
+                .button(answer("settings.update.keep", "Not now", false).quiet())
+                .button(answer("settings.update.anyway", "Restart anyway", true)),
+        )
     }
 }
 
@@ -87,355 +159,28 @@ fn status(u: &Update) -> String {
 
 impl Render for Updates {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
-        let update = Update::global(cx);
-        let u = update.read(cx);
-        let version = format!("Detached {}", u.feed.version);
-        let (deb, state) = (u.install == Some(Install::Deb), &u.state);
-        let offered = u.release.is_some() && matches!(state, State::Offered | State::Failed(_));
-        let check = u.can_check();
-        let failed = matches!(state, State::Failed(_));
-        let act = move |f: fn(&mut Update, &mut Context<Update>)| {
-            move |_: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
-                Update::global(cx).update(cx, f)
-            }
+        let run = |id, label, action| {
+            button(id, label).on_click(move |_, window, cx| actions::dispatch(window, cx, action))
         };
-        let label = div()
-            .flex()
-            .flex_col()
-            .gap(space::XXS)
-            .child(labeled("settings.update.version", version).font_weight(FontWeight::MEDIUM))
-            .child(
-                labeled("settings.update.state", status(u))
-                    .text_size(text::small())
-                    .text_color(if failed { t.error } else { t.muted }),
-            );
-        let main = item(label, None, cx)
-            .when(offered && !deb, |r| {
-                r.child(primary(
-                    "settings.update.download",
-                    "Download",
-                    true,
-                    cx,
-                    act(Update::download),
-                ))
-            })
-            .when(matches!(state, State::Downloading { .. }), |r| {
-                r.child(button(
-                    "settings.update.cancel",
-                    "Cancel",
-                    true,
-                    cx,
-                    act(|u, _| u.cancel()),
-                ))
-            })
-            .when(*state == State::Ready, |r| {
-                r.child(primary(
-                    "settings.update.restart",
-                    "Restart now",
-                    self.warning.is_none(),
-                    cx,
-                    |this, w, cx| {
-                        let live = [dock::running(cx), terminal::live(cx)].concat();
-                        match live.is_empty() {
-                            true => restart(w, cx),
-                            false => this.warning = Some(live),
-                        }
-                        cx.notify();
-                    },
-                ))
-            })
-            .when(deb, |r| {
-                r.child(button(
-                    "settings.update.releases",
-                    "Open releases page",
-                    true,
-                    cx,
-                    |_, _, cx| crate::util::open_link(RELEASES, cx),
-                ))
-            })
-            .when(u.install.is_some(), |r| {
-                r.child(button(
-                    "settings.update.check",
-                    "Check now",
-                    check,
-                    cx,
-                    act(Update::check),
-                ))
-            });
-        let warning = self
-            .warning
-            .as_ref()
-            .filter(|_| *state == State::Ready)
-            .map(|live| {
-                let text = format!("Restarting ends {}.", live.join(", "));
-                let keep = |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
-                    this.warning = None;
-                    cx.notify();
-                };
-                item(
-                    labeled("settings.update.warning", text).text_color(t.warning),
-                    None,
-                    cx,
-                )
-                .child(button("settings.update.keep", "Not now", true, cx, keep))
-                .child(button(
-                    "settings.update.anyway",
-                    "Restart anyway",
-                    true,
-                    cx,
-                    move |this, w, cx| {
-                        keep(this, w, cx);
-                        restart(w, cx);
-                    },
-                ))
-            });
-        let rows = std::iter::once(main).chain(warning);
-        let about = "New versions come from Detached's signed release feed.";
-        let local_service = update::serving_host(cx) && Workspace::get(cx).scope().id().is_local();
-        layout("settings.updates", "Updates", about, None, cx)
-            .when(!local_service, |page| {
-                page.child(card(
-                    self.host.as_ref().map(|_| "This computer"),
-                    None,
-                    rows,
-                    cx,
-                ))
+        let tour = setting("settings.tour", "Tour")
+            .about("A walk through the app, or what is new in this version")
+            .control(run(
+                "tour.settings.whatsNew",
+                "What is new",
+                "tour.whatsNew",
+            ))
+            .control(run(
+                "tour.settings.welcome",
+                "Show the tour",
+                "tour.welcome",
+            ));
+        let service = update::serving_host(cx) && Workspace::get(cx).scope().id().is_local();
+        settings_page("settings.updates", "Updates", [])
+            .when(!service, |page| {
+                let version = settings().child(self.version(cx));
+                page.child(version.children(self.warning(cx)))
             })
             .children(self.host.clone())
-    }
-}
-
-pub(super) fn host_controls(scope: Scope, cx: &mut App) -> Entity<HostUpdates> {
-    cx.new(|cx| {
-        let mut host = HostUpdates {
-            scope,
-            status: None,
-            message: None,
-            busy: false,
-        };
-        host.check(cx);
-        host
-    })
-}
-
-pub(super) struct HostUpdates {
-    scope: Scope,
-    status: Option<(HostUpdateTarget, HostStatus)>,
-    message: Option<(String, bool)>,
-    busy: bool,
-}
-
-impl HostUpdates {
-    fn check(&mut self, cx: &mut Context<Self>) {
-        self.status = None;
-        self.message = None;
-        self.busy = true;
-        let checked = self.scope.check_host_update(cx);
-        kernel::spawn_entity(cx, async move |this, cx| {
-            let result = checked.await;
-            this.update(cx, |host, cx| {
-                host.busy = false;
-                match result {
-                    Ok(status) => host.status = Some(status),
-                    Err(error) => host.message = Some((error.to_string(), true)),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-        cx.notify();
-    }
-
-    fn ask(&self, action: HostAction, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((target, _)) = &self.status else {
-            return;
-        };
-        let (title, label) = match &action {
-            HostAction::Install { version } => (
-                format!("Update host to Detached {version}?"),
-                "Update and restart host",
-            ),
-            HostAction::Restart => ("Restart host?".into(), "Restart host"),
-        };
-        let target = target.clone();
-        let host = cx.weak_entity();
-        let local = self.scope.id().is_local();
-        let client_update = !local && matches!(&action, HostAction::Install { .. });
-        let reason = if local {
-            "Restarting closes this window and ends active turns and host terminal sessions."
-        } else {
-            "Restarting disconnects this client until the host returns. Active turns and host \
-             terminal sessions end."
-        };
-        let (footer_target, footer_action, footer_host) =
-            (target.clone(), action.clone(), host.clone());
-        let layer = ui::Layer::new(
-            "settings.hostUpdate.confirm",
-            title,
-            ui::overlay::Kind::sheet(ui::overlay::size::SHEET),
-            move |_, _| {
-                div()
-                    .p(space::LG)
-                    .flex()
-                    .flex_col()
-                    .gap(space::LG)
-                    .child(reason)
-                    .when(client_update, |sheet| {
-                        sheet.child("This client will need a matching version to reconnect.")
-                    })
-                    .into_any_element()
-            },
-        )
-        .footer(move |_, cx| {
-            let (target, action, host) = (
-                footer_target.clone(),
-                footer_action.clone(),
-                footer_host.clone(),
-            );
-            div()
-                .px(space::LG)
-                .py(space::MD)
-                .flex()
-                .flex_wrap()
-                .justify_end()
-                .gap(space::SM)
-                .child(
-                    ui::button("settings.hostUpdate.cancel", "Cancel", cx)
-                        .test_support()
-                        .on_hint_click(|_, w, cx| crate::shell::close_overlay(w, cx)),
-                )
-                .child(
-                    ui::primary_button("settings.hostUpdate.accept", label, cx)
-                        .test_support()
-                        .on_hint_click(move |_, w, cx| {
-                            crate::shell::close_overlay(w, cx);
-                            host.update(cx, |host, cx| {
-                                host.run(&target, action.clone(), cx);
-                            })
-                            .ok();
-                        }),
-                )
-                .into_any_element()
-        })
-        .primary(move |w, cx| {
-            crate::shell::close_overlay(w, cx);
-            host.update(cx, |host, cx| {
-                host.run(&target, action.clone(), cx);
-            })
-            .ok();
-        });
-        crate::shell::open_overlay(layer, window, cx);
-    }
-
-    fn run(&mut self, target: &HostUpdateTarget, action: HostAction, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        self.busy = true;
-        let message = match action {
-            HostAction::Install { .. } => "Updating host…",
-            HostAction::Restart => "Restarting host…",
-        };
-        self.message = Some((message.into(), false));
-        let done = target.confirm(cx, action);
-        kernel::spawn_entity(cx, async move |this, cx| {
-            let result = done.await;
-            this.update(cx, |host, cx| {
-                host.busy = false;
-                host.message = Some(match result {
-                    WriteOutcome::Confirmed(()) => {
-                        host.status = None;
-                        ("Host restart requested".into(), false)
-                    }
-                    WriteOutcome::Refused(Error::Cancelled) => {
-                        ("Host action cancelled".into(), false)
-                    }
-                    WriteOutcome::Refused(error) => (error.to_string(), true),
-                    WriteOutcome::Unknown => {
-                        host.status = None;
-                        (
-                            "The host disconnected before confirming the outcome. Check again after \
-                             reconnecting."
-                                .into(),
-                            true,
-                        )
-                    }
-                });
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-        cx.notify();
-    }
-}
-
-impl Render for HostUpdates {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
-        let title = match &self.scope.id().machine {
-            Machine::Local => "Host updates".to_string(),
-            Machine::Host(host) => format!("Host updates · {host}"),
-        };
-        let status = self.status.as_ref().map(|(_, s)| s);
-        let version = status.map(|s| format!("Detached {}", s.version));
-        let offer = status.and_then(|s| s.offer.as_ref().ok()?.as_ref());
-        let message = self
-            .message
-            .clone()
-            .or_else(|| match status.map(|s| &s.offer) {
-                Some(Ok(Some(v))) => Some((format!("Detached {v} is available"), false)),
-                Some(Ok(None)) => Some(("No update available".into(), false)),
-                Some(Err(error)) => Some((error.clone(), true)),
-                _ if self.busy => Some(("Checking for updates…".into(), false)),
-                _ => None,
-            });
-        let label = div()
-            .flex()
-            .flex_col()
-            .gap(space::XXS)
-            .children(version.map(|v| labeled("settings.hostUpdate.version", v)))
-            .children(message.map(|(message, error)| {
-                labeled("settings.hostUpdate.state", message)
-                    .text_size(text::small())
-                    .text_color(if error { t.error } else { t.muted })
-            }));
-        let row = item(label, None, cx)
-            .when_some(offer.cloned(), |r, version| {
-                r.child(primary(
-                    "settings.hostUpdate.install",
-                    "Update host…",
-                    !self.busy,
-                    cx,
-                    move |this, w, cx| {
-                        this.ask(
-                            HostAction::Install {
-                                version: version.clone(),
-                            },
-                            w,
-                            cx,
-                        );
-                    },
-                ))
-            })
-            .when(status.is_some(), |r| {
-                r.child(button(
-                    "settings.hostUpdate.restart",
-                    "Restart host…",
-                    !self.busy,
-                    cx,
-                    |this, w, cx| this.ask(HostAction::Restart, w, cx),
-                ))
-            })
-            .child(button(
-                "settings.hostUpdate.check",
-                "Check now",
-                !self.busy,
-                cx,
-                |this, _, cx| this.check(cx),
-            ));
-        card(Some(&title), None, [row], cx)
+            .child(settings().child(self.cli.clone()).child(tour))
     }
 }

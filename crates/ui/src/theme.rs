@@ -3,7 +3,7 @@
 
 mod bundled;
 mod ground;
-mod kit;
+pub mod kit;
 mod layout;
 mod metrics;
 mod parse;

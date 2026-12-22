@@ -104,7 +104,7 @@ fn the_mode_forces_light_or_dark_and_system_follows_the_window(cx: &mut TestAppC
     cx.update(|_, cx| settings::open(cx, "appearance"));
     settle(cx);
     for (option, mode) in [(2usize, Some(true)), (1, Some(false)), (0, None)] {
-        cx.update(|w, cx| w.within("settings.mode").click(option, cx));
+        cx.update(|w, cx| w.within("settings.mode").click(("option", option), cx));
         settle(cx);
         // What the shell runs when the window's appearance changes.
         cx.update(theme::sync);
@@ -248,7 +248,9 @@ fn scaled_layout_tokens_and_settings_controls_hold_at_130_percent(cx: &mut TestA
     settle(cx);
     let page = cx.find("settings.appearance").unwrap().bounds();
     let opts = |cx: &mut VisualTestContext| {
-        cx.update(|w, _| [0usize, 1, 2].map(|i| w.within("settings.mode").find(i).bounds()))
+        cx.update(|w, _| {
+            [0usize, 1, 2].map(|i| w.within("settings.mode").find(("option", i)).bounds())
+        })
     };
     let [opt0, opt1, opt2] = opts(cx);
     assert_eq!(
@@ -269,7 +271,7 @@ fn scaled_layout_tokens_and_settings_controls_hold_at_130_percent(cx: &mut TestA
         opt2.right() <= page.right() + px(1.),
         "segmented options fit inside settings page at 130%: {opt2:?} vs {page:?}"
     );
-    cx.update(|w, cx| w.within("settings.mode").click(2usize, cx));
+    cx.update(|w, cx| w.within("settings.mode").click(("option", 2usize), cx));
     settle(cx);
     let [after0, _, after2] = opts(cx);
     assert_eq!(

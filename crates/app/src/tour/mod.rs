@@ -1,7 +1,6 @@
 //! Guided tour and What's new guides over the real UI.
 
 mod overlay;
-mod page;
 
 use gpui_kit::{App, Global, Window};
 use kernel::ui_state;
@@ -91,7 +90,6 @@ pub fn guides(cx: &App) -> Vec<Guide> {
 pub fn register(cx: &mut App) -> Vec<Registration> {
     overlay::init(cx);
     shell::overlay(cx, overlay::layer);
-    settings::register_page(cx, "help", "Help", settings::Group::General, page::page);
     vec![
         actions::register(
             cx,

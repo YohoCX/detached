@@ -6,14 +6,14 @@ use gpui_kit::{
 };
 use kernel::calls::ScopeId;
 use kernel::remote::Remote;
-use kernel::{ui_state, waiting::Waiting};
+use kernel::waiting::Waiting;
 
 use super::ask_sheet::{self, AskSheet};
+use crate::settings::{Tell, tell};
 use crate::shell::main_window;
 use crate::{owner, waiting};
 use ui::{overlay::size as popup, space};
 
-const ENABLED: &str = "waiting.desktopAlerts";
 const NOTIFICATION: &str = "needs-you";
 
 #[derive(Default)]
@@ -27,15 +27,6 @@ struct Desktop {
 }
 
 impl Global for Desktop {}
-
-pub(crate) fn enabled(cx: &App) -> bool {
-    ui_state::get(ENABLED, cx).unwrap_or(true)
-}
-
-pub(crate) fn set_enabled(on: bool, cx: &mut App) {
-    ui_state::set(ENABLED, on, cx);
-    cx.defer(refresh);
-}
 
 pub(crate) fn start(cx: &mut App) {
     cx.set_global(Desktop::default());
@@ -88,7 +79,7 @@ pub(crate) fn refresh(cx: &mut App) {
     let keys: HashSet<_> = entries.iter().map(|(key, _)| key.clone()).collect();
     let count = entries.len();
     update_badge(count, cx);
-    let enabled = enabled(cx);
+    let enabled = tell(cx) != Tell::Never;
     let snapshots: HashMap<_, _> = Remote::all(cx)
         .into_iter()
         .map(|remote| {

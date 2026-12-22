@@ -333,6 +333,14 @@ pub mod window {
     }
 }
 
+/// A theme as a small picture.
+pub mod theme_tile {
+    use gpui_kit::{Pixels, px};
+
+    pub const HIGH: Pixels = px(72.);
+    pub const RAIL: Pixels = px(40.);
+}
+
 pub mod sheet {
     use gpui_kit::{Pixels, px};
 

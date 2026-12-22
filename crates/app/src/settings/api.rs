@@ -2,7 +2,10 @@
 
 use std::rc::Rc;
 
-use gpui_kit::{AnyView, App, AppContext, Context, EntityId, Global, Subscription, Window};
+use detached_core::state::AppState;
+use gpui_kit::{
+    AnyView, App, AppContext, Context, EntityId, Global, Subscription, Task, Window,
+};
 use kernel::workspace::Workspace;
 
 use super::{Close, GlobalOpener, GlobalPinnedRepo, Open, OpenTarget, Page, Pages, RepoTarget};
@@ -86,6 +89,25 @@ pub(crate) fn page_view(id: &str, window: &mut Window, cx: &mut App) -> AnyView 
     }
 }
 
+/// Writes through core; a failure is a notice.
+pub(crate) fn save(
+    cx: &mut App,
+    write: impl FnOnce(&AppState) -> detached_core::error::Result<()> + Send + 'static,
+) {
+    let core = kernel::core(cx).clone();
+    let saved = kernel::blocking::run(cx, move || write(&core));
+    notice_failure(saved, cx);
+}
+
+pub(crate) fn notice_failure(done: Task<detached_core::error::Result<()>>, cx: &mut App) {
+    kernel::spawn(cx, async move |cx| {
+        if let Err(e) = done.await {
+            cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
+        }
+    })
+    .detach();
+}
+
 type Why = fn(&App) -> Option<&'static str>;
 
 #[derive(Default)]
@@ -103,12 +125,20 @@ pub(super) fn waits(cx: &App, id: &str) -> Option<&'static str> {
     (marks.iter().filter(|(page, _)| *page == id)).find_map(|(_, why)| why(cx))
 }
 
+/// Where the page that had this `id` in 0.10 is now.
+fn moved(id: &'static str) -> &'static str {
+    match id {
+        "cli" | "help" => "updates",
+        id => id,
+    }
+}
+
 /// Opens Settings at page `id`, or shows that page when it is open.
 pub fn open(cx: &mut App, id: &'static str) {
     let window = crate::window::main_window(cx).map(|w| w.window_id());
     if let Some(o) = cx.try_global::<GlobalOpener>() {
         o.0.clone()
-            .update(cx, |_, cx| cx.emit(Open(id, window, None)));
+            .update(cx, |_, cx| cx.emit(Open(moved(id), window, None)));
     }
 }
 

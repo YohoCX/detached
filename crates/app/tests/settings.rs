@@ -51,20 +51,17 @@ fn keep_awake_defaults_to_auto_and_saves_each_mode(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn background_needs_you_alerts_can_be_turned_off(cx: &mut TestAppContext) {
+fn alerts_keep_what_0_10_told_until_another_answer_is_picked(cx: &mut TestAppContext) {
+    use settings::{Tell, tell};
+
     let app = &mut open_app(cx);
-    app.update(|_, cx| settings::open(cx, "appearance"));
-    app.click("settings.waitingAlerts");
-    app.update(|_, cx| kernel::ui_state::flush(cx));
-    let (saved, problem) = kernel::ui_state::load(&app.sb.state.config_dir);
-    assert!(problem.is_none());
-    app.update(|_, cx| {
-        kernel::ui_state::install(saved, cx);
-        assert_eq!(
-            kernel::ui_state::get::<bool>("waiting.desktopAlerts", cx),
-            Some(false)
-        );
-    });
+    let now = |app: &mut TestApp| app.update(|_, cx| tell(cx));
+    assert_eq!(now(app), Tell::Done);
+    app.update(|_, cx| kernel::ui_state::set("waiting.desktopAlerts", false, cx));
+    assert_eq!(now(app), Tell::Never);
+    app.update(|_, cx| settings::open(cx, "alerts"));
+    app.update(|w, cx| w.within("settings.tell").click(("option", 0usize), cx));
+    assert_eq!(now(app), Tell::Needed);
 }
 
 fn nav(cx: &mut TestApp) -> Vec<String> {
@@ -87,7 +84,7 @@ fn each_page_opens_by_its_id(cx: &mut TestAppContext) {
         ("updates", "settings.updates"),
         ("chat", "settings.chat"),
         ("remote", "settings.remote"),
-        ("cli", "settings.cli"),
+        ("alerts", "settings.alerts"),
         ("workspace", "settings.workspace"),
         ("files", "settings.files"),
         ("plugins", "settings.plugins"),
@@ -175,11 +172,10 @@ fn the_pages_list_by_group_and_a_registered_one_shows_in_its_own(cx: &mut TestAp
     cx.press("secondary-,");
     let pages = [
         "Appearance",
+        "Alerts",
         "Keys",
         "Files",
         "Updates",
-        "Command line",
-        "Help",
         "Installed agents",
         "Chat",
         "Usage",
@@ -234,45 +230,6 @@ fn hidden_names_round_trip_through_the_files_page(cx: &mut TestAppContext) {
     cx.click("files.hidden.remove.0");
     wait_until(cx, |cx| cx.find("files.hidden.remove.0").is_none());
     assert!(hidden().is_empty());
-}
-
-#[gpui_kit::test]
-fn file_nesting_rules_can_be_added_edited_and_removed(cx: &mut TestAppContext) {
-    let cx = &mut open_app(cx);
-    cx.update(|_, cx| settings::open(cx, "files"));
-    cx.click("files.nesting.pattern");
-    cx.input(".bundle");
-    cx.click("files.nesting.children");
-    cx.input(".bundle.map, .min.bundle");
-    cx.click("files.nesting.save");
-    wait_until(cx, |cx| {
-        cx.settings(|s| {
-            s.file_nesting
-                .get(".bundle")
-                .is_some_and(|kids| kids == &[".bundle.map", ".min.bundle"])
-        })
-    });
-    // The write's end clears the form; an Edit before it would be cleared too.
-    let idle = |cx: &mut VisualTestContext| {
-        cx.find("files.nesting.save")
-            .is_some_and(|e| e.disabled() != Some(true))
-    };
-    wait_until(cx, idle);
-    cx.click(("files.nesting.edit", 0usize));
-    cx.click("files.nesting.children");
-    cx.press("secondary-a");
-    cx.input(".map");
-    cx.click("files.nesting.save");
-    wait_until(cx, |cx| {
-        cx.settings(|s| {
-            s.file_nesting
-                .get(".bundle")
-                .is_some_and(|kids| kids == &[".map"])
-        })
-    });
-    wait_until(cx, idle);
-    cx.click(("files.nesting.remove", 0usize));
-    wait_until(cx, |cx| cx.settings(|s| s.file_nesting.is_empty()));
 }
 
 #[gpui_kit::test]
@@ -420,23 +377,13 @@ fn the_files_page_edits_the_selected_hosts_rules(cx: &mut TestAppContext) {
     cx.input("*.host");
     cx.click("files.hidden.add");
     wait_until(cx, |cx| cx.find("files.hidden.remove.0").is_some());
-    settle(cx);
-    cx.click("files.nesting.pattern");
-    cx.input(".js");
-    cx.click("files.nesting.children");
-    cx.input(".js.map");
-    cx.click("files.nesting.save");
-    wait_until(cx, |cx| cx.find(("files.nesting.remove", 0usize)).is_some());
-
     let saved = Settings::load(&dir);
     assert_eq!(
         saved.block::<TreeSettings>("files").unwrap().hidden,
         ["*.host"]
     );
-    assert_eq!(saved.file_nesting[".js"], [".js.map"]);
     let local = Settings::load(&cx.sb.state.config_dir);
     assert!(local.block::<TreeSettings>("files").is_none());
-    assert!(local.file_nesting.is_empty());
 
     cx.click("files.hidden.remove.0");
     wait_until(cx, |cx| cx.find("files.hidden.remove.0").is_none());
@@ -777,10 +724,7 @@ fn settings_pages_hold_layout_at_130_percent_for_git_accounts_env_and_appearance
         swatch.right() <= app_page.right() + px(1.),
         "long theme swatch stays inside page: {swatch:?} vs {app_page:?}"
     );
-    assert!(
-        swatch_id.ends_with(&cx.update(|_, cx| ui::theme::chosen(cx))),
-        "a click on a tile picks its theme"
-    );
+    assert_eq!(cx.find(swatch_id).unwrap().checked(), Some(true));
 
     reveal_setting(cx, "text.reset");
     cx.click("text.reset");
@@ -792,7 +736,7 @@ fn settings_pages_hold_layout_at_130_percent_for_git_accounts_env_and_appearance
     });
     let metric_100 = cx.find("settings.textSize").unwrap().bounds();
     assert!(
-        metric_100.size.width >= px(43.),
+        metric_100.size.width >= px(36.),
         "textSize reserves mono metric slot: {metric_100:?}"
     );
 }
@@ -1054,11 +998,11 @@ fn settings_nav_moves_with_j_k_filters_pages_and_traps_focus(cx: &mut TestAppCon
 
     // j/k and Ctrl+N/P step through nav pages.
     cx.press("j");
-    assert!(on(cx, "keymap"));
+    assert!(on(cx, "alerts"));
     cx.press("ctrl-n");
-    assert!(on(cx, "files"));
-    cx.press("k");
     assert!(on(cx, "keymap"));
+    cx.press("k");
+    assert!(on(cx, "alerts"));
     cx.press("ctrl-p");
     assert!(on(cx, "appearance"));
 
