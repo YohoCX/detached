@@ -171,6 +171,8 @@ pub enum Item {
         start: String,
         end: String,
         files: Vec<FileChange>,
+        #[serde(default)]
+        lines: Option<(usize, usize)>,
         back: Back,
     },
     /// Docs that cover files the turn changed in `repo`: "docs may need".

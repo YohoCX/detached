@@ -101,7 +101,15 @@ fn crashed(x: &Exit) -> String {
     format!("The agent exited with {code}. {last}")
 }
 
-type TurnDiff = (String, String, Vec<FileChange>, Vec<Need>);
+struct TurnDiff {
+    start: String,
+    end: String,
+    files: Vec<FileChange>,
+    /// Added and removed.
+    lines: Option<(usize, usize)>,
+    needs: Vec<Need>,
+}
+
 type RepoChanges = (std::result::Result<Option<TurnDiff>, Error>, String);
 
 fn turn_changes(
@@ -119,7 +127,21 @@ fn turn_changes(
             .flat_map(|f| f.orig_path.iter().chain([&f.path]).cloned())
             .collect();
         let needs = Docs::read(Path::new(repo)).may_need(&paths);
-        Ok((start, end, files, needs))
+        let counts = match files.is_empty() {
+            true => None,
+            false => api::compare_line_counts(core, repo, &format!("{start}..{end}")).ok(),
+        };
+        let lines = counts.map(|c| {
+            let counted = c.values().flatten();
+            counted.fold((0, 0), |sum, n| (sum.0 + n.0, sum.1 + n.1))
+        });
+        Ok(TurnDiff {
+            start,
+            end,
+            files,
+            lines,
+            needs,
+        })
     })
 }
 
@@ -483,7 +505,13 @@ impl Session {
         for (changes, repo) in all {
             match changes {
                 Ok(None) => vanished = true,
-                Ok(Some((start, end, files, needs))) => {
+                Ok(Some(TurnDiff {
+                    start,
+                    end,
+                    files,
+                    lines,
+                    needs,
+                })) => {
                     crate::invalidate::status_in(cx, &self.workspace, &repo).detach();
                     ends.push((repo.clone(), end.clone()));
                     if self.who.can.contains(&"report_step") && repo == self.spec.repo {
@@ -511,6 +539,7 @@ impl Session {
                             start,
                             end,
                             files,
+                            lines,
                             back: Back::Idle,
                         };
                         self.items.insert(at, changes);

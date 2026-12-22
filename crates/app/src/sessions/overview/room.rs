@@ -133,6 +133,7 @@ pub(super) fn session_turns(cx: &App) -> Vec<SessionTurn> {
                     end,
                     files,
                     back,
+                    ..
                 } => {
                     if let Some(t) = cur.as_mut() {
                         t.snapshots.push(TurnSnapshot {
