@@ -93,11 +93,13 @@ pub(super) fn days(report: &Report, cx: &App) -> AnyElement {
             .child(empty("No turns in this period."))
             .into_any_element();
     };
-    let bars = report
-        .by_day
-        .iter()
-        .enumerate()
-        .map(|(n, day)| bar(n, day, report, most.unwrap_or(1).max(1), cx));
+    let span = match first.day == last.day {
+        true => first.day.clone(),
+        false => format!("{} to {}", first.day, last.day),
+    };
+    let days = report.each_day();
+    let bars = days.iter().enumerate();
+    let bars = bars.map(|(n, day)| bar(n, day, report, most.unwrap_or(1).max(1), cx));
     column()
         .id("usage.chart")
         .test_support()
@@ -114,12 +116,7 @@ pub(super) fn days(report: &Report, cx: &App) -> AnyElement {
                 .border_color(line(cx))
                 .children(bars),
         )
-        .child(
-            row()
-                .justify_between()
-                .child(tiny(first.day.clone()).faint())
-                .children((first.day != last.day).then(|| tiny(last.day.clone()).faint())),
-        )
+        .child(tiny(span).faint())
         .into_any_element()
 }
 

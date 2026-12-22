@@ -1,9 +1,11 @@
 //! Pictures of the window over a seeded sandbox, for a look by eye:
 //! `SHOTS=<dir> cargo test -p detached-app --test drive` writes `main.png` (a diff), `notices.png`,
-//! `chat.png` and each Settings page as `<dir>/<page id>.png` (Chat's as `chat-settings.png`), and
+//! `chat.png`, `history.png` with its parts and each Settings page as `<dir>/<page id>.png` (Chat's as `chat-settings.png`), and
 //! `<id>-end.png` scrolled down when the page is taller; `PAGES=main,skills` draws only those ids,
 //! `MODE=light|dark` in that mode, `THEME=<name>` in that theme.
 //! macOS only, on the main thread its platform needs (shares the `drive` test binary).
+
+mod history;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -53,7 +55,7 @@ fn skill(dir: &Path, description: &str) {
     std::fs::write(dir.join("SKILL.md"), text).unwrap();
 }
 
-fn seed(sb: &Sandbox) -> String {
+fn seed(sb: &Sandbox, history: bool) -> String {
     let r = sb.path("repos/eligibility");
     std::fs::create_dir_all(&r).unwrap();
     sb.git(&r, &["init", "-q"]);
@@ -89,7 +91,10 @@ fn seed(sb: &Sandbox) -> String {
     store
         .write(&sb.state, Kind::Recipes, RECIPE, &recipe)
         .unwrap();
-    common::claude(sb, &detached_core::testutil::claude::fake());
+    let claude = common::claude(sb, &detached_core::testutil::claude::fake());
+    if history {
+        history::seed(sb, &claude);
+    }
     let input = AccountInput {
         id: None,
         provider: Provider::GitlabSelfHosted,
@@ -147,7 +152,12 @@ pub fn main() {
     let folder = sb.path("repos");
     std::fs::create_dir(&folder).unwrap();
     api::add_folder(&sb.state, None, folder.display().to_string()).unwrap();
-    let repo = seed(&sb);
+    let only = std::env::var("PAGES").ok();
+    let wanted = |page: &str| {
+        only.as_ref()
+            .is_none_or(|o| o.split(',').any(|p| p == page))
+    };
+    let repo = seed(&sb, wanted("history"));
     let (mut cx, window) = common::headless(&sb, |cx| {
         if let Ok(mode) = std::env::var("MODE") {
             ui_state::set("theme.mode", mode, cx);
@@ -158,11 +168,6 @@ pub fn main() {
     });
     let r = repo.clone();
     cx.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.set_current(Some(r), cx)));
-    let only = std::env::var("PAGES").ok();
-    let wanted = |page: &str| {
-        only.as_ref()
-            .is_none_or(|o| o.split(',').any(|p| p == page))
-    };
     if wanted("main") {
         let doc = DiffDoc {
             repo: repo.clone(),
@@ -231,6 +236,9 @@ pub fn main() {
         let say = "say Done: `add` now saturates, and **the test** still passes.";
         turn(&mut cx, say, "still passes");
         save(&mut cx, window, &out, "chat");
+    }
+    if wanted("history") {
+        history::draw(&mut cx, window, &out);
     }
     for (page, ready, text) in PAGES {
         if !wanted(page) {

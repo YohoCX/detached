@@ -27,12 +27,7 @@ fn history_is_a_page_and_keeps_the_shell(cx: &mut TestAppContext) {
         let center = w.within("shell.center");
         assert!(center.find("history.page").visible());
         assert!(w.find("sessions.archive").selected() == Some(true));
-        for id in [
-            "shell.rail",
-            "session.explorer",
-            "sync.pull",
-            "rail.settings",
-        ] {
+        for id in ["sessions", "sync.pull"] {
             assert!(w.find(id).visible(), "{id}");
         }
         for id in [

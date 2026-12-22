@@ -3,7 +3,7 @@
 use detached_core::backend::Past;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::{Earlier, HistoryEdit, Scope, ScopeId};
@@ -11,6 +11,7 @@ use kernel::workspace::Workspace;
 use kit::basis::{Icon, column, list, row, small, title};
 use kit::controls::{Button, button, select, tip};
 use kit::patterns::{empty, list_row, section};
+use kit::theme::Tone;
 use kit::tokens::space;
 use ui::menu::ContextMenu;
 
@@ -173,7 +174,7 @@ impl Archive {
         };
         let mut parts = vec![
             head.children(self.main_acts(&entry, cx)).into_any_element(),
-            facts(&entry),
+            facts(&entry, cx),
         ];
         if entry.state() == State::Deleted {
             parts.push(empty("It was deleted. Only this line is left.").into_any_element());
@@ -315,7 +316,7 @@ fn chat_row(
     past: Past,
     active: bool,
     this: gpui_kit::WeakEntity<Archive>,
-    cx: &gpui_kit::App,
+    cx: &App,
 ) -> AnyElement {
     let folder = past.cwd.clone().unwrap_or_default();
     let about = format!(
@@ -365,13 +366,13 @@ fn errors(errors: Vec<String>) -> Vec<AnyElement> {
             .test_support()
             .aria_label(error.clone())
             .flex_none()
-            .child(small(error).tone(kit::theme::Tone::Bad).wraps())
+            .child(small(error).tone(Tone::Bad).wraps())
             .into_any_element()
     };
     errors.into_iter().enumerate().map(line).collect()
 }
 
-fn facts(entry: &Entry) -> AnyElement {
+fn facts(entry: &Entry, cx: &App) -> AnyElement {
     let line = &entry.line;
     let day = |at: i64| crate::util::when(at / 1000);
     let mut dates = vec![format!("Started {}", day(line.created))];
@@ -392,7 +393,7 @@ fn facts(entry: &Entry) -> AnyElement {
             .test_support()
             .aria_label(words.clone())
             .gap(space::ICON)
-            .child(icon)
+            .child(div().text_color(Tone::Dim.color(cx)).child(icon))
             .child(small(words).dim())
     };
     column()

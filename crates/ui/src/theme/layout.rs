@@ -205,31 +205,6 @@ pub mod usage {
     pub const CHART_H: Pixels = px(112.);
     pub const BAR_MIN_W: Pixels = px(4.);
     pub const BAR_MAX_W: Pixels = px(28.);
-    pub const DOT: Pixels = px(8.);
-
-    pub fn row() -> Pixels {
-        super::scale(px(28.))
-    }
-
-    pub fn col_num() -> Pixels {
-        super::scale(px(74.))
-    }
-
-    pub fn col_turns() -> Pixels {
-        super::scale(px(54.))
-    }
-
-    pub fn col_time() -> Pixels {
-        super::scale(px(68.))
-    }
-
-    pub fn col_cost() -> Pixels {
-        super::scale(px(124.))
-    }
-
-    pub fn date_w() -> Pixels {
-        super::scale(px(110.))
-    }
 
     pub fn price_w() -> Pixels {
         super::scale(px(80.))

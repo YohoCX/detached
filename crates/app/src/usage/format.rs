@@ -65,7 +65,7 @@ pub(super) fn tokens_split(t: &Totals) -> String {
     match cache(t) {
         0 => format!("{input} in · {output} out"),
         cache => format!(
-            "{input} in ({} {}, {} cache) · {output} out",
+            "{input} in · {output} out ({} {}, {} cache)",
             tokens(t.input_tokens),
             uncached(t),
             tokens(cache),

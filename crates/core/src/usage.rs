@@ -229,6 +229,28 @@ pub struct Report {
 }
 
 impl Report {
+    /// Every day from the first with a turn to the last, those without one too.
+    pub fn each_day(&self) -> Vec<DayRow> {
+        let at = |row: Option<&DayRow>| {
+            let day = crate::utc::parse_date(&row?.day)?;
+            Some(day.midnight().assume_utc().unix_timestamp() * 1_000)
+        };
+        let (Some(first), Some(last)) = (at(self.by_day.first()), at(self.by_day.last())) else {
+            return vec![];
+        };
+        let mut rows = self.by_day.iter().peekable();
+        let days = (first..=last).step_by(DAY_MS as usize).map(day_key);
+        days.map(|day| {
+            let spent = rows.next_if(|row| row.day == day).cloned();
+            spent.unwrap_or(DayRow {
+                day,
+                by_provider: BTreeMap::new(),
+                totals: Totals::default(),
+            })
+        })
+        .collect()
+    }
+
     pub fn csv(&self, group: GroupBy) -> String {
         let mut out = String::from(
             "group,key,label,turns,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,total_tokens,duration_ms,reported_cost_usd,estimated_cost_usd\n",

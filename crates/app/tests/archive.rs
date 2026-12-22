@@ -198,7 +198,8 @@ fn archive_reads_session_history_and_clears_only_legacy_chats(cx: &mut TestAppCo
     app.click("history.back");
 
     let name = |cx: &mut VisualTestContext, words: &str| {
-        label(cx, "history.chat").is_some_and(|l| l.contains(words))
+        cx.find("history.chat")
+            .is_some_and(|e| e.value() == Some(words))
     };
     act(app, "Release", "history.read");
     wait_until(app, |cx| {
@@ -311,6 +312,7 @@ fn archive_keeps_legacy_tabs_and_opens_the_transcript_read_only(cx: &mut TestApp
     cx.input("do not save");
     assert_eq!(source(cx).as_deref(), Some(before.as_str()));
     history(cx);
+    bulk(cx, None, "history.chats");
     wait_until(cx, |cx| {
         label(cx, ("archive.pastChat", 0usize)).as_deref() == Some("Release history")
     });
@@ -320,8 +322,9 @@ fn archive_keeps_legacy_tabs_and_opens_the_transcript_read_only(cx: &mut TestApp
     });
     assert!(cx.find("archive.transcript").is_some());
     assert!(cx.find("chat.send").is_none());
+    cx.click(("archive.work", 2usize));
     assert_eq!(
-        label(cx, ("archive.tool", 2usize)).as_deref(),
+        label(cx, ("archive.step", 0usize)).as_deref(),
         Some("Read notes.txt")
     );
     let loc = Location {
@@ -503,8 +506,11 @@ fn archive_delete_all_removes_shown_sessions_including_ignored_only_worktrees(
         "expected ignored count in confirmation: {lines:?}"
     );
     app.click("history.sheet.delete");
-    wait_until(app, |_| !trees[0].exists());
-    assert!(sessions::get(&app.sb.state, &ws, &ids[0]).is_err());
+    let gone = |app: &mut TestApp, n: usize| {
+        let TestApp { cx, sb } = app;
+        wait_until(cx, |_| sessions::get(&sb.state, &ws, &ids[n]).is_err());
+    };
+    gone(app, 0);
     assert!(!trees[0].exists());
     assert!(sessions::get(&app.sb.state, &ws, &ids[1]).is_ok());
     assert!(sessions::get(&app.sb.state, &ws, &ids[2]).is_ok());
@@ -514,9 +520,8 @@ fn archive_delete_all_removes_shown_sessions_including_ignored_only_worktrees(
     bulk(app, Some("history.deleteOld"), "history.deleteAll");
     wait_until(app, |cx| cx.find("history.sheet.delete").is_some());
     app.click("history.sheet.delete");
-    wait_until(app, |_| !trees[1].exists() && !trees[2].exists());
-    assert!(sessions::get(&app.sb.state, &ws, &ids[1]).is_err());
-    assert!(sessions::get(&app.sb.state, &ws, &ids[2]).is_err());
+    gone(app, 1);
+    gone(app, 2);
     assert!(!trees[1].exists() && !trees[2].exists());
 }
 
