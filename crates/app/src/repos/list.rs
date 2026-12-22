@@ -77,7 +77,10 @@ struct Repositories {
 
 impl Repositories {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let find = cx.new(|cx| FieldState::new(window, cx).placeholder("Find a repository"));
+        let find = cx.new(|cx| {
+            let state = FieldState::new(window, cx).placeholder("Find a repository");
+            state.clean_on_escape()
+        });
         let scope = Workspace::get(cx).scope().id().clone();
         let state = State::global(cx);
         Self {

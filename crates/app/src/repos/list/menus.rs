@@ -6,7 +6,7 @@ use kernel::blocking;
 use kernel::calls::{Scope, WorkspaceEdit};
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
-use kit::controls::{Menu, item, menu};
+use kit::controls::{Item, Menu, item, menu};
 
 use super::rows::Row;
 use crate::repos::branches::{self, Intent};
@@ -40,22 +40,20 @@ fn read_only(scope: Scope, path: String, now: bool) -> impl Fn(&mut Window, &mut
     }
 }
 
-fn places(menu: Menu, path: &str, local: bool) -> Menu {
+/// Where a folder can be opened, and its path.
+fn places(path: &str, local: bool) -> Item {
     let (open, shell, copy) = (path.to_owned(), path.to_owned(), path.to_owned());
-    let menu = match local {
-        true => menu
-            .item(
-                item("open", format!("Open in {FILE_MANAGER}"))
-                    .on_click(move |_, cx| open_folder(open.clone(), cx)),
-            )
-            .item(item("terminal", "Open a terminal").on_click(move |w, cx| {
-                dock::terminal_below_in(Some(shell.clone()), w, cx);
-            })),
-        false => menu,
-    };
-    menu.item(item("copy-path", "Copy path").on_click(move |_, cx| {
+    let finder = item("open", FILE_MANAGER).on_click(move |_, cx| open_folder(open.clone(), cx));
+    let terminal = item("terminal", "Terminal").on_click(move |w, cx| {
+        dock::terminal_below_in(Some(shell.clone()), w, cx);
+    });
+    let copy = item("copy-path", "Copy path").on_click(move |_, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-    }))
+    });
+    match local {
+        true => item("open-in", "Open in").inside(menu().item(finder).item(terminal).item(copy)),
+        false => copy,
+    }
 }
 
 fn open_folder(path: String, cx: &mut App) {
@@ -76,22 +74,6 @@ pub(in crate::repos) fn repository(row: &Row, cx: &mut App) -> Menu {
         let (scope, repo) = (scope.clone(), repo());
         move |_: &mut Window, cx: &mut App| sync_one_in(scope.clone(), kind, repo.clone(), cx)
     };
-    let branches = |intent| {
-        let repo = repo();
-        move |w: &mut Window, cx: &mut App| {
-            branches::open_for(intent, Some(repo.clone()), w, cx);
-        }
-    };
-    let compare = {
-        let repo = repo();
-        move |w: &mut Window, cx: &mut App| {
-            Repo::update(cx, &repo, |r, cx| {
-                r.compare.get_or_insert_default();
-                cx.notify();
-            });
-            repository::open_tab(&repo, "changes", w, cx);
-        }
-    };
     let mut menu = menu();
     if !row.read_only {
         let repo = repo();
@@ -102,24 +84,13 @@ pub(in crate::repos) fn repository(row: &Row, cx: &mut App) -> Menu {
     }
     menu = menu
         .item(item("fetch", "Fetch").on_click(sync(Kind::Fetch)))
-        .item(item("pull", "Pull").on_click(sync(Kind::Pull)));
-    if !row.read_only {
-        let (scope, repo) = (scope.clone(), repo());
-        let prune = item("prune", "Forget branches gone from the server");
-        menu = menu.item(prune.on_click(move |_, cx| prune_in(scope.clone(), repo.clone(), cx)));
-    }
-    menu = menu
-        .line()
-        .item(item("compare", "Compare with the main branch").on_click(compare));
-    if !row.read_only {
-        let repo = repo();
-        menu = menu
-            .item(item("branches", "Branches…").on_click(branches(Intent::Checkout)))
-            .item(item("new-branch", "New branch…").on_click(branches(Intent::New)))
-            .item(item("worktrees", "Worktrees…").on_click(move |_, cx| {
-                settings::open_repo(cx, "worktrees", repo.clone());
-            }));
-    }
+        .item(item("pull", "Pull").on_click(sync(Kind::Pull)))
+        .item(match row.read_only {
+            true => compare(repo()),
+            false => item("branch", "Branches").inside(branches(&scope, &row.path)),
+        })
+        .item(places(&row.path, scope.id().is_local()))
+        .line();
     let project = repo();
     let remove = {
         let (scope, repo, solo) = (scope.clone(), repo(), row.solo);
@@ -131,7 +102,6 @@ pub(in crate::repos) fn repository(row: &Row, cx: &mut App) -> Menu {
             edit(&scope, gone, cx);
         }
     };
-    let menu = places(menu.line(), &row.path, scope.id().is_local()).line();
     menu.item(
         item("read-only", "Read only")
             .checked(row.read_only)
@@ -146,6 +116,38 @@ pub(in crate::repos) fn repository(row: &Row, cx: &mut App) -> Menu {
             .danger()
             .on_click(remove),
     )
+}
+
+fn compare(repo: String) -> Item {
+    item("compare", "Compare with the main branch").on_click(move |w, cx| {
+        Repo::update(cx, &repo, |r, cx| {
+            r.compare.get_or_insert_default();
+            cx.notify();
+        });
+        repository::open_tab(&repo, "changes", w, cx);
+    })
+}
+
+fn branches(scope: &Scope, repo: &str) -> Menu {
+    let open = |intent| {
+        let repo = repo.to_owned();
+        move |w: &mut Window, cx: &mut App| {
+            branches::open_for(intent, Some(repo.clone()), w, cx);
+        }
+    };
+    let (scope, trees, gone) = (scope.clone(), repo.to_owned(), repo.to_owned());
+    menu()
+        .item(item("branches", "Switch…").on_click(open(Intent::Checkout)))
+        .item(item("new-branch", "New branch…").on_click(open(Intent::New)))
+        .item(item("worktrees", "Worktrees…").on_click(move |_, cx| {
+            settings::open_repo(cx, "worktrees", trees.clone());
+        }))
+        .line()
+        .item(compare(repo.to_owned()))
+        .item(
+            item("prune", "Forget branches gone from the server")
+                .on_click(move |_, cx| prune_in(scope.clone(), gone.clone(), cx)),
+        )
 }
 
 /// The menu of an added folder.
@@ -173,20 +175,21 @@ pub(super) fn folder(path: &str, cx: &mut App) -> Menu {
             item("pull-folder", "Pull all here")
                 .disabled(!idle)
                 .on_click(sync(Kind::Pull)),
+        );
+    menu.item(places(path, scope.id().is_local()))
+        .item(
+            item("read-only", "Read only")
+                .checked(all_read_only)
+                .on_click(read_only(scope, path.to_owned(), all_read_only)),
         )
-        .line();
-    let menu = places(menu, path, scope.id().is_local()).line();
-    menu.item(
-        item("read-only", "Read only")
-            .checked(all_read_only)
-            .on_click(read_only(scope, path.to_owned(), all_read_only)),
-    )
-    .line()
-    .item(
-        item("remove-folder", "Remove the folder from the list")
-            .danger()
-            .on_click(move |_, cx| edit(&gone.0, WorkspaceEdit::RemoveFolder(gone.1.clone()), cx)),
-    )
+        .line()
+        .item(
+            item("remove-folder", "Remove the folder from the list")
+                .danger()
+                .on_click(move |_, cx| {
+                    edit(&gone.0, WorkspaceEdit::RemoveFolder(gone.1.clone()), cx)
+                }),
+        )
 }
 
 /// The menu of the whole page.
