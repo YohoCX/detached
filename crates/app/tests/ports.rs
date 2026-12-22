@@ -470,7 +470,7 @@ fn ready_toast_appears_when_host_process_becomes_ready_and_forwards_on_click(
     let web_port = start_and_wait_web(&mut home, &api_path);
     let expected_title = format!("web is listening on :{web_port}");
     wait_until(&mut client, |cx| {
-        cx.find("toast.action").is_some()
+        cx.find("notice.act").is_some()
             && cx.update(|_, cx| {
                 Activity::global(cx)
                     .read(cx)
@@ -480,14 +480,14 @@ fn ready_toast_appears_when_host_process_becomes_ready_and_forwards_on_click(
             })
     });
     assert_eq!(
-        label(&mut client, "toast.action").as_deref(),
+        label(&mut client, "notice.act").as_deref(),
         Some("Forward and open")
     );
     // Toast never forwards silently.
     assert_eq!(client.update(|_, cx| ports::total_count(cx)), 0);
 
     // Clicking the toast action forwards the port, shows the pill, opens the URL and echoes bytes.
-    client.click("toast.action");
+    client.click("notice.act");
     wait_until(&mut client, |cx| {
         cx.find("ports.pill").is_some()
             && cx.update(|_, cx| {

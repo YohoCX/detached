@@ -114,7 +114,9 @@ fn all_chats(cx: &mut VisualTestContext, session: &str) {
         w.show_in_scope(scope, session.into(), Doc::SessionOverview, true, cx);
     });
     settle(cx);
-    wait_until(cx, |cx| cx.find("overview.allChats").is_some());
+    if cx.find("overview.allChats").is_none() {
+        cx.click("room.details.toggle");
+    }
     cx.click("overview.allChats");
 }
 
@@ -533,7 +535,7 @@ fn find_action_runs_the_chosen_one_and_reopens_at_the_top(cx: &mut TestAppContex
     let (mut app, _) = open(cx);
     let cx = &mut app;
     cx.press("secondary-shift-p");
-    search(cx, "project tree", "Project Tree");
+    search(cx, "files", "Files");
     let chord = cx.update(|_, cx| keymap::chord_for("panel.project", cx));
     let first = cx.find(row(0)).unwrap();
     assert_eq!(first.description(), Some(chord.as_str()));
@@ -1494,6 +1496,13 @@ fn checkout_picker_shortens_paths_and_shows_full_path_on_hover(cx: &mut TestAppC
     settle(cx);
     cx.update(|w, cx| {
         w.render_frame(cx);
+        eprintln!(
+            "TEXTS {:?}",
+            gpui_kit::base::test_support::texts(w)
+                .iter()
+                .map(|t| (t.visible(), t.text().to_string()))
+                .collect::<Vec<_>>()
+        );
         assert!(
             gpui_kit::base::test_support::texts(w)
                 .iter()
