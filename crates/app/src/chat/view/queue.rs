@@ -259,7 +259,12 @@ impl ChatView {
                     .child(save),
             )
             .when(!files.is_empty(), |d| {
-                d.child(tiny(files.join(", ")).dim().wraps())
+                d.child(
+                    div()
+                        .id("chat.queue.editor.files")
+                        .test_support()
+                        .child(tiny(files.join(", ")).dim()),
+                )
             })
             .into_any_element()
     }

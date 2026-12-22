@@ -398,7 +398,7 @@ impl Tree {
                     div().min_w_0().child(
                         button("tree.ref", words)
                             .quiet()
-                            .shrinks()
+                            .shrinks(kit::tokens::width::tag())
                             .icon(Icon::Branch)
                             .opens()
                             .tip("Browse a branch, tag or commit")

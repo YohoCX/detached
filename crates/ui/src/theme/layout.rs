@@ -402,7 +402,6 @@ pub mod chat {
 
     pub const INSET: Pixels = px(20.);
     pub const CONVERSATION: Pixels = px(736.);
-    pub const PROSE: Pixels = px(736.);
     pub fn inline() -> Pixels {
         super::scale(px(420.))
     }
@@ -418,9 +417,6 @@ pub mod chat {
     pub fn menu() -> Pixels {
         super::scale(px(280.))
     }
-    pub fn option() -> Pixels {
-        super::scale(px(30.))
-    }
     pub fn control() -> Pixels {
         super::scale(px(28.))
     }
@@ -429,103 +425,12 @@ pub mod chat {
         super::scale(px(24.))
     }
 
-    pub fn model_max() -> Pixels {
-        super::scale(px(200.))
-    }
-
-    /// The room a box keeps for its Copy button.
-    pub fn copy_room() -> Pixels {
-        super::scale(px(84.))
-    }
-
-    pub fn end_item() -> Pixels {
-        super::scale(px(84.))
-    }
-
-    pub fn send_min() -> Pixels {
-        super::scale(px(84.))
-    }
-
-    pub fn ctx_min() -> Pixels {
-        super::scale(px(40.))
-    }
-
-    pub fn bar_base() -> Pixels {
-        super::scale(px(330.))
-    }
-
-    pub fn provider_min() -> Pixels {
-        super::scale(px(110.))
-    }
-
-    pub fn effort_min() -> Pixels {
-        super::scale(px(76.))
-    }
-
-    pub fn limit_week() -> Pixels {
-        super::scale(px(110.))
-    }
-
-    pub fn limit_5h() -> Pixels {
-        super::scale(px(94.))
-    }
-
-    pub fn limit_model() -> Pixels {
-        super::scale(px(200.))
-    }
-
-    pub fn latest_min() -> Pixels {
-        super::scale(px(120.))
-    }
-
-    pub const TRUST_ITEMS_MAX: Pixels = px(84.);
-
-    pub fn ask_input_max() -> Pixels {
-        super::scale(px(320.))
-    }
-
-    pub fn ask_chrome() -> Pixels {
-        super::scale(px(190.))
-    }
-
-    pub fn page_tab_max() -> Pixels {
-        super::scale(px(160.))
-    }
-
-    pub fn ask_action_min() -> Pixels {
-        super::scale(px(108.))
-    }
-
-    pub fn ask_hint() -> Pixels {
-        super::scale(px(18.))
-    }
-
-    pub fn tool_name_max() -> Pixels {
-        super::scale(px(180.))
-    }
-
-    pub fn thought_label_min() -> Pixels {
-        super::scale(px(68.))
-    }
-
-    pub fn state_min() -> Pixels {
-        super::scale(px(48.))
-    }
-
     pub fn age_min() -> Pixels {
         super::scale(px(28.))
     }
 
-    pub fn mission_key() -> Pixels {
-        super::scale(px(84.))
-    }
-
     pub const PAD: Pixels = px(8.);
-    pub const CONTROL_PAD: Pixels = px(8.);
     pub const GAP: Pixels = px(6.);
-    pub const CHECK: Pixels = px(14.);
-    pub const CHEVRON: Pixels = px(10.);
-    pub const LINE: Pixels = px(1.);
 }
 
 pub mod terminal {

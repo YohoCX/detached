@@ -11,7 +11,7 @@ use kit::Tone;
 use kit::basis::{column, small};
 use kit::controls::{context_menu, item, menu};
 use kit::patterns::held;
-use kit::tokens::space;
+use kit::tokens::{height, space};
 
 use super::super::ChatView;
 use super::super::transcript::keyed_focus;
@@ -97,7 +97,7 @@ impl ChatView {
             .flex()
             .flex_wrap()
             .min_w_0()
-            .max_h(kit::tokens::height::message() * 5.)
+            .max_h((self.panel_height * 0.2).max(height::message() * 1.5))
             .overflow_y_scroll()
             .gap(space::XS)
             .children(pasted)

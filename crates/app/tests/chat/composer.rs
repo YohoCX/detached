@@ -31,8 +31,16 @@ fn the_agent_menu_tells_the_plan_and_the_limits(cx: &mut TestAppContext) {
     cx.click("chat.limits");
     let week = cx.find("chat.limit.Week").unwrap();
     assert!(week.visible());
-    assert!(within(cx, "chat.limit.Week").contains("17%, new at"));
-    assert!(within(cx, "chat.limit.5h").contains("34%, new at"));
+    assert!(within(cx, "chat.limit.Week").contains("17%, new "));
+    assert!(within(cx, "chat.limit.5h").contains("34%, new "));
+}
+
+/// The last row of the agent's menu.
+fn save_as_default(cx: &mut VisualTestContext) {
+    cx.click("chat.agent");
+    cx.press("up");
+    assert!(cx.find("chat.defaults").unwrap().visible());
+    cx.click("chat.defaults");
 }
 
 #[gpui_kit::test]
@@ -115,13 +123,18 @@ fn the_box_keeps_its_buttons_in_one_line_at_any_width(cx: &mut TestAppContext) {
     }
 }
 
+/// The box is wider than the text over it, on each side.
+fn beside() -> gpui_kit::Pixels {
+    (kit::tokens::width::input() - kit::tokens::width::chat()) / 2.
+}
+
 #[gpui_kit::test]
 fn the_composer_stays_with_its_content_in_empty_and_active_chats(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     cx.simulate_resize(size(px(2000.), px(900.)));
     wait_until(cx, |cx| {
         cx.find("chat")
-            .is_some_and(|e| e.bounds().size.width > px(1400.))
+            .is_some_and(|e| e.bounds().size.width > px(900.))
     });
     let pane = cx.find("chat").unwrap().bounds();
     let new_input = cx.find("chat.composer").unwrap().bounds();
@@ -148,8 +161,8 @@ fn the_composer_stays_with_its_content_in_empty_and_active_chats(cx: &mut TestAp
             let drawn = texts(w);
             let mut reply = drawn.iter().filter(|t| t.path().contains(&row));
             let paragraph = reply.find(|t| t.text() == prose).unwrap().bounds();
-            assert_eq!(paragraph.left(), composer.left());
-            assert!(paragraph.right() <= (composer.left() + PROSE).min(composer.right()));
+            assert_eq!(paragraph.left(), composer.left() + beside());
+            assert!(paragraph.right() <= composer.right() - beside());
 
             let heading = reply.find(|t| t.text() == "Checkout").unwrap().bounds();
             let scale = w.scale_factor();
@@ -161,12 +174,19 @@ fn the_composer_stays_with_its_content_in_empty_and_active_chats(cx: &mut TestAp
                     && q.border_widths.bottom.as_f32() > 0.
                     && q.bounds.top() <= heading.top()
                     && q.bounds.bottom() >= heading.bottom()
+                    && q.bounds.size.height < heading.size.height * 3.
             });
             let head = head.expect("a line under the head of the table");
             // The table has a clear edge, 1 px wide.
             let edge = px(1.).scale(scale);
-            assert_eq!(head.bounds.left(), composer.left() + edge);
-            assert_eq!(head.bounds.right(), composer.right() - edge);
+            assert_eq!(
+                head.bounds.left(),
+                composer.left() + beside().scale(scale) + edge
+            );
+            assert_eq!(
+                head.bounds.right(),
+                composer.right() - beside().scale(scale) - edge
+            );
         })
     };
     let composer = cx.find("chat.composer").unwrap().bounds();
@@ -175,25 +195,24 @@ fn the_composer_stays_with_its_content_in_empty_and_active_chats(cx: &mut TestAp
         composer.left() - pane.left(),
         pane.right() - composer.right()
     );
-    assert_eq!(composer.size.width, CONVERSATION);
-    assert_eq!(new_input.size.width, CONVERSATION);
+    assert_eq!(composer.size.width, kit::tokens::width::input());
+    assert_eq!(new_input.size.width, kit::tokens::width::input());
     let last_ix = items(cx).len() - 1;
     let last = cx.find(("chat.item", last_ix)).unwrap().bounds();
     assert!(last.bottom() <= composer.top());
     assert!(pane.bottom() - composer.bottom() < px(20.));
     let outgoing = cx.find(("chat.item", 0usize)).unwrap().bounds();
-    assert_eq!(outgoing.right(), composer.right());
+    assert_eq!(outgoing.right(), composer.right() - beside());
     assert!(
         outgoing.top() - pane.top() < px(40.),
         "a conversation starts at the top: {outgoing:?} in {pane:?}"
     );
     check_widths(cx);
 
-    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "pane.splitDown"));
-    cx.simulate_resize(size(px(740.), px(900.)));
+    cx.simulate_resize(size(px(600.), px(900.)));
     wait_until(cx, |cx| {
         cx.find("chat")
-            .is_some_and(|e| e.bounds().size.width < px(380.))
+            .is_some_and(|e| e.bounds().size.width < px(620.))
     });
     let composer = cx.find("chat.composer").unwrap().bounds();
     wait_until(cx, |cx| {
@@ -230,8 +249,7 @@ fn saving_the_current_chat_as_default_persists_its_choices(cx: &mut TestAppConte
     wait_until(cx, |cx| {
         label(cx, "chat.mode").as_deref() == Some("Step by step")
     });
-    cx.click("chat.agent");
-    cx.click("chat.defaults");
+    save_as_default(cx);
     wait_until(cx, |cx| {
         cx.settings(|s| {
             let preset = Preset::read(s);
@@ -277,8 +295,7 @@ fn saving_a_blank_chat_as_default_drops_effort_the_model_does_not_support(cx: &m
     );
     pick(cx, "chat.model", "old");
     assert_eq!(label(cx, "chat.agent").as_deref(), Some("old"));
-    cx.click("chat.agent");
-    cx.click("chat.defaults");
+    save_as_default(cx);
     wait_until(cx, |cx| {
         cx.settings(|s| Preset::read(s).providers[CLAUDE.id].model.as_deref() == Some("old"))
     });
@@ -419,8 +436,7 @@ fn a_preset_model_that_drops_auto_shows_and_saves_the_current_mode(cx: &mut Test
     wait_for_item(cx, "old default");
     idle(cx);
     assert_eq!(label(cx, "chat.mode").as_deref(), Some("Step by step"));
-    cx.click("chat.agent");
-    cx.click("chat.defaults");
+    save_as_default(cx);
     wait_until(cx, |cx| {
         cx.settings(|s| Preset::read(s).providers["claude"].mode.as_deref() == Some("ask"))
     });
@@ -446,7 +462,7 @@ fn a_new_chat_falls_back_silently_when_the_preset_is_unavailable(cx: &mut TestAp
             .iter()
             .all(|i| !i.contains("not-offered") && !i.contains("not-supported"))
     );
-    assert_eq!(label(cx, "chat.agent").as_deref(), Some("sonnet"));
+    assert_eq!(label(cx, "chat.agent").as_deref(), Some("Default model"));
 }
 
 #[gpui_kit::test]
@@ -575,7 +591,7 @@ fn stopping_a_chat_during_start_puts_its_message_before_new_text(cx: &mut TestAp
     say(cx, "hello");
     cx.input("morx");
     cx.press("shift-left");
-    cx.click("chat.stop");
+    cx.press("secondary-.");
     wait_until(cx, |cx| {
         try_composer(cx).is_some_and(|c| c.value() == Some("hello\nmorx"))
     });
@@ -828,7 +844,7 @@ fn stop_by_keys_and_the_keys_of_a_queued_message(cx: &mut TestAppContext) {
     cx.input("keep me");
     cx.press("escape");
     assert!(
-        cx.find("chat.stop").is_some(),
+        cx.find("chat.working").is_some(),
         "non-empty composer does not stop on Escape"
     );
 

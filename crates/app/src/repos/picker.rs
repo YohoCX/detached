@@ -7,6 +7,7 @@ use gpui_kit::{App, Context, ElementId, SharedString, Window};
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
 use kit::controls::{MenuButton, button, item, menu, menu_button};
+use kit::tokens::width;
 use ui::{RepoOption, RepoPickerOptions};
 
 /// Which repository a view shows; `Follow` tracks `Workspace::session_current()` until pinned.
@@ -136,7 +137,10 @@ pub(crate) fn repo_menu(
     cx: &App,
 ) -> Option<MenuButton> {
     let shown = options(scope, allow_all, cx)?;
-    let trigger = button(id, shown.label).quiet().shrinks().opens();
+    let trigger = button(id, shown.label)
+        .quiet()
+        .shrinks(width::tag())
+        .opens();
     let (scope, on_pick) = (scope.clone(), Rc::new(on_pick));
     Some(menu_button(trigger, move |cx| {
         let Some(options) = options(&scope, allow_all, cx) else {

@@ -1,3 +1,19 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use detached_core::adapters::CLAUDE;
+use detached_core::backend::{Kind, Spec, Tool, Update};
+use detached_core::git::testutil::Sandbox;
+use detached_core::sessions::MAIN;
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{
+    AnyWindowHandle, AppContext, Entity, TestAppContext, WindowBounds, WindowOptions, px, size,
+};
+use kernel::session::{Item, Session};
+use kernel::ui_state;
+
+use super::ChatView;
+
 #[test]
 fn lru_evicts_least_recently_used_entry_and_respects_retain() {
     use super::transcript::Lru;
@@ -33,24 +49,11 @@ fn lru_evicts_least_recently_used_entry_and_respects_retain() {
     assert_eq!(cache.get(&5), Some(&"e"));
 }
 
-#[gpui_kit::test]
-fn streaming_tail_text_reuses_transcript_and_earlier_markdown_rows(
-    cx: &mut gpui_kit::TestAppContext,
-) {
-    use std::collections::BTreeMap;
-    use std::sync::Arc;
-
-    use detached_core::adapters::CLAUDE;
-    use detached_core::backend::{Kind, Spec, Update};
-    use detached_core::git::testutil::Sandbox;
-    use detached_core::sessions::MAIN;
-    use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{AppContext, WindowBounds, WindowOptions, px, size as win_size};
-    use kernel::session::Session;
-    use kernel::ui_state;
-
-    use super::ChatView;
-
+/// A window of a chat with `items`, and its session.
+fn opened(
+    cx: &mut TestAppContext,
+    items: Vec<Item>,
+) -> (AnyWindowHandle, Entity<ChatView>, Entity<Session>) {
     let Sandbox { dir, state } = Sandbox::new();
     let repo = dir.path().display().to_string();
     cx.executor().allow_parking();
@@ -63,39 +66,70 @@ fn streaming_tail_text_reuses_transcript_and_earlier_markdown_rows(
         kernel::init(Arc::new(state), cx);
         crate::register(cx);
         ui::theme::init_active(None, cx);
-    });
-
-    let (chat, session) = cx.update(|cx| {
         let chat = kernel::chat::local(String::new(), MAIN.into(), repo.clone(), 0, vec![], cx);
         let session = Session::test_session(Spec::new(&CLAUDE, &repo, Kind::Chat), cx);
-        session.update(cx, |s, cx| {
-            s.record_test_update(Update::Text("First answer.".into()), cx);
-            s.record_test_update(Update::User("Follow up".into()), cx);
-            s.record_test_update(Update::Text("Streaming".into()), cx);
-        });
+        session.update(cx, |s, _| s.items = items);
         chat.update(cx, |c, cx| c.attach_worker(session.clone(), cx));
-        (chat, session)
-    });
-    let session_id = session.entity_id();
-
-    let options = cx.update(|cx| WindowOptions {
-        window_bounds: Some(WindowBounds::centered(win_size(px(800.), px(600.)), cx)),
-        ..WindowOptions::default()
-    });
-    let (window, view) = cx
-        .update(|cx| {
-            gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| ChatView::new(chat.clone(), window, cx))
-            })
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::centered(size(px(800.), px(600.)), cx)),
+            ..WindowOptions::default()
+        };
+        let (window, view) = gpui_kit::open_window(options, cx, |window, cx| {
+            cx.new(|cx| ChatView::new(chat.clone(), window, cx))
         })
         .unwrap();
-    let render = |cx: &mut gpui_kit::TestAppContext| {
-        cx.run_until_parked();
-        cx.update_window(window, |_, w, cx| w.render_frame(cx))
-            .unwrap();
-        cx.run_until_parked();
+        (window.into(), view, session)
+    })
+}
+
+fn render(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| w.render_frame(cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_chat_of_5000_items_draws_only_what_is_in_view(cx: &mut TestAppContext) {
+    let turn = |n: usize| {
+        let step = Tool {
+            id: format!("step-{n}"),
+            kind: Some("Read".into()),
+            title: Some("README.md".into()),
+            status: Some("completed".into()),
+            ..Tool::default()
+        };
+        [
+            Item::User(format!("Question {n}")),
+            Item::Thought("Reads the file first.".into()),
+            Item::Tool(step),
+            Item::Text(format!("Answer **{n}** with `code`.\n\n- one\n- two")),
+        ]
     };
-    let counts = |cx: &mut gpui_kit::TestAppContext, at| {
+    let (window, view, _) = opened(cx, (0..1250).flat_map(turn).collect());
+    let began = std::time::Instant::now();
+    render(cx, window);
+    println!("opened in {:?}", began.elapsed());
+    cx.read(|cx| {
+        let view = view.read(cx);
+        assert_eq!(view.transcript.as_ref().unwrap().items.len(), 5000);
+        let drawn = view.texts.len();
+        assert!((1..60).contains(&drawn), "{drawn} texts laid out");
+        assert!(view.stick, "it opens at its end");
+    });
+}
+
+#[gpui_kit::test]
+fn streaming_tail_text_reuses_transcript_and_earlier_markdown_rows(cx: &mut TestAppContext) {
+    let (window, view, session) = opened(cx, vec![]);
+    session.update(cx, |s, cx| {
+        s.record_test_update(Update::Text("First answer.".into()), cx);
+        s.record_test_update(Update::User("Follow up".into()), cx);
+        s.record_test_update(Update::Text("Streaming".into()), cx);
+    });
+    let session_id = session.entity_id();
+    let render = |cx: &mut TestAppContext| render(cx, window);
+    let counts = |cx: &mut TestAppContext, at| {
         cx.read(|cx| {
             let v = view.read(cx);
             (

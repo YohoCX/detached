@@ -117,6 +117,8 @@ pub(crate) struct Snapshot {
     turn_began_ms: Option<i64>,
     #[serde(default)]
     renewal: Renewal,
+    #[serde(default)]
+    resume_at: Option<u64>,
 }
 
 impl Snapshot {
@@ -164,6 +166,7 @@ impl Snapshot {
             recovering: s.recovering(),
             turn_began_ms: s.turn_began_ms(),
             renewal: s.renewal.clone(),
+            resume_at: s.resume_at,
         }
     }
 
@@ -257,6 +260,7 @@ impl Snapshot {
         s.mirrored_recovering = self.recovering;
         s.mirrored_turn_began_ms = self.turn_began_ms;
         s.renewal = self.renewal;
+        s.resume_at = self.resume_at;
         s.who.session.clone_from(&s.id);
         Ok(())
     }

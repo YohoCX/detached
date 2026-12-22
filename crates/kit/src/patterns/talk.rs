@@ -130,7 +130,9 @@ impl RenderOnce for Held {
             .children(pressed.then(|| target(None, Some(self.name.clone()))))
             .child(div().flex_none().child(self.icon))
             .child(small(self.name).strong())
-            .when_some(self.tip, |b, t| b.tooltip(tip(t)))
+            .when_some(self.tip, |b, t| {
+                b.aria_description(t.clone()).tooltip(tip(t))
+            })
             .when_some(self.on_click, |b, f| b.cursor_pointer().on_click(f));
         row()
             .flex_none()

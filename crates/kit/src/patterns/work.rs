@@ -69,7 +69,10 @@ impl RenderOnce for Work {
             .text_color(c.t3)
             .child(mark);
         unfocused(Base::new(self.id))
-            .accessibility_label(format!("{}, {}", self.words, self.note))
+            .accessibility_label(match self.note.is_empty() {
+                true => self.words.clone(),
+                false => format!("{}, {}", self.words, self.note).into(),
+            })
             .aria_expanded(self.open)
             .max_w_full()
             .justify_start()

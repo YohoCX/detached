@@ -228,6 +228,7 @@ impl ChatView {
                     .id(("chat.end.label", i))
                     .test_support()
                     .aria_label(shown.clone())
+                    .aria_description(full.clone())
                     .min_w_0()
                     .tooltip(tip(full))
                     .child(tiny(shown).faint()),

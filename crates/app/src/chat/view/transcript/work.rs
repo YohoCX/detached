@@ -151,7 +151,12 @@ impl ChatView {
             let steps = entries
                 .iter()
                 .map(|&(i, (at, item))| self.marked(at, self.item(i, (at, item), ctx, cx), cx));
-            column().gap_0().pl(CHEVRON).pt(space::XS).children(steps)
+            column()
+                .w_full()
+                .gap_0()
+                .pl(CHEVRON)
+                .pt(space::XS)
+                .children(steps)
         });
         let line = match live {
             Some(_) => working(words).child(line).into_any_element(),
@@ -181,15 +186,14 @@ impl ChatView {
         }
         let ms = time.map(|(from, to)| (to - from).max(0) as u64);
         let ms = ms.or_else(|| self.only_work_ms(entries, cx));
+        let thought = |(_, (_, it)): &Entry<'_>| matches!(it, Item::Thought(_));
+        let did = match entries.iter().all(thought) {
+            true => "Thought",
+            false => "Worked",
+        };
         let words = match ms.filter(|ms| *ms >= 1000) {
-            Some(ms) => format!("Worked for {}", duration(ms)),
-            None if entries
-                .iter()
-                .all(|(_, (_, it))| matches!(it, Item::Thought(_))) =>
-            {
-                "Thought".into()
-            }
-            None => "Worked".into(),
+            Some(ms) => format!("{did} for {}", duration(ms)),
+            None => did.into(),
         };
         (words.into(), sum.words().into())
     }
@@ -233,11 +237,10 @@ impl ChatView {
         let key = (self.session.read(cx).sessions[at.0].entity_id(), at.1);
         let open = self.expanded_thoughts.contains(&key);
         let me = self.me.clone();
-        let first = text.trim().lines().next().unwrap_or_default().to_owned();
-        let head = list_row(("chat.thought", i), "Thought")
+        let first = text.trim().lines().next().filter(|_| !open);
+        let head = list_row(("chat.thought", i), first.unwrap_or("Thought").to_owned())
             .beside_text()
             .leading(mark(ToolState::Done, cx))
-            .when(!open, |r| r.aside(first))
             .on_click(move |_, _, cx| {
                 me.update(cx, |this, cx| {
                     if !this.expanded_thoughts.remove(&key) {
@@ -288,9 +291,12 @@ impl ChatView {
         let local = chat.scope().is_local();
         let (name, raw, output) = (kind(tool), title(tool), output(tool));
         let file = self.file_of(tool, cx);
-        let first = match raw.split_once('\n') {
+        // Some agents say the kind in the title too.
+        let named = format!("{name} ");
+        let what = raw.strip_prefix(&named).unwrap_or(&raw);
+        let first = match what.split_once('\n') {
             Some((first, _)) => format!("{}…", first.trim_end()),
-            None => raw.clone(),
+            None => what.to_owned(),
         };
         let checkout = file.as_ref().map_or(chat.repo.as_str(), |loc| &loc.repo);
         let short = |max| match tool.is_command() {

@@ -11,7 +11,7 @@ use gpui_kit::{
 use super::tip;
 use crate::basis::{Icon, edged, focus_of, ring, row, small, spinner, target, unfocused};
 use crate::theme::{Colors, colors};
-use crate::tokens::{CHEVRON, HAIR, ICON, ICON_SMALL, height, radius, space, width};
+use crate::tokens::{CHEVRON, HAIR, ICON, ICON_SMALL, height, radius, space};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Look {
@@ -49,7 +49,7 @@ pub struct Button {
     icon: Option<Icon>,
     opens: bool,
     bare: bool,
-    shrinks: bool,
+    most: Option<Pixels>,
     toggled: Option<Toggled>,
     look: Look,
     joint: Option<Joint>,
@@ -69,7 +69,7 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Butto
         icon: None,
         opens: false,
         bare: false,
-        shrinks: false,
+        most: None,
         toggled: None,
         look: Look::Plain,
         joint: None,
@@ -130,9 +130,9 @@ impl Button {
         self
     }
 
-    /// Its words are cut where they have no room, for a name someone gave.
-    pub fn shrinks(mut self) -> Self {
-        self.shrinks = true;
+    /// Its words are cut where they have no room and past `most`, for a name someone gave.
+    pub fn shrinks(mut self, most: Pixels) -> Self {
+        self.most = Some(most);
         self
     }
 
@@ -247,9 +247,9 @@ impl RenderOnce for Button {
             .track_focus(&focus)
             .when_some(self.expanded, |b, open| b.aria_expanded(open))
             .when_some(self.toggled, |b, on| b.aria_toggled(on))
-            .map(|b| match self.shrinks {
-                true => b.min_w_0().max_w(width::tag()),
-                false => b.flex_none(),
+            .map(|b| match self.most {
+                Some(most) => b.flex_initial().min_w_0().max_w(most),
+                None => b.flex_none(),
             })
             .h(size)
             .rounded_full()

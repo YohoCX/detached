@@ -177,6 +177,7 @@ impl ChatView {
             });
             div()
                 .when_some(ctx.focus.get(&focus), |d, focus| d.track_focus(focus))
+                .relative()
                 .child(menu)
                 .into_any_element()
         });

@@ -11,7 +11,7 @@ use kernel::session::Answer;
 use kit::basis::{Icon, column, row, small};
 use kit::controls::{button, field};
 use kit::patterns::{Ask, choice};
-use kit::tokens::space;
+use kit::tokens::{space, width};
 
 use super::super::ChatView;
 use super::{Asked, Choice};
@@ -120,7 +120,8 @@ impl ChatView {
             let turn = self.turn_to(asked.id, q);
             let tab = button(SharedString::from(format!("chat.page.{i}.{q}")), name)
                 .quiet()
-                .picked(q == page)
+                .shrinks(width::tag())
+                .toggles(q == page)
                 .on_click(move |_, _, cx| turn(cx));
             match self.has_answer(asked.id, q, cx) {
                 true => tab.icon(Icon::Check),
@@ -253,7 +254,8 @@ impl ChatView {
 
     /// Enter in one's own words goes to the next question, or sends the answers.
     fn entered(&mut self, id: &str, q: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.has_answer(id, q, cx) {
+        let choice = self.picked.get(id).and_then(|c| c.get(q));
+        if choice.is_none_or(|c| c.typed(cx).is_none()) {
             return;
         }
         let count = self.picked.get(id).map_or(0, Vec::len);

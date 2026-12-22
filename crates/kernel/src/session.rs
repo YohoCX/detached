@@ -684,6 +684,11 @@ impl Session {
             .is_some_and(|at| cx.background_executor().now() >= at)
     }
 
+    /// When the limit that stopped it resets, in ms since the epoch: it goes on by itself then.
+    pub fn limited_until(&self) -> Option<u64> {
+        self.resume_at
+    }
+
     /// A chat or `work` worker the owner left to run by itself in Auto or Full: it goes on after
     /// a crash or a limit. A plan step's retries are the loop's.
     fn unattended(&self) -> bool {

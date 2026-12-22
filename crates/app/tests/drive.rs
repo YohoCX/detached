@@ -4,6 +4,7 @@
 //! with one JSON line; shots go to `<dir>`. Without DRIVE it drives itself once, as the test.
 //! macOS and Linux, on the main thread macOS's platform needs.
 
+mod chat_shots;
 mod common;
 mod mission_shots;
 mod shots;
