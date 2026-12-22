@@ -178,7 +178,6 @@ crates/kernel/src/session/plan_loop/worker.rs worker 183
 crates/kernel/src/session/tools.rs host_tools 453
 crates/kernel/src/session/work.rs start 242
 crates/kernel/src/workset/acceptance.rs start 128
-crates/kit/src/basis/icon.rs svg 143
 crates/ui/src/grip.rs render 181
 crates/ui/src/overlay.rs render 272
 crates/ui/src/popup.rs button 218
