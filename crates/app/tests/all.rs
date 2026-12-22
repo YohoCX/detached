@@ -52,4 +52,5 @@ mod tour;
 mod tracker;
 mod update;
 mod usage;
+mod window_place;
 mod worktrees;

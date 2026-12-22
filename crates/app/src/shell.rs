@@ -4,6 +4,7 @@
 mod controls;
 mod data;
 mod overview;
+mod place;
 pub(crate) mod popups;
 mod rails;
 mod readiness;
@@ -18,9 +19,8 @@ use detached_core::limits::Snapshot;
 use detached_core::plugins::Plugin;
 use detached_core::types::Pipeline;
 use gpui_kit::{
-    AnyView, AnyWindowHandle, App, AppContext, Context, Entity, EntityId, FocusHandle,
-    Subscription, TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowOptions, point,
-    px, size,
+    AnyView, AnyWindowHandle, App, AppContext, Context, Entity, EntityId, FocusHandle, Pixels,
+    Size, Subscription, TitlebarOptions, Window, WindowDecorations, WindowOptions, point, px, size,
 };
 use kernel::activity::Activity;
 use kernel::calls::ScopeId;
@@ -36,7 +36,7 @@ use crate::actions::{self, Group, Registration};
 use crate::notices::Notices;
 use crate::status_bar::{PathBar, StatusBar};
 use crate::{chat, dock, keymap, window};
-use ui::grip::Size;
+use ui::grip;
 use ui::key_hints::Labels;
 
 pub use crate::window::{ShellView, TopBar, main_window, overlay, top_bar};
@@ -218,10 +218,15 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     ]
 }
 
+const SIZE: Size<Pixels> = size(px(1400.), px(900.));
+const MIN_SIZE: Size<Pixels> = size(px(900.), px(600.));
+
 pub fn window_options(cx: &App) -> WindowOptions {
+    let (bounds, display_id) = place::window_bounds(cx);
     WindowOptions {
-        window_bounds: Some(WindowBounds::centered(size(px(1400.), px(900.)), cx)),
-        window_min_size: Some(size(px(900.), px(600.))),
+        window_bounds: Some(bounds),
+        display_id,
+        window_min_size: Some(MIN_SIZE),
         titlebar: Some(TitlebarOptions {
             title: Some("Detached".into()),
             appears_transparent: true,
@@ -262,7 +267,7 @@ pub struct Shell {
     workspaces: Vec<AnyView>,
     branches: Vec<AnyView>,
     explorer: AnyView,
-    side_sizes: [Entity<Size>; 3],
+    side_sizes: [Entity<grip::Size>; 3],
     side_overrides: [Option<bool>; 3],
     center: Vec<AnyView>,
     right: Vec<AnyView>,
@@ -292,6 +297,7 @@ pub struct Shell {
     cached_cards: Option<(bool, Vec<data::MissionCard>, Vec<data::MissionCard>, usize)>,
     cached_events: Option<(data::EventKey, data::RailEvents)>,
     mission: Option<Entity<crate::sessions::MissionPanel>>,
+    _place: Entity<place::Keeper>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -470,10 +476,7 @@ impl Shell {
                     cx.notify();
                 }
             }),
-            cx.observe_window_bounds(window, |this, window, cx| {
-                this.labels.clear(cx);
-                window.refresh();
-            }),
+            cx.observe_window_bounds(window, |this, _, cx| _ = this.labels.clear(cx)),
             cx.observe_window_appearance(window, |_, window, cx| ui::theme::sync(window, cx)),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
@@ -546,6 +549,7 @@ impl Shell {
             cached_cards: None,
             cached_events: None,
             mission: None,
+            _place: cx.new(|cx| place::Keeper::new(window, cx)),
             _subscriptions: subscriptions,
         }
     }

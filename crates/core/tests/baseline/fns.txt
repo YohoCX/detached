@@ -115,7 +115,7 @@ crates/app/src/settings/sharing.rs render 290
 crates/app/src/settings/skills.rs render 273
 crates/app/src/settings/workspace.rs render 273
 crates/app/src/settings/worktrees.rs render 211
-crates/app/src/shell.rs new 230
+crates/app/src/shell.rs new 228
 crates/app/src/shell/data.rs live_turns 128
 crates/app/src/shell/data.rs mission_peek_data 181
 crates/app/src/shell/data.rs right_rail_events 256
