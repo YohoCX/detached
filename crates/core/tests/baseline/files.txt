@@ -53,7 +53,6 @@ crates/core/src/store.rs src 1329
 crates/core/src/tracker.rs src 1080
 crates/core/src/trust.rs src 921
 crates/core/src/types.rs src 861
-crates/core/src/usage.rs src 1527
 crates/core/src/watch.rs src 1006
 crates/kernel/src/calls/chat.rs src 911
 crates/kernel/src/forge.rs src 1058
