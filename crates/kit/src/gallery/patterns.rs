@@ -1,4 +1,4 @@
-use gpui_kit::{AnyElement, App, Entity, IntoElement, ParentElement, Styled, Window};
+use gpui_kit::{AnyElement, App, Entity, IntoElement, ParentElement, Styled, Window, div};
 
 use super::{Cell, Section};
 use crate::Tone;
@@ -8,7 +8,7 @@ use crate::controls::{
     toggle,
 };
 use crate::patterns::*;
-use crate::tokens::{TIP, height, sheet as width};
+use crate::tokens::{TIP, height, sheet as width, space};
 
 fn usual(inner: impl IntoElement) -> AnyElement {
     column().w(TIP).child(inner).into_any_element()
@@ -275,15 +275,33 @@ pub(super) const SECTIONS: &[Section] = &[
         cells: &[
             Cell {
                 state: "Done",
-                draw: |_, _| usual(work("wk.done", "Worked for 2m 14s", "12 files, 3 commands")),
+                draw: |_, _| {
+                    usual(div().px(space::SM).child(work(
+                        "wk.done",
+                        "Worked for 2m 14s",
+                        "12 files, 3 commands",
+                    )))
+                },
             },
             Cell {
                 state: "Open",
-                draw: |_, _| usual(work("wk.open", "Worked for 14s", "2 files").open(true)),
+                draw: |_, _| {
+                    usual(
+                        div()
+                            .px(space::SM)
+                            .child(work("wk.open", "Worked for 14s", "2 files").open(true)),
+                    )
+                },
             },
             Cell {
                 state: "Goes on",
-                draw: |_, _| usual(work("wk.runs", "Works", "cargo test --all").runs(true)),
+                draw: |_, _| {
+                    usual(
+                        div()
+                            .px(space::SM)
+                            .child(work("wk.runs", "Works", "cargo test --all").runs(true)),
+                    )
+                },
             },
         ],
     },

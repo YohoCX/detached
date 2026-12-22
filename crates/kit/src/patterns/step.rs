@@ -6,8 +6,9 @@ use gpui_kit::{
 
 use super::{ListRow, list_row};
 use crate::Tone;
-use crate::basis::{Icon, tiny};
+use crate::basis::{Icon, row, spinner, tiny};
 use crate::controls::signal;
+use crate::tokens::ICON;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -38,7 +39,10 @@ impl RenderOnce for Mark {
         let icon = |icon: Icon, tone: Tone| div().text_color(tone.color(cx)).child(icon);
         match self.0 {
             Step::Done => icon(Icon::Check, Tone::Good),
-            Step::Runs => signal(Tone::Runs, cx),
+            Step::Runs => row()
+                .justify_center()
+                .size(ICON)
+                .child(spinner(Tone::Runs.color(cx))),
             Step::Waits => signal(Tone::Dim, cx),
             Step::Stuck => icon(Icon::Warning, Tone::Bad),
         }

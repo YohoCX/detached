@@ -54,9 +54,10 @@ impl RenderOnce for Pick {
         let focus = focus_of(&self.id, window, cx);
         let ring = ring(&focus, height::control() / 2., window, cx);
         let name = match &self.first {
-            Some(first) => format!("{first}, {}", self.words).into(),
+            Some(first) => format!("{first} {}", self.words).trim().to_string().into(),
             None => self.words.clone(),
         };
+        let words = (!self.words.is_empty()).then(|| small(self.words));
         let first = self
             .first
             .map(|f| div().flex_none().text_color(c.t1).child(small(f).strong()));
@@ -74,7 +75,7 @@ impl RenderOnce for Pick {
             .active(|s| s.bg(c.sel))
             .children(ring)
             .children(first)
-            .child(small(self.words))
+            .children(words)
             .child(Icon::Down.size(CHEVRON))
             .when_some(self.on_click, |b, f| b.on_click(f))
     }

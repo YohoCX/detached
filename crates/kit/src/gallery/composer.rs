@@ -4,16 +4,15 @@ use gpui_kit::{AnyElement, App, IntoElement, ParentElement, Styled, Window, div}
 use super::{Cell, Section};
 use crate::Tone;
 use crate::basis::{Icon, column, row, small};
-use crate::controls::{AreaState, button, dot, icon_button};
+use crate::controls::{AreaState, button, icon_button};
 use crate::patterns::{Composer, agent, composer, list_row, pick};
-use crate::tokens::{ICON, space, width};
+use crate::tokens::{ICON, ICON_SMALL, space, width};
 
-/// An agent shows what it does now, the rest what it is.
 fn sign(id: &str) -> AnyElement {
     match id {
-        "tests" => dot(Tone::Runs, "Works").into_any_element(),
-        "home" => Icon::Machine.into_any_element(),
-        _ => Icon::Repo.into_any_element(),
+        "tests" => Icon::Agent.size(ICON_SMALL).into_any_element(),
+        "home" => Icon::Machine.size(ICON_SMALL).into_any_element(),
+        _ => Icon::Repo.size(ICON_SMALL).into_any_element(),
     }
 }
 

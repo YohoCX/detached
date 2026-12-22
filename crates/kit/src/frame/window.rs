@@ -159,18 +159,14 @@ impl Frame {
     }
 }
 
-/// `view` over `under`, or over the plain color of a page.
+/// `view` over `under`, or over the plain color of a page. `place` has its corners.
 fn pane(place: Div, under: Option<AnyElement>, view: AnyElement, cx: &App) -> Div {
-    let c = colors(cx);
-    place
-        .relative()
-        .size_full()
-        .border_color(c.line)
-        .map(|d| match under {
-            Some(under) => d.child(div().absolute().inset_0().child(under)),
-            None => d.bg(c.pane),
-        })
-        .child(column().relative().size_full().gap_0().child(view))
+    let place = place.relative().size_full();
+    let place = match under {
+        Some(under) => place.child(div().absolute().inset_0().child(under)),
+        None => place.bg(colors(cx).pane),
+    };
+    place.child(column().relative().size_full().gap_0().child(view))
 }
 
 impl RenderOnce for Frame {
@@ -186,23 +182,25 @@ impl RenderOnce for Frame {
             Some(g) => (Some(g.all), Some(g.page), Some(g.panel)),
             None => (None, None, None),
         };
-        let page = |whole: bool, cx: &App| {
-            let place = div().border_y(HAIR).border_l(HAIR).rounded_l(radius::PANE);
-            let place = place.when(whole, |d| d.border_r(HAIR).rounded_r(radius::PANE));
-            pane(place, under_page, self.page, cx)
-        };
+        let corner = radius::PANE - HAIR;
         let panes = match self.panel {
             Some(side) => {
-                let place = div().border_y(HAIR).border_r(HAIR).rounded_r(radius::PANE);
+                let page = pane(div().rounded_l(corner), under_page, self.page, cx);
                 let view = within(c.panel(), side.view).into_any_element();
-                let panel = pane(place, under_panel, view, cx);
-                let least = (width::page_least(), width::panel_least());
-                split("frame", side.size, page(false, cx), panel, side.resize)
-                    .least(least.0, least.1)
+                let panel = pane(div().rounded_r(corner), under_panel, view, cx);
+                split("frame", side.size, page, panel, side.resize)
+                    .least(width::page_least(), width::panel_least())
                     .into_any_element()
             }
-            None => page(true, cx).into_any_element(),
+            None => pane(div().rounded(corner), under_page, self.page, cx).into_any_element(),
         };
+        // Its edge is on the ground, not on the panes.
+        let panes = div()
+            .size_full()
+            .border(HAIR)
+            .border_color(c.line)
+            .rounded(radius::PANE)
+            .child(panes);
         let page = column()
             .gap_0()
             .flex_1()

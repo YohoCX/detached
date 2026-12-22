@@ -7,7 +7,7 @@ use gpui_kit::{
 
 use super::tip;
 use crate::Tone;
-use crate::basis::{row, small, spinner};
+use crate::basis::{row, small};
 use crate::tokens::{DOT, ICON_SMALL, space};
 
 #[derive(IntoElement)]
@@ -17,7 +17,7 @@ pub struct Dot {
     worded: bool,
 }
 
-/// Alone it reads `word` out and shows it under the pointer. What runs turns.
+/// Alone it reads `word` out and shows it under the pointer.
 pub fn dot(tone: Tone, word: impl Into<SharedString>) -> Dot {
     Dot {
         tone,
@@ -40,14 +40,9 @@ pub(crate) fn signal(tone: Tone, cx: &App) -> Div {
         Tone::Dim => Tone::Faint.color(cx),
         tone => tone.color(cx),
     };
-    let mark = div().size(DOT).rounded_full();
-    let mark = match tone {
-        Tone::Runs => spinner(color).into_any_element(),
-        _ => mark.bg(color).into_any_element(),
-    };
     (div().flex().flex_none().items_center().justify_center())
         .size(ICON_SMALL)
-        .child(mark)
+        .child(div().size(DOT).rounded_full().bg(color))
 }
 
 impl RenderOnce for Dot {

@@ -125,7 +125,7 @@ impl RenderOnce for Composer {
             .w_full()
             .px(space::LG)
             .pt(space::INPUT)
-            .pb(space::LG)
+            .pb(space::LG + space::XS)
             .cursor_text()
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 typed.update(cx, |s, cx| s.focus(window, cx));

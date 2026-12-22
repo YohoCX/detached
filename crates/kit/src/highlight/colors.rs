@@ -37,7 +37,7 @@ impl Colors {
             number: c.number,
             comment: c.t2,
             variable: c.t1,
-            punctuation: c.t2,
+            punctuation: c.t1,
             title: c.t1,
             literal: c.string,
             link: c.run_word,

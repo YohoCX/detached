@@ -73,6 +73,8 @@ pub struct Gallery {
     pub screen: bool,
     /// The sections before this one are left out.
     pub first: usize,
+    /// The buttons over the screen that change its look.
+    pub bar: bool,
 }
 
 pub fn open(size: Size<Pixels>, cx: &mut App) -> Result<(AnyWindowHandle, Entity<Gallery>)> {
@@ -106,6 +108,7 @@ impl Gallery {
             text: TEXTS[1],
             screen: true,
             first: 0,
+            bar: true,
         };
         gallery.install(cx);
         gallery
@@ -197,8 +200,8 @@ fn section(section: &'static Section, window: &mut Window, cx: &mut App) -> impl
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.screen {
-            let bar = self.bar(cx).into_any_element();
-            return screen::mission(Some(bar), window, cx).into_any_element();
+            let bar = self.bar.then(|| self.bar(cx).into_any_element());
+            return screen::mission(bar, window, cx).into_any_element();
         }
         let all: Vec<_> = sections()
             .skip(self.first)

@@ -10,7 +10,7 @@ use crate::controls::{State, button, counts, dot, icon_button, item, mark, menu,
 use crate::frame::{Rail, frame, rail};
 use crate::highlight::Language;
 use crate::markdown::{Markdown, Options};
-use crate::patterns::{ListRow, Section, ask, list_row, section, tab, tabs, work};
+use crate::patterns::{ListRow, Section, agent, ask, list_row, section, tab, tabs, work};
 use crate::theme::colors;
 use crate::tokens::{ICON_SMALL, height, radius, space, width, window as frame_width};
 
@@ -60,7 +60,7 @@ fn menu_rail(cx: &App) -> Rail {
         .pl(space::SM)
         .gap(space::XS)
         .child(logo)
-        .child(button("s.space", "Detached").quiet().opens())
+        .child(agent("s.space", "Detached", ""))
         .child(div().flex_1())
         .child(icon_button("s.find", Icon::Search, "Search"))
         .child(icon_button("s.new", Icon::Edit, "New mission").plain());
@@ -214,7 +214,7 @@ fn next_step(cx: &App) -> impl IntoElement + use<> {
         .h(height::head() - space::XS / 2.)
         .pl(space::MD)
         .pr(space::ROW)
-        .mb(space::XS)
+        .mb(space::ROW)
         .rounded(radius::CARD)
         .bg(c.code)
         .child(
@@ -291,7 +291,7 @@ fn tools(cx: &App) -> impl IntoElement + use<> {
                 .child(
                     section("s.team", "Team").rows([
                         list_row("s.w1", "Tests worker")
-                            .leading(dot(Tone::Good, "Works"))
+                            .leading(dot(Tone::Runs, "Works"))
                             .aside("home server"),
                         list_row("s.w2", "Docs worker")
                             .leading(dot(Tone::Dim, "Done"))

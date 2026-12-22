@@ -2,9 +2,9 @@
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, HighlightStyle, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, StyledText,
-    Window, div,
+    AnyElement, App, AppContext, Context, Div, ElementId, HighlightStyle, InteractiveElement,
+    IntoElement, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    StyledText, Task, Window, div,
 };
 
 use crate::basis::{Icon, column, row, tiny};
@@ -82,11 +82,49 @@ impl RenderOnce for Card {
     }
 }
 
-/// What was colored, for which text and in which colors.
+/// The colors of a text, once they are ready.
 struct Painted {
     text: SharedString,
     colors: Colors,
     styles: Styles,
+    _late: Task<()>,
+}
+
+impl Painted {
+    fn new(
+        language: &'static Language,
+        text: SharedString,
+        colors: Colors,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let styles = move |syntax: Syntax, text: &str| {
+            let plain = |s: &HighlightStyle| *s == HighlightStyle::default();
+            let styles = syntax.styles(0..text.len(), &colors).into_iter();
+            styles.filter(|(_, s)| !plain(s)).collect::<Styles>()
+        };
+        let at_once = Syntax::at_once(language, &text).map(|s| styles(s, &text));
+        let late = match at_once {
+            Some(_) => Task::ready(()),
+            None => {
+                let text = text.clone();
+                let styles =
+                    cx.background_spawn(async move { styles(Syntax::of(language, &text), &text) });
+                cx.spawn(async move |painted, cx| {
+                    let styles = styles.await;
+                    let _ = painted.update(cx, |painted, cx| {
+                        painted.styles = styles;
+                        cx.notify();
+                    });
+                })
+            }
+        };
+        Self {
+            text,
+            colors,
+            styles: at_once.unwrap_or_default(),
+            _late: late,
+        }
+    }
 }
 
 /// All of a short `text` in the colors of its language; long lines scroll.
@@ -111,29 +149,21 @@ pub fn lines(
 
 impl RenderOnce for Lines {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let painted = window.use_keyed_state((self.id.clone(), "painted"), cx, |_, _| None);
-        let of = Colors::of(colors(cx));
-        let styles: Styles = painted.update(cx, |painted: &mut Option<Painted>, _| {
-            let fresh = |p: &&mut Painted| p.text == self.text && p.colors == of;
-            if let Some(p) = painted.as_mut().filter(fresh) {
-                return p.styles.clone();
-            }
-            // What takes longer than a frame stays plain.
-            let syntax = Syntax::at_once(self.language, &self.text);
-            let styles = syntax.map_or(Styles::new(), |s| s.styles(0..self.text.len(), &of));
-            *painted = Some(Painted {
-                text: self.text.clone(),
-                colors: of,
-                styles: styles.clone(),
-            });
-            styles
+        let (language, of) = (self.language, Colors::of(colors(cx)));
+        let text: SharedString = self.text.trim_end().to_string().into();
+        let painted = window.use_keyed_state((self.id.clone(), "painted"), cx, |_, cx| {
+            Painted::new(language, text.clone(), of, cx)
         });
-        let plain = |s: &HighlightStyle| *s == HighlightStyle::default();
-        let styles = styles.into_iter().filter(|(_, s)| !plain(s));
+        painted.update(cx, |painted, cx| {
+            if painted.text != text || painted.colors != of {
+                *painted = Painted::new(language, text.clone(), of, cx);
+            }
+        });
+        let styles = painted.read(cx).styles.clone();
         body(cx)
             .id(self.id)
             .overflow_x_scroll()
-            .child(StyledText::new(self.text.trim_end().to_string()).with_highlights(styles))
+            .child(StyledText::new(text).with_highlights(styles))
     }
 }
 

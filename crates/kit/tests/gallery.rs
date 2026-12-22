@@ -115,6 +115,7 @@ fn shots(dir: &Path) {
     let (window, gallery) = cx
         .update(|cx| open(size(px(width), px(height)), cx))
         .unwrap();
+    cx.update(|cx| gallery.update(cx, |g, _| g.bar = false));
     if let Ok(from) = std::env::var("FROM") {
         let first = sections().position(|s| s.name == from);
         let first = first.expect("FROM is a section");

@@ -110,7 +110,7 @@ impl RenderOnce for Section {
 
         let name = match self.icon {
             Some(icon) => row()
-                .gap(space::ICON)
+                .gap(space::ROW)
                 .child(
                     div()
                         .flex_none()
