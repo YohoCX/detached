@@ -31,7 +31,7 @@ fn history_is_a_page_beside_the_menu(cx: &mut TestAppContext) {
     });
     app.click("sessions.row.main");
     assert!(app.find("history.page").is_none());
-    assert_eq!(on(app, "page.history"), Some(false));
+    assert_eq!(app.find("page.history").unwrap().selected(), Some(false));
 }
 
 #[gpui_kit::test]
