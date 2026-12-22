@@ -210,6 +210,9 @@ impl ChatView {
             Ok(None) => return,
             Err(note) => return kernel::activity::say(note, false, cx),
         };
+        if chat.is_mirror() && route(chat.scope(), cx).is_none() {
+            return;
+        }
         if !chat.is_mirror() {
             let sent = self.session.update(cx, |s, cx| match now {
                 true => s.send(prompt, cx),
@@ -220,11 +223,32 @@ impl ChatView {
             }
             return;
         }
+        let draft = self.take_draft(cx);
+        self.hand_over(draft, prompt, now, cx);
+        self.clear_composer(window, cx);
+    }
+
+    /// Gives `text` to the agent at once, past what is written in the box.
+    pub(super) fn give(&mut self, text: String, cx: &mut Context<Self>) {
+        let prompt = Prompt::from(text.clone());
+        if self.session.read(cx).is_mirror() {
+            let draft = Draft {
+                text: text.into(),
+                ..Draft::default()
+            };
+            self.hand_over(draft, prompt, true, cx);
+        } else {
+            self.session.update(cx, |s, cx| s.send(prompt, cx));
+        }
+    }
+
+    /// Sends `prompt`, made of `draft`, to the machine of the chat.
+    fn hand_over(&mut self, draft: Draft, prompt: Prompt, now: bool, cx: &mut Context<Self>) {
+        let chat = self.session.read(cx);
         let Some(scope) = route(chat.scope(), cx) else {
             return;
         };
         let chat = chat.id().to_owned();
-        let draft = self.take_draft(cx);
         let entry = cx.new(|_| Outgoing {
             draft,
             delivery: Some(Delivery {
@@ -237,7 +261,6 @@ impl ChatView {
         Self::observe_outgoing(&entry, cx);
         self.outgoing.push(entry.clone());
         self.transcript = None;
-        self.clear_composer(window, cx);
         Self::write_prompt(scope, chat, entry, prompt, !now, cx);
     }
 

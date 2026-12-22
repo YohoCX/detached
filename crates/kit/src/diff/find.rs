@@ -26,7 +26,7 @@ impl Searched for State {
     type Text = (File, Mode);
     type Place = Place;
 
-    fn searched(&self) -> (File, Mode) {
+    fn searched(&self, _: &App) -> (File, Mode) {
         (self.file.clone(), self.mode)
     }
 

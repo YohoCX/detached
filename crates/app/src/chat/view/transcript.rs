@@ -14,8 +14,9 @@ use gpui_kit::{
 };
 use kernel::session::{Item, State};
 use kernel::workspace::Workspace;
+use kit::Tone;
 use kit::markdown::Markdown;
-use kit::tokens::space;
+use kit::tokens::{radius, space};
 
 pub(super) use item::chat_scoped_repos;
 use said::Ended;
@@ -162,6 +163,16 @@ pub(super) enum Row {
     Changes(usize),
     Queued(usize, String, Vec<detached_core::backend::Chip>),
     Outgoing(usize, Entity<Outgoing>),
+}
+
+impl Row {
+    pub(super) fn first(&self) -> usize {
+        match self {
+            Self::Divider(i) | Self::Item(i) | Self::Docs(i) | Self::Changes(i) => *i,
+            Self::Answer(i, _) | Self::Work(i, _) => *i,
+            Self::Queued(i, ..) | Self::Outgoing(i, _) => *i,
+        }
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -569,7 +580,6 @@ impl ChatView {
             live,
         };
         let cx: &App = cx;
-        let window: &Window = window;
         let chat = self.session.read(cx);
         let peek = |j: usize| {
             let &at = feed.get(j)?;
@@ -577,10 +587,11 @@ impl ChatView {
         };
         let (i, el) = match row {
             Row::Item(i) => {
-                let Some((at, item)) = peek(i) else {
+                let Some((at, item)) = peek(i).filter(|(at, item)| !self.ask_later(*at, item, cx))
+                else {
                     return div().into_any_element();
                 };
-                let el = self.item(i, (at, item), &ctx, window, cx);
+                let el = self.marked(at, self.item(i, (at, item), &ctx, cx), cx);
                 let el = match item {
                     Item::End { .. } | Item::PastTurn(_) => self.answered(None, el),
                     _ => el,
@@ -607,7 +618,7 @@ impl ChatView {
                 (i, el)
             }
             Row::Answer(i, end) => {
-                let said = |j| peek(j).map(|e| self.item(j, e, &ctx, window, cx));
+                let said = |j| peek(j).map(|e| self.marked(e.0, self.item(j, e, &ctx, cx), cx));
                 let Some(end) = said(end) else {
                     return div().into_any_element();
                 };
@@ -615,7 +626,7 @@ impl ChatView {
             }
             Row::Work(i, n) => {
                 let entries: Vec<_> = (i..i + n).filter_map(|j| peek(j).map(|e| (j, e))).collect();
-                (i, self.work_row(&entries, &ctx, window, cx))
+                (i, self.work_row(&entries, &ctx, cx))
             }
             Row::Docs(i) => match peek(i) {
                 Some((_, Item::Docs { repo, needs })) => (i, self.docs(i, repo, needs, cx)),
@@ -636,6 +647,19 @@ impl ChatView {
             true => ui::appear(("chat.in", i), el, 4., ui::motion::BASE).into_any_element(),
             false => el.into_any_element(),
         }
+    }
+
+    /// `el` over a mark when its item is the one found.
+    fn marked(&self, at: At, el: AnyElement, cx: &App) -> AnyElement {
+        if self.found != Some(at) {
+            return el;
+        }
+        let color = kit::find::mark(Tone::Waits.color(cx), false);
+        div()
+            .rounded(radius::ROW)
+            .bg(color)
+            .child(el)
+            .into_any_element()
     }
 
     /// Under the last row: what the agent does, unless that row is its work and says so itself.

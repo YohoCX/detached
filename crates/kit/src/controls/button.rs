@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 
 use super::tip;
-use crate::basis::{Icon, edged, focus_of, ring, row, small, spinner};
+use crate::basis::{Icon, edged, focus_of, ring, row, small, spinner, unfocused};
 use crate::theme::{Colors, colors};
 use crate::tokens::{CHEVRON, HAIR, ICON, ICON_SMALL, height, radius, space};
 
@@ -221,7 +221,7 @@ impl RenderOnce for Button {
         let lead = self.lead(ink);
         // The edge takes a pixel of the room beside the words.
         let beside = space::WORDS - if edge { HAIR } else { Pixels::ZERO };
-        Base::new(self.id)
+        unfocused(Base::new(self.id))
             .accessibility_label(self.label.clone())
             .disabled(off)
             .selected(self.picked)

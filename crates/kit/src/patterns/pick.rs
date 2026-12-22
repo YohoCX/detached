@@ -8,7 +8,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 
-use crate::basis::{Icon, focus_of, ring, small};
+use crate::basis::{Icon, focus_of, ring, small, unfocused};
 use crate::controls::{Menu, tip, under};
 use crate::theme::colors;
 use crate::tokens::{CHEVRON, height, space};
@@ -80,7 +80,7 @@ impl RenderOnce for Pick {
         let first = self
             .first
             .map(|f| div().min_w_0().text_color(c.t1).child(small(f).strong()));
-        let face = Base::new(self.id.clone())
+        let face = unfocused(Base::new(self.id.clone()))
             .accessibility_label(name)
             .track_focus(&focus)
             .min_w_0()

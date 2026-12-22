@@ -4,21 +4,7 @@ use super::*;
 use crate::archive::{bulk, history};
 
 #[gpui_kit::test]
-fn a_clipped_tab_title_shows_whole_in_its_tooltip(cx: &mut TestAppContext) {
-    let cx = &mut open(cx);
-    let line = "hello there, this first line runs long";
-    say(cx, line);
-    wait_for_item(cx, &format!("said {line}"));
-    assert_eq!(
-        label(cx, "doc.chat").as_deref(),
-        Some("hello there, this first…")
-    );
-    let tip = format!("{line}\n{} · solo", CLAUDE.name);
-    assert_eq!(description(cx, "doc.chat"), Some(tip));
-}
-
-#[gpui_kit::test]
-fn the_sidebar_opens_another_chat_beside_and_ending_one_stops_its_session(cx: &mut TestAppContext) {
+fn the_sidebar_opens_another_chat_and_ending_one_stops_its_session(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     say(cx, "hello");
     wait_for_item(cx, "said hello");
@@ -30,14 +16,6 @@ fn the_sidebar_opens_another_chat_beside_and_ending_one_stops_its_session(cx: &m
     settle(cx);
     assert!(cx.find("palette").is_none());
     assert!(!items(cx).iter().any(|i| i.starts_with("You:")));
-    assert!(cx.find("doc.chat.1").is_some() && cx.find("doc.chat").is_some());
-    assert_eq!(
-        label(cx, "doc.chat").as_deref(),
-        Some("hello"),
-        "named by what was said"
-    );
-    let tip = format!("{} · solo", CLAUDE.name);
-    assert_eq!(description(cx, "doc.chat"), Some(tip));
     say(cx, "again");
     wait_for_item(cx, "said again");
     idle(cx);
@@ -52,7 +30,7 @@ fn the_sidebar_opens_another_chat_beside_and_ending_one_stops_its_session(cx: &m
     cx.update(|w, cx| w.right_click(first_row.clone(), cx));
     cx.update(|w, cx| assert!(menu::pick("End chat", w, cx)));
     settle(cx);
-    assert!(cx.find("doc.chat").is_none() && cx.find(first_row).is_none());
+    assert!(cx.find(first_row).is_none());
     assert!(cx.find(second_row).is_some());
     // Its own CLI ends, and the other's runs on.
     wait_until(cx, |_| !first.exists());
@@ -109,9 +87,7 @@ fn an_active_chat_archives_or_deletes_its_conversation_and_ends(cx: &mut TestApp
         let index: serde_json::Value = serde_json::from_str(&read(&index)).unwrap_or_default();
         index[&first]["archived"] == true
     });
-    wait_until(cx, |cx| {
-        cx.find(row.clone()).is_none() && cx.find("doc.chat").is_none()
-    });
+    wait_until(cx, |cx| cx.find(row.clone()).is_none());
 
     new_chat(cx);
     say(cx, "again");
@@ -291,17 +267,14 @@ fn past_tools_with_unknown_outcomes_show_a_neutral_status(cx: &mut TestAppContex
     let repo = cx.sb.solo().display().to_string();
     cx.update(|_, cx| chat::resume(repo, &CODEX, id.into(), cx));
     wait_for_item(cx, "Found it");
-    assert!(items(cx)[0].contains("lookup outcome unknown"));
-    cx.click(("chat.item", 0usize));
+    assert_eq!(index_of(cx, "lookup outcome unknown"), 0);
+    cx.click(("chat.step", 0usize));
     assert_eq!(
         label(cx, ("chat.output", 0usize)).as_deref(),
         Some("recorded output")
     );
-    let group = ("chat.group", 2usize);
-    assert_eq!(description(cx, group).as_deref(), Some("outcome unknown"));
     assert!(cx.find(("chat.item", 2usize)).is_none());
-    cx.click(group);
-    assert!(items(cx)[2].contains("check outcome unknown"));
+    assert_eq!(index_of(cx, "check outcome unknown"), 2);
 }
 
 #[gpui_kit::test]
@@ -380,21 +353,6 @@ fn an_empty_chat_brings_forward_the_chat_that_already_shows_a_past_conversation(
         Some(Doc::Chat { repo, n: 0 })
     );
     assert_eq!(items(cx), ["You: fix it", "fixed"]);
-}
-
-#[gpui_kit::test]
-fn a_chat_s_tab_shows_while_it_works_or_waits_for_you(cx: &mut TestAppContext) {
-    let cx = &mut open(cx);
-    assert!(cx.find("doc.chat.state").is_none());
-    say(cx, HANG);
-    working(cx);
-    assert_eq!(label(cx, "doc.chat.state").as_deref(), Some("Working"));
-    cx.click("chat.stop");
-    idle(cx);
-    assert!(cx.find("doc.chat.state").is_none(), "stopped");
-    say(cx, ASK);
-    wait_for_item(cx, "waiting");
-    assert_eq!(label(cx, "doc.chat.state").as_deref(), Some("Waiting"));
 }
 
 #[gpui_kit::test]

@@ -3,6 +3,7 @@
 mod ask;
 mod changes;
 mod composer;
+mod find;
 mod format;
 mod layout;
 mod outgoing;
@@ -13,7 +14,7 @@ mod transcript;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use detached_core::backend::{Past, Prompt};
 use detached_core::limits::Snapshot;
@@ -32,6 +33,7 @@ use kernel::inbox::Messages;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
+use kit::find::{Find, findable};
 use ui::theme::chat as size;
 use ui::{space, theme};
 
@@ -43,7 +45,7 @@ pub(super) use outgoing::Outgoing;
 use super::Chat;
 use super::state::{Attached, Composer, Draft, HostDrafts};
 use crate::files::DragFile;
-use ask::Choice;
+use ask::{Choice, Telling};
 use composer::{Suggest, placeholder};
 use format::model_label;
 use transcript::{CachedText, Lru, TEXT_CACHE_CAP, Transcript};
@@ -65,6 +67,11 @@ pub struct ChatView {
     list: ListState,
     /// Whether the transcript follows the bottom.
     stick: bool,
+    /// How many items there were when it was last on screen, and when it changed after that.
+    read: usize,
+    changed: Option<Instant>,
+    /// The item that was found, marked.
+    found: Option<At>,
     suggest: Option<Suggest>,
     /// Lines of work that show their steps, by the first of them.
     open_work: HashSet<(EntityId, usize)>,
@@ -86,7 +93,7 @@ pub struct ChatView {
     picked: HashMap<String, Vec<Choice>>,
     /// The question an ask card of several shows, by ask id.
     pages: HashMap<String, usize>,
-    ask_needs_answer: Option<String>,
+    telling: Option<Telling>,
     changed_files: HashSet<At>,
     /// The past conversations of the provider it names.
     past: Option<(&'static str, Interest<Vec<Past>>)>,
@@ -165,6 +172,8 @@ impl ChatView {
                 if !this.outgoing.is_empty() {
                     this.transcript = None;
                 }
+                let now = cx.background_executor().now();
+                this.changed.get_or_insert(now);
                 if let Some(Prompt { text, parts, .. }) = super::session::returned(&session, cx) {
                     this.attached
                         .extend(parts.into_iter().map(Attached::restored));
@@ -240,6 +249,9 @@ impl ChatView {
             transcript_height: Pixels::ZERO,
             list,
             stick: true,
+            read: 0,
+            changed: None,
+            found: None,
             suggest: None,
             open_work: HashSet::new(),
             open_said: HashSet::new(),
@@ -254,7 +266,7 @@ impl ChatView {
             texts: Lru::new(TEXT_CACHE_CAP),
             picked: HashMap::new(),
             pages: HashMap::new(),
-            ask_needs_answer: None,
+            telling: None,
             changed_files: HashSet::new(),
             past,
             quota,
@@ -279,6 +291,7 @@ impl ChatView {
             Self::observe_outgoing(entry, cx);
         }
         view.seen = view.transcript(cx).items.len();
+        view.read = view.seen;
         view
     }
 
@@ -404,6 +417,11 @@ impl Render for ChatView {
             std::cmp::Ordering::Less => self.list.splice(row_count..had, 0),
             std::cmp::Ordering::Equal => {}
         }
+        self.open_at_unread(cx);
+        let me = cx.entity();
+        let find = window.use_keyed_state("chat.find", cx, |window, cx| Find::new(&me, window, cx));
+        let find_open = find.read(cx).is_open();
+        self.found = (find.read(cx).found()).and_then(|(places, at)| places.get(at).copied());
         let panel_w = if self.panel_width > Pixels::ZERO {
             self.panel_width
         } else {
@@ -447,9 +465,10 @@ impl Render for ChatView {
                 .flex()
                 .flex_col()
                 .size_full()
-                .child(self.transcript_pane(transcript, inset, cx))
+                .child(self.transcript_pane(transcript, inset, find_open, cx))
                 .child(composer),
         };
+        let body = findable(&find, body, None, None, window, cx);
         div()
             .id("chat")
             .test_support()

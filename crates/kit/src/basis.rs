@@ -9,7 +9,7 @@ mod scroll;
 mod surface;
 mod text;
 
-pub(crate) use focus::{focus_of, ring, ring_inside};
+pub(crate) use focus::{focus_of, ring, ring_inside, unfocused};
 pub(crate) use ground::still;
 pub use ground::{Backdrop, Ground, Mist, Over, Zones, ground, mist};
 pub use hold::hold;

@@ -9,7 +9,8 @@ use gpui_kit::{
     div,
     prelude::FluentBuilder,
 };
-use regex::{Regex, RegexBuilder};
+pub use regex::Regex;
+use regex::RegexBuilder;
 
 use crate::basis::{Icon, column, panel, row, tiny};
 use crate::controls::{FieldEvent, FieldState, field, icon_button};
@@ -38,12 +39,12 @@ pub(crate) fn init(cx: &mut App) {
 }
 
 /// What holds a text that can be searched.
-pub(crate) trait Searched: Focusable + Sized {
+pub trait Searched: Focusable + Sized {
     /// The text as it is now, quick to clone and to compare.
     type Text: Clone + Send + 'static;
     type Place: Clone + Send + 'static;
 
-    fn searched(&self) -> Self::Text;
+    fn searched(&self, cx: &App) -> Self::Text;
     fn is_same(a: &Self::Text, b: &Self::Text) -> bool;
     /// Every place of `words`, in order. It may take long.
     fn places(text: &Self::Text, words: &Regex) -> Vec<Self::Place>;
@@ -54,7 +55,7 @@ pub(crate) trait Searched: Focusable + Sized {
     fn go_to(&mut self, place: &Self::Place, cx: &mut Context<Self>);
 }
 
-pub(crate) struct Find<S: Searched> {
+pub struct Find<S: Searched> {
     state: Entity<S>,
     words: Entity<FieldState>,
     is_open: bool,
@@ -79,9 +80,12 @@ impl<S: Searched> Find<S> {
             _ => {}
         });
         let changed = cx.observe(state, |find, state, cx| {
-            let text = state.read(cx).searched();
+            if !find.is_open {
+                return;
+            }
+            let text = state.read(cx).searched(cx);
             let is_old = |last| !S::is_same(last, &text);
-            if find.is_open && find.text.as_ref().is_none_or(is_old) {
+            if find.text.as_ref().is_none_or(is_old) {
                 find.search(false, cx);
             }
         });
@@ -99,6 +103,10 @@ impl<S: Searched> Find<S> {
         }
     }
 
+    pub fn is_open(&self) -> bool {
+        self.is_open
+    }
+
     /// The places found, unless the bar is closed, and which of them is the present one.
     pub fn found(&self) -> Option<(&Rc<Vec<S::Place>>, usize)> {
         let places = self.places.as_ref().filter(|_| self.is_open)?;
@@ -107,7 +115,7 @@ impl<S: Searched> Find<S> {
 
     /// The same, unless the text has changed since they were found.
     pub fn fresh(&self, cx: &App) -> Option<(&Rc<Vec<S::Place>>, usize)> {
-        let text = self.state.read(cx).searched();
+        let text = self.state.read(cx).searched(cx);
         let is_fresh = self.text.as_ref().is_some_and(|t| S::is_same(t, &text));
         self.found().filter(|_| is_fresh && !self.is_searching)
     }
@@ -157,7 +165,7 @@ impl<S: Searched> Find<S> {
 
     /// Looks through the text again, and then goes to the nearest place if `goes`.
     pub fn search(&mut self, goes: bool, cx: &mut Context<Self>) {
-        let text = self.state.read(cx).searched();
+        let text = self.state.read(cx).searched(cx);
         self.text = Some(text.clone());
         cx.notify();
         let pattern = self.pattern(cx);
@@ -221,13 +229,13 @@ impl<S: Searched> Find<S> {
 }
 
 /// Behind a place found.
-pub(crate) fn mark(color: Hsla, is_present: bool) -> Hsla {
+pub fn mark(color: Hsla, is_present: bool) -> Hsla {
     color.opacity(if is_present { 0.4 } else { 0.2 })
 }
 
 /// `view` of the text with the bar over its corner, when it is open. The bar has `lead` before the
 /// words and `under` below them.
-pub(crate) fn findable<S: Searched>(
+pub fn findable<S: Searched>(
     find: &Entity<Find<S>>,
     view: impl IntoElement,
     lead: Option<AnyElement>,

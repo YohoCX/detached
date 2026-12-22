@@ -1,7 +1,8 @@
 //! The ring around what has the keyboard.
 
 use gpui_kit::{
-    App, BoxShadow, Div, ElementId, FocusHandle, Hsla, Pixels, Styled, Window, div, point, px,
+    App, BoxShadow, Div, ElementId, FocusHandle, Hsla, InteractiveElement, MouseButton, Pixels,
+    Styled, Window, div, point, px,
 };
 
 use crate::theme::{Colors, colors};
@@ -11,6 +12,11 @@ use crate::tokens::RING;
 pub(crate) fn focus_of(id: &ElementId, window: &mut Window, cx: &mut App) -> FocusHandle {
     let kept = window.use_keyed_state((id.clone(), "focus"), cx, |_, cx| cx.focus_handle());
     kept.read(cx).clone()
+}
+
+/// A press on it leaves the keyboard where it is, so that one goes on typing.
+pub(crate) fn unfocused<E: InteractiveElement>(place: E) -> E {
+    place.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 }
 
 fn color(c: Colors) -> Hsla {

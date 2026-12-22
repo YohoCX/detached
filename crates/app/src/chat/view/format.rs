@@ -8,9 +8,7 @@ pub(super) use detached_core::backend::model_label;
 use detached_core::backend::{AgentChoice, Model, Tool, TurnConfig, effort_label};
 use detached_core::run_record::{Estimate, MIN_ESTIMATE_RUNS, Scope};
 use detached_core::sessions::mission::Brief;
-use kernel::council::launch;
 use kernel::doc::Location;
-use kernel::session::Answer;
 use serde_json::Value;
 
 #[cfg(test)]
@@ -433,113 +431,6 @@ pub(super) fn mission_layout(b: &Brief) -> MissionLayout {
         workers,
         loops,
         secondary,
-    }
-}
-
-pub(super) fn resolved_ask_summary(
-    answer: Answer,
-    tool: &Tool,
-    tool_title: &str,
-    questions: usize,
-    is_mission: bool,
-    resume_plan: bool,
-) -> String {
-    let first = tool_title
-        .split_once('\n')
-        .map_or(tool_title, |(line, _)| line.trim_end());
-    let with_detail = |base: &str| {
-        if first.is_empty() {
-            base.to_string()
-        } else {
-            format!("{base}: {first}")
-        }
-    };
-    let pick = |ok: &'static str, rejected: &'static str, gone: &'static str| match answer {
-        Answer::Once | Answer::Always | Answer::Auto => ok,
-        Answer::Rejected => rejected,
-        _ => gone,
-    };
-    if questions > 0 {
-        let unit = if questions == 1 {
-            "question"
-        } else {
-            "questions"
-        };
-        return format!(
-            "{} {questions} {unit}",
-            pick("Answered", "Skipped", "No answer ·")
-        );
-    }
-    if is_mission {
-        return pick(
-            "Approved mission scope",
-            "Declined mission scope",
-            "No answer · mission scope",
-        )
-        .into();
-    }
-    match tool.kind.as_deref() {
-        Some(launch::KIND) => with_detail(pick(
-            "Started Council",
-            "Declined Council",
-            "No answer · Council",
-        )),
-        Some(kernel::workset::assembly::KIND) => pick(
-            "Assembled session",
-            "Declined session assembly",
-            "No answer · assemble session",
-        )
-        .into(),
-        Some(kernel::session::work::KIND) => {
-            pick("Started worker", "Declined worker", "No answer · worker").into()
-        }
-        Some(kernel::proc::DEFINE) => with_detail(match answer {
-            Answer::Auto => "Auto-defined process",
-            _ => pick(
-                "Defined process",
-                "Declined process",
-                "No answer · define process",
-            ),
-        }),
-        Some(kernel::finish::KIND) => pick(
-            "Finished session",
-            "Declined finishing session",
-            "No answer · finish session",
-        )
-        .into(),
-        Some(kernel::jira::ACT_KIND) => {
-            let tracker = tool
-                .input
-                .as_ref()
-                .and_then(|i| i["tracker"].as_str())
-                .unwrap_or("Jira");
-            let base = match answer {
-                Answer::Once | Answer::Always | Answer::Auto => format!("Updated {tracker}"),
-                Answer::Rejected => format!("Declined {tracker}"),
-                _ => format!("No answer · {tracker}"),
-            };
-            with_detail(&base)
-        }
-        Some(kernel::session::plan_loop::KIND) => pick(
-            if resume_plan {
-                "Continued plan loop"
-            } else {
-                "Started plan loop"
-            },
-            "Declined plan loop",
-            "No answer · plan loop",
-        )
-        .into(),
-        _ => {
-            let verb = match answer {
-                Answer::Once => "Allowed",
-                Answer::Always => "Always allowed",
-                Answer::Auto => "Auto-allowed",
-                Answer::Rejected => "Denied",
-                _ => "No answer",
-            };
-            with_detail(&format!("{verb} {}", kind(tool)))
-        }
     }
 }
 

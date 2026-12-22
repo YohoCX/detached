@@ -8,7 +8,7 @@ use gpui_kit::{
 };
 
 use crate::Tone;
-use crate::basis::{Icon, On, column, fills, ring_inside, row, small, tiny};
+use crate::basis::{Icon, On, column, fills, ring_inside, row, small, tiny, unfocused};
 use crate::controls::Button;
 use crate::theme::colors;
 use crate::tokens::{CHEVRON, height, radius, space};
@@ -47,6 +47,7 @@ pub struct ListRow {
     branch: Option<Branch>,
     hold: Hold,
     on_click: Option<Click>,
+    beside_text: bool,
 }
 
 pub fn list_row(id: impl Into<ElementId>, title: impl Into<SharedString>) -> ListRow {
@@ -65,6 +66,7 @@ pub fn list_row(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Lis
         branch: None,
         hold: Hold::Own,
         on_click: None,
+        beside_text: false,
     }
 }
 
@@ -121,6 +123,12 @@ impl ListRow {
 
     pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Box::new(f));
+        self
+    }
+
+    /// Something is typed beside it: a press leaves the keyboard there.
+    pub fn beside_text(mut self) -> Self {
+        self.beside_text = true;
         self
     }
 
@@ -261,6 +269,7 @@ impl RenderOnce for ListRow {
             )
             .child(words)
             .child(end)
+            .when(self.beside_text, unfocused)
             .when_some(self.on_click, |b, f| b.on_click(f))
     }
 }

@@ -1,659 +1,332 @@
-mod actions;
+//! What an agent asks: a card while it waits, one dim line once it is answered.
+
+mod kinds;
 mod mission;
 mod questions;
 mod review;
+mod shown;
 
 use detached_core::backend::{Question, Tool};
-use detached_core::sessions::mission::Brief;
-use gpui_kit::base::{ObservedElement, TestSupportExt};
+use gpui_kit::base::TestSupportExt;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Role,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px, relative,
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    Pixels, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder,
 };
-use kernel::council::launch;
-use kernel::session::Answer;
-use kit::controls::context_menu;
-use ui::key_hints::HintClick;
-use ui::theme::{chat as size, control};
-use ui::{self, Icon, radius, space, text, theme};
+use kernel::calls::AskAnswer;
+use kernel::session::{Answer, Item};
+use kit::Tone;
+use kit::basis::{column, small, tiny};
+use kit::controls::{Button, button, context_menu, field};
+use kit::patterns::{Ask, ask, work};
+use kit::tokens::{CHEVRON, height, space};
 
 pub(super) use review::Choice;
 
-use super::ChatView;
-use super::format::{
-    DiffLine, ask_diff_in, ask_input, assembly_lines, capitalize, council_lines, diff_text,
-    fold_diff, fold_input, kind, render_diff, resolved_ask_summary, tool_title_in,
-};
+use super::format::tool_title_in;
 use super::layout::file_menu;
 use super::transcript::RowCtx;
-use crate::util::folder_name;
+use super::{At, ChatView};
+use crate::util::{clip, folder_name};
+use kinds::Kind;
 
-struct AskFlags {
-    asking: bool,
-    council: bool,
-    assembly: bool,
-    work: bool,
-    plan: bool,
-    define: bool,
-    finish_session: bool,
-    jira: bool,
-    forge: bool,
-    resume_plan: bool,
-    blocked: bool,
+/// The letters of a rule its button says; the rest is in its tip.
+const RULE: usize = 40;
+
+/// An ask as it stands in the talk.
+#[derive(Clone, Copy)]
+pub(super) struct Asked<'a> {
+    pub(super) id: &'a str,
+    pub(super) tool: &'a Tool,
+    pub(super) answer: Answer,
+    pub(super) always: Option<&'a str>,
+    pub(super) questions: &'a [Question],
 }
 
-struct AskMeta {
-    flags: AskFlags,
-    open: bool,
-    title: String,
-    state: String,
-    tool_title: String,
-    place: String,
-    place_path: String,
-    said: Vec<String>,
-    item_aria: SharedString,
-    brief: Option<Brief>,
+impl<'a> Asked<'a> {
+    pub(super) fn of(item: &'a Item) -> Option<Self> {
+        match item {
+            Item::Ask {
+                id,
+                tool,
+                answer,
+                always,
+                questions,
+            } => Some(Self {
+                id,
+                tool,
+                answer: *answer,
+                always: always.as_deref(),
+                questions,
+            }),
+            _ => None,
+        }
+    }
+
+    fn waits(&self) -> bool {
+        self.answer == Answer::Waiting
+    }
+}
+
+/// What the agent is told to do instead, while it is written.
+pub(super) struct Telling {
+    ask: String,
+    input: Entity<InputState>,
+    _sent: Subscription,
 }
 
 impl ChatView {
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn ask(
-        &self,
-        (i, id): (usize, &str),
-        tool: &Tool,
-        answer: Answer,
-        always: Option<&str>,
-        questions: &[Question],
-        ctx: &RowCtx,
-        window: &Window,
-        cx: &App,
-    ) -> AnyElement {
-        let t = theme(cx);
-        let meta = self.ask_meta(tool, answer, questions, cx);
-        let resolved_open = !meta.open && self.open_resolved_asks.contains(id);
-        let resolved_toggle = (!meta.open)
-            .then(|| self.ask_resolved_toggle((i, id), &meta, tool, answer, questions.len(), cx));
-        if !meta.open && !resolved_open {
-            let row = div()
-                .id(("chat.item", i))
-                .test_support()
-                .aria_label(meta.item_aria)
-                .w_full()
-                .min_w_0()
-                .children(resolved_toggle);
-            return self.attach_ask_file_menu(id, tool, ctx, row, cx);
+    /// The asks of the chat that wait, in order.
+    fn waiting(&self, cx: &App) -> Vec<At> {
+        let chat = self.session.read(cx);
+        let mut out = vec![];
+        for (n, session) in chat.sessions.iter().enumerate() {
+            let s = session.read(cx);
+            if !s.is_waiting() {
+                continue;
+            }
+            let asks = s.items.iter().enumerate();
+            out.extend(asks.filter_map(|(i, it)| Asked::of(it)?.waits().then_some((n, i))));
         }
-        let pane_h = ctx.pane_h;
-        let input_max_h = if pane_h > Pixels::ZERO {
-            (pane_h - size::ask_chrome())
-                .max(size::control())
-                .min(size::ask_input_max())
-        } else {
-            size::ask_input_max()
-        };
-        let (header_detail, input_block) =
-            self.ask_input_block((i, id), tool, &meta, input_max_h, cx);
-        let mission_block = meta
-            .brief
-            .as_ref()
-            .map(|brief| self.ask_mission_block((i, id), brief, input_max_h, cx));
-        let always_note = meta.open.then_some(always).flatten().map(|rule| {
-            let text = format!("Always allows {rule}.");
-            div()
-                .id(("chat.ask.always", i))
-                .test_support()
-                .aria_label(SharedString::from(text.clone()))
-                .text_size(text::small())
-                .text_color(t.muted)
-                .child(text)
-        });
-        let qs = self.question_state(id, meta.open, questions, cx);
-        let tabs = self.ask_page_tabs((i, id), questions, &qs, cx);
-        let rows = self.ask_question_rows((i, id), answer, questions, &qs, cx);
-        let buttons = self.ask_buttons((i, id), &meta, always, questions, &qs, cx);
-        let hint = self.ask_hint((i, id), &qs, cx);
-        let progress = qs.paged.then(|| {
-            let text = format!("{}/{}", qs.answered_count, questions.len());
-            div()
-                .id(("chat.ask.progress", i))
-                .test_support()
-                .aria_label(SharedString::from(text.clone()))
-                .flex_none()
-                .text_size(text::small())
-                .font_weight(FontWeight::NORMAL)
-                .text_color(t.muted)
-                .child(text)
-        });
-        let mut place_row = Some(ask_place_row(
-            i,
-            meta.open,
-            &meta.place,
-            &meta.place_path,
-            cx,
-        ));
-        let header = meta
-            .open
-            .then(|| self.ask_header(i, &meta, progress, place_row.take(), cx));
-        let lines = meta
-            .said
-            .into_iter()
-            .map(|l| div().text_size(text::small()).text_color(t.muted).child(l));
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(space::MD)
-            .px(space::LG)
-            .when(!meta.open, |d| d.pt(space::MD))
-            .pb(space::MD)
-            .children(place_row.take())
-            .children(header_detail)
-            .children(input_block)
-            .children(mission_block)
-            .children(lines)
-            .children(tabs)
-            .when(!rows.is_empty(), |d| {
-                d.child(div().flex().flex_col().gap(space::LG).children(rows))
-            })
-            .children(always_note);
-        let footer = ask_footer(meta.open, &meta.state, buttons, hint, cx);
-        let max_h = if pane_h > Pixels::ZERO {
-            pane_h
-        } else {
-            window.viewport_size().height * 0.55
-        };
-        let root = ask_card(
-            AskCard {
-                i,
-                open: meta.open,
-                item_aria: meta.item_aria,
-                max_h,
-                header,
-                body,
-                footer,
-                resolved_toggle,
-            },
-            cx,
-        );
-        self.attach_ask_file_menu(id, tool, ctx, root, cx)
+        out
     }
 
-    fn ask_meta(&self, tool: &Tool, answer: Answer, questions: &[Question], cx: &App) -> AskMeta {
-        let flags = ask_flags(tool, questions);
-        let brief = tool
-            .input
-            .as_ref()
-            .filter(|_| tool.kind.as_deref() == Some("mission"))
-            .and_then(|i| serde_json::from_value::<Brief>(i["brief"].clone()).ok());
-        let session_repo = self.session.read(cx).repo.clone();
-        let tool_title = tool_title_in(tool, Some(&session_repo), None).unwrap_or_default();
-        let title = ask_title(&flags, tool, brief.is_some(), questions.len());
-        let repo = tool
-            .input
-            .as_ref()
-            .and_then(|input| input["repo"].as_str())
-            .filter(|_| flags.define || flags.forge);
-        let (place, place_path) = match repo {
-            Some(path) => (folder_name(path).to_string(), path.to_owned()),
+    /// An ask waits, but others wait before it: it is not on screen yet.
+    pub(super) fn ask_later(&self, at: At, item: &Item, cx: &App) -> bool {
+        let waits = Asked::of(item).is_some_and(|a| a.waits());
+        waits && self.waiting(cx).first().is_some_and(|first| *first != at)
+    }
+
+    pub(super) fn ask(&self, i: usize, asked: Asked<'_>, ctx: &RowCtx, cx: &App) -> AnyElement {
+        let kind = Kind::of(asked.tool, asked.questions);
+        let repo = self.session.read(cx).repo.clone();
+        let title = tool_title_in(asked.tool, Some(&repo), None).unwrap_or_default();
+        let el = match asked.waits() {
+            true => self.waiting_ask(i, asked, &kind, &title, ctx, cx),
+            false => self.answered_ask(i, asked, &kind, &title, cx),
+        };
+        let Some(loc) = self.file_of(asked.tool, cx) else {
+            return el;
+        };
+        let local = self.session.read(cx).scope().is_local();
+        let focus = ctx.focus.get(&format!("chat.ask.focus.{}", asked.id));
+        let el = div()
+            .w_full()
+            .when_some(focus, |d, focus| d.track_focus(focus))
+            .child(el);
+        let menu = SharedString::from(format!("chat.ask.file.{}", asked.id));
+        context_menu(menu, el, move |_| file_menu(&loc, local))
+            .w_full()
+            .into_any_element()
+    }
+
+    /// Where it would be done, and the folder of that place.
+    fn place(&self, asked: Asked<'_>, kind: &Kind, cx: &App) -> (String, String) {
+        let input = asked.tool.input.as_ref();
+        let repo = input
+            .filter(|_| matches!(kind, Kind::Process | Kind::Forge))
+            .and_then(|i| i["repo"].as_str());
+        match repo {
+            Some(path) => (folder_name(path).to_owned(), path.to_owned()),
             None => self.ask_place(cx),
-        };
-        let state = ask_state(&flags, tool, answer);
-        let said = if flags.council {
-            let checkout = crate::chat::chat_place(self.session.read(cx), cx);
-            council_lines(tool, Some(&checkout))
-        } else if flags.assembly {
-            assembly_lines(tool)
-        } else {
-            vec![]
-        };
-        let detail_lines: String = said.iter().map(|l| format!(" {l}")).collect();
-        let detail = if tool_title.is_empty() && flags.asking {
-            tool.input
-                .as_ref()
-                .map(ToString::to_string)
-                .unwrap_or_default()
-        } else {
-            tool_title.clone()
-        };
-        let item_aria = SharedString::from(format!("{title}: {detail}{detail_lines} {state}"));
-        AskMeta {
-            flags,
-            open: answer == Answer::Waiting,
-            title,
-            state,
-            tool_title,
-            place,
-            place_path,
-            said,
-            item_aria,
-            brief,
         }
     }
 
-    fn attach_ask_file_menu(
+    fn waiting_ask(
         &self,
-        id: &str,
-        tool: &Tool,
+        i: usize,
+        asked: Asked<'_>,
+        kind: &Kind,
+        title: &str,
         ctx: &RowCtx,
-        mut el: ObservedElement<Stateful<Div>>,
         cx: &App,
     ) -> AnyElement {
-        if let Some(loc) = self.file_of(tool, cx) {
-            let local = self.session.read(cx).scope().is_local();
-            let ask_focus = ctx.focus.get(&format!("chat.ask.focus.{id}")).cloned();
-            el = el.when_some(ask_focus, |d, f| d.track_focus(&f));
-            let menu = SharedString::from(format!("chat.ask.file.{id}"));
-            return context_menu(menu, el, move |_| file_menu(&loc, local))
-                .w_full()
-                .into_any_element();
-        }
-        el.into_any_element()
+        let chat = self.session.read(cx);
+        let (place, folder) = self.place(asked, kind, cx);
+        let who = &chat.provider.name;
+        let why = div()
+            .id(("chat.ask.place", i))
+            .test_support()
+            .aria_label(place.clone())
+            .aria_description(folder.clone())
+            .min_w_0()
+            .tooltip(kit::controls::tip(folder))
+            .child(small(format!("{who} asks, in {place}")).dim().wraps());
+        let online = crate::chat::connected(chat, cx);
+        let most = match ctx.pane_h > Pixels::ZERO {
+            true => ctx.pane_h,
+            false => height::line() * shown::LINES,
+        };
+        let count = self.waiting(cx).len();
+        let card = ask(("chat.ask", i), kind.title(asked.tool, asked.questions))
+            .most(most)
+            .when(count > 1, |a| a.aside(format!("1 of {count}")))
+            .part(why);
+        let card = match kind {
+            Kind::Questions => self.questions(card, i, asked, online, cx),
+            _ => {
+                let parts = self.ask_parts(i, asked, kind, title, cx);
+                let card = parts.into_iter().fold(card, Ask::part);
+                match online {
+                    true => self.permission(card, i, asked, kind),
+                    false => card,
+                }
+            }
+        };
+        self.row(i, self.ask_words(asked, kind, title))
+            .child(card)
+            .into_any_element()
     }
 
-    fn ask_resolved_toggle(
-        &self,
-        (i, id): (usize, &str),
-        meta: &AskMeta,
-        tool: &Tool,
-        answer: Answer,
-        questions_len: usize,
-        cx: &App,
-    ) -> ObservedElement<Stateful<Div>> {
-        let t = theme(cx);
-        let resolved_open = self.open_resolved_asks.contains(id);
-        let summary = resolved_ask_summary(
-            answer,
-            tool,
-            &meta.tool_title,
-            questions_len,
-            meta.brief.is_some(),
-            meta.flags.resume_plan,
-        );
-        let (icon_color, icon) = match answer {
-            Answer::Once | Answer::Always | Answer::Auto => (t.success, Icon::Check),
-            Answer::Rejected => (t.muted, Icon::Close),
-            _ => (t.muted, Icon::Minus),
+    /// All of it in a line, for a screen reader.
+    fn ask_words(&self, asked: Asked<'_>, kind: &Kind, title: &str) -> String {
+        let detail = match title.is_empty() && *kind != Kind::Questions {
+            true => (asked.tool.input.as_ref()).map_or_else(String::new, ToString::to_string),
+            false => title.to_owned(),
         };
-        let tip = format!("{summary} · {} · {}", meta.place, meta.state);
-        let tip_for_tt = tip.clone();
-        let (me, ask_id) = (self.me.clone(), id.to_string());
-        ui::pressable(("chat.ask.toggle", i))
-            .test_support()
-            .role(Role::Button)
-            .aria_label(SharedString::from(summary.clone()))
-            .aria_description(SharedString::from(tip))
-            .aria_expanded(resolved_open)
-            .flex()
-            .items_center()
-            .overflow_hidden()
-            .h(size::status())
-            .gap(space::SM)
-            .px(space::MD)
-            .rounded(radius::WIDGET)
-            .text_size(text::small())
-            .text_color(t.muted)
-            .cursor_pointer()
-            .hover(|s| s.bg(t.hover).text_color(t.fg))
-            .tooltip(ui::tooltip::for_text(tip_for_tt))
-            .on_hint_click(move |_, _, cx| {
+        let lines = self.ask_lines(asked.tool, kind);
+        let lines: String = lines.iter().map(|l| format!(" {l}")).collect();
+        let name = kind.name(asked.tool, asked.questions);
+        format!("{name}: {detail}{lines} {}", kind.state(asked))
+    }
+
+    fn permission(&self, card: Ask, i: usize, asked: Asked<'_>, kind: &Kind) -> Ask {
+        let answers = kind.answers(asked.tool);
+        let act = |id: &'static str, label: String, answer| {
+            let (session, ask) = (self.session.clone(), asked.id.to_owned());
+            button((id, i), label).on_click(move |_, _, cx| {
+                Self::reply(&session, &ask, AskAnswer::Permission(answer), cx);
+            })
+        };
+        let telling = self.telling.as_ref().filter(|t| t.ask == asked.id);
+        if let Some(telling) = telling {
+            let input = field("chat.ask.telling", &telling.input, "What to do instead");
+            return card
+                .part(input)
+                .answer(self.tell_button(i, asked.id, "Send").main())
+                .answer(self.untell_button(i));
+        }
+        let yes = answers
+            .yes
+            .map(|(id, label)| act(id, label.into(), Answer::Once).main());
+        let always = asked.always.filter(|_| answers.yes.is_some());
+        let always = answers.always.zip(always).map(|(id, rule)| {
+            act(
+                id,
+                format!("Always allow {}", clip(rule, RULE)),
+                Answer::Always,
+            )
+            .tip(format!("From now on allows {rule}, with no question"))
+        });
+        let (id, label) = answers.no;
+        let no = act(id, label.into(), Answer::Rejected).quiet();
+        let answers = yes.into_iter().chain(always).chain([no]);
+        let card = answers.fold(card, Ask::answer);
+        card.answer(self.tell_button(i, asked.id, "Tell it what to do").quiet())
+    }
+
+    /// Opens the field for what to do instead, and sends what is in it.
+    fn tell_button(&self, i: usize, id: &str, label: &'static str) -> Button {
+        let (me, id) = (self.me.clone(), id.to_owned());
+        button(("chat.ask.tell", i), label).on_click(move |_, window, cx| {
+            me.update(cx, |this, cx| match &this.telling {
+                Some(telling) if telling.ask == id => this.tell(window, cx),
+                _ => this.start_telling(id.clone(), window, cx),
+            })
+            .ok();
+        })
+    }
+
+    fn untell_button(&self, i: usize) -> Button {
+        let me = self.me.clone();
+        button(("chat.ask.untell", i), "Back")
+            .quiet()
+            .on_click(move |_, _, cx| {
                 me.update(cx, |this, cx| {
-                    if !this.open_resolved_asks.remove(&ask_id) {
-                        this.open_resolved_asks.insert(ask_id.clone());
-                    }
+                    this.telling = None;
                     cx.notify();
                 })
                 .ok();
             })
-            .child(ui::icon_slot(
-                div()
-                    .text_color(icon_color)
-                    .child(icon.size(control::SMALL_ICON)),
-            ))
-            .child(
-                div()
-                    .id(("chat.ask.title", i))
-                    .test_support()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(summary),
-            )
-            .child(ui::icon_slot(
-                if resolved_open {
-                    Icon::Down
-                } else {
-                    Icon::Chevron
-                }
-                .size(control::SMALL_ICON),
-            ))
     }
 
-    fn ask_input_block(
-        &self,
-        (i, id): (usize, &str),
-        tool: &Tool,
-        meta: &AskMeta,
-        input_max_h: Pixels,
-        cx: &App,
-    ) -> (Option<ObservedElement<Stateful<Div>>>, Option<Div>) {
-        let t = theme(cx);
-        let f = &meta.flags;
-        let session_repo = &self.session.read(cx).repo;
-        let diff = (f.asking && !f.council && !f.assembly)
-            .then(|| ask_diff_in(tool, Some(session_repo)))
-            .flatten();
-        let body =
-            (f.asking && !f.council && !f.assembly && meta.brief.is_none() && diff.is_none())
-                .then(|| ask_input(tool))
-                .flatten();
-        let diff_has_file_header = diff.as_ref().and_then(|d| d.first()).is_some_and(|(k, s)| {
-            *k == DiffLine::Header && (s.starts_with("---") || s.starts_with("+++"))
-        });
-        let header_detail = (!f.forge
-            && !meta.tool_title.is_empty()
-            && !diff_has_file_header
-            && Some(meta.tool_title.as_str()) != body.as_ref().map(|(s, _)| s.as_str()))
-        .then(|| {
-            div()
-                .id(("chat.ask.detail", i))
-                .test_support()
-                .aria_label(SharedString::from(meta.tool_title.clone()))
-                .text_size(text::small())
-                .font_family(theme::mono(cx))
-                .whitespace_normal()
-                .child(meta.tool_title.clone())
-        });
-        let expanded = self.expanded_asks.contains(id);
-        let input_block =
-            if let Some(lines) = diff {
-                let (shown, toggle) = match fold_diff(&lines) {
-                    Some((preview, more)) => (
-                        if expanded { lines } else { preview },
-                        Some(if expanded { "Show less".into() } else { more }),
-                    ),
-                    None => (lines, None),
-                };
-                Some((
-                    diff_text(&shown),
-                    render_diff(&shown, cx).into_any_element(),
-                    toggle,
-                ))
-            } else {
-                body.map(|(full_text, full)| {
-                    let (shown, toggle) = match (!full).then(|| fold_input(&full_text)).flatten() {
-                        Some((preview, more)) => (
-                            if expanded { full_text } else { preview },
-                            Some(if expanded { "Show less".into() } else { more }),
-                        ),
-                        None => (full_text, None),
-                    };
-                    let el = div()
-                        .whitespace_normal()
-                        .child(shown.clone())
-                        .into_any_element();
-                    (shown, el, toggle)
-                })
+    fn start_telling(&mut self, ask: String, window: &mut Window, cx: &mut Context<Self>) {
+        let input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("What should it do instead?"));
+        let sent = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.tell(window, cx);
             }
-            .map(|(aria, content, toggle)| {
-                let code = div()
-                    .id(("chat.ask.input", i))
-                    .test_support()
-                    .aria_label(SharedString::from(aria))
-                    .max_h(input_max_h)
-                    .overflow_y_scroll()
-                    .px(space::MD)
-                    .py(space::SM)
-                    .rounded(radius::ITEM)
-                    .bg(t.code_block_bg)
-                    .text_size(theme::doc::code())
-                    .line_height(theme::scale(px(18.)))
-                    .font_family(theme::mono(cx))
-                    .child(content);
-                div().flex().flex_col().gap(space::XS).child(code).children(
-                    toggle.map(|label| self.ask_more_button((i, id), label, expanded, cx)),
-                )
-            });
-        (header_detail, input_block)
+        });
+        input.update(cx, |input, cx| input.focus(window, cx));
+        self.telling = Some(Telling {
+            ask,
+            input,
+            _sent: sent,
+        });
+        cx.notify();
     }
 
-    fn ask_header(
+    /// Says no, and what to do instead at once.
+    fn tell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(telling) = &self.telling else { return };
+        let text = telling.input.read(cx).value().trim().to_owned();
+        if text.is_empty() || self.send_paused(cx) {
+            return;
+        }
+        let answer = AskAnswer::Permission(Answer::Rejected);
+        Self::reply(&self.session, &telling.ask, answer, cx);
+        self.telling = None;
+        self.give(text, cx);
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    /// One line, which opens to what was asked.
+    fn answered_ask(
         &self,
         i: usize,
-        meta: &AskMeta,
-        progress: Option<ObservedElement<Stateful<Div>>>,
-        place_row: Option<ObservedElement<Stateful<Div>>>,
+        asked: Asked<'_>,
+        kind: &Kind,
+        title: &str,
         cx: &App,
-    ) -> Div {
-        let name = self.session.read(cx).provider.name;
-        let title_tip = format!("Requested by {name}");
-        let tt = title_tip.clone();
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::SM)
-            .min_w_0()
-            .px(space::LG)
-            .pt(space::MD)
-            .pb(space::SM)
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(ui::signal_dot(ui::Signal::Wait, cx))
-            .child(
-                div()
-                    .id(("chat.ask.title", i))
-                    .test_support()
-                    .aria_label(SharedString::from(meta.title.clone()))
-                    .aria_description(SharedString::from(title_tip))
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .tooltip(ui::tooltip::for_text(tt))
-                    .child(meta.title.clone()),
-            )
-            .children(progress)
-            .children(place_row)
-    }
-}
-
-fn ask_flags(tool: &Tool, questions: &[Question]) -> AskFlags {
-    let plan = tool.kind.as_deref() == Some(kernel::session::plan_loop::KIND);
-    AskFlags {
-        asking: questions.is_empty(),
-        council: tool.kind.as_deref() == Some(launch::KIND),
-        assembly: tool.kind.as_deref() == Some(kernel::workset::assembly::KIND),
-        work: tool.kind.as_deref() == Some(kernel::session::work::KIND),
-        plan,
-        define: tool.kind.as_deref() == Some(kernel::proc::DEFINE),
-        finish_session: tool.kind.as_deref() == Some(kernel::finish::KIND),
-        jira: tool.kind.as_deref() == Some(kernel::jira::ACT_KIND),
-        forge: tool.kind.as_deref() == Some(kernel::forge::ACT_KIND),
-        resume_plan: plan
-            && tool
-                .input
-                .as_ref()
-                .is_some_and(|i| i["resume_reason"].is_string()),
-        blocked: tool.input.as_ref().and_then(|i| i["blocked"].as_bool()) == Some(true),
-    }
-}
-
-fn ask_title(f: &AskFlags, tool: &Tool, has_brief: bool, questions_len: usize) -> String {
-    match (f.council, f.assembly, f.asking) {
-        (true, _, _) => "Start Council".into(),
-        (_, true, _) => "Assemble session".into(),
-        _ if f.work => "Start worker".into(),
-        _ if f.define => "Define process".into(),
-        _ if f.finish_session => "Finish session".into(),
-        _ if f.jira => {
-            let tracker = tool
-                .input
-                .as_ref()
-                .and_then(|i| i["tracker"].as_str())
-                .unwrap_or("Jira");
-            format!("Update {tracker}")
-        }
-        _ if f.forge => tool
-            .title
-            .as_deref()
-            .filter(|t| !t.is_empty())
-            .map_or_else(|| "Run forge action".into(), capitalize),
-        _ if f.resume_plan => "Continue plan loop".into(),
-        _ if f.plan => "Start plan loop".into(),
-        _ if has_brief => "Approve mission scope".into(),
-        (_, _, true) => format!("Allow {}", kind(tool)),
-        _ if questions_len > 1 => "Questions".into(),
-        _ => "Question".into(),
-    }
-}
-
-fn ask_state(f: &AskFlags, tool: &Tool, answer: Answer) -> String {
-    let base = match answer {
-        Answer::Waiting => "waiting",
-        Answer::Once if !f.asking => "answered",
-        Answer::Once => "allowed",
-        Answer::Always => "always allowed",
-        Answer::Rejected => "denied",
-        Answer::Gone => "no answer",
-        Answer::Auto => "allowed automatically",
-    };
-    let state = match (f.council, f.assembly, f.jira, answer) {
-        (true, _, _, Answer::Once) => "started",
-        (true, _, _, Answer::Always) => {
-            "started; agents start a Council without asking from now on"
-        }
-        (true, _, _, Answer::Rejected)
-        | (_, true, _, Answer::Rejected)
-        | (_, _, true, Answer::Rejected) => "declined",
-        _ => base,
-    };
-    if !f.define {
-        return state.to_string();
-    }
-    let receipt = tool.output.as_ref();
-    let source = match answer {
-        Answer::Once | Answer::Always => "Allowed by the owner".into(),
-        Answer::Rejected => "Declined by the owner".into(),
-        Answer::Auto => receipt.and_then(|r| r["mode"].as_str()).map_or_else(
-            || state.to_string(),
-            |mode| format!("Allowed by {mode} mode"),
-        ),
-        _ => state.to_string(),
-    };
-    let at = receipt
-        .and_then(|r| r["at"].as_i64())
-        .map(crate::util::when);
-    let outcome = receipt.and_then(|r| r["result"].as_str());
-    [Some(source.as_str()), at.as_deref(), outcome]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ")
-}
-
-fn ask_place_row(
-    i: usize,
-    open: bool,
-    place: &str,
-    place_path: &str,
-    cx: &App,
-) -> ObservedElement<Stateful<Div>> {
-    let t = theme(cx);
-    let place_tip = place_path.to_owned();
-    div()
-        .id(("chat.ask.place", i))
-        .test_support()
-        .aria_label(SharedString::from(place.to_owned()))
-        .aria_description(SharedString::from(place_path.to_owned()))
-        .flex_initial()
-        .min_w_0()
-        .when(open, |d| d.max_w(relative(0.5)))
-        .truncate()
-        .text_size(text::small())
-        .font_weight(FontWeight::NORMAL)
-        .text_color(t.muted)
-        .tooltip(ui::tooltip::for_text(place_tip))
-        .child(place.to_owned())
-}
-
-struct AskCard {
-    i: usize,
-    open: bool,
-    item_aria: SharedString,
-    max_h: Pixels,
-    header: Option<Div>,
-    body: Div,
-    footer: Option<AnyElement>,
-    resolved_toggle: Option<ObservedElement<Stateful<Div>>>,
-}
-
-fn ask_card(card: AskCard, cx: &App) -> ObservedElement<Stateful<Div>> {
-    let t = theme(cx);
-    if card.open {
-        div()
-            .id(("chat.item", card.i))
-            .test_support()
-            .aria_label(card.item_aria)
-            .flex()
-            .flex_col()
-            .max_h(card.max_h)
-            .overflow_hidden()
-            .rounded(radius::FIELD)
-            .bg(t.card)
-            .children(card.header)
-            .child(ui::pinned(card.body, card.footer, cx))
-    } else {
-        let details = div()
-            .flex()
-            .flex_col()
-            .max_h(card.max_h)
-            .overflow_hidden()
-            .rounded(radius::FIELD)
-            .bg(t.card)
-            .child(ui::pinned(card.body, card.footer, cx));
-        div()
-            .id(("chat.item", card.i))
-            .test_support()
-            .aria_label(card.item_aria)
-            .flex()
-            .flex_col()
-            .gap(space::XS)
-            .w_full()
-            .min_w_0()
-            .children(card.resolved_toggle)
-            .child(details)
-    }
-}
-
-fn ask_footer(
-    open: bool,
-    state: &str,
-    buttons: Option<Div>,
-    hint: Option<ObservedElement<Stateful<Div>>>,
-    cx: &App,
-) -> Option<AnyElement> {
-    let t = theme(cx);
-    (buttons.is_some() || !open).then(|| {
-        let actions = buttons.map(|buttons| {
-            let row = div().flex().items_center().gap(space::MD).min_w_0();
-            match hint {
-                Some(hint) => row.child(hint.flex_1()).child(buttons.flex_none()),
-                None => row.justify_end().child(buttons),
-            }
+    ) -> AnyElement {
+        let open = self.open_resolved_asks.contains(asked.id);
+        let (words, what) = kind.answered(asked, title);
+        let state = kind.state(asked);
+        let (me, id) = (self.me.clone(), asked.id.to_owned());
+        let line = work(("chat.ask.toggle", i), words, what)
+            .open(open)
+            .on_click(move |_, _, cx| {
+                me.update(cx, |this, cx| {
+                    if !this.open_resolved_asks.remove(&id) {
+                        this.open_resolved_asks.insert(id.clone());
+                    }
+                    cx.notify();
+                })
+                .ok();
+            });
+        let details = open.then(|| {
+            let (place, _) = self.place(asked, kind, cx);
+            let place = div()
+                .id(("chat.ask.place", i))
+                .test_support()
+                .aria_label(place.clone())
+                .child(tiny(format!("{place}, {state}")).tone(Tone::Faint).wraps());
+            let parts = match kind {
+                Kind::Questions => self.answered_questions(asked, cx),
+                _ => self.ask_parts(i, asked, kind, title, cx),
+            };
+            column()
+                .pl(CHEVRON + space::XS)
+                .pb(space::SM)
+                .child(place)
+                .children(parts)
         });
-        div()
-            .flex()
-            .flex_col()
-            .gap(space::SM)
-            .px(space::LG)
-            .py(space::SM)
-            .children(actions)
-            .when(!open, |b| {
-                b.child(
-                    div()
-                        .text_size(text::small())
-                        .text_color(t.muted)
-                        .child(state.to_owned()),
-                )
-            })
+        self.row(i, self.ask_words(asked, kind, title))
+            .child(line)
+            .children(details)
             .into_any_element()
-    })
+    }
 }

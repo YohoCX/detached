@@ -111,6 +111,7 @@ impl ChatView {
                 SharedString::from(format!("chat.docs.{i}.{j}")),
                 n.doc.clone(),
             )
+            .beside_text()
             .aside(n.section.clone())
             .when(local, |r| {
                 r.on_click(move |_, _, cx| kernel::nav::open(cx, loc.clone()))
@@ -302,6 +303,7 @@ impl ChatView {
             SharedString::from(format!("chat.file.{i}.{j}")),
             name.to_owned(),
         )
+        .beside_text()
         .folder(folder.to_owned())
         .leading(ui::status(status, cx))
         .on_click(move |_, w, cx| press(w, cx));

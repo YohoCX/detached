@@ -131,18 +131,13 @@ fn a_host_chat_shows_the_full_permission_card_and_opens_host_files(cx: &mut Test
     );
     assert!(label(app, ("chat.ask.place", i)).unwrap().contains("api"));
     assert_eq!(
-        label(app, ("chat.ask.always", i)).as_deref(),
-        Some("Always allows this exact command in this session.")
-    );
-    assert_eq!(label(app, ("chat.deny", i)).as_deref(), Some("Deny"));
-    assert_eq!(
         label(app, ("chat.always", i)).as_deref(),
-        Some("Always allow")
+        Some("Always allow this exact command in this session")
     );
+    assert_eq!(label(app, ("chat.deny", i)).as_deref(), Some("Not now"));
     assert_eq!(label(app, ("chat.allow", i)).as_deref(), Some("Allow once"));
     assert!(app.find("chat.composer").is_some());
     app.press("secondary-w");
-    wait_until(app, |app| app.find("doc.chat").is_none());
     host.read(|cx| assert_eq!(chat.read(cx).state(cx), model::State::Waiting));
     show_chat(app);
     wait_for_item(app, "waiting");
@@ -386,7 +381,30 @@ fn composer(cx: &mut VisualTestContext) -> ElementSnapshot {
 
 #[track_caller]
 fn wait_for_item(cx: &mut VisualTestContext, wanted: &str) {
-    wait_until(cx, |cx| items(cx).iter().any(|i| i.contains(wanted)));
+    index_of(cx, wanted);
+}
+
+/// Opens the lines of work that are closed; the keyboard stays where it was.
+fn open_work(cx: &mut VisualTestContext) {
+    let closed: Vec<_> = cx.update(|w, _| {
+        let elements = w.elements().into_iter();
+        elements
+            .filter(|e| e.expanded() == Some(false))
+            .filter_map(|e| match e.path().last() {
+                Some(gpui_kit::ElementId::NamedInteger(name, i)) if name == "chat.group" => {
+                    Some(*i)
+                }
+                _ => None,
+            })
+            .collect()
+    });
+    let focused = cx.update(|w, cx| w.focused(cx));
+    for i in closed {
+        cx.click(("chat.group", i as usize));
+    }
+    if let Some(focused) = focused {
+        cx.update(|w, cx| w.focus(&focused, cx));
+    }
 }
 
 /// Waits for `HANG`'s turn to say it works.
@@ -403,6 +421,9 @@ fn index_of(cx: &mut VisualTestContext, wanted: &str) -> usize {
     let mut found = None;
     wait_until(cx, |cx| {
         found = items(cx).iter().position(|i| i.contains(wanted));
+        if found.is_none() {
+            open_work(cx);
+        }
         found.is_some()
     });
     found.unwrap()
@@ -583,7 +604,28 @@ fn click_agent_link(cx: &mut VisualTestContext, label: &str) {
 }
 
 fn back_to_chat(cx: &mut TestApp) {
-    cx.click("doc.chat");
+    cx.click("chat.input");
+}
+
+/// What the chat on screen is about, once something was said in it.
+fn topic(cx: &mut VisualTestContext) -> Option<String> {
+    cx.update(|_, cx| {
+        let Some(Doc::Chat { repo, n }) = kernel::workspace::Workspace::get(cx).shown().cloned()
+        else {
+            panic!("no chat on screen");
+        };
+        chat::find(&repo, n, cx)?
+            .read(cx)
+            .topic(cx)
+            .map(str::to_owned)
+    })
+}
+
+/// Puts the solo repo's chat `n` on screen.
+fn show_chat(cx: &mut TestApp, n: u32) {
+    let repo = cx.sb.solo().display().to_string();
+    cx.workspace(|w, cx| w.show(Doc::Chat { repo, n }, cx));
+    settle(cx);
 }
 
 fn paste(cx: &mut VisualTestContext, text: &str) {
@@ -710,7 +752,7 @@ fn without_a_cli_it_says_how_to_get_one(cx: &mut TestAppContext) {
     wait_until(cx, |cx| {
         try_composer(cx).is_some_and(|c| c.value() == Some("hello"))
     });
-    assert_eq!(label(cx, "doc.chat").as_deref(), Some("New chat"));
+    assert_eq!(topic(cx), None);
     assert!(!items(cx).iter().any(|i| i.starts_with("You:")));
     // One below the floor runs, with a warning that points to the same page.
     floor(&cx.sb, "2.1.500");
@@ -809,10 +851,7 @@ fn an_opened_chat_starts_nothing_until_the_first_message(cx: &mut TestAppContext
     no_session(&mut app);
 
     app.workspace(|w, cx| w.show(Doc::Mr { repo, number: 1 }, cx));
-    assert!(app.find("chat").is_none());
-    no_session(&mut app);
-    back_to_chat(&mut app);
-    assert!(app.find("chat").is_some());
+    assert!(app.find("chat").is_some(), "the chat stays beside it");
     no_session(&mut app);
 
     // A quit flushes ui.json; removing the window does not.
@@ -828,7 +867,7 @@ fn an_opened_chat_starts_nothing_until_the_first_message(cx: &mut TestAppContext
         app.sb.solo().display()
     )));
     wait_until(cx, |cx| cx.find("chat").is_some());
-    assert_eq!(label(cx, "doc.chat").as_deref(), Some("New chat"));
+    assert_eq!(topic(cx), None);
     no_session(cx);
     cx.click("chat.input");
     say(cx, "hello");
@@ -848,7 +887,7 @@ fn stop_ends_the_turn_and_its_text_keeps_its_lines(cx: &mut TestAppContext) {
     let height =
         |cx: &mut VisualTestContext| cx.find(("chat.item", at)).unwrap().bounds().size.height;
     assert!(cx.find("markdown").is_some());
-    let line = px(23.);
+    let line = kit::tokens::height::prose();
     assert!((height(cx) - line).abs() < px(0.5), "{:?}", height(cx));
     cx.click("chat.stop");
     idle(cx);
@@ -951,8 +990,8 @@ fn the_hidden_idle_chat_hibernates_and_resumes_when_its_tab_is_shown(cx: &mut Te
     idle(cx);
     let conversation = id(cx, 0);
     let cwd = cx.sb.solo().display().to_string();
-    cx.click("doc.session-overview");
-    assert!(cx.find("chat").is_none());
+    new_chat(cx);
+    show_chat(cx, 1);
     cx.executor().advance_clock(Duration::from_secs(30 * 60));
     let state = |cx: &mut VisualTestContext| {
         cx.update(|_, cx| {
@@ -961,7 +1000,7 @@ fn the_hidden_idle_chat_hibernates_and_resumes_when_its_tab_is_shown(cx: &mut Te
         })
     };
     assert_eq!(state(cx), Run::Ended(kernel::session::End::Hibernated));
-    cx.click("doc.chat");
+    show_chat(cx, 0);
     wait_until(cx, |cx| state(cx) == Run::Idle);
     say(cx, "session; again");
     wait_for_item(cx, &format!("resumed {conversation}"));
@@ -1002,7 +1041,7 @@ fn continuing_in_a_terminal_uses_the_chat_folder_and_imports_new_turns(cx: &mut 
         let terminal = terminals.read(cx).docked[0].clone();
         terminals.update(cx, |t, cx| t.close(&terminal, window, cx));
     });
-    cx.click("doc.chat");
+    show_chat(cx, 0);
     wait_for_item(cx, "Typed in the terminal");
     assert_eq!(items(cx).iter().filter(|i| i.contains("fix it")).count(), 1);
 }
@@ -1073,19 +1112,10 @@ fn the_session_outlives_its_page(cx: &mut TestAppContext) {
     say(cx, "hello");
     wait_for_item(cx, "said hello");
     idle(cx);
-    let solo = cx.sb.solo().display().to_string();
-    cx.workspace(|w, cx| {
-        w.show(
-            Doc::Mr {
-                repo: solo,
-                number: 1,
-            },
-            cx,
-        )
-    });
-    settle(cx);
-    assert!(cx.find("chat").is_none());
-    back_to_chat(cx);
+    new_chat(cx);
+    show_chat(cx, 1);
+    assert!(!items(cx).iter().any(|i| i.contains("said hello")));
+    show_chat(cx, 0);
     wait_for_item(cx, "said hello");
     say(cx, "again");
     wait_for_item(cx, "said again");
@@ -1118,10 +1148,8 @@ fn a_background_task_shows_until_it_is_stopped(cx: &mut TestAppContext) {
         Some("Background: npm run dev")
     );
     idle(cx);
-    assert_eq!(label(cx, "doc.chat.state").as_deref(), Some("Working"));
     cx.click(("chat.task.stop", 0usize));
     wait_until(cx, |cx| cx.find(("chat.task", 0usize)).is_none());
-    wait_until(cx, |cx| cx.find("doc.chat.state").is_none());
 }
 
 #[gpui_kit::test]
@@ -1158,17 +1186,16 @@ fn a_claude_the_client_cannot_talk_to_names_the_terminal_and_the_floor(cx: &mut 
 fn the_chat_names_what_runs_by_the_provider_s_label(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     assert!(tip_of(cx, "chat.agent").contains(CLAUDE.name));
-    assert_eq!(label(cx, "doc.chat").as_deref(), Some("New chat"));
-    assert_eq!(
-        description(cx, "doc.chat").as_deref(),
-        Some(format!("{} · solo", CLAUDE.name).as_str())
-    );
+    assert_eq!(topic(cx), None);
     say(cx, ASK);
     let i = index_of(cx, "Allow Run");
-    assert_eq!(
-        description(cx, ("chat.ask.title", i)).as_deref(),
-        Some(format!("Requested by {}", CLAUDE.name).as_str())
-    );
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        let asks = format!("{} asks, in ", CLAUDE.name);
+        assert!(texts(w).iter().any(|t| {
+            t.path().contains(&("chat.ask.place", i).into()) && t.text().starts_with(&asks)
+        }));
+    });
 }
 
 #[gpui_kit::test]
@@ -1231,7 +1258,6 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
     };
     let owner = detached_core::sessions::chat_owner(&cx.sb.state, &cwd).unwrap();
     assert_eq!(owner.1, session);
-    assert!(description(cx, "doc.chat").is_some_and(|tip| tip.contains("Topic")));
     cx.click("tab.chats");
     wait_until(cx, |cx| {
         label(cx, ("chats.past", 0usize)).as_deref() == Some("Adopted worktree history")
@@ -1320,7 +1346,6 @@ fn a_folder_s_chat_snapshots_each_repo_in_it_and_goes_back_in_each(cx: &mut Test
     let repo = group.display().to_string();
     cx.workspace(|w, cx| w.show(Doc::Chat { repo, n: 0 }, cx));
     settle(cx);
-    assert!(description(cx, "doc.chat").is_some_and(|l| l.ends_with("group/")));
     say(cx, "write api/README.md agent; write web/by-agent.txt x");
     let api = index_of(cx, "changed in group/api");
     index_of(cx, "changed in group/web");
@@ -1498,7 +1523,7 @@ fn a_codex_start_that_crashes_returns_its_message(cx: &mut TestAppContext) {
         },
     );
     wait_for_item(cx, "died opening its thread");
-    assert_eq!(label(cx, "doc.chat").as_deref(), Some("New chat"));
+    assert_eq!(topic(cx), None);
     assert!(!items(cx).iter().any(|i| i.starts_with("You:")));
 }
 
@@ -1621,7 +1646,7 @@ fn an_empty_command_report_clears_live_and_cached_suggestions(cx: &mut TestAppCo
     cx.input("/com");
     assert_eq!(
         label(cx, ("chat.suggest", 0usize)).as_deref(),
-        Some("/compact Compact the conversation")
+        Some("/compact")
     );
     let solo = cx.sb.solo().display().to_string();
     let key = format!("codex\0{solo}");
@@ -1690,7 +1715,7 @@ fn a_multiline_tool_title_fits_in_one_row(cx: &mut TestAppContext) {
     cx.update(|w, cx| {
         w.render_frame(cx);
         let bounds = w.find(("chat.item", row)).bounds();
-        assert_eq!(bounds.size.height, px(24.));
+        assert_eq!(bounds.size.height, kit::tokens::height::row());
         let drawn = texts(w);
         let mut detail = drawn
             .iter()
@@ -1877,9 +1902,8 @@ fn antigravity_chat_shows_limits_plan_file_open_and_terminal_resume(cx: &mut Tes
     );
     assert_eq!(
         label(cx, ("chat.group", 1usize)).as_deref(),
-        Some("2 actions · Plan, Read")
+        Some("Worked, 1 file, 1 step")
     );
-    cx.click(("chat.group", 1usize));
     wait_for_item(cx, "Plan 1/2 completed");
     let read_idx = index_of(cx, "Read Read README.md");
     assert!(cx.find(("chat.tool.open", read_idx)).is_some());

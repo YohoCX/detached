@@ -17,6 +17,7 @@ use kit::controls::{context_menu, item, menu};
 use kit::patterns::{happened, held};
 use kit::tokens::{prose, space, width};
 
+use super::super::ask::Asked;
 use super::super::format::resolve_file;
 use super::super::layout::path_items;
 use super::super::{At, ChatView};
@@ -39,7 +40,6 @@ impl ChatView {
         i: usize,
         (at, item): (At, &Item),
         ctx: &RowCtx,
-        window: &Window,
         cx: &App,
     ) -> AnyElement {
         let pos = ItemPos {
@@ -63,22 +63,10 @@ impl ChatView {
             Item::End { .. } | Item::PastTurn(_) => {
                 Ended::of(item).map_or_else(|| div().into_any_element(), |e| self.end(i, at, e, cx))
             }
-            Item::Ask {
-                id,
-                tool,
-                answer,
-                always,
-                questions,
-            } => self.ask(
-                (i, id),
-                tool,
-                *answer,
-                always.as_deref(),
-                questions,
-                ctx,
-                window,
-                cx,
-            ),
+            Item::Ask { .. } => match Asked::of(item) {
+                Some(asked) => self.ask(i, asked, ctx, cx),
+                None => div().into_any_element(),
+            },
             Item::Changes { .. } | Item::Docs { .. } => unreachable!(),
             Item::Note(text) => line(text.clone(), Tone::Faint),
             Item::Error(text) => self.failure(i, at, text, cx),
