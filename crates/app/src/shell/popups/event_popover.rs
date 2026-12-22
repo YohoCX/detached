@@ -11,8 +11,8 @@ use gpui_kit::{
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
+use super::section_label;
 use crate::shell::data::{self, CiFailureEvent, RailEvent, RailEventKind};
-use crate::shell::rails::section_label;
 use crate::{chat, dock, util};
 use ui::key_hints::HintClick;
 use ui::overlay::{Kind, Layer};
@@ -456,13 +456,7 @@ impl Render for EventPopover {
     }
 }
 
-pub(crate) fn open(
-    event: RailEvent,
-    at: Point<Pixels>,
-    rail_strip: Pixels,
-    window: &mut Window,
-    cx: &mut App,
-) {
+pub(crate) fn open(event: RailEvent, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
     let kind = match &event.kind {
         RailEventKind::CiFailure(ci) => PopoverKind::Ci(Box::new(ci.clone())),
         RailEventKind::Log(log) => PopoverKind::Log(log.clone()),
@@ -484,7 +478,6 @@ pub(crate) fn open(
         body_view.clone().into_any_element()
     })
     .fixed()
-    .backdrop_right(rail_strip)
     .watch(&view)
     .header(move |_, cx| header_view.read(cx).render_header(cx))
     .on_close(move |w, cx| {

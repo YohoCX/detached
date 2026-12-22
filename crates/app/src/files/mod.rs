@@ -32,7 +32,6 @@ use crate::dock;
 use crate::panel::{self, Shelf, ToolSpec};
 use changes::Changes;
 use loose::LooseDocs;
-use tree::Tree;
 use viewer::ViewerDocs;
 
 type RevealFn = Arc<dyn Fn(&Path) -> CoreResult<()> + Send + Sync>;
@@ -162,12 +161,12 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     let project = ToolSpec {
         name: "project",
         id: "tool.Project",
-        title: "Project",
+        title: "Files",
         icon: kit::basis::Icon::Folder,
         shelf: Shelf::Pinned(30),
         action: None,
         badge: None,
-        view: |w, cx| cx.new(|cx| Tree::new(false, w, cx)).into(),
+        view: api::explorer,
         shown: None,
         repo: None,
     };
@@ -186,12 +185,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     );
     vec![
         actions::register(cx, "panel.project", "Project Tree", Group::View, |w, cx| {
-            use crate::window::{self, Side::Explorer};
-            if explorer_mode(cx) == ExplorerMode::Files && window::side_open(Explorer, w, cx) {
-                window::set_side(Explorer, false, w, cx);
-            } else {
-                choose_explorer(ExplorerMode::Files, w, cx);
-            }
+            choose_explorer(ExplorerMode::Files, w, cx);
         }),
         actions::register_with_context(
             cx,

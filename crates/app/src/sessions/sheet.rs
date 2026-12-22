@@ -38,13 +38,6 @@ pub(super) fn adopt_from_new(name: String, window: &mut Window, cx: &mut App) {
     open(None, Some(name), window, cx);
 }
 
-pub(super) fn rename(window: &mut Window, cx: &mut App) {
-    let w = Workspace::get(cx);
-    if let Some(set) = w.sessions().iter().find(|s| s.id == w.session_id()) {
-        open(Some((set.id.clone(), set.name.clone())), None, window, cx);
-    }
-}
-
 fn open(
     rename: Option<(String, String)>,
     draft_name: Option<String>,

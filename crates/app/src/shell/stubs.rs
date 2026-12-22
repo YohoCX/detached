@@ -1,6 +1,6 @@
 //! Pages that still show an older screen, until each gets its own.
 
-use gpui_kit::{AnyView, App, Window};
+use gpui_kit::{AnyView, App, AppContext, Window};
 use kit::basis::Icon;
 
 use crate::pages::{self, Page, PageSpec, Place};
@@ -9,7 +9,15 @@ use crate::{panel, settings};
 type View = fn(&Page, &mut Window, &mut App) -> AnyView;
 
 pub(super) fn register(cx: &mut App) {
-    let pages: [(&'static str, &'static str, Icon, Place, View); 9] = [
+    let pages: [(&'static str, &'static str, Icon, Place, View); 10] = [
+        (
+            pages::TODAY,
+            "Today",
+            Icon::Today,
+            Place::Menu(10),
+            // The window draws it.
+            |_, _, cx| cx.new(|_| gpui_kit::Empty).into(),
+        ),
         (
             pages::REPOSITORIES,
             "Repositories",
@@ -50,7 +58,7 @@ pub(super) fn register(cx: &mut App) {
             "Events",
             Icon::Bell,
             Place::More(50),
-            |_, w, cx| panel::tool_view("events", w, cx),
+            |_, _, cx| cx.new(|_| gpui_kit::Empty).into(),
         ),
         (
             pages::DOCS,

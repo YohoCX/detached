@@ -106,6 +106,12 @@ pub(crate) fn hide_panel(window: &mut Window, cx: &mut App) {
     chats::focus(window, cx);
 }
 
+/// Puts the panel on screen with the keyboard in it.
+pub(crate) fn show_panel(window: &mut Window, cx: &mut App) {
+    set_place(|place| place.hidden = false, window, cx);
+    super::panes::focus_half(0, window, cx);
+}
+
 pub(super) fn widen(by: f32, window: &mut Window, cx: &mut App) {
     let widen = |place: &mut Place| place.width = (place.width + by * STEP).max(PANEL_LEAST);
     set_place(widen, window, cx);

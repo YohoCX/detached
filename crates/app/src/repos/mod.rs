@@ -20,7 +20,6 @@ use gpui_kit::{
 
 pub use api::*;
 use branches::branches;
-use places::pill as workspaces;
 use sidebar::sidebar;
 use sync::sync_buttons;
 
@@ -28,7 +27,7 @@ use crate::actions::{self, Registration};
 use crate::dock;
 use crate::panel::{self, Shelf, ToolSpec};
 use crate::settings;
-use crate::window::{self, TopBar};
+use crate::window::{self, Foot};
 use branches::Intent;
 use kernel::calls::{Scope, ScopeId, WorkspaceEdit};
 use kernel::remote::Remote;
@@ -92,9 +91,8 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         repo: None,
     };
     panel::register_tool(cx, repos);
-    window::top_bar(cx, TopBar::Workspace, 0, workspaces);
-    window::top_bar(cx, TopBar::Branch, 0, branches);
-    window::top_bar(cx, TopBar::Right, 1, |_, cx| sync_buttons(cx));
+    window::foot(cx, Foot::Branch, 0, branches);
+    window::foot(cx, Foot::Right, 1, |_, cx| sync_buttons(cx));
     pages::register(cx);
     crate::tour::register_guide(
         cx,
@@ -342,7 +340,7 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
     ]
 }
 
-fn add_folders(read_only: bool, window: &mut Window, cx: &mut App) {
+pub(crate) fn add_folders(read_only: bool, window: &mut Window, cx: &mut App) {
     let scope = Workspace::get(cx).scope().clone();
     if !scope.id().is_local() {
         return folders::open_with_mode(scope, read_only, window, cx);

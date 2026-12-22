@@ -11,7 +11,6 @@ mod session;
 mod status;
 mod tasks;
 
-pub(crate) use panel::MissionPanel;
 pub(super) use screens::{
     toggle_changes, toggle_ci, toggle_council, toggle_preview, toggle_processes,
 };
@@ -139,7 +138,7 @@ impl DocKind for OverviewDoc {
         if Workspace::get(cx).session_id() == MAIN {
             "Checkouts".into()
         } else {
-            "Session room".into()
+            "Mission".into()
         }
     }
 }

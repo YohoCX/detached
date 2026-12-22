@@ -2,14 +2,14 @@
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, ClickEvent, Decorations, Div, ElementId, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Stateful, StatefulInteractiveElement, Styled, Window, WindowControlArea,
-    prelude::FluentBuilder,
+    AnyElement, App, ClickEvent, Decorations, Div, ElementId, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Stateful, StatefulInteractiveElement, Styled, Window,
+    WindowControlArea, div, prelude::FluentBuilder,
 };
 
 use crate::basis::{Icon, row};
 use crate::theme::colors;
-use crate::tokens::{ICON_SMALL, height};
+use crate::tokens::{ICON_SMALL, height, space};
 
 const MAC: bool = cfg!(target_os = "macos");
 const LINUX: bool = cfg!(target_os = "linux");
@@ -58,12 +58,18 @@ pub(super) fn ours(window: &Window) -> bool {
 }
 
 /// Over the page where the window buttons are ours to draw; macOS puts its own over the menu.
-pub(super) fn top(window: &mut Window, cx: &mut App) -> Option<impl IntoElement + use<>> {
+pub(super) fn top(
+    corner: Option<AnyElement>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<impl IntoElement + use<>> {
     (!MAC && ours(window)).then(|| {
         grab("bar", window, cx)
             .flex_none()
-            .justify_end()
             .h(height::bar())
+            .pl(space::SM)
+            .children(corner)
+            .child(div().flex_1())
             .child(buttons(window, cx))
     })
 }

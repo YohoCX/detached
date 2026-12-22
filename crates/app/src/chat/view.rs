@@ -394,7 +394,6 @@ impl Render for ChatView {
         if chat.is_mirror() && kernel::chat::by_id(chat.scope(), chat.id(), cx).is_none() {
             return unavailable(cx).into_any_element();
         }
-        let t = theme(cx);
         self.follow(window, cx);
         self.follow_act(cx);
         let transcript = self.transcript(cx);
@@ -456,7 +455,6 @@ impl Render for ChatView {
             .test_support()
             .relative()
             .size_full()
-            .bg(t.panel_bg)
             .on_drop(cx.listener(|this, p: &ExternalPaths, _, cx| {
                 this.attach(p.paths().to_vec(), false, cx)
             }))

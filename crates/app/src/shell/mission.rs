@@ -1,95 +1,112 @@
-//! The page of a mission: its chat and the panel beside it.
+//! The page of a mission: its chat with the head over it, and the panel beside it.
 
-use gpui_kit::base::{ElementExt, TestSupportExt};
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Role, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px,
+    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Pixels, Styled,
+    Window, div,
 };
+use kernel::workspace::Workspace;
+use kit::basis::{column, divider, row};
+use kit::tokens::{HAIR, space, window as size};
 
-use crate::dock;
+use super::{Shell, head};
+use crate::{dock, sessions};
 
-/// The line between the chat and the panel, while it is dragged.
-struct PanelGrip;
+/// The parts of the page the window lays out.
+pub(super) struct Parts {
+    pub page: AnyElement,
+    pub panel: Option<(AnyElement, Pixels)>,
+}
 
-pub(super) fn body(window: &mut Window, cx: &mut App) -> AnyElement {
+/// How wide the page is beside the menu.
+pub(super) fn room(menu: bool, window: &Window) -> Pixels {
+    let left = if menu { size::rail() } else { space::SM };
+    window.viewport_size().width - left - space::SM - HAIR * 2.
+}
+
+pub(super) fn parts(
+    shell: &Shell,
+    menu: bool,
+    band: Option<AnyElement>,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> Parts {
     let area = dock::area(window, cx);
-    let bounds = window.use_keyed_state("mission.page.bounds", cx, |_, _| {
-        Bounds::<Pixels>::default()
+    if sessions::provision::page(cx).is_some() {
+        let page = column().size_full().gap_0().children(band).child(area);
+        return Parts {
+            page: page.into_any_element(),
+            panel: None,
+        };
+    }
+    let columns = dock::columns(room(menu, window), cx);
+    let chat = dock::chat(cx);
+    let tools = columns.panel.is_some().then(|| {
+        column()
+            .id("mission.panel.sheet")
+            .test_support()
+            .size_full()
+            .gap_0()
+            .child(div().flex_1().min_h_0().child(area))
+            .child(shell.path.clone())
+            .children(shell.foot_of_panel(cx))
     });
-    let at = *bounds.read(cx);
-    let room = if at.size.width > px(0.) {
-        at.size.width
-    } else {
-        window.viewport_size().width
-    };
-    let columns = dock::columns(room, cx);
-    let beside = columns.chat && columns.panel.is_some();
-    let chat = columns.chat.then(|| dock::chat(cx)).flatten().map(|tab| {
+    let alone = !columns.chat;
+    let head = (columns.chat || chat.is_none())
+        .then(|| head::head(shell, columns.panel.is_some(), window, cx));
+    let chat = chat.filter(|_| columns.chat).map(|chat| {
         div()
             .id("mission.chat")
             .test_support()
             .flex_1()
-            .min_w_0()
-            .h_full()
+            .min_h_0()
             .capture_any_mouse_down(|_, _, cx| dock::click_chat(cx))
-            .child(tab)
+            .child(chat)
     });
-    let panel = columns.panel.map(|width| {
-        div()
-            .id("mission.panel.sheet")
-            .test_support()
-            .relative()
-            .h_full()
-            .min_w_0()
-            .map(|d| {
-                if beside {
-                    d.flex_none().w(width)
-                } else {
-                    d.flex_1()
-                }
-            })
-            .child(area)
-            .when(beside, |d| d.child(grip()))
-    });
-    div()
+    let (inside, beside) = if alone { (tools, None) } else { (None, tools) };
+    let page = column()
         .id("mission.page")
         .test_support()
-        .flex()
-        .flex_1()
-        .min_h_0()
-        .min_w_0()
-        .on_prepaint(move |now, window, cx| {
-            if *bounds.read(cx) != now {
-                bounds.update(cx, |at, _| *at = now);
-                window.refresh();
-            }
-        })
-        .on_drag_move::<PanelGrip>(|e, window, cx| {
-            let width = e.bounds.right() - e.event.position.x;
-            dock::set_place(|place| place.width = width.as_f32().max(320.), window, cx);
-        })
+        .size_full()
+        .gap_0()
+        .children(head)
+        .children(band)
         .children(chat)
-        .children(panel)
-        .into_any_element()
+        .children(inside.map(|tools| div().flex_1().min_h_0().child(tools)));
+    Parts {
+        page: page.into_any_element(),
+        panel: beside
+            .map(|tools| tools.into_any_element())
+            .zip(columns.panel),
+    }
 }
 
-fn grip() -> impl IntoElement {
-    div()
-        .id("mission.panel.grip")
-        .test_support()
-        .role(Role::Splitter)
-        .aria_label("Line between the chat and the panel")
-        .absolute()
-        .left(-ui::space::XS)
-        .top_0()
-        .bottom_0()
-        .w(ui::space::MD)
-        .cursor_col_resize()
-        .on_drag(PanelGrip, |_, _, _, cx| cx.new(|_| gpui_kit::Empty))
-        .on_mouse_down(MouseButton::Left, |e, window, cx| {
-            if e.click_count == 2 {
-                dock::set_place(|place| place.width = dock::PANEL, window, cx);
-            }
+pub(super) fn resize(to: Pixels, window: &mut Window, cx: &mut App) {
+    dock::set_place(|place| place.width = to.as_f32(), window, cx);
+}
+
+/// Whether the panel stands without the chat although there is one.
+pub(super) fn chat_is_behind(window: &Window, cx: &App) -> bool {
+    dock::chat(cx).is_some()
+        && !dock::columns(room(super::menu_beside(window, cx), window), cx).chat
+}
+
+impl Shell {
+    /// The branch, the merge request, the checks and the ports of the mission.
+    fn foot_of_panel(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let w = Workspace::get(cx);
+        (!w.session_repos().is_empty() && !w.session_tab_only()).then(|| {
+            column().flex_none().gap_0().child(divider(cx)).child(
+                row()
+                    .id("mission.foot")
+                    .test_support()
+                    .p(space::SM)
+                    .overflow_hidden()
+                    .children(self.branches.iter().cloned())
+                    .child(div().flex_1())
+                    .children(self.center.iter().cloned())
+                    .children(self.right.iter().cloned()),
+            )
         })
+    }
 }

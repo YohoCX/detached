@@ -11,15 +11,16 @@ pub(crate) use super::open::{
     worktree_repo,
 };
 pub use super::open::{ask, compose, new_chat, resume, session, show};
+pub(crate) use super::session::continue_in_terminal;
 #[cfg(target_os = "macos")]
 pub(crate) use super::tabs::unseen_count;
 pub(crate) use super::tabs::{
     Tab, alert_waiting, attach_external_doc, chat_place, ensure_session_chat, observe_open,
-    session_primary, session_tabs, state_icon, tab_title, tabs, visibility, with_untabbed,
+    session_primary, session_tabs, state_icon, tabs, visibility, with_untabbed,
 };
 pub use super::tabs::{find, forget, label, live, name_of, open};
 pub(crate) use super::view::{
-    ChatView, ask_diff_in, ask_input, diff_text, render_diff, tool_summary_in, tool_title_in,
+    ask_diff_in, ask_input, diff_text, render_diff, tool_summary_in, tool_title_in,
 };
 pub(crate) use kernel::chat::provider_config;
 pub use kernel::chat::{Chat, State, done, provider, providers};

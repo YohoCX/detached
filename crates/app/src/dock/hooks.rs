@@ -34,10 +34,11 @@ pub(crate) struct PathReveal {
     pub menu_item: fn(ui::Menu, PathBuf) -> ui::Menu,
 }
 
+/// What stands in the panel's first strip before its tabs and after them.
 #[derive(Clone, Copy)]
-pub(crate) struct PaneMore {
-    pub menu: fn(&App) -> DrawnMenu,
-    pub button: fn(DrawnMenu, &mut Window, &mut App) -> AnyElement,
+pub(crate) struct StripEnds {
+    pub lead: fn(&Window, &App) -> Option<AnyElement>,
+    pub trail: fn(&App) -> Option<AnyElement>,
 }
 
 #[derive(Clone, Copy)]
@@ -86,7 +87,7 @@ struct Hooks {
     shell: Option<ShellHost>,
     close_policy: Option<ClosePolicy>,
     path_reveal: Option<PathReveal>,
-    pane_more: Option<PaneMore>,
+    strip_ends: Option<StripEnds>,
     center_page: Option<CenterPage>,
     terminal_below: Option<TerminalBelow>,
     checkout_picker: Option<CheckoutPicker>,
@@ -111,8 +112,8 @@ pub(crate) fn register_path_reveal(cx: &mut App, reveal: PathReveal) {
     cx.default_global::<Hooks>().path_reveal = Some(reveal);
 }
 
-pub(crate) fn register_pane_more(cx: &mut App, more: PaneMore) {
-    cx.default_global::<Hooks>().pane_more = Some(more);
+pub(crate) fn register_strip_ends(cx: &mut App, ends: StripEnds) {
+    cx.default_global::<Hooks>().strip_ends = Some(ends);
 }
 
 pub(crate) fn register_center_page(cx: &mut App, page: CenterPage) {
@@ -201,8 +202,8 @@ pub(super) fn add_reveal_item(menu: ui::Menu, path: PathBuf, cx: &App) -> ui::Me
     }
 }
 
-pub(super) fn pane_more(cx: &App) -> Option<PaneMore> {
-    cx.try_global::<Hooks>()?.pane_more
+pub(super) fn strip_ends(cx: &App) -> Option<StripEnds> {
+    cx.try_global::<Hooks>()?.strip_ends
 }
 
 pub(super) fn center_page(cx: &App) -> Option<AnyView> {
@@ -273,7 +274,7 @@ pub(crate) fn missing_hooks(cx: &App) -> Vec<&'static str> {
         shell,
         close_policy,
         path_reveal,
-        pane_more,
+        strip_ends,
         center_page,
         terminal_below,
         checkout_picker,
@@ -290,7 +291,7 @@ pub(crate) fn missing_hooks(cx: &App) -> Vec<&'static str> {
         ("shell", shell.is_some()),
         ("close_policy", close_policy.is_some()),
         ("path_reveal", path_reveal.is_some()),
-        ("pane_more", pane_more.is_some()),
+        ("strip_ends", strip_ends.is_some()),
         ("center_page", center_page.is_some()),
         ("terminal_below", terminal_below.is_some()),
         ("checkout_picker", checkout_picker.is_some()),

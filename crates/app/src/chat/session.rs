@@ -121,7 +121,7 @@ pub(super) fn unseen_count(cx: &App) -> usize {
         .count()
 }
 
-pub(super) fn continue_in_terminal(chat: &Entity<Chat>, window: &Window, cx: &mut App) {
+pub(crate) fn continue_in_terminal(chat: &Entity<Chat>, window: &Window, cx: &mut App) {
     let Some((session, id, ready)) = chat.update(cx, |chat, cx| chat.reserve_terminal(cx)) else {
         return;
     };

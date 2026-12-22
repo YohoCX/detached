@@ -19,7 +19,7 @@ use ui::{self, overlay};
 use crate::actions::{self, Group, Registration};
 use crate::dock;
 use crate::panel::{self, Shelf, ToolSpec};
-use crate::window::{self, TopBar};
+use crate::window::{self, Foot};
 
 #[derive(Default)]
 struct PendingIssue {
@@ -46,7 +46,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         repo: None,
     };
     panel::register_tool(cx, app);
-    window::top_bar(cx, TopBar::Branch, 1, |w, cx| {
+    window::foot(cx, Foot::Branch, 1, |w, cx| {
         cx.new(|cx| chip::BranchJiraChip::new(w, cx)).into()
     });
     crate::tour::register_guide(

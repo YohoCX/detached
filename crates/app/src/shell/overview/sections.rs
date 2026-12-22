@@ -8,7 +8,7 @@ use kernel::waiting::Entry;
 use kernel::workspace::Workspace;
 
 use super::super::data::MissionCard;
-use super::super::rails::section_label;
+use super::super::popups::section_label;
 use super::{OverviewState, mission_card, waiting_card};
 use crate::{actions, keymap, sessions, waiting};
 use ui::key_hints::HintClick;

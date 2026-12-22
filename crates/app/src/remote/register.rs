@@ -6,7 +6,7 @@ use super::{active_host, ports};
 
 pub(super) fn register(cx: &mut App) -> Vec<crate::actions::Registration> {
     let _ = ports::Forwards::global(cx);
-    crate::window::top_bar(cx, crate::window::TopBar::Workspace, 1, ports::pill);
+    crate::window::foot(cx, crate::window::Foot::Right, 2, ports::pill);
     crate::terminal::api::register_remote_host(cx, |cx| {
         active_host(cx).map(|h| (h.name, h.state == LinkState::Online))
     });

@@ -1,4 +1,4 @@
-//! The right rail: Working now, Events and Processes.
+//! The Events page: what works now, what happened, the processes.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -6,14 +6,14 @@ use std::rc::Rc;
 use gpui_kit::base::{ElementExt, TestSupportExt, TestTextExt};
 use gpui_kit::{
     AnyElement, App, ClickEvent, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, Role, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, point, prelude::FluentBuilder,
+    MouseButton, ParentElement, Pixels, Point, Role, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Window, div, point, prelude::FluentBuilder, px,
 };
 use kernel::calls::ScopeId;
 use kernel::proc::{self, State as ProcState};
 use kernel::workspace::Workspace;
 
-use super::section_label;
+use super::popups::section_label;
 use crate::shell::data::{self, LiveTurn, RailEvent, RailEventKind, RailEvents};
 use crate::shell::{self, popups};
 use crate::{council, dock, processes, util};
@@ -56,43 +56,11 @@ fn stop_activate_key(e: &gpui_kit::KeyDownEvent, _: &mut Window, cx: &mut App) {
     }
 }
 
-const ACTIVITY: &str = "shell.right.activity";
-
-/// Whether the right side shows Activity where it could show the mission.
-pub(in crate::shell) fn shows_activity(cx: &App) -> bool {
-    kernel::ui_state::get(ACTIVITY, cx).unwrap_or(false)
-}
-
-pub(in crate::shell) fn right_tabs(activity: bool, live: usize, cx: &App) -> AnyElement {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(space::SM)
-        .p(space::MD)
-        .child(
-            ui::segmented(
-                "right.tabs",
-                &[(false, "Mission"), (true, "Activity")],
-                activity,
-                |activity, w, cx| {
-                    kernel::ui_state::set(ACTIVITY, activity, cx);
-                    w.refresh();
-                },
-                cx,
-            )
-            .test_support(),
-        )
-        .when(live > 0, |d| d.child(ui::signal_dot(Signal::Pulse, cx)))
-        .into_any_element()
-}
-
-pub(in crate::shell) fn right_rail(
+pub(super) fn page(
     turns: &[LiveTurn],
     events_data: &RailEvents,
     show_all_events: bool,
     anchored_event: Option<&str>,
-    rail_width: Pixels,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -219,7 +187,6 @@ pub(in crate::shell) fn right_rail(
                 i,
                 e,
                 anchored_event == Some(e.id.as_str()),
-                rail_width,
                 now,
                 &scope,
                 window,
@@ -236,7 +203,6 @@ pub(in crate::shell) fn right_rail(
                     recent_len + j,
                     e,
                     anchored_event == Some(e.id.as_str()),
-                    rail_width,
                     now,
                     &scope,
                     window,
@@ -341,12 +307,16 @@ fn event_tooltip(e: &RailEvent) -> SharedString {
     lines.join("\n").into()
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Where the details of a row at `top` stand: at the window's right.
+fn beside(top: Pixels, window: &Window) -> Point<Pixels> {
+    let x = window.viewport_size().width - ui::overlay::size::POPOVER - space::XL;
+    point(x.max(space::MD), (top - space::MD).max(rail::titlebar()))
+}
+
 fn event_row(
     i: usize,
     e: &RailEvent,
     active: bool,
-    rail_width: Pixels,
     now: i64,
     scope: &ScopeId,
     window: &mut Window,
@@ -423,23 +393,11 @@ fn event_row(
                     if !active {
                         return;
                     }
-                    let vp = w.viewport_size();
-                    let rail_strip = rail_width + space::MD * 2.;
-                    let at = point(
-                        (vp.width - rail_strip - ui::overlay::size::POPOVER).max(space::MD),
-                        (bounds.origin.y - space::MD).max(rail::titlebar() + space::MD),
-                    );
-                    if shell::popover_anchor(popups::event_popover::ID, w, cx)
-                        .is_some_and(|cur| cur != (at, rail_strip))
-                    {
+                    let at = beside(bounds.origin.y, w);
+                    let id = popups::event_popover::ID;
+                    if shell::popover_anchor(id, w, cx).is_some_and(|(now, _)| now != at) {
                         w.defer(cx, move |w, cx| {
-                            shell::reposition_overlay(
-                                popups::event_popover::ID,
-                                at,
-                                rail_strip,
-                                w,
-                                cx,
-                            );
+                            shell::reposition_overlay(id, at, px(0.), w, cx);
                         });
                     }
                 })
@@ -462,19 +420,8 @@ fn event_row(
                             w.refresh();
                         }
                         RailEventKind::CiFailure(_) | RailEventKind::Log(_) => {
-                            let vp = w.viewport_size();
-                            let rail_strip = rail_width + space::MD * 2.;
-                            let x =
-                                (vp.width - rail_strip - ui::overlay::size::POPOVER).max(space::MD);
                             let top = row_y_click.get().unwrap_or(click.position().y);
-                            let y = (top - space::MD).max(rail::titlebar() + space::MD);
-                            popups::open_event_popover(
-                                event.clone(),
-                                point(x, y),
-                                rail_strip,
-                                w,
-                                cx,
-                            );
+                            popups::open_event_popover(event.clone(), beside(top, w), w, cx);
                             w.refresh();
                         }
                     }

@@ -15,7 +15,7 @@ use kernel::waiting::{Entry, Kind};
 use kernel::workspace::Workspace;
 
 use super::data::{self, MissionCard};
-use super::rails::section_label;
+use super::popups::section_label;
 use crate::{chat, sessions, util, waiting};
 use ui::key_hints::HintClick;
 use ui::theme::{mono, segment};
@@ -513,7 +513,7 @@ fn mission_card(
         .px(space::LG)
         .py(space::MD)
         .when(focused, |d| d.bg(t.active_bg))
-        .on_hint_click(move |_, w, cx| super::popups::open_mission_peek(id.clone(), w, cx))
+        .on_hint_click(move |_, w, cx| sessions::resume(&id, w, cx))
         .child(
             div()
                 .flex()

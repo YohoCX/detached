@@ -1,18 +1,19 @@
-//! The Stillness three-zone window: title bar, left rail (full or slim), center (Overview or
-//! session dock), right rail (Working now, Events, Processes), overlay layer and notices.
+//! The window: the menu, the open page, the panel beside a mission's chat, the ground under them.
 
 mod controls;
 mod data;
+mod events;
+mod ground;
+mod head;
+mod menu;
 mod mission;
+mod missions;
 mod overview;
 mod place;
 pub(crate) mod popups;
-mod rails;
 mod readiness;
 mod remote_state;
-mod review;
 mod stubs;
-mod title_bar;
 mod view;
 
 use std::collections::HashMap;
@@ -21,13 +22,13 @@ use detached_core::limits::Snapshot;
 use detached_core::plugins::Plugin;
 use detached_core::types::Pipeline;
 use gpui_kit::{
-    AnyView, AnyWindowHandle, App, AppContext, Context, Entity, EntityId, FocusHandle, Pixels,
-    Size, Subscription, TitlebarOptions, Window, WindowDecorations, WindowOptions, point, px, size,
+    AnyView, AnyWindowHandle, App, AppContext, Context, Entity, EntityId, FocusHandle, IntoElement,
+    Pixels, Size, Subscription, TitlebarOptions, Window, WindowDecorations, WindowOptions, point,
+    px, size,
 };
 use kernel::activity::Activity;
 use kernel::calls::ScopeId;
 use kernel::council::{Rounds, fixes, live};
-use kernel::doc::Doc;
 use kernel::resource::Interest;
 use kernel::update::Update;
 use kernel::waiting::Waiting;
@@ -37,22 +38,19 @@ use kernel::{invalidate, proc, session};
 use crate::actions::{self, Group, Registration};
 use crate::notices::Notices;
 use crate::status_bar::{PathBar, StatusBar};
-use crate::{chat, dock, keymap, pages, window};
-use ui::grip;
+use crate::{dock, keymap, pages, window};
 use ui::key_hints::Labels;
 
-pub use crate::window::{ShellView, TopBar, main_window, overlay, top_bar};
+pub use crate::window::{Foot, ShellView, foot, main_window, overlay};
 pub(crate) use crate::window::{
-    Side, active_view, close_overlay, main_active, open_overlay, overlay_active, popover_anchor,
+    active_view, close_overlay, main_active, open_overlay, overlay_active, popover_anchor,
     replace_overlay, reposition_overlay,
 };
-use controls::{SIDES, mission_beside, open_review, review_action, right_rail_allowed, shell};
 pub(crate) use controls::{
-    active_chat_only, anchored_event, clear_side_previews, current_view, enter_session,
-    focused_card, is_chat_only, label_key, mission_peek_snapshot, preview_side, set_anchored_event,
-    set_focused_card, set_side, show_labels_after_palette, show_overview, show_review, side_open,
-    toggle_all_events, toggle_chat_only, toggle_side,
+    anchored_event, current_view, enter_session, label_key, set_anchored_event, set_menu,
+    show_labels_after_palette, show_overview, show_page, toggle_all_events,
 };
+use controls::{menu_beside, shell, toggle_chat_alone, toggle_menu, toggle_panel};
 
 fn register_hosts(cx: &mut App) {
     window::register_controls(
@@ -60,10 +58,7 @@ fn register_hosts(cx: &mut App) {
         window::Controls {
             enter_session,
             current_view,
-            side_open,
-            set_side,
-            toggle_side,
-            preview_side,
+            show_menu: |window, cx| set_menu(true, window, cx),
         },
     );
     dock::register_shell_host(
@@ -74,7 +69,7 @@ fn register_hosts(cx: &mut App) {
                 window::active_view(cx).map(|v| match v {
                     ShellView::Overview => dock::HostView::Overview,
                     ShellView::Session => dock::HostView::Session,
-                    ShellView::Review | ShellView::ChatOnly => dock::HostView::Other,
+                    ShellView::Page => dock::HostView::Other,
                 })
             },
             main_window: window::main_window,
@@ -89,10 +84,12 @@ fn register_hosts(cx: &mut App) {
     );
 }
 
+type Act = fn(&mut Window, &mut App);
+
 fn register_guides(cx: &mut App) {
-    let open_right = |w: &mut Window, cx: &mut App| {
+    let open_events = |w: &mut Window, cx: &mut App| {
         crate::tour::prepare_overview(w, cx);
-        preview_side(Side::Right, true, w, cx);
+        show_page(pages::EVENTS, w, cx);
     };
     crate::tour::register_guide(
         cx,
@@ -101,23 +98,14 @@ fn register_guides(cx: &mut App) {
             since: "0.9.3",
             welcome: false,
             order: 30,
-            title: "Right rail events",
-            steps: vec![
-                crate::tour::Step {
-                    target: "title.rightRail",
-                    title: "Right rail events",
-                    body: "Toggle the right rail to track active work and events grouped per round—one row per Council round, CI failure, or notice.",
-                    chord: Some(crate::tour::Chord::Action("panel.rightRail")),
-                    prepare: Some(open_right),
-                },
-                crate::tour::Step {
-                    target: "right.events",
-                    title: "Warnings and actions",
-                    body: "A warning dot marks open Council findings or a failed pipeline; hover to see why it is there. Click a row to open Council or inspect the failure log, and clear read items when done.",
-                    chord: None,
-                    prepare: Some(open_right),
-                },
-            ],
+            title: "Events",
+            steps: vec![crate::tour::Step {
+                target: "right.events",
+                title: "Warnings and actions",
+                body: "A warning dot marks open Council findings or a failed pipeline; hover to see why it is there. Click a row to open Council or inspect the failure log, and clear read items when done.",
+                chord: None,
+                prepare: Some(open_events),
+            }],
         },
     );
 }
@@ -126,80 +114,41 @@ fn register_guides(cx: &mut App) {
 pub fn register(cx: &mut App) -> Vec<Registration> {
     register_hosts(cx);
     register_guides(cx);
+    dock::register_strip_ends(
+        cx,
+        dock::StripEnds {
+            lead: |window, cx| {
+                mission::chat_is_behind(window, cx).then(|| head::back_to_chat().into_any_element())
+            },
+            trail: |cx| dock::chat(cx).map(|_| head::wide(cx).into_any_element()),
+        },
+    );
     stubs::register(cx);
+    let view = |cx: &mut App, id: &'static str, title: &'static str, run: Act| {
+        actions::register(cx, id, title, Group::View, run)
+    };
     vec![
-        actions::register(
-            cx,
-            "waiting.show",
-            "Needs you",
-            Group::View,
-            popups::ask_sheet::toggle,
-        ),
-        actions::register(cx, "panel.overview", "Overview", Group::View, show_overview),
-        actions::register(cx, "panel.review", "Review", Group::View, open_review),
-        actions::register(cx, "review.merge", "Accept & Merge", Group::Vcs, |w, cx| {
-            review_action(w, cx, |r, _, cx| r.merge(cx));
-        }),
-        actions::register(
-            cx,
-            "review.confirm",
-            "Confirm Acceptance",
-            Group::Vcs,
-            |w, cx| review_action(w, cx, |r, _, cx| r.confirm(cx)),
-        ),
-        actions::register(
-            cx,
-            "review.next",
-            "Next in Review",
-            Group::Navigate,
-            |w, cx| review_action(w, cx, |r, _, cx| r.step(1, cx)),
-        ),
-        actions::register(
-            cx,
-            "review.prev",
-            "Previous in Review",
-            Group::Navigate,
-            |w, cx| review_action(w, cx, |r, _, cx| r.step(-1, cx)),
-        ),
-        actions::register(
-            cx,
-            "review.rework",
-            "Rework via Diff Notes",
-            Group::Vcs,
-            |w, cx| review_action(w, cx, review::Review::rework),
-        ),
-        actions::register(
-            cx,
-            "review.skip",
-            "Skip in Review",
-            Group::Navigate,
-            |w, cx| review_action(w, cx, |r, _, cx| r.skip(cx)),
-        ),
-        actions::register(
+        view(cx, "waiting.show", "Needs You", show_overview),
+        view(cx, "panel.sessions", "Show or Hide the Menu", toggle_menu),
+        view(
             cx,
             "panel.rightRail",
-            "Show or Hide Right Rail",
-            Group::View,
-            |w, cx| {
-                if current_view(w, cx).is_some_and(|v| right_rail_allowed(v, cx)) {
-                    toggle_side(Side::Right, w, cx);
-                }
-            },
+            "Show or Hide the Panel",
+            toggle_panel,
         ),
-        actions::register(
+        actions::register_when(
+            cx,
+            "session.rename",
+            "Rename the Mission",
+            Group::View,
+            |cx| Workspace::get(cx).session_id() != detached_core::sessions::MAIN,
+            missions::rename_current,
+        ),
+        view(
             cx,
             "session.chatOnly",
-            "Chat Only",
-            Group::View,
-            toggle_chat_only,
-        ),
-        actions::register_with_context(
-            cx,
-            "peek.toggle",
-            "Quick Look / Peek",
-            Group::View,
-            |window, cx| window.is_none_or(|window| popups::can_peek(window, cx)),
-            popups::peek_toggle,
+            "Only the Chat, and Back",
+            toggle_chat_alone,
         ),
         actions::register(
             cx,
@@ -220,7 +169,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
 }
 
 const SIZE: Size<Pixels> = size(px(1400.), px(900.));
-const MIN_SIZE: Size<Pixels> = size(px(900.), px(600.));
+const MIN_SIZE: Size<Pixels> = size(px(800.), px(600.));
 
 pub fn window_options(cx: &App) -> WindowOptions {
     let (bounds, display_id) = place::window_bounds(cx);
@@ -263,19 +212,18 @@ pub struct Shell {
     labels: Labels,
     labels_after_palette: bool,
     which_pending: bool,
-    view: ShellView,
-    chat_only: Option<((String, u32), Entity<chat::ChatView>)>,
-    workspaces: Vec<AnyView>,
+    /// The page of the last frame.
+    page: pages::Page,
+    /// Whether the menu is over the page of a narrow window.
+    menu_over: bool,
+    renaming: Option<missions::Renaming>,
+    content: Option<Entity<view::Content>>,
     branches: Vec<AnyView>,
-    explorer: AnyView,
-    side_sizes: [Entity<grip::Size>; 3],
-    side_overrides: [Option<bool>; 3],
     center: Vec<AnyView>,
     right: Vec<AnyView>,
     overlays: Vec<AnyView>,
     overlay_layer: Entity<ui::Overlay>,
     overview_state: Entity<overview::OverviewState>,
-    review: Entity<review::Review>,
     review_bases: HashMap<EntityId, Interest<detached_core::api::SessionBase>>,
     review_previews: HashMap<EntityId, Interest<Vec<detached_core::sessions::acceptance::Row>>>,
     plugins: (kernel::calls::ScopeId, Interest<Vec<Plugin>>),
@@ -292,53 +240,28 @@ pub struct Shell {
     path: Entity<PathBar>,
     notices: Entity<Notices>,
     focus: FocusHandle,
-    review_focus: FocusHandle,
     blocked: bool,
-    synced_right_open: Option<bool>,
-    cached_cards: Option<(bool, Vec<data::MissionCard>, Vec<data::MissionCard>, usize)>,
+    synced: Option<()>,
+    cached_cards: Option<(Vec<data::MissionCard>, Vec<data::MissionCard>)>,
     cached_events: Option<(data::EventKey, data::RailEvents)>,
-    mission: Option<Entity<crate::sessions::MissionPanel>>,
     _place: Entity<place::Keeper>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Shell {
     fn invalidate_all(&mut self) {
-        self.synced_right_open = None;
+        self.synced = None;
         self.cached_cards = None;
         self.cached_events = None;
-    }
-
-    fn set_view(&mut self, view: ShellView, window: &mut Window, cx: &mut Context<Self>) {
-        if self.view != view {
-            self.synced_right_open = None;
-        }
-        self.view = view;
-        let page = match view {
-            ShellView::Overview => pages::TODAY,
-            _ => pages::MISSION,
-        };
-        pages::open(page, window, cx);
-        window::set_active_view(view, cx);
-        self.path.update(cx, |_, cx| cx.notify());
-    }
-
-    fn default_focus(&self) -> &FocusHandle {
-        if self.view == ShellView::Review && !self.blocked {
-            &self.review_focus
-        } else {
-            &self.focus
-        }
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::appearance::init(cx);
         ui::theme::sync(window, cx);
         let workspace = window::workspace(window, cx);
-        let (focus, review_focus) = (cx.focus_handle(), cx.focus_handle());
+        let focus = cx.focus_handle();
         window.focus(&focus, cx);
         dock::new_window(window, cx);
-        let side_sizes = SIDES.map(|side| cx.new(|cx| side.load_size(cx)));
         let overview_state = cx.new(|_| overview::OverviewState::default());
         let overlay_layer = cx.new(ui::Overlay::new);
         ui::overlay::bind_window(window, &overlay_layer, cx);
@@ -348,36 +271,23 @@ impl Shell {
         let plugins_interest = Interest::observe_view(
             kernel::plugins::list(cx, scope.clone()),
             true,
-            |this: &mut Self, _| this.synced_right_open = None,
+            |this: &mut Self, _| this.synced = None,
             cx,
         );
         let quota = Interest::shared_view(session::limits::get(cx, scope.clone()), cx);
         let tasks = Interest::shared_view(kernel::workset::tasks::get(cx, scope), cx);
         let hosts = crate::remote::Hosts::global(cx);
         window.on_window_should_close(cx, dock::confirm_window_close);
-        let mut subscriptions = vec![
+        let subscriptions = vec![
             // The app's chords need focus inside the shell's key context.
             cx.on_focus_lost(window, |this, window, cx| {
-                window.focus(this.default_focus(), cx);
+                window.focus(&this.focus, cx);
             }),
             cx.observe_pending_input(window, |this, window, _| {
                 let pending = window.has_pending_keystrokes();
                 if std::mem::replace(&mut this.which_pending, pending) || pending {
                     window.refresh();
                 }
-            }),
-            cx.observe_self(|this, cx| {
-                let visible = match this.view {
-                    ShellView::Overview | ShellView::Review => dock::ChatVisibility::Hidden,
-                    ShellView::Session => dock::ChatVisibility::Dock,
-                    ShellView::ChatOnly => this
-                        .chat_only
-                        .as_ref()
-                        .map_or(dock::ChatVisibility::Hidden, |(key, _)| {
-                            dock::ChatVisibility::Single(key.clone())
-                        }),
-                };
-                dock::set_chat_visibility(visible, cx);
             }),
             // Deferred: dock calls back into the shell, which is mid-update here.
             cx.observe_in(&workspace, window, |this, _, window, cx| {
@@ -407,23 +317,23 @@ impl Shell {
                 cx.notify()
             }),
             cx.observe(&kernel::inbox::Messages::global(cx), |this, _, cx| {
-                this.synced_right_open = None;
+                this.synced = None;
                 this.cached_cards = None;
                 cx.notify();
             }),
             cx.observe(&overview_state, |_, _, cx| cx.notify()),
             cx.observe_global::<kernel::chat::Chats>(|this, cx| {
-                this.synced_right_open = None;
+                this.synced = None;
                 this.cached_cards = None;
                 cx.notify();
             }),
             proc::observe_runs(cx),
             live::observe_all(cx, |this, cx| {
-                this.synced_right_open = None;
+                this.synced = None;
                 cx.notify();
             }),
             fixes::observe_all(cx, |this, cx| {
-                this.synced_right_open = None;
+                this.synced = None;
                 cx.notify();
             }),
             cx.subscribe_in(&workspace, window, |this, w, e: &Event, window, cx| {
@@ -437,40 +347,23 @@ impl Shell {
                     if w.read(cx).scope().id() != scope || w.read(cx).session_id() != session {
                         return;
                     }
-                    if this.view == ShellView::ChatOnly
-                        && let Doc::Chat { repo, n } = doc.as_ref()
-                        && let Some(chat) = chat::tab_session(repo, *n, cx)
-                    {
-                        let key = (repo.clone(), *n);
-                        if this
-                            .chat_only
-                            .as_ref()
-                            .is_none_or(|(k, v)| *k != key || !v.read(cx).shows(&chat))
-                        {
-                            let v = cx.new(|cx| chat::ChatView::new(chat, window, cx));
-                            this.chat_only = Some((key, v));
-                            this.synced_right_open = None;
+                    pages::open(pages::MISSION, window, cx);
+                    let (scope, session, doc, keep) =
+                        (scope.clone(), session.clone(), doc.as_ref().clone(), *keep);
+                    window.defer(cx, move |window, cx| {
+                        let w = Workspace::get(cx);
+                        if *w.scope().id() == scope && w.session_id() == session {
+                            dock::open_doc(doc, keep, window, cx);
                         }
-                        cx.notify();
-                    } else {
-                        this.set_view(ShellView::Session, window, cx);
-                        let (scope, session, doc, keep) =
-                            (scope.clone(), session.clone(), doc.as_ref().clone(), *keep);
-                        window.defer(cx, move |window, cx| {
-                            let w = Workspace::get(cx);
-                            if *w.scope().id() == scope && w.session_id() == session {
-                                dock::open_doc(doc, keep, window, cx);
-                            }
-                        });
-                    }
+                    });
                 } else if matches!(e, Event::SessionChanged) {
-                    this.set_view(ShellView::Session, window, cx);
-                    this.chat_only = None;
+                    pages::open(pages::MISSION, window, cx);
+                    this.renaming = None;
                     this.invalidate_all();
                     window.defer(cx, dock::restore);
                 } else if matches!(e, Event::Switched) {
                     pages::reset(window, cx);
-                    this.chat_only = None;
+                    this.renaming = None;
                     this.invalidate_all();
                     this.overview_state.update(cx, |s, _| {
                         s.focused_card = None;
@@ -503,36 +396,30 @@ impl Shell {
                 dock::set_visible(v.is_visible(), cx);
             }),
         ];
-        for size in &side_sizes {
-            subscriptions.push(cx.observe(size, |_, _, cx| cx.notify()));
-        }
         window::set_active_view(ShellView::Overview, cx);
         let window::Slots {
-            mut top_bar,
+            foot: mut slots,
             overlays,
         } = window::slots(cx);
-        top_bar.sort_by_key(|(_, order, _)| *order);
+        slots.sort_by_key(|(_, order, _)| *order);
         let mut bar = |slot| {
-            let views = top_bar.iter().filter(|(s, ..)| *s == slot);
+            let views = slots.iter().filter(|(s, ..)| *s == slot);
             views.map(|(.., view)| view(window, cx)).collect()
         };
         Shell {
             labels: Labels::default(),
             labels_after_palette: false,
             which_pending: false,
-            view: ShellView::Overview,
-            chat_only: None,
-            workspaces: bar(TopBar::Workspace),
-            branches: bar(TopBar::Branch),
-            center: bar(TopBar::Center),
-            right: bar(TopBar::Right),
-            explorer: crate::files::explorer(window, cx),
-            side_sizes,
-            side_overrides: [None; 3],
+            page: pages::Page::new(pages::TODAY),
+            menu_over: false,
+            renaming: None,
+            content: None,
+            branches: bar(Foot::Branch),
+            center: bar(Foot::Center),
+            right: bar(Foot::Right),
             overlays: overlays.iter().map(|view| view(window, cx)).collect(),
             overlay_layer,
             overview_state,
-            review: cx.new(review::Review::new),
             review_bases: HashMap::new(),
             review_previews: HashMap::new(),
             plugins: (plugin_scope, plugins_interest),
@@ -549,12 +436,10 @@ impl Shell {
             path: cx.new(PathBar::new),
             notices: cx.new(Notices::new),
             focus,
-            review_focus,
             blocked: false,
-            synced_right_open: None,
+            synced: None,
             cached_cards: None,
             cached_events: None,
-            mission: None,
             _place: cx.new(|cx| place::Keeper::new(window, cx)),
             _subscriptions: subscriptions,
         }
@@ -635,7 +520,6 @@ mod tests {
     fn the_shell_takes_focus_back_so_its_chords_keep_working(cx: &mut TestAppContext) {
         let (_dir, w) = open_shell(cx);
         act(cx, w, |window, cx| {
-            set_side(Side::Explorer, false, window, cx);
             window.blur(cx);
         });
         act(cx, w, |window, cx| window.render_frame(cx));

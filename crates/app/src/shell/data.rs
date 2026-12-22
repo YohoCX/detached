@@ -16,7 +16,7 @@ use kernel::council::{fixes, live};
 use kernel::doc::Doc;
 use kernel::repo::Repo;
 use kernel::session::resources::Usage;
-use kernel::session::{self, Answer, Item, Session, State as RunState};
+use kernel::session::{Answer, Item, Session, State as RunState};
 use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::waiting::{Entry, Kind, Waiting};
@@ -27,35 +27,6 @@ use super::readiness;
 use crate::repos::status::{CheckoutStatus, listing_note};
 use crate::{chat, dock, sessions, util, waiting};
 use ui::Signal;
-
-/// Counts sessions ready for review without borrowing `Chat` entities.
-pub(crate) fn ready_count(cx: &App) -> usize {
-    let w = Workspace::get(cx);
-    let waiting = Waiting::get(cx);
-    let busy_cwds: HashSet<_> = session::all(cx)
-        .filter_map(|session| {
-            let s = session.read(cx);
-            let active = s.state == RunState::Running
-                || !s.tasks.is_empty()
-                || waiting.has_ask(session.entity_id());
-            active.then_some(s.spec.repo.as_str())
-        })
-        .collect();
-    w.sessions()
-        .iter()
-        .filter(|set| {
-            set.listed()
-                && has_commits_ahead(set, cx)
-                && set.members.iter().all(|m| {
-                    m.state == MemberState::Ready
-                        && !busy_cwds.contains(m.path.as_str())
-                        && CheckoutStatus::read(&m.path, cx)
-                            .checked()
-                            .is_some_and(|s| s.changes.is_empty() && s.in_progress.is_none())
-                })
-        })
-        .count()
-}
 
 pub(super) fn has_commits_ahead(set: &Workset, cx: &App) -> bool {
     set.members
@@ -898,6 +869,20 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
     }
 }
 
+/// When anything last happened in a session's chats, in milliseconds.
+pub(super) fn touched(id: &str, cx: &App) -> Option<i64> {
+    let scope = Workspace::get(cx).scope().id();
+    let chats = kernel::chat::all(scope, cx).map(|c| c.read(cx));
+    chats
+        .filter(|c| c.owned_by(&scope.workspace, id))
+        .filter_map(|c| {
+            let session = c.current()?.read(cx);
+            let done = session.last_run().map(|run| run.finished_at_ms);
+            session.turn_began_ms().or(done)
+        })
+        .max()
+}
+
 pub(crate) fn session_asks<'a>(
     workspace: Option<&'a str>,
     session: &'a str,
@@ -937,220 +922,6 @@ fn format_duration(d: Duration) -> String {
     } else {
         format!("{mins}m {rem:02}s")
     }
-}
-
-#[derive(Clone)]
-pub struct MissionPeekTurn {
-    pub who: String,
-    pub stat: String,
-    pub text: String,
-}
-
-#[derive(Clone)]
-pub struct MissionPeekRepo {
-    pub name: String,
-    pub branch: String,
-    pub status: String,
-    pub files: Vec<String>,
-}
-
-#[derive(Clone)]
-pub struct MissionPeekData {
-    pub card: MissionCard,
-    pub meta: String,
-    pub summary: String,
-    pub gate: String,
-    pub council: String,
-    pub has_asks: bool,
-    pub primary_label: String,
-    pub turns: Vec<MissionPeekTurn>,
-    pub repos: Vec<MissionPeekRepo>,
-}
-
-pub(crate) fn mission_peek_data(cx: &App, card: &MissionCard) -> MissionPeekData {
-    let w = Workspace::get(cx);
-    let ws = w.id();
-    let set = w.sessions().iter().find(|s| s.id == card.session_id);
-    let asks = session_asks(ws, &card.session_id, cx).count();
-    let has_asks = asks > 0;
-
-    let mut repos = Vec::new();
-    let mut council_open = 0usize;
-    let mut council_runs = 0usize;
-    let mut gate_result = None;
-    if let Some(set) = set {
-        let rows = acceptance::loaded_preview(cx, set);
-        for m in set.members.iter().filter(|m| m.state.usable()) {
-            let name = w.name_of(&m.repo);
-            let name = if name == m.repo {
-                util::folder_name(name).to_string()
-            } else {
-                name.to_string()
-            };
-            let st = Repo::get(cx, &m.path).and_then(Repo::status);
-            let branch = st
-                .and_then(|s| s.branch.as_deref())
-                .or(m.branch.as_deref())
-                .unwrap_or("(detached)")
-                .to_owned();
-            let ahead = st.map_or(0, |s| s.ahead);
-            let files: Vec<String> = st
-                .map(|s| s.changes.iter().map(|c| c.path.clone()).collect())
-                .unwrap_or_default();
-            let mut status = if st.is_none() {
-                "Checkout status unavailable".into()
-            } else if st.is_some_and(|s| s.in_progress.is_some()) {
-                "Operation in progress".into()
-            } else if !files.is_empty() {
-                format!(
-                    "{} file{} modified{}",
-                    files.len(),
-                    if files.len() == 1 { "" } else { "s" },
-                    if ahead > 0 {
-                        format!(" · ↑{ahead}")
-                    } else {
-                        String::new()
-                    }
-                )
-            } else if ahead > 0 {
-                format!("Session checkout clean · ↑{ahead} ahead")
-            } else {
-                "Session checkout clean".into()
-            };
-            if let Some(row) = rows.and_then(|rows| rows.iter().find(|row| row.checkout == m.path))
-            {
-                for step in readiness::next_steps(row) {
-                    status.push_str(" · ");
-                    status.push_str(&step);
-                }
-            }
-            if let Some(rd) = rounds(cx, &m.path) {
-                let sid = Some(card.session_id.as_str());
-                council_runs += rd
-                    .records
-                    .keys()
-                    .filter(|(task, round)| rd.belongs_to(task, round, &m.path, sid, cx))
-                    .count();
-                let gates = rd.records.iter().filter_map(|((task, round), state)| {
-                    if !rd.belongs_to(task, round, &m.path, sid, cx) {
-                        return None;
-                    }
-                    match &state.ended {
-                        Some(End::Done { gate: Some(gate) }) => Some((state.last, *gate)),
-                        _ => None,
-                    }
-                });
-                gate_result = gate_result
-                    .into_iter()
-                    .chain(gates)
-                    .max_by_key(|(at, _)| *at);
-                council_open += rd.open_finding_count(&m.path, sid, true, cx);
-            }
-            repos.push(MissionPeekRepo {
-                name,
-                branch,
-                status,
-                files,
-            });
-        }
-    }
-
-    let mut turns = Vec::new();
-    for (repo, _, chat_entity) in chat::open(cx) {
-        let c = chat_entity.read(cx);
-        if !ws.is_some_and(|ws| c.owned_by(ws, &card.session_id)) {
-            continue;
-        }
-        let repo_name = chat::label(&repo, cx);
-        let mut prompt = None;
-        for (_, item) in c.feed(cx) {
-            match item {
-                Item::User(text) => prompt = Some(util::clip(&util::first_line(text), 160)),
-                Item::Woken => prompt = Some("Woken on new messages".into()),
-                Item::End { record, .. } => {
-                    if let (Some(text), Some(record)) = (prompt.take(), record) {
-                        let turn = MissionPeekTurn {
-                            who: repo_name.clone(),
-                            stat: turn_stat(&record.metrics),
-                            text,
-                        };
-                        turns.push((record.finished_at_ms, turn));
-                    }
-                }
-                _ => {}
-            }
-        }
-        if let (Some(text), Some(s)) = (prompt, c.current().map(|s| s.read(cx)))
-            && let Some(elapsed) = turn_elapsed(s, cx)
-        {
-            turns.push((
-                i64::MAX,
-                MissionPeekTurn {
-                    who: format!("{repo_name} · Live"),
-                    stat: format!("{} · {elapsed}", turn_model(s)),
-                    text,
-                },
-            ));
-        }
-    }
-    turns.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-    let turns: Vec<_> = turns.into_iter().take(4).map(|(_, turn)| turn).collect();
-
-    let meta = if card.foot_right.is_empty() {
-        card.line2.clone()
-    } else {
-        format!("{} · {}", card.line2, card.foot_right)
-    };
-    let summary = turns.first().map_or_else(
-        || format!("{} — {}.", card.line2, card.foot_left),
-        |t| t.text.clone(),
-    );
-    let gate = if has_asks {
-        format!(
-            "Waiting on {} item{} before acceptance.",
-            asks,
-            if asks == 1 { "" } else { "s" }
-        )
-    } else if let Some(summary) = &card.merge_summary {
-        summary.clone()
-    } else {
-        format!("In progress · {}.", card.foot_left)
-    };
-    let mut council = if council_runs == 0 {
-        "No council run yet".into()
-    } else if council_open == 0 {
-        format!("{council_runs} round(s) · 0 open findings")
-    } else {
-        format!("{council_runs} round(s) · {council_open} open finding(s)")
-    };
-    if let Some((_, gate)) = gate_result {
-        council.push_str(match gate {
-            Gate::Ship => " · Gate passed",
-            Gate::Block => " · Gate blocked",
-            Gate::Incomplete => " · Gate incomplete",
-        });
-    }
-    let primary_label = if has_asks {
-        "Answer waiting ask".into()
-    } else {
-        "Open Review".into()
-    };
-
-    MissionPeekData {
-        card: card.clone(),
-        meta,
-        summary,
-        gate,
-        council,
-        has_asks,
-        primary_label,
-        turns,
-        repos,
-    }
-}
-
-pub(crate) fn rework_mission(session_id: &str, window: &mut Window, cx: &mut App) {
-    sessions::open_review(session_id, window, cx);
 }
 
 const RECENT_EVENT_MAX_AGE: i64 = 3 * 24 * 60 * 60;

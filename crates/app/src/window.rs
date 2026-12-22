@@ -1,40 +1,32 @@
-//! Main-window slots, overlay helpers, active view mode and side-rail controls shared by frame
-//! and feature modules.
+//! Main-window slots, overlay helpers, and the open view, shared by the frame
+//! and the features.
 
 use gpui_kit::base::Root;
 use gpui_kit::{AnyView, AnyWindowHandle, App, Entity, Global, Pixels, Point, Window};
 use kernel::workspace::Workspace;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TopBar {
-    Workspace,
+pub enum Foot {
     Branch,
-    /// The MR chip and the pipeline badge, after the branch widget.
+    /// The merge request and the pipelines, after the branch.
     Center,
-    /// Fetch and pull.
+    /// Fetch and pull, ports.
     Right,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellView {
     Overview,
-    Review,
     Session,
-    ChatOnly,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Side {
-    Sessions,
-    Explorer,
-    Right,
+    /// Any other page.
+    Page,
 }
 
 pub(crate) type SlotView = fn(&mut Window, &mut App) -> AnyView;
 
 #[derive(Clone, Default)]
 pub(crate) struct Slots {
-    pub(crate) top_bar: Vec<(TopBar, i32, SlotView)>,
+    pub(crate) foot: Vec<(Foot, i32, SlotView)>,
     pub(crate) overlays: Vec<SlotView>,
 }
 
@@ -48,19 +40,14 @@ impl Global for ActiveShellView {}
 pub(crate) struct Controls {
     pub enter_session: fn(&mut Window, &mut App),
     pub current_view: fn(&Window, &App) -> Option<ShellView>,
-    pub side_open: fn(Side, &Window, &App) -> bool,
-    pub set_side: fn(Side, bool, &mut Window, &mut App),
-    pub toggle_side: fn(Side, &mut Window, &mut App),
-    pub preview_side: fn(Side, bool, &mut Window, &mut App),
+    pub show_menu: fn(&mut Window, &mut App),
 }
 
 impl Global for Controls {}
 
-/// Adds a view to the title bar's `slot`, placed by `order` in it.
-pub fn top_bar(cx: &mut App, slot: TopBar, order: i32, view: SlotView) {
-    cx.default_global::<Slots>()
-        .top_bar
-        .push((slot, order, view));
+/// Adds a view to the foot of the panel, placed by `order` in its `slot`.
+pub fn foot(cx: &mut App, slot: Foot, order: i32, view: SlotView) {
+    cx.default_global::<Slots>().foot.push((slot, order, view));
 }
 
 /// Adds a modal over the window and under the notices, inside the shell's key context so the
@@ -122,26 +109,9 @@ pub(crate) fn current_view(window: &Window, cx: &App) -> Option<ShellView> {
         .and_then(|c| (c.current_view)(window, cx))
 }
 
-pub(crate) fn side_open(side: Side, window: &Window, cx: &App) -> bool {
-    cx.try_global::<Controls>()
-        .is_some_and(|c| (c.side_open)(side, window, cx))
-}
-
-pub(crate) fn set_side(side: Side, open: bool, window: &mut Window, cx: &mut App) {
+pub(crate) fn show_menu(window: &mut Window, cx: &mut App) {
     if let Some(c) = cx.try_global::<Controls>().copied() {
-        (c.set_side)(side, open, window, cx);
-    }
-}
-
-pub(crate) fn toggle_side(side: Side, window: &mut Window, cx: &mut App) {
-    if let Some(c) = cx.try_global::<Controls>().copied() {
-        (c.toggle_side)(side, window, cx);
-    }
-}
-
-pub(crate) fn preview_side(side: Side, open: bool, window: &mut Window, cx: &mut App) {
-    if let Some(c) = cx.try_global::<Controls>().copied() {
-        (c.preview_side)(side, open, window, cx);
+        (c.show_menu)(window, cx);
     }
 }
 

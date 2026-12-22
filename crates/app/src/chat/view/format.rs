@@ -8,8 +8,6 @@ pub(super) use detached_core::backend::model_label;
 use detached_core::backend::{AgentChoice, Model, Tool, TurnConfig, effort_label};
 use detached_core::run_record::{Estimate, MIN_ESTIMATE_RUNS, Scope};
 use detached_core::sessions::mission::Brief;
-use gpui_kit::App;
-use kernel::chat::Chat;
 use kernel::council::launch;
 use kernel::doc::Location;
 use kernel::session::Answer;
@@ -20,7 +18,6 @@ use diff::ask_diff;
 pub(super) use diff::fold_diff;
 pub(crate) use diff::{DiffLine, ask_diff_in, diff_text, render_diff};
 
-use super::At;
 use crate::util::{folder_name, span};
 
 pub(super) fn turn_labels(

@@ -253,19 +253,15 @@ pub(crate) fn attach_external_doc(
         path: PathBuf::from(ext_doc_filename(&doc.title, &doc.id)),
         text: Some(text),
     };
-    let view = if let Some(view) = crate::shell::active_chat_only(window, cx) {
-        Some(view)
-    } else {
-        let target = match Workspace::get(cx).shown() {
-            Some(Doc::Chat { repo, n }) => Some((repo.clone(), *n)),
-            _ => ensure_session_chat(cx).map(|(repo, n, _)| (repo, n)),
-        };
-        target.and_then(|(repo, n)| {
-            dock::open_doc_view(Doc::Chat { repo, n }, window, cx)?
-                .downcast::<view::ChatView>()
-                .ok()
-        })
+    let target = match Workspace::get(cx).shown() {
+        Some(Doc::Chat { repo, n }) => Some((repo.clone(), *n)),
+        _ => ensure_session_chat(cx).map(|(repo, n, _)| (repo, n)),
     };
+    let view = target.and_then(|(repo, n)| {
+        dock::open_doc_view(Doc::Chat { repo, n }, window, cx)?
+            .downcast::<view::ChatView>()
+            .ok()
+    });
     match view {
         Some(view) => view.update(cx, |v, cx| v.attach_part(part, window, cx)),
         None => kernel::activity::say("Open a repository or session chat first", true, cx),

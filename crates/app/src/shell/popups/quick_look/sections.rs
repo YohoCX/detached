@@ -13,10 +13,9 @@ use kernel::calls::CommitView;
 use kernel::doc::{DiffDoc, Doc};
 use kernel::workspace::Workspace;
 
-use super::super::mission_peek::kbd_on_primary;
 use super::{Loaded, QuickLook, QuickLookItem};
 use crate::dock;
-use crate::shell::rails::section_label;
+use crate::shell::popups::{kbd_on_primary, section_label};
 use crate::util::{self, Status, status_of};
 use ui::key_hints::HintClick;
 use ui::theme::{mono, segment};
