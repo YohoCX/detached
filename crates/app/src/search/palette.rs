@@ -1,4 +1,4 @@
-//! Search Everywhere, Go to File, Find Action, VCS Operations and Recent Files.
+//! One list over the window for missions, actions, files, branches and merge requests.
 
 mod history;
 mod items;
@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    App, AppContext, Context, Entity, FocusHandle, KeyBinding, Pixels, Point, ScrollStrategy,
-    Subscription, Task, UniformListScrollHandle, WeakFocusHandle, Window, px,
+    App, AppContext, Context, Entity, KeyBinding, Pixels, Point, Subscription, Task,
+    UniformListScrollHandle, WeakFocusHandle, Window,
 };
 
 gpui_kit::actions!(
@@ -20,19 +20,20 @@ gpui_kit::actions!(
         HandoverPlaces,
         PaletteMoveDown,
         PaletteMoveUp,
-        NextSection,
-        PrevSection,
+        NextGroup,
+        PrevGroup,
+        RowMenu,
         AttachExternalDoc
     ]
 );
 
-use super::{Mode, Search, close, open, open_tabs};
+use super::{Mode, Search, at_rev, close, open, open_tabs};
 use crate::actions::{self, Action, Group, Registration};
 use crate::dock::RecentTab;
 use crate::keymap;
 use crate::repos::{CheckoutTarget, RepoScope};
 use crate::util::fuzzy;
-use items::{history_session, mr_number, resolve_sel};
+use items::{history_session, mr_number, resolve_sel, session_name};
 use kernel::calls::ScopeId;
 use kernel::doc::Location;
 use kernel::nav;
@@ -47,11 +48,17 @@ enum Item {
         label: String,
         target: CheckoutTarget,
     },
+    Mr {
+        title: String,
+        repo: String,
+        number: u64,
+    },
     /// Disabled reason when unavailable, `None` when runnable.
     Action(Action, Option<&'static str>),
     DockApp {
         title: &'static str,
         name: &'static str,
+        icon: kit::basis::Icon,
         action: Option<&'static str>,
     },
     Session(String, String),
@@ -68,14 +75,17 @@ enum Item {
         name: String,
         path: String,
     },
-    SectionHeader(String),
+    /// The name over the rows after it.
+    Group(String),
+    /// What can be done with a chat of the history.
+    Command(history::Command, &'static str),
     ExternalDoc(detached_core::ext_docs::DocHit),
     ExternalDocError(String),
 }
 
 impl Item {
     fn selectable(&self) -> bool {
-        !matches!(self, Item::SectionHeader(_) | Item::ExternalDocError(_))
+        !matches!(self, Item::Group(_) | Item::ExternalDocError(_))
     }
 
     fn chat_key(&self, cx: &App) -> Option<history::ChatKey> {
@@ -91,8 +101,9 @@ impl Item {
             Item::File(l) => &l.path,
             Item::Checkout { name, .. } => name,
             Item::Branch { label, .. } => label,
+            Item::Mr { title, .. } => title,
             Item::Action(a, _) => a.title,
-            Item::DockApp { title, .. } => title,
+            Item::Command(_, title) | Item::DockApp { title, .. } => title,
             Item::Recent(tab) => &tab.title,
             Item::NewSession { title, .. } => title,
             Item::Session(_, title)
@@ -100,7 +111,7 @@ impl Item {
             | Item::Tab(title, _)
             | Item::Chat(title, ..)
             | Item::Waiting(title, _)
-            | Item::SectionHeader(title)
+            | Item::Group(title)
             | Item::ExternalDocError(title) => title,
             Item::ExternalDoc(hit) => &hit.title,
         }
@@ -114,6 +125,15 @@ struct Row {
     indices: Vec<usize>,
 }
 
+impl Row {
+    fn group(name: impl Into<String>) -> Self {
+        Row {
+            item: Item::Group(name.into()),
+            indices: vec![],
+        }
+    }
+}
+
 /// The `items` the query matches, best first.
 fn hits(items: &[Item], query: &str) -> Vec<Row> {
     fuzzy::filter(items, query, Item::text)
@@ -124,8 +144,6 @@ fn hits(items: &[Item], query: &str) -> Vec<Row> {
         })
         .collect()
 }
-
-const ROW: Pixels = px(30.);
 
 /// The query, repos, rev and limit quick open was last asked; None when it was not asked.
 type Ask = Option<(String, Vec<String>, Option<String>, u32)>;
@@ -140,14 +158,13 @@ pub struct Palette {
     scope: ScopeId,
     /// The mode this view last saw open.
     mode: Option<Mode>,
-    section: usize,
     input: Entity<InputState>,
     sel: usize,
     history_selection: Option<history::Selection<history::ChatKey>>,
+    /// The chat whose acts stand in the place of the history.
     history_page: Option<history::Page>,
     return_focus: Option<WeakFocusHandle>,
     from_terminal: bool,
-    history_action_focus: FocusHandle,
     files: Vec<Row>,
     asked: Ask,
     seq: u64,
@@ -192,9 +209,7 @@ impl Palette {
                 if let InputEvent::Change = e {
                     this.sel = 0;
                     this.history_selection = None;
-                    if this.in_chat_history(cx) {
-                        this.scroll.scroll_to_item(0, ScrollStrategy::Nearest);
-                    }
+                    this.scroll = UniformListScrollHandle::new();
                     this.search(cx);
                     this.search_ext_docs(cx);
                     this.search_mr(cx);
@@ -209,10 +224,14 @@ impl Palette {
             KeyBinding::new("ctrl-n", PaletteMoveDown, Some("Palette > Input")),
             KeyBinding::new("ctrl-p", PaletteMoveUp, Some("PaletteCtrlP")),
             KeyBinding::new("ctrl-p", PaletteMoveUp, Some("PaletteCtrlP > Input")),
-            KeyBinding::new("tab", NextSection, Some("PaletteSections")),
-            KeyBinding::new("tab", NextSection, Some("PaletteSections > Input")),
-            KeyBinding::new("shift-tab", PrevSection, Some("PaletteSections")),
-            KeyBinding::new("shift-tab", PrevSection, Some("PaletteSections > Input")),
+            KeyBinding::new("tab", NextGroup, Some("PaletteGroups")),
+            KeyBinding::new("tab", NextGroup, Some("PaletteGroups > Input")),
+            KeyBinding::new("shift-tab", PrevGroup, Some("Palette")),
+            KeyBinding::new("shift-tab", PrevGroup, Some("Palette > Input")),
+            KeyBinding::new("shift-f10", RowMenu, Some("Palette")),
+            KeyBinding::new("shift-f10", RowMenu, Some("Palette > Input")),
+            KeyBinding::new("menu", RowMenu, Some("Palette")),
+            KeyBinding::new("menu", RowMenu, Some("Palette > Input")),
             KeyBinding::new("alt-enter", AttachExternalDoc, Some("Palette")),
             KeyBinding::new("alt-enter", AttachExternalDoc, Some("Palette > Input")),
         ]);
@@ -240,14 +259,12 @@ impl Palette {
         Palette {
             scope: Workspace::get(cx).scope().id().clone(),
             mode: None,
-            section: 0,
             input,
             sel: 0,
             history_selection: None,
             history_page: None,
             return_focus: None,
             from_terminal: false,
-            history_action_focus: cx.focus_handle().tab_stop(true),
             files: vec![],
             asked: None,
             seq: 0,
@@ -302,7 +319,6 @@ impl Palette {
                 self.scroll = UniformListScrollHandle::new();
             }
             self.mode = mode;
-            self.section = 0;
             self.sel = 0;
         }
         if mode.is_some() {
@@ -344,7 +360,10 @@ impl Palette {
             self.mr = None;
             self.sel = 0;
         }
-        if matches!(self.mode, Some(Mode::File | Mode::Recent)) {
+        if matches!(
+            self.mode,
+            Some(Mode::File | Mode::Recent | Mode::Everywhere)
+        ) {
             let repo = (self.mode == Some(Mode::File))
                 .then(|| repo_scope.resolve(Workspace::get(cx)).map(String::from))
                 .flatten();
@@ -364,14 +383,23 @@ impl Palette {
         }
         let w = Workspace::get(cx);
         let placeholder = match (self.mode, repo_scope.resolve(w)) {
-            (Some(Mode::File), Some(repo)) => format!("Files in {}", w.name_of(repo)),
-            (Some(Mode::File), None) => format!("File name in {}", w.session_name()),
+            _ if self.history_page.is_some() => "Do with this chat".into(),
+            (Some(Mode::File), Some(repo)) => {
+                let (_, rev) = super::source(&repo_scope, cx);
+                format!("Files in {}", at_rev(w.name_of(repo), rev.as_deref()))
+            }
+            (Some(Mode::File), None) => format!("Files in {}", w.session_name()),
+            (Some(Mode::Recent), _) => "Recent files".into(),
             (Some(Mode::Everywhere), _) => format!("Search in {}", w.session_name()),
-            (Some(Mode::Session), _) if history_session(cx).is_some() => "Search chats".into(),
-            (Some(Mode::Session), _) => "Search sessions, chats, tabs, or !123".into(),
-            (Some(Mode::Tabs), _) => "Switch to a tab in this pane".into(),
-            (Some(Mode::Checkout(_, _)), _) => "Search checkouts".into(),
-            _ => "Type to search".into(),
+            (Some(Mode::Action), _) => "Find an action".into(),
+            (Some(Mode::Vcs), _) => "Find a git action".into(),
+            (Some(Mode::Session), _) => match history_session(cx) {
+                Some(id) => format!("Chats of {}", session_name(id, w)),
+                None => "Go to a mission, chat, tab or !123".into(),
+            },
+            (Some(Mode::Tabs), _) => "Switch to a tab".into(),
+            (Some(Mode::Checkout(..)), _) => "Find a checkout".into(),
+            (None, _) => String::new(),
         };
         if *self.input.read(cx).presentation().placeholder() != placeholder {
             self.input
@@ -513,8 +541,7 @@ impl Palette {
     }
 
     fn ext_docs_active(&self) -> bool {
-        self.mode == Some(Mode::Everywhere)
-            || (self.mode == Some(Mode::Action) && self.section == 0)
+        matches!(self.mode, Some(Mode::Everywhere | Mode::Action))
     }
 
     fn search_ext_docs(&mut self, cx: &mut Context<Self>) {
@@ -592,10 +619,7 @@ impl Palette {
             if group.hits.is_empty() && group.error.is_none() {
                 continue;
             }
-            rows.push(Row {
-                item: Item::SectionHeader(group.provider_name.clone()),
-                indices: vec![],
-            });
+            rows.push(Row::group(&group.provider_name));
             if let Some(error) = &group.error {
                 let line = error.split_whitespace().collect::<Vec<_>>().join(" ");
                 let detail = if line.is_empty() {

@@ -804,41 +804,47 @@ pub fn settle(cx: &TestAppContext) {
     cx.run_until_parked();
 }
 
-/// Opens a `ui::repo_picker` dropdown by id and clicks the item matching `label`.
+/// Text fields of the kit keep what is typed in an element of their own inside `id`.
+pub fn text_in(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<ElementSnapshot> {
+    let id = id.into();
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        w.try_find(id.clone())?;
+        w.within(id).try_find("input-state")
+    })
+}
+
+/// Opens a repository picker by id and clicks the item matching `label`.
 pub fn pick_repo(cx: &mut VisualTestContext, picker: &'static str, label: &str) {
     cx.click(picker);
-    let find = |cx: &mut VisualTestContext| {
-        (0usize..16).find(|&i| {
-            cx.find(("menu.item", i))
-                .is_some_and(|e| e.label() == Some(label))
-        })
+    let items = |cx: &mut VisualTestContext| {
+        ["menu.item", "repo"]
+            .into_iter()
+            .flat_map(|name| (0usize..16).map(move |i| (name, i)))
+            .filter_map(|id| Some((id, cx.find(id)?.label()?.to_owned())))
+            .collect::<Vec<_>>()
     };
+    let find = |cx: &mut VisualTestContext| items(cx).into_iter().find(|(_, l)| l == label);
     // The repo list loads late on a busy runner, and a menu that closed meanwhile opens again.
     wait_until_or(
         cx,
         |cx| {
-            let open = cx.find(("menu.item", 0usize)).is_some();
+            let open = !items(cx).is_empty();
             if !open && cx.find(picker).is_some() {
                 cx.click(picker);
             }
             open && find(cx).is_some()
         },
         |cx| {
-            let items: Vec<_> = (0usize..16)
-                .filter_map(|i| {
-                    cx.find(("menu.item", i))
-                        .and_then(|e| e.label().map(str::to_owned))
-                })
-                .collect();
             format!(
-                "picker={picker:?}, target={label:?}, picker_label={:?}, items={items:?}",
+                "picker={picker:?}, target={label:?}, picker_label={:?}, items={:?}",
                 cx.find(picker).and_then(|e| e.label().map(str::to_owned)),
+                items(cx),
             )
         },
     );
-    let item = find(cx).unwrap_or_else(|| panic!("repo picker {picker} missing item {label:?}"));
-    cx.click(("menu.item", item));
-    settle(cx);
+    let (id, _) = find(cx).unwrap();
+    cx.click(id);
 }
 
 /// `id` is shown and not disabled.

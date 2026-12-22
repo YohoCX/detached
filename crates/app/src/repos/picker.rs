@@ -1,9 +1,12 @@
 //! Header repository scope and picker, backed by `Workspace` and `Repo`.
 
+use std::rc::Rc;
+
 use gpui_kit::base::Popup;
 use gpui_kit::{App, Context, ElementId, SharedString, Window};
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
+use kit::controls::{MenuButton, button, item, menu, menu_button};
 use ui::{RepoOption, RepoPickerOptions};
 
 /// Which repository a view shows; `Follow` tracks `Workspace::session_current()` until pinned.
@@ -58,16 +61,8 @@ pub fn apply_repo_scope<T: 'static>(
     }
 }
 
-/// Header repo selector for views. Returns `None` when the session has fewer than 2 repos.
-/// Picking a repo pins this view without changing `Workspace::current()`.
-pub fn repo_picker(
-    id: impl Into<ElementId>,
-    scope: &RepoScope,
-    allow_all: bool,
-    on_pick: impl Fn(RepoScope, &mut Window, &mut App) + 'static,
-    window: &mut Window,
-    cx: &mut App,
-) -> Option<Popup> {
+/// What a picker offers; nothing when the session has fewer than 2 repos.
+fn options(scope: &RepoScope, allow_all: bool, cx: &App) -> Option<RepoPickerOptions> {
     let w = Workspace::get(cx);
     let repos = w.session_repos();
     if repos.len() < 2 {
@@ -104,12 +99,25 @@ pub fn repo_picker(
         })
         .collect();
     let read_only = !all && current.as_deref().is_some_and(|p| w.is_read_only(p));
-    let options = RepoPickerOptions {
+    Some(RepoPickerOptions {
         label,
         read_only,
         all_checked: allow_all.then_some(all),
         items,
-    };
+    })
+}
+
+/// Header repo selector for views. Returns `None` when the session has fewer than 2 repos.
+/// Picking a repo pins this view without changing `Workspace::current()`.
+pub fn repo_picker(
+    id: impl Into<ElementId>,
+    scope: &RepoScope,
+    allow_all: bool,
+    on_pick: impl Fn(RepoScope, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Popup> {
+    let options = options(scope, allow_all, cx)?;
     Some(ui::repo_picker(
         id,
         options,
@@ -117,4 +125,42 @@ pub fn repo_picker(
         window,
         cx,
     ))
+}
+
+/// The same choice in the kit's look.
+pub(crate) fn repo_menu(
+    id: impl Into<ElementId>,
+    scope: &RepoScope,
+    allow_all: bool,
+    on_pick: impl Fn(RepoScope, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Option<MenuButton> {
+    let shown = options(scope, allow_all, cx)?;
+    let trigger = button(id, shown.label).quiet().shrinks().opens();
+    let (scope, on_pick) = (scope.clone(), Rc::new(on_pick));
+    Some(menu_button(trigger, move |cx| {
+        let Some(options) = options(&scope, allow_all, cx) else {
+            return menu();
+        };
+        let choice = |n: usize, name: String, checked, to: RepoScope| {
+            let pick = on_pick.clone();
+            item(("repo", n), name)
+                .checked(checked)
+                .on_click(move |window, cx| pick(to.clone(), window, cx))
+        };
+        let mut all = menu();
+        if let Some(checked) = options.all_checked {
+            all = all
+                .item(choice(0, "All repos".into(), checked, RepoScope::All))
+                .line();
+        }
+        for (n, repo) in options.items.into_iter().enumerate() {
+            let row = choice(n + 1, repo.name, repo.checked, RepoScope::Pinned(repo.path));
+            all = all.item(match repo.hint {
+                Some(hint) => row.place(hint),
+                None => row,
+            });
+        }
+        all
+    }))
 }

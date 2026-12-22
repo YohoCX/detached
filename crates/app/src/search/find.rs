@@ -2,18 +2,19 @@
 
 use std::collections::HashMap;
 use std::iter;
-use std::ops::Range;
 use std::time::Duration;
 
 use detached_core::types::FindQuery;
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
+use gpui_kit::base::input::{Enter, Escape, MoveDown, MoveUp};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, Role, ScrollStrategy,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle,
-    Window, div, prelude::FluentBuilder, px, relative, uniform_list,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollStrategy,
+    StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, Window, div,
 };
+use kit::basis::{Icon, tiny};
+use kit::controls::{FieldEvent as InputEvent, FieldState as InputState, button, field};
+use kit::patterns::{found, found_line, palette};
 
 use super::Search;
 use crate::actions::{self, Group, Registration};
@@ -23,8 +24,6 @@ use kernel::blocking::QueryId;
 use kernel::calls::{FindMatch, ScopeId};
 use kernel::doc::Location;
 use kernel::workspace::Workspace;
-use ui::key_hints::HintClick;
-use ui::{self, radius, space, text, theme};
 
 const DEBOUNCE: Duration = Duration::from_millis(150);
 const TRUNCATED: &str = "Results truncated at 10,000 matches. Narrow the search.";
@@ -58,6 +57,8 @@ type Ask = (FindQuery, (ScopeId, Vec<String>, Option<String>));
 
 pub struct Find {
     open: bool,
+    /// What had the keyboard before it opened.
+    before: Option<FocusHandle>,
     input: Entity<InputState>,
     glob: Entity<InputState>,
     toggles: [bool; 3],
@@ -113,6 +114,7 @@ impl Find {
         );
         Find {
             open: false,
+            before: None,
             input,
             glob,
             toggles: [false; 3],
@@ -147,6 +149,7 @@ impl Find {
         }
         (self.open, self.asked, self.wait) = (open, None, None);
         if open {
+            self.before = window.focused(cx);
             self.input.update(cx, |s, cx| {
                 s.focus(window, cx);
                 s.select_all(window, cx);
@@ -154,6 +157,12 @@ impl Find {
             self.changed(cx);
         } else {
             self.start(cx);
+            let fields = [&self.input, &self.glob].map(|f| f.focus_handle(cx));
+            if let Some(before) = self.before.take()
+                && fields.iter().any(|f| f.is_focused(window))
+            {
+                window.focus(&before, cx);
+            }
         }
     }
 
@@ -312,136 +321,52 @@ impl Find {
     }
 
     fn row(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme(cx);
         let (f, h) = match self.rows[i] {
             Row::File(f) => {
                 let file = &self.files[f];
-                let (name, path) = (base_name(&file.path).to_string(), file.path.clone());
-                let hits = file.hits.len().to_string();
-                let repo = cx
-                    .global::<Search>()
-                    .scope
-                    .is_all()
-                    .then(|| Workspace::get(cx).name_of(&file.repo).to_string());
-                let count = match &repo {
-                    Some(repo) => format!("{repo} {hits}"),
-                    None => hits.clone(),
+                let hits = file.hits.len();
+                let count = match cx.global::<Search>().scope.is_all() {
+                    true => format!("{} {hits}", Workspace::get(cx).name_of(&file.repo)),
+                    false => hits.to_string(),
                 };
-                return div()
-                    .id(("find.file", i))
-                    .test_support()
-                    .aria_label(name.clone())
-                    .aria_description(count)
-                    .w_full()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .flex()
-                    .items_center()
-                    .gap(space::SM)
-                    .h(theme::scale(px(28.)))
-                    .px(space::MD)
-                    .whitespace_nowrap()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .max_w(relative(0.5))
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(t.muted)
-                            .child(dir_name(&file.path).to_string()),
-                    )
-                    .child(
-                        div()
-                            .id(("find.file.count", i))
-                            .test_support()
-                            .flex()
-                            .flex_none()
-                            .min_w_0()
-                            .max_w(theme::search::find_count_max())
-                            .items_center()
-                            .gap(space::XS)
-                            .text_color(t.muted)
-                            .when_some(repo, |d, repo| {
-                                d.child(div().min_w_0().truncate().child(repo))
-                            })
-                            .child(div().flex_none().child(hits)),
-                    )
-                    .tooltip(ui::tooltip::for_text(path))
+                return found(("find.file", i), base_name(&file.path).to_owned(), &[])
+                    .lead(Icon::File)
+                    .place(dir_name(&file.path).to_owned(), &[])
+                    .aside(count)
+                    .tip(file.path.clone())
                     .into_any_element();
             }
             Row::Hit(f, h) => (f, h),
         };
         let hit = &self.files[f].hits[h];
-        let on = self.sel == Some(i);
-        let runs = highlight(&hit.text, &hit.ranges);
-        let last = runs.len().saturating_sub(1);
-        // Each run is an element, so a hit is a marked node; only the last run truncates.
-        let runs = runs.into_iter().enumerate().map(|(k, (run, is_hit))| {
-            let el = div().child(run.to_string()).map(|d| match k == last {
-                true => d.flex_1().min_w_0().truncate(),
-                false => d.flex_none(),
-            });
-            match is_hit {
-                true => el
-                    .id(k)
-                    .test_support()
-                    .role(Role::Mark)
-                    .aria_label(run.to_string())
-                    .text_color(t.hit)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .into_any_element(),
-                false => el.into_any_element(),
-            }
-        });
-        div()
-            .id(("find.match", i))
-            .test_support()
-            .role(Role::ListBoxOption)
-            .aria_label(hit.text.trim_start().to_string())
-            .aria_selected(on)
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(space::MD)
-            .h(theme::scale(px(24.)))
-            .pl(space::XL)
-            .pr(space::MD)
-            .rounded(radius::ITEM)
-            .font_family(theme::mono(cx))
-            .text_size(text::small())
-            .whitespace_nowrap()
-            .when(on, |r| r.bg(t.popover_selected))
+        let runs = highlight(&hit.text, &hit.ranges).into_iter();
+        let runs = runs.map(|(run, is_hit)| (run.to_owned().into(), is_hit));
+        found_line(("find.match", i), hit.line, runs, self.sel == Some(i), cx)
             .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
                 if this.mouse.replace(e.position) != Some(e.position) && this.sel != Some(i) {
                     this.sel = Some(i);
                     cx.notify();
                 }
             }))
-            .on_hint_click(cx.listener(move |this, _, _, cx| this.choose(i, cx)))
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(40.))
-                    .text_right()
-                    .text_color(t.muted)
-                    .child(hit.line.to_string()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .children(runs),
-            )
+            .on_click(cx.listener(move |this, _, _, cx| this.choose(i, cx)))
             .into_any_element()
+    }
+
+    fn status(&self, cx: &App) -> String {
+        let n = |k: usize, one, many| format!("{k} {}", if k == 1 { one } else { many });
+        match self.running {
+            true => format!("Searching… {}", self.count),
+            false if self.input.read(cx).value().is_empty() => String::new(),
+            false => format!(
+                "{} in {}",
+                n(self.count, "match", "matches"),
+                n(self.files.len(), "file", "files")
+            ),
+        }
+    }
+
+    fn typed(&self, window: &mut Window, cx: &mut App) {
+        self.input.update(cx, |s, cx| s.focus(window, cx));
     }
 }
 
@@ -467,185 +392,81 @@ fn highlight<'a>(text: &'a str, ranges: &[(u32, u32)]) -> Vec<(&'a str, bool)> {
     out
 }
 
+/// Words that a screen reader finds by `id`.
+fn said(id: &'static str, words: String) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(words.clone())
+        .min_w_0()
+        .child(tiny(words).faint())
+}
+
 impl Render for Find {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.open {
             return div();
         }
-        let t = theme(cx);
         let repo_scope = cx.global::<Search>().scope.clone();
         let (repos, revision) = super::source(&repo_scope, cx);
-        let scope = super::source_label(&repos, revision.as_deref(), cx);
-        let n = |k: usize, one, many| format!("{k} {}", if k == 1 { one } else { many });
-        let status = match self.running {
-            true => format!("Searching… {}", self.count),
-            false if self.input.read(cx).value().is_empty() => String::new(),
-            false => format!(
-                "{} in {}",
-                n(self.count, "match", "matches"),
-                n(self.files.len(), "file", "files")
-            ),
+        let this = cx.entity();
+        let pick = move |next, window: &mut Window, cx: &mut App| {
+            cx.global_mut::<Search>().scope = next;
+            this.update(cx, |this, cx| {
+                this.typed(window, cx);
+                this.changed(cx);
+            });
         };
-        let entity = cx.entity();
-        let picker = crate::repos::repo_picker(
-            "find.repo",
-            &repo_scope,
-            true,
-            move |next, window, cx| {
-                cx.global_mut::<Search>().scope = next;
-                entity.update(cx, |this, cx| {
-                    this.input.update(cx, |s, cx| s.focus(window, cx));
-                    this.changed(cx);
-                });
-            },
-            window,
-            cx,
-        );
-        let show_scope = picker.is_none() || revision.is_some() || repos.len() != 1;
-        let scope_el = show_scope.then(|| {
-            let tip = SharedString::from(scope.clone());
-            div()
-                .id("find.scope")
-                .test_support()
-                .aria_label(scope.clone())
-                .min_w_0()
-                .max_w(theme::search::find_scope_max())
-                .truncate()
-                .text_size(text::small())
-                .text_color(t.muted)
-                .tooltip(ui::tooltip::for_text(tip))
-                .child(scope)
-        });
-        let head = div()
-            .flex()
-            .items_center()
-            .gap(space::MD)
-            .pt(space::MD)
-            .px(space::LG)
-            .pb(space::XS)
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(text::title())
-                    .font_weight(FontWeight::BOLD)
-                    .child("Find in Files"),
-            )
-            .child(
-                div()
-                    .id("find.status")
-                    .test_support()
-                    .aria_label(status.clone())
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(t.muted)
-                    .child(status),
-            )
-            .children(scope_el)
-            .children(picker);
-        // `Input::h` sizes only multi-line inputs.
-        let input = Styled::h(
-            Input::new(&self.input).id("find.text"),
-            theme::search::find_input(),
-        )
-        .focus_bordered(false)
-        .flex_1()
-        .px(space::LG)
-        .font_family(theme::mono(cx))
-        .text_size(text::title())
-        .rounded(radius::FIELD)
-        .bg(t.input);
-        let mono = theme::mono(cx);
-        // Not focusable, so a click leaves focus in the input.
+        let picker = crate::repos::repo_menu("find.repo", &repo_scope, true, pick, cx);
+        let told = picker.is_some() && revision.is_none() && repos.len() == 1;
+        let place = (!told).then(|| super::source_label(&repos, revision.as_deref(), cx));
         let toggles = TOGGLES.iter().enumerate().map(|(k, &(id, label, title))| {
-            let on = self.toggles[k];
-            ui::pressable(id)
-                .test_support()
-                .role(Role::Button)
-                .aria_label(title)
-                .aria_toggled(on.into())
-                .justify_center()
-                .min_w(theme::search::find_input())
-                .h(theme::control::height())
-                .rounded(radius::ICON_BUTTON)
-                .font_family(mono.clone())
-                .font_weight(FontWeight::SEMIBOLD)
-                .map(|b| match on {
-                    true => b.bg(t.selected).text_color(t.fg),
-                    false => b.text_color(t.muted).hover(|s| s.bg(t.hover)),
-                })
-                .tooltip(ui::tooltip::for_text(title))
-                .on_hint_click(cx.listener(move |this, _, _, cx| {
+            button(id, label)
+                .quiet()
+                .tip(title)
+                .picked(self.toggles[k])
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.toggles[k] ^= true;
+                    this.typed(window, cx);
                     this.changed(cx);
                 }))
-                .child(label)
         });
-        let glob = Styled::h(
-            Input::new(&self.glob).id("find.glob"),
-            theme::control::height(),
-        )
-        .focus_bordered(false)
-        .w(theme::search::find_glob_w())
-        .max_w_full()
-        .px(theme::control::TEXT_PAD)
-        .text_size(text::small())
-        .rounded(radius::PILL)
-        .bg(t.input);
-        let list = uniform_list(
+        let note = match self.truncated {
+            true => Some(TRUNCATED.to_string()),
+            false => None,
+        };
+        let query = field("find.text", &self.input, "Text to find");
+        let mut face = palette("find", "Find in Files", query, |_, cx| show(false, cx))
+            .wide()
+            .under(field("find.glob", &self.glob, "File mask").bare())
+            .under(said("find.status", self.status(cx)))
+            .hint(self.error.clone().or(note));
+        for toggle in toggles {
+            face = face.end(toggle);
+        }
+        if let Some(place) = place {
+            face = face.under(said("find.scope", place));
+        }
+        if let Some(picker) = picker {
+            face = face.end(picker);
+        }
+        let this = cx.weak_entity();
+        let face = face.rows(
             "find.list",
             self.rows.len(),
-            cx.processor(|this, range: Range<usize>, _, cx| {
-                range.map(|i| this.row(i, cx)).collect::<Vec<_>>()
-            }),
-        )
-        .track_scroll(&self.scroll)
-        .flex_1()
-        .min_h_0()
-        .py(space::XS)
-        .px(space::MD)
-        .border_t_1()
-        .border_color(t.line)
-        .bg(t.code);
-        let note = match &self.error {
-            Some(e) => Some((e.clone(), t.error)),
-            None => self.truncated.then(|| (TRUNCATED.to_string(), t.warning)),
-        };
-        let note = note.map(|(note, color)| {
-            div()
-                .id("find.note")
-                .test_support()
-                .aria_label(note.clone())
-                .py(space::MD)
-                .px(space::XL)
-                .border_t_1()
-                .border_color(t.line)
-                .text_size(text::small())
-                .text_color(color)
-                .child(note)
-        });
-        let size = window.viewport_size();
-        let dialog = div()
-            .id("find")
-            .test_support()
-            .role(Role::Dialog)
-            .aria_label("Find in Files")
-            .flex()
-            .flex_col()
-            .min_h_0()
-            .overflow_hidden()
-            .h(theme::search::FIND_MAX_HEIGHT.min(size.height * theme::search::FIND_HEIGHT_FRAC))
+            &self.scroll,
+            move |i, _, cx| {
+                let row = this.update(cx, |this, cx| {
+                    (i < this.rows.len()).then(|| this.row(i, cx))
+                });
+                div().children(row.ok().flatten())
+            },
+        );
+        div()
             .capture_action(cx.listener(|_, _: &Escape, _, cx| {
                 show(false, cx);
                 cx.stop_propagation();
             }))
-            .on_key_down(|e: &KeyDownEvent, window, cx| {
-                if e.keystroke.key == "escape" {
-                    show(false, cx);
-                    window.prevent_default();
-                    cx.stop_propagation();
-                }
-            })
             .capture_action(cx.listener(|this, _: &Enter, _, cx| {
                 if let Some(i) = this.sel {
                     this.choose(i, cx);
@@ -660,39 +481,7 @@ impl Render for Find {
                 this.step(true, cx);
                 cx.stop_propagation();
             }))
-            .child(head)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::XS)
-                    .pt(space::XS)
-                    .pb(space::XXS)
-                    .px(space::LG)
-                    .child(input)
-                    .children(toggles),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .pt(space::XXS)
-                    .pb(space::XS)
-                    .px(space::LG)
-                    .child(glob),
-            )
-            .child(list)
-            .children(note);
-        ui::modal(
-            px(860.).min(size.width * 0.92),
-            0.1,
-            radius::DIALOG,
-            |_, cx| show(false, cx),
-            dialog,
-            None,
-            window,
-            cx,
-        )
+            .child(face)
     }
 }
 

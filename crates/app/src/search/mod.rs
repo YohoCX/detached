@@ -186,6 +186,10 @@ fn source(scope: &RepoScope, cx: &gpui_kit::App) -> (Vec<String>, Option<String>
     (repos, revision)
 }
 
+fn at_rev(name: &str, rev: Option<&str>) -> String {
+    rev.map_or_else(|| name.to_owned(), |rev| format!("{name} @ {rev}"))
+}
+
 fn source_label(repos: &[String], revision: Option<&str>, cx: &gpui_kit::App) -> String {
     match repos {
         [] => "No repository".into(),

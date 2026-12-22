@@ -23,7 +23,7 @@ impl<K: Clone + PartialEq> Selection<K> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Command {
+pub(crate) enum Command {
     Open,
     Archive,
     Delete,
