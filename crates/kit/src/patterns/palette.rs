@@ -189,3 +189,62 @@ impl RenderOnce for Palette {
             .popup(place)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{Context, Entity, FocusHandle, Subscription, TestAppContext};
+
+    use super::*;
+    use crate::controls::{FieldState, button, field, item, menu, menu_button};
+    use crate::stage::{press, settle, stage};
+
+    /// A window that takes a lost keyboard to itself, as the app's does.
+    struct Shell {
+        focus: FocusHandle,
+        open: bool,
+        _lost: Subscription,
+    }
+
+    #[gpui_kit::test]
+    fn esc_in_a_menu_of_the_palette_leaves_the_keyboard_in_the_palette(cx: &mut TestAppContext) {
+        let mut cx = stage(cx, |window, cx| {
+            let shell = window.use_keyed_state("shell", cx, |window, cx: &mut Context<Shell>| {
+                let focus = cx.focus_handle();
+                focus.focus(window, cx);
+                let lost = cx.on_focus_lost(window, |s, window, cx| s.focus.focus(window, cx));
+                Shell {
+                    focus,
+                    open: true,
+                    _lost: lost,
+                }
+            });
+            let find: Entity<FieldState> =
+                window.use_keyed_state("find", cx, |window, cx| FieldState::new(window, cx));
+            let (open, focus) = (shell.read(cx).open, shell.read(cx).focus.clone());
+            let face = open.then(|| {
+                let repo = menu_button(button("repo", "All").opens(), |_| {
+                    menu().item(item("one", "One"))
+                });
+                palette("p", "Find", field("q", &find, "Find"), move |_, cx| {
+                    shell.update(cx, |s, cx| {
+                        s.open = false;
+                        cx.notify();
+                    });
+                })
+                .end(repo)
+            });
+            div().size_full().track_focus(&focus).children(face)
+        });
+        cx.update(|w, cx| w.click("repo", cx));
+        settle(&mut cx);
+        let shown = |cx: &mut gpui_kit::VisualTestContext, id: &'static str| {
+            cx.update(|w, _| w.try_find(id).is_some())
+        };
+        assert!(shown(&mut cx, "one"));
+        press(&mut cx, &["escape"]);
+        assert!(!shown(&mut cx, "one") && shown(&mut cx, "p"));
+        press(&mut cx, &["escape"]);
+        assert!(!shown(&mut cx, "p"));
+    }
+}

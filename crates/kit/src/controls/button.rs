@@ -4,7 +4,7 @@
 use gpui_kit::base::Button as Base;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
+    Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Toggled, Window,
     prelude::FluentBuilder, transparent_black,
 };
 
@@ -50,6 +50,7 @@ pub struct Button {
     opens: bool,
     bare: bool,
     shrinks: bool,
+    toggled: Option<Toggled>,
     look: Look,
     joint: Option<Joint>,
     tip: Option<SharedString>,
@@ -69,6 +70,7 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Butto
         opens: false,
         bare: false,
         shrinks: false,
+        toggled: None,
         look: Look::Plain,
         joint: None,
         tip: None,
@@ -143,6 +145,12 @@ impl Button {
     pub fn picked(mut self, picked: bool) -> Self {
         self.picked = picked;
         self
+    }
+
+    /// Each press turns something on or off.
+    pub fn toggles(mut self, on: bool) -> Self {
+        self.toggled = Some(on.into());
+        self.picked(on)
     }
 
     /// Its act is running: a ring turns in it and it takes no clicks.
@@ -236,6 +244,7 @@ impl RenderOnce for Button {
             .tab_stop(self.tab_stop)
             .track_focus(&focus)
             .when_some(self.expanded, |b, open| b.aria_expanded(open))
+            .when_some(self.toggled, |b, on| b.aria_toggled(on))
             .map(|b| match self.shrinks {
                 true => b.min_w_0().max_w(width::tag()),
                 false => b.flex_none(),

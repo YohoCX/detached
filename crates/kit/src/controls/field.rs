@@ -192,8 +192,11 @@ impl<M: InputModeKind> RenderOnce for Field<M> {
         };
         self.state.update(cx, |s, cx| {
             s.set_disabled(self.disabled, cx);
+            let hint = Some(s.presentation().placeholder().clone()).filter(|p| !p.is_empty());
             s.set_accessibility(
-                InputAccessibility::new(Some(role)).with_label(Some(self.name.clone())),
+                InputAccessibility::new(Some(role))
+                    .with_label(Some(self.name.clone()))
+                    .with_placeholder(hint),
             );
         });
         let focused = self
