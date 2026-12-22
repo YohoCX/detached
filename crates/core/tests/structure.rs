@@ -51,6 +51,14 @@ const APP_ORDER: &[&str] = &[
 ];
 
 // Feature verticals in APP_ORDER below frame, excluding `session_cli` and `shell`.
+/// The kit's layers: each names only those before it.
+const KIT_ORDER: &[&str] = &[
+    "tokens", "theme", "basis", "caret", "controls", "patterns", "frame", "gallery",
+];
+
+/// Paths of the old kits, which go as screens move to `kit`.
+const OLD_PATHS: [&str; 3] = ["base", "component", "dock"];
+
 const VERTICALS: &[&str] = &[
     "settings",
     "repos",
@@ -760,6 +768,13 @@ fn word_occurrences(haystack: &str, word: &str) -> usize {
         .count()
 }
 
+/// How many paths in `code` go through the module `head`.
+fn paths_through(code: &str, head: &str) -> usize {
+    code.match_indices(&format!("{head}::"))
+        .filter(|&(at, _)| at == 0 || !is_ident_byte(code.as_bytes()[at - 1]))
+        .count()
+}
+
 fn contains_word(haystack: &str, word: &str) -> bool {
     word_occurrences(haystack, word) > 0
 }
@@ -1042,14 +1057,17 @@ fn fns() {
 
 #[test]
 fn order() {
-    let pos: HashMap<&str, usize> = APP_ORDER.iter().enumerate().map(|(i, &m)| (m, i)).collect();
     let mut actual: BTreeMap<(String, String), usize> = BTreeMap::new();
     let mut details: HashMap<(String, String), String> = HashMap::new();
 
     for file in collect_sources() {
-        if file.is_test_file || file.crate_name != "app" {
-            continue;
-        }
+        let order = match file.crate_name.as_str() {
+            _ if file.is_test_file => continue,
+            "app" => APP_ORDER,
+            "kit" => KIT_ORDER,
+            _ => continue,
+        };
+        let place = |module: &str| order.iter().position(|&m| m == module);
         let parts = path_components(&file.rel_path);
         if parts.get(2).map(String::as_str) != Some("src") {
             continue;
@@ -1057,13 +1075,13 @@ fn order() {
         let Some(first) = parts.get(3).map(String::as_str) else {
             continue;
         };
-        if matches!(first, "lib.rs" | "main.rs" | "bin") {
+        if matches!(first, "lib.rs" | "main.rs" | "bin" | "stage.rs") {
             continue;
         }
         let from_mod = first.strip_suffix(".rs").unwrap_or(first);
-        let Some(&from_idx) = pos.get(from_mod) else {
+        let Some(from_idx) = place(from_mod) else {
             panic!(
-                "Declare `crates/app/src/{from_mod}` in APP_ORDER ({})",
+                "Declare `{from_mod}` in the order of its crate ({})",
                 file.key
             );
         };
@@ -1071,7 +1089,7 @@ fn order() {
         let lexed = lex_file(&lines);
         let is_test = test_mask(&lines, &lexed, false);
         for (target, line_no) in extract_crate_refs(&lexed, &is_test) {
-            if let Some(&to_idx) = pos.get(target.as_str())
+            if let Some(to_idx) = place(&target)
                 && to_idx > from_idx
             {
                 let key = (from_mod.to_string(), target);
@@ -1329,6 +1347,15 @@ fn patterns() {
             }
             if file.crate_name != "ui" && file.key != "crates/kit/src/tokens.rs" {
                 bump("px_literal", &file.key, count_px_gt_one(&lex.code));
+            }
+            if file.crate_name == "app" {
+                for head in OLD_PATHS {
+                    bump(
+                        &format!("path_{head}"),
+                        &file.key,
+                        paths_through(&lex.code, head),
+                    );
+                }
             }
             if ui_side {
                 bump("fs_io", &file.key, count_fs_uses(&lex.code));
@@ -1641,6 +1668,9 @@ fn demo() {
         .map(|(m, _)| m)
         .collect();
     assert_eq!(refs, vec!["actions", "council", "dock", "shell", "chat"]);
+
+    let code = "use gpui_kit::base::{Button}; base::x(database::y(), dock::z())";
+    assert_eq!(OLD_PATHS.map(|head| paths_through(code, head)), [2, 0, 1]);
 
     assert_eq!(count_px_gt_one(".px(space::MD).h(px(0.)).w(px(1.0))"), 0);
     assert_eq!(
