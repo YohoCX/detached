@@ -807,14 +807,13 @@ fn settings_pages_hold_layout_at_130_percent_for_git_accounts_env_and_appearance
     settle(cx);
     let app_page = cx.find("settings.appearance").unwrap().bounds();
     let swatch = cx.find(swatch_id).unwrap().bounds();
-    let check = cx.find("settings.theme.selected").unwrap().bounds();
     assert!(
         swatch.right() <= app_page.right() + px(1.),
         "long theme swatch stays inside page: {swatch:?} vs {app_page:?}"
     );
     assert!(
-        check.right() <= swatch.right() + px(1.),
-        "selected check icon stays inside swatch: {check:?} vs {swatch:?}"
+        swatch_id.ends_with(&cx.update(|_, cx| ui::theme::chosen(cx))),
+        "a click on a tile picks its theme"
     );
 
     reveal_setting(cx, "text.reset");

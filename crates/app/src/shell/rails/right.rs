@@ -362,11 +362,7 @@ fn event_row(
     let signal_tip = e.signal_tip;
     let tip = event_tooltip(e);
     let hover_tip = tip.clone();
-    let ground = if active {
-        t.active_bg
-    } else {
-        t.panel_bg.blend(t.hover)
-    };
+    let ground = t.on_panel(if active { t.active_bg } else { t.hover });
 
     let age = div()
         .flex_none()
@@ -550,7 +546,7 @@ fn turn_row(
     let open_target = turn.target.clone();
     let tip = turn_tooltip(turn);
     let hover_tip = tip.clone();
-    let ground = t.panel_bg.blend(t.hover);
+    let ground = t.on_panel(t.hover);
     let elapsed = div()
         .flex_none()
         .whitespace_nowrap()

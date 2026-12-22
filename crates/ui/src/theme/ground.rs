@@ -6,6 +6,11 @@ use gpui_kit::{Hsla, rgb, rgba};
 use super::Theme;
 
 impl Theme {
+    /// `fill` as a panel shows it, opaque: for what must cover the text under it.
+    pub fn on_panel(&self, fill: Hsla) -> Hsla {
+        self.window_bg.blend(self.panel_bg).blend(fill)
+    }
+
     pub(super) fn over_ground(mut self, dark: bool) -> Self {
         let opaque = |n: u32| Hsla::from(rgb(n));
         let clear = |n: u32| Hsla::from(rgba(n));

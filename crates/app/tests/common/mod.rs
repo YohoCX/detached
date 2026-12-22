@@ -827,38 +827,39 @@ pub fn wait_until_or(
 }
 
 pub fn reveal_setting(cx: &mut VisualTestContext, id: &'static str) {
+    reveal(cx, "settings.body", id);
+}
+
+/// Scrolls `id` into the middle of `body` when an edge hides a part of it.
+pub fn reveal(cx: &mut VisualTestContext, body: &'static str, id: &'static str) {
     wait_until_or(
         cx,
         |cx| cx.find(id).is_some(),
         |cx| {
             format!(
                 "missing {id:?}, body={:?}",
-                cx.find("settings.body").map(|e| e.bounds())
+                cx.find(body).map(|e| e.bounds())
             )
         },
     );
     let bounds = cx.find(id).unwrap().bounds();
-    let body = cx.find("settings.body").unwrap().bounds();
-    if bounds.top() < body.top() || bounds.bottom() > body.bottom() {
-        let scroll = body.center().y - bounds.center().y;
+    let shown = cx.find(body).unwrap().bounds();
+    if bounds.top() < shown.top() || bounds.bottom() > shown.bottom() {
+        let scroll = shown.center().y - bounds.center().y;
         cx.update(|w, cx| {
-            w.scroll(
-                "settings.body",
-                ScrollDelta::Pixels(point(px(0.), scroll)),
-                cx,
-            );
+            w.scroll(body, ScrollDelta::Pixels(point(px(0.), scroll)), cx);
         });
     }
     wait_until_or(
         cx,
         |cx| {
             cx.find(id).is_some_and(|control| {
-                control.visible() && body.contains(&control.bounds().center())
+                control.visible() && shown.contains(&control.bounds().center())
             })
         },
         |cx| {
             format!(
-                "id={id:?}, control={:?}, body={body:?}",
+                "id={id:?}, control={:?}, body={shown:?}",
                 cx.find(id).map(|e| (e.visible(), e.bounds()))
             )
         },

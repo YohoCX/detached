@@ -1,7 +1,7 @@
 //! Go to Line's field, over a file or a diff.
 
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::{
     AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
     Render, Role, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
@@ -77,7 +77,7 @@ impl Render for GotoLine {
                     .rounded(radius::ITEM)
                     .shadow(t.shadow.clone())
                     .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(Goto::Back)))
-                    .child(Input::new(&self.input))
+                    .child(ui::input(&self.input, cx).bg(t.popover_bg))
                     .children(self.invalid.then(|| {
                         let hint = "Use a line or line:column, such as 12:3.";
                         div()
@@ -86,7 +86,7 @@ impl Render for GotoLine {
                             .role(Role::Alert)
                             .aria_label(hint)
                             .p(ui::space::SM)
-                            .bg(t.panel_bg)
+                            .bg(t.popover_bg)
                             .text_color(t.error)
                             .text_size(ui::text::small())
                             .child(hint)

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::component::Theme as Kit;
-use gpui_kit::component::select::{Select, SelectItem, SelectState};
+use gpui_kit::component::select::{Select, SelectDelegate, SelectItem, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, BoxShadow, ClickEvent, ClipboardItem, Context, Div,
@@ -40,18 +40,20 @@ impl<V: Clone + PartialEq + 'static> SelectItem for Opt<V> {
 
 pub type Pick<V = String> = Entity<SelectState<Vec<Opt<V>>>>;
 
-pub fn select<V: Clone + PartialEq + 'static>(
-    pick: &Pick<V>,
+pub fn select<D: SelectDelegate + 'static>(
+    pick: &Entity<SelectState<D>>,
     id: impl Into<ElementId>,
     cx: &App,
-) -> Stateful<Div> {
-    // As high as `ui::input`.
+) -> Stateful<Div>
+where
+    <D::Item as SelectItem>::Value: Clone + PartialEq,
+{
     let select = Select::new(pick)
         .id(id)
-        .h(super::theme::scale(px(32.)))
-        .px(space::MD)
-        .bg(theme(cx).input)
-        .rounded(radius::ITEM);
+        .h(control::height())
+        .px(control::TEXT_PAD)
+        .bg(theme(cx).lift)
+        .rounded(radius::PILL);
     super::key_hints::hint_select(select, pick)
 }
 
@@ -171,7 +173,7 @@ pub fn empty_section(
         .px(space::XXS)
         .child(
             div()
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(t.fg)
                 .child(title.to_string()),
         )
@@ -310,7 +312,7 @@ pub fn card<E: IntoElement>(
         .children(title.map(|title| {
             div()
                 .px(space::XXS)
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::MEDIUM)
                 .child(title.to_string())
         }))
         .children(about.map(|a| {
@@ -326,8 +328,8 @@ pub fn card<E: IntoElement>(
                 .when(has_head, |d| d.mt(space::SM))
                 .flex()
                 .flex_col()
-                .rounded(radius::FIELD)
-                .bg(t.header_bg)
+                .rounded(radius::PANEL)
+                .bg(t.card)
                 .children(rows),
         )
 }
@@ -409,7 +411,7 @@ pub fn state(label: impl Into<SharedString>, tone: Tone, cx: &App) -> Div {
         .child(label.into())
 }
 
-/// A scope or a name, such as `shared` or a branch, in an outlined tag.
+/// A scope or a name, such as `shared` or a branch.
 pub fn tag(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
     let t = theme(cx);
     let label = label.into();
@@ -420,10 +422,9 @@ pub fn tag(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -
         .min_w_0()
         .max_w(control::tag_max())
         .truncate()
-        .px(space::SM)
-        .border_1()
-        .border_color(t.line)
-        .rounded(radius::BADGE)
+        .px(space::MD)
+        .bg(t.tag)
+        .rounded(radius::PILL)
         .text_size(text::label())
         .text_color(t.muted)
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
@@ -535,15 +536,15 @@ fn toggle_el(
     let n = if was == on { n } else { n + 1 };
     flips.update(cx, |f, _| *f = (on, n));
     let t = theme(cx);
-    let place = move |k: Div, at: f32| k.left(px(2. + 14. * at));
+    let place = move |k: Div, at: f32| k.left(px(2. + 13. * at));
     let knob = div()
         .absolute()
         .top(space::XXS)
-        .size(control::ICON)
+        .size(px(15.))
         .rounded_full()
-        .bg(if on { t.accent_fg } else { t.muted })
+        .bg(if on { t.primary_fg } else { gpui_kit::white() })
         .shadow(vec![
-            BoxShadow::new(px(0.), px(1.), t.scrim).blur_radius(space::XXS),
+            BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.3)).blur_radius(px(2.)),
         ]);
     let knob = match n {
         0 => place(knob, on as u8 as f32).into_any_element(),
@@ -561,9 +562,9 @@ fn toggle_el(
         .aria_toggled(on.into())
         .relative()
         .w(px(32.))
-        .h(px(18.))
+        .h(px(19.))
         .rounded(radius::PILL)
-        .bg(if on { t.accent } else { t.line })
+        .bg(if on { t.primary } else { t.switch_off })
         .active(|s| s.opacity(0.8))
         .child(knob)
 }
@@ -600,8 +601,7 @@ pub fn toggle_when<T: 'static>(
 pub fn heading(title: &str, cx: &App) -> Div {
     div()
         .text_size(text::label())
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme(cx).muted)
+        .text_color(theme(cx).faint)
         .child(title.to_string())
 }
 

@@ -151,7 +151,7 @@ impl Render for Suggest {
             pressable(("suggest", i))
                 .test_support()
                 .aria_label(item.clone())
-                .h(super::theme::scale(px(26.)))
+                .h(super::theme::scale(px(28.)))
                 .px(space::MD)
                 .rounded(radius::ITEM)
                 .map(|r| match self.hi == Some(i) {
@@ -170,8 +170,9 @@ impl Render for Suggest {
             .child(
                 Input::new(&self.input)
                     .small()
+                    .focus_bordered(false)
                     .bg(t.input)
-                    .rounded(radius::ITEM)
+                    .rounded(radius::PILL)
                     .when(self.highlighted, |i| i.border_color(t.selected_ring)),
             )
             .when(n > 0, |d| {
@@ -189,9 +190,7 @@ impl Render for Suggest {
                     cx.stop_propagation();
                 }))
                 .child(deferred(
-                    // Opaque, as nothing blurs what is under it.
                     glass(div(), cx)
-                        .bg(t.code)
                         .id("suggest.list")
                         .occlude()
                         .absolute()
@@ -199,7 +198,7 @@ impl Render for Suggest {
                         .left_0()
                         .w_full()
                         .mt(space::XS)
-                        .p(space::XS)
+                        .p(space::SM)
                         .max_h(px(240.))
                         .overflow_y_scroll()
                         .track_scroll(&self.scroll)

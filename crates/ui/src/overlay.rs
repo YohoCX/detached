@@ -563,7 +563,7 @@ impl Render for Overlay {
                 None => div()
                     .truncate()
                     .text_size(text::title())
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(t.fg)
                     .child(layer.title.clone())
                     .into_any_element(),
@@ -624,8 +624,6 @@ impl Render for Overlay {
             .gap(space::MD)
             .px(space::XL)
             .py(space::LG)
-            .border_b_1()
-            .border_color(t.line)
             .child(
                 div()
                     .flex()
@@ -928,7 +926,7 @@ pub fn toast_card(
                                 .line_clamp(2)
                                 .text_ellipsis()
                                 .text_size(text::body())
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(t.fg)
                                 .child(title.into()),
                         ),

@@ -124,7 +124,8 @@ impl Tree {
             })
             .child(
                 segmented::group("tree.modes", cx)
-                    .flex_none()
+                    .flex_shrink(1.)
+                    .min_w_0()
                     .child(mode(
                         0,
                         "tree.files",

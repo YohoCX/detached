@@ -755,7 +755,7 @@ impl ChatList {
         let key = line.key();
         let on = self.selected.as_ref() == Some(&key);
         // The row's fill under its hover actions, which cover its age.
-        let ground = t.panel_bg.blend(match (on, focused) {
+        let ground = t.on_panel(match (on, focused) {
             (true, true) => t.active_bg,
             (true, false) => t.selected_inactive,
             _ => t.hover,

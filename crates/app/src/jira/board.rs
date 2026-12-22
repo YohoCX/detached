@@ -7,8 +7,7 @@ use detached_core::tracker::{
     Transition, extract_keys,
 };
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::Sizable;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Render, Role, SharedString,
@@ -30,7 +29,7 @@ use super::chip::{OwnCommits, branch_link_chip, mr_link_chip};
 use super::view::{JiraView, ViewMode};
 use super::{
     ask_agent_for_issue, copy_issue_key, create_branch_for_issue, new_session_for_issue,
-    open_in_browser, start_mission_for_issue, status_color, transition_target,
+    open_in_browser, start_mission_for_issue, transition_target,
 };
 use crate::keymap;
 
@@ -914,11 +913,7 @@ impl JiraView {
             .test_support()
             .aria_label("Only mine")
             .aria_toggled(mine_on.into())
-            .when(mine_on, |b| {
-                b.bg(t.active_bg)
-                    .text_color(t.fg)
-                    .shadow(vec![ui::marker(cx)])
-            })
+            .when(mine_on, |b| b.bg(t.active_bg).text_color(t.fg))
             .on_hint_click(cx.listener(|this, _, w, cx| {
                 this.board.only_mine = !this.board.only_mine;
                 if this.board.only_mine {
@@ -1027,11 +1022,9 @@ impl JiraView {
             .px(space::XL)
             .py(space::SM)
             .child(
-                div().w(theme::jira::filter_w()).child(
-                    Input::new(&self.board.filter_input)
-                        .id("jira.board.filter")
-                        .small(),
-                ),
+                div()
+                    .w(theme::jira::filter_w())
+                    .child(ui::input(&self.board.filter_input, cx).id("jira.board.filter")),
             )
             .child(mine_btn)
             .child(assignee_picker)
@@ -1323,7 +1316,6 @@ impl JiraView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = theme(cx);
-        let accent = status_color(issue.status_category, cx);
         let card_id = SharedString::from(format!("jira.board.card.{}", issue.key));
         let aria = format!("{} {} ({})", issue.key, issue.summary, issue.status);
         let key_click = issue.key.clone();
@@ -1380,11 +1372,10 @@ impl JiraView {
             .relative()
             .flex()
             .flex_none()
-            .rounded(radius::ITEM)
+            .rounded(radius::PANEL)
             .overflow_hidden()
             .bg(if is_selected { t.active_bg } else { t.card })
             .hover(|s| s.bg(t.card_hover))
-            .when(is_selected, |d| d.shadow(vec![ui::marker(cx)]))
             .on_drag(drag, |drag, _, _, cx| {
                 cx.new(|_| CardDragPreview {
                     key: drag.key.clone(),
@@ -1438,7 +1429,6 @@ impl JiraView {
                 }
                 menu
             })
-            .child(div().flex_none().w(theme::jira::ACCENT_BAR).bg(accent))
             .child(
                 div()
                     .flex()

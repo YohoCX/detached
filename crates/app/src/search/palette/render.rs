@@ -174,18 +174,15 @@ impl Palette {
                         .flex_none()
                         .items_center()
                         .gap(space::XS)
-                        .px(space::MD)
-                        .py(space::XS)
-                        .rounded(radius::ITEM)
-                        .text_size(text::small())
-                        .font_weight(if active {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .bg(if active { t.active_bg } else { t.card })
+                        .h(theme::segment::height())
+                        .px(theme::segment::PAD)
+                        .rounded(radius::PILL)
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(if active { t.fg } else { t.muted })
-                        .hover(|s| s.bg(t.hover).text_color(t.fg))
+                        .map(|d| match active {
+                            true => d.bg(t.active_bg),
+                            false => d.hover(|s| s.bg(t.hover).text_color(t.fg)),
+                        })
                         .on_hint_click(cx.listener(move |this, _, window, cx| {
                             this.section = i;
                             this.sel = 0;
@@ -459,6 +456,7 @@ impl Render for Palette {
             Input::new(&self.input).id("palette.query"),
             theme::search::palette_query(),
         )
+        .focus_bordered(false)
         .px(space::LG)
         .text_size(text::title())
         .rounded(radius::FIELD)

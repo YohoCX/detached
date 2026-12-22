@@ -19,7 +19,7 @@ use crate::{actions, dock, sessions, shell};
 use ui::key_hints::HintClick;
 use ui::overlay::{toast_card, toast_stack};
 use ui::theme::{mono, segment};
-use ui::{self, Icon, Signal, space, text, theme};
+use ui::{self, Icon, Signal, radius, space, text, theme};
 
 pub struct Notices {
     notified: HashSet<u64>,
@@ -261,13 +261,19 @@ fn toast(
         } else {
             (rem as f32 / total as f32).clamp(0.0, 1.0)
         };
+        let line = div()
+            .h_full()
+            .w(relative(frac))
+            .rounded_full()
+            .bg(t.fg.opacity(if paused { 0.45 } else { 0.22 }));
+        // Between the round corners, which clip nothing.
         div()
             .absolute()
-            .left_0()
+            .left(radius::PANEL)
+            .right(radius::PANEL)
             .bottom_0()
             .h(space::XXS)
-            .w(relative(frac))
-            .bg(t.fg.opacity(if paused { 0.45 } else { 0.22 }))
+            .child(line)
     });
 
     let has_action = primary.is_some();

@@ -2,25 +2,25 @@ use std::rc::Rc;
 
 use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::{
-    Animation, AnimationExt, App, BoxShadow, Div, ElementId, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    Animation, AnimationExt, App, Div, ElementId, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Window, div, prelude::FluentBuilder,
 };
 
 use super::key_hints::HintClick;
 use super::theme::segment;
 use super::{Icon, motion, pressable, radius, text, theme};
 
-pub fn group(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+pub fn group(id: impl Into<ElementId>, _: &App) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
         .min_w_0()
+        // A full column would press it flat, as it clips.
+        .min_h(segment::height())
         .overflow_hidden()
         .items_center()
-        .p(segment::INSET)
-        .rounded(radius::ITEM)
-        .bg(theme(cx).hover)
+        .gap(segment::INSET)
 }
 
 fn item(id: impl Into<ElementId>, on: bool, cx: &App) -> Stateful<Div> {
@@ -31,18 +31,14 @@ fn item(id: impl Into<ElementId>, on: bool, cx: &App) -> Stateful<Div> {
         .px(segment::PAD)
         .gap(segment::GAP)
         .rounded(radius::SEGMENT)
-        .text_size(text::small())
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(text::body())
+        .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
         .text_color(if on { t.fg } else { t.muted })
         .aria_toggled(on.into())
         .focus_visible(|s| s.shadow(vec![super::marker(cx)]))
-        .when(on, |b| {
-            b.bg(t.segment_bg).shadow(vec![
-                BoxShadow::new(px(0.), px(1.), t.scrim).blur_radius(px(2.)),
-            ])
-        })
-        .when(!on, |b| b.hover(|s| s.text_color(t.fg)))
+        .when(on, |b| b.bg(t.segment_bg))
+        .when(!on, |b| b.hover(|s| s.bg(t.hover).text_color(t.fg)))
 }
 
 /// The tooltip opens above the segment: below it, it would cover the row under the group.
@@ -115,7 +111,14 @@ pub fn icon(
     cx: &App,
 ) -> Stateful<Div> {
     let b = item(id, on, cx)
+        .justify_center()
         .px(super::space::XS)
+        .when(count.is_none(), |b| {
+            // A circle while there is room.
+            b.w(segment::height())
+                .flex_shrink(1.)
+                .min_w(segment::ICON + super::space::XS * 2.)
+        })
         .gap(super::space::XXS)
         .child(icon.size(segment::ICON))
         .when_some(count, |b, count| {
@@ -193,16 +196,12 @@ fn build<T: Copy + PartialEq + 'static>(
                 .rounded(radius::SEGMENT)
                 .px(if fill { super::space::SM } else { segment::PAD })
                 .gap(segment::GAP)
-                .text_size(text::small())
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(text::body())
+                .font_weight(FontWeight::MEDIUM)
                 .whitespace_nowrap()
                 .text_color(if on { t.fg } else { t.muted })
-                .when(on, |d| {
-                    d.bg(t.segment_bg).shadow(vec![
-                        BoxShadow::new(px(0.), px(1.), t.scrim).blur_radius(px(2.)),
-                    ])
-                })
-                .when(!on, |d| d.hover(|s| s.text_color(t.fg)))
+                .when(on, |d| d.bg(t.segment_bg))
+                .when(!on, |d| d.hover(|s| s.bg(t.hover).text_color(t.fg)))
                 .child(if fill {
                     div().min_w_0().truncate().child(title).into_any_element()
                 } else {

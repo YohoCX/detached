@@ -51,7 +51,7 @@ tokens!(
     panel_shadow, shadow;
     ansi: 16, lanes: 8;
     window_bg, panel_bg, header_bg, popover_bg, popover_selected, segment_bg, panel_edge, active_bg,
-    tab_active, tab_unfocused, user_bg, code_block_bg
+    tab_active, tab_unfocused, user_bg, code_block_bg, switch_off
 );
 
 pub(super) fn hex(s: &str) -> Option<Hsla> {
@@ -164,7 +164,7 @@ pub(super) fn pair(v: &Value, bases: &BTreeMap<String, Value>) -> Result<(Theme,
             }
         }
         parse(&m)
-            .map(Theme::derive)
+            .map(|t| t.derive(mode == "dark"))
             .map_err(|e| format!("{mode}.{e}"))
     };
     Ok((side("light")?, side("dark")?))
@@ -172,11 +172,16 @@ pub(super) fn pair(v: &Value, bases: &BTreeMap<String, Value>) -> Result<(Theme,
 
 impl Theme {
     /// The surfaces the shell paints, opaque where text of another layer could show through.
-    fn derive(mut self) -> Self {
+    fn derive(mut self, dark: bool) -> Self {
         self.window_bg = gpui_kit::black().blend(self.ground);
         self.panel_bg = self.window_bg.blend(self.panel);
         self.header_bg = self.panel_bg.blend(self.card);
         self.popover_bg = self.window_bg.blend(self.popup);
+        self.switch_off = if dark {
+            gpui_kit::white().opacity(0.14)
+        } else {
+            gpui_kit::black().opacity(0.15)
+        };
         self.fills()
     }
 

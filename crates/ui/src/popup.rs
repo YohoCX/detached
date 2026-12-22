@@ -6,10 +6,10 @@ use std::rc::Rc;
 use gpui_kit::base::{POPUP_PRIORITY, Popup, TestSupportExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, App, BorrowAppContext, ClickEvent, ElementId, Entity, FocusHandle, FontWeight,
-    Global, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowId,
-    anchored, deferred, div, point, prelude::FluentBuilder, px,
+    AnyElement, App, BorrowAppContext, ClickEvent, ElementId, Entity, FocusHandle, Global,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowId, anchored,
+    deferred, div, point, prelude::FluentBuilder, px,
 };
 
 use super::key_hints::HintClick;
@@ -350,10 +350,10 @@ impl DrawnMenu {
                         .flex_none()
                         .items_center()
                         .gap(space::MD)
-                        .min_h(px(28.))
+                        .min_h(super::theme::scale(px(30.)))
                         .px(space::MD)
                         .py(space::XS)
-                        .rounded(radius::LETTER)
+                        .rounded(radius::ITEM)
                         .text_size(text::body())
                         .text_color(if enabled { t.fg } else { t.muted })
                         .when(enabled && at == Some(i), |d| d.bg(t.hover))
@@ -404,15 +404,14 @@ impl DrawnMenu {
                     .pt(space::SM)
                     .pb(space::XXS)
                     .text_size(text::label())
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(t.muted)
+                    .text_color(t.faint)
                     .child(label)
                     .into_any_element(),
                 Row::Separator => div()
                     .flex_none()
                     .h(px(1.))
                     .my(space::XS)
-                    .mx(space::XS)
+                    .mx(space::MD)
                     .bg(t.line)
                     .into_any_element(),
                 Row::Block(e) => div()
@@ -436,7 +435,7 @@ impl DrawnMenu {
                 .children(rows);
             glass(div(), cx)
                 .rounded(radius::MENU)
-                .p(space::XS)
+                .p(space::SM)
                 .child(list)
         });
         host(

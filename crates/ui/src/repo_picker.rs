@@ -64,14 +64,16 @@ pub fn repo_picker(
         .aria_label(options.label.clone())
         .h(control::height())
         .max_w(control::repo_picker_max())
-        .px(space::MD)
-        .gap(space::XS)
-        .rounded(radius::ITEM)
-        .bg(t.card)
-        .text_size(text::small())
+        .px(control::TEXT_PAD)
+        .gap(control::GAP)
+        .border_1()
+        .border_color(t.ring)
+        .rounded(radius::PILL)
+        .bg(t.lift)
+        .text_size(text::body())
         .font_weight(FontWeight::MEDIUM)
         .text_color(t.fg)
-        .hover(|s| s.bg(t.hover))
+        .hover(|s| s.bg(t.lift_hover))
         .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
         .child(
             div().flex_none().text_color(t.muted).child(
@@ -80,7 +82,7 @@ pub fn repo_picker(
                 } else {
                     Icon::Repo
                 }
-                .size(control::SMALL_ICON),
+                .size(control::ICON),
             ),
         )
         .child(
@@ -114,13 +116,11 @@ pub fn repo_chip(name: impl Into<SharedString>, cx: &App) -> Div {
         .items_center()
         .max_w(control::repo_chip_max())
         .overflow_hidden()
-        .px(space::SM)
-        .py(space::XXS)
-        .rounded(radius::BADGE)
-        .bg(t.card)
+        .px(space::MD)
+        .rounded(radius::PILL)
+        .bg(t.tag)
         .text_color(t.muted)
         .text_size(text::label())
-        .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
         .child(
             div()

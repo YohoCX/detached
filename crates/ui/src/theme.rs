@@ -493,6 +493,9 @@ fn sync_kit(cx: &mut App) {
         k.border = t.line;
         k.input = t.ring;
         k.ring = t.selected_ring;
+        k.focus_ring = false;
+        k.radius = radius::ITEM;
+        k.radius_lg = radius::GLASS;
         k.selection = t.text_selection;
         k.accent = t.hover;
         k.accent_foreground = t.fg;

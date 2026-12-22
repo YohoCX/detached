@@ -233,9 +233,7 @@ impl ChatView {
             })
             .text_size(text::small())
             .bg(t.card_inset)
-            .when(has_input, |d| {
-                d.bg(t.active_bg).shadow(vec![ui::marker(cx)])
-            })
+            .when(has_input, |d| d.bg(t.active_bg))
             .hover(|s| s.bg(t.hover))
             .child("Other…");
         ui::key_hints::hint_button(button, "Other…", true, move |_, window, cx| {

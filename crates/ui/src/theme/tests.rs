@@ -314,7 +314,7 @@ fn preview_and_reload_drop_previous_tokens_and_sync_syntax(cx: &mut gpui_kit::Te
 
 #[test]
 fn repos_dense_metrics_fit_within_toolbar() {
-    assert_eq!(repos::row(), px(24.));
+    assert_eq!(repos::row(), px(28.));
     assert_eq!(repos::toolbar(), px(34.));
     assert!(repos::row() < repos::toolbar());
 }

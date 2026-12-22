@@ -29,7 +29,7 @@ pub fn step(
                 .min_w_0()
                 .gap(GAP)
                 .text_size(text::label())
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(t.muted)
                 .child(div().flex_none().child(n.to_string()))
                 .child(div().min_w_0().truncate().child(title.to_string())),
