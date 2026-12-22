@@ -6,7 +6,7 @@ use detached_core::remote::fingerprint_for;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, Subscription, Window, div, prelude::FluentBuilder,
+    Render, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::ScopeId;
 use kernel::remote::LinkState;
@@ -14,7 +14,7 @@ use kernel::remote::devices::{self, Access, Command, Devices, Knock};
 use kernel::update;
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::Icon;
+use kit::basis::{Icon, row};
 use kit::controls::{Button, button};
 use kit::patterns::{banner, page, said, setting, settings};
 
@@ -268,11 +268,20 @@ impl Machines {
         settings()
             .children(wait)
             .children(may)
-            .when(none || off, |s| {
-                let line = match off {
-                    true => "It lets nobody in. Settings, Network turns that on",
-                    false => "Nobody else connects to it yet",
-                };
+            .when(off, |s| {
+                let line = "Other devices cannot connect to it";
+                s.child(
+                    row()
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(said("machine.nobody", line, Tone::Dim)),
+                        )
+                        .child(turn_on(host)),
+                )
+            })
+            .when(none && !off, |s| {
+                let line = "Nobody else connects to it yet";
                 s.child(said("machine.nobody", line, Tone::Dim))
             })
     }
@@ -355,6 +364,16 @@ fn terminal(host: Option<&HostView>) -> Button {
             window.defer(cx, |window, cx| {
                 crate::actions::dispatch(window, cx, "panel.terminal");
             });
+        })
+}
+
+fn turn_on(host: Option<&HostView>) -> Button {
+    let go = go_to(host);
+    button("machine.letIn", "Turn on…")
+        .quiet()
+        .on_click(move |_, _, cx| {
+            go(cx);
+            cx.defer(|cx| super::open(cx, "remote"));
         })
 }
 
