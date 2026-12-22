@@ -348,13 +348,50 @@ impl Labels {
     }
 }
 
-pub fn which_key(
-    rows: Vec<(&'static str, String, &'static str)>,
-    cx: &App,
-) -> Option<gpui_kit::Deferred> {
-    if rows.is_empty() {
+/// Actions under one heading of the which-key card: their id, keys and title.
+pub struct KeyGroup {
+    pub title: &'static str,
+    pub keys: Vec<(&'static str, String, &'static str)>,
+}
+
+/// The keys that continue the pressed prefix, a column per group.
+pub fn which_key(groups: Vec<KeyGroup>, cx: &App) -> Option<gpui_kit::Deferred> {
+    if groups.is_empty() {
         return None;
     }
+    let row = |(id, keys, title): (&'static str, String, &'static str)| {
+        div()
+            .id(format!("key-hint.next.{id}"))
+            .test_support()
+            .aria_label(title)
+            .aria_description(keys.clone())
+            .flex()
+            .items_center()
+            .gap(ui::space::SM)
+            .h(ui::theme::which_key::row())
+            .child(div().flex_1().min_w_0().truncate().child(title))
+            .child(ui::kbd(keys, cx))
+    };
+    let column = |group: KeyGroup| {
+        div()
+            .flex()
+            .flex_col()
+            .w(ui::theme::which_key::column())
+            .min_w_0()
+            .child(ui::page::heading(group.title, cx).pb(ui::space::XS))
+            .children(group.keys.into_iter().map(row))
+    };
+    let card = ui::glass(div(), cx)
+        .id("key-hint.card")
+        .test_support()
+        .flex()
+        .min_w_0()
+        .gap(ui::space::XXL)
+        .px(ui::space::XL)
+        .py(ui::space::LG)
+        .text_size(ui::text::small())
+        .text_color(ui::theme(cx).fg)
+        .children(groups.into_iter().map(column));
     let hint = div()
         .id("key-hint.which")
         .test_support()
@@ -363,27 +400,8 @@ pub fn which_key(
         .left(ui::space::XL)
         .right(ui::space::XL)
         .flex()
-        .child(
-            ui::glass(div(), cx)
-                .flex()
-                .flex_wrap()
-                .gap(ui::space::LG)
-                .p(ui::space::MD)
-                .text_size(ui::text::small())
-                .text_color(ui::theme(cx).muted)
-                .children(rows.into_iter().map(|(id, keys, title)| {
-                    div()
-                        .id(format!("key-hint.next.{id}"))
-                        .test_support()
-                        .aria_label(title)
-                        .aria_description(keys.clone())
-                        .flex()
-                        .items_center()
-                        .gap(ui::space::XS)
-                        .child(ui::kbd(keys, cx))
-                        .child(title)
-                })),
-        );
+        .justify_center()
+        .child(card);
     Some(deferred(hint).with_priority(usize::MAX))
 }
 

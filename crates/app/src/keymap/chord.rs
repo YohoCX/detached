@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{LEADER, LEADER_DEFAULTS, Platform, defaults_for};
+use super::{LEADER, Platform, defaults_for, leader_defaults};
 use crate::actions;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -172,10 +172,9 @@ pub fn bindings_for(
     }
     out.into_iter()
         .chain(
-            LEADER_DEFAULTS
-                .iter()
+            leader_defaults()
                 .filter(|(id, _)| !overrides.contains_key(*id))
-                .map(|&(id, key)| (id, parse(&format!("{LEADER} {key}"), mac))),
+                .map(|(id, key)| (id, parse(&format!("{LEADER} {key}"), mac))),
         )
         .filter_map(|(id, c)| Some((id, c?)))
         .collect()

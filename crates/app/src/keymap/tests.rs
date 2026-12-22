@@ -271,7 +271,7 @@ fn keymap_md_lists_every_action_with_its_default_chord() {
             .filter(|(i, _)| *i == a.id)
             .map(|(_, c)| *c)
             .collect();
-        let leader = LEADER_DEFAULTS.iter().find(|(i, _)| *i == a.id);
+        let leader = leader_defaults().find(|(i, _)| *i == a.id);
         if mac_chords.is_empty()
             && linux_chords.is_empty()
             && windows_chords.is_empty()

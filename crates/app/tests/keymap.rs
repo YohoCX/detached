@@ -1,7 +1,7 @@
 use crate::common::*;
 use gpui_kit::base::test_support::snapshots;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{TestAppContext, VisualTestContext};
+use gpui_kit::{TestAppContext, VisualTestContext, px, size};
 
 fn labels(app: &mut VisualTestContext) -> Vec<(String, String)> {
     app.update(|w, cx| {
@@ -35,8 +35,19 @@ fn the_leader_hints_at_the_live_bindings_and_runs_the_continuation(cx: &mut Test
         .unwrap();
     });
     app.press("secondary-shift-space");
-    assert!(app.find("key-hint.next.panel.overview").is_some());
+    let overview = app.find("key-hint.next.panel.overview").unwrap().bounds();
+    let events = app.find("key-hint.next.panel.events").unwrap().bounds();
+    let changes = app.find("key-hint.next.panel.changes").unwrap().bounds();
+    assert!(events.left() == overview.left() && events.top() > overview.bottom());
+    assert!(changes.left() > overview.right(), "a column per group");
     assert!(app.find("key-hint.next.panel.review").is_none());
+    app.simulate_resize(size(px(720.), px(480.)));
+    settle(app);
+    let card = app.find("key-hint.card").unwrap().bounds();
+    assert!(
+        card.left() >= px(0.) && card.right() <= px(720.) && card.top() >= px(0.),
+        "the card fits a small window: {card:?}"
+    );
     app.press("escape");
     assert!(app.find("key-hint.which").is_none());
     app.press("ctrl-g");

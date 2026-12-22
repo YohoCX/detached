@@ -24,6 +24,7 @@ use crate::actions::{self, Run};
 use chord::format_key;
 use kernel::blocking;
 use terminal::{action_allowed_in_terminal, is_navigation_only, shifted_for_terminal};
+use ui::key_hints::KeyGroup;
 
 pub use chord::{Chord, Keys, bindings_for, format, parse};
 pub use page::page;
@@ -168,37 +169,62 @@ pub const DEFAULTS: &[(&str, &str)] = &[
 ];
 
 const LEADER: &str = "Cmd+Shift+Space";
-const LEADER_DEFAULTS: &[(&str, &str)] = &[
-    ("panel.overview", "O"),
-    ("panel.review", "R"),
-    ("session.switch", "S"),
-    ("panel.terminal", "T"),
-    ("hints.open", "F"),
-    ("workspace.switch", "H"),
-    ("waiting.show", "J"),
-    ("agent.chat", "N"),
-    ("panel.changes", "C"),
-    ("room.preview", "V"),
-    ("room.ci", "I"),
-    ("room.processes", "X"),
-    ("chat.workers", "W"),
-    ("panel.events", "E"),
-    ("vcs.checkout", "B"),
-    ("pane.splitRight", "Right"),
-    ("pane.splitDown", "Down"),
-    ("panel.mergeRequests", "M"),
-    ("panel.pipelines", "G"),
-    ("panel.council", "U"),
-    ("panel.docs", "D"),
-    ("session.archive", "A"),
-    ("ports.open", "P"),
-    ("action.find", "Space"),
-    ("pane.maximize", "Z"),
-    ("keymap.sheet", "?"),
-    ("room.council", "K"),
-    ("panel.jira", "L"),
-    ("panel.usage", "Q"),
+/// The leader's keys by the column that lists them.
+const LEADER_GROUPS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "Go to",
+        &[
+            ("panel.overview", "O"),
+            ("panel.review", "R"),
+            ("session.switch", "S"),
+            ("workspace.switch", "H"),
+            ("waiting.show", "J"),
+            ("panel.events", "E"),
+            ("action.find", "Space"),
+        ],
+    ),
+    (
+        "Mission",
+        &[
+            ("agent.chat", "N"),
+            ("panel.changes", "C"),
+            ("vcs.checkout", "B"),
+            ("room.preview", "V"),
+            ("room.ci", "I"),
+            ("room.council", "K"),
+            ("chat.workers", "W"),
+            ("room.processes", "X"),
+        ],
+    ),
+    (
+        "Tools",
+        &[
+            ("panel.terminal", "T"),
+            ("panel.mergeRequests", "M"),
+            ("panel.pipelines", "G"),
+            ("panel.council", "U"),
+            ("panel.docs", "D"),
+            ("panel.jira", "L"),
+            ("ports.open", "P"),
+            ("panel.usage", "Q"),
+            ("session.archive", "A"),
+        ],
+    ),
+    (
+        "Window",
+        &[
+            ("pane.splitRight", "Right"),
+            ("pane.splitDown", "Down"),
+            ("pane.maximize", "Z"),
+            ("hints.open", "F"),
+            ("keymap.sheet", "?"),
+        ],
+    ),
 ];
+
+fn leader_defaults() -> impl Iterator<Item = (&'static str, &'static str)> {
+    LEADER_GROUPS.iter().flat_map(|(_, keys)| *keys).copied()
+}
 
 fn has_ctrl_alt(chord: Chord) -> bool {
     match chord {
@@ -357,10 +383,7 @@ pub fn keystroke_for(id: &str, cx: &App) -> Option<String> {
     })
 }
 
-pub(crate) fn continuations(
-    window: &Window,
-    cx: &App,
-) -> Vec<(&'static str, String, &'static str)> {
+pub(crate) fn continuations(window: &Window, cx: &App) -> Vec<KeyGroup> {
     let Some(prefix) = window.pending_input_keystrokes() else {
         return Vec::new();
     };
@@ -386,7 +409,25 @@ pub(crate) fn continuations(
             rows.push((action.id, keys, action.title));
         }
     }
-    rows
+    let mut groups: Vec<_> = LEADER_GROUPS
+        .iter()
+        .map(|(title, ids)| KeyGroup {
+            title,
+            keys: ids
+                .iter()
+                .filter_map(|(id, _)| {
+                    let at = rows.iter().position(|row| row.0 == *id)?;
+                    Some(rows.remove(at))
+                })
+                .collect(),
+        })
+        .collect();
+    groups.push(KeyGroup {
+        title: "Other",
+        keys: rows,
+    });
+    groups.retain(|group| !group.keys.is_empty());
+    groups
 }
 
 pub struct Tips;

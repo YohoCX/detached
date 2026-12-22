@@ -373,6 +373,18 @@ pub mod keymap {
     }
 }
 
+pub mod which_key {
+    use gpui_kit::{Pixels, px};
+
+    pub fn row() -> Pixels {
+        super::scale(px(26.))
+    }
+
+    pub fn column() -> Pixels {
+        super::scale(px(188.))
+    }
+}
+
 pub mod settings {
     use gpui_kit::{Pixels, px};
 
