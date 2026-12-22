@@ -66,6 +66,7 @@ mod transcript;
 pub(crate) use transcript::{ChatDeltas, Transcripts};
 use transcript::{ItemChange, Transcript};
 mod turns;
+mod wakes;
 pub mod work;
 mod worker_asks;
 

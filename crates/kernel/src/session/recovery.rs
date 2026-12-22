@@ -134,7 +134,7 @@ impl Session {
         self.retry_at = None;
         self.trust_wake = false;
         if let Some(why) = self.wake_due.take() {
-            super::turns::log_wake(self.id.as_deref(), why, "dropped", reason);
+            super::wakes::log_wake(self.id.as_deref(), why, "dropped", reason);
         }
         self.return_queue();
     }
@@ -359,7 +359,7 @@ impl Session {
         if self.restart_at.is_none() {
             self.assembly_resume = None;
             if let Some(why) = self.wake_due.take() {
-                super::turns::log_wake(self.id.as_deref(), why, "dropped", "session closed");
+                super::wakes::log_wake(self.id.as_deref(), why, "dropped", "session closed");
             }
             self.resume_at = None;
             self.resume = false;
