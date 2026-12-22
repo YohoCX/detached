@@ -3,12 +3,15 @@ use std::{cell::Cell, rc::Rc};
 use gpui_kit::{
     AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render, Styled,
     TestAppContext, VisualTestContext, Window, WindowOptions,
-    base::{input::EditorState, test_support::texts},
+    base::{
+        input::{EditorState, Rope},
+        test_support::texts,
+    },
     div, px,
     test::TestWindowExt,
 };
 
-use super::code;
+use super::{code, indent::indent};
 use crate::highlight::{Language, Syntax};
 use crate::stage::{FIND, dress};
 use crate::theme::colors;
@@ -291,6 +294,24 @@ fn brackets_and_indent_follow_the_language(cx: &mut TestAppContext) {
         "\"ab\""
     );
     assert_eq!(typed("json", "", &["("]), "(");
-    assert_eq!(typed("python", "if a:", &["enter", "b"]), "if a:\n  b");
+    assert_eq!(typed("python", "if a:", &["enter", "b"]), "if a:\n    b");
     assert_eq!(typed("rust", "if a:", &["enter", "b"]), "if a:\nb");
+    let go = "f {\n\tg {\n\t}\n}\nh";
+    assert_eq!(typed("go", go, &["{", "enter"]), format!("{go}{{\n\t\n}}"));
+}
+
+#[test]
+fn the_indent_is_the_one_most_lines_go_in_by() {
+    let of = |text: &str| {
+        let tab = indent(&Rope::from(text));
+        (tab.tab_size, tab.hard_tabs)
+    };
+    assert_eq!(of("a\n  b\n    c\n  d"), (2, false));
+    assert_eq!(
+        of("/**\n * a\n */\nb\n    c\n        d\n\n    e"),
+        (4, false)
+    );
+    assert_eq!(of("f(a,\n  b)\nc\n    d\ne\n    f"), (4, false));
+    assert_eq!(of("a\n\tb"), (4, true));
+    assert_eq!(of(""), (4, false));
 }

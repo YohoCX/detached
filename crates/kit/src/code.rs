@@ -1,6 +1,7 @@
 //! Code with highlighting and line numbers, to read or to edit.
 
 mod find;
+mod indent;
 
 use std::{rc::Rc, sync::Arc};
 
@@ -22,6 +23,7 @@ use crate::theme::{colors, theme};
 use crate::tokens::{self, height, space};
 use crate::{caret, highlight};
 use find::{Finder, found_in};
+use indent::indent;
 
 type FoldMark = Rc<dyn Fn(usize, bool) -> AnyElement>;
 
@@ -72,11 +74,21 @@ impl RenderOnce for Code {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = colors(cx);
         let role = InputAccessibility::new(Some(Role::MultilineTextInput));
+        let id = self.state.entity_id();
+        let indented = window.use_keyed_state(("indented", id), cx, |_, _| false);
+        // Once, as the first text may come later than the editor.
+        let is_new = !indented.read(cx) && self.state.read(cx).text().len() > 0;
+        if is_new {
+            indented.write(cx, true);
+        }
         self.state.update(cx, |state, cx| {
             state.ensure_highlighter_factory(highlight::factory());
             state.set_accessibility(role.with_label(Some(self.name)));
             state.set_editor_paddings(Edges::all(space::SM));
             state.set_readonly(!self.editable, cx);
+            if is_new {
+                state.set_tab_size(indent(state.text()), cx);
+            }
         });
         let style = InputEditorStyle {
             highlight_styles: Arc::new(highlight::Colors::of(c)),
@@ -95,13 +107,11 @@ impl RenderOnce for Code {
                 }
             });
         let text = edits(&self.state, text, window, cx).size_full();
-        let finder =
-            window.use_keyed_state(("finder", self.state.entity_id()), cx, |window, cx| {
-                Finder::new(&self.state, self.finding.map(Into::into), window, cx)
-            });
-        let id = ("code", self.state.entity_id());
+        let finder = window.use_keyed_state(("finder", id), cx, |window, cx| {
+            Finder::new(&self.state, self.finding.map(Into::into), window, cx)
+        });
         div()
-            .id(id)
+            .id(("code", id))
             .test_support()
             .size_full()
             .bg(c.sheet)
