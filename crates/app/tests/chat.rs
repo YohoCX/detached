@@ -1185,7 +1185,7 @@ fn a_claude_the_client_cannot_talk_to_names_the_terminal_and_the_floor(cx: &mut 
 
 #[gpui_kit::test]
 fn the_chat_names_what_runs_by_the_provider_s_label(cx: &mut TestAppContext) {
-    let cx = &mut open(cx);
+    let cx = &mut open_seeded(cx, step_by_step);
     assert!(tip_of(cx, "chat.agent").contains(CLAUDE.name));
     assert_eq!(topic(cx), None);
     say(cx, ASK);

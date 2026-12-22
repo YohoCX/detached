@@ -301,6 +301,7 @@ fn remote_waiting_alert_opens_the_chat_and_reconnect_baselines_waiting(cx: &mut 
     let mut home = open_app_with(&mut host, |sb| {
         repo(sb, "home");
         claude(sb, &detached_core::testutil::claude::fake());
+        step_by_step(sb);
     });
     let mut client = open_app_with(cx, |sb| {
         repo(sb, "office");

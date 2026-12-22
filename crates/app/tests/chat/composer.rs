@@ -871,7 +871,7 @@ fn stop_by_keys_and_the_keys_of_a_queued_message(cx: &mut TestAppContext) {
 fn active_turn_typing_waiting_and_latest_pill_do_not_shift_composer_or_transcript(
     cx: &mut TestAppContext,
 ) {
-    let cx = &mut open(cx);
+    let cx = &mut open_seeded(cx, step_by_step);
     cx.simulate_resize(size(px(1400.), px(900.)));
     send_script(cx, &format!("say {}last", "line\n".repeat(60)));
     wait_for_item(cx, "last");
@@ -934,7 +934,7 @@ fn active_turn_typing_waiting_and_latest_pill_do_not_shift_composer_or_transcrip
     cx.press("secondary-a");
     cx.press("backspace");
     say(cx, ASK);
-    wait_until(cx, |cx| items(cx).iter().any(|i| i.ends_with("waiting")));
+    wait_for_item(cx, "waiting");
     assert!(cx.find("chat.working").is_none());
     assert_eq!(
         cx.find("chat.items").unwrap().bounds().bottom(),

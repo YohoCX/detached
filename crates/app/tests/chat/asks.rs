@@ -5,6 +5,24 @@ use super::*;
 const HOOK: &str = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo hi"}]}]}}"#;
 const COUNCIL: &str = r#"{"action":"council","args":{"mode":"dialectic","over":{"question":"Why?"},"intent":"i","focus":"f"}}"#;
 
+fn open(cx: &mut TestAppContext) -> TestApp {
+    open_seeded(cx, |_| {})
+}
+
+fn open_seeded(cx: &mut TestAppContext, seed: impl FnOnce(&Sandbox)) -> TestApp {
+    super::open_seeded(cx, |sb| {
+        seed(sb);
+        step_by_step(sb);
+    })
+}
+
+fn open_seeded_layout(cx: &mut TestAppContext, seed: impl FnOnce(&Sandbox)) -> TestApp {
+    super::open_seeded_layout(cx, |sb| {
+        seed(sb);
+        step_by_step(sb);
+    })
+}
+
 fn council_shown(cx: &mut VisualTestContext) -> bool {
     cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Council { .. })))
 }
@@ -648,10 +666,6 @@ fn a_mission_approval_reads_as_a_folded_brief(cx: &mut TestAppContext) {
 
     let cx = &mut open_seeded_layout(cx, |sb| {
         councils_per(CouncilStart::Ask)(sb);
-        Preset::save(&sb.state, |p| {
-            p.choices(CLAUDE.id).mode = Some("ask".into());
-        })
-        .unwrap();
         marks::mark_repo(&sb.state, sb.repo("app").to_str().unwrap()).unwrap();
     });
     cx.press("secondary-n");
@@ -1137,7 +1151,7 @@ fn an_agent_s_council_starts_at_once_without_asking_and_never_where_it_is_off(
 
 #[gpui_kit::test]
 fn an_auto_mode_chat_starts_a_council_at_once_and_keeps_its_card(cx: &mut TestAppContext) {
-    let cx = &mut open_seeded(cx, councils_per(CouncilStart::Ask));
+    let cx = &mut super::open_seeded(cx, councils_per(CouncilStart::Ask));
     say(cx, &format!("act {COUNCIL}"));
     wait_until(cx, council_shown);
     back_to_the_chat(cx);
