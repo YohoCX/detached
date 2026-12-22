@@ -279,9 +279,8 @@ impl ChatView {
             );
         }
         if let Some(workers) = workers(chat, cx) {
-            let row = item("chat.workers", "Workers").on_click(self.picks(|this, window, cx| {
-                crate::sessions::open_workers_for_chat(&this.session, window, cx)
-            }));
+            let row = item("chat.workers", "Workers")
+                .on_click(self.picks(|_, window, cx| crate::panel::open_tool("team", window, cx)));
             menu = menu.item(match workers {
                 0 => row,
                 n => row.place(n.to_string()),

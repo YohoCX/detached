@@ -5,7 +5,6 @@ use gpui_kit::{AnyView, App, AppContext, Window};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
-pub(crate) use super::overview::open_workers_for_chat;
 use super::provision;
 use crate::dock;
 
@@ -89,22 +88,6 @@ fn open_chat(id: &str, cx: &mut App) {
     match chats.into_iter().find(|c| c.conductor) {
         Some(chat) => chat.open(cx),
         None => crate::chat::new_session_chat(cx),
-    }
-}
-
-pub(crate) fn open_room(id: &str, window: &mut Window, cx: &mut App) {
-    select(id, window, cx);
-    let w = Workspace::get(cx);
-    if w.session_id() != id {
-        return;
-    }
-    if !w.session_tab_only() {
-        let scope = w.scope().id().clone();
-        Workspace::global(cx).update(cx, |w, cx| {
-            w.show_in_scope(scope, id.into(), Doc::SessionOverview, true, cx)
-        });
-    } else {
-        open_chat(id, cx);
     }
 }
 

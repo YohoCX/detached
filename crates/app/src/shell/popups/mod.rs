@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 
 use super::data::RailEvent;
-pub(crate) use quick_look::{NoteOpen, OnSelect, QuickLookItem};
+pub(crate) use quick_look::{OnSelect, QuickLookItem};
 use ui::theme::mono;
 use ui::{self, radius, space, text, theme};
 

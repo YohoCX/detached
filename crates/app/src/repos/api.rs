@@ -11,7 +11,6 @@ pub(crate) use super::list::open_add;
 pub use super::picker::{RepoScope, apply_repo_scope, repo_picker};
 pub(crate) use super::places::LOCAL_NAME;
 pub use super::repository::{RepoTab, open, open_tab, register_tab, shown};
-pub(crate) use super::sync::pull as pull_repo;
 
 use super::{GlobalState, State, places};
 use kernel::activity::{Activity, Level, Notice};

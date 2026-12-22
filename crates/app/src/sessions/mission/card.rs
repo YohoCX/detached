@@ -118,7 +118,7 @@ impl Mission {
         let step = next.clone();
         let make = move |cx: &mut App| more(&view, &step, cx);
         let Some((id, name, icon)) = next.act.button() else {
-            let more = icon_button("mission.more", Icon::More, "What else can be done");
+            let more = icon_button("mission.else", Icon::More, "What else can be done");
             return menu_button(more, make).into_any_element();
         };
         let step = next.clone();

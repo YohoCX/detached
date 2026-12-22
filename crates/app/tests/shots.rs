@@ -1,6 +1,6 @@
 //! Pictures of the window over a seeded sandbox, for a look by eye:
 //! `SHOTS=<dir> cargo test -p detached-app --test drive` writes `main.png` (a diff), `notices.png`,
-//! `chat.png`, `history.png` with its parts and each Settings page as `<dir>/<page id>.png` (Chat's as `chat-settings.png`), and
+//! `chat.png`, `history.png` with its parts, the panel's tools (`PAGES=mission`) and each Settings page as `<dir>/<page id>.png` (Chat's as `chat-settings.png`), and
 //! `<id>-end.png` scrolled down when the page is taller; `PAGES=main,skills` draws only those ids,
 //! `MODE=light|dark` in that mode, `THEME=<name>` in that theme.
 //! macOS only, on the main thread its platform needs (shares the `drive` test binary).
@@ -118,7 +118,10 @@ fn seed(sb: &Sandbox, history: bool) -> String {
 }
 
 /// Runs the app until `done` holds; panics after 30 s.
-fn wait_until(cx: &mut HeadlessAppContext, mut done: impl FnMut(&mut HeadlessAppContext) -> bool) {
+pub fn wait_until(
+    cx: &mut HeadlessAppContext,
+    mut done: impl FnMut(&mut HeadlessAppContext) -> bool,
+) {
     let start = cx.background_executor().now();
     while !done(cx) {
         let waited = cx.background_executor().now() - start;
@@ -127,13 +130,18 @@ fn wait_until(cx: &mut HeadlessAppContext, mut done: impl FnMut(&mut HeadlessApp
     }
 }
 
-fn save(cx: &mut HeadlessAppContext, window: AnyWindowHandle, out: &Path, name: &str) {
+pub fn save(cx: &mut HeadlessAppContext, window: AnyWindowHandle, out: &Path, name: &str) {
     let img = cx.capture_screenshot(window).unwrap();
     img.save(out.join(format!("{name}.png"))).unwrap();
 }
 
 /// Whether the element `id` is drawn with `text` in its label.
-fn shows(cx: &mut HeadlessAppContext, window: AnyWindowHandle, id: ElementId, text: &str) -> bool {
+pub fn shows(
+    cx: &mut HeadlessAppContext,
+    window: AnyWindowHandle,
+    id: ElementId,
+    text: &str,
+) -> bool {
     let label = cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
         let e = w.try_find(id)?;
@@ -179,6 +187,9 @@ pub fn main() {
         cx.update(|cx| files::show_diff(cx, doc, false));
         wait_until(&mut cx, |cx| shows(cx, window, "diff.current".into(), ""));
         save(&mut cx, window, &out, "main");
+    }
+    if wanted("mission") {
+        crate::mission_shots::draw(&out);
     }
     if wanted("notices") {
         let notices = [
