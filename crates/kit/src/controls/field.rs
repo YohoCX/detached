@@ -1,5 +1,7 @@
 //! Where a person types: a field of one line, an area that grows, a search.
 
+use std::time::Duration;
+
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::base::input::{
     InputAccessibility, InputBaseState, InputEditorStyle, InputMode, InputModeKind,
@@ -30,6 +32,7 @@ pub struct Field<M: InputModeKind> {
     fault: Option<SharedString>,
     disabled: bool,
     bare: bool,
+    glide: Duration,
 }
 
 /// `name` is what a screen reader calls it; a label or a placeholder says the same to the eye.
@@ -47,6 +50,7 @@ pub fn field<M: InputModeKind>(
         fault: None,
         disabled: false,
         bare: false,
+        glide: GLIDE,
     }
 }
 
@@ -96,6 +100,12 @@ impl<M: InputModeKind> Field<M> {
         self
     }
 
+    /// How long the caret takes to its next place; the gallery compares.
+    pub(crate) fn glide(mut self, glide: Duration) -> Self {
+        self.glide = glide;
+        self
+    }
+
     /// Without a surface and a ring of its own, for a place that is one.
     pub fn bare(mut self) -> Self {
         self.bare = true;
@@ -136,7 +146,14 @@ impl<M: InputModeKind> RenderOnce for Field<M> {
         // The base dims the text of a disabled field itself.
         let shown = if self.disabled { 0.5 } else { 1. };
         let typed = self.state.clone();
-        let text = around(&self.state, self.state.clone(), style, GLIDE, window, cx);
+        let text = around(
+            &self.state,
+            self.state.clone(),
+            style,
+            self.glide,
+            window,
+            cx,
+        );
         let place = div()
             .id(self.id)
             .test_support()

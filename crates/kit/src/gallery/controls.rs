@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use gpui_kit::{AnyElement, App, Entity, IntoElement, ParentElement, Styled, Window};
 
 use super::{Cell, Section};
@@ -20,6 +22,14 @@ fn one(
             .default_value(value)
     });
     column().w(TIP).child(dress(state, cx)).into_any_element()
+}
+
+fn glides(id: &'static str, ms: u64, window: &mut Window, cx: &mut App) -> AnyElement {
+    one(id, "Type here", "", window, cx, |state, _| {
+        field(id, &state, "Type here")
+            .glide(Duration::from_millis(ms))
+            .into_any_element()
+    })
 }
 
 pub(super) const SECTIONS: &[Section] = &[
@@ -208,6 +218,23 @@ pub(super) const SECTIONS: &[Section] = &[
                         .child(field("f.area", &state, "Task"))
                         .into_any_element()
                 },
+            },
+        ],
+    },
+    Section {
+        name: "Caret",
+        cells: &[
+            Cell {
+                state: "60 ms",
+                draw: |w, cx| glides("c.60", 60, w, cx),
+            },
+            Cell {
+                state: "90 ms, ours",
+                draw: |w, cx| glides("c.90", 90, w, cx),
+            },
+            Cell {
+                state: "120 ms",
+                draw: |w, cx| glides("c.120", 120, w, cx),
             },
         ],
     },
