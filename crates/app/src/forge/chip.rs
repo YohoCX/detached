@@ -6,7 +6,7 @@ use detached_core::types::{CreateMr, MergeRequest, NewMr};
 use gpui_kit::base::{Disableable, TestSupportExt};
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, Global, InteractiveElement,
@@ -637,11 +637,11 @@ impl MrChip {
                 } else {
                     form.child(field(
                         "Title",
-                        Input::new(&f.title).id("mr.title").into_any_element(),
+                        ui::input(&f.title, cx).id("mr.title").into_any_element(),
                     ))
                     .child(field(
                         "Target branch",
-                        Input::new(&f.target).id("mr.target").into_any_element(),
+                        ui::input(&f.target, cx).id("mr.target").into_any_element(),
                     ))
                     .child(field(
                         "Description",

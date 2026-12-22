@@ -316,9 +316,8 @@ fn cards(
                 .aria_label(label)
                 .aria_selected(selected)
                 .track_focus(&focus)
-                .when(selected, |d| d.border_color(ring))
                 .focus_visible(move |d| d.border_color(ring))
-                .bg(tone.opacity(0.10))
+                .bg(tone.opacity(if selected { 0.2 } else { 0.1 }))
                 .text_color(if muted { theme(cx).muted } else { theme(cx).fg })
                 .child(
                     div()

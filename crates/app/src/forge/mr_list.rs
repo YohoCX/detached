@@ -4,10 +4,10 @@ use std::rc::Rc;
 
 use detached_core::types::{MergeRequest, MrFilter, MrState, PipelineStatus};
 use gpui_kit::base::TestSupportExt;
+use gpui_kit::component::IndexPath;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::searchable_list::SearchableVec;
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::{IndexPath, Sizable};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, ElementId, Entity, FocusHandle, FontWeight, Hsla,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role, ScrollStrategy,
@@ -273,12 +273,12 @@ impl MrList {
                         .min_w(ui::space::PAGE * 3.),
                 )
                 // The kit's Select fills its parent whatever its own width.
-                .child(div().flex_none().w(theme::forge::mr_filter()).child(
-                    ui::key_hints::hint_select(
-                        Select::new(&self.pick).id("mrs.filter").small(),
-                        &self.pick,
-                    ),
-                ))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(theme::forge::mr_filter())
+                        .child(ui::page::select(&self.pick, "mrs.filter", cx)),
+                )
             })
             .when(self.repos.is_empty(), |d| d.child(div().flex_1()))
             .child(

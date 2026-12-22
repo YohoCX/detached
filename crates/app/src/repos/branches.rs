@@ -1145,7 +1145,6 @@ fn open_not_merged(
         let cancel = ui::button("branches.cancel", "Cancel", cx)
             .test_support()
             .track_focus(&f.cancel)
-            .focus(|s| s.border_color(t.selected_ring))
             .role(Role::Button)
             .aria_label("Cancel")
             .on_hint_click(|_, window, cx| overlay::back(window, cx))
@@ -1162,7 +1161,6 @@ fn open_not_merged(
         let force = ui::disabled(
             ui::button("branches.force", "Delete anyway", cx)
                 .text_color(t.error)
-                .focus(|s| s.border_color(t.selected_ring))
                 .role(Role::Button)
                 .aria_label("Delete anyway")
                 .map(|b| match busy {
@@ -1232,7 +1230,6 @@ fn open_delete_remote(
         let cancel = ui::button("branches.cancel", "Cancel", cx)
             .test_support()
             .track_focus(&f.cancel)
-            .focus(|s| s.border_color(t.selected_ring))
             .role(Role::Button)
             .aria_label("Cancel")
             .on_hint_click(|_, window, cx| overlay::back(window, cx))
@@ -1251,7 +1248,6 @@ fn open_delete_remote(
         let confirm = ui::disabled(
             ui::button("branches.confirm", "Delete on remote", cx)
                 .text_color(t.error)
-                .focus(|s| s.border_color(t.selected_ring))
                 .role(Role::Button)
                 .aria_label("Delete on remote")
                 .map(|b| match busy {

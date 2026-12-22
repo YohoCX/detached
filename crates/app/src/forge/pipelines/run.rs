@@ -1,8 +1,7 @@
 use detached_core::error::Result;
 use detached_core::types::{Project, RunPipeline, Workflow};
 use gpui_kit::base::{TestSupportExt, TestTextExt};
-use gpui_kit::component::Sizable;
-use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
+use gpui_kit::component::input::{Escape, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, InteractiveElement, IntoElement,
     MouseDownEvent, ParentElement, Pixels, Point, Role, ScrollHandle, SharedString,
@@ -523,9 +522,8 @@ impl Pipelines {
                 }))
             })
             .child(
-                Input::new(&f.branch)
+                ui::input(&f.branch, cx)
                     .id("run.branch")
-                    .small()
                     .w(theme::forge::run_branch()),
             )
             .child(
@@ -620,9 +618,8 @@ impl Pipelines {
                         .flex_col()
                         .gap(ui::space::XS)
                         .child(
-                            Input::new(&var.key)
+                            ui::input(&var.key, cx)
                                 .id(("run.key", i))
-                                .small()
                                 .w(theme::forge::run_var()),
                         )
                         .when(missing, |d| {
@@ -637,9 +634,8 @@ impl Pipelines {
                         }),
                 )
                 .child(
-                    Input::new(&var.value)
+                    ui::input(&var.value, cx)
                         .id(("run.value", i))
-                        .small()
                         .w(theme::forge::run_var()),
                 )
                 .child(

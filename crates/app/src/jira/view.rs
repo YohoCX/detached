@@ -7,8 +7,7 @@ use detached_core::capped::CapMap;
 use detached_core::jira::DEFAULT_JQL;
 use detached_core::tracker::{Issue, SearchPage, TrackerInfo, TrackerSource};
 use gpui_kit::base::{TestSupportExt, TestTextExt};
-use gpui_kit::component::Sizable;
-use gpui_kit::component::input::{Enter as InputEnter, Input, InputEvent, InputState};
+use gpui_kit::component::input::{Enter as InputEnter, InputEvent, InputState};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role, SharedString,
@@ -660,7 +659,7 @@ impl JiraView {
                             this.run_jql(cx);
                             cx.stop_propagation();
                         }))
-                        .child(Input::new(&self.jql_input).id("jira.jql").small())
+                        .child(ui::input(&self.jql_input, cx).id("jira.jql"))
                         .child(ui::anchor("jira.jql")),
                 )
                 .child(
