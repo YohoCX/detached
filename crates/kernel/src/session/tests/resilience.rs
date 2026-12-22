@@ -1078,3 +1078,42 @@ fn a_reopened_chat_appears_once_in_the_session_list(cx: &mut TestAppContext) {
     drop(first);
     drop(second);
 }
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_long_command_and_its_watch_outlive_the_agent(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let mut spec = f.spec(Kind::Chat);
+    spec.mode = Mode::Auto.as_str().into();
+    let s = open_spec(spec.clone(), None, cx);
+    for act in [
+        json!({"action": "define", "args": {"repo": f.repo, "name": "build",
+            "command": "while [ ! -f go ]\ndo sleep 0.05\ndone"}}),
+        json!({"action": "proc", "args": {"op": "start", "repo": f.repo, "name": "build"}}),
+        json!({"action": "watch", "args": {"repo": f.repo, "process": "build"}}),
+    ] {
+        let said = turn(&s, &act_prompt(&act), cx);
+        assert!(!said.contains("error:"), "{said}");
+    }
+    let pid = |cx: &App| {
+        let mut runs = crate::proc::running_local(cx).into_iter();
+        runs.find(|r| r.name == "build").map(|r| r.pid)
+    };
+    wait_until(cx, |cx| pid(cx).is_some());
+    let before = cx.read(pid);
+
+    let id = s.read_with(cx, |s, _| s.id.clone().unwrap());
+    s.update(cx, |s, cx| s.prompt("die".into(), cx));
+    wait_until(cx, |cx| {
+        matches!(s.read(cx).state, State::Ended(End::Crashed(_)))
+    });
+    let _again = open_spec(spec, Some(id.clone()), cx);
+    assert_eq!(cx.read(pid), before);
+    std::fs::write(Path::new(&f.repo).join("go"), "").unwrap();
+    wait_until(cx, |cx| {
+        let messages = inbox::Messages::get(cx);
+        let mut got = messages.inbox(&id).iter();
+        got.any(|m| m.text.contains("build") && m.text.ends_with("exited with code 0."))
+    });
+}

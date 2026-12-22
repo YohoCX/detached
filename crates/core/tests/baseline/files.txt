@@ -31,7 +31,7 @@ crates/app/src/shell/review.rs src 1023
 crates/app/src/terminal/ghostty.rs src 972
 crates/app/src/usage/view.rs src 1284
 crates/core/src/adapters.rs src 1252
-crates/core/src/backend.rs src 898
+crates/core/src/backend.rs src 852
 crates/core/src/claude.rs src 1747
 crates/core/src/codex/session.rs src 880
 crates/core/src/council/record.rs src 1015
@@ -57,7 +57,7 @@ crates/kernel/src/inbox.rs src 1330
 crates/kernel/src/invalidate.rs src 1310
 crates/kernel/src/jira.rs src 817
 crates/kernel/src/plugins.rs src 1496
-crates/kernel/src/proc.rs src 1077
+crates/kernel/src/proc.rs src 900
 crates/kernel/src/pty.rs src 1465
 crates/kernel/src/remote/devices.rs src 892
 crates/kernel/src/resource.rs src 843

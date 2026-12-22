@@ -1,5 +1,6 @@
 //! What a session is asked to be when it opens.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -8,11 +9,12 @@ use serde::{Deserialize, Serialize};
 
 use super::{Kind, Mode, Tools};
 use crate::adapters::Provider;
+use crate::asks::Guard;
 use crate::error::Result;
 use crate::skills::Skill;
 use crate::state::AppState;
 
-pub const SESSION_CHAT_INSTRUCTIONS: &str = "Use this folder as scratch for this chat. You conduct: you decide, dispatch and check; workers read, change and test code. Start with the owner's current request and read detached_read { playbook(name: \"conductor\") } once; recipes are in { playbook(name: \"cookbook\") }. Auto or Full skips eligible action confirmations; Ask, Edits and Plan keep them. Put the mission's work on its list with `track`: Detached starts a worker for each task that is ready, and no plan needs an approval. Ask only for what the repos, tracker and docs do not answer, and decide the rest yourself. Keep your context small: read only what you act on. End a turn only when the work is done, you wait for a report, or you are blocked; never with an offer to continue.";
+pub const SESSION_CHAT_INSTRUCTIONS: &str = "Use this folder as scratch for this chat. You conduct: you decide, dispatch and check; workers read, change and test code. Start with the owner's current request and read detached_read { playbook(name: \"conductor\") } once; recipes are in { playbook(name: \"cookbook\") }. In Auto or Full routine work never asks: finish it. Ask, Edits and Plan keep the owner's confirmations, and a short list of dangerous acts asks the owner in every mode. Run servers and long builds with `proc`, not in your own shell. Put the mission's work on its list with `track`: Detached starts a worker for each task that is ready, and no plan needs an approval. Ask only for what the repos, tracker and docs do not answer, and decide the rest yourself. Keep your context small: read only what you act on. End a turn only when the work is done, you wait for a report, or you are blocked; never with an offer to continue.";
 
 /// What an isolated session may not read or write, and its own temp dir.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -78,6 +80,8 @@ pub struct Spec {
     pub skills: Vec<Skill>,
     /// The WSL distro the agent runs in; None runs it on this machine.
     pub wsl: Option<String>,
+    /// Tells the acts that ask in every mode.
+    pub guard: Option<Arc<Guard>>,
     /// The sandbox: an untrusted participant runs in one always, a verifier where the probe passed.
     pub sandbox: Option<Sandbox>,
 }
@@ -105,7 +109,16 @@ impl Spec {
             tools: None,
             skills: vec![],
             wsl: None,
+            guard: None,
             sandbox: None,
+        }
+    }
+
+    /// Marks what the agent starts as made by its mission.
+    pub fn mark(&self, env: &mut Vec<(String, OsString)>) {
+        if let Some(guard) = &self.guard {
+            let (name, value) = guard.mark();
+            env.push((name, value.into()));
         }
     }
 
@@ -148,7 +161,7 @@ impl Spec {
     pub fn agent_temp(
         &self,
         core: &AppState,
-        env: &mut Vec<(String, std::ffi::OsString)>,
+        env: &mut Vec<(String, OsString)>,
         claude: bool,
     ) -> Result<Option<crate::proc::AgentTemp>> {
         if !self.uses_agent_temp() {

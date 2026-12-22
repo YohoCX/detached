@@ -55,14 +55,14 @@ fn the_cookbook_s_actions_exist_with_their_required_args() {
     let act = listed["tools"][1]["description"].as_str().unwrap();
     for entry in [read, act, crate::backend::SESSION_CHAT_INSTRUCTIONS] {
         assert!(entry.contains(r#"playbook(name: "conductor")"#));
-        assert!(entry.contains("Auto or Full skips eligible action confirmations"));
+        assert!(entry.contains("Auto or Full"));
     }
     let opening = book
         .split("## Look around")
         .next()
         .unwrap()
         .replace('\n', " ");
-    assert!(opening.contains("Auto or Full skips eligible action confirmations"));
+    assert!(opening.contains("In Auto or Full routine actions run at once"));
 }
 
 #[test]

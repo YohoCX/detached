@@ -136,7 +136,7 @@ impl Identity {
     /// A Fix's agent: a chat's, without a Council of its own.
     pub fn fix() -> Identity {
         Identity {
-            can: &["proc", "gate", "send", "watch", "title"],
+            can: &["proc", "define", "gate", "send", "watch", "title"],
             ..Identity::owner()
         }
     }

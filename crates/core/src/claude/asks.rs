@@ -2,6 +2,27 @@
 
 use super::*;
 
+/// The tools whose acts may be on the list of those that always ask.
+const GUARDED: &str = "Bash|Monitor|PowerShell|Read|Write|Edit|MultiEdit|NotebookEdit";
+/// In seconds: a hook that times out lets the call through, and the owner may be asleep.
+const GUARD_WAIT: u64 = 7 * 24 * 3600;
+
+pub(super) fn initialize(spec: &Spec) -> Value {
+    let mut init = json!({"subtype": "initialize"});
+    if spec.kind == Kind::Chat && spec.trusted {
+        init["hooks"]["ConfigChange"] = json!([{"hookCallbackIds": ["config"]}]);
+    }
+    if spec.guard.is_some() {
+        init["hooks"]["PreToolUse"] = json!([{
+            "matcher": GUARDED, "hookCallbackIds": ["guard"], "timeout": GUARD_WAIT
+        }]);
+    }
+    if spec.tools.is_some() {
+        init["sdkMcpServers"] = json!([SERVER]);
+    }
+    init
+}
+
 impl Client {
     /// The CLI's own control requests: an ask, a hook, the host's tools; others it gets an error.
     pub(super) fn asked(self: &Arc<Self>, v: &Value) {
@@ -9,6 +30,10 @@ impl Client {
         let tools = self.tools.as_ref().filter(|_| r["server_name"] == SERVER);
         match (r["subtype"].as_str().unwrap_or_default(), tools) {
             ("can_use_tool", _) => self.ask(rid.clone(), r),
+            ("hook_callback", _) if r["input"]["hook_event_name"] == "PreToolUse" => {
+                let (me, rid, call) = (self.clone(), rid.clone(), r["input"].clone());
+                thread::spawn(move || me.guarded(rid, &call));
+            }
             ("hook_callback", _) => {
                 let i = &r["input"];
                 let change = i["hook_event_name"] == "ConfigChange";
@@ -52,6 +77,39 @@ impl Client {
         }
     }
 
+    /// Holds a tool call until the owner allows what in it is on the list.
+    fn guarded(self: &Arc<Self>, rid: Value, call: &Value) {
+        let (id, input) = (text(&call["tool_use_id"]), &call["tool_input"]);
+        let act = Act::read(input, Path::new(&text(&call["cwd"])));
+        let Some(danger) = self.guard.as_ref().and_then(|g| {
+            g.begin(&id, &act);
+            g.check(&id, &act)
+        }) else {
+            return self.respond(&rid, json!({}));
+        };
+        let (me, guard) = (Arc::downgrade(self), self.guard.clone());
+        let ask = Ask::of(tool(&id, &text(&call["tool_name"]), input), danger);
+        let reply = Reply::new(move |answer| {
+            let (decision, why) = match answer {
+                Answer::Allow | Answer::Answers(_) => ("allow", "The owner allowed it.".into()),
+                Answer::Reject => ("deny", "The owner declined this.".into()),
+                Answer::Refuse(why) => ("deny", why),
+                Answer::Cancel => ("deny", "The turn was stopped.".into()),
+            };
+            if let Some(guard) = guard.filter(|_| decision == "allow") {
+                guard.pass(&id);
+            }
+            if let Some(c) = me.upgrade() {
+                c.respond(
+                    &rid,
+                    json!({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                    "permissionDecision": decision, "permissionDecisionReason": why}}),
+                );
+            }
+        });
+        self.emit(Event::Ask(Box::new(ask), reply));
+    }
+
     fn ask(self: &Arc<Self>, rid: Value, r: &Value) {
         let (name, input) = (text(&r["tool_name"]), r["input"].clone());
         let id = r["tool_use_id"]
@@ -68,6 +126,7 @@ impl Client {
             always,
             options: vec![],
             questions,
+            danger: None,
         };
         let me: Weak<Client> = Arc::downgrade(self);
         let reply = Reply::new(move |a| {

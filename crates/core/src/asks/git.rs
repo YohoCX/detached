@@ -123,7 +123,7 @@ impl Git<'_> {
         let head = read(&["symbolic-ref", "-q", "--short", &head]);
         let head = head.and_then(|h| Some(h.split_once('/')?.1.to_string()));
         let is_main = |b: &str| ["main", "master"].contains(&b) || head.as_deref() == Some(b);
-        let repo = repository(&env, dir).unwrap_or_else(|| dir.to_string_lossy().into());
+        let repo = super::repository(self.core, dir);
         let mut dangers = vec![];
         for ((from, to), forced) in push.refs.iter().zip(&push.forced) {
             let mut add = |row, act: &str, why: &str| {
@@ -227,12 +227,12 @@ fn short(word: &str) -> bool {
 }
 
 /// `repository#branch`, as the record names a branch.
-fn branch_name(env: &Env, dir: &Path, branch: &str) -> Option<String> {
+pub(super) fn branch_name(env: &Env, dir: &Path, branch: &str) -> Option<String> {
     Some(format!("{}#{branch}", repository(env, dir)?))
 }
 
 /// The folder that all the worktrees of `dir`'s repository share.
-fn repository(env: &Env, dir: &Path) -> Option<String> {
+pub(super) fn repository(env: &Env, dir: &Path) -> Option<String> {
     let common = crate::git::git_common_dir(env, dir).ok()?;
     let main = common.parent().filter(|_| common.ends_with(".git"));
     Some(main.unwrap_or(&common).to_string_lossy().into_owned())

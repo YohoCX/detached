@@ -41,7 +41,7 @@ fn a_plan_launch_fails_if_its_first_checkpoint_cannot_be_saved(cx: &mut TestAppC
 
 #[cfg(unix)]
 #[gpui::test]
-fn a_plan_step_s_ask_goes_to_the_chat_that_started_the_plan(cx: &mut TestAppContext) {
+fn a_plan_step_s_act_on_the_list_waits_for_the_owner(cx: &mut TestAppContext) {
     let f = boot_fake(cx, Fake::Claude);
     let (owner, checkout) = plan_room(&f, "true", cx);
     let mut spec = Spec::new(f.provider, &checkout, Kind::Chat);
@@ -50,7 +50,7 @@ fn a_plan_step_s_ask_goes_to_the_chat_that_started_the_plan(cx: &mut TestAppCont
     wait_until(cx, |cx| chat.read(cx).state == State::Idle);
     let launch = json!({"action": "loop", "args": {
         "repo": checkout, "branch": "loop-tree",
-        "steps": [{"item": "fake: ask", "check": "true"}],
+        "steps": [{"item": "fake: bash dropdb shop", "check": "true"}],
     }});
     approve_chat_assignments(&chat, std::slice::from_ref(&launch), cx);
     chat.update(cx, |s, cx| s.prompt(act_prompt(&launch), cx));
@@ -63,16 +63,12 @@ fn a_plan_step_s_ask_goes_to_the_chat_that_started_the_plan(cx: &mut TestAppCont
     wait_until(cx, |cx| step(cx).is_some());
     let worker = cx.read(step).unwrap();
     let ask = worker.read_with(cx, |s, _| s.replies.keys().next().unwrap().clone());
-    let conductor = chat.read_with(cx, |s, _| s.id.clone().unwrap());
-    wait_until(cx, |cx| {
-        let sent = inbox::Messages::get(cx).inbox(&conductor).iter();
-        sent.filter(|m| m.id == format!("ask:{ask}")).count() == 1
-            && chat.read(cx).state == State::Idle
-    });
+    assert!(cx.read(|cx| crate::waiting::Waiting::get(cx).ask(&ask).is_some()));
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
     let answer = json!({"action": "answer", "args": {"ask": ask, "allow": true}});
     let said = turn(&chat, &act_prompt(&answer), cx);
-    assert!(said.contains("answered"), "{said}");
-    assert!(worker.read_with(cx, |s, _| s.replies.is_empty()));
+    assert!(said.contains("waits for that answer"), "{said}");
+    assert!(!worker.read_with(cx, |s, _| s.replies.is_empty()));
 }
 
 #[cfg(unix)]

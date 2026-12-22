@@ -13,7 +13,13 @@ pub(super) fn array(v: &Value) -> &[Value] {
     v.as_array().map_or(&[], Vec::as_slice)
 }
 
-pub(super) fn policy(mode: Mode, kind: Kind) -> (&'static str, Value, &'static str, &'static str) {
+/// The sandbox, its policy, when the agent asks, and who answers. A guarded chat with full rights
+/// asks about each command, also from its helpers' threads, and Detached allows the ordinary ones.
+pub(super) fn policy(
+    mode: Mode,
+    kind: Kind,
+    guarded: bool,
+) -> (&'static str, Value, &'static str, &'static str) {
     match (kind, mode) {
         (Kind::Verifier | Kind::Untrusted | Kind::Draft, _) => (
             "read-only",
@@ -30,7 +36,7 @@ pub(super) fn policy(mode: Mode, kind: Kind) -> (&'static str, Value, &'static s
         (_, Mode::Full) => (
             "danger-full-access",
             json!({"type": "dangerFullAccess"}),
-            "never",
+            if guarded { "untrusted" } else { "never" },
             "user",
         ),
         (_, mode) => (
@@ -258,6 +264,7 @@ pub(super) fn ask(method: &str, p: &Value, earlier: Option<&Tool>) -> Option<Ask
         always: rule.map(|(command, cwd)| format!("the command {command} in {cwd}")),
         options: vec![],
         questions,
+        danger: None,
     })
 }
 

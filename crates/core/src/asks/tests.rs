@@ -37,7 +37,7 @@ impl Chat {
     }
 
     fn check(&self, script: &str) -> Option<Danger> {
-        self.guard.check(&self.act(script))
+        self.guard.check("call", &self.act(script))
     }
 
     fn row(&self, script: &str) -> Option<Row> {
@@ -302,7 +302,7 @@ fn stopping_a_program_asks_unless_it_is_its_own() {
         Row::Foreign,
         &["kill $(cat other.pid)", "cat other.pid | xargs kill"],
     );
-    c.guard.runs_as(other);
+    c.guard.runs_as(crate::os::ProcessTree::new(other).unwrap());
     c.free(&[&format!("kill {other}")]);
 }
 
@@ -345,7 +345,7 @@ fn secrets_and_machines_always_ask() {
     ]);
     let read = |path: &str| {
         c.guard
-            .check(&Act::read(&json!({"file_path": path}), &c.repo))
+            .check("call", &Act::read(&json!({"file_path": path}), &c.repo))
     };
     assert_eq!(read("~/.ssh/id_rsa").unwrap().row, Row::Access);
     assert_eq!(read("src/main.rs"), None);
@@ -365,7 +365,7 @@ fn its_own_rights_always_ask() {
         ],
     );
     let edit = json!({"file_path": settings, "new_string": "do", "old_string": "ask"});
-    let danger = c.guard.check(&Act::read(&edit, &c.repo)).unwrap();
+    let danger = c.guard.check("call", &Act::read(&edit, &c.repo)).unwrap();
     assert_eq!((danger.row, &*danger.what), (Row::Rights, settings));
     assert!(set_row(&c.core, Row::Rights, Rule::Do).is_err());
     assert!(set_row(&c.core, Row::Access, Rule::Do).is_err());
@@ -395,6 +395,15 @@ fn a_row_set_to_do_it_and_an_always_answer_stop_the_asks() {
 }
 
 #[test]
+fn a_call_that_the_owner_allowed_does_not_ask_twice() {
+    let c = chat();
+    c.guard.pass("call");
+    c.free(&["git push origin main"]);
+    c.guard.ended("call", true);
+    c.asks(Row::Main, &["git push origin main"]);
+}
+
+#[test]
 fn chats_of_one_mission_share_its_record() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join(FILE);
@@ -409,5 +418,5 @@ fn a_command_given_as_words_is_read_too() {
     let c = chat();
     let act = json!({"command": ["bash", "-lc", "git push origin main"], "cwd": c.repo});
     let act = Act::read(&act, Path::new("/"));
-    assert_eq!(c.guard.check(&act).unwrap().row, Row::Main);
+    assert_eq!(c.guard.check("call", &act).unwrap().row, Row::Main);
 }

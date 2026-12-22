@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::adapters::{self, BLOCK, Cli, Provider, Version};
+use crate::asks::{Act, Guard};
 use crate::backend::{
     self, Account, Answer, Ask, Backend, Caps, Choice, Config, ContextPart, Event, Events, Exit,
     Failure, Kind, Limit, Model, Opened, Part, Past, Piece, Prompt, Question, Reply, Setting,
@@ -151,6 +152,7 @@ fn env(core: &AppState, spec: &Spec) -> Vec<(String, OsString)> {
     if spec.local_git {
         vars.push((crate::git::ALLOW_PROTOCOL.into(), OsString::new()));
     }
+    spec.mark(&mut vars);
     if let Some(tmp) = spec.sandbox.as_ref().and_then(|s| s.tmp.clone()) {
         vars.retain(|(k, _)| k != "CLAUDE_CODE_TMPDIR");
         vars.push(("CLAUDE_CODE_TMPDIR".into(), tmp.into()));
@@ -358,18 +360,11 @@ fn start_in(
         temp,
     )?;
     let live = Live::run(proc, spec, plugin, replay)?;
-    let mut init = json!({"subtype": "initialize"});
-    if spec.kind == Kind::Chat && spec.trusted {
-        init["hooks"] = json!({"ConfigChange": [{"hookCallbackIds": ["config"]}]});
-    }
-    if spec.tools.is_some() {
-        init["sdkMcpServers"] = json!([SERVER]);
-    }
     let wait = || {
         spec.open_deadline
             .map_or(WAIT, |d| d.saturating_duration_since(Instant::now()))
     };
-    let init = match live.0.call(init, wait()) {
+    let init = match live.0.call(asks::initialize(spec), wait()) {
         Ok(Ok(init)) => init,
         // Refused, or answered in something other than frames: it speaks another protocol.
         Ok(Err(e)) => return Err(unsupported(p, catalog.as_ref(), &has, e)),
@@ -708,6 +703,7 @@ struct Client {
     /// Stdout carried a line that is not JSON.
     stray: AtomicBool,
     tools: Option<backend::Tools>,
+    guard: Option<Arc<Guard>>,
     tools_sub: OnceLock<crate::host::Subscription>,
     full: bool,
     replay: bool,
@@ -785,6 +781,7 @@ impl Live {
             ended: Arc::default(),
             stray: AtomicBool::new(false),
             tools: spec.tools.clone(),
+            guard: spec.guard.clone(),
             tools_sub: OnceLock::new(),
             full: may_run_full(spec),
             replay,

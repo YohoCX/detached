@@ -389,6 +389,11 @@ fn present(path: &Path) -> bool {
     path.join(".git").is_file()
 }
 
+/// A named session's `file` beside its manifest.
+pub(crate) fn beside(core: &AppState, ws: &str, id: &str, file: &str) -> Result<PathBuf> {
+    Ok(provision::path(core, ws, id)?.with_file_name(file))
+}
+
 fn segment(id: &str) -> bool {
     !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }

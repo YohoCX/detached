@@ -4,7 +4,8 @@ Recipes for Detached's host tools; how to conduct a mission is in `{ playbook(na
 `detached_act`'s arguments. Replace `<...>` with values from an earlier answer. Repo paths are absolute; take them from the first recipe. `repo` may be omitted in single-repo
 chats for `proc`, `define`, `gate`, `watch`, `council`, `forge` and `work`, and must be given when a session
 has multiple repos. An action your session lacks is refused by name.
-Auto or Full skips eligible action confirmations; Ask, Edits and Plan keep them. Each recipe describes the action-specific confirmation.
+In Auto or Full routine actions run at once; Ask, Edits and Plan confirm them. What is on the owner's
+short list asks in every mode, unless the owner set it to "Do it".
 
 ## Look around
 
@@ -60,8 +61,8 @@ After fixing the code, reply to a thread and mark it resolved:
 {"action": "forge", "args": {"op": "resolve", "repo": "<repo path>", "mr": 1, "thread": "<thread id>"}}
 ```
 Other `forge` ops: `open_mr` (the branch must be pushed first), `comment` (`mr` or `issue`),
-`unresolve`, `approve` and `merge`. All confirm unless Auto or Full, except `approve` and `merge`
-which wait for the owner in every mode. Read a forge issue with `{ repo(path: "<repo path>") { issue(number: 1) { title body state labels comments { author body created } } } }`.
+`unresolve`, `approve` and `merge`. All confirm unless Auto or Full; `approve`, `merge` and a job or
+workflow named as a deploy are on the owner's list. `retry_job` needs the `pipeline` the job is in. Read a forge issue with `{ repo(path: "<repo path>") { issue(number: 1) { title body state labels comments { author body created } } } }`.
 
 ### Fix a failed pipeline from its job log
 Read the current branch's pipelines (or `pipelines(all: true)`) with jobs and failed jobs' ANSI-stripped log tail:
@@ -132,7 +133,8 @@ playbooks named `<plugin-id>:<name>`. Add `repo: "<checkout path>"` for the repo
 {"action": "watch", "args": {"repo": "<repo path>", "process": "dev"}}
 ```
 Only a process whose `agents` is START can be started, stopped or restarted (`op`: `start`,
-`stop`, `restart`). `watch` puts one message in your inbox once it is ready, exits or fails.
+`stop`, `restart`); stopping one that your mission did not start asks the owner. It belongs to
+Detached, so it outlives a restart of your chat: run servers and long builds this way. `watch` puts one message in your inbox once it is ready, exits or fails.
 
 ### Define a process to run
 ```json
@@ -140,8 +142,8 @@ Only a process whose `agents` is START can be started, stopped or restarted (`op
 ```
 Creates or replaces the definition `name`; `folder` (relative to the repo) and `profile` (an env
 profile) are optional. A new one has agents START, so `proc` starts it next, unless the repo shares
-its processes and the owner has to accept it first. The owner confirms a new one unless you are in
-Auto or Full mode; changing one, a `profile` or the name `check` waits for the owner in every mode.
+its processes and the owner has to accept it first. The owner confirms it unless you are in Auto or
+Full mode; a `profile` waits for the owner in every mode, as it gives the process secrets.
 A process its owner set to OFF or READ is refused.
 
 ### Read a process's log
@@ -350,7 +352,7 @@ answers with an error: report your summary and leave finishing to the owner. Do 
   cannot start a Council.
 - Actions by session: a chat has `proc`, `define`, `gate`, `send`, `watch`, `council`, `jira`, `forge`; a named
   session's chat adds `assemble`, `work`, `loop`, `answer`, `resume_loop`, `stop_loop`, `finish_session`; a mission conductor has
-  `track`, `name` and `finish` in place of `work` and `loop`; a worker has no `define`, `council`, `jira` or `forge`; Council participants and untrusted roles never get `forge` or `jira` (reports alone); the worker of a task or a plan step has `proc`, `report_step` and
+  `track`, `name` and `finish` in place of `work` and `loop`; a worker has no `council`, `jira` or `forge`; Council participants and untrusted roles never get `forge` or `jira` (reports alone); the worker of a task or a plan step has `proc`, `report_step` and
   `ask_lead` alone, and no reads.
 - No action but `track` commits, pushes, moves a ref or edits a file: do those with your own tools, within the
   owner's permission mode and your brief.

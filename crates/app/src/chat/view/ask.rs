@@ -6,6 +6,7 @@ mod questions;
 mod review;
 mod shown;
 
+use detached_core::asks::Danger;
 use detached_core::backend::{Question, Tool};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -42,6 +43,7 @@ pub(super) struct Asked<'a> {
     pub(super) answer: Answer,
     pub(super) always: Option<&'a str>,
     pub(super) questions: &'a [Question],
+    danger: Option<&'a Danger>,
 }
 
 impl<'a> Asked<'a> {
@@ -53,12 +55,14 @@ impl<'a> Asked<'a> {
                 answer,
                 always,
                 questions,
+                danger,
             } => Some(Self {
                 id,
                 tool,
                 answer: *answer,
                 always: always.as_deref(),
                 questions,
+                danger: danger.as_ref(),
             }),
             _ => None,
         }
@@ -162,6 +166,7 @@ impl ChatView {
         let card = ask(("chat.ask", i), kind.title(asked.tool, asked.questions))
             .most(most)
             .when(count > 1, |a| a.aside(format!("1 of {count}")))
+            .when_some(asked.danger, |a, d| a.part(danger(i, d)))
             .part(why);
         let card = match kind {
             Kind::Questions => self.questions(card, i, asked, online, cx),
@@ -329,4 +334,14 @@ impl ChatView {
             .children(details)
             .into_any_element()
     }
+}
+
+/// Why it asks in every mode.
+fn danger(i: usize, danger: &Danger) -> impl IntoElement {
+    let why = format!("{}.", danger.why);
+    div()
+        .id(("chat.ask.why", i))
+        .test_support()
+        .aria_label(why.clone())
+        .child(small(why).wraps())
 }

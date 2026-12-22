@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
+use crate::state::AppState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,9 +19,11 @@ pub enum Kind {
     Database,
     Volume,
     Container,
+    /// `pid:start`, so a number the system gives out again is not taken for it.
+    Process,
 }
 
-/// The record's file, beside the mission's manifest.
+/// The file of the record, beside the mission's manifest.
 pub const FILE: &str = "made.json";
 
 pub type Made = BTreeMap<Kind, BTreeSet<String>>;
@@ -37,6 +40,21 @@ impl Record {
         Record {
             file: Some(file),
             ..Record::default()
+        }
+    }
+
+    pub fn of(core: &AppState, workspace: &str, mission: &str) -> Result<Record> {
+        Ok(Record::at(crate::sessions::beside(
+            core, workspace, mission, FILE,
+        )?))
+    }
+
+    /// A worktree at `path` made for the mission with its branch.
+    pub fn checkout(&self, core: &AppState, repo: &Path, branch: &str, path: &str) -> Result<()> {
+        self.add(Kind::Worktree, path)?;
+        match super::git::branch_name(&core.env(), repo, branch) {
+            Some(name) => self.add(Kind::Branch, name),
+            None => Ok(()),
         }
     }
 

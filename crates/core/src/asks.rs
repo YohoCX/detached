@@ -10,6 +10,8 @@ mod shell;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -137,6 +139,11 @@ impl Rules {
         self.row(danger.row) == Rule::Ask
             && !(danger.always.as_ref()).is_some_and(|a| self.always.contains(a))
     }
+}
+
+/// The folder that names `path`'s repository in an `Always`, one for all its worktrees.
+pub fn repository(core: &AppState, path: &Path) -> String {
+    git::repository(&core.env(), path).unwrap_or_else(|| path.to_string_lossy().into())
 }
 
 pub fn set_row(core: &AppState, row: Row, rule: Rule) -> Result<Settings> {

@@ -22,8 +22,8 @@ use super::access::{Worker, access};
 use super::recovery::{RETRY_AFTER, drop_ended_for, drop_from_all};
 use super::transcript::ItemChange;
 use super::{
-    ActiveTurn, Answer, Back, End, HISTORY_UNAVAILABLE, Item, Job, NO_DONE, Session, Sessions,
-    State, history_changed, limits, prompt_rows,
+    ActiveTurn, Back, End, HISTORY_UNAVAILABLE, Item, Job, NO_DONE, Session, Sessions, State,
+    history_changed, limits, prompt_rows,
 };
 use crate::blocking;
 use crate::inbox::{self, Wake};
@@ -183,34 +183,7 @@ impl Session {
                 }
             }
             Event::Update(u) => self.update(u, cx),
-            Event::Ask(ask, reply) => {
-                let backend::Ask {
-                    tool,
-                    key,
-                    always,
-                    questions,
-                    ..
-                } = *ask;
-                let id = backend::random();
-                // A dropped reply answers `cancelled`.
-                let answer = if self.cancelled {
-                    Answer::Gone
-                } else if !self.woken && key.as_ref().is_some_and(|k| self.rules.contains(k)) {
-                    reply.send(backend::Answer::Allow);
-                    Answer::Always
-                } else {
-                    self.replies.insert(id.clone(), (reply, key));
-                    self.raise_ask(&id, &tool, !questions.is_empty(), cx);
-                    Answer::Waiting
-                };
-                self.push_item(Item::Ask {
-                    id,
-                    tool,
-                    answer,
-                    always,
-                    questions,
-                });
-            }
+            Event::Ask(ask, reply) => self.asked(*ask, reply, cx),
             Event::Ended(r, config) => self.turn_ended(r, config, cx),
             Event::Closed => self.close(End::Closed, cx),
             Event::Exited(x) => {

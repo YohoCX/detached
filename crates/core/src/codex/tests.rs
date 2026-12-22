@@ -875,6 +875,38 @@ fn a_command_approval_and_a_question_use_the_server_request_ids() {
 }
 
 #[test]
+fn a_guarded_chat_with_full_rights_still_asks_its_host_about_commands() {
+    let (sb, home, mut spec) = setup();
+    spec.mode = "full".into();
+    let guard = crate::asks::Guard::new(
+        Arc::new(crate::state::AppState::new(
+            sb.state.config_dir.clone(),
+            Default::default(),
+            sb.state.env(),
+            sb.state.tokens.clone(),
+        )),
+        Default::default(),
+        "mission".into(),
+    );
+    spec.guard = Some(Arc::new(guard));
+    let (session, rx, _) = open(&sb, &spec, None);
+    session.prompt(&"run make deploy".into()).unwrap();
+    let (ask, reply) = until(&rx, |e| match e {
+        Event::Ask(ask, reply) => Some((ask, reply)),
+        _ => None,
+    });
+    assert_eq!(ask.tool.input.as_ref().unwrap()["command"], "make deploy");
+    reply.send(Answer::Allow);
+    assert_eq!(turn(&rx).0, "accept");
+    close(session, &rx);
+    let frames = frames(&home);
+    for method in ["thread/start", "turn/start"] {
+        let sent = frames.iter().find(|f| f["method"] == method).unwrap();
+        assert_eq!(sent["params"]["approvalPolicy"], "untrusted");
+    }
+}
+
+#[test]
 fn trusted_codex_loads_only_the_hosts_tools() {
     let (sb, home, mut spec) = setup();
     let (tx, calls) = mpsc::channel();
