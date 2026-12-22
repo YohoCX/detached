@@ -179,7 +179,7 @@ fn text_size_persists_and_shortcuts_work_in_an_input(cx: &mut TestAppContext) {
             })
         });
     }
-    assert_eq!(cx.find("palette.query").unwrap().value(), Some("x"));
+    assert_eq!(text_in(cx, "palette.query").unwrap().value(), Some("x"));
 }
 
 #[gpui_kit::test]
