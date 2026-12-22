@@ -1377,12 +1377,20 @@ fn patterns() {
             }
         }
     }
-    check_baseline(
+    // Apart from the rest, which the ratchet compares with main.
+    let (paths, patterns) = actual
+        .into_iter()
+        .partition(|((m, _), _)| m.starts_with("path_"));
+    let check = |name, found, fix| check_baseline(name, found, |_, _| 0, &HashMap::new(), fix);
+    check(
         "patterns",
-        &actual,
-        |_, _| 0,
-        &HashMap::new(),
+        &patterns,
         "use the shared home or theme token; do not raise the baseline",
+    );
+    check(
+        "paths",
+        &paths,
+        "take it from `kit`; do not raise the baseline",
     );
 }
 

@@ -73,7 +73,7 @@ fn faults(window: &Window) -> Vec<String> {
         }
         // What scrolls is longer than its place.
         let room = match section.name {
-            "Scroll" => place.dilate(px(1_000.)),
+            "Scroll" | "Long lists" => place.dilate(px(1_000.)),
             _ => place,
         };
         let inside = |path: &[ElementId]| path.contains(&id);

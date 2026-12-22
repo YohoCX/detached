@@ -185,7 +185,7 @@ pub(super) const SECTIONS: &[Section] = &[
         ],
     },
     Section {
-        name: "Scroll",
+        name: "Long lists",
         cells: &[
             Cell {
                 state: "Many tabs",
