@@ -14,8 +14,7 @@ pub use gpui_kit::base::input::{
     InputEvent as FieldEvent, InputState as FieldState, TextareaState as AreaState,
 };
 
-use super::button::ring;
-use super::icon_button;
+use super::{icon_button, ring};
 use crate::basis::{Icon, column, small};
 use crate::caret::{GLIDE, around};
 use crate::theme::{Tone, colors};

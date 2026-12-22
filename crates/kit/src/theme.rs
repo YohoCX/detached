@@ -3,8 +3,8 @@
 
 mod palettes;
 
-use gpui_kit::base::Theme as Base;
 use gpui_kit::base::input::CursorBlink;
+use gpui_kit::base::{ScrollbarStyles, ScrollbarTheme, Theme as Base};
 use gpui_kit::{App, Global, Hsla, SharedString, rgb};
 
 use crate::tokens;
@@ -111,6 +111,11 @@ impl Theme {
         let c = self.colors;
         let base = Base::global_mut(cx);
         base.cursor_blink = CursorBlink::steady();
+        let styles = ScrollbarStyles::default()
+            .thumb(|t| t.bg(c.ink.opacity(0.2)))
+            .thumb_hover(|t| t.bg(c.ink.opacity(0.35)))
+            .thumb_active(|t| t.bg(c.ink.opacity(0.35)));
+        base.scrollbar = ScrollbarTheme::new().with_styles(styles);
         base.tokens.typography.sans = self.font.clone();
         base.tokens.typography.mono = self.mono.clone();
         let to = &mut base.tokens.colors;

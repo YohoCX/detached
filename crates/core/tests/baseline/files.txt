@@ -68,5 +68,5 @@ crates/kernel/src/remote/devices.rs src 892
 crates/kernel/src/resource.rs src 843
 crates/kernel/src/workset.rs src 915
 crates/render/src/markdown.rs src 948
-crates/ui/src/lib.rs src 1302
+crates/ui/src/lib.rs src 1301
 crates/ui/src/overlay.rs src 1473

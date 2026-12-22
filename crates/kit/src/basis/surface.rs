@@ -15,7 +15,7 @@ pub fn column() -> Div {
 }
 
 /// What a page or a tool stands on.
-pub fn sheet(cx: &App) -> Div {
+pub fn surface(cx: &App) -> Div {
     column()
         .gap_0()
         .bg(colors(cx).sheet)

@@ -79,6 +79,11 @@ pub mod height {
     pub fn row() -> Pixels {
         grown(32.)
     }
+
+    /// The strip at the top of a window.
+    pub fn bar() -> Pixels {
+        grown(36.)
+    }
 }
 
 pub const ICON: Pixels = px(16.);
@@ -87,5 +92,30 @@ pub const SPINNER: Pixels = px(10.);
 pub const CARET: Pixels = px(2.);
 /// The ring around what has the keyboard.
 pub const RING: Pixels = px(2.);
+pub mod window {
+    use gpui_kit::Pixels;
+
+    use super::grown;
+
+    /// The menu on the left.
+    pub fn rail() -> Pixels {
+        grown(256.)
+    }
+
+    /// Under this the menu goes over the page.
+    pub fn narrow() -> Pixels {
+        grown(900.)
+    }
+}
+
+pub mod sheet {
+    use gpui_kit::{Pixels, px};
+
+    pub const USUAL: Pixels = px(480.);
+    pub const WIDE: Pixels = px(760.);
+}
+
+/// The length of the mark on an edge that is dragged.
+pub const GRIP: Pixels = px(32.);
 /// A tooltip's text wraps past this.
 pub const TIP: Pixels = px(320.);

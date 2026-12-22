@@ -71,13 +71,18 @@ fn faults(window: &Window) -> Vec<String> {
                 faults.push(format!("{id} stands on {other}"));
             }
         }
+        // What scrolls is longer than its place.
+        let room = match section.name {
+            "Scroll" => place.dilate(px(1_000.)),
+            _ => place,
+        };
         let inside = |path: &[ElementId]| path.contains(&id);
         let words: Vec<_> = texts(window)
             .into_iter()
             .filter(|t| inside(t.path()))
             .collect();
         for (n, word) in words.iter().enumerate() {
-            if !within(word.bounds(), place) {
+            if !within(word.bounds(), room) {
                 faults.push(format!("{id}: `{}` leaves its place", word.text()));
             }
             if words[..n]
@@ -88,7 +93,7 @@ fn faults(window: &Window) -> Vec<String> {
             }
         }
         for part in window.elements().iter().filter(|e| inside(e.path())) {
-            if !within(part.bounds(), place) {
+            if !within(part.bounds(), room) {
                 faults.push(format!("{id}: {:?} leaves its place", part.path().last()));
             }
         }

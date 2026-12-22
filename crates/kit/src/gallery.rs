@@ -2,18 +2,19 @@
 
 mod basis;
 mod controls;
+mod frame;
+mod overlays;
 
 use std::borrow::Cow;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext, Bounds, Context, ElementId, Entity,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Render, Result, Size,
-    StatefulInteractiveElement, Styled, Window, WindowAppearance, WindowBounds, WindowOptions, div,
-    point, px,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, Result, Size, Styled, Window,
+    WindowAppearance, WindowBounds, WindowOptions, div, point, px,
 };
 
-use crate::basis::{column, divider, heading, row, sheet, small, title};
+use crate::basis::{column, divider, heading, row, scroll, small, surface, title};
 use crate::controls::button;
 use crate::theme::{Theme, colors, colors_of, names};
 use crate::tokens::space;
@@ -42,7 +43,14 @@ pub struct Section {
 }
 
 pub fn sections() -> impl Iterator<Item = &'static Section> {
-    basis::SECTIONS.iter().chain(controls::SECTIONS)
+    [
+        basis::SECTIONS,
+        controls::SECTIONS,
+        overlays::SECTIONS,
+        frame::SECTIONS,
+    ]
+    .into_iter()
+    .flatten()
 }
 
 #[derive(Clone, Copy)]
@@ -172,25 +180,18 @@ impl Render for Gallery {
             .text_color(c.ink)
             .font_family(font)
             .child(
-                sheet(cx)
+                surface(cx)
                     .size_full()
                     .child(self.bar(cx))
                     .child(divider(cx))
-                    .child(
-                        div()
-                            .id("gallery")
-                            .test_support()
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .child(
-                                column()
-                                    .p(space::XL)
-                                    .gap(space::XL)
-                                    .child(title("Components"))
-                                    .children(all),
-                            ),
-                    ),
+                    .child(scroll(
+                        "gallery",
+                        column()
+                            .p(space::XL)
+                            .gap(space::XL)
+                            .child(title("Components"))
+                            .children(all),
+                    )),
             )
     }
 }

@@ -1,0 +1,219 @@
+//! A window over the page: a name, a body that scrolls, the acts at its foot.
+
+use std::rc::Rc;
+
+use gpui_kit::base::{Dialog, TestSupportExt};
+use gpui_kit::{
+    AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    Pixels, RenderOnce, SharedString, Styled, Window, black, div,
+};
+
+use crate::basis::Icon;
+use crate::basis::{heading, hold, panel, row, scroll};
+use crate::controls::{Button, icon_button};
+use crate::tokens::{sheet as width, space};
+
+type Close = Rc<dyn Fn(&mut Window, &mut App)>;
+
+#[derive(IntoElement)]
+pub struct Sheet {
+    id: ElementId,
+    face: Face,
+    first: Option<FocusHandle>,
+}
+
+/// The sheet without the page under it.
+#[derive(IntoElement)]
+pub(crate) struct Face {
+    name: SharedString,
+    width: Pixels,
+    body: Vec<AnyElement>,
+    acts: Vec<Button>,
+    close: Close,
+}
+
+/// `close` is for Esc, the × and a click beside the sheet. The one who shows it takes it away.
+pub fn sheet(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    close: impl Fn(&mut Window, &mut App) + 'static,
+) -> Sheet {
+    Sheet {
+        id: id.into(),
+        face: Face {
+            name: name.into(),
+            width: width::USUAL,
+            body: Vec::new(),
+            acts: Vec::new(),
+            close: Rc::new(close),
+        },
+        first: None,
+    }
+}
+
+impl Sheet {
+    pub fn wide(mut self) -> Self {
+        self.face.width = width::WIDE;
+        self
+    }
+
+    /// What has the keyboard when the sheet comes up.
+    pub fn first(mut self, focus: &FocusHandle) -> Self {
+        self.first = Some(focus.clone());
+        self
+    }
+
+    /// The main act comes last.
+    pub fn act(mut self, act: Button) -> Self {
+        self.face.acts.push(act);
+        self
+    }
+
+    pub(crate) fn face(self) -> Face {
+        self.face
+    }
+}
+
+impl ParentElement for Sheet {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.face.body.extend(elements);
+    }
+}
+
+impl RenderOnce for Sheet {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = hold(self.id.clone(), self.first, window, cx);
+        let close = self.face.close.clone();
+        Dialog::new(cx)
+            .focus_handle(focus)
+            .backdrop(div().size_full().bg(black().opacity(0.4)))
+            .on_ok(|_, _, _| false)
+            .request_close(move |_, window, cx| close(window, cx))
+            .popup(
+                div()
+                    .id(self.id)
+                    .test_support()
+                    .flex()
+                    .flex_col()
+                    .max_w_full()
+                    .max_h_full()
+                    .p(space::XL)
+                    .child(self.face),
+            )
+    }
+}
+
+impl RenderOnce for Face {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let close = self.close;
+        let head = row()
+            .flex_none()
+            .p(space::MD)
+            .pl(space::LG)
+            .child(div().flex_1().min_w_0().child(heading(self.name)))
+            .child(
+                icon_button("close", Icon::Close, "Close")
+                    .on_click(move |_, window, cx| close(window, cx)),
+            );
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(space::MD)
+            .px(space::LG)
+            .pb(space::LG)
+            .children(self.body);
+        let foot = (!self.acts.is_empty()).then(|| {
+            row()
+                .flex_none()
+                .justify_end()
+                .p(space::MD)
+                .children(self.acts)
+        });
+        panel(cx)
+            .occlude()
+            .w(self.width)
+            .max_w_full()
+            .min_h_0()
+            .child(head)
+            .child(scroll("body", body))
+            .children(foot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{MouseButton, TestAppContext, VisualTestContext, point, px};
+
+    use super::*;
+    use crate::controls::button;
+    use crate::stage::stage;
+
+    /// A button that opens a sheet with two acts.
+    fn opened(cx: &mut TestAppContext) -> (VisualTestContext, Rc<Cell<bool>>) {
+        let open = Rc::new(Cell::new(false));
+        let shown = open.clone();
+        let mut cx = stage(cx, move |_, _| {
+            let (show, hide) = (shown.clone(), shown.clone());
+            div()
+                .child(button("open", "Open").on_click(move |_, window, _| {
+                    show.set(true);
+                    window.refresh();
+                }))
+                .children(shown.get().then(|| {
+                    sheet("sheet", "Finish", move |window, _| {
+                        hide.set(false);
+                        window.refresh();
+                    })
+                    .act(button("no", "Cancel"))
+                    .act(button("yes", "Finish").main())
+                }))
+        });
+        cx.update(|w, cx| {
+            w.click("open", cx);
+            w.render_frame(cx);
+        });
+        assert!(open.get());
+        (cx, open)
+    }
+
+    #[gpui_kit::test]
+    fn escape_closes_it_and_the_keyboard_goes_back(cx: &mut TestAppContext) {
+        let (mut cx, open) = opened(cx);
+        cx.update(|w, cx| {
+            assert_ne!(w.find("open").focused(), Some(true));
+            w.press("escape", cx);
+            w.render_frame(cx);
+        });
+        cx.run_until_parked();
+        assert!(!open.get());
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find("open").focused(), Some(true));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_keyboard_stays_in_it(cx: &mut TestAppContext) {
+        let (mut cx, open) = opened(cx);
+        cx.update(|w, cx| {
+            for _ in 0..5 {
+                w.press("tab", cx);
+                assert_ne!(w.find("open").focused(), Some(true));
+            }
+        });
+        assert!(open.get());
+    }
+
+    #[gpui_kit::test]
+    fn a_click_beside_it_closes_it_and_one_inside_does_not(cx: &mut TestAppContext) {
+        let (mut cx, open) = opened(cx);
+        let inside = cx.update(|w, _| w.find("body").bounds().center());
+        cx.simulate_click(inside, Default::default());
+        assert!(open.get());
+        cx.simulate_mouse_down(point(px(4.), px(4.)), MouseButton::Left, Default::default());
+        assert!(!open.get());
+    }
+}
