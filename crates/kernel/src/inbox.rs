@@ -2,6 +2,7 @@
 //! group's Stop, and `watch`. A message is data the receiver reads with `detached_read`; the wake
 //! prompt carries none of it.
 
+mod moved;
 mod prune;
 mod store;
 
@@ -31,6 +32,7 @@ use crate::session::plan_loop::{self, StepView};
 use crate::session::{self, Session, State};
 use crate::workspace::Workspace;
 
+pub(crate) use moved::{awaited, rename};
 use store::{Arrival, GlobalMessages, save_in_background, write, write_checked, write_debounced};
 pub(crate) use store::{init, ready};
 

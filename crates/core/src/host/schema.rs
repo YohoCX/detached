@@ -10,7 +10,7 @@ const SESSION_ACTIONS: &str = " `answer` allows, once, or refuses what a worker 
      `finish_session` removes this session's managed worktrees through Detached and \
      archives the session; never remove managed worktrees with git or shell commands. It \
      refuses if any worktree has uncommitted, untracked or ignored files unless `force: true` \
-     is passed. The user confirms these unless this chat is in Auto or Full mode; \
+     is passed. Auto or Full skips eligible action confirmations; \
      `finish_session` with `force: true` and resuming after a trust checkpoint always wait \
      for the user.";
 

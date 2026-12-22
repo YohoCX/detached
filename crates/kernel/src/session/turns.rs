@@ -15,8 +15,8 @@ use super::access::access;
 use super::events::name;
 use super::wakes::log_wake;
 use super::{
-    ActiveTurn, End, Item, PreparedTurn, PromptState, SendMode, Session, Sessions, State, Steering,
-    Submission, plan, prompt_rows,
+    ActiveTurn, End, Item, PreparedTurn, PromptState, SendMode, Session, State, Steering,
+    Submission, fresh, plan, prompt_rows,
 };
 use crate::blocking;
 use crate::inbox;
@@ -51,6 +51,9 @@ impl Session {
         if self.open.is_none() || self.state != State::Idle {
             let _ = self.return_prompt(submission);
             return cx.notify();
+        }
+        if !submission.prompt.text.starts_with('/') && self.start_fresh(cx) {
+            return self.queue.push_front(submission);
         }
         if let Some(id) = &self.id {
             inbox::user_turn(cx, id);
@@ -217,6 +220,7 @@ impl Session {
         let (accept, room) = (self.accept(), self.room());
         let ws = self.workspace.workspace.clone();
         let command = prompt.prompt.text.starts_with('/');
+        let last = self.opening();
         let ready = blocking::run(cx, move || {
             let moved = match access(&core, &spec, accept.as_deref(), room.as_ref()) {
                 Ok(found) => found != was,
@@ -238,7 +242,11 @@ impl Session {
                     .filter(|r| !knowledge::is_read_only_in(&settings, &ws, Path::new(r), None))
                     .filter_map(snap)
                     .collect();
-                let news = plan::news(&core, room.filter(|_| !command));
+                let room = room.filter(|_| !command);
+                let mut news = plan::news(&core, room.as_ref());
+                if let Some(last) = last.filter(|_| !command) {
+                    news.push_str(&fresh::opening(&core, room.as_ref(), &last));
+                }
                 PreparedTurn { trees, news }
             })
         });
@@ -332,6 +340,9 @@ impl Session {
         }
         match sent {
             Ok(()) => {
+                if !submission.prompt.text.starts_with('/') {
+                    self.renewal.fresh = None;
+                }
                 if let Some(id) = submission.receipt {
                     self.prompt_states.insert(id, PromptState::Sent);
                 }

@@ -42,6 +42,7 @@ pub use chat_history::{
 };
 pub(crate) use chat_history::{chat_folders, history, listed, read_transcript, wait_closed};
 mod events;
+mod fresh;
 use events::{record, wake};
 pub mod limits;
 mod mission;

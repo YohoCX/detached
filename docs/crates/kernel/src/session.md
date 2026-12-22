@@ -15,7 +15,7 @@ sessions, see [chat](../../app/src/chat.md)), Council, `work` and `plan_loop` wo
 wakes, and `remote`, which mirrors sessions to clients. Callees: `core::backend` through
 `backend_for`, `core::trust`, `core::api` snapshots, `core::host` tools, `core::chat_index`,
 `core::run_record` ([turn records](../../core/src/run_record.md)). Siblings:
-[work](session/work.md), [plan_loop](session/plan_loop.md), [resources](session/resources.md),
+[work](session/work.md), [plan](session/plan.md), [plan_loop](session/plan_loop.md), [resources](session/resources.md),
 [limits](../../core/src/limits.md). `probe` fills the pickers' cache before any chat starts;
 `transcript` sends `items` to mirrors as deltas.
 

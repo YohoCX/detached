@@ -113,10 +113,10 @@ fn work_is_advertised_to_session_chats_and_requires_a_checkout_and_brief() {
             _ => Err("Expected work".into()),
         })
     };
-    for (role, work) in [
-        (Role::Chat, false),
-        (Role::Session, true),
-        (Role::Mission, true),
+    for (role, session, work) in [
+        (Role::Chat, false, false),
+        (Role::Session, true, true),
+        (Role::Mission, true, false),
     ] {
         let listed = server(role)(json!({"id": 1, "method": "tools/list"}));
         let tool = &listed["result"]["tools"][1];
@@ -124,9 +124,9 @@ fn work_is_advertised_to_session_chats_and_requires_a_checkout_and_brief() {
             .as_array()
             .unwrap();
         assert_eq!(actions.contains(&json!("work")), work);
-        assert_eq!(actions.contains(&json!("answer")), work);
-        assert_eq!(actions.contains(&json!("resume_loop")), work);
-        assert_eq!(actions.contains(&json!("stop_loop")), work);
+        assert_eq!(actions.contains(&json!("answer")), session);
+        assert_eq!(actions.contains(&json!("resume_loop")), session);
+        assert_eq!(actions.contains(&json!("stop_loop")), session);
         let description = tool["description"].as_str().unwrap();
         assert_eq!(
             description.contains("mission conductor"),

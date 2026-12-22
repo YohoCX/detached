@@ -287,7 +287,7 @@ impl Chat {
         if self.redirect_gone(cx) {
             return;
         }
-        if let Some(id) = self.current().map(|s| s.read(cx).id.clone()) {
+        if let Some(id) = self.current().map(|s| s.read(cx).resumes()) {
             self.open(id, cx);
         }
     }

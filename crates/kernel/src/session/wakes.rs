@@ -90,6 +90,10 @@ impl Session {
             log_wake(Some(id), why, "dropped", "nothing unread");
             return self.unwake();
         }
+        if self.start_fresh(cx) {
+            self.wake_due = Some(why);
+            return;
+        }
         let mode = self.wake_mode();
         if !inbox::spend(cx, id, why, mode) {
             log_wake(Some(id), why, "dropped", "wake budget held");

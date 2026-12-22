@@ -347,7 +347,7 @@ pub(super) fn boot_fake(cx: &mut TestAppContext, fake: Fake) -> Fixture {
 }
 
 /// Items as lines: a prompt, a text, a tool call by its kind, title and status, a note.
-fn lines(items: &[Item]) -> Vec<String> {
+pub(super) fn lines(items: &[Item]) -> Vec<String> {
     let line = |i: &Item| match i {
         Item::User(t) => format!("> {t}"),
         Item::Text(t) | Item::Note(t) | Item::Error(t) => t.clone(),

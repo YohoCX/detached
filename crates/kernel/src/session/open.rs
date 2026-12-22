@@ -685,6 +685,9 @@ impl Session {
     /// Started: idle, its history before it, the settings picked meanwhile applied and a queued
     /// prompt sent.
     pub(super) fn ready(&mut self, cx: &mut Context<Self>) {
+        if self.moves_in(cx) {
+            return;
+        }
         (self.state, self.history) = (State::Idle, self.items.len());
         if self.workspace.is_local() && self.who.council.is_none() {
             crate::hooks::session_started(

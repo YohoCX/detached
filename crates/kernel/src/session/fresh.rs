@@ -1,0 +1,109 @@
+//! A new conversation under the same chat, once the old one's context is nearly full. It goes on
+//! from the mission's memory and the last messages.
+
+use detached_core::sessions::tasks::memory;
+use detached_core::state::AppState;
+use gpui::Context;
+use serde::{Deserialize, Serialize};
+
+use super::access::Room;
+use super::{Item, Session, State, plan};
+use crate::inbox;
+use crate::settings::Settings;
+
+/// The share of the context, in percent, that a new conversation starts at.
+const FULL: u64 = 80;
+/// How many messages, and how much of each, go along.
+const MESSAGES: usize = 6;
+const LONGEST: usize = 2000;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(super) struct Fresh {
+    /// The conversation it goes on from, until its messages are moved.
+    from: Option<String>,
+    /// The last messages, until the first prompt took them.
+    last: String,
+}
+
+impl Session {
+    /// Ends the conversation before its next turn, for a new one to take the turn.
+    pub(super) fn start_fresh(&mut self, cx: &mut Context<Self>) -> bool {
+        let full = (self.usage).is_some_and(|(used, size)| used * 100 >= size * FULL);
+        let on = full
+            && self.renewal.fresh.is_none()
+            && self.who.can.contains(&"track")
+            && self.can_swap()
+            && Settings::get(cx).block(memory::FRESH_START) == Some(true);
+        let Some(id) = (self.id.clone()).filter(|id| on && !inbox::awaited(cx, id)) else {
+            return false;
+        };
+        self.renewal.fresh = Some(Fresh {
+            from: Some(id),
+            last: last(&self.items),
+        });
+        self.swap(cx);
+        true
+    }
+
+    /// The conversation a new process goes on with.
+    pub(crate) fn resumes(&self) -> Option<String> {
+        let left = self.renewal.fresh.as_ref().and_then(|f| f.from.as_ref());
+        self.id.clone().filter(|id| Some(id) != left)
+    }
+
+    /// Takes the messages and the tasks of the conversation before it, then is ready.
+    pub(super) fn moves_in(&mut self, cx: &mut Context<Self>) -> bool {
+        let from = self.renewal.fresh.as_mut().and_then(|f| f.from.take());
+        let (Some(old), Some(new)) = (from, self.id.clone()) else {
+            return false;
+        };
+        let messages = inbox::rename(cx, old.clone(), new.clone());
+        let tasks = plan::lead_moved(cx, self.who.workset.clone(), old, new);
+        self.task(cx, async move |this, cx| {
+            let moved = (messages.await).and(tasks.await);
+            this.update(cx, |s, cx| {
+                if let Err(e) = moved {
+                    s.fail(format!(
+                        "The new conversation lacks messages of the old. {e}"
+                    ));
+                }
+                if s.state == State::Starting {
+                    s.ready(cx);
+                }
+            })
+            .ok();
+        });
+        true
+    }
+
+    /// The last messages of the conversation before it, which its first prompt takes along.
+    pub(super) fn opening(&self) -> Option<String> {
+        self.renewal.fresh.as_ref().map(|f| f.last.clone())
+    }
+}
+
+pub(super) fn opening(core: &AppState, room: Option<&Room>, last: &str) -> String {
+    let memory = room.and_then(|r| memory::read(core, &r.owner.0, &r.owner.1).ok());
+    format!(
+        "\n\nThis conversation goes on from an earlier one, whose context was full. What the \
+         mission remembers:\n\n{}\n## The last messages\n\n{last}",
+        memory.unwrap_or_default()
+    )
+}
+
+fn last(items: &[Item]) -> String {
+    let said = items.iter().rev().filter_map(|i| match i {
+        Item::User(t) => Some(("Owner", t)),
+        Item::Text(t) if !t.trim().is_empty() => Some(("You", t)),
+        _ => None,
+    });
+    let mut said: Vec<_> = said
+        .take(MESSAGES)
+        .map(|(who, text)| {
+            let cut: String = text.trim().chars().take(LONGEST).collect();
+            format!("{who}: {cut}")
+        })
+        .collect();
+    said.reverse();
+    said.join("\n\n")
+}
