@@ -11,18 +11,16 @@ use crate::state::AppState;
 use crate::types::CreateMr;
 use crate::{api, forge};
 
-pub(super) fn publish(
+/// Sends `sha` to `branch` of `remote`, only forward.
+fn send(
     core: &AppState,
-    path: &str,
-    commit: &Commit,
-    target: &str,
-    title: &str,
+    checkout: &Path,
+    sha: &str,
+    remote: &str,
+    branch: &str,
     job: &Job<'_>,
-) -> Result<Outcome> {
+) -> Result<()> {
     let env = core.env();
-    let checkout = Path::new(path);
-    let (remote, branch, track) = forge::push_source(core, checkout, &commit.branch, target)?;
-    let remote = git::arg(&remote)?;
     let urls = out(
         &env,
         checkout,
@@ -34,7 +32,7 @@ pub(super) fn publish(
             "The source remote must have one push URL.".into(),
         ));
     }
-    let hook = if remotes::lfs_in_play(&env, checkout, &commit.sha)? {
+    let hook = if remotes::lfs_in_play(&env, checkout, sha)? {
         if !crate::council::marks::checkout(core, checkout)?.trusted {
             return Err(Error::Other(
                 "Trust this checkout before running its Git LFS push hook.".into(),
@@ -44,8 +42,7 @@ pub(super) fn publish(
     } else {
         "--no-verify"
     };
-    let tracking = format!("refs/remotes/{remote}/{branch}");
-    let dest = format!("{}:refs/heads/{branch}", commit.sha);
+    let dest = format!("{sha}:refs/heads/{branch}");
     worktree::cancelled(job.cancel)?;
     remotes::network(
         core,
@@ -63,6 +60,37 @@ pub(super) fn publish(
         job.cancel,
         job.progress,
     )?;
+    Ok(())
+}
+
+/// Sends the local `target` of `repo` to the branch it follows.
+pub(super) fn push(core: &AppState, repo: &Path, target: &str, job: &Job<'_>) -> Result<Outcome> {
+    let env = core.env();
+    let local = format!("refs/heads/{target}");
+    let format = "--format=%(upstream:remotename)%00%(upstream:remoteref)";
+    let upstream = out(&env, repo, &["for-each-ref", format, &local], Kind::Read)?;
+    let (remote, branch) = (upstream.trim().split_once('\0'))
+        .and_then(|(remote, branch)| Some((remote, branch.strip_prefix("refs/heads/")?)))
+        .ok_or_else(|| Error::Other(format!("{target} follows no branch on a server.")))?;
+    let sha = worktree::sha(&env, repo, &local)?;
+    send(core, repo, &sha, git::arg(remote)?, branch, job)?;
+    Ok(Outcome::Pushed)
+}
+
+pub(super) fn publish(
+    core: &AppState,
+    path: &str,
+    commit: &Commit,
+    new: &CreateMr,
+    job: &Job<'_>,
+) -> Result<Outcome> {
+    let env = core.env();
+    let checkout = Path::new(path);
+    let target = new.target_branch.as_str();
+    let (remote, branch, track) = forge::push_source(core, checkout, &commit.branch, target)?;
+    let remote = git::arg(&remote)?;
+    send(core, checkout, &commit.sha, remote, &branch, job)?;
+    let tracking = format!("refs/remotes/{remote}/{branch}");
     let mr = || {
         worktree::cancelled(job.cancel)?;
         if track {
@@ -91,16 +119,7 @@ pub(super) fn publish(
             };
         }
         worktree::cancelled(job.cancel)?;
-        api::create_mr(
-            core,
-            path,
-            &CreateMr {
-                title: title.into(),
-                description: String::new(),
-                target_branch: target.into(),
-                draft: false,
-            },
-        )
+        api::create_mr(core, path, new)
     };
     Ok(Outcome::Published(
         mr().map(Box::new).map_err(|e| e.to_string()),

@@ -9,7 +9,7 @@ use crate::git::runner::{Kind, Opts, out, run};
 use crate::git::{self, diff, status, worktree};
 use crate::processes::gate;
 use crate::state::{AppState, Cancel};
-use crate::types::{MergeRequest, RepoStatus};
+use crate::types::{CreateMr, MergeRequest, RepoStatus};
 
 pub mod draft;
 mod publish;
@@ -309,7 +309,15 @@ pub enum Action {
     Check,
     Merge,
     Rebase,
-    Publish { title: String },
+    Publish {
+        title: String,
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        draft: bool,
+    },
+    /// The local target branch, which holds the work, goes to its server.
+    Push,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -318,6 +326,7 @@ pub enum Outcome {
     Merged,
     Rebased { sha: String },
     Published(std::result::Result<Box<MergeRequest>, String>),
+    Pushed,
     Failed(String),
 }
 
@@ -390,13 +399,22 @@ fn apply_row(
                 drop(sessions);
                 accept(core, member, expected, action, merge, &job)
             }
-            Action::Publish { title } if row.can_publish() => {
+            Action::Publish { title, text, draft } if row.can_publish() => {
                 drop(sessions);
-                let target = current
-                    .target
-                    .as_deref()
-                    .ok_or_else(|| Error::Other("No MR target.".into()))?;
-                publish::publish(core, &member.path, &current.commit, target, title, &job)
+                let mr = CreateMr {
+                    title: title.clone(),
+                    description: text.clone(),
+                    target_branch: (current.target)
+                        .ok_or_else(|| Error::Other("No MR target.".into()))?,
+                    draft: *draft,
+                };
+                publish::publish(core, &member.path, &current.commit, &mr, &job)
+            }
+            Action::Push if row.merge == Ok(Merge::AlreadyMerged) => {
+                drop(sessions);
+                let target = (current.target.as_deref())
+                    .ok_or_else(|| Error::Other("No target branch.".into()))?;
+                publish::push(core, Path::new(&member.repo), target, &job)
             }
             _ => Err(Error::Other(row.gate.err().unwrap_or_else(|| {
                 "The gate or checkout readiness changed. Review this repository again.".into()
@@ -687,6 +705,19 @@ mod tests {
         assert_eq!(sb.git(&repo, &["rev-parse", "HEAD"]), second);
         assert_eq!(sb.git(&sb.path("origin.git"), &["rev-parse", "main"]), base);
         assert_eq!(review(&sb.state, &set)[0].merge, Ok(Merge::AlreadyMerged));
+    }
+
+    #[test]
+    fn work_in_the_local_target_goes_to_its_server() {
+        let (sb, ws, set, _, tree) = fixture();
+        let sha = sb.commit(&tree, "first", "one", "first");
+        let selected = review(&sb.state, &set)[0].selection().unwrap();
+        let push = |row: &Selection| perform(&sb, &ws, &set.id, row, Action::Push);
+        assert!(matches!(push(&selected), Outcome::Failed(_)));
+        perform(&sb, &ws, &set.id, &selected, Action::Merge);
+        let selected = review(&sb.state, &set)[0].selection().unwrap();
+        assert_eq!(push(&selected), Outcome::Pushed);
+        assert_eq!(sb.git(&sb.path("origin.git"), &["rev-parse", "main"]), sha);
     }
 
     #[test]
