@@ -21,7 +21,7 @@ use super::{
     Shell, ShellView, Side, data, mission_beside, popups, rails, remote_state, right_rail_allowed,
 };
 use crate::actions;
-use crate::{chat, dock, keymap, sessions};
+use crate::{chat, dock, keymap, pages, sessions};
 use ui::key_hints;
 use ui::theme::rail;
 use ui::{self, space, text, theme};
@@ -43,6 +43,18 @@ fn session_summary(s: &session::Session) -> (bool, bool, bool, bool) {
 }
 
 impl Shell {
+    fn follow_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match (pages::current(window, cx).id.as_ref(), self.view) {
+            (pages::TODAY, v) if v != ShellView::Overview => {
+                self.set_view(ShellView::Overview, window, cx);
+            }
+            (pages::MISSION, ShellView::Overview) => {
+                self.set_view(ShellView::Session, window, cx);
+            }
+            _ => {}
+        }
+    }
+
     fn sync_watchers(&mut self, right_open: bool, cx: &mut Context<Self>) {
         let scope = Workspace::get(cx).scope().clone();
         let places = chat::history_places(scope.id(), cx);
@@ -487,6 +499,7 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_page(window, cx);
         let creating = sessions::provision::page(cx).is_some();
         let columns = self.columns(window, cx, dock::minimum_width(cx));
         let [_, files, right_col] = columns;

@@ -25,21 +25,25 @@ use kernel::resource::Interest;
 use kernel::workspace::Workspace;
 
 use crate::actions::{self, Group, Registration};
-use crate::dock::{self, AppSpec, DocKind};
+use crate::dock::{self, DocKind};
 use crate::files::{DiffOptions, DiffView, Side};
+use crate::panel::{self, Shelf, ToolSpec};
 use ui::key_hints::HintClick;
 use ui::screen::{Row, Screen};
 use ui::theme::{GAP, mono, space, text};
 use ui::{self, Signal, theme};
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
-    dock::register_app(
+    panel::register_tool(
         cx,
-        AppSpec {
+        ToolSpec {
             name: "council",
             id: "tab.council",
             title: "Council",
+            icon: kit::basis::Icon::Conductor,
+            shelf: Shelf::Add(40),
             action: Some("panel.council"),
+            badge: None,
             view: |_, cx| cx.new(List::new).into(),
             shown: None,
             repo: Some(|v, cx| v.clone().downcast::<List>().ok()?.read(cx).repo.clone()),

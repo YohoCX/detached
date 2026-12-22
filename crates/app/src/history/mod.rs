@@ -18,21 +18,25 @@ use gpui_kit::{
 };
 
 use crate::actions::{self, Group, Registration};
-use crate::dock::{self, AppSpec, DocKind};
+use crate::dock::{self, DocKind};
+use crate::panel::{self, Shelf, ToolSpec};
 use kernel::{doc::Doc, workspace::Workspace};
 use ui::space;
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
-    let log = AppSpec {
+    let log = ToolSpec {
         name: "log",
         id: "bottom.Log",
         title: "Log",
+        icon: kit::basis::Icon::Branch,
+        shelf: Shelf::Add(60),
         action: Some("panel.log"),
+        badge: None,
         view: |w, cx| cx.new(|cx| Log::new(w, cx)).into(),
         shown: None,
         repo: Some(|v, cx| v.clone().downcast::<Log>().ok()?.read(cx).picked_repo()),
     };
-    dock::register_app(cx, log);
+    panel::register_tool(cx, log);
     dock::register_doc(cx, "log", LogDoc);
     vec![
         log::register(cx),

@@ -23,7 +23,8 @@ use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 
 use crate::actions::{self, Group, Registration};
-use crate::dock::{self, AppSpec, DocKind};
+use crate::dock::{self, DocKind};
+use crate::panel::{self, Shelf, ToolSpec};
 use kernel::doc::Doc;
 use ui::key_hints::HintClick;
 use ui::page::{Opt, Pick, button, labeled, muted, primary, row, select};
@@ -35,25 +36,22 @@ mod log;
 pub(crate) use api::*;
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
-    dock::register_app(
-        cx,
-        AppSpec {
-            name: "processes",
-            id: "bottom.Processes",
-            title: "Processes",
-            action: Some("panel.processes"),
-            view: |w, cx| cx.new(|cx| Processes::new(w, None, cx)).into(),
-            shown: None,
-            repo: Some(|v, cx| {
-                v.clone()
-                    .downcast::<Processes>()
-                    .ok()?
-                    .read(cx)
-                    .repo
-                    .clone()
-            }),
-        },
-    );
+    let processes = ToolSpec {
+        name: "processes",
+        id: "bottom.Processes",
+        title: "Processes",
+        icon: kit::basis::Icon::Terminal,
+        shelf: Shelf::Add(50),
+        action: Some("panel.processes"),
+        badge: None,
+        view: |w, cx| cx.new(|cx| Processes::new(w, None, cx)).into(),
+        shown: None,
+        repo: Some(|v, cx| {
+            let view = v.clone().downcast::<Processes>().ok()?;
+            view.read(cx).repo.clone()
+        }),
+    };
+    panel::register_tool(cx, processes);
     dock::register_doc(cx, "process", ProcessDoc);
     vec![actions::register(
         cx,

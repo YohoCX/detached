@@ -35,6 +35,7 @@ use gpui_kit::{
 };
 
 use crate::actions::{self, Group, Registration};
+use crate::panel::{self, ToolSpec};
 use kernel::doc::Doc;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
@@ -43,49 +44,11 @@ use ui::{self, space, theme};
 
 const VERSION: usize = 2;
 
-/// An app in the dock, as its feature registers it.
-#[derive(Clone, Copy)]
-pub struct AppSpec {
-    /// What a saved layout knows it by.
-    pub name: &'static str,
-    /// The tab's element id.
-    pub id: &'static str,
-    pub title: &'static str,
-    pub action: Option<&'static str>,
-    pub view: fn(&mut Window, &mut App) -> AnyView,
-    /// What it does each time its tab comes on screen.
-    pub shown: Option<fn(&mut Window, &mut App)>,
-    /// The single repo the mounted app view targets, if it has its own repo picker.
-    pub repo: Option<fn(&AnyView, &App) -> Option<String>>,
-}
-
-#[derive(Default)]
-struct Apps {
-    apps: Vec<AppSpec>,
-    toggles: Vec<Registration>,
-}
-
-impl Global for Apps {}
-
-/// Adds an app and registers its action; its feature calls this before the window opens.
-pub fn register_app(cx: &mut App, app: AppSpec) {
-    if let Some(id) = app.action {
-        let title = actions::find(id).map_or(app.title, |a| a.title);
-        let show = move |window: &mut Window, cx: &mut App| open(app.name, window, cx);
-        let reg = actions::register(cx, id, title, Group::View, show);
-        cx.default_global::<Apps>().toggles.push(reg);
-    }
-    cx.default_global::<Apps>().apps.push(app);
-}
-
-/// Every app, in the order registered.
-pub fn apps(cx: &App) -> Vec<AppSpec> {
-    cx.try_global::<Apps>().map_or(vec![], |a| a.apps.clone())
-}
-
 /// Pane and tab actions, and categories for the archive.
 pub fn register(cx: &mut App) -> Vec<Registration> {
     register_doc(cx, "tool", ToolDocs);
+    let doc = |doc, w: &mut Window, cx: &mut App| open_doc(doc, true, w, cx);
+    panel::set_opener(cx, panel::Opener { tool: open, doc });
     let mut all = tabs::register(cx);
     all.extend(panes::register(cx).into_iter().chain([skin::register(cx)]));
     cx.on_window_closed(|cx, id| {
@@ -135,13 +98,13 @@ pub(crate) fn forget_workspace_in(id: &kernel::calls::ScopeId, window: &mut Wind
 }
 
 struct Tab {
-    app: AppSpec,
+    app: ToolSpec,
     /// Built when first on screen: a hidden view would load and fetch for nobody.
     view: Option<AnyView>,
 }
 
 impl Tab {
-    pub fn new(app: AppSpec, cx: &mut App) -> Entity<Tab> {
+    pub fn new(app: ToolSpec, cx: &mut App) -> Entity<Tab> {
         cx.new(|_| Tab { app, view: None })
     }
 
@@ -157,11 +120,11 @@ impl Tab {
 
 struct ToolDocs;
 
-fn tool(doc: &Doc, cx: &App) -> Option<AppSpec> {
+fn tool(doc: &Doc, cx: &App) -> Option<ToolSpec> {
     let Doc::Tool { name, .. } = doc else {
         return None;
     };
-    apps(cx).into_iter().find(|a| a.name == name)
+    panel::tools(cx).into_iter().find(|a| a.name == name)
 }
 
 impl DocKind for ToolDocs {
@@ -230,7 +193,7 @@ impl DocKind for ToolDocs {
 
 struct ToolStub {
     name: SharedString,
-    app: Option<AppSpec>,
+    app: Option<ToolSpec>,
     owner: Option<WeakEntity<DocTab>>,
 }
 
@@ -660,7 +623,7 @@ pub fn is_shown(name: &str, cx: &App) -> bool {
 }
 
 fn tool_doc(name: &str, cx: &App) -> Option<Doc> {
-    apps(cx)
+    panel::tools(cx)
         .into_iter()
         .find(|a| a.name == name)
         .map(|tool| Doc::Tool {

@@ -18,7 +18,8 @@ use kernel::chat::{self as model, Chats};
 use kernel::doc::Doc;
 
 use crate::actions::{self, Registration};
-use crate::dock::{self, AppSpec};
+use crate::dock;
+use crate::panel::{self, Shelf, ToolSpec};
 
 fn chat_new_tab_items(menu: ui::DrawnMenu, target: dock::PaneTarget, cx: &App) -> ui::DrawnMenu {
     let w = kernel::workspace::Workspace::get(cx);
@@ -67,16 +68,19 @@ fn worktree_chat_tab_item(
 
 fn register_dock(cx: &mut App) {
     // Saved layouts still resolve the Chats tool by name.
-    let chats = AppSpec {
+    let chats = ToolSpec {
         name: "chats",
         id: "tab.chats",
         title: "Chats",
+        icon: kit::basis::Icon::Chat,
+        shelf: Shelf::Hidden,
         action: None,
+        badge: None,
         view: |w, cx| cx.new(|cx| list::ChatList::new(w, cx)).into(),
         shown: None,
         repo: None,
     };
-    dock::register_app(cx, chats);
+    panel::register_tool(cx, chats);
     dock::register_doc(cx, "chat", tabs::ChatDocs);
     dock::register_live_work(cx, "chat", live);
     dock::register_chat_visibility(cx, visibility);

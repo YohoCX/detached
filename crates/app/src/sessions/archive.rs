@@ -89,7 +89,7 @@ pub(super) fn open_session(id: &str, window: &mut Window, cx: &mut App) {
     }
 }
 
-struct Archive {
+pub(super) struct Archive {
     scope: Scope,
     folders: Vec<String>,
     past: Vec<(&'static str, Interest<ArchiveHistory>)>,
@@ -135,7 +135,7 @@ impl BulkKind {
 }
 
 impl Archive {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let days = cx.new(|cx| InputState::new(window, cx).placeholder("days"));
         days.update(cx, |input, cx| input.set_value("30", window, cx));
         let filter = cx.new(|cx| {

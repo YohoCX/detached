@@ -71,7 +71,7 @@ impl Palette {
                 ]
             }
             Some(Mode::Action) => {
-                let mut apps: Vec<Item> = dock::apps(cx)
+                let mut apps: Vec<Item> = crate::panel::tools(cx)
                     .into_iter()
                     .map(|app| Item::DockApp {
                         title: app.title,

@@ -1,0 +1,98 @@
+//! The panel beside a mission's chat: the tools a feature gives it and the documents opened in it.
+
+use gpui_kit::{AnyView, App, AppContext, Empty, Global, Window};
+use kernel::doc::Doc;
+use kit::basis::Icon;
+
+use crate::actions::{self, Group, Registration};
+use crate::pages::Badge;
+
+/// Where a tool stands; a lower number comes first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Shelf {
+    /// In every mission's panel from the start.
+    Pinned(i32),
+    /// Behind `+`.
+    Add(i32),
+    /// Opened by an action or a link only.
+    Hidden,
+}
+
+#[derive(Clone, Copy)]
+pub struct ToolSpec {
+    /// What a saved panel knows it by.
+    pub name: &'static str,
+    /// The tab's element id.
+    pub id: &'static str,
+    pub title: &'static str,
+    pub icon: Icon,
+    pub shelf: Shelf,
+    /// The action that opens it.
+    pub action: Option<&'static str>,
+    /// What its tab says beside the title.
+    pub badge: Option<fn(&App) -> Option<Badge>>,
+    /// Built when its tab first comes on screen.
+    pub view: fn(&mut Window, &mut App) -> AnyView,
+    /// Runs each time its tab comes on screen.
+    pub shown: Option<fn(&mut Window, &mut App)>,
+    /// The one repository the view is on, when it picks its own.
+    pub repo: Option<fn(&AnyView, &App) -> Option<String>>,
+}
+
+/// What puts tools and documents in the panel.
+#[derive(Clone, Copy)]
+pub struct Opener {
+    pub tool: fn(&str, &mut Window, &mut App),
+    pub doc: fn(Doc, &mut Window, &mut App),
+}
+
+#[derive(Default)]
+struct Tools {
+    tools: Vec<ToolSpec>,
+    actions: Vec<Registration>,
+    opener: Option<Opener>,
+}
+
+impl Global for Tools {}
+
+pub(crate) fn set_opener(cx: &mut App, opener: Opener) {
+    cx.default_global::<Tools>().opener = Some(opener);
+}
+
+/// Adds a tool and its action; call it before the window opens.
+pub fn register_tool(cx: &mut App, tool: ToolSpec) {
+    if let Some(id) = tool.action {
+        let title = actions::find(id).map_or(tool.title, |a| a.title);
+        let show = move |w: &mut Window, cx: &mut App| open_tool(tool.name, w, cx);
+        let action = actions::register(cx, id, title, Group::View, show);
+        cx.default_global::<Tools>().actions.push(action);
+    }
+    cx.default_global::<Tools>().tools.push(tool);
+}
+
+/// Every tool, in the order registered.
+pub fn tools(cx: &App) -> Vec<ToolSpec> {
+    cx.try_global::<Tools>().map_or(vec![], |t| t.tools.clone())
+}
+
+/// Shows the tool in the current mission's panel.
+pub fn open_tool(name: &str, window: &mut Window, cx: &mut App) {
+    if let Some(opener) = cx.try_global::<Tools>().and_then(|t| t.opener) {
+        (opener.tool)(name, window, cx);
+    }
+}
+
+/// Shows a document as a tab of the current mission's panel.
+pub fn open_doc(doc: Doc, window: &mut Window, cx: &mut App) {
+    if let Some(opener) = cx.try_global::<Tools>().and_then(|t| t.opener) {
+        (opener.doc)(doc, window, cx);
+    }
+}
+
+/// A tool's view in a place of its own, outside of the panel.
+pub(crate) fn tool_view(name: &str, window: &mut Window, cx: &mut App) -> AnyView {
+    match tools(cx).into_iter().find(|tool| tool.name == name) {
+        Some(tool) => (tool.view)(window, cx),
+        None => cx.new(|_| Empty).into(),
+    }
+}

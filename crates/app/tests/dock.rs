@@ -1,7 +1,8 @@
 use crate::common::*;
 use detached_app::chat;
-use detached_app::dock::{self, AppSpec, DocKind};
+use detached_app::dock::{self, DocKind};
 use detached_app::files::{self, DiffDoc, Side};
+use detached_app::panel::{self, Shelf, ToolSpec};
 use detached_app::shell;
 use detached_app::terminal::Terminals;
 use gpui_kit::base::TestSupportExt;
@@ -338,16 +339,19 @@ impl Render for Stub {
 #[gpui_kit::test]
 fn an_app_registered_by_a_test_alone_can_open_its_tab(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
-    let stub = AppSpec {
+    let stub = ToolSpec {
         name: "stub",
         id: "tab.stub",
         title: "Stub",
+        icon: kit::basis::Icon::Plugin,
+        shelf: Shelf::Hidden,
         action: None,
+        badge: None,
         view: |_, cx| cx.new(|_| Stub).into(),
         shown: None,
         repo: None,
     };
-    app(cx, |cx| dock::register_app(cx, stub));
+    app(cx, |cx| panel::register_tool(cx, stub));
 
     let again = reopen(cx);
     in_window(cx, again, |w, cx| dock::open("stub", w, cx));

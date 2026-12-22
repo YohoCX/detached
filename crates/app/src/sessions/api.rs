@@ -2,7 +2,7 @@
 
 use detached_core::sessions::{MAIN, Workset};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::{App, IntoElement, Styled, Window};
+use gpui_kit::{AnyView, App, AppContext, IntoElement, Styled, Window};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 use ui::{self, Icon};
@@ -10,6 +10,10 @@ use ui::{self, Icon};
 pub(crate) use super::overview::{MissionPanel, open_review, open_workers_for_chat};
 use super::{finish, provision};
 use crate::{actions, dock};
+
+pub(crate) fn archive_view(window: &mut Window, cx: &mut App) -> AnyView {
+    cx.new(|cx| super::archive::Archive::new(window, cx)).into()
+}
 
 pub(crate) fn open_archive(window: &mut Window, cx: &mut App) {
     dock::show(Doc::SessionArchive, window, cx);
