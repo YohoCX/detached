@@ -159,6 +159,11 @@ pub mod width {
         grown(760.)
     }
 
+    /// The bar that finds words in code.
+    pub fn find() -> Pixels {
+        grown(400.)
+    }
+
     pub fn meter() -> Pixels {
         grown(120.)
     }

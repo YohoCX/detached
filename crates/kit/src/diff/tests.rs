@@ -2,10 +2,10 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gpui_kit::{
-    AppContext, Context, ElementId, Entity, InteractiveElement, IntoElement, Modifiers,
+    AppContext, Context, ElementId, Entity, Focusable, InteractiveElement, IntoElement, Modifiers,
     ParentElement, Pixels, Point, Render, ScrollDelta, Styled, TestAppContext, VisualTestContext,
     Window, WindowOptions,
-    base::{TestSupportExt, TextSelectionLayer},
+    base::{TestSupportExt, TextSelectionLayer, test_support::texts},
     div, point, px,
     test::{ClickOptions, TestEventExt, TestWindowExt},
 };
@@ -17,7 +17,7 @@ use super::{
     selection::word,
 };
 use crate::highlight::Language;
-use crate::stage::dress;
+use crate::stage::{FIND, dress};
 
 const PATCH: &str = "\
 diff --git a/a.txt b/a.txt
@@ -501,6 +501,47 @@ fn notes_and_markers_belong_to_their_line(cx: &mut TestAppContext) {
     assert!(hovered.take().ends_with(&[Some(new(1)), Some(new(3))]));
     stand.act(|window, cx| window.pointer_move(point(px(300.), px(400.)), None, cx));
     assert_eq!(hovered.take(), [None]);
+}
+
+#[gpui_kit::test]
+fn words_are_found_in_what_is_shown(cx: &mut TestAppContext) {
+    let text = |word: &str, ix: usize| match ix {
+        0 | 250 => format!("{word} needle"),
+        _ => format!("{word} {ix}"),
+    };
+    let mut stand = Stand::new(replaced(300, text), Mode::Split, cx);
+    let says = |stand: &mut Stand, words: &str| {
+        stand.cx.run_until_parked();
+        stand.draw();
+        stand.act(|window, _| texts(window).iter().any(|text| text.text() == words))
+    };
+    stand.click(number(new(1)), ClickOptions::new());
+    stand.press(FIND);
+    stand.act(|window, cx| window.input("NEEDLE", cx));
+    assert!(says(&mut stand, "1 of 4"));
+    stand.press("enter");
+    assert!(says(&mut stand, "2 of 4"));
+    stand.press("enter");
+    assert!(stand.shows(new(251)) && says(&mut stand, "3 of 4"));
+    stand.change(|state, cx| state.set_mode(Mode::Unified, cx));
+    assert!(says(&mut stand, "2 of 4"), "the old lines come first");
+    stand.press("shift-enter");
+    stand.press("escape");
+    let state = stand.state.clone();
+    assert!(stand.act(|window, cx| state.focus_handle(cx).is_focused(window)));
+}
+
+#[gpui_kit::test]
+fn words_far_along_a_line_come_into_view(cx: &mut TestAppContext) {
+    let long = |word: &str, _| format!("{}needle", format!("{word} ").repeat(100));
+    let mut stand = Stand::new(replaced(2, long), Mode::Unified, cx);
+    stand.click(number(new(1)), ClickOptions::new());
+    stand.press(FIND);
+    stand.act(|window, cx| window.input("needle", cx));
+    stand.cx.run_until_parked();
+    stand.draw();
+    let at = stand.at(old(1), 402).x;
+    assert!(at > px(0.) && at < px(600.), "{at}");
 }
 
 #[gpui_kit::test]

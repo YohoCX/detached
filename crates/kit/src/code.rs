@@ -1,5 +1,7 @@
 //! Code with highlighting and line numbers, to read or to edit.
 
+mod find;
+
 use std::{rc::Rc, sync::Arc};
 
 use gpui_kit::{
@@ -8,15 +10,18 @@ use gpui_kit::{
     accesskit::Role,
     base::{
         TestSupportExt,
-        input::{Editor, EditorState, InputAccessibility, InputEditorStyle},
+        input::{Editor, InputAccessibility, InputEditorStyle},
     },
     div,
 };
+
+pub use gpui_kit::base::input::EditorState;
 
 use crate::controls::{edits, look};
 use crate::theme::{colors, theme};
 use crate::tokens::{self, height, space};
 use crate::{caret, highlight};
+use find::{Finder, found_in};
 
 type FoldMark = Rc<dyn Fn(usize, bool) -> AnyElement>;
 
@@ -26,6 +31,7 @@ pub struct Code {
     state: Entity<EditorState>,
     editable: bool,
     fold_mark: Option<FoldMark>,
+    finding: Option<&'static str>,
 }
 
 /// The text of `state`, as large as its place and only to read. `name` is what a screen reader calls
@@ -36,12 +42,19 @@ pub fn code(name: impl Into<SharedString>, state: &Entity<EditorState>) -> Code 
         state: state.clone(),
         editable: false,
         fold_mark: None,
+        finding: None,
     }
 }
 
 impl Code {
     pub fn editable(mut self, editable: bool) -> Self {
         self.editable = editable;
+        self
+    }
+
+    /// Comes up with the bar that finds words, for the gallery.
+    pub(crate) fn finding(mut self, words: &'static str) -> Self {
+        self.finding = Some(words);
         self
     }
 
@@ -73,8 +86,19 @@ impl RenderOnce for Code {
             ..look(c, c.sheet)
         };
         let editor = Editor::new(&self.state);
-        let text = caret::around(&self.state, editor, style, caret::GLIDE, window, cx).size_full();
         let typed = self.state.clone();
+        let text = caret::around(&self.state, editor, style, caret::GLIDE, window, cx)
+            .size_full()
+            .capture_key_down(move |event, window, cx| {
+                if typed.update(cx, |state, cx| wrap(state, event, window, cx)) {
+                    cx.stop_propagation();
+                }
+            });
+        let text = edits(&self.state, text, window, cx).size_full();
+        let finder =
+            window.use_keyed_state(("finder", self.state.entity_id()), cx, |window, cx| {
+                Finder::new(&self.state, self.finding.map(Into::into), window, cx)
+            });
         let id = ("code", self.state.entity_id());
         div()
             .id(id)
@@ -85,12 +109,7 @@ impl RenderOnce for Code {
             .font_family(theme(cx).mono.clone())
             .text_size(tokens::text::code())
             .line_height(height::line())
-            .capture_key_down(move |event, window, cx| {
-                if typed.update(cx, |state, cx| wrap(state, event, window, cx)) {
-                    cx.stop_propagation();
-                }
-            })
-            .child(edits(&self.state, text, window, cx).size_full())
+            .child(found_in(&finder, text, self.editable, window, cx))
     }
 }
 

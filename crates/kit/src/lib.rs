@@ -6,6 +6,7 @@ pub mod caret;
 pub mod code;
 pub mod controls;
 pub mod diff;
+mod find;
 pub mod frame;
 pub mod gallery;
 pub mod highlight;
@@ -21,5 +22,6 @@ pub use theme::{Theme, Tone, colors, theme};
 /// Binds the kit's keys. Call it once, after `gpui_kit::init`.
 pub fn init(cx: &mut gpui_kit::App) {
     highlight::init(cx);
+    find::init(cx);
     diff::init(cx);
 }

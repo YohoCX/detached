@@ -1,15 +1,22 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
-    AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, TestAppContext,
-    VisualTestContext, Window, WindowOptions, base::input::EditorState, div, px,
+    AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render, Styled,
+    TestAppContext, VisualTestContext, Window, WindowOptions,
+    base::{input::EditorState, test_support::texts},
+    div, px,
     test::TestWindowExt,
 };
 
 use super::code;
 use crate::highlight::{Language, Syntax};
-use crate::stage::dress;
+use crate::stage::{FIND, dress};
 use crate::theme::colors;
+
+const UNDO: &str = match cfg!(target_os = "macos") {
+    true => "cmd-z",
+    false => "ctrl-z",
+};
 
 struct Host {
     state: Entity<EditorState>,
@@ -134,11 +141,127 @@ fn the_menu_of_code_only_to_read_changes_nothing(cx: &mut TestAppContext) {
     let mut acts = |editable| {
         let mut stand = Stand::new("let a = 1;".into(), editable, cx);
         press("shift-f10", &mut stand);
-        let has = |act: &'static str| stand.cx.update(|w, _| w.try_find(act).is_some());
-        ["Undo", "Redo", "Cut", "Copy", "Paste", "Select all"].map(has)
+        ["Undo", "Redo", "Cut", "Copy", "Paste", "Select all"].map(|act| stand.shows(act))
     };
     assert_eq!(acts(true), [true; 6]);
     assert_eq!(acts(false), [false, false, false, true, false, true]);
+}
+
+const NEXT: &str = match cfg!(target_os = "macos") {
+    true => "cmd-g",
+    false => "ctrl-g",
+};
+
+impl Stand {
+    fn write(&mut self, text: &str) {
+        self.cx.update(|window, cx| window.input(text, cx));
+        self.cx.run_until_parked();
+        self.draw();
+    }
+
+    fn click(&mut self, id: &'static str) {
+        self.cx.update(|window, cx| window.click(id, cx));
+        self.cx.run_until_parked();
+        self.draw();
+    }
+
+    fn shows(&mut self, id: &'static str) -> bool {
+        self.cx.update(|window, _| window.try_find(id).is_some())
+    }
+
+    fn says(&mut self, words: &str) -> bool {
+        self.cx
+            .update(|window, _| texts(window).iter().any(|text| text.text() == words))
+    }
+
+    fn selected(&mut self) -> (std::ops::Range<usize>, bool) {
+        let state = self.state.clone();
+        self.cx.update(|window, cx| {
+            let has_keyboard = state.focus_handle(cx).is_focused(window);
+            (state.read(cx).selected_range(), has_keyboard)
+        })
+    }
+}
+
+#[gpui_kit::test]
+fn words_are_found_walked_and_left_with_the_keyboard(cx: &mut TestAppContext) {
+    let mut stand = Stand::new("One\none\ntwo ONE".into(), false, cx);
+    press(FIND, &mut stand);
+    stand.write("one");
+    assert!(stand.says("1 of 3"));
+    assert_eq!(stand.selected(), (0..3, false));
+    press("enter", &mut stand);
+    press(NEXT, &mut stand);
+    assert!(stand.says("3 of 3"));
+    press("enter", &mut stand);
+    assert_eq!(stand.selected().0, 0..3, "around the end");
+    press("shift-enter", &mut stand);
+    assert_eq!(stand.selected().0, 12..15);
+    stand.click("find.case");
+    assert!(stand.says("1 of 1"));
+    assert_eq!(stand.selected().0, 4..7);
+    press("escape", &mut stand);
+    assert_eq!(stand.selected(), (4..7, true));
+    assert!(!stand.shows("find.words"));
+    let state = stand.state.clone();
+    stand
+        .cx
+        .update(|_, cx| state.update(cx, |state, cx| state.set_selected_range(8..11, cx)));
+    press(FIND, &mut stand);
+    assert!(stand.says("1 of 1"), "the selected words are looked for");
+    assert!(!stand.shows("find.replaces"), "it is only to read");
+    stand.write("zz");
+    assert!(stand.says("Not found"));
+}
+
+#[gpui_kit::test]
+fn words_are_replaced_one_by_one_or_all_at_once(cx: &mut TestAppContext) {
+    let mut stand = Stand::new("a.b a.b axb a.b".into(), true, cx);
+    press(FIND, &mut stand);
+    stand.write("a.b");
+    assert!(stand.says("1 of 3"));
+    stand.click("find.replaces");
+    stand.click("find.with");
+    stand.write("$0a.b");
+    press("enter", &mut stand);
+    assert_eq!(stand.text(), "$0a.b a.b axb a.b");
+    assert!(stand.says("2 of 3"));
+    assert_eq!(stand.selected().0, 6..9, "past what was put in");
+    stand.click("find.all");
+    assert_eq!(stand.text(), "$0$0a.b $0a.b axb $0a.b");
+    let undo = |state: &mut EditorState, window: &mut Window, cx: &mut Context<_>| {
+        state.focus(window, cx);
+    };
+    let state = stand.state.clone();
+    stand
+        .cx
+        .update(|window, cx| state.update(cx, |state, cx| undo(state, window, cx)));
+    press(UNDO, &mut stand);
+    assert_eq!(stand.text(), "$0a.b a.b axb a.b", "in one step");
+}
+
+#[gpui_kit::test]
+fn a_long_text_is_searched_in_the_background(cx: &mut TestAppContext) {
+    let mut stand = Stand::new("fn a() {}\n".repeat(50_000), true, cx);
+    press(FIND, &mut stand);
+    stand.cx.update(|window, cx| window.input("fn", cx));
+    stand.draw();
+    assert!(!stand.says("1 of 50000"));
+    stand.cx.run_until_parked();
+    stand.draw();
+    assert!(stand.says("1 of 50000"));
+    press("shift-enter", &mut stand);
+    assert_eq!(stand.selected().0.start, 499_990);
+    let state = stand.state.clone();
+    let edit = |state: &mut EditorState, window: &mut Window, cx: &mut Context<_>| {
+        state.set_value("fn", window, cx);
+    };
+    stand
+        .cx
+        .update(|window, cx| state.update(cx, |state, cx| edit(state, window, cx)));
+    stand.cx.run_until_parked();
+    stand.draw();
+    assert!(stand.says("1 of 1"), "a new text is searched anew");
 }
 
 #[gpui_kit::test]

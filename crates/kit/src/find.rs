@@ -1,0 +1,305 @@
+//! Finding words in a text: a bar over its corner, the keys, and the search off the UI thread.
+
+use std::rc::Rc;
+
+use gpui_kit::{
+    AnyElement, App, AppContext, Context, Div, Entity, Focusable, Hsla, InteractiveElement,
+    IntoElement, KeyBinding, ParentElement, Styled, Subscription, Task, Window, actions,
+    base::input::{Escape, Search},
+    div,
+    prelude::FluentBuilder,
+};
+use regex::{Regex, RegexBuilder};
+
+use crate::basis::{Icon, column, panel, row, tiny};
+use crate::controls::{FieldEvent, FieldState, field, icon_button};
+use crate::theme::theme;
+use crate::tokens::{space, width};
+
+actions!(kit_find, [Next, Previous]);
+
+/// A place is shown with so many lines around it, also to keep it off the bar.
+pub(crate) const AROUND: usize = 3;
+
+const CONTEXT: &str = "KitFind";
+
+pub(crate) fn init(cx: &mut App) {
+    let on = Some(CONTEXT);
+    let [open, next, previous] = match cfg!(target_os = "macos") {
+        true => ["cmd-f", "cmd-g", "cmd-shift-g"],
+        false => ["ctrl-f", "ctrl-g", "ctrl-shift-g"],
+    };
+    cx.bind_keys([
+        KeyBinding::new(open, Search, on),
+        KeyBinding::new(next, Next, on),
+        KeyBinding::new(previous, Previous, on),
+        KeyBinding::new("escape", Escape, on),
+    ]);
+}
+
+/// What holds a text that can be searched.
+pub(crate) trait Searched: Focusable + Sized {
+    /// The text as it is now, quick to clone and to compare.
+    type Text: Clone + Send + 'static;
+    type Place: Clone + Send + 'static;
+
+    fn searched(&self) -> Self::Text;
+    fn is_same(a: &Self::Text, b: &Self::Text) -> bool;
+    /// Every place of `words`, in order. It may take long.
+    fn places(text: &Self::Text, words: &Regex) -> Vec<Self::Place>;
+    fn selected_words(&self, cx: &App) -> String;
+    /// Whether `place` comes after where the reader is, which can be `last`; `past` leaves out the
+    /// place the reader is at.
+    fn is_ahead(&self, place: &Self::Place, last: Option<&Self::Place>, past: bool) -> bool;
+    fn go_to(&mut self, place: &Self::Place, cx: &mut Context<Self>);
+}
+
+pub(crate) struct Find<S: Searched> {
+    state: Entity<S>,
+    words: Entity<FieldState>,
+    is_open: bool,
+    /// Whether capitals matter.
+    exact: bool,
+    /// The text that was searched last, and whether its places are still to come.
+    text: Option<S::Text>,
+    is_searching: bool,
+    /// None while nothing is looked for.
+    places: Option<Rc<Vec<S::Place>>>,
+    at: usize,
+    _search: Task<()>,
+    _watch: [Subscription; 2],
+}
+
+impl<S: Searched> Find<S> {
+    pub fn new(state: &Entity<S>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let words = cx.new(|cx| FieldState::new(window, cx).placeholder("Find"));
+        let typed = cx.subscribe(&words, |find, _, event: &FieldEvent, cx| match event {
+            FieldEvent::Change => find.search(true, cx),
+            FieldEvent::PressEnter { shift, .. } => find.step(*shift, cx),
+            _ => {}
+        });
+        let changed = cx.observe(state, |find, state, cx| {
+            let text = state.read(cx).searched();
+            let is_old = |last| !S::is_same(last, &text);
+            if find.is_open && find.text.as_ref().is_none_or(is_old) {
+                find.search(false, cx);
+            }
+        });
+        Self {
+            state: state.clone(),
+            words,
+            is_open: false,
+            exact: false,
+            text: None,
+            is_searching: false,
+            places: None,
+            at: 0,
+            _search: Task::ready(()),
+            _watch: [typed, changed],
+        }
+    }
+
+    /// The places found, unless the bar is closed, and which of them is the present one.
+    pub fn found(&self) -> Option<(&Rc<Vec<S::Place>>, usize)> {
+        let places = self.places.as_ref().filter(|_| self.is_open)?;
+        Some((places, self.at))
+    }
+
+    /// The same, unless the text has changed since they were found.
+    pub fn fresh(&self, cx: &App) -> Option<(&Rc<Vec<S::Place>>, usize)> {
+        let text = self.state.read(cx).searched();
+        let is_fresh = self.text.as_ref().is_some_and(|t| S::is_same(t, &text));
+        self.found().filter(|_| is_fresh && !self.is_searching)
+    }
+
+    pub fn present(&self, cx: &App) -> Option<S::Place> {
+        let (places, at) = self.fresh(cx)?;
+        places.get(at).cloned()
+    }
+
+    /// What is looked for, None for nothing.
+    pub fn pattern(&self, cx: &App) -> Option<Regex> {
+        let words = self.words.read(cx).value();
+        let mut pattern = RegexBuilder::new(&regex::escape(&words));
+        let pattern = pattern.case_insensitive(!self.exact).build().ok();
+        pattern.filter(|_| !words.is_empty())
+    }
+
+    /// Shows the bar, for the words selected in the text if there are some.
+    fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let selected = state.selected_words(cx);
+        let from_text = state.focus_handle(cx).is_focused(window)
+            && !selected.is_empty()
+            && !selected.contains('\n');
+        self.show(from_text.then_some(selected), window, cx);
+        self.words.update(cx, |words, cx| {
+            words.focus(window, cx);
+            words.select_all(window, cx);
+        });
+    }
+
+    /// Shows the bar and leaves the keyboard where it is.
+    pub fn show(&mut self, words: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(words) = words {
+            self.words
+                .update(cx, |state, cx| state.set_value(words, window, cx));
+        }
+        self.is_open = true;
+        self.search(false, cx);
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_open = false;
+        self.state.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    /// Looks through the text again, and then goes to the nearest place if `goes`.
+    pub fn search(&mut self, goes: bool, cx: &mut Context<Self>) {
+        let text = self.state.read(cx).searched();
+        self.text = Some(text.clone());
+        cx.notify();
+        let pattern = self.pattern(cx);
+        self.is_searching = pattern.is_some();
+        let Some(pattern) = pattern else {
+            self.places = None;
+            self._search = Task::ready(());
+            return;
+        };
+        let places = cx.background_spawn(async move { S::places(&text, &pattern) });
+        self._search = cx.spawn(async move |find, cx| {
+            let places = places.await;
+            let _ = find.update(cx, |find, cx| {
+                let near = find.nearest(&places, false, cx);
+                find.is_searching = false;
+                find.places = Some(places.into());
+                find.at = near;
+                if goes {
+                    find.go(cx);
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    /// The first of `places` ahead of the reader, or the first of all when none is.
+    fn nearest(&self, places: &[S::Place], past: bool, cx: &App) -> usize {
+        let last = self.places.as_ref().and_then(|places| places.get(self.at));
+        let state = self.state.read(cx);
+        let near = places.partition_point(|place| !state.is_ahead(place, last, past));
+        if near < places.len() { near } else { 0 }
+    }
+
+    fn step(&mut self, back: bool, cx: &mut Context<Self>) {
+        let Some(places) = self.places.clone().filter(|places| !places.is_empty()) else {
+            return;
+        };
+        let near = self.nearest(&places, !back, cx);
+        self.at = match back {
+            true => near.checked_sub(1).unwrap_or(places.len() - 1),
+            false => near,
+        };
+        self.go(cx);
+    }
+
+    fn go(&mut self, cx: &mut Context<Self>) {
+        let place = self.places.as_ref().and_then(|places| places.get(self.at));
+        if let Some(place) = place.cloned() {
+            self.state.update(cx, |state, cx| state.go_to(&place, cx));
+        }
+        cx.notify();
+    }
+
+    fn count(&self) -> Option<String> {
+        let places = self.places.as_ref()?.len();
+        Some(match places {
+            0 => "Not found".into(),
+            _ => format!("{} of {places}", self.at + 1),
+        })
+    }
+}
+
+/// Behind a place found.
+pub(crate) fn mark(color: Hsla, is_present: bool) -> Hsla {
+    color.opacity(if is_present { 0.4 } else { 0.2 })
+}
+
+/// `view` of the text with the bar over its corner, when it is open. The bar has `lead` before the
+/// words and `under` below them.
+pub(crate) fn findable<S: Searched>(
+    find: &Entity<Find<S>>,
+    view: impl IntoElement,
+    lead: Option<AnyElement>,
+    under: Option<AnyElement>,
+    window: &Window,
+    cx: &mut App,
+) -> Div {
+    let is_open = find.read(cx).is_open;
+    div()
+        .relative()
+        .size_full()
+        .key_context(CONTEXT)
+        .on_action(window.listener_for(find, |find, _: &Search, window, cx| find.open(window, cx)))
+        .when(is_open, |this| {
+            this.on_action(window.listener_for(find, |find, _: &Next, _, cx| find.step(false, cx)))
+                .on_action(
+                    window.listener_for(find, |find, _: &Previous, _, cx| find.step(true, cx)),
+                )
+                .on_action(
+                    window
+                        .listener_for(find, |find, _: &Escape, window, cx| find.close(window, cx)),
+                )
+        })
+        .child(view)
+        .children(is_open.then(|| bar(find, lead, under, window, cx)))
+}
+
+fn bar<S: Searched>(
+    find: &Entity<Find<S>>,
+    lead: Option<AnyElement>,
+    under: Option<AnyElement>,
+    window: &Window,
+    cx: &App,
+) -> impl IntoElement {
+    let state = find.read(cx);
+    let none = state.places.as_ref().is_none_or(|places| places.is_empty());
+    let count = state.count().map(|count| tiny(count).dim());
+    let words = field("find.words", &state.words, "Find").bare();
+    let case = icon_button("find.case", Icon::Case, "Match case")
+        .picked(state.exact)
+        .on_click(window.listener_for(find, |find, _, _, cx| {
+            find.exact = !find.exact;
+            find.search(true, cx);
+        }));
+    let previous = icon_button("find.previous", Icon::Up, "Previous match")
+        .disabled(none)
+        .on_click(window.listener_for(find, |find, _, _, cx| find.step(true, cx)));
+    let next = icon_button("find.next", Icon::Next, "Next match")
+        .disabled(none)
+        .on_click(window.listener_for(find, |find, _, _, cx| find.step(false, cx)));
+    let close = icon_button("find.close", Icon::Close, "Close")
+        .on_click(window.listener_for(find, |find, _, window, cx| find.close(window, cx)));
+    let line = row()
+        .gap(space::XS)
+        .children(lead)
+        .child(div().flex_1().min_w_0().px(space::XS).child(words))
+        .children(count.map(|count| div().flex_none().child(count)))
+        .children([case, previous, next, close]);
+    div()
+        .absolute()
+        .top(space::SM)
+        .left(space::SM)
+        // Beside the scrollbar.
+        .right(space::LG)
+        .flex()
+        .justify_end()
+        .font_family(theme(cx).font.clone())
+        .child(
+            panel(cx)
+                .occlude()
+                .w(width::find())
+                .p(space::XS)
+                .child(column().gap(space::XS).child(line).children(under)),
+        )
+}

@@ -61,6 +61,7 @@ const KIT_ORDER: &[&str] = &[
     "controls",
     "patterns",
     "markdown",
+    "find",
     "code",
     "diff",
     "frame",

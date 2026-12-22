@@ -3,6 +3,7 @@
 //! thread, keep a `State` that shows it and draw a `Diff` of that state.
 
 mod file;
+mod find;
 mod keys;
 mod marks;
 mod parse;
@@ -19,7 +20,7 @@ pub use parse::ParseError;
 pub use state::{Pressed, State};
 pub use view::{Diff, diff};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Hash)]
 pub enum Side {
     Old,
     New,

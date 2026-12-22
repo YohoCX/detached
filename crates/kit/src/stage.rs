@@ -8,6 +8,11 @@ use gpui_kit::{
 
 use crate::theme::{Theme, colors_of};
 
+pub const FIND: &str = match cfg!(target_os = "macos") {
+    true => "cmd-f",
+    false => "ctrl-f",
+};
+
 type Draw = Box<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
 struct Stage(Draw);

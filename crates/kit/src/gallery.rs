@@ -7,6 +7,7 @@ mod frame;
 mod markdown;
 mod overlays;
 mod patterns;
+mod views;
 
 use std::borrow::Cow;
 
@@ -53,6 +54,7 @@ pub fn sections() -> impl Iterator<Item = &'static Section> {
         patterns::SECTIONS,
         overlays::SECTIONS,
         markdown::SECTIONS,
+        views::SECTIONS,
         frame::SECTIONS,
     ]
     .into_iter()
@@ -64,6 +66,8 @@ pub struct Gallery {
     pub theme: &'static str,
     pub dark: bool,
     pub text: f32,
+    /// The sections before this one are left out.
+    pub first: usize,
 }
 
 pub fn open(size: Size<Pixels>, cx: &mut App) -> Result<(AnyWindowHandle, Entity<Gallery>)> {
@@ -95,6 +99,7 @@ impl Gallery {
                 WindowAppearance::Dark | WindowAppearance::VibrantDark
             ),
             text: TEXTS[1],
+            first: 0,
         };
         gallery.install(cx);
         gallery
@@ -175,6 +180,7 @@ fn section(section: &'static Section, window: &mut Window, cx: &mut App) -> impl
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let all: Vec<_> = sections()
+            .skip(self.first)
             .map(|s| section(s, window, cx).into_any_element())
             .collect();
         let c = colors(cx);

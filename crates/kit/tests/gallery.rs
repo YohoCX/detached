@@ -1,6 +1,6 @@
 //! The gallery laid out with real fonts: nothing leaves its place or stands on something else. With
-//! SHOTS=<dir> it draws every theme there instead, HEIGHT px high. Runs on the main thread, as macOS
-//! asks of its text system.
+//! SHOTS=<dir> it draws every theme there instead, HEIGHT px high and from the section FROM. Runs on
+//! the main thread, as macOS asks of its text system.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -74,7 +74,7 @@ fn faults(window: &Window) -> Vec<String> {
         }
         // What scrolls is longer than its place.
         let room = match section.name {
-            "Scroll" | "Long lists" => place.dilate(px(1_000.)),
+            "Scroll" | "Long lists" | "Code" | "Diff" => place.dilate(px(1_000.)),
             _ => place,
         };
         let inside = |path: &[ElementId]| path.contains(&id);
@@ -113,6 +113,10 @@ fn shots(dir: &Path) {
     let (window, gallery) = cx
         .update(|cx| open(size(px(1200.), px(height)), cx))
         .unwrap();
+    if let Ok(from) = std::env::var("FROM") {
+        let first = sections().position(|s| s.name == from);
+        cx.update(|cx| gallery.update(cx, |g, _| g.first = first.expect("FROM is a section")));
+    }
     for (name, dark) in names().flat_map(|n| [(n, true), (n, false)]) {
         cx.update(|cx| {
             gallery.update(cx, |g, _| (g.theme, g.dark) = (name, dark));

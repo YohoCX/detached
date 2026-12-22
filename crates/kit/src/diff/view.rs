@@ -19,17 +19,21 @@ use gpui_kit::{
 use super::{
     File, Line, Mode, Side, State,
     file::Pair,
+    find::Place,
     keys,
     marks::Marks,
     rows::Row,
     selection::{LineText, Selectable, selected_bytes},
 };
+use crate::find::{Find, findable, mark};
 use crate::highlight::{self, Styles};
 use crate::theme::{Colors, colors, theme};
 use crate::tokens::{height, space, text};
 
 type Draw = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 type Marker = Rc<dyn Fn(Line, &mut Window, &mut App) -> Option<AnyElement>>;
+/// The places of the words looked for, and which is the present one.
+type Found = (Rc<Vec<Place>>, usize);
 type Hover = Rc<dyn Fn(Option<Line>, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
@@ -86,7 +90,15 @@ impl Diff {
 impl RenderOnce for Diff {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = self.state.clone();
-        state.update(cx, |state, cx| self.body(state, window, cx))
+        let find = window.use_keyed_state(("finder", state.entity_id()), cx, |window, cx| {
+            Find::new(&state, window, cx)
+        });
+        let found = find
+            .read(cx)
+            .fresh(cx)
+            .map(|(places, at)| (places.clone(), at));
+        let body = state.update(cx, |state, cx| self.body(state, found, window, cx));
+        findable(&find, body, None, None, window, cx)
     }
 }
 
@@ -94,6 +106,7 @@ impl Diff {
     fn body(
         self,
         state: &mut State,
+        found: Option<Found>,
         window: &mut Window,
         cx: &mut Context<State>,
     ) -> impl IntoElement + use<> {
@@ -101,7 +114,7 @@ impl Diff {
         state.prepare(theme(cx).mono.clone(), lines, window);
         let leave = self.on_hover.clone();
         let (name, c) = (self.name.clone(), colors(cx));
-        let frame = Frame::new(self, state, cx);
+        let frame = Frame::new(self, state, found, cx);
         let (rows, wraps) = (state.rows.clone(), frame.wraps());
         let (scroll, along) = (state.list.clone(), state.along.clone());
         let numbers = if frame.is_single() { 1 } else { 2 };
@@ -181,6 +194,7 @@ struct Frame {
     mode: Mode,
     diff: Diff,
     colors: Colors,
+    found: Option<Found>,
     text: TextSelectionHandle,
     runs: Rc<std::cell::RefCell<super::selection::Runs>>,
     selected: Option<(Side, Range<usize>)>,
@@ -202,7 +216,7 @@ struct Cell {
 }
 
 impl Frame {
-    fn new(diff: Diff, state: &State, cx: &App) -> Self {
+    fn new(diff: Diff, state: &State, found: Option<Found>, cx: &App) -> Self {
         let digits = state.file.digits() as f32;
         Self {
             file: state.file.clone(),
@@ -215,6 +229,7 @@ impl Frame {
             along: state.along.clone(),
             number: text::code() * 0.7 * digits + space::SM * 2.,
             colors: colors(cx),
+            found,
             diff,
         }
     }
@@ -323,7 +338,9 @@ impl Frame {
                         .w(self.along.bounds().size.width)
                         .ml(-self.along.offset().x),
                 });
-            note.whitespace_normal().child(draw(window, cx))
+            note.whitespace_normal()
+                .font_family(theme(cx).font.clone())
+                .child(draw(window, cx))
         });
         let notes: Vec<_> = notes.collect();
         div()
@@ -452,7 +469,7 @@ impl Frame {
     /// The colors of the code, and the changed words over them.
     fn styles(&self, cell: &Cell) -> Styles {
         let (Some(marks), side) = (&self.marks, cell.side as usize) else {
-            return Vec::new();
+            return self.marks(cell).collect();
         };
         let code = highlight::Colors::of(self.colors);
         let words = [self.colors.bad, self.colors.good][side].opacity(0.3);
@@ -469,7 +486,27 @@ impl Frame {
                 .iter()
                 .map(|run| (run.clone(), words)),
         );
+        styles.extend(self.marks(cell));
         styles
+    }
+
+    /// The places found in a line; those of an unchanged one are on both sides.
+    fn marks(&self, cell: &Cell) -> impl Iterator<Item = (Range<usize>, HighlightStyle)> {
+        let (places, at) = self
+            .found
+            .as_ref()
+            .map_or((&[][..], 0), |f| (&f.0[..], f.1));
+        let first = places.partition_point(|place| place.row < cell.row);
+        let here = places.iter().enumerate().skip(first);
+        here.take_while(|(_, place)| place.row == cell.row)
+            .filter(|(_, place)| !cell.changed || place.side == cell.side)
+            .map(move |(ix, place)| {
+                let mark = HighlightStyle {
+                    background_color: Some(mark(self.colors.waits, ix == at)),
+                    ..Default::default()
+                };
+                (place.start..place.end, mark)
+            })
     }
 }
 
