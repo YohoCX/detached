@@ -1,20 +1,19 @@
 use gpui_kit::base::input::{InlineToken, InputContent};
-use gpui_kit::{AnyElement, App, Hsla, IntoElement, ParentElement, Styled, Window, rgb};
+use gpui_kit::{AnyElement, App, IntoElement, ParentElement, Styled, Window, div};
 
 use super::{Cell, Section};
-use crate::basis::{Icon, column};
-use crate::controls::{AreaState, round_button};
-use crate::patterns::{composer, engine};
-use crate::tokens::width;
+use crate::Tone;
+use crate::basis::{Icon, column, row, small};
+use crate::controls::{AreaState, button, dot, icon_button};
+use crate::patterns::{Composer, agent, composer, list_row};
+use crate::tokens::{ICON, space, width};
 
-const CORAL: u32 = 0xe07a5f;
-const GREEN: u32 = 0x4cc38a;
-
-fn drawn(id: &str) -> (Icon, Option<Hsla>) {
+/// An agent shows what it does now, the rest what it is.
+fn sign(id: &str) -> AnyElement {
     match id {
-        "astra" => (Icon::Conductor, Some(rgb(GREEN).into())),
-        "home" => (Icon::Machine, None),
-        _ => (Icon::Repo, None),
+        "tests" => dot(Tone::Runs, "Works").into_any_element(),
+        "home" => Icon::Machine.into_any_element(),
+        _ => Icon::Repo.into_any_element(),
     }
 }
 
@@ -43,53 +42,95 @@ fn content(text: &str) -> InputContent {
 pub(super) fn write(
     id: &'static str,
     text: &'static str,
-    works: bool,
     w: &mut Window,
     cx: &mut App,
+    dress: impl FnOnce(Composer) -> Composer,
 ) -> AnyElement {
     let state = w.use_keyed_state(id, cx, |w, cx| {
         let mut state = AreaState::new(w, cx)
             .auto_grow(1, 10)
-            .placeholder("Say what to do. @ for agents, machines and repos, / for commands");
+            .placeholder("Write, or / for commands");
         state.set_value(content(text), w, cx);
         state
     });
-    let model = engine(
-        (id, 1usize),
-        Icon::Spark,
-        rgb(CORAL).into(),
-        "Opus 5.6",
-        "High",
-    );
+    let field = composer(id, &state, sign)
+        .lead(icon_button((id, 1usize), Icon::Attach, "Attach files"))
+        .lead(agent((id, 2usize), "Opus 5.6", "High, on its own"));
     column()
         .w(width::chat())
         .max_w_full()
-        .child(
-            composer(id, &state, drawn)
-                .works(works)
-                .lead(round_button((id, 2usize), Icon::Plus, "Add files"))
-                .trail(model),
-        )
+        .child(dress(field))
         .into_any_element()
 }
+
+/// Messages that wait until the agent is free.
+pub(super) fn queue() -> impl IntoElement {
+    let waits = |n: usize, text| {
+        let does = row()
+            .gap_0()
+            .child(button(("now", n), "Send now").quiet())
+            .child(icon_button(("drop", n), Icon::Close, "Remove"));
+        list_row(("queued", n), text)
+            .leading(div().w(ICON).child(small(n.to_string()).faint()))
+            .trailing(does)
+    };
+    column()
+        .gap_0()
+        .child(waits(1, "Then write the release notes for both repos"))
+        .child(waits(2, "And check that the old index is deleted on start"))
+}
+
+/// Where new work goes.
+fn place() -> impl IntoElement {
+    row()
+        .gap(space::XS)
+        .child(
+            button("p.repos", "web-client, billing-api")
+                .quiet()
+                .icon(Icon::Repo),
+        )
+        .child(button("p.branch", "from main").quiet().icon(Icon::Branch))
+        .child(button("p.machine", "MacBook").quiet().icon(Icon::Machine))
+        .child(div().flex_1())
+        .child(button("p.issue", "From an issue").quiet())
+}
+
+const ASKED: &str = "Ask [tests|Tests worker] to repeat the run in [web|web-client], this time on [home|home server].";
 
 pub const SECTIONS: &[Section] = &[Section {
     name: "Message",
     cells: &[
         Cell {
             state: "Written",
+            draw: |w, cx| write("m.written", ASKED, w, cx, |m| m),
+        },
+        Cell {
+            state: "Empty, the context is nearly full",
             draw: |w, cx| {
-                let text = "The plan is good. Have [astra|Astra] review it, then measure [web|web-client] on the [home|home server].";
-                write("m.written", text, false, w, cx)
+                write("m.empty", "", w, cx, |m| {
+                    m.trail(small("Context 82%").tone(Tone::Waits))
+                })
             },
         },
         Cell {
-            state: "Empty",
-            draw: |w, cx| write("m.empty", "", false, w, cx),
+            state: "The agent works",
+            draw: |w, cx| write("m.works", "", w, cx, |m| m.works(true)),
         },
         Cell {
-            state: "The agent works",
-            draw: |w, cx| write("m.works", "", true, w, cx),
+            state: "The agent works, messages wait",
+            draw: |w, cx| {
+                write(
+                    "m.queue",
+                    "Use the new index in the tests too",
+                    w,
+                    cx,
+                    |m| m.works(true).over(queue()),
+                )
+            },
+        },
+        Cell {
+            state: "New work",
+            draw: |w, cx| write("m.new", "", w, cx, |m| m.over(place())),
         },
     ],
 }];

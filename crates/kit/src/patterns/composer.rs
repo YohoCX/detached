@@ -1,57 +1,76 @@
-//! Where a message to an agent is written. Agents, machines, repos and files stand in its text as
-//! marks.
+//! Where a message to an agent is written: a frame with a well for the text. What waits to be sent
+//! or where the work goes stands over the well, what the agent is under it.
 
 use std::rc::Rc;
 
 use gpui_kit::base::input::Textarea;
 use gpui_kit::base::{Button as Base, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, Entity, Focusable, Hsla, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, prelude::FluentBuilder,
+    AnyElement, App, ClickEvent, ElementId, Entity, Focusable, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, prelude::FluentBuilder,
 };
 
-use crate::basis::{Icon, body, column, glint, lifted, lit, row};
+use crate::basis::{Icon, column, lifted, row, small, sunk};
 use crate::caret::{GLIDE, around};
-use crate::controls::{AreaState, Turn, edits, look, ring, send};
+use crate::controls::{AreaState, edits, look, ring, send};
 use crate::theme::{Colors, colors};
-use crate::tokens::{ICON, LONE, height, radius, space, text};
+use crate::tokens::{height, radius, space, text};
 
-/// How a mark with this id is drawn: its icon, and its color when it has one of its own.
-type Drawn = Rc<dyn Fn(&str) -> (Icon, Option<Hsla>)>;
-type Act = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+/// The sign before a name in the text, by the mark's id: the state of an agent, a drawing.
+type Sign = Rc<dyn Fn(&str) -> AnyElement>;
+type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type Act = Rc<dyn Fn(Sent, &mut Window, &mut App)>;
+
+/// What a press on a button of a message asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sent {
+    /// To an agent that is free, or to the queue of one that works.
+    Next,
+    /// To an agent in the middle of its work.
+    Now,
+    Stop,
+}
 
 #[derive(IntoElement)]
 pub struct Composer {
     id: ElementId,
     state: Entity<AreaState>,
-    marks: Drawn,
+    sign: Sign,
     works: bool,
+    over: Vec<AnyElement>,
     lead: Vec<AnyElement>,
     trail: Vec<AnyElement>,
-    on_send: Option<Act>,
+    on_sent: Option<Act>,
 }
 
 pub fn composer(
     id: impl Into<ElementId>,
     state: &Entity<AreaState>,
-    marks: impl Fn(&str) -> (Icon, Option<Hsla>) + 'static,
+    sign: impl Fn(&str) -> AnyElement + 'static,
 ) -> Composer {
     Composer {
         id: id.into(),
         state: state.clone(),
-        marks: Rc::new(marks),
+        sign: Rc::new(sign),
         works: false,
+        over: Vec::new(),
         lead: Vec::new(),
         trail: Vec::new(),
-        on_send: None,
+        on_sent: None,
     }
 }
 
 impl Composer {
-    /// The agent works, so an empty message has a button that stops it.
+    /// The agent works: a message waits its turn or goes at once, and no message stops it.
     pub fn works(mut self, works: bool) -> Self {
         self.works = works;
+        self
+    }
+
+    /// Over the text: messages that wait, or where new work goes.
+    pub fn over(mut self, part: impl IntoElement) -> Self {
+        self.over.push(part.into_any_element());
         self
     }
 
@@ -65,35 +84,28 @@ impl Composer {
         self
     }
 
-    /// Sends the message, or stops the agent when there is none.
-    pub fn on_send(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.on_send = Some(Box::new(f));
+    pub fn on_sent(mut self, f: impl Fn(Sent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_sent = Some(Rc::new(f));
         self
     }
 }
 
-fn mark(
-    icon: Icon,
-    tint: Option<Hsla>,
-    label: SharedString,
-    picked: bool,
-    c: Colors,
-) -> AnyElement {
-    let under = if picked { c.selection() } else { c.fill };
+/// A name in the text: flat, as it is read and not pressed.
+fn mark(sign: AnyElement, label: SharedString, picked: bool, c: Colors) -> AnyElement {
+    let under = if picked {
+        c.selection()
+    } else {
+        c.runs.opacity(0.16)
+    };
     row()
         .flex_none()
         .h(height::message() - space::XS)
-        .px(space::ICON)
-        .gap(space::ICON)
-        .rounded(radius::MD)
-        .bg(lit(under, 0.012))
-        .shadow(vec![glint(0.07)])
-        .child(
-            div()
-                .flex_none()
-                .text_color(tint.unwrap_or(c.ink))
-                .child(icon.size(ICON)),
-        )
+        .pl(space::XS)
+        .pr(space::ICON)
+        .gap(space::XS)
+        .rounded(radius::XS)
+        .bg(under)
+        .child(div().flex_none().text_color(c.runs).child(sign))
         .child(label)
         .into_any_element()
 }
@@ -102,100 +114,123 @@ impl RenderOnce for Composer {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = colors(cx);
         let state = self.state.read(cx);
-        let turn = match (state.text().len(), self.works) {
-            (0, true) => Turn::Works,
-            (0, false) => Turn::Empty,
-            _ => Turn::Ready,
-        };
+        let empty = state.text().len() == 0;
         let focused = state.focus_handle(cx).is_focused(window);
-        let marks = self.marks;
+        let sign = self.sign;
         let area = Textarea::new(&self.state).token(move |t, _, _| {
-            let (icon, tint) = marks(t.token().id());
-            mark(icon, tint, t.token().label().clone(), t.is_selected(), c)
+            let sign = sign(t.token().id());
+            mark(sign, t.token().label().clone(), t.is_selected(), c)
         });
-        let written = around(&self.state, area, look(c, c.raised), GLIDE, window, cx)
+        let written = around(&self.state, area, look(c, c.well()), GLIDE, window, cx)
             .w_full()
-            .px(space::SM)
             .text_size(text::message())
             .line_height(height::message());
-        let typed = self.state.clone();
         let written = edits(&self.state, written, window, cx);
-        let tools = row()
-            .gap(space::XS)
-            .children(self.lead)
-            .child(div().flex_1())
-            .children(self.trail)
-            .child(div().w(space::XS))
-            .child(send("send", turn).when_some(self.on_send, |b, f| b.on_click(f)));
-        lifted(column(), c.raised, 12., c)
-            .id(self.id)
-            .test_support()
+        let typed = self.state.clone();
+        let well = sunk(div(), c)
             .w_full()
-            .gap(space::MD)
-            .p(space::MD)
-            .rounded(radius::XL)
-            .when(focused, |d| d.border_color(c.ink.opacity(0.28)))
+            .px(space::MD)
+            .py(space::WORDS)
+            .rounded(radius::MD)
+            .when(focused, |d| d.border_color(c.ink.opacity(0.32)))
             .cursor_text()
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 typed.update(cx, |s, cx| s.focus(window, cx));
             })
-            .child(written)
-            .child(tools)
+            .child(written);
+        let act = |what| {
+            let f = self.on_sent.clone();
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                if let Some(f) = &f {
+                    f(what, window, cx);
+                }
+            }
+        };
+        let foot = row()
+            .gap(space::XS)
+            .children(self.lead)
+            .child(div().flex_1());
+        let foot = foot.children(self.trail).child(div().w(space::XS));
+        let foot = match (self.works, empty) {
+            (true, true) => foot.child(
+                send("stop", "Stop", "secondary-.")
+                    .busy()
+                    .on_click(act(Sent::Stop)),
+            ),
+            (true, false) => foot
+                .child(
+                    send("now", "Now", "secondary-enter")
+                        .plain()
+                        .on_click(act(Sent::Now)),
+                )
+                .child(send("send", "Queue", "enter").on_click(act(Sent::Next))),
+            (false, _) => foot.child(
+                send("send", "Send", "enter")
+                    .disabled(empty)
+                    .on_click(act(Sent::Next)),
+            ),
+        };
+        // White on white has no depth, so a light frame is darker than the page.
+        let frame = if c.dark() { c.raised } else { c.ground };
+        lifted(column(), frame, 10., c)
+            .id(self.id)
+            .test_support()
+            .w_full()
+            .gap(space::ICON)
+            .p(space::ICON)
+            .rounded(radius::XL)
+            .children(self.over)
+            .child(well)
+            .child(foot)
     }
 }
 
 #[derive(IntoElement)]
-pub struct Engine {
+pub struct Agent {
     id: ElementId,
-    icon: Icon,
-    tint: Hsla,
-    name: SharedString,
-    effort: SharedString,
-    on_click: Option<Act>,
+    model: SharedString,
+    how: SharedString,
+    on_click: Option<Click>,
 }
 
-/// Which model answers and how hard it thinks: its mark and plain words.
-pub fn engine(
+/// Who answers and how, in one button: the model, then its effort and what it may do.
+pub fn agent(
     id: impl Into<ElementId>,
-    icon: Icon,
-    tint: Hsla,
-    name: impl Into<SharedString>,
-    effort: impl Into<SharedString>,
-) -> Engine {
-    Engine {
+    model: impl Into<SharedString>,
+    how: impl Into<SharedString>,
+) -> Agent {
+    Agent {
         id: id.into(),
-        icon,
-        tint,
-        name: name.into(),
-        effort: effort.into(),
+        model: model.into(),
+        how: how.into(),
         on_click: None,
     }
 }
 
-impl Engine {
+impl Agent {
     pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Box::new(f));
         self
     }
 }
 
-impl RenderOnce for Engine {
+impl RenderOnce for Agent {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = colors(cx);
         Base::new(self.id)
-            .accessibility_label(format!("{}, {}", self.name, self.effort))
-            .flex_none()
-            .h(height::round())
+            .accessibility_label(format!("{}, {}", self.model, self.how))
+            .min_w_0()
+            .h(height::control())
             .px(space::SM)
             .gap(space::ICON)
-            .rounded_full()
+            .rounded(radius::SM)
             .cursor_pointer()
             .hover(|s| s.bg(c.fill))
             .active(|s| s.opacity(0.7))
             .focus_visible(|s| ring(s, c))
-            .child(div().text_color(self.tint).child(self.icon.size(LONE)))
-            .child(body(self.name))
-            .child(body(self.effort).dim())
+            .child(div().flex_none().child(small(self.model)))
+            .child(small(self.how).dim())
+            .child(div().flex_none().text_color(c.dim).child(Icon::Down))
             .when_some(self.on_click, |b, f| b.on_click(f))
     }
 }
@@ -211,31 +246,39 @@ mod tests {
     use crate::stage::{settle, stage};
 
     #[gpui_kit::test]
-    fn the_button_sends_what_is_written_and_stops_what_works(cx: &mut TestAppContext) {
-        let (works, clicks) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(0)));
+    fn its_buttons_follow_the_agent_and_the_text(cx: &mut TestAppContext) {
+        let (works, last) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(None)));
         let area = Rc::new(Cell::new(None));
-        let (now, count, out) = (works.clone(), clicks.clone(), area.clone());
+        let (now, sent, out) = (works.clone(), last.clone(), area.clone());
         let mut cx = stage(cx, move |window, cx| {
             let state = window.use_keyed_state("text", cx, AreaState::new);
             out.set(Some(state.clone()));
-            let count = count.clone();
-            let field = composer("message", &state, |_| (Icon::Repo, None))
+            let sent = sent.clone();
+            let field = composer("message", &state, |_| div().into_any_element())
                 .works(now.get())
-                .on_send(move |_, _, _| count.set(count.get() + 1));
+                .on_sent(move |what, _, _| sent.set(Some(what)));
             div().w(px(500.)).child(field)
         });
-        cx.update(|w, cx| w.click("send", cx));
-        assert_eq!(clicks.get(), 0);
+        let mut press = |id: &'static str| {
+            cx.update(|w, _| w.refresh());
+            settle(&mut cx);
+            cx.update(|w, cx| w.click(id, cx));
+            last.take()
+        };
+        assert_eq!(press("send"), None);
         works.set(true);
-        cx.update(|w, _| w.refresh());
-        settle(&mut cx);
-        cx.update(|w, cx| w.click("send", cx));
-        assert_eq!(clicks.get(), 1);
+        assert_eq!(press("stop"), Some(Sent::Stop));
+        let state = area.take().unwrap();
+        cx.update(|w, cx| state.update(cx, |s, cx| s.set_value("Go on", w, cx)));
+        let mut press = |id: &'static str| {
+            cx.update(|w, _| w.refresh());
+            settle(&mut cx);
+            cx.update(|w, cx| w.click(id, cx));
+            last.take()
+        };
+        assert_eq!(press("now"), Some(Sent::Now));
+        assert_eq!(press("send"), Some(Sent::Next));
         works.set(false);
-        let area = area.take().unwrap();
-        cx.update(|w, cx| area.update(cx, |s, cx| s.set_value("Go on", w, cx)));
-        settle(&mut cx);
-        cx.update(|w, cx| w.click("send", cx));
-        assert_eq!(clicks.get(), 2);
+        assert_eq!(press("send"), Some(Sent::Next));
     }
 }

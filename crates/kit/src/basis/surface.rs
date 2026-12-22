@@ -88,12 +88,12 @@ pub(crate) fn lifted<S: Styled>(place: S, color: Hsla, high: f32, c: Colors) -> 
         ])
 }
 
-/// The main act, in the theme's strongest color; it needs no edge.
-pub(crate) fn glossy<S: Styled>(place: S, c: Colors) -> S {
+/// What is pressed most, filled with a strong color; it needs no edge.
+pub(crate) fn glossy<S: Styled>(place: S, color: Hsla, c: Colors) -> S {
     let under = if c.dark() { 0.4 } else { 0.16 };
-    place.bg(lit(c.main, 0.035)).shadow(vec![
+    place.bg(lit(color, 0.035)).shadow(vec![
         shade(gpui_kit::black().opacity(under), 1., 2.),
-        glint(0.24),
+        glint(0.18),
     ])
 }
 

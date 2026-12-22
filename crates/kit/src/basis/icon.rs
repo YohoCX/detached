@@ -57,8 +57,7 @@ pub enum Icon {
     Conductor,
     Case,
     Machine,
-    Spark,
-    Send,
+    Attach,
     Today,
     History,
 }
@@ -66,7 +65,7 @@ pub enum Icon {
 macro_rules! svg16 {
     ($d:literal) => {
         concat!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d=""##,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d=""##,
             $d,
             r#""/></svg>"#
         )
@@ -147,10 +146,9 @@ impl Icon {
                 "M1.5 12.5 5 3.5l3.5 9M2.7 9.5h4.6M14 7.5v5M14 10a1.9 2.4 0 1 0-3.8 0 1.9 2.4 0 1 0 3.8 0"
             ),
             Icon::Machine => svg16!("M2.2 3h11.6v7.6H2.2zM8 10.6v2.6M5.4 13.3h5.2"),
-            Icon::Spark => {
-                svg16!("M8 1.8v12.4M1.8 8h12.4M3.6 3.6l8.8 8.8M12.4 3.6l-8.8 8.8")
-            }
-            Icon::Send => svg16!("M8 13V3.2M3.8 7.4 8 3.2l4.2 4.2"),
+            Icon::Attach => svg16!(
+                "M10.6 5.2 6.3 9.5a1.2 1.2 0 0 0 1.7 1.7l4.6-4.6a2.6 2.6 0 0 0-3.7-3.7L4.2 7.6a4 4 0 0 0 5.6 5.6l3.6-3.6"
+            ),
             Icon::Today => {
                 svg16!("M2.5 9 4.2 3.5h7.6L13.5 9v3.5h-11zM2.5 9h3l1 1.8h3l1-1.8h3")
             }
@@ -194,27 +192,16 @@ impl IntoElement for Icon {
 
 const SPINNER: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" fill="none" stroke="#000" stroke-width="1.5"><path d="M8 8A4.25 4.25 0 1 1 8 2"/></svg>"##;
 
-const ORBIT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" fill="none" stroke="#000" stroke-width="1.6" stroke-linecap="round"><path d="M18 1a17 17 0 0 1 17 17"/></svg>"##;
-
 /// The 10px ring of a running op, turning once every 0.8 s.
 pub fn spinner(color: Hsla) -> impl IntoElement {
-    turning(SPINNER, tokens::SPINNER, color, 800)
-}
-
-/// An arc that goes around a button while its work runs.
-pub(crate) fn orbit(size: Pixels, color: Hsla) -> impl IntoElement {
-    turning(ORBIT, size, color, 1400)
-}
-
-fn turning(drawn: &'static str, size: Pixels, color: Hsla, ms: u64) -> impl IntoElement {
     svg()
-        .data(drawn.as_bytes())
-        .size(size)
+        .data(SPINNER.as_bytes())
+        .size(tokens::SPINNER)
         .flex_none()
         .text_color(color)
         .with_animation(
             "spinner",
-            Animation::new(Duration::from_millis(ms)).repeat(),
+            Animation::new(Duration::from_millis(800)).repeat(),
             |s, t| s.with_transformation(Transformation::rotate(percentage(t))),
         )
 }

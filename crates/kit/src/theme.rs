@@ -21,9 +21,16 @@ pub struct Colors {
     pub fill: Hsla,
     pub picked: Hsla,
     pub ink: Hsla,
+    /// Second lines and what is not picked.
     pub dim: Hsla,
+    /// Names of groups, times, a field's hint: read last. Not for a button or a picked row.
+    pub faint: Hsla,
+    /// The main answer of a place.
     pub main: Hsla,
     pub on_main: Hsla,
+    /// Sending a message and what is switched on.
+    pub accent: Hsla,
+    pub on_accent: Hsla,
     pub waits: Hsla,
     pub runs: Hsla,
     pub good: Hsla,
@@ -36,7 +43,7 @@ pub struct Colors {
 }
 
 impl Colors {
-    fn new(numbers: [u32; 18]) -> Self {
+    fn new(numbers: [u32; 21]) -> Self {
         let [
             ground,
             sheet,
@@ -45,8 +52,11 @@ impl Colors {
             picked,
             ink,
             dim,
+            faint,
             main,
             on_main,
+            accent,
+            on_accent,
             waits,
             runs,
             good,
@@ -65,8 +75,11 @@ impl Colors {
             picked,
             ink,
             dim,
+            faint,
             main,
             on_main,
+            accent,
+            on_accent,
             waits,
             runs,
             good,
@@ -92,6 +105,7 @@ impl Colors {
             self.raised
         }
     }
+
     pub fn dark(&self) -> bool {
         self.sheet.l < 0.5
     }
@@ -152,7 +166,7 @@ impl Theme {
         base.tokens.typography.mono = self.mono.clone();
         let to = &mut base.tokens.colors;
         (to.background, to.foreground, to.surface) = (c.sheet, c.ink, c.raised);
-        (to.primary, to.primary_foreground, to.ring) = (c.main, c.on_main, c.runs);
+        (to.primary, to.primary_foreground, to.ring) = (c.accent, c.on_accent, c.runs);
         (to.muted_foreground, to.border) = (c.dim, c.line());
         to.selection = c.selection();
         self.share(cx);
@@ -173,6 +187,7 @@ pub fn colors(cx: &App) -> Colors {
 pub enum Tone {
     Ink,
     Dim,
+    Faint,
     Waits,
     Runs,
     Good,
@@ -185,6 +200,7 @@ impl Tone {
         match self {
             Tone::Ink => c.ink,
             Tone::Dim => c.dim,
+            Tone::Faint => c.faint,
             Tone::Waits => c.waits,
             Tone::Runs => c.runs,
             Tone::Good => c.good,
@@ -217,7 +233,7 @@ mod tests {
         for (name, dark) in names().flat_map(|n| [(n, true), (n, false)]) {
             let c = colors_of(name, dark).unwrap();
             let surfaces = [c.ground, c.sheet, c.raised, c.fill, c.picked];
-            let code = [c.sheet, c.added, c.removed];
+            let code = [c.well(), c.added, c.removed];
             let on = |inks: &[Hsla], under: &[Hsla]| {
                 for (ink, under) in inks.iter().flat_map(|i| under.iter().map(move |u| (i, u))) {
                     let is = contrast(*ink, *under);
@@ -229,8 +245,10 @@ mod tests {
             };
             on(&[c.ink, c.dim], &surfaces);
             on(&[c.waits, c.runs, c.good, c.bad], &surfaces[..3]);
+            on(&[c.faint], &surfaces[..3]);
             on(&[c.on_main], &[c.main]);
-            on(&[c.ink, c.keyword, c.string, c.number], &code);
+            on(&[c.on_accent], &[c.accent]);
+            on(&[c.ink, c.dim, c.keyword, c.string, c.number], &code);
         }
     }
 }

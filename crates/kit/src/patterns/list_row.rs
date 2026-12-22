@@ -7,6 +7,7 @@ use gpui_kit::{
     Window, div, prelude::FluentBuilder,
 };
 
+use crate::Tone;
 use crate::basis::{Icon, On, column, edgeless, glint, lifted, row, small, tiny};
 use crate::controls::{Button, ring_inside};
 use crate::theme::colors;
@@ -36,6 +37,7 @@ pub struct ListRow {
     title: SharedString,
     under: Option<SharedString>,
     leading: Option<AnyElement>,
+    aside: Option<SharedString>,
     trailing: Option<AnyElement>,
     actions: Vec<Button>,
     picked: bool,
@@ -52,6 +54,7 @@ pub fn list_row(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Lis
         title: title.into(),
         under: None,
         leading: None,
+        aside: None,
         trailing: None,
         actions: Vec::new(),
         picked: false,
@@ -94,6 +97,12 @@ impl ListRow {
 
     pub fn unread(mut self, unread: bool) -> Self {
         self.unread = unread;
+        self
+    }
+
+    /// A time or a count at the end, quieter than the row.
+    pub fn aside(mut self, aside: impl Into<SharedString>) -> Self {
+        self.aside = Some(aside.into());
         self
     }
 
@@ -227,6 +236,10 @@ impl RenderOnce for ListRow {
             .children(self.branch.as_ref().map(fold))
             .children(self.leading.map(|l| div().flex_none().child(l)))
             .child(words)
+            .children(self.aside.map(|a| {
+                let quiet = if self.picked { Tone::Dim } else { Tone::Faint };
+                div().flex_none().child(tiny(a).tone(quiet))
+            }))
             .children(self.trailing.map(|t| div().flex_none().child(t)))
             .children(actions)
             .when_some(self.on_click, |b, f| b.on_click(f))

@@ -18,7 +18,7 @@ mod tree;
 
 pub use ask::{Ask, Choice, ask, choice};
 pub use banner::{Banner, banner};
-pub use composer::{Composer, composer, engine};
+pub use composer::{Agent, Composer, Sent, agent, composer};
 pub use empty::{Empty, empty};
 pub use list_row::{ListRow, list_row};
 pub use meter::{Meter, meter};

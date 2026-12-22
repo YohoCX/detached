@@ -70,6 +70,10 @@ impl Text {
         self.tone(Tone::Dim)
     }
 
+    pub fn faint(self) -> Self {
+        self.tone(Tone::Faint)
+    }
+
     pub fn strong(mut self) -> Self {
         self.weight = FontWeight::MEDIUM;
         self

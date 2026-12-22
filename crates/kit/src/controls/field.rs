@@ -168,7 +168,7 @@ pub(crate) fn edits<M: InputModeKind>(
 pub(crate) fn look(c: Colors, under: Hsla) -> InputEditorStyle {
     InputEditorStyle {
         foreground: c.ink,
-        muted_foreground: c.dim,
+        muted_foreground: c.faint,
         background: under,
         border: c.line(),
         selection: c.selection(),

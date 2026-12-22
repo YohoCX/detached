@@ -41,8 +41,8 @@ pub mod radius {
     pub const SM: Pixels = px(7.);
     pub const MD: Pixels = px(10.);
     pub const LG: Pixels = px(12.);
-    /// The place where a message is written.
-    pub const XL: Pixels = px(18.);
+    /// The frame around a message being written: the radius of its well and the space beside it.
+    pub const XL: Pixels = px(16.);
 }
 
 pub mod text {
@@ -72,7 +72,7 @@ pub mod text {
 
     /// A message being written.
     pub fn message() -> Pixels {
-        grown(16.)
+        grown(15.)
     }
 
     /// Code to read or edit, and a diff.
@@ -134,19 +134,14 @@ pub mod height {
         grown(28.)
     }
 
-    /// A round button beside a message.
-    pub fn round() -> Pixels {
-        grown(30.)
-    }
-
     /// The button that sends it, bigger than what is around it.
     pub fn send() -> Pixels {
-        grown(36.)
+        grown(32.)
     }
 
     /// A line of a message, with room for a mark in it.
     pub fn message() -> Pixels {
-        grown(28.)
+        grown(26.)
     }
 
     /// A row of a list, a menu, a tree or a table.
@@ -209,10 +204,6 @@ pub mod width {
 }
 
 pub const ICON: Pixels = px(14.);
-/// An icon that stands alone.
-pub const LONE: Pixels = px(18.);
-/// The square on the button that stops an agent.
-pub const STOP: Pixels = px(11.);
 pub const SPINNER: Pixels = px(10.);
 /// A signal, an unsaved file.
 pub const DOT: Pixels = px(7.);

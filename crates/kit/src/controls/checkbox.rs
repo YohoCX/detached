@@ -76,7 +76,7 @@ pub(crate) fn tick(mark: Option<Icon>, c: Colors) -> Div {
         .justify_center()
         .size(BOX)
         .map(|d| match mark {
-            Some(_) => glossy(d, c).text_color(c.on_main),
+            Some(_) => glossy(d, c.accent, c).text_color(c.on_accent),
             None => sunk(d, c).border_color(c.dim),
         })
         .children(mark.map(|m| m.size(CHECK)))

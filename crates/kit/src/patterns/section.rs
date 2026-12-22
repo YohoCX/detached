@@ -100,8 +100,8 @@ impl RenderOnce for Section {
         walk.update(cx, |w, _| w.at = at);
 
         let words = row()
-            .child(small(self.title.clone()).strong().dim())
-            .children(self.count.map(|n| small(n.to_string()).dim()));
+            .child(small(self.title.clone()).strong().faint())
+            .children(self.count.map(|n| small(n.to_string()).faint()));
         let words = match self.on_fold {
             Some(fold) => {
                 let folded = self.folded;

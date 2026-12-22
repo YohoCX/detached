@@ -192,6 +192,7 @@ impl RenderOnce for Button {
             Look::Quiet => c.fill.into(),
         };
         let size = self.size.unwrap_or_else(height::control);
+        let iconed = self.busy || self.icon.is_some();
         let lead = if self.busy {
             Some(spinner(ink).into_any_element())
         } else {
@@ -208,7 +209,7 @@ impl RenderOnce for Button {
             .rounded(radius::SM)
             .text_color(ink)
             .map(|b| match look {
-                Look::Main => glossy(b, c),
+                Look::Main => glossy(b, c.main, c),
                 Look::Plain => lifted(b, c.face(), 1., c),
                 Look::Quiet if self.picked => b.bg(c.fill).shadow(vec![glint(0.06)]),
                 Look::Quiet => b,
@@ -227,7 +228,10 @@ impl RenderOnce for Button {
                 if self.bare {
                     b.w(size)
                 } else {
-                    b.px(space::WORDS).gap(space::ICON)
+                    // A drawing has air of its own around it.
+                    b.px(space::WORDS)
+                        .gap(space::XS)
+                        .when(iconed, |b| b.pl(space::SM))
                 }
             })
             .children(lead.map(|l| div().flex().flex_none().child(l)))

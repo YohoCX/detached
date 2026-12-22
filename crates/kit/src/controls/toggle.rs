@@ -78,7 +78,7 @@ impl RenderOnce for Toggle {
             .child(
                 SwitchTrack::new("track")
                     .map(|t| match self.on {
-                        true => glossy(t, c),
+                        true => glossy(t, c.accent, c),
                         false => sunk(t, c).bg(c.ground),
                     })
                     .flex()

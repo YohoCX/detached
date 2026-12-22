@@ -8,7 +8,6 @@ mod surface;
 mod text;
 
 pub use hold::hold;
-pub(crate) use icon::orbit;
 pub use icon::{Icon, spinner};
 pub(crate) use keyboard::{KEYS, walks};
 pub use scroll::{List, Scroll, list, scroll};

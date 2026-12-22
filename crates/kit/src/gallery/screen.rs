@@ -31,7 +31,7 @@ const LEFT: &str = "\
 The tests pass in both repos. One thing is left: a benchmark, so the merge request can show the \
 difference.";
 
-const REPLY: &str = "Have [astra|Astra] review it and run the benchmark on the [home|home server]";
+const REPLY: &str = "Yes, and ask [tests|Tests worker] to run it on [home|home server] too";
 
 const PATCH: &str = "\
 @@ -41,6 +41,5 @@
@@ -63,7 +63,7 @@ fn job(
         .on(On::Ground)
         .under(now)
         .leading(dot(tone, now))
-        .trailing(tiny(ago).dim())
+        .aside(ago)
         .on_click(|_, _, _| {})
 }
 
@@ -76,7 +76,7 @@ fn place(id: &'static str, icon: Icon, name: &'static str) -> ListRow {
 
 fn menu() -> Rail {
     let top = row()
-        .pl(space::SM)
+        .px(space::SM)
         .child(div().flex_1().child(heading("Detached")))
         .child(icon_button("s.find", Icon::Search, "Search"))
         .child(button("s.new", "New").icon(Icon::Plus));
@@ -172,7 +172,7 @@ fn did(words: &'static str) -> impl IntoElement {
     row()
         .gap(space::XS)
         .child(small(words).dim())
-        .child(small("\u{203a}").dim())
+        .child(small("\u{203a}").faint())
 }
 
 fn chat(window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
@@ -191,7 +191,7 @@ fn chat(window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
             .max_w(width::chat() * 0.6)
             .px(space::LG - space::XS)
             .py(space::WORDS)
-            .rounded(radius::XL)
+            .rounded(radius::LG)
             .child(
                 body("Search is slow on big workspaces. Find out why and fix it in both repos.")
                     .wraps(),
@@ -212,7 +212,7 @@ fn chat(window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
         .child(did("Changed 4 files in 2 repos"))
         .child(answer("s.left", LEFT, window, cx))
         .child(waits);
-    let message = write("s.message", REPLY, false, window, cx);
+    let message = write("s.message", REPLY, window, cx, |m| m);
     surface(cx)
         .size_full()
         .gap_0()
