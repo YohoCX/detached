@@ -25,7 +25,7 @@ use crate::usage::{cost, cost_source, tokens};
 pub(super) struct Open {
     scope: ScopeId,
     /// None: chats of no mission, or a single one.
-    mission: Option<String>,
+    pub(super) mission: Option<String>,
     chats: Option<Chats>,
     past: Option<Entity<transcript::Past>>,
 }

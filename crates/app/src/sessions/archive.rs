@@ -191,6 +191,16 @@ impl Archive {
             if !self.seen.is_empty() {
                 self.reload(cx);
             }
+            let stands = |all: &[(String, String, Option<i64>)], id: &str, archived| {
+                all.iter()
+                    .any(|(at, _, when)| at == id && when.is_some() == archived)
+            };
+            // A mission brought back is worked in, not read.
+            self.open.take_if(|open| {
+                open.mission
+                    .as_ref()
+                    .is_some_and(|id| stands(&self.seen, id, true) && stands(&seen, id, false))
+            });
             self.seen = seen;
         }
         cx.notify();
@@ -322,13 +332,17 @@ impl Render for Archive {
         }
         let this = cx.weak_entity();
         let picked = TABS.iter().position(|(tab, ..)| *tab == self.tab);
-        let head = column().gap(space::MD).child(title("History")).child(
-            tabs("history.tabs", TABS.map(|(_, id, name)| tab(id, name)))
-                .picked(picked.unwrap_or(0))
-                .on_pick(move |n, window, cx| {
-                    _ = this.update(cx, |this, cx| this.show(TABS[n].0, window, cx));
-                }),
-        );
+        let tabs = tabs("history.tabs", TABS.map(|(_, id, name)| tab(id, name)))
+            .picked(picked.unwrap_or(0))
+            .on_pick(move |n, window, cx| {
+                _ = this.update(cx, |this, cx| this.show(TABS[n].0, window, cx));
+            });
+        let head = column()
+            .relative()
+            .gap(space::MD)
+            .child(ui::anchor("history.head"))
+            .child(title("History"))
+            .child(tabs);
         let body = match (self.tab, &self.usage) {
             (Tab::Usage, Some((usage, _))) => usage.clone().into_any_element(),
             _ => middle(self.missions(window, cx))

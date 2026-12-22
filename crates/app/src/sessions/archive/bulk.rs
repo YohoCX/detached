@@ -186,10 +186,13 @@ impl Archive {
         let entry = entry.clone();
         crate::spawn_entity_in(window, cx, async move |this, cx| {
             let done = done.await;
-            _ = this.update_in(cx, |_, window, cx| match done {
-                Ok(_) => cx.defer_in(window, move |_, window, cx| {
-                    super::missions::enter(&entry, window, cx);
-                }),
+            _ = this.update_in(cx, |this, window, cx| match done {
+                Ok(_) => {
+                    this.open = None;
+                    cx.defer_in(window, move |_, window, cx| {
+                        super::missions::enter(&entry, window, cx);
+                    });
+                }
                 Err(e) => kernel::activity::say(e.to_string(), true, cx),
             });
         })

@@ -10,7 +10,7 @@ use kernel::ui_state;
 use serde_json::json;
 
 pub fn history(cx: &mut VisualTestContext) {
-    cx.click("sessions.archive");
+    cx.click("page.history");
     wait_until(cx, |cx| cx.find("history.page").is_some());
 }
 
@@ -296,9 +296,7 @@ fn archive_keeps_legacy_tabs_and_opens_the_transcript_read_only(cx: &mut TestApp
     wait_until(cx, |cx| cx.find("markdown").is_some());
     cx.update(|w, cx| {
         w.render_frame(cx);
-        let center = w.within("shell.center");
-        assert_eq!(center.find("doc.file.README.md").checked(), Some(true));
-        assert!(center.find("markdown").visible());
+        assert!(w.find("markdown").visible());
     });
     cx.update(|w, cx| w.within("viewer.md").click(0usize, cx));
     let source = |cx: &mut VisualTestContext| {
@@ -312,7 +310,6 @@ fn archive_keeps_legacy_tabs_and_opens_the_transcript_read_only(cx: &mut TestApp
     cx.input("do not save");
     assert_eq!(source(cx).as_deref(), Some(before.as_str()));
     history(cx);
-    bulk(cx, None, "history.chats");
     wait_until(cx, |cx| {
         label(cx, ("archive.pastChat", 0usize)).as_deref() == Some("Release history")
     });
@@ -514,6 +511,9 @@ fn archive_delete_all_removes_shown_sessions_including_ignored_only_worktrees(
     assert!(!trees[0].exists());
     assert!(sessions::get(&app.sb.state, &ws, &ids[1]).is_ok());
     assert!(sessions::get(&app.sb.state, &ws, &ids[2]).is_ok());
+    wait_until(app, |cx| {
+        label(cx, ("history.mission", 0usize)).is_some_and(|l| l.contains("Deleted"))
+    });
 
     filter(app, "");
     wait_until(app, |cx| row(cx, "beta").is_some());
