@@ -1,5 +1,6 @@
 //! A signal: something waits, runs, went well or badly, or is quiet.
 
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     App, Div, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
@@ -58,5 +59,6 @@ impl RenderOnce for Dot {
                     .aria_label(self.word.clone())
                     .tooltip(tip(self.word)),
             })
+            .test_support()
     }
 }

@@ -56,6 +56,8 @@ pub(super) struct BranchState {
     pub(super) jira: JiraKeyCache,
     pub(super) commits: BranchCommits,
     pub(super) busy: bool,
+    /// Its list was shown, to come back to.
+    pub(super) listed: bool,
     _workspace: Subscription,
     _settings: Subscription,
 }
@@ -106,6 +108,7 @@ impl BranchState {
             jira: JiraKeyCache::default(),
             commits: BranchCommits::default(),
             busy: false,
+            listed: false,
             _workspace,
             _settings,
         };
@@ -161,22 +164,16 @@ impl BranchState {
                         });
                         this.branches = Some((local, remote.collect()));
                     }
-                    Err(e) => notify_error("Couldn't load branches", e.to_string(), cx),
+                    Err(e) => {
+                        this.branches = Some((vec![], vec![]));
+                        notify_error("Couldn't load branches", e.to_string(), cx);
+                    }
                 }
                 cx.notify();
             })
             .ok();
         })
         .detach();
-    }
-
-    pub(super) fn has_recent(&self, cx: &App) -> bool {
-        let Some(repo) = &self.repo else {
-            return false;
-        };
-        State::recent_for(self.scope.id(), repo, cx)
-            .iter()
-            .any(|n| n != &self.head)
     }
 
     pub(super) fn recent(&self, cx: &App) -> Vec<Branch> {
@@ -195,14 +192,5 @@ impl BranchState {
                     .cloned()
             })
             .collect()
-    }
-
-    pub(super) fn find_by_id(&self, id: &str) -> Option<Branch> {
-        let (local, remote) = self.branches.as_ref()?;
-        local
-            .iter()
-            .chain(remote.iter())
-            .find(|b| b.id() == id)
-            .cloned()
     }
 }
