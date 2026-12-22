@@ -2,12 +2,12 @@
 
 mod controls;
 mod data;
-mod events;
 mod ground;
 mod head;
 mod menu;
 mod mission;
 mod missions;
+mod news;
 mod place;
 pub(crate) mod popups;
 mod remote_state;
@@ -18,7 +18,6 @@ use std::collections::HashMap;
 
 use detached_core::limits::Snapshot;
 use detached_core::plugins::Plugin;
-use detached_core::types::Pipeline;
 use gpui_kit::{
     AnyView, AnyWindowHandle, App, AppContext, Context, Entity, EntityId, FocusHandle, IntoElement,
     Pixels, Size, Subscription, TitlebarOptions, Window, WindowDecorations, WindowOptions, point,
@@ -41,12 +40,10 @@ use ui::key_hints::Labels;
 
 pub use crate::window::{Foot, ShellView, foot, main_window, overlay};
 pub(crate) use crate::window::{
-    active_view, close_overlay, main_active, open_overlay, overlay_active, popover_anchor,
-    replace_overlay, reposition_overlay,
+    active_view, close_overlay, main_active, open_overlay, overlay_active,
 };
 pub(crate) use controls::{
-    anchored_event, current_view, enter_session, label_key, set_anchored_event, set_menu,
-    show_labels_after_palette, show_overview, toggle_all_events,
+    current_view, enter_session, label_key, set_menu, show_labels_after_palette, show_overview,
 };
 use controls::{menu_beside, shell, toggle_chat_alone, toggle_menu, toggle_panel};
 
@@ -97,9 +94,9 @@ fn register_guides(cx: &mut App) {
             order: 30,
             title: "Events",
             steps: vec![crate::tour::Step {
-                target: "right.events",
+                target: "events",
                 title: "Warnings and actions",
-                body: "A warning dot marks open Council findings or a failed pipeline; hover to see why it is there. Click a row to open Council or inspect the failure log, and clear read items when done.",
+                body: "A failed pipeline and open findings of Council stand first. Press a row to read the log or to open the findings. What happened in this run follows, by day.",
                 chord: None,
                 prepare: Some(open_events),
             }],
@@ -225,7 +222,6 @@ pub struct Shell {
     right: Vec<AnyView>,
     overlays: Vec<AnyView>,
     overlay_layer: Entity<ui::Overlay>,
-    events_state: Entity<events::Shown>,
     review_bases: HashMap<EntityId, Interest<detached_core::api::SessionBase>>,
     plugins: (kernel::calls::ScopeId, Interest<Vec<Plugin>>),
     quota: Interest<Snapshot>,
@@ -235,7 +231,6 @@ pub struct Shell {
     plugin_tabs: Vec<Registration>,
     plugin_keys: Vec<(String, String)>,
     observed: HashMap<EntityId, Subscription>,
-    pipelines: HashMap<(ScopeId, String), Interest<Vec<Pipeline>>>,
     remote_rounds: HashMap<(ScopeId, String), Interest<Rounds>>,
     status: Entity<StatusBar>,
     path: Entity<PathBar>,
@@ -243,7 +238,6 @@ pub struct Shell {
     focus: FocusHandle,
     blocked: bool,
     synced: Option<()>,
-    cached_events: Option<(data::EventKey, data::RailEvents)>,
     _place: Entity<place::Keeper>,
     _subscriptions: Vec<Subscription>,
 }
@@ -251,7 +245,6 @@ pub struct Shell {
 impl Shell {
     fn invalidate_all(&mut self) {
         self.synced = None;
-        self.cached_events = None;
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -261,7 +254,6 @@ impl Shell {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         dock::new_window(window, cx);
-        let events_state = cx.new(|_| events::Shown::default());
         let overlay_layer = cx.new(ui::Overlay::new);
         ui::overlay::bind_window(window, &overlay_layer, cx);
         ui::screen::init(cx);
@@ -294,15 +286,9 @@ impl Shell {
                 window.defer(cx, dock::ensure_pinned);
                 cx.notify();
             }),
-            cx.observe(&Activity::global(cx), |this, _, cx| {
-                this.cached_events = None;
-                cx.notify();
-            }),
+            cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
             cx.observe(&Update::global(cx), |_, _, cx| cx.notify()),
-            cx.observe(&Waiting::global(cx), |this, _, cx| {
-                this.cached_events = None;
-                cx.notify();
-            }),
+            cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify()),
             cx.observe(&hosts, |this, _, cx| {
                 this.invalidate_all();
                 cx.notify();
@@ -318,7 +304,6 @@ impl Shell {
                 this.synced = None;
                 cx.notify();
             }),
-            cx.observe(&events_state, |_, _, cx| cx.notify()),
             cx.observe_global::<kernel::chat::Chats>(|this, cx| {
                 this.synced = None;
                 cx.notify();
@@ -361,7 +346,6 @@ impl Shell {
                     pages::reset(window, cx);
                     this.renaming = None;
                     this.invalidate_all();
-                    this.events_state.update(cx, |s, _| s.anchored = None);
                     window.defer(cx, dock::restore);
                 } else if matches!(e, Event::Changed(_) | Event::Status(_)) {
                     this.invalidate_all();
@@ -412,7 +396,6 @@ impl Shell {
             right: bar(Foot::Right),
             overlays: overlays.iter().map(|view| view(window, cx)).collect(),
             overlay_layer,
-            events_state,
             review_bases: HashMap::new(),
             plugins: (plugin_scope, plugins_interest),
             quota,
@@ -422,7 +405,6 @@ impl Shell {
             plugin_tabs: vec![],
             plugin_keys: vec![],
             observed: HashMap::new(),
-            pipelines: HashMap::new(),
             remote_rounds: HashMap::new(),
             status: cx.new(StatusBar::new),
             path: cx.new(PathBar::new),
@@ -430,7 +412,6 @@ impl Shell {
             focus,
             blocked: false,
             synced: None,
-            cached_events: None,
             _place: cx.new(|cx| place::Keeper::new(window, cx)),
             _subscriptions: subscriptions,
         }

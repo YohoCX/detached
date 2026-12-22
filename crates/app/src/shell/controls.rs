@@ -57,30 +57,6 @@ pub(crate) fn current_view(window: &Window, cx: &App) -> Option<ShellView> {
     })
 }
 
-pub(crate) fn anchored_event(window: &Window, cx: &App) -> Option<String> {
-    shell(window, cx).and_then(|s| s.read(cx).events_state.read(cx).anchored.clone())
-}
-
-pub(crate) fn set_anchored_event(id: Option<String>, window: &Window, cx: &mut App) {
-    if let Some(shell) = shell(window, cx) {
-        let state = shell.read(cx).events_state.clone();
-        state.update(cx, |st, cx| {
-            st.anchored = id;
-            cx.notify();
-        });
-    }
-}
-
-pub(crate) fn toggle_all_events(window: &Window, cx: &mut App) {
-    if let Some(shell) = shell(window, cx) {
-        let state = shell.read(cx).events_state.clone();
-        state.update(cx, |st, cx| {
-            st.all = !st.all;
-            cx.notify();
-        });
-    }
-}
-
 /// Whether the menu is on screen: beside the page, or over it in a narrow window.
 pub(super) fn menu_shown(window: &Window, cx: &App) -> bool {
     if kit::frame::narrow(window) {

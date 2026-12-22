@@ -1,15 +1,12 @@
-//! In-window popups hosted on `ui::overlay`: Quick Look, Event popover.
+//! Quick Look over the window, and the alerts of what waits.
 
 pub(crate) mod alerts;
-pub(crate) mod event_popover;
 pub(crate) mod quick_look;
 
 use gpui_kit::{
-    AnyElement, App, Div, FontWeight, IntoElement, ParentElement, Pixels, Point, SharedString,
-    Styled, Window, div,
+    AnyElement, App, Div, FontWeight, IntoElement, ParentElement, SharedString, Styled, Window, div,
 };
 
-use super::data::RailEvent;
 pub(crate) use quick_look::{OnSelect, QuickLookItem};
 use ui::theme::mono;
 use ui::{self, radius, space, text, theme};
@@ -22,15 +19,6 @@ pub(crate) fn open_quick_look(
     cx: &mut App,
 ) {
     quick_look::open(items, index, on_select, window, cx);
-}
-
-pub(crate) fn open_event_popover(
-    event: RailEvent,
-    at: Point<Pixels>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    event_popover::open(event, at, window, cx);
 }
 
 pub(super) fn section_label(label: impl Into<SharedString>, cx: &App) -> Div {

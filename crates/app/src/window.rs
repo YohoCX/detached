@@ -4,7 +4,7 @@
 mod float;
 
 use gpui_kit::base::Root;
-use gpui_kit::{AnyView, AnyWindowHandle, App, Entity, Global, Pixels, Point, Window};
+use gpui_kit::{AnyView, AnyWindowHandle, App, Entity, Global, Window};
 use kernel::workspace::Workspace;
 
 pub(crate) use float::{afloat, float, register, sink};
@@ -123,12 +123,6 @@ pub(crate) fn open_overlay(layer: ui::Layer, window: &mut Window, cx: &mut App) 
     }
 }
 
-pub(crate) fn replace_overlay(layer: ui::Layer, window: &mut Window, cx: &mut App) {
-    if let Some(overlay) = ui::overlay::of(window, cx) {
-        overlay.update(cx, |o, cx| o.replace(layer, window, cx));
-    }
-}
-
 /// Opens `layer`, replacing any active overlay in place instead of pushing to Back history.
 pub(crate) fn show_overlay(layer: ui::Layer, window: &mut Window, cx: &mut App) {
     if let Some(overlay) = ui::overlay::of(window, cx) {
@@ -145,25 +139,5 @@ pub(crate) fn show_overlay(layer: ui::Layer, window: &mut Window, cx: &mut App) 
 pub(crate) fn close_overlay(window: &mut Window, cx: &mut App) {
     if let Some(overlay) = ui::overlay::of(window, cx) {
         overlay.update(cx, |o, cx| o.close(window, cx));
-    }
-}
-
-pub(crate) fn popover_anchor(
-    id: &str,
-    window: &Window,
-    cx: &App,
-) -> Option<(Point<Pixels>, Pixels)> {
-    ui::overlay::of(window, cx).and_then(|o| o.read(cx).popover_anchor(id))
-}
-
-pub(crate) fn reposition_overlay(
-    id: &str,
-    at: Point<Pixels>,
-    backdrop_right: Pixels,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    if let Some(overlay) = ui::overlay::of(window, cx) {
-        overlay.update(cx, |o, cx| o.reposition(id, at, backdrop_right, cx));
     }
 }

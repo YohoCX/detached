@@ -95,7 +95,7 @@ fn clicking_an_event_opens_its_full_text_in_place_and_copies_it(cx: &mut TestApp
         a.record(Level::Error, full, cx);
     });
 
-    open_tab(app, "bottom.Events");
+    open_events_page(app);
     wait_until(app, |cx| cx.find(("events.row", 1usize)).is_some());
     assert!(app.find(("events.detail", 0usize)).is_none());
 
@@ -128,7 +128,7 @@ fn clicking_an_event_opens_its_full_text_in_place_and_copies_it(cx: &mut TestApp
 #[gpui_kit::test]
 fn clear_empties_the_log_and_shows_the_empty_line(cx: &mut TestAppContext) {
     let app = &mut open_app(cx);
-    open_tab(app, "bottom.Events");
+    open_events_page(app);
     assert_eq!(
         label(app, "events.empty").as_deref(),
         Some("Nothing has gone wrong.")

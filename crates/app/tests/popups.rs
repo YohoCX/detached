@@ -7,15 +7,13 @@ use detached_app::{chat, shell};
 use detached_core::council::record::{End, Event, Gate, Record, Started, Subject};
 use detached_core::council::run;
 use detached_core::host::{Class, Finding as HostFinding, Judged, Severity, Verdict};
-use detached_core::sessions;
 use detached_forge_fake::{Job, Pipeline, Status};
 use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, TestAppContext, VisualTestContext, px, size};
 use kernel::activity::{Level, Notice, ToastAction, ToastSignal};
 use kernel::doc::Doc;
-use kernel::session::Answer;
-use kernel::waiting::{Kind, Waiting};
+use kernel::waiting::Waiting;
 
 /// Minimal valid 1x1 PNG for Quick Look image preview tests.
 const PNG_1X1: &[u8] = &[
@@ -28,17 +26,6 @@ const PNG_1X1: &[u8] = &[
 
 fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
     cx.find(id).and_then(|e| e.label().map(String::from))
-}
-
-fn worktree(sb: &Sandbox, name: &str, branch: &str) -> PathBuf {
-    let main = repo(sb, name);
-    sb.git(&main, &["update-ref", "refs/remotes/origin/HEAD", "HEAD"]);
-    let tree = sb.path(&format!("{name}-{branch}"));
-    sb.git(
-        &main,
-        &["worktree", "add", "-b", branch, &tree.display().to_string()],
-    );
-    tree
 }
 
 fn seed_council_finding(sb: &Sandbox, repo: &Path) {
@@ -312,7 +299,7 @@ fn quick_look_hides_full_file_toggle_for_deleted_diff(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn event_popover_anchors_to_ci_failure_and_council_finding(cx: &mut TestAppContext) {
+fn a_failed_pipeline_opens_in_place_and_a_council_finding_in_its_tool(cx: &mut TestAppContext) {
     let (mut app, forge, mut seed) = open_forge(cx);
     app.simulate_resize(size(px(1400.), px(900.)));
 
@@ -364,53 +351,37 @@ fn event_popover_anchors_to_ci_failure_and_council_finding(cx: &mut TestAppConte
     act(&mut app, "panel.events");
 
     wait_until(&mut app, |cx| {
-        let labels: Vec<String> = (0..6usize)
-            .filter_map(|i| label(cx, ("right.event", i)))
+        let labels: Vec<_> = (0..4usize)
+            .filter_map(|i| label(cx, ("news.row", i)))
             .collect();
-        labels.iter().any(|l| l.contains("CI failed"))
-            && labels.iter().any(|l| l.contains("Council review of"))
-            && labels.iter().any(|l| l.contains("Disk cache rebuilt"))
+        let has = |of: &str| labels.iter().any(|l| l.contains(of));
+        has("CI failed") && has("Council review of") && cx.find(("events.row", 0usize)).is_some()
     });
 
-    let find_event = |cx: &mut VisualTestContext, needle: &str| {
-        (0..8usize)
-            .find(|&i| label(cx, ("right.event", i)).is_some_and(|l| l.contains(needle)))
-            .unwrap()
+    let ix = |cx: &mut VisualTestContext, needle: &str| {
+        (0..4usize).find(|&i| label(cx, ("news.row", i)).is_some_and(|l| l.contains(needle)))
     };
-
-    // 1. CI failure popover: compressed failures + inline Full log toggle.
-    let ci_ix = find_event(&mut app, "CI failed");
-    app.click(("right.event", ci_ix));
-    assert!(app.find("event.popover").is_some_and(|e| e.visible()));
+    let ci = ix(&mut app, "CI failed").unwrap();
+    app.click(("news.row", ci));
+    let detail = |cx: &mut VisualTestContext| label(cx, ("news.detail", ci)).unwrap_or_default();
     wait_until(&mut app, |cx| {
-        label(cx, "event.popover.ciCompressed")
-            .is_some_and(|s| s.contains("FAILED owner_socket::handoff"))
+        detail(cx).contains("FAILED owner_socket::handoff")
     });
-    assert!(app.find("event.popover.ciFullLog").is_none());
-    app.click("event.popover.ciBrowser");
+    assert!(!detail(&mut app).contains("running 2 tests"));
+    app.click("news.browser");
     assert_eq!(
         app.opened_url(),
         Some(format!("{}/group/app/-/jobs/4813", forge.gitlab()))
     );
-    app.click("event.popover.fullLog");
-    assert!(
-        app.find("event.popover.ciFullLog")
-            .is_some_and(|e| e.visible())
-    );
+    app.click("news.whole");
+    assert!(detail(&mut app).contains("running 2 tests"));
+    app.click(("news.row", ci));
+    assert!(app.find(("news.detail", ci)).is_none());
 
-    // 2. Clicking a log event replaces the popover cleanly (no Back stack) and offers Dismiss.
-    let log_ix = find_event(&mut app, "Disk cache rebuilt");
-    app.click(("right.event", log_ix));
-    assert!(app.find("overlay.back").is_none());
-    assert!(app.find("event.popover.copy").is_some());
-    assert!(app.find("event.popover.dismiss").is_some());
-
-    // 3. Clicking a council run event closes the popover and opens the council run directly.
-    let council_ix = find_event(&mut app, "Council review of");
-    app.click(("right.event", council_ix));
+    let council = ix(&mut app, "Council review of").unwrap();
+    app.click(("news.row", council));
     wait_until(&mut app, |cx| {
-        cx.find("event.popover").is_none()
-            && cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Council { .. })))
+        cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Council { .. })))
     });
 }
 
@@ -495,10 +466,7 @@ fn action_toasts_stack_with_one_action_hover_pauses_and_failures_stay(cx: &mut T
 
 #[gpui_kit::test]
 fn toasts_draw_above_settings_and_overlays_and_actionable_info_logs(cx: &mut TestAppContext) {
-    let app = &mut open_app_with(cx, |sb| {
-        repo(sb, "api");
-        claude(sb, &detached_core::testutil::claude::fake());
-    });
+    let app = &mut open_app(cx);
     app.simulate_resize(size(px(1400.), px(900.)));
 
     // Open Settings and post an actionable Info toast: toast draws above Settings and is logged.
@@ -532,14 +500,9 @@ fn toasts_draw_above_settings_and_overlays_and_actionable_info_logs(cx: &mut Tes
     app.press("escape");
     wait_until(app, |cx| cx.find("settings").is_none());
 
-    // Open AskSheet overlay and verify toast still draws and dismisses on top of it.
-    let repo_path = app.workspace(|w, _| w.repos()[0].path.clone());
-    app.update(|_, cx| chat::ask(repo_path, r#"ask Bash {"command":"echo hi"}"#.into(), cx));
-    wait_until(app, |cx| {
-        cx.update(|_, cx| Waiting::get(cx).entries().count() == 1)
-    });
-    app.press("secondary-j");
-    assert!(app.find("ask.sheet").is_some_and(|e| e.visible()));
+    // It draws and closes over a popup too.
+    app.press("secondary-/");
+    assert!(app.find("keymap.sheet").is_some_and(|e| e.visible()));
     let over_id = app.activity(|a, cx| {
         a.notify(
             Notice {
@@ -556,7 +519,7 @@ fn toasts_draw_above_settings_and_overlays_and_actionable_info_logs(cx: &mut Tes
     app.update(|w, cx| w.within(over_el.clone()).click("close", cx));
     settle(app);
     assert!(app.find(over_el).is_none());
-    assert!(app.find("ask.sheet").is_some_and(|e| e.visible()));
+    assert!(app.find("keymap.sheet").is_some_and(|e| e.visible()));
 }
 
 #[gpui_kit::test]
@@ -652,7 +615,7 @@ fn hud_header_footer_and_toast_hold_bounds_at_130_percent(cx: &mut TestAppContex
         a.record(Level::Warn, "warn 1", cx);
     });
     app.simulate_resize(size(px(460.), px(600.)));
-    open_tab(app, "bottom.Events");
+    act(app, "panel.events");
     wait_until(app, |cx| cx.find("events.clear").is_some());
     let page_b = app.find("events").unwrap().bounds();
     let clear_b = app.find("events.clear").unwrap().bounds();
@@ -663,30 +626,11 @@ fn hud_header_footer_and_toast_hold_bounds_at_130_percent(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
-fn overlay_traps_tab_returns_focus_and_back_chord_pops_drilled_popup(cx: &mut TestAppContext) {
-    let app = &mut open_app_with(cx, |sb| {
-        let ws = sb.state.get_settings().workspaces[0].id.clone();
-        let tree = worktree(sb, "api", "renewal");
-        sb.commit(&tree, "work.txt", "done\n", "session work");
-        sessions::adopt(&sb.state, &ws, "Renewal", &[tree.display().to_string()]).unwrap();
-        claude(sb, &detached_core::testutil::claude::fake());
-    });
+fn a_popup_keeps_tab_inside_and_gives_the_focus_back(cx: &mut TestAppContext) {
+    let app = &mut open_app(cx);
     app.simulate_resize(size(px(1400.), px(900.)));
-    wait_until(app, |app| app.find("overview.ready.0").is_some());
-
-    let repo_path = app.workspace(|w, _| w.repos()[0].path.clone());
-    app.update(|_, cx| chat::ask(repo_path, "ask Bash {\"command\":\"echo hi\"}".into(), cx));
-    wait_until(app, |app| {
-        app.update(|_, cx| Waiting::get(cx).entries().next().is_some())
-    });
-
-    app.click("page.today");
-    wait_until(app, |app| app.find("overview.ready.0").is_some());
     let trigger_focus = app.update(|w, cx| w.focused(cx));
-
-    // Open MissionPeek and verify Tab stays trapped inside overlay.panel.
-    app.press("space");
-    assert!(app.find("mission.peek").is_some_and(|e| e.visible()));
+    app.press("secondary-/");
     for key in ["tab", "tab", "tab", "tab", "tab", "shift-tab", "shift-tab"] {
         app.press(key);
         let (focus, in_overlay) = app.update(|w, cx| {
@@ -700,59 +644,24 @@ fn overlay_traps_tab_returns_focus_and_back_chord_pops_drilled_popup(cx: &mut Te
         assert!(in_overlay, "{key} must stay inside overlay.panel");
     }
 
-    // Drill into AskSheet on top of MissionPeek; Back chord returns to MissionPeek.
-    app.press("secondary-j");
-    assert!(app.find("ask.sheet").is_some_and(|e| e.visible()));
-    assert!(app.find("overlay.back").is_some_and(|e| e.visible()));
-
-    let back_key = if cfg!(target_os = "macos") {
-        "secondary-["
-    } else {
-        "alt-left"
-    };
-    app.press(back_key);
-    assert!(app.find("ask.sheet").is_none());
-    assert!(app.find("mission.peek").is_some_and(|e| e.visible()));
-    assert!(app.find("overlay.back").is_none());
-
     // Closing via Escape returns focus to the trigger.
     app.press("escape");
-    assert!(app.find("mission.peek").is_none());
+    assert!(app.find("keymap.sheet").is_none());
     assert_eq!(app.update(|w, cx| w.focused(cx)), trigger_focus);
 }
 
 #[gpui_kit::test]
 fn tab_reaches_buttons_and_f_labels_former_plain_click_targets(cx: &mut TestAppContext) {
-    let app = &mut open_app_with(cx, |sb| {
-        let ws = sb.state.get_settings().workspaces[0].id.clone();
-        let tree = worktree(sb, "api", "renewal");
-        sb.commit(&tree, "work.txt", "done\n", "session work");
-        sessions::adopt(&sb.state, &ws, "Renewal", &[tree.display().to_string()]).unwrap();
-    });
+    let app = &mut open_app(cx);
     app.simulate_resize(size(px(1400.), px(900.)));
-    wait_until(app, |app| app.find("overview.ready.0").is_some());
 
-    // Tab reaches overlay.close (ui::icon_button) inside an open sheet and Enter activates it
-    // without triggering MissionPeek's Enter shortcut (which would leave Overview for the room).
-    app.click("overview.ready.0");
-    assert!(app.find("mission.peek").is_some_and(|e| e.visible()));
-    let panel_focus = app.update(|w, cx| w.focused(cx));
-    app.press("tab");
-    let close_focus = app.update(|w, cx| w.focused(cx));
-    assert!(close_focus.is_some());
-    assert_ne!(
-        close_focus, panel_focus,
-        "Tab must advance focus from overlay.panel to overlay.close"
-    );
+    // Enter closes from the close button and does not run the picked row.
+    app.press("secondary-/");
+    app.press("shift-tab");
+    let close = app.update(|w, _| w.within("overlay.panel").find("overlay.close").focused());
+    assert_eq!(close, Some(true));
     app.press("enter");
-    assert!(
-        app.find("mission.peek").is_none(),
-        "Enter on focused overlay.close must close the sheet"
-    );
-    assert!(
-        app.find("overview.ready.0").is_some_and(|e| e.visible()),
-        "activating overlay.close must stay on Overview rather than opening the session room"
-    );
+    assert!(app.find("keymap.sheet").is_none());
 
     // F labels a former plain-.on_click target (Settings nav row) and activates it.
     app.press("secondary-,");
@@ -780,30 +689,10 @@ fn tab_reaches_buttons_and_f_labels_former_plain_click_targets(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn event_popover_and_toasts_stay_reachable_at_720x480_with_large_text(cx: &mut TestAppContext) {
+fn toasts_stay_reachable_at_720x480_with_large_text(cx: &mut TestAppContext) {
     let app = &mut open_app(cx);
 
     compact_large_text(app);
-    app.activity(|a, cx| a.record(Level::Warn, "Repository hook skipped", cx));
-    act(app, "panel.events");
-    wait_until(app, |cx| {
-        (0..8usize).any(|i| {
-            label(cx, ("right.event", i)).is_some_and(|l| l.contains("Repository hook skipped"))
-        })
-    });
-    let idx = (0..8usize)
-        .find(|&i| {
-            label(app, ("right.event", i)).is_some_and(|l| l.contains("Repository hook skipped"))
-        })
-        .unwrap();
-    app.click(("right.event", idx));
-    wait_until(app, |app| app.find("event.popover.openEvents").is_some());
-    assert_reachable(app, "event.popover.dismiss");
-    assert_reachable(app, "event.popover.copy");
-    assert_reachable(app, "event.popover.openEvents");
-    app.press("escape");
-    wait_until(app, |app| app.find("event.popover").is_none());
-
     // Toast stack caps height and keeps a tall toast's action button reachable.
     app.activity(|a, cx| {
         a.notify(
@@ -848,43 +737,37 @@ fn screen_dispatch_order_ctrl_n_beats_mission_new_and_j_types_into_filter(cx: &m
             move |_, _| spy.set(spy.get() + 1),
         )
     });
-    app.activity(|a, cx| {
-        a.record(Level::Info, "jump third", cx);
-        a.record(Level::Warn, "jump second", cx);
-        a.record(Level::Error, "jump first", cx);
-    });
-
-    app.press("secondary-8");
-    assert!(app.find("events.screen").is_some_and(|e| e.visible()));
+    app.press("secondary-/");
+    assert!(app.find("keymap.sheet").is_some_and(|e| e.visible()));
     assert_eq!(
-        app.find(("events.screen.row", 0usize)).unwrap().selected(),
+        app.find(("keymap.sheet.row", 0usize)).unwrap().selected(),
         Some(true)
     );
 
     // Ctrl+N moves down inside Screen and must beat global mission.new (Ctrl+N on Linux).
     app.press("ctrl-n");
-    assert!(app.find("events.screen").is_some_and(|e| e.visible()));
+    assert!(app.find("keymap.sheet").is_some_and(|e| e.visible()));
     assert_eq!(
         mission_hits.get(),
         0,
         "Ctrl+N in Screen must beat mission.new"
     );
     assert_eq!(
-        app.find(("events.screen.row", 1usize)).unwrap().selected(),
+        app.find(("keymap.sheet.row", 1usize)).unwrap().selected(),
         Some(true)
     );
     app.press("ctrl-p");
     assert_eq!(
-        app.find(("events.screen.row", 0usize)).unwrap().selected(),
+        app.find(("keymap.sheet.row", 0usize)).unwrap().selected(),
         Some(true)
     );
 
     // With filter focused, j types into the filter rather than moving selection, while Ctrl+N still moves.
     app.press("/");
     app.press("j");
-    assert_eq!(app.find("events.screen.filter").unwrap().value(), Some("j"));
+    assert_eq!(app.find("keymap.sheet.filter").unwrap().value(), Some("j"));
     assert_eq!(
-        app.find(("events.screen.row", 0usize)).unwrap().selected(),
+        app.find(("keymap.sheet.row", 0usize)).unwrap().selected(),
         Some(true)
     );
     app.press("ctrl-n");
@@ -894,175 +777,31 @@ fn screen_dispatch_order_ctrl_n_beats_mission_new_and_j_types_into_filter(cx: &m
         "Ctrl+N in Screen filter must beat mission.new"
     );
     assert_eq!(
-        app.find(("events.screen.row", 1usize)).unwrap().selected(),
+        app.find(("keymap.sheet.row", 1usize)).unwrap().selected(),
         Some(true)
     );
 
     // Pressing the opening chord again closes the screen; outside the screen mission.new runs.
-    app.press("secondary-8");
-    assert!(app.find("events.screen").is_none());
+    app.press("secondary-/");
+    assert!(app.find("keymap.sheet").is_none());
     app.press("secondary-n");
     assert_eq!(mission_hits.get(), 1);
 }
 
 #[gpui_kit::test]
-fn events_screen_follows_the_popup_screen_key_contract(cx: &mut TestAppContext) {
+fn a_list_keeps_its_bounds_while_it_is_filtered(cx: &mut TestAppContext) {
     let app = &mut open_app(cx);
     app.simulate_resize(size(px(1400.), px(900.)));
-    app.click("page.today");
-    let trigger_focus = app.update(|w, cx| w.focused(cx));
-
-    app.activity(|a, cx| {
-        a.record(Level::Warn, "xeno warn", cx);
-        a.record(Level::Error, "xeno err", cx);
-        a.record(Level::Error, "alpha err", cx);
-    });
-
-    // Open by chord Mod+8: marks unread events read and avoids duplicate Copy chips.
-    assert!(app.activity(|a, _| a.unread) > 0);
-    app.press("secondary-8");
-    assert_eq!(app.activity(|a, _| a.unread), 0);
-    assert!(app.find("events.screen").is_some_and(|e| e.visible()));
-    assert!(app.find("events.screen.key.c").is_none());
-    assert!(
-        app.find("events.screen.detail")
-            .is_some_and(|e| e.visible())
-    );
-    assert!(
-        app.find("events.screen.footer")
-            .is_some_and(|e| e.visible())
-    );
-    assert_eq!(
-        app.find(("events.screen.section", 0usize))
-            .unwrap()
-            .selected(),
-        Some(true)
-    );
-    assert_eq!(
-        app.find(("events.screen.row", 0usize)).unwrap().selected(),
-        Some(true)
-    );
-
-    // j, k, ctrl-n move selection.
-    app.press("j");
-    assert_eq!(
-        app.find(("events.screen.row", 1usize)).unwrap().selected(),
-        Some(true)
-    );
-    app.press("k");
-    assert_eq!(
-        app.find(("events.screen.row", 0usize)).unwrap().selected(),
-        Some(true)
-    );
-    app.press("ctrl-n");
-    assert_eq!(
-        app.find(("events.screen.row", 1usize)).unwrap().selected(),
-        Some(true)
-    );
-
-    // 2 picks the 2nd visible row and runs Enter (copies message).
-    app.press("k");
-    app.press("2");
-    assert_eq!(
-        app.find(("events.screen.row", 1usize)).unwrap().selected(),
-        Some(true)
-    );
-    assert_eq!(
-        app.read_from_clipboard().and_then(|c| c.text()).as_deref(),
-        Some("xeno err")
-    );
-
-    // Clicking a section tab switches sections (Errors: 2 rows) and keeps list focus for Enter.
-    app.click(("events.screen.section", 1usize));
-    assert_eq!(
-        app.find(("events.screen.section", 1usize))
-            .unwrap()
-            .selected(),
-        Some(true)
-    );
-    assert!(app.find(("events.screen.row", 1usize)).is_some());
-    assert!(app.find(("events.screen.row", 2usize)).is_none());
-
-    // /x filters; Backspace empties the filter and returns to list mode.
+    app.press("secondary-/");
+    assert_reachable(app, "keymap.sheet.footer");
+    let bounds = |app: &mut VisualTestContext| {
+        ["overlay.panel", "keymap.sheet"].map(|id| app.find(id).unwrap().bounds())
+    };
+    let before = bounds(app);
     app.press("/");
-    app.press("x");
-    assert_eq!(app.find("events.screen.filter").unwrap().value(), Some("x"));
-    assert_eq!(
-        label(app, ("events.screen.row", 0usize)).as_deref(),
-        Some("xeno err")
-    );
-    assert!(app.find(("events.screen.row", 1usize)).is_none());
-
-    app.press("backspace");
-    assert_eq!(app.find("events.screen.filter").unwrap().value(), Some(""));
-    assert!(app.find(("events.screen.row", 1usize)).is_some());
-    // Back in list mode: j moves selection, Enter copies row 1.
-    app.press("j");
-    assert_eq!(
-        app.find(("events.screen.row", 1usize)).unwrap().selected(),
-        Some(true)
-    );
-    app.press("enter");
-    assert_eq!(
-        app.read_from_clipboard().and_then(|c| c.text()).as_deref(),
-        Some("xeno err")
-    );
-
-    // Shift+F10 opens the row's context menu.
-    app.press("shift-f10");
-    assert!(app.update(|w, cx| ui::menu::pick("Copy message", w, cx)));
-    settle(app);
-
-    // x in Errors clears only errors and leaves warnings intact.
-    app.press("x");
-    assert!(app.find(("events.screen.row", 0usize)).is_none());
-    app.press("tab");
-    assert_eq!(
-        label(app, ("events.screen.row", 0usize)).as_deref(),
-        Some("xeno warn")
-    );
-
-    // Escape closes the layer and returns focus to the trigger.
-    app.press("escape");
-    assert!(app.find("events.screen").is_none());
-    assert_eq!(app.update(|w, cx| w.focused(cx)), trigger_focus);
-
-    // Leader E opens Events screen and Shift+Enter opens the Events dock tab.
-    app.press("secondary-shift-space");
-    app.press("e");
-    assert!(app.find("events.screen").is_some_and(|e| e.visible()));
-    app.press("shift-enter");
-    assert!(app.find("events.screen").is_none());
-    wait_until(app, |cx| cx.find("events").is_some());
-}
-
-#[gpui_kit::test]
-fn screen_panel_bounds_stay_still_while_filtering(cx: &mut TestAppContext) {
-    let app = &mut open_app(cx);
-    app.simulate_resize(size(px(1400.), px(900.)));
-    app.activity(|a, cx| {
-        for i in 0..6 {
-            a.record(Level::Info, format!("event item {i}"), cx);
-        }
-    });
-
-    app.press("secondary-8");
-    assert!(app.find("events.screen").is_some_and(|e| e.visible()));
-    assert_reachable(app, "events.screen.footer");
-    let panel_before = app.find("overlay.panel").unwrap().bounds();
-    let screen_before = app.find("events.screen").unwrap().bounds();
-
-    // Typing a printable key directly from list mode starts filtering with zero layout shift.
-    app.press("z");
-    assert_eq!(app.find("events.screen.filter").unwrap().value(), Some("z"));
-    assert!(app.find(("events.screen.row", 0usize)).is_none());
-    assert_eq!(app.find("overlay.panel").unwrap().bounds(), panel_before);
-    assert_eq!(app.find("events.screen").unwrap().bounds(), screen_before);
-
-    app.press("backspace");
-    assert!(app.find(("events.screen.row", 0usize)).is_some());
-    assert_eq!(app.find("overlay.panel").unwrap().bounds(), panel_before);
-    assert_eq!(app.find("events.screen").unwrap().bounds(), screen_before);
+    app.input("zzz");
+    assert!(app.find(("keymap.sheet.row", 0usize)).is_none());
+    assert_eq!(bounds(app), before);
 }
 
 #[gpui_kit::test]
@@ -1114,25 +853,9 @@ fn shortcuts_sheet_opens_on_mod_slash_and_question_mark_and_filters(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-fn screens_stay_reachable_at_720x480_with_large_text(cx: &mut TestAppContext) {
+fn the_shortcuts_stay_reachable_at_720x480_with_large_text(cx: &mut TestAppContext) {
     let app = &mut open_app(cx);
-    app.activity(|a, cx| {
-        a.record(Level::Error, "err event", cx);
-        a.record(Level::Warn, "warn event", cx);
-    });
     compact_large_text(app);
-
-    app.press("secondary-8");
-    assert!(app.find("events.screen").is_some_and(|e| e.visible()));
-    assert_reachable(app, "events.screen.footer");
-    assert_reachable(app, "events.screen.key.enter");
-    assert_reachable(app, "events.screen.key.openTab");
-    assert_reachable(app, "events.screen.key.x");
-    for i in 0..3usize {
-        assert_reachable(app, ("events.screen.section", i));
-    }
-    app.press("escape");
-    assert!(app.find("events.screen").is_none());
 
     app.press("secondary-/");
     assert!(app.find("keymap.sheet").is_some_and(|e| e.visible()));
