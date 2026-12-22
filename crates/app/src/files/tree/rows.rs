@@ -595,7 +595,7 @@ impl Tree {
                         doc: None,
                     };
                     kernel::nav::visit(cx, &loc);
-                    crate::dock::open_beside(loc.into(), true, e.click_count() > 1, w, cx);
+                    crate::dock::open_beside(loc.into(), e.click_count() > 1, w, cx);
                 } else {
                     this.activate(&repo, &path, expand, e.click_count() > 1, w, cx);
                 }

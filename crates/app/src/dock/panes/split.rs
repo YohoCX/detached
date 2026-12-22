@@ -1,128 +1,118 @@
-//! Opens a document in a pane beside or below the focused one.
+//! The panel's two halves, one under the other.
 
 use gpui_kit::base::Placement;
-use gpui_kit::base::dock::{DockPlacement, InsertTarget, PanelView};
-use gpui_kit::{App, Window};
+use gpui_kit::base::dock::{
+    DockArea, DockPlacement, InsertTarget, NodeId, PaneRef, PanelId, PanelView,
+};
+use gpui_kit::{App, Axis, Context, Window, px};
 use kernel::doc::Doc;
 
-use super::{Open, adjacent, focused, groups, room, select, show_doc};
+use super::{Open, focused, groups, room, select, show_doc, tree};
 use crate::dock::{self, DocTab, hooks};
 
-pub(super) fn split(
-    side: Placement,
-    doc: Option<Doc>,
-    keyboard: bool,
-    w: &mut Window,
-    cx: &mut App,
-) {
+/// A second tool under the first; the lower half gets the keys when there is one already.
+pub(super) fn split(w: &mut Window, cx: &mut App) {
     hooks::enter_session(w, cx);
     dock::with(cx, |a, cx| {
-        let Some(node) = focused(a, cx) else { return };
-        if !room(a, node, side, w, cx) {
+        let all = groups(a);
+        if let [_, (node, tabs, ix)] = all.as_slice() {
+            if let Some(id) = tabs.get(*ix) {
+                select(a, *node, *id, true, w, cx);
+            }
             return;
         }
-        a.set_zoomed_out(w, cx);
-        let shown = groups(a)
-            .into_iter()
-            .find(|g| g.0 == node)
-            .and_then(|(_, tabs, ix)| tabs.get(ix).copied());
-        let current = shown
-            .and_then(|id| a.panel(id))
-            .and_then(|p| p.view().downcast::<DocTab>().ok())
-            .and_then(|tab| {
-                let tab = tab.read(cx);
-                matches!(tab.doc, Doc::File(_) | Doc::Diff(_)).then(|| {
-                    let open = if tab.archived() {
-                        Open::Archived
-                    } else {
-                        Open::Keep
-                    };
-                    (tab.doc.clone(), open)
-                })
-            });
-        let (doc, open) = doc
-            .map(|doc| (doc, Open::live(keyboard)))
-            .or(current)
-            .unwrap_or((Doc::NewTab, Open::Keep));
-        let Some(kind) = dock::doc_kind(doc.kind(), cx) else {
+        let Some((node, tabs, ix)) = all.into_iter().next() else {
             return;
         };
-        let tab = DocTab::new(doc, kind, open, cx);
+        let (Some(kind), true) = (dock::doc_kind("new-tab", cx), room(node, cx)) else {
+            return;
+        };
+        a.set_zoomed_out(w, cx);
+        let tab = DocTab::new(Doc::NewTab, kind, Open::Keep, cx);
         let id = tab.panel_id(cx);
         a.add_panel(tab, DockPlacement::Center, None, w, cx);
-        a.move_panel(
-            id,
-            InsertTarget::Split {
-                node,
-                placement: side,
-                size: None,
-            },
-            w,
-            cx,
-        );
-        // The new tab passed through this group and left a neighbor active.
-        if let Some(shown) = shown {
-            a.select_panel(shown, w, cx);
+        let target = InsertTarget::Split {
+            node,
+            placement: Placement::Bottom,
+            size: None,
+        };
+        a.move_panel(id, target, w, cx);
+        // The new tab passed through the first half and left a neighbor active.
+        if let Some(shown) = tabs.get(ix) {
+            a.select_panel(*shown, w, cx);
         }
-        if let Some(at) = a
-            .layout(DockPlacement::Center)
-            .and_then(|t| t.find_panel_node(id))
-        {
-            select(a, at, id, keyboard, w, cx);
+        let tree = a.layout(DockPlacement::Center);
+        if let Some(at) = tree.and_then(|t| t.find_panel_node(id)) {
+            select(a, at, id, true, w, cx);
         }
     });
 }
 
-pub(in crate::dock) fn terminal_below(cwd: String, w: &mut Window, cx: &mut App) {
+/// The half of the two that is not `node`.
+pub(super) fn other_half(a: &DockArea, node: NodeId) -> Option<(NodeId, Vec<PanelId>, usize)> {
+    groups(a).into_iter().find(|g| g.0 != node)
+}
+
+pub(in crate::dock) fn open_beside(doc: Doc, keep: bool, w: &mut Window, cx: &mut App) {
     let area = dock::area(w, cx);
-    let existing = dock::docs(area.read(cx)).into_iter().find(|(_, tab)| {
-        let tab = tab.read(cx);
-        dock::tabs::mine(tab, cx)
-            && matches!(&tab.doc, Doc::Terminal { cwd: path, .. } if *path == cwd)
-    });
-    if let Some((id, _)) = existing {
-        return area.update(cx, |a, cx| dock::reveal(a, id, w, cx));
-    }
-    if kernel::pty::Ptys::get(cx).broker_available() {
-        hooks::open_local_below(cwd, w, cx);
-    } else {
-        show_terminal_below(Doc::terminal(0, cwd), w, cx);
-    }
-}
-
-pub(in crate::dock) fn show_terminal_below(doc: Doc, w: &mut Window, cx: &mut App) {
-    split(Placement::Bottom, Some(doc), true, w, cx);
-}
-
-pub(in crate::dock) fn open_beside(
-    doc: Doc,
-    split_if_alone: Option<Placement>,
-    keep: bool,
-    w: &mut Window,
-    cx: &mut App,
-) {
-    let Some(area) = dock::current_area(cx) else {
-        return;
-    };
     let a = area.read(cx);
-    let source = groups(a)
-        .into_iter()
-        .find(|(_, tabs, active)| {
-            tabs.get(*active)
-                .and_then(|id| a.panel(*id))
-                .is_some_and(|p| p.focus_handle(cx).contains_focused(w, cx))
-        })
-        .map(|g| g.0)
-        .or_else(|| focused(a, cx));
-    let other = adjacent(area.read(cx), source, cx);
-    if other.is_none()
-        && let Some(side) = split_if_alone
-    {
-        return split(side, Some(doc), keep, w, cx);
-    }
+    let other = focused(a, cx).and_then(|node| other_half(a, node));
     if let Some(kind) = dock::doc_kind(doc.kind(), cx) {
         area.update(cx, |a, cx| {
-            show_doc(a, doc, kind, Open::live(keep), other, w, cx);
+            let at = other.map(|g| g.0);
+            show_doc(a, doc, kind, Open::live(keep), at, w, cx);
         });
     }
+}
+
+/// Brings a layout of free splits to at most two halves.
+pub(in crate::dock) fn stack(a: &mut DockArea, w: &mut Window, cx: &mut Context<DockArea>) {
+    let mut columns = false;
+    if let Some(root) = tree(a) {
+        root.walk(&mut |n| {
+            columns |= matches!(n.kind(), PaneRef::Split { axis: Axis::Horizontal, children, .. }
+                if children.len() > 1);
+        });
+    }
+    let all = groups(a);
+    let keep = if columns { 1 } else { 2 };
+    let Some(&(node, ..)) = all.get(keep - 1) else {
+        return;
+    };
+    for (_, tabs, _) in &all[keep..] {
+        for id in tabs {
+            let target = InsertTarget::Tabs {
+                node,
+                ix: None,
+                activate: false,
+            };
+            a.move_panel(*id, target, w, cx);
+        }
+    }
+}
+
+/// Moves the line between the halves by `delta`, or to the middle.
+pub(in crate::dock) fn adjust_split(delta: Option<f32>, w: &mut Window, cx: &mut App) -> bool {
+    const LEAST: f32 = 160.;
+    let mut moved = false;
+    dock::with(cx, |a, cx| {
+        let halves: Vec<_> = groups(a)
+            .iter()
+            .filter_map(|g| super::bounds(g.0, cx))
+            .map(|b| b.size.height.as_f32())
+            .collect();
+        let (Some(root), &[upper, lower]) = (tree(a).map(|root| root.id()), halves.as_slice())
+        else {
+            return;
+        };
+        let whole = upper + lower;
+        if whole < LEAST * 2. {
+            return;
+        }
+        let upper = delta.map_or(whole / 2., |by| upper + by);
+        let upper = upper.clamp(LEAST, whole - LEAST);
+        a.set_split_sizes(root, vec![px(upper), px(whole - upper)], w, cx);
+        moved = true;
+    });
+    moved
 }

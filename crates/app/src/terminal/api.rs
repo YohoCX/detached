@@ -179,8 +179,9 @@ fn open_hosted_at(
                     Session::attach_hosted(PathBuf::from(&cwd), scope.clone(), pty.clone(), cx)?;
                 Terminals::global(cx).update(cx, |t, cx| t.track(&session, window, cx));
                 if below {
-                    dock::show_terminal_below(
+                    dock::open_doc(
                         Doc::terminal(document_id(&session, cx), cwd),
+                        true,
                         window,
                         cx,
                     );

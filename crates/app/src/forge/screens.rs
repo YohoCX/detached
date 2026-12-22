@@ -170,7 +170,7 @@ impl MrScreenState {
                         ui::overlay::close(window, cx);
                         let loc = location(open_repo.clone(), open_num);
                         nav::visit(cx, &loc);
-                        dock::open_companion(loc.into(), true, window, cx);
+                        dock::open_beside(loc.into(), true, window, cx);
                     });
                 if mr.updated > 0 {
                     row = row.meta(ago(mr.updated, now));
@@ -476,7 +476,7 @@ fn open_job_log(
         }),
     };
     nav::visit(cx, &loc);
-    dock::open_companion(loc.into(), true, window, cx);
+    dock::open_beside(loc.into(), true, window, cx);
 }
 
 fn pipeline_jobs_screen(

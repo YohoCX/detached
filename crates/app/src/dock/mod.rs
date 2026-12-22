@@ -1,16 +1,24 @@
 //! The live session's tabs and panes on the kit's dock.
 
+mod chats;
 mod doc;
 mod drafts;
 mod hooks;
 mod panes;
+mod place;
 mod skin;
 mod tabs;
 
+use chats::{Chats, SavedChats, all_tabs};
+pub(crate) use chats::{
+    beside_first, chat, chat_focused, click as click_chat, focus as focus_chat, show_first,
+};
 pub use doc::{DocKind, DocTab, ViewPosition, doc_kind, register_doc};
 pub(crate) use drafts::pending_drafts;
 use drafts::{confirm_and_discard, discard_tabs, save_drafts, unsaved_tabs};
 pub(crate) use hooks::*;
+pub(crate) use place::{Fill, PANEL, both_fit, columns, hide_panel, place, set_place, toggle_fill};
+use place::{Place, widen};
 pub(crate) use tabs::tabs_in;
 pub use tabs::tabs_of;
 pub(crate) use tabs::{CATEGORIES, close_terminal, unmount_where};
@@ -31,11 +39,11 @@ use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
     Global, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Task, WeakEntity, Window, WindowId, div,
-    prelude::FluentBuilder, px,
+    prelude::FluentBuilder,
 };
 
 use crate::actions::{self, Group, Registration};
-use crate::panel::{self, ToolSpec};
+use crate::panel::{self, Shelf, ToolSpec};
 use kernel::doc::Doc;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
@@ -369,6 +377,8 @@ struct Layouts {
     visible: bool,
     chat_visibility: ChatVisibility,
     areas: HashMap<String, Entity<DockArea>>,
+    chats: HashMap<String, Chats>,
+    places: HashMap<String, Place>,
     saved_chats: RefCell<HashMap<String, Vec<(String, u32)>>>,
     visits: u64,
 }
@@ -392,10 +402,9 @@ fn areas(cx: &App) -> Vec<Entity<DockArea>> {
 }
 
 pub(crate) fn open_views(cx: &App) -> Vec<(Option<String>, AnyView)> {
-    areas(cx)
+    all_tabs(cx)
         .into_iter()
-        .flat_map(|area| docs(area.read(cx)))
-        .filter_map(|(_, tab)| {
+        .filter_map(|tab| {
             let tab = tab.read(cx);
             if tab.archived() {
                 return None;
@@ -440,6 +449,18 @@ pub fn area(window: &mut Window, cx: &mut App) -> Entity<DockArea> {
 struct SavedLayout {
     dock: DockAreaState,
     focus: usize,
+    #[serde(default)]
+    chats: SavedChats,
+    #[serde(default)]
+    place: Place,
+}
+
+impl SavedLayout {
+    /// Before 0.11 the chats stood among the other tabs.
+    fn gather_chats(&mut self, workspace: &str, session: &str) {
+        let older = chats::take(&mut self.dock.center, workspace, session);
+        self.chats.tabs.extend(older);
+    }
 }
 
 fn persist(key: &str, area: &Entity<DockArea>, cx: &mut App) {
@@ -449,7 +470,24 @@ fn persist(key: &str, area: &Entity<DockArea>, cx: &mut App) {
     } else {
         ui_state::get::<SavedLayout>(key, cx).map_or(0, |s| s.focus)
     };
-    ui_state::set(key, SavedLayout { dock, focus }, cx);
+    let layouts = cx.try_global::<Layouts>();
+    let chats = layouts.and_then(|l| l.chats.get(key));
+    let chats = chats.map_or_else(SavedChats::default, |chats| chats.dump(cx));
+    let place = layouts.and_then(|l| l.places.get(key)).copied();
+    let saved = SavedLayout {
+        dock,
+        focus,
+        chats,
+        place: place.unwrap_or_default(),
+    };
+    ui_state::set(key, saved, cx);
+}
+
+fn persist_key(key: &str, cx: &mut App) {
+    let area = cx.try_global::<Layouts>();
+    if let Some(area) = area.and_then(|l| l.areas.get(key)).cloned() {
+        persist(key, &area, cx);
+    }
 }
 
 pub fn save_current(cx: &mut App) {
@@ -486,42 +524,32 @@ pub(crate) fn session_chats(workspace: &str, session: &str, cx: &App) -> Vec<(St
     let Some(layouts) = cx.try_global::<Layouts>() else {
         return vec![];
     };
-    if let Some(area) = layouts.areas.get(&key) {
-        return docs(area.read(cx))
-            .into_iter()
-            .filter_map(|(_, tab)| {
-                let tab = tab.read(cx);
-                match &tab.doc {
-                    Doc::Chat { repo, n }
-                        if !tab.archived()
-                            && tab.workspace.as_deref() == Some(workspace)
-                            && tab.session.as_deref() == Some(session) =>
-                    {
-                        Some((repo.clone(), *n))
-                    }
-                    _ => None,
-                }
+    if let Some(chats) = layouts.chats.get(&key) {
+        return chats
+            .tabs
+            .iter()
+            .filter_map(|tab| match &tab.read(cx).doc {
+                Doc::Chat { repo, n } => Some((repo.clone(), *n)),
+                _ => None,
             })
             .collect();
-    }
-    fn collect(panel: &PanelState, workspace: &str, session: &str, chats: &mut Vec<(String, u32)>) {
-        if let Some(Doc::Chat { repo, n }) = saved_chat(panel, workspace, session) {
-            chats.push((repo, n));
-        }
-        for child in &panel.children {
-            collect(child, workspace, session, chats);
-        }
     }
     layouts
         .saved_chats
         .borrow_mut()
         .entry(key)
         .or_insert_with(|| {
-            let mut chats = vec![];
-            if let Some(layout) = session_layout(workspace, session, cx) {
-                collect(&layout.dock.center, workspace, session, &mut chats);
-            }
+            let Some(mut layout) = session_layout(workspace, session, cx) else {
+                return vec![];
+            };
+            layout.gather_chats(workspace, session);
+            let chats = layout.chats.tabs.iter();
             chats
+                .filter_map(|state| match saved_chat(state, workspace, session)? {
+                    Doc::Chat { repo, n } => Some((repo, n)),
+                    _ => None,
+                })
+                .collect()
         })
         .clone()
 }
@@ -529,17 +557,28 @@ pub(crate) fn session_chats(workspace: &str, session: &str, cx: &App) -> Vec<(St
 fn build_area(key: String, window: &mut Window, cx: &mut App) -> Entity<DockArea> {
     let saved = ui_state::get::<SavedLayout>(&key, cx)
         .filter(|layout| layout.dock.version == Some(VERSION));
+    let w = Workspace::get(cx);
+    let (workspace, session) = (w.scope().id().workspace.clone(), w.session_id().to_owned());
+    let (saved, chats, place) = saved.map_or_else(Default::default, |mut layout| {
+        layout.gather_chats(&workspace, &session);
+        (Some(layout.dock), layout.chats, layout.place)
+    });
+    let chats = Chats::load(chats, cx);
+    let layouts = cx.global_mut::<Layouts>();
+    layouts.chats.insert(key.clone(), chats);
+    layouts.places.insert(key.clone(), place);
     let area = cx.new(|cx| {
         let mut area =
             DockArea::new("dock", Some(VERSION), window, cx).with_renderer(skin::Skin::new(cx));
-        if let Some(SavedLayout { mut dock, .. }) = saved {
+        if let Some(mut dock) = saved {
             dock.left_dock = None;
             dock.right_dock = None;
             dock.bottom_dock = None;
             let _ = area.load(dock, window, cx);
+            panes::stack(&mut area, window, cx);
         }
-        if needs_overview(&area, cx) {
-            initialize_overview(&mut area, window, cx);
+        if lacks_pinned(&area, cx) {
+            panes::add_pinned(&mut area, pinned(cx), window, cx);
         }
         area
     });
@@ -569,26 +608,35 @@ fn build_area(key: String, window: &mut Window, cx: &mut App) -> Entity<DockArea
     area
 }
 
-fn needs_overview(area: &DockArea, cx: &App) -> bool {
-    !Workspace::get(cx).session_tab_only()
-        && !docs(area)
-            .iter()
-            .any(|(_, t)| t.read(cx).doc == Doc::SessionOverview)
-}
-
-fn initialize_overview(area: &mut DockArea, window: &mut Window, cx: &mut Context<DockArea>) {
-    let shown = active(area);
-    panes::initialize(area, window, cx);
-    if let Some(id) = shown.first() {
-        area.select_panel(*id, window, cx);
+/// The tools that stand in the panel from the start and cannot be closed.
+fn pinned(cx: &App) -> Vec<Doc> {
+    if Workspace::get(cx).session_tab_only() {
+        return vec![];
     }
+    let mut tools: Vec<_> = panel::tools(cx)
+        .into_iter()
+        .filter(|tool| matches!(tool.shelf, Shelf::Pinned(_)))
+        .collect();
+    tools.sort_by_key(|tool| tool.shelf);
+    let tools = tools.into_iter().map(|tool| Doc::Tool {
+        name: tool.name.into(),
+        tab: tool.id.into(),
+    });
+    std::iter::once(Doc::SessionOverview).chain(tools).collect()
 }
 
-pub(crate) fn ensure_overview(window: &mut Window, cx: &mut App) {
+fn lacks_pinned(area: &DockArea, cx: &App) -> bool {
+    let tabs = docs(area);
+    let held = |doc: &Doc| tabs.iter().any(|(_, t)| t.read(cx).doc == *doc);
+    pinned(cx).iter().any(|doc| !held(doc))
+}
+
+pub(crate) fn ensure_pinned(window: &mut Window, cx: &mut App) {
     if let Some(area) = current_area(cx)
-        && needs_overview(area.read(cx), cx)
+        && lacks_pinned(area.read(cx), cx)
     {
-        area.update(cx, |a, cx| initialize_overview(a, window, cx));
+        let tools = pinned(cx);
+        area.update(cx, |a, cx| panes::add_pinned(a, tools, window, cx));
     }
 }
 
@@ -642,22 +690,23 @@ pub(crate) fn can_focus_doc_view(view: EntityId, window: &Window, cx: &App) -> b
     let (Some(area), Some(doc)) = (current_area(cx), Workspace::get(cx).shown()) else {
         return false;
     };
-    let area = area.read(cx);
-    docs(area).into_iter().any(|(id, tab)| {
+    let at_chat = chat(cx).is_some_and(|tab| {
         let tab = tab.read(cx);
-        tab.view.as_ref().is_some_and(|v| v.entity_id() == view)
-            && &tab.doc == doc
-            && area.zoomed_group().is_none_or(|node| {
-                area.layout(DockPlacement::Center)
-                    .and_then(|t| t.find_panel_node(id))
-                    == Some(node)
-            })
-            && active(area).contains(&id)
-    })
-}
-
-pub(crate) fn minimum_width(cx: &App) -> gpui_kit::Pixels {
-    current_area(cx).map_or(px(320.), |area| panes::minimum_width(area.read(cx)))
+        tab.view.as_ref().is_some_and(|v| v.entity_id() == view) && &tab.doc == doc
+    });
+    let area = area.read(cx);
+    at_chat
+        || docs(area).into_iter().any(|(id, tab)| {
+            let tab = tab.read(cx);
+            tab.view.as_ref().is_some_and(|v| v.entity_id() == view)
+                && &tab.doc == doc
+                && area.zoomed_group().is_none_or(|node| {
+                    area.layout(DockPlacement::Center)
+                        .and_then(|t| t.find_panel_node(id))
+                        == Some(node)
+                })
+                && active(area).contains(&id)
+        })
 }
 
 pub fn reveal(area: &mut DockArea, id: PanelId, window: &mut Window, cx: &mut Context<DockArea>) {
@@ -713,6 +762,10 @@ pub fn drop_doc(doc: Doc, node: Option<NodeId>, window: &mut Window, cx: &mut Ap
     }
     hooks::enter_session(window, cx);
     kind.adopt(&doc, cx);
+    if matches!(doc, Doc::Chat { .. }) {
+        chats::show(doc, window, cx);
+        return;
+    }
     with(cx, |a, cx| {
         panes::show_doc(a, doc, kind, panes::Open::Keep, node, window, cx);
     });
@@ -832,6 +885,9 @@ pub fn confirm_restart(
 }
 
 pub(crate) fn remove_doc(tab: Entity<DocTab>, window: &mut Window, cx: &mut App) {
+    if chats::remove(&tab, window, cx) {
+        return;
+    }
     for area in areas(cx) {
         if docs(area.read(cx)).iter().any(|(_, t)| *t == tab) {
             area.update(cx, |a, cx| a.remove_panel(tab.clone(), window, cx));
@@ -841,14 +897,12 @@ pub(crate) fn remove_doc(tab: Entity<DocTab>, window: &mut Window, cx: &mut App)
 }
 
 pub fn close_docs(gone: impl Fn(&Doc) -> bool, window: &mut Window, cx: &mut App) {
-    let tabs: Vec<_> = areas(cx)
-        .iter()
-        .flat_map(|a| docs(a.read(cx)))
-        .filter(|(_, t)| {
+    let tabs: Vec<_> = all_tabs(cx)
+        .into_iter()
+        .filter(|t| {
             let tab = t.read(cx);
             tab.machine.is_local() && !tab.archived() && gone(&tab.doc)
         })
-        .map(|(_, t)| t)
         .collect();
     for tab in tabs {
         remove_doc(tab, window, cx);
@@ -857,8 +911,8 @@ pub fn close_docs(gone: impl Fn(&Doc) -> bool, window: &mut Window, cx: &mut App
 
 /// Closes the tabs, in any session, whose built view is `gone`.
 pub(crate) fn close_docs_where(gone: fn(&AnyView, &App) -> bool, cx: &mut App) {
-    let tabs: Vec<_> = (areas(cx).iter().flat_map(|a| docs(a.read(cx))))
-        .map(|(_, t)| t)
+    let tabs: Vec<_> = all_tabs(cx)
+        .into_iter()
         .filter(|t| t.read(cx).view.as_ref().is_some_and(|v| gone(v, cx)))
         .collect();
     let id = cx.try_global::<Layouts>().and_then(|l| l.window);
@@ -884,43 +938,17 @@ pub(crate) fn close_chat(
     let Some(layouts) = cx.try_global::<Layouts>() else {
         return;
     };
-    if let Some(area) = layouts.areas.get(&key).cloned() {
-        let tabs = docs(area.read(cx));
-        area.update(cx, |a, cx| {
-            for (_, tab) in tabs {
-                let t = tab.read(cx);
-                if !t.archived()
-                    && t.doc == *doc
-                    && t.workspace.as_deref() == Some(workspace)
-                    && t.session.as_deref() == Some(session)
-                {
-                    a.remove_panel(tab, window, cx);
-                }
-            }
-        });
+    if let Some(chats) = layouts.chats.get(&key) {
+        let tab = chats.tabs.iter().find(|t| t.read(cx).doc == *doc).cloned();
+        if let Some(tab) = tab {
+            chats::remove(&tab, window, cx);
+        }
         return;
     }
-    fn remove(panel: &mut PanelState, workspace: &str, session: &str, doc: &Doc) -> bool {
-        if let PanelInfo::Tabs { active_index } = &mut panel.info
-            && let Some(i) = panel
-                .children
-                .iter()
-                .position(|p| saved_chat(p, workspace, session).as_ref() == Some(doc))
-        {
-            panel.children.remove(i);
-            *active_index = active_index
-                .saturating_sub(usize::from(i < *active_index))
-                .min(panel.children.len().saturating_sub(1));
-            return true;
-        }
-        panel
-            .children
-            .iter_mut()
-            .any(|p| remove(p, workspace, session, doc))
-    }
-    if let Some(mut layout) = session_layout(workspace, session, cx)
-        && remove(&mut layout.dock.center, workspace, session, doc)
-    {
+    if let Some(mut layout) = session_layout(workspace, session, cx) {
+        layout.gather_chats(workspace, session);
+        let keep = |p: &PanelState| saved_chat(p, workspace, session).as_ref() != Some(doc);
+        layout.chats.tabs.retain(keep);
         layouts.saved_chats.borrow_mut().remove(&key);
         ui_state::set(&key, layout, cx);
         cx.refresh_windows();
@@ -944,15 +972,25 @@ pub(crate) fn show(doc: Doc, window: &mut Window, cx: &mut App) {
 
 pub(crate) fn open_doc(doc: Doc, keep: bool, window: &mut Window, cx: &mut App) {
     hooks::enter_session(window, cx);
-    area(window, cx).update(cx, |area, cx| show_doc(area, doc, keep, window, cx));
+    let area = area(window, cx);
+    if matches!(doc, Doc::Chat { .. }) {
+        chats::show(doc, window, cx);
+    } else {
+        area.update(cx, |area, cx| show_doc(area, doc, keep, window, cx));
+    }
 }
 
 pub(crate) fn open_doc_view(doc: Doc, window: &mut Window, cx: &mut App) -> Option<AnyView> {
     let kind = doc_kind(doc.kind(), cx)?;
     hooks::enter_session(window, cx);
-    let tab = area(window, cx).update(cx, |a, cx| {
-        panes::show_doc(a, doc, kind, panes::Open::Keep, None, window, cx)
-    })?;
+    let area = area(window, cx);
+    let tab = if matches!(doc, Doc::Chat { .. }) {
+        chats::show(doc, window, cx)?
+    } else {
+        area.update(cx, |a, cx| {
+            panes::show_doc(a, doc, kind, panes::Open::Keep, None, window, cx)
+        })?
+    };
     Some(tab.update(cx, |t, cx| t.mount(window, cx)))
 }
 
@@ -1027,6 +1065,12 @@ pub(crate) fn sync_chat_visibility(cx: &mut App) {
     } else if matches!(visibility, Some(ChatVisibility::Dock))
         && let Some(area) = current_area(cx)
     {
+        if let Some(tab) = chat(cx) {
+            visible_tabs.insert(tab.entity_id());
+            if let Doc::Chat { repo, n } = &tab.read(cx).doc {
+                shown.push((repo.clone(), *n));
+            }
+        }
         let area = area.read(cx);
         let zoomed = area.zoomed_group();
         for (node, tabs, selected) in panes::groups(area) {
@@ -1040,17 +1084,13 @@ pub(crate) fn sync_chat_visibility(cx: &mut App) {
                 && !tab.read(cx).archived()
             {
                 visible_tabs.insert(tab.entity_id());
-                if let Doc::Chat { repo, n } = &tab.read(cx).doc {
-                    shown.push((repo.clone(), *n));
-                }
             }
         }
     }
     hooks::chat_visibility(&shown, cx);
-    let mounted: Vec<_> = areas(cx)
+    let mounted: Vec<_> = all_tabs(cx)
         .into_iter()
-        .flat_map(|area| docs(area.read(cx)))
-        .filter_map(|(_, tab)| {
+        .filter_map(|tab| {
             let t = tab.read(cx);
             let view = t.view.clone()?;
             let visible = !t.archived() && visible_tabs.contains(&tab.entity_id());
@@ -1100,10 +1140,10 @@ fn recent(tab: &DocTab) -> Option<u64> {
 
 pub(crate) fn recent_tabs(cx: &App) -> Vec<RecentTab> {
     let w = Workspace::get(cx);
-    let mut tabs: Vec<_> = areas(cx)
+    let mut tabs: Vec<_> = all_tabs(cx)
         .into_iter()
-        .flat_map(|a| docs(a.read(cx)))
-        .filter_map(|(panel, tab)| {
+        .filter_map(|tab| {
+            let panel = tab.panel_id(cx);
             let tab = tab.read(cx);
             let session = tab.session.as_deref()?;
             if tab.machine != w.scope().id().machine
@@ -1130,7 +1170,12 @@ pub(crate) fn recent_tabs(cx: &App) -> Vec<RecentTab> {
 
 pub(crate) fn select_tab(id: PanelId, w: &mut Window, cx: &mut App) {
     hooks::enter_session(w, cx);
-    with(cx, |a, cx| reveal(a, id, w, cx));
+    let chat = all_tabs(cx).into_iter().find(|t| t.panel_id(cx) == id);
+    let chat = chat.map(|t| t.read(cx).doc.clone());
+    match chat.filter(|doc| matches!(doc, Doc::Chat { .. })) {
+        Some(doc) => _ = chats::show(doc, w, cx),
+        None => with(cx, |a, cx| reveal(a, id, w, cx)),
+    }
 }
 
 pub(crate) fn restore(w: &mut Window, cx: &mut App) {
@@ -1151,11 +1196,17 @@ pub(crate) fn restore(w: &mut Window, cx: &mut App) {
     panes::changed(&area, cx);
 }
 
+/// The tab the keys are for: the chat's or the one in the panel's focused half.
+fn focused_tab(cx: &App) -> Option<Entity<DocTab>> {
+    if chat_focused(cx) {
+        return chat(cx);
+    }
+    panes::focused_tab(current_area(cx)?.read(cx), cx)
+}
+
 fn focused_doc_tab(cx: &App) -> Option<Entity<DocTab>> {
     let w = Workspace::get(cx);
-    current_area(cx)
-        .and_then(|area| panes::focused_tab(area.read(cx), cx))
-        .filter(|tab| w.shown().is_none_or(|doc| *doc == tab.read(cx).doc))
+    focused_tab(cx).filter(|tab| w.shown().is_none_or(|doc| *doc == tab.read(cx).doc))
 }
 
 /// Whether the current focus is Overview or an "All repos" view in a multi-repo session.
@@ -1227,21 +1278,31 @@ pub(crate) fn with_active_repo(
     }
 }
 
-pub(crate) fn open_beside(doc: Doc, split: bool, keep: bool, w: &mut Window, cx: &mut App) {
+/// Opens it in the panel's other half when there are two, else as a tab.
+pub(crate) fn open_beside(doc: Doc, keep: bool, w: &mut Window, cx: &mut App) {
+    if matches!(doc, Doc::Chat { .. }) {
+        return open_doc(doc, keep, w, cx);
+    }
     hooks::enter_session(w, cx);
-    panes::open_beside(
-        doc,
-        split.then_some(gpui_kit::base::Placement::Right),
-        keep,
-        w,
-        cx,
-    );
+    panes::open_beside(doc, keep, w, cx);
 }
 
 pub(crate) fn terminal_below_in(cwd: Option<String>, w: &mut Window, cx: &mut App) {
     hooks::enter_session(w, cx);
-    if let Some(cwd) = hooks::local_shell_folder(cwd, cx) {
-        panes::terminal_below(cwd, w, cx);
+    let Some(cwd) = hooks::local_shell_folder(cwd, cx) else {
+        return;
+    };
+    let area = area(w, cx);
+    let open = docs(area.read(cx)).into_iter().find(|(_, tab)| {
+        let tab = tab.read(cx);
+        tabs::mine(tab, cx) && matches!(&tab.doc, Doc::Terminal { cwd: at, .. } if *at == cwd)
+    });
+    if let Some((id, _)) = open {
+        area.update(cx, |a, cx| reveal(a, id, w, cx));
+    } else if kernel::pty::Ptys::get(cx).broker_available() {
+        hooks::open_local_below(cwd, w, cx);
+    } else {
+        open_doc(Doc::terminal(0, cwd), true, w, cx);
     }
 }
 
@@ -1250,11 +1311,10 @@ pub(crate) fn terminal_below(w: &mut Window, cx: &mut App) {
     terminal_below_in(active_repo(cx), w, cx);
 }
 
-pub(crate) fn show_terminal_below(doc: Doc, w: &mut Window, cx: &mut App) {
-    panes::show_terminal_below(doc, w, cx);
-}
-
 pub(crate) fn open_history(doc: Doc, w: &mut Window, cx: &mut App) {
+    if matches!(doc, Doc::Chat { .. }) {
+        return open_doc(doc, false, w, cx);
+    }
     hooks::enter_session(w, cx);
     with(cx, |a, cx| panes::open_history(a, doc, w, cx));
 }
@@ -1263,9 +1323,4 @@ pub(crate) fn focused_tabs(cx: &App) -> (Vec<(PanelId, String)>, usize) {
     current_area(cx).map_or_else(Default::default, |area| {
         panes::focused_tabs(area.read(cx), cx)
     })
-}
-
-pub(crate) fn open_companion(doc: Doc, focus: bool, w: &mut Window, cx: &mut App) {
-    hooks::enter_session(w, cx);
-    panes::open_beside(doc, Some(gpui_kit::base::Placement::Bottom), focus, w, cx);
 }

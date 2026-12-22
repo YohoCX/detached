@@ -149,34 +149,22 @@ impl DockAreaRenderer for Skin {
         let t = theme(cx);
         let lit = handle.state() != ResizeHandleState::Idle;
         let color = if lit { t.selected_ring } else { t.line };
-        let axis = handle.axis();
-        let label = if axis == gpui_kit::Axis::Horizontal {
-            "Workspace column divider"
-        } else {
-            "Workspace row divider"
-        };
-        let position = Rc::new(Cell::new(None));
-        let measured = position.clone();
         let focus_color = t.accent;
         Some(
             div()
                 .id("pane.splitter")
                 .test_support()
                 .role(Role::Splitter)
-                .aria_label(label)
+                .aria_label("Line between the halves")
                 .aria_description("Use arrow keys to resize. Press Home to reset the sizes.")
-                .aria_orientation(if axis == gpui_kit::Axis::Horizontal {
-                    gpui_kit::accesskit::Orientation::Vertical
-                } else {
-                    gpui_kit::accesskit::Orientation::Horizontal
-                })
+                .aria_orientation(gpui_kit::accesskit::Orientation::Horizontal)
                 .tab_index(0)
                 .flex_none()
                 .size_full()
                 .bg(color)
                 .focus_visible(move |style| style.bg(focus_color))
                 .on_mouse_down(MouseButton::Left, move |e, w, cx| {
-                    if e.click_count == 2 && panes::adjust_split(axis, e.position, None, w, cx) {
+                    if e.click_count == 2 && panes::adjust_split(None, w, cx) {
                         cx.stop_propagation();
                     }
                 })
@@ -184,23 +172,16 @@ impl DockAreaRenderer for Skin {
                     if e.keystroke.modifiers.modified() {
                         return;
                     }
-                    let Some(at) = position.get() else {
-                        return;
-                    };
-                    let delta = match (axis, e.keystroke.key.as_str()) {
-                        (gpui_kit::Axis::Horizontal, "left") | (gpui_kit::Axis::Vertical, "up") => {
-                            Some(px(-8.))
-                        }
-                        (gpui_kit::Axis::Horizontal, "right")
-                        | (gpui_kit::Axis::Vertical, "down") => Some(px(8.)),
-                        (_, "home" | "enter") => None,
+                    let delta = match e.keystroke.key.as_str() {
+                        "up" => Some(-8.),
+                        "down" => Some(8.),
+                        "home" | "enter" => None,
                         _ => return,
                     };
-                    if panes::adjust_split(axis, at, delta, w, cx) {
+                    if panes::adjust_split(delta, w, cx) {
                         cx.stop_propagation();
                     }
                 })
-                .on_prepaint(move |bounds, _, _| measured.set(Some(bounds.center())))
                 .into_any_element(),
         )
     }
@@ -283,9 +264,9 @@ impl TabGroupRenderer for Group {
         div()
             .id(id)
             .overflow_hidden()
-            .on_prepaint(move |b, w, cx| {
+            .on_prepaint(move |b, _, cx| {
                 if !zoomed {
-                    panes::measure(node, b, w, cx);
+                    panes::measure(node, b, cx);
                 }
             })
             .capture_any_mouse_down(move |_, w, cx| panes::click(node, w, cx))
@@ -441,11 +422,9 @@ impl TabGroupRenderer for Group {
                             .border_dashed()
                             .border_color(style.selected_ring);
                         let overlay = match side {
-                            Some(Left) => overlay.left_0().top_0().bottom_0().w(band),
-                            Some(Right) => overlay.right_0().top_0().bottom_0().w(band),
                             Some(Top) => overlay.top_0().left_0().right_0().h(band),
                             Some(Bottom) => overlay.bottom_0().left_0().right_0().h(band),
-                            None => overlay.inset_0(),
+                            _ => overlay.inset_0(),
                         };
                         d.child(overlay)
                     })

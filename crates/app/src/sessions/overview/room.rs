@@ -558,7 +558,7 @@ fn snapshot_bar(
         .h(room::chip())
         .on_hint_click(cx.listener(move |this, _, w, cx| {
             if let Some(doc) = first_diff.clone() {
-                dock::open_beside(doc, false, false, w, cx);
+                dock::open_beside(doc, false, w, cx);
             }
             if n > 1 {
                 this.toggle_turn_files(expand_key, cx);
@@ -713,9 +713,7 @@ fn snapshot_bar(
                     .test_support()
                     .h(segment::height())
                     .gap(space::SM)
-                    .on_hint_click(move |_, w, cx| {
-                        dock::open_beside(doc.clone(), false, false, w, cx)
-                    })
+                    .on_hint_click(move |_, w, cx| dock::open_beside(doc.clone(), false, w, cx))
                     .child(ui::status(util::status_of(f), cx))
                     .child(
                         div()

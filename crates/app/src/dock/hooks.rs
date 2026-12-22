@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui_kit::base::dock::NodeId;
-use gpui_kit::{AnyElement, AnyView, AnyWindowHandle, App, FocusHandle, Global, Pixels, Window};
+use gpui_kit::{AnyElement, AnyView, AnyWindowHandle, App, FocusHandle, Global, Window};
 use ui::DrawnMenu;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -17,8 +17,6 @@ pub(crate) enum HostView {
 #[derive(Clone, Copy)]
 pub(crate) struct ShellHost {
     pub enter_session: fn(&mut Window, &mut App),
-    pub explorer_fold_gain: fn(&Window, &App, Pixels) -> Option<Pixels>,
-    pub fold_explorer: fn(&mut Window, &mut App),
     pub active_view: fn(&App) -> Option<HostView>,
     pub main_window: fn(&App) -> Option<AnyWindowHandle>,
 }
@@ -159,17 +157,6 @@ pub(crate) fn register_new_tab(cx: &mut App, id: &'static str, order: i32, build
 pub(super) fn enter_session(window: &mut Window, cx: &mut App) {
     if let Some(host) = cx.try_global::<Hooks>().and_then(|h| h.shell) {
         (host.enter_session)(window, cx);
-    }
-}
-
-pub(super) fn explorer_fold_gain(window: &Window, cx: &App, min: Pixels) -> Option<Pixels> {
-    let host = cx.try_global::<Hooks>()?.shell?;
-    (host.explorer_fold_gain)(window, cx, min)
-}
-
-pub(super) fn fold_explorer(window: &mut Window, cx: &mut App) {
-    if let Some(host) = cx.try_global::<Hooks>().and_then(|h| h.shell) {
-        (host.fold_explorer)(window, cx);
     }
 }
 

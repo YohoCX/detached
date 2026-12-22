@@ -3,6 +3,7 @@
 
 mod controls;
 mod data;
+mod mission;
 mod overview;
 mod place;
 pub(crate) mod popups;
@@ -48,9 +49,9 @@ pub(crate) use crate::window::{
 use controls::{SIDES, mission_beside, open_review, review_action, right_rail_allowed, shell};
 pub(crate) use controls::{
     active_chat_only, anchored_event, clear_side_previews, current_view, enter_session,
-    explorer_fold_gain, focused_card, is_chat_only, label_key, mission_peek_snapshot, preview_side,
-    set_anchored_event, set_focused_card, set_side, show_labels_after_palette, show_overview,
-    show_review, side_open, toggle_all_events, toggle_chat_only, toggle_side,
+    focused_card, is_chat_only, label_key, mission_peek_snapshot, preview_side, set_anchored_event,
+    set_focused_card, set_side, show_labels_after_palette, show_overview, show_review, side_open,
+    toggle_all_events, toggle_chat_only, toggle_side,
 };
 
 fn register_hosts(cx: &mut App) {
@@ -69,8 +70,6 @@ fn register_hosts(cx: &mut App) {
         cx,
         dock::ShellHost {
             enter_session,
-            explorer_fold_gain,
-            fold_explorer: |w, cx| set_side(Side::Explorer, false, w, cx),
             active_view: |cx| {
                 window::active_view(cx).map(|v| match v {
                     ShellView::Overview => dock::HostView::Overview,
@@ -383,7 +382,7 @@ impl Shell {
             // Deferred: dock calls back into the shell, which is mid-update here.
             cx.observe_in(&workspace, window, |this, _, window, cx| {
                 this.invalidate_all();
-                window.defer(cx, dock::ensure_overview);
+                window.defer(cx, dock::ensure_pinned);
                 cx.notify();
             }),
             cx.observe(&Activity::global(cx), |this, _, cx| {

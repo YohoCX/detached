@@ -37,10 +37,7 @@ pub fn tabs_of(id: &str, cx: &App) -> Vec<Entity<DocTab>> {
 }
 
 pub(crate) fn tabs_in(id: &ScopeId, cx: &App) -> Vec<Entity<DocTab>> {
-    let all = super::areas(cx)
-        .into_iter()
-        .flat_map(|area| super::docs(area.read(cx)))
-        .map(|(_, t)| t);
+    let all = super::all_tabs(cx).into_iter();
     all.filter(|t| {
         let tab = t.read(cx);
         tab.machine == id.machine && tab.workspace.as_deref() == Some(id.workspace.as_str())
@@ -50,12 +47,10 @@ pub(crate) fn tabs_in(id: &ScopeId, cx: &App) -> Vec<Entity<DocTab>> {
 
 /// Drops the built views `stale` names; their tabs build them again when next shown.
 pub(crate) fn unmount_where(stale: fn(&AnyView, &App) -> bool, cx: &mut App) {
-    let tabs: Vec<_> = (super::areas(cx)
-        .iter()
-        .flat_map(|a| super::docs(a.read(cx))))
-    .map(|(_, t)| t)
-    .filter(|t| t.read(cx).view.as_ref().is_some_and(|v| stale(v, cx)))
-    .collect();
+    let tabs: Vec<_> = super::all_tabs(cx)
+        .into_iter()
+        .filter(|t| t.read(cx).view.as_ref().is_some_and(|v| stale(v, cx)))
+        .collect();
     for tab in tabs {
         tab.update(cx, |t, cx| {
             t.view = None;
@@ -65,14 +60,10 @@ pub(crate) fn unmount_where(stale: fn(&AnyView, &App) -> bool, cx: &mut App) {
 }
 
 pub(crate) fn close_terminal(id: u64, window: &mut Window, cx: &mut App) {
-    let tab = super::areas(cx)
-        .into_iter()
-        .flat_map(|area| super::docs(area.read(cx)))
-        .map(|(_, tab)| tab)
-        .find(|tab| {
-            let tab = tab.read(cx);
-            !tab.archived() && matches!(tab.doc, Doc::Terminal { id: open, .. } if open == id)
-        });
+    let tab = super::all_tabs(cx).into_iter().find(|tab| {
+        let tab = tab.read(cx);
+        !tab.archived() && matches!(tab.doc, Doc::Terminal { id: open, .. } if open == id)
+    });
     if let Some(tab) = tab {
         super::remove_doc(tab, window, cx);
     }

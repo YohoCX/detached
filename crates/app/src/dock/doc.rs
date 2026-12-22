@@ -380,8 +380,8 @@ impl Panel for DocTab {
         NAME
     }
 
-    fn closable(&self, _: &App) -> bool {
-        self.doc != Doc::SessionOverview
+    fn closable(&self, cx: &App) -> bool {
+        self.archived || !super::pinned(cx).contains(&self.doc)
     }
 
     fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
