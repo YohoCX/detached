@@ -52,7 +52,7 @@ crates/core/src/trust.rs src 921
 crates/core/src/types.rs src 861
 crates/core/src/watch.rs src 1006
 crates/kernel/src/host/exec.rs src 1354
-crates/kernel/src/inbox.rs src 1330
+crates/kernel/src/inbox.rs src 1192
 crates/kernel/src/invalidate.rs src 1310
 crates/kernel/src/jira.rs src 817
 crates/kernel/src/plugins.rs src 1496
@@ -60,6 +60,5 @@ crates/kernel/src/proc.rs src 900
 crates/kernel/src/pty.rs src 1465
 crates/kernel/src/remote/devices.rs src 892
 crates/kernel/src/resource.rs src 843
-crates/kernel/src/workset.rs src 915
 crates/ui/src/lib.rs src 1301
 crates/ui/src/overlay.rs src 1473

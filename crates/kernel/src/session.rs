@@ -9,7 +9,7 @@ use std::time::Instant;
 use detached_core::asks::Danger;
 use detached_core::backend::{
     self, Account, Backend, Chip, Config, ContextPart, Failure, Limit, Mode, Model, Part, Piece,
-    Prompt, Question, Setting, SlashCommand, Spec, StopReason, Tool, TurnConfig, Update,
+    Question, Setting, SlashCommand, Spec, StopReason, Tool, TurnConfig, Update,
 };
 use detached_core::docs::Need;
 use detached_core::error::Result;
@@ -56,6 +56,8 @@ pub mod probe;
 mod prompt_rows;
 use prompt_rows::PromptRows;
 mod queue;
+use queue::Steering;
+pub use queue::Submission;
 mod recovery;
 pub(crate) use recovery::wake_target;
 mod renew;
@@ -237,45 +239,6 @@ pub enum PromptState {
     Sent,
     Returned,
     Unconfirmed,
-}
-
-pub struct Submission {
-    pub prompt: Prompt,
-    pub(crate) receipt: Option<String>,
-    pub queue_key: u64,
-    /// It waits for the next turn, also when the agent could take it in the running one.
-    pub(crate) waits: bool,
-}
-
-impl Submission {
-    pub(crate) fn new(prompt: Prompt, receipt: Option<String>) -> Self {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        Self {
-            prompt,
-            receipt,
-            queue_key: NEXT.fetch_add(1, Ordering::Relaxed),
-            waits: false,
-        }
-    }
-
-    pub fn waits(mut self, waits: bool) -> Self {
-        self.waits = waits;
-        self
-    }
-}
-
-impl From<Prompt> for Submission {
-    fn from(prompt: Prompt) -> Self {
-        Self::new(prompt, None)
-    }
-}
-
-struct Steering {
-    submission: Submission,
-    at: usize,
-    return_on_rejection: bool,
-    returned: VecDeque<Submission>,
 }
 
 struct PreparedTurn {
