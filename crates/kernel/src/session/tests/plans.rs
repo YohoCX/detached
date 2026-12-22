@@ -33,6 +33,7 @@ fn a_plan_launch_fails_if_its_first_checkpoint_cannot_be_saved(cx: &mut TestAppC
         assert!(
             sessions::tasks::list(&f.core, ws, owner)
                 .unwrap()
+                .tasks
                 .is_empty()
         );
     });
@@ -205,8 +206,12 @@ test "$(cat result.txt)" = good || { echo 'error: result is not good'; exit 7; }
     let (ws, id) = chat.read_with(cx, |s, _| s.who.workset.clone().unwrap());
     let by = format!("loop:{}", first.plan);
     wait_until(cx, |_| {
-        sessions::tasks::list(&f.core, &ws, &id).is_ok_and(|tasks| {
-            tasks.len() == 2 && tasks.iter().all(|t| t.done && t.by.as_deref() == Some(&by))
+        sessions::tasks::list(&f.core, &ws, &id).is_ok_and(|list| {
+            list.tasks.len() == 2
+                && list
+                    .tasks
+                    .iter()
+                    .all(|t| t.done() && t.by.as_deref() == Some(&by))
         })
     });
 }

@@ -196,6 +196,7 @@ impl Settings {
     }
 
     pub fn invalid_blocks(&self) -> Vec<&str> {
+        use crate::sessions::tasks::Goes;
         use crate::{adapters, chat_settings, council::marks, git::files, secrets, skills};
         let mut names: Vec<_> = self.recovery.invalid.keys().map(String::as_str).collect();
         macro_rules! check {
@@ -218,6 +219,7 @@ impl Settings {
         check!(crate::plugins::BLOCK, crate::plugins::Block);
         check!(crate::knowledge::BLOCK, crate::knowledge::Map);
         check!(crate::jira::BLOCK, crate::jira::Config);
+        check!(Goes::BLOCK, BTreeMap<String, Goes>);
         check!(crate::usage::BLOCK, crate::usage::Pricing);
         check!(remote_nat::BLOCK, remote_nat::NatMappings);
         names

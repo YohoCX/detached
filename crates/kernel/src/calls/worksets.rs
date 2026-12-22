@@ -132,9 +132,30 @@ pub(crate) enum WorksetReply {
     AssemblyPreview(Assembly),
     Saved(Option<Workset>),
     Ran(WorksetRun),
-    Tasks(workset::tasks::Tasks),
+    Tasks(#[serde(deserialize_with = "lists")] workset::tasks::Tasks),
     FinishDraft(finish::Summary),
     Mission(workset::MissionView),
+}
+
+/// A 0.10 host sends bare tasks.
+fn lists<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<workset::tasks::Tasks, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Sent {
+        Tasks(Vec<tasks::Task>),
+        List(Box<tasks::List>),
+    }
+    let sent = std::collections::BTreeMap::<String, Sent>::deserialize(d)?;
+    let list = |sent| match sent {
+        Sent::Tasks(tasks) => tasks.into(),
+        Sent::List(list) => *list,
+    };
+    Ok(sent
+        .into_iter()
+        .map(|(id, sent)| (id, list(sent)))
+        .collect())
 }
 
 impl Scope {

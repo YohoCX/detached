@@ -212,7 +212,7 @@ fn track_and_name_are_advertised_to_missions_alone() {
     assert_eq!(got["args"], json!({"items": [], "remove": []}));
     let tick = json!({"action": "track", "args": {"items": [{"id": 2, "done": true}]}});
     assert_eq!(call(&tools, ACT, tick)["isError"], false);
-    let extra = json!({"action": "track", "args": {"items": [{"id": 2, "state": "done"}]}});
+    let extra = json!({"action": "track", "args": {"items": [{"id": 2, "status": "done"}]}});
     assert_eq!(call(&tools, ACT, extra)["isError"], true);
     let name = json!({"action": "name", "args": {"name": "Faster search"}});
     assert_eq!(call(&tools, ACT, name)["isError"], false);

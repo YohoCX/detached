@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use detached_core::error::Result;
-use detached_core::sessions::tasks::{self, Edit, Item, Task as Entry};
+use detached_core::sessions::tasks::{self, Edit, Item, List};
 use detached_core::state::AppState;
 use gpui::{App, Entity, Task};
 
@@ -13,8 +13,10 @@ use crate::{blocking, invalidate};
 
 const KEY: &str = "session-tasks";
 
-/// Each session's tasks in the scope's workspace, by session id.
-pub type Tasks = BTreeMap<String, Vec<Entry>>;
+/// Each mission's list in the scope's workspace, by session id. A screen holds `get`'s entity and
+/// changes a list with `edit` and `Edit`'s constructors: `add`, `start_now`, `place`, `tell`,
+/// `set_state`, `drop_task`, `pause`.
+pub type Tasks = BTreeMap<String, List>;
 
 pub fn get(cx: &mut App, scope: Scope) -> Entity<Resource<Tasks>> {
     resource::named(
@@ -38,7 +40,8 @@ pub fn progress(cx: &App, session: &str) -> Option<(usize, usize)> {
         .value
         .as_ref()?
         .get(session)?;
-    Some((list.iter().filter(|t| t.done).count(), list.len()))
+    let done = list.tasks.iter().filter(|t| t.done()).count();
+    (!list.tasks.is_empty()).then_some((done, list.tasks.len()))
 }
 
 /// The owner's edit; a remote scope's list reloads once the host wrote it.
@@ -62,8 +65,8 @@ pub(crate) fn apply(
     cx: &mut App,
     ws: String,
     session: String,
-    f: impl FnOnce(&AppState, &str, &str) -> Result<Vec<Entry>> + Send + 'static,
-) -> Task<Result<Vec<Entry>>> {
+    f: impl FnOnce(&AppState, &str, &str) -> Result<List> + Send + 'static,
+) -> Task<Result<List>> {
     let core = crate::core(cx).clone();
     let scope = ScopeId::local(ws.clone());
     let done = blocking::run(cx, move || f(&core, &ws, &session));
@@ -71,9 +74,9 @@ pub(crate) fn apply(
         cx,
         || Err(crate::app_closed()),
         async move |cx| {
-            let tasks = done.await?;
+            let list = done.await?;
             cx.update(|cx| invalidate::publish(cx, &scope, [On::Tasks].into()));
-            Ok(tasks)
+            Ok(list)
         },
     )
 }
@@ -97,27 +100,22 @@ pub(crate) fn plan_started(
         .collect();
     let edit = Edit {
         items,
-        remove: vec![],
+        ..Edit::default()
     };
+    let mine = by.clone();
     let done = logged(cx, owner, move |core, ws, id| {
-        let kept: Vec<_> = tasks::list(core, ws, id)?
-            .into_iter()
-            .filter(|t| t.by == by)
-            .collect();
-        if kept.is_empty() {
-            let mut all = tasks::edit(core, ws, id, &edit)?;
-            Ok(all.split_off(all.len() - n))
-        } else {
-            Ok(kept)
+        let list = tasks::list(core, ws, id)?;
+        match list.tasks.iter().any(|t| t.by == by) {
+            true => Ok(list),
+            false => tasks::log(core, ws, id, &edit),
         }
     });
     cx.spawn(async move |_| {
-        done.await
-            .filter(|tasks| tasks.len() == n)
+        let list = done.await.unwrap_or_default();
+        let ids = list.tasks.iter().filter(|t| t.by == mine).map(|t| t.id);
+        Some(ids.collect::<Vec<_>>())
+            .filter(|ids| ids.len() == n)
             .unwrap_or_default()
-            .into_iter()
-            .map(|t| t.id)
-            .collect()
     })
 }
 
@@ -125,7 +123,7 @@ pub(crate) fn plan_started(
 pub(crate) fn step_passed(cx: &mut App, owner: (String, String), task: u32) {
     logged(cx, owner, move |core, ws, id| {
         let list = tasks::list(core, ws, id)?;
-        if !list.iter().any(|t| t.id == task && !t.done) {
+        if list.task(task).is_none_or(|t| t.done()) {
             return Ok(list);
         }
         let tick = Item {
@@ -135,9 +133,9 @@ pub(crate) fn step_passed(cx: &mut App, owner: (String, String), task: u32) {
         };
         let edit = Edit {
             items: vec![tick],
-            remove: vec![],
+            ..Edit::default()
         };
-        tasks::edit(core, ws, id, &edit)
+        tasks::log(core, ws, id, &edit)
     })
     .detach();
 }
@@ -145,14 +143,14 @@ pub(crate) fn step_passed(cx: &mut App, owner: (String, String), task: u32) {
 fn logged(
     cx: &mut App,
     (ws, session): (String, String),
-    f: impl FnOnce(&AppState, &str, &str) -> Result<Vec<Entry>> + Send + 'static,
-) -> Task<Option<Vec<Entry>>> {
+    f: impl FnOnce(&AppState, &str, &str) -> Result<List> + Send + 'static,
+) -> Task<Option<List>> {
     let done = apply(cx, ws, session, f);
     crate::spawn_or(
         cx,
         || None,
         async move |cx| match done.await {
-            Ok(tasks) => Some(tasks),
+            Ok(list) => Some(list),
             Err(e) => {
                 cx.update(|cx| {
                     crate::activity::say(format!("Could not update the task list. {e}"), true, cx)

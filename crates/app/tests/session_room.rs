@@ -718,7 +718,7 @@ fn the_room_keeps_a_task_list_and_the_row_shows_its_progress(cx: &mut TestAppCon
             by: Some("loop:p1".into()),
             ..Item::default()
         }],
-        remove: vec![],
+        ..Edit::default()
     };
     tasks::edit(&app.sb.state, &ws, &id, &added).unwrap();
     app.update(|_, cx| kernel::invalidate::activated(cx));
@@ -736,7 +736,7 @@ fn the_room_keeps_a_task_list_and_the_row_shows_its_progress(cx: &mut TestAppCon
     app.update(|w, cx| w.hover("tasks.row.2", cx));
     app.click("tasks.remove.2");
     wait_until(app, |app| app.find("tasks.row.2").is_none());
-    assert_eq!(tasks::list(&app.sb.state, &ws, &id).unwrap().len(), 1);
+    assert_eq!(tasks::list(&app.sb.state, &ws, &id).unwrap().tasks.len(), 1);
 }
 
 #[gpui_kit::test]

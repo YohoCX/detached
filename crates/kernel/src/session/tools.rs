@@ -15,7 +15,7 @@ use detached_core::state::{AppState, Cancel};
 use futures::channel::mpsc;
 use gpui::{App, Task, WeakEntity};
 
-use super::{Job, Session, State, mission, plan_loop, retitle, work, worker_asks};
+use super::{Job, Session, State, mission, plan, plan_loop, retitle, work, worker_asks};
 use crate::activity::{Level, Notice, ToastSignal};
 use crate::blocking;
 use crate::calls::ScopeId;
@@ -664,21 +664,15 @@ pub(super) fn host_tools(
             Call::Act(act @ (Act::Track(_) | Act::Name(_))) => {
                 who.may(&act)?;
                 let (ws, id) = who.workset.clone().ok_or("Only a mission can do that.")?;
-                let read =
-                    matches!(&act, Act::Track(e) if e.items.is_empty() && e.remove.is_empty());
+                let read = matches!(&act, Act::Track(e) if e.is_read());
                 Box::new(move |cx| {
+                    let Some(session) = me.upgrade() else {
+                        _ = said.send(Err("The session is gone.".into()));
+                        return;
+                    };
                     let done = match &act {
-                        Act::Track(_) if read => {
-                            let core = crate::core(cx).clone();
-                            blocking::run(cx, move || {
-                                sessions::tasks::list(&core, &ws, &id).map(|t| serde_json::json!(t))
-                            })
-                        }
                         Act::Track(edit) => {
-                            let edit = edit.clone();
-                            let done = crate::workset::tasks::apply(cx, ws, id, move |c, w, s| {
-                                sessions::tasks::edit(c, w, s, &edit)
-                            });
+                            let done = plan::track(cx, session, (ws, id), edit.clone());
                             cx.spawn(async move |_| done.await.map(|t| serde_json::json!(t)))
                         }
                         Act::Name(n) => {

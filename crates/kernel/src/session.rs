@@ -46,6 +46,7 @@ use events::{record, wake};
 pub mod limits;
 mod mission;
 mod open;
+mod plan;
 pub mod plan_loop;
 pub mod probe;
 mod prompt_rows;

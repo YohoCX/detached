@@ -25,8 +25,9 @@ pub struct Summary {
 pub fn draft(core: &AppState, workspace: &str, session: &str) -> Result<Summary> {
     let owner = (workspace.to_owned(), session.to_owned());
     let remaining = super::tasks::list(core, workspace, session)?
+        .tasks
         .iter()
-        .filter(|t| !t.done)
+        .filter(|t| !t.done())
         .map(|t| format!("- {}", t.title))
         .collect::<Vec<_>>();
     Ok(Summary {
@@ -251,7 +252,7 @@ mod tests {
         };
         let edit = tasks::Edit {
             items: vec![item("Parse"), item("Test")],
-            remove: vec![],
+            ..Default::default()
         };
         tasks::edit(core, &ws, &set.id, &edit).unwrap();
         let tick = tasks::Item {
@@ -261,7 +262,7 @@ mod tests {
         };
         let tick = tasks::Edit {
             items: vec![tick],
-            remove: vec![],
+            ..Default::default()
         };
         tasks::edit(core, &ws, &set.id, &tick).unwrap();
         let got = draft(core, &ws, &set.id).unwrap();

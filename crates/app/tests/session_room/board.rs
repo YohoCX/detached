@@ -941,7 +941,7 @@ fn session_rail_separates_workers_from_conductor_shows_task_name_tooltip_and_fol
             by: Some(worker_key.clone()),
             ..TaskItem::default()
         }],
-        remove: vec![],
+        ..Edit::default()
     };
     tasks::edit(&app.sb.state, &ws, &session, &edit).unwrap();
     app.update(|_, cx| kernel::invalidate::activated(cx));
@@ -978,7 +978,7 @@ fn session_rail_separates_workers_from_conductor_shows_task_name_tooltip_and_fol
                 ..TaskItem::default()
             },
         ],
-        remove: vec![],
+        ..Edit::default()
     };
     tasks::edit(&app.sb.state, &ws, &session, &edit).unwrap();
     app.update(|_, cx| kernel::invalidate::activated(cx));
@@ -1126,7 +1126,7 @@ fn session_rail_replaces_repo_cards_with_compact_line_and_conflict_warning(
             title: Some("MR to dev per repo".into()),
             ..TaskItem::default()
         }],
-        remove: vec![],
+        ..Edit::default()
     };
     tasks::edit(&app.sb.state, &ws, &session, &edit).unwrap();
     app.update(|_, cx| kernel::invalidate::activated(cx));
