@@ -29,6 +29,7 @@ use crate::waiting;
 use crate::workspace::Workspace;
 use crate::{wait_for, wait_until};
 
+mod begin;
 mod claude;
 mod host_actions;
 mod own_turn;

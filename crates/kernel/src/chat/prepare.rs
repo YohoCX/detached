@@ -1,0 +1,130 @@
+//! A mission's worktrees are made while its chat is already open; what is written meanwhile waits.
+
+use detached_core::backend::{Chip, Prompt};
+use detached_core::sessions::{self, Beginning};
+use gpui::Context;
+use serde::{Deserialize, Serialize};
+
+use super::{Chat, name_mission};
+use crate::activity::Activity;
+use crate::calls::ScopeId;
+use crate::session::Submission;
+
+/// What the chat shows until its worktrees are there.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Preparing {
+    /// The names of the repositories.
+    pub repos: Vec<String>,
+    pub messages: Vec<Held>,
+    /// Why it stopped; `Chat::prepare` tries again.
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Held {
+    pub text: String,
+    pub chips: Vec<Chip>,
+}
+
+impl From<&Prompt> for Held {
+    fn from(prompt: &Prompt) -> Self {
+        Self {
+            text: prompt.text.clone(),
+            chips: prompt.chips(),
+        }
+    }
+}
+
+/// What this machine needs to go on.
+pub(super) struct Start {
+    begin: Beginning,
+    pub(super) held: Vec<Submission>,
+}
+
+impl Chat {
+    pub fn preparing(&self) -> Option<&Preparing> {
+        self.preparing.as_ref()
+    }
+
+    /// Makes the mission's worktrees, then sends `first`.
+    pub(crate) fn begin(&mut self, begin: Beginning, first: Submission, cx: &mut Context<Self>) {
+        let Some((ws, id)) = self.owner() else {
+            return;
+        };
+        name_mission(ws, id, &begin.name, cx);
+        self.topic = Some(begin.name.clone());
+        if begin.repos.is_empty() {
+            self.submit(first, cx);
+            return;
+        }
+        let name = |path: &String| path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
+        self.preparing = Some(Preparing {
+            repos: begin.repos.iter().map(name).collect(),
+            messages: vec![(&first.prompt).into()],
+            error: Some(String::new()),
+        });
+        self.start = Some(Start {
+            begin,
+            held: vec![first],
+        });
+        self.prepare(cx);
+    }
+
+    /// Begins again after an error; nothing while it is at work.
+    pub(crate) fn prepare(&mut self, cx: &mut Context<Self>) {
+        let (Some(preparing), Some(start), Some((ws, id))) =
+            (&mut self.preparing, &self.start, self.owner.clone())
+        else {
+            return;
+        };
+        if preparing.error.take().is_none() {
+            return;
+        }
+        let (scope, begin) = (ScopeId::local(ws.clone()), start.begin.clone());
+        let repo = begin.repos.first().cloned().unwrap_or_default();
+        let done = Activity::global(cx).update(cx, |a, cx| {
+            a.run_op_in(
+                scope.clone(),
+                &repo,
+                "Prepare worktrees",
+                move |core, op, progress| {
+                    core.op(op, |cancel| {
+                        sessions::begin_worktrees(core, &ws, &id, &begin, cancel, progress)
+                    })
+                },
+                cx,
+            )
+        });
+        self.work(cx, async move |this, cx| {
+            let result = done.await;
+            cx.update(|cx| crate::workset::publish(&scope, result.as_ref().ok(), cx));
+            let error = result.err().map(|e| e.to_string());
+            this.update(cx, |chat, cx| chat.prepared(error, cx)).ok();
+        });
+        cx.notify();
+    }
+
+    fn prepared(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        cx.notify();
+        if let Some(preparing) = &mut self.preparing
+            && error.is_some()
+        {
+            preparing.error = error;
+            return;
+        }
+        self.preparing = None;
+        for held in self.start.take().into_iter().flat_map(|s| s.held) {
+            self.submit(held, cx);
+        }
+    }
+
+    /// Keeps `submission` for when the worktrees are there; gives it back when nothing is prepared.
+    pub(super) fn hold(&mut self, submission: Submission) -> Option<Submission> {
+        let (Some(preparing), Some(start)) = (&mut self.preparing, &mut self.start) else {
+            return Some(submission);
+        };
+        preparing.messages.push((&submission.prompt).into());
+        start.held.push(submission);
+        None
+    }
+}

@@ -8,7 +8,6 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use kernel::update::{State as UpdateState, Update};
-use kernel::waiting::Waiting;
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, On, column, row, tiny};
 use kit::controls::{button, icon_button, popover};
@@ -20,7 +19,7 @@ use super::missions;
 use super::{Shell, ground};
 use crate::pages::{self, Badge, PageSpec};
 use crate::repos::LOCAL_NAME;
-use crate::{actions, sessions, settings, util};
+use crate::{actions, settings, util};
 use ui::key_hints::{HintClick, over};
 
 const MORE: &str = "menu.more";
@@ -206,13 +205,7 @@ fn top(cx: &App) -> impl IntoElement + use<> {
 }
 
 fn place(page: PageSpec, open: &pages::Page, cx: &App) -> AnyElement {
-    let badge = match page.id.as_ref() {
-        pages::TODAY => {
-            let waits = Waiting::get(cx).entries().count() + sessions::attention::pending(cx).len();
-            (waits > 0).then_some(Badge::Count(waits))
-        }
-        _ => page.badge.and_then(|badge| badge(cx)),
-    };
+    let badge = page.badge.and_then(|badge| badge(cx));
     let row = list_row(
         gpui_kit::SharedString::from(format!("page.{}", page.id)),
         page.title.clone(),

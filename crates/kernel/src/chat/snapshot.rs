@@ -7,9 +7,9 @@ use detached_core::types::RepoInfo;
 use gpui::{App, AppContext};
 use serde::{Deserialize, Serialize};
 
-use super::Chat;
 use super::registry::{Chats, all, by_id, insert};
 use super::settings::provider;
+use super::{Chat, Preparing};
 use crate::calls::ScopeId;
 use crate::session;
 
@@ -34,6 +34,8 @@ pub(crate) struct Snapshot {
     configured: bool,
     resumed: bool,
     terminal: bool,
+    #[serde(default)]
+    preparing: Option<Preparing>,
 }
 
 pub(crate) fn capture(
@@ -66,6 +68,7 @@ pub(crate) fn capture(
                 configured: chat.configured,
                 resumed: chat.resumed,
                 terminal: chat.terminal,
+                preparing: chat.preparing.clone(),
             };
             (chat.id.clone(), snapshot)
         })
@@ -166,6 +169,7 @@ pub(crate) fn project(
             chat.configured = snapshot.configured;
             chat.resumed = snapshot.resumed;
             chat.terminal = snapshot.terminal;
+            chat.preparing = snapshot.preparing;
             cx.notify();
             Ok::<_, Error>(())
         })?;

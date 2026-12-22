@@ -8,10 +8,8 @@ mod head;
 mod menu;
 mod mission;
 mod missions;
-mod overview;
 mod place;
 pub(crate) mod popups;
-mod readiness;
 mod remote_state;
 mod stubs;
 mod view;
@@ -127,7 +125,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         actions::register(cx, id, title, Group::View, run)
     };
     vec![
-        view(cx, "waiting.show", "Today", show_overview),
         view(cx, "panel.repositories", "Repositories", |w, cx| {
             pages::open(pages::REPOSITORIES, w, cx)
         }),
@@ -228,9 +225,8 @@ pub struct Shell {
     right: Vec<AnyView>,
     overlays: Vec<AnyView>,
     overlay_layer: Entity<ui::Overlay>,
-    overview_state: Entity<overview::OverviewState>,
+    events_state: Entity<events::Shown>,
     review_bases: HashMap<EntityId, Interest<detached_core::api::SessionBase>>,
-    review_previews: HashMap<EntityId, Interest<Vec<detached_core::sessions::acceptance::Row>>>,
     plugins: (kernel::calls::ScopeId, Interest<Vec<Plugin>>),
     quota: Interest<Snapshot>,
     tasks: Interest<kernel::workset::tasks::Tasks>,
@@ -247,7 +243,6 @@ pub struct Shell {
     focus: FocusHandle,
     blocked: bool,
     synced: Option<()>,
-    cached_cards: Option<(Vec<data::MissionCard>, Vec<data::MissionCard>)>,
     cached_events: Option<(data::EventKey, data::RailEvents)>,
     _place: Entity<place::Keeper>,
     _subscriptions: Vec<Subscription>,
@@ -256,7 +251,6 @@ pub struct Shell {
 impl Shell {
     fn invalidate_all(&mut self) {
         self.synced = None;
-        self.cached_cards = None;
         self.cached_events = None;
     }
 
@@ -267,7 +261,7 @@ impl Shell {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         dock::new_window(window, cx);
-        let overview_state = cx.new(|_| overview::OverviewState::default());
+        let events_state = cx.new(|_| events::Shown::default());
         let overlay_layer = cx.new(ui::Overlay::new);
         ui::overlay::bind_window(window, &overlay_layer, cx);
         ui::screen::init(cx);
@@ -306,7 +300,6 @@ impl Shell {
             }),
             cx.observe(&Update::global(cx), |_, _, cx| cx.notify()),
             cx.observe(&Waiting::global(cx), |this, _, cx| {
-                this.cached_cards = None;
                 this.cached_events = None;
                 cx.notify();
             }),
@@ -323,13 +316,11 @@ impl Shell {
             }),
             cx.observe(&kernel::inbox::Messages::global(cx), |this, _, cx| {
                 this.synced = None;
-                this.cached_cards = None;
                 cx.notify();
             }),
-            cx.observe(&overview_state, |_, _, cx| cx.notify()),
+            cx.observe(&events_state, |_, _, cx| cx.notify()),
             cx.observe_global::<kernel::chat::Chats>(|this, cx| {
                 this.synced = None;
-                this.cached_cards = None;
                 cx.notify();
             }),
             proc::observe_runs(cx),
@@ -370,10 +361,7 @@ impl Shell {
                     pages::reset(window, cx);
                     this.renaming = None;
                     this.invalidate_all();
-                    this.overview_state.update(cx, |s, _| {
-                        s.focused_card = None;
-                        s.anchored_event = None;
-                    });
+                    this.events_state.update(cx, |s, _| s.anchored = None);
                     window.defer(cx, dock::restore);
                 } else if matches!(e, Event::Changed(_) | Event::Status(_)) {
                     this.invalidate_all();
@@ -424,9 +412,8 @@ impl Shell {
             right: bar(Foot::Right),
             overlays: overlays.iter().map(|view| view(window, cx)).collect(),
             overlay_layer,
-            overview_state,
+            events_state,
             review_bases: HashMap::new(),
-            review_previews: HashMap::new(),
             plugins: (plugin_scope, plugins_interest),
             quota,
             tasks,
@@ -443,7 +430,6 @@ impl Shell {
             focus,
             blocked: false,
             synced: None,
-            cached_cards: None,
             cached_events: None,
             _place: cx.new(|cx| place::Keeper::new(window, cx)),
             _subscriptions: subscriptions,

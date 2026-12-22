@@ -743,6 +743,7 @@ pub fn adopt(core: &AppState, workspace: &str, label: &str, paths: &[String]) ->
 }
 
 pub mod acceptance;
+mod beginning;
 mod candidates;
 mod delete;
 pub mod finish;
@@ -753,6 +754,7 @@ mod overlap;
 pub mod plan_loop;
 mod provision;
 pub mod tasks;
+pub use beginning::{Beginning, begin_worktrees};
 pub use candidates::candidates;
 use candidates::candidates_for;
 pub use delete::{Plan, Row, Tree, delete_checkouts, delete_preview, delete_record, older_than};

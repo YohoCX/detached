@@ -198,13 +198,6 @@ fn create_branch_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
     );
 }
 
-fn new_session_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
-    overlay::close(window, cx);
-    let branch = branch_name(&issue.key, &issue.summary);
-    let name = format!("{} {}", issue.key, issue.summary);
-    crate::sessions::provision::new_for_issue(&name, &branch, window, cx);
-}
-
 fn ask_agent_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
     overlay::close(window, cx);
     let brief = issue_brief(&issue);
@@ -229,6 +222,5 @@ fn ask_agent_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
 
 fn start_mission_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
     overlay::close(window, cx);
-    let brief = issue_brief(&issue);
-    crate::chat::new_mission_with(brief, window, cx);
+    crate::pages::new_work(new_work(&issue), window, cx);
 }

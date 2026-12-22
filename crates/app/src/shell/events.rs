@@ -21,6 +21,13 @@ use ui::key_hints::HintClick;
 use ui::theme::{control, mono, rail, segment};
 use ui::{self, Icon, Signal, radius, space, text, theme};
 
+/// What of the events is on screen.
+#[derive(Default)]
+pub(super) struct Shown {
+    pub(super) anchored: Option<String>,
+    pub(super) all: bool,
+}
+
 struct ActionFocus {
     handle: FocusHandle,
     _subs: [Subscription; 2],

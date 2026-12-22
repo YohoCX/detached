@@ -1,10 +1,14 @@
 //! What other verticals and tests call on `jira`.
 
-use detached_core::tracker::{StatusCategory, TrackerSource, Transition};
+use detached_core::tracker::{
+    Issue, StatusCategory, TrackerSource, Transition, branch_name, issue_brief,
+};
 use gpui_kit::{App, Hsla, Window};
 use kernel::activity::{Level, Notice};
 use kernel::calls::{JiraEdit, Scope};
 use ui::theme;
+
+use crate::pages::Work;
 
 pub(crate) use super::chip::{JiraKeyCache, issue_chip};
 pub use super::view::JiraView;
@@ -17,6 +21,15 @@ pub fn toggle_screen(window: &mut Window, cx: &mut App) {
         return;
     }
     super::open_screen(None, None, window, cx);
+}
+
+/// New work on an issue: its text and a branch named after it.
+pub(crate) fn new_work(issue: &Issue) -> Work {
+    Work {
+        text: issue_brief(issue),
+        repos: vec![],
+        branch: Some(branch_name(&issue.key, &issue.summary)),
+    }
 }
 
 /// Opens the Issues screen focused on `key` (and `source` when known).
