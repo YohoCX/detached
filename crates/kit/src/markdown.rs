@@ -457,7 +457,7 @@ fn style(page: bool, cx: &App) -> TextViewStyle {
     let c = colors(cx);
     let mono = StyleRefinement::default()
         .font_family(theme(cx).mono.clone())
-        .text_size(text::small());
+        .text_size(text::code());
     let sizes = match page {
         true => [prose::h1(), prose::h2()],
         false => [text::heading(); 2],
@@ -466,7 +466,7 @@ fn style(page: bool, cx: &App) -> TextViewStyle {
         .with_foreground(c.ink)
         .with_muted_foreground(c.dim)
         .with_link(c.runs)
-        .with_selection(c.runs.opacity(0.3))
+        .with_selection(c.selection())
         .with_code_background(c.raised)
         .with_border(c.line())
         .with_dark(c.dark())
