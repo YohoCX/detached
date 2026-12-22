@@ -1,0 +1,240 @@
+//! The first page: new work, what waits, what is ready, what is at work.
+
+use std::path::Path;
+
+use detached_app::chat;
+use detached_core::sessions;
+use detached_core::testutil::claude::fake;
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext, px, size};
+use kernel::doc::Doc;
+use kernel::session::Item;
+use kernel::ui_state;
+use kernel::waiting::Waiting;
+
+use crate::common::mission::topic;
+use crate::common::*;
+
+fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
+    cx.find(id).and_then(|e| e.label().map(String::from))
+}
+
+fn off(cx: &mut VisualTestContext, id: &'static str) -> bool {
+    cx.find(id).unwrap().disabled() == Some(true)
+}
+
+fn open(cx: &mut TestAppContext, names: &[&str]) -> TestApp {
+    let app = open_app_with(cx, |sb| {
+        for name in names {
+            repo(sb, name);
+        }
+        claude(sb, &fake());
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app
+}
+
+fn waits(app: &mut VisualTestContext) {
+    wait_until(app, |app| {
+        app.update(|_, cx| Waiting::get(cx).entries().next().is_some())
+    });
+}
+
+fn said(app: &mut VisualTestContext, repo: &str, words: &str) -> bool {
+    app.update(|_, cx| {
+        chat::find(repo, 0, cx).is_some_and(|chat| {
+            let mut feed = chat.read(cx).feed(cx);
+            feed.any(|(_, item)| matches!(item, Item::Text(t) if t.contains(words)))
+        })
+    })
+}
+
+#[gpui_kit::test]
+fn new_work_starts_in_the_chat_with_the_picked_repositories(cx: &mut TestAppContext) {
+    let app = &mut open(cx, &["api", "web", "docs"]);
+    wait_until(app, |app| app.find("today.repo.web").is_some());
+    assert!(off(app, "today.start"));
+    app.click("today.repo.api");
+    app.click("today.repo.web");
+    assert_eq!(app.find("today.repo.api").unwrap().selected(), Some(true));
+    app.press("secondary-n");
+    app.input("say Ready to work");
+    app.press("enter");
+    wait_until(app, |app| label(app, "doc.chat").is_some());
+    wait_until(app, |app| {
+        app.workspace(|w, _| {
+            let set = w.sessions().iter().find(|s| s.id == w.session_id());
+            set.is_some_and(|s| s.members.len() == 2 && s.members.iter().all(|m| m.state.usable()))
+        })
+    });
+    wait_until(app, |app| app.find("chat.preparing").is_none());
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            let chats = chat::open(cx);
+            chats.iter().any(|(.., c)| {
+                let mut feed = c.read(cx).feed(cx);
+                feed.any(|(_, item)| matches!(item, Item::Text(t) if t.contains("Ready to work")))
+            })
+        })
+    });
+    app.click("page.today");
+    assert!(off(app, "today.start"), "the sent words are gone");
+}
+
+#[gpui_kit::test]
+fn a_mission_that_could_not_be_prepared_says_why_and_tries_again(cx: &mut TestAppContext) {
+    let app = &mut open(cx, &["api"]);
+    let main = app.workspace(|w, _| w.repos()[0].path.clone());
+    let blocked = Path::new(&main).join(".git/worktrees");
+    std::fs::write(&blocked, "").unwrap();
+    app.press("secondary-n");
+    app.input("say Ready to work");
+    app.click("today.start");
+    wait_until(app, |app| app.find("chat.prepare").is_some());
+    let line = label(app, "chat.preparing").unwrap();
+    assert!(line.starts_with("Could not prepare api: "), "{line}");
+    assert_eq!(
+        label(app, ("chat.held", 0usize)).as_deref(),
+        Some("You: say Ready to work")
+    );
+    std::fs::remove_file(&blocked).unwrap();
+    app.click("chat.prepare");
+    wait_until(app, |app| {
+        app.find("chat.preparing").is_none() && app.find(("chat.item", 0usize)).is_some()
+    });
+}
+
+#[gpui_kit::test]
+fn an_app_without_repositories_offers_to_add_one(cx: &mut TestAppContext) {
+    let app = &mut open(cx, &[]);
+    wait_until(app, |app| app.find("today.addRepo").is_some());
+    app.press("secondary-n");
+    app.input("Nothing takes this");
+    assert!(off(app, "today.start"));
+}
+
+#[gpui_kit::test]
+fn an_ask_is_answered_in_place_and_the_key_goes_to_where_it_waits(cx: &mut TestAppContext) {
+    let app = &mut open(cx, &["api"]);
+    let repo = app.workspace(|w, _| w.repos()[0].path.clone());
+    let input = serde_json::json!({"command": "make clean", "description": "Start afresh"});
+    app.update(|_, cx| chat::ask(repo.clone(), format!("ask Bash {input}"), cx));
+    waits(app);
+    app.click("page.today");
+    assert_eq!(label(app, "today").as_deref(), Some("1 mission needs you"));
+    assert_eq!(label(app, "today.allow.0").as_deref(), Some("Allow once"));
+    assert_eq!(label(app, "today.always.0").as_deref(), Some("Always allow"));
+    assert_eq!(label(app, "today.deny.0").as_deref(), Some("Not now"));
+
+    app.press("secondary-j");
+    wait_until(app, |app| {
+        app.workspace(|w, _| matches!(w.shown(), Some(Doc::Chat { repo: r, .. }) if *r == repo))
+            && app.find("today").is_none()
+    });
+
+    app.click("page.today");
+    app.click("today.deny.0");
+    wait_until(app, |app| {
+        label(app, "today").as_deref() == Some("Nothing needs you")
+    });
+    assert!(app.find("today.allow.0").is_none());
+}
+
+#[gpui_kit::test]
+fn a_question_waits_for_a_choice(cx: &mut TestAppContext) {
+    let app = &mut open(cx, &["api"]);
+    let repo = app.workspace(|w, _| w.repos()[0].path.clone());
+    app.update(|_, cx| chat::ask(repo.clone(), "question".into(), cx));
+    waits(app);
+    app.click("page.today");
+    assert!(off(app, "today.answer.0"));
+    app.click("today.option.0.0.1");
+    assert!(!off(app, "today.answer.0"));
+    app.click("today.answer.0");
+    wait_until(app, |app| said(app, &repo, "Right"));
+    wait_until(app, |app| app.find("today.answer.0").is_none());
+}
+
+#[gpui_kit::test]
+fn a_question_takes_several_choices_and_own_words(cx: &mut TestAppContext) {
+    let app = &mut open(cx, &["api"]);
+    let repo = app.workspace(|w, _| w.repos()[0].path.clone());
+    app.update(|_, cx| chat::ask(repo.clone(), "question multi".into(), cx));
+    waits(app);
+    app.click("page.today");
+    app.click("today.option.0.0.0");
+    app.click("today.option.0.0.1");
+    app.click("today.own.0.0");
+    app.click("today.words.0.0");
+    app.input("Somewhere");
+    app.click("today.answer.0");
+    wait_until(app, |app| said(app, &repo, "Left, Right, Somewhere"));
+}
+
+#[gpui_kit::test]
+fn a_failed_chat_restarts_from_its_card(cx: &mut TestAppContext) {
+    let app = &mut open(cx, &["api"]);
+    let repo = app.workspace(|w, _| w.repos()[0].path.clone());
+    app.update(|_, cx| chat::ask(repo.clone(), "die".into(), cx));
+    let state = |app: &mut VisualTestContext| {
+        app.update(|_, cx| chat::find(&repo, 0, cx).map(|c| c.read(cx).state(cx)))
+    };
+    wait_until(app, |app| state(app) == Some(chat::State::Failed));
+    app.click("page.today");
+    wait_until(app, |app| app.find("today.restart.0").is_some());
+    app.click("today.restart.0");
+    wait_until(app, |app| state(app) == Some(chat::State::Idle));
+    wait_until(app, |app| app.find("today.restart.0").is_none());
+}
+
+#[gpui_kit::test]
+fn work_at_hand_and_news_follow_the_workspace(cx: &mut TestAppContext) {
+    let mut other = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        claude(sb, &fake());
+        other = sb.state.save_workspace("Other".into(), None).unwrap();
+    });
+    let (ws, repo) = app.workspace(|w, _| (w.id().unwrap().to_owned(), w.repos()[0].path.clone()));
+    app.update(|_, cx| chat::ask(repo.clone(), "wait gate; say Job complete".into(), cx));
+    app.click("page.today");
+    let main = || SharedString::from(format!("today.working.{}", sessions::MAIN));
+    wait_until(app, |app| app.find(main()).is_some());
+    app.workspace(|w, cx| w.switch(other.clone(), cx));
+    wait_until(app, |app| app.find(main()).is_none());
+    app.workspace(|w, cx| w.switch(ws.clone(), cx));
+    wait_until(app, |app| app.find(main()).is_some());
+
+    let hour_ago = detached_core::os::now() as i64 - 3600;
+    app.update(|_, cx| ui_state::set("today.since", hour_ago, cx));
+    std::fs::write(app.sb.path("claude/gate"), "").unwrap();
+    wait_until(app, |app| app.find("today.away").is_some());
+    assert!(app.find(main()).is_none());
+    app.click("today.away.read");
+    assert!(app.find("today.away").is_none());
+}
+
+#[gpui_kit::test]
+fn finished_work_is_merged_from_its_row(cx: &mut TestAppContext) {
+    let mut made = None;
+    let app = &mut open_app_with(cx, |sb| {
+        made = Some(topic(sb, &["api", "web"]));
+        claude(sb, &fake());
+    });
+    let topic = made.unwrap();
+    let id = topic.set.id.clone();
+    let merge = || SharedString::from(format!("today.merge.{id}"));
+    app.simulate_resize(size(px(1400.), px(900.)));
+    wait_until(app, |app| {
+        let button = app.find(merge());
+        button.is_some_and(|b| b.disabled().is_none())
+    });
+    app.click(merge());
+    assert!(app.find("today.merge.back").is_some(), "two are asked about");
+    app.click(merge());
+    wait_until(app, |app| app.find(merge()).is_none());
+    for repo in &topic.repos {
+        let log = app.sb.git(repo, &["log", "--format=%s", "main"]);
+        assert!(log.contains("Back off twice as long"), "{log}");
+    }
+}

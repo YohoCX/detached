@@ -49,6 +49,7 @@ mod terminal_broker;
 mod terminal_links;
 mod terminal_shell;
 mod theme;
+mod today;
 mod tour;
 mod tracker;
 mod update;
