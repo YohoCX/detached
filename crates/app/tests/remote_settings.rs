@@ -1136,6 +1136,7 @@ fn remote_sheets_and_host_cards_hold_layout_at_768px_and_130_percent(cx: &mut Te
     });
     assert_footer_in_panel(&mut app, "remote.setup.next");
 
+    reveal(&mut app, "overlay.sheet.body", "remote.setup.addOwn");
     app.click("remote.setup.addOwn");
     wait_until(&mut app, |cx| {
         cx.find("remote.setup.install.domain").is_some()

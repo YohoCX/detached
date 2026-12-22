@@ -53,6 +53,7 @@ fn the_live_center_card_has_a_gap_on_all_sides(cx: &mut TestAppContext) {
     app.click("sessions.row.main");
     app.activity(|a, cx| a.say("Ready", false, cx));
     app.update(|w, cx| {
+        theme::set_over_ground(false, cx);
         w.render_frame(cx);
         let center = w.find("shell.center").bounds();
         let explorer = w.find("session.explorer").bounds();

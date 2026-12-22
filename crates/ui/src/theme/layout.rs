@@ -127,7 +127,7 @@ pub mod forge {
     }
 
     pub fn sub_row() -> Pixels {
-        super::scale(px(24.))
+        super::scale(px(28.))
     }
 
     pub fn workflow_max() -> Pixels {
@@ -178,9 +178,6 @@ pub mod forge {
 pub mod jira {
     use gpui_kit::{Pixels, px};
 
-    /// Status accent strip width on board cards.
-    pub const ACCENT_BAR: Pixels = px(3.);
-
     pub fn column_w() -> Pixels {
         super::scale(px(268.))
     }
@@ -211,7 +208,7 @@ pub mod usage {
     pub const DOT: Pixels = px(8.);
 
     pub fn row() -> Pixels {
-        super::scale(px(26.))
+        super::scale(px(28.))
     }
 
     pub fn col_num() -> Pixels {
@@ -268,7 +265,7 @@ pub mod files {
     pub const RULE_INPUT_MIN: Pixels = px(120.);
 
     pub fn tree_row() -> Pixels {
-        super::scale(px(26.))
+        super::scale(px(28.))
     }
 
     pub fn diff_count_min() -> Pixels {
@@ -294,7 +291,7 @@ pub mod repos {
     pub const STATUS_MAX_FRAC: f32 = 0.4;
 
     pub fn row() -> Pixels {
-        super::scale(px(24.))
+        super::scale(px(28.))
     }
 
     pub fn toolbar() -> Pixels {
@@ -377,7 +374,7 @@ pub mod which_key {
     use gpui_kit::{Pixels, px};
 
     pub fn row() -> Pixels {
-        super::scale(px(26.))
+        super::scale(px(28.))
     }
 
     pub fn column() -> Pixels {
@@ -447,9 +444,8 @@ pub mod chat {
         super::scale(px(280.))
     }
     pub fn option() -> Pixels {
-        super::scale(px(32.))
+        super::scale(px(30.))
     }
-
     pub fn control() -> Pixels {
         super::scale(px(28.))
     }

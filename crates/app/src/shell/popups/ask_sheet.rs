@@ -1024,7 +1024,7 @@ impl Render for AskSheet {
             .when(self.native, |d| {
                 let key = self.key.clone();
                 d.size_full()
-                    .bg(t.panel_bg)
+                    .bg(t.on_panel(t.panel_bg))
                     .text_color(t.fg)
                     .text_size(text::body())
                     .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {

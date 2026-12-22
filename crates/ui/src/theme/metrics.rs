@@ -31,8 +31,8 @@ pub mod control {
     pub const GAP: Pixels = px(6.);
     pub const ICON: Pixels = px(14.);
     pub const SMALL_ICON: Pixels = px(12.);
-    pub const CHEVRON: Pixels = px(10.);
-    pub const TEXT_PAD: Pixels = px(10.);
+    pub const CHEVRON: Pixels = px(12.);
+    pub const TEXT_PAD: Pixels = px(12.);
     pub fn repo_picker_max() -> Pixels {
         super::scale(px(160.))
     }
@@ -86,12 +86,13 @@ pub mod segment {
     use gpui_kit::{Pixels, px};
 
     pub fn height() -> Pixels {
-        super::scale(px(24.))
+        super::control::height()
     }
 
+    /// Between the segments, which stand on no track.
     pub const INSET: Pixels = px(2.);
-    pub const PAD: Pixels = px(10.);
-    pub const GAP: Pixels = px(4.);
+    pub const PAD: Pixels = px(11.);
+    pub const GAP: Pixels = px(6.);
     pub const ICON: Pixels = px(14.);
     pub const TIP_RISE: Pixels = px(-40.);
 }
@@ -127,7 +128,7 @@ pub mod rail {
 
     pub const TITLEBAR_MAC_PL: Pixels = px(88.);
     pub fn row() -> Pixels {
-        super::scale(px(29.))
+        super::scale(px(30.))
     }
 
     pub fn meta_row() -> Pixels {
@@ -225,20 +226,20 @@ pub mod radius {
     use gpui_kit::{Pixels, px};
 
     pub const PILL: Pixels = px(999.);
-    pub const DIALOG: Pixels = px(20.);
-    pub const PALETTE: Pixels = px(18.);
+    pub const DIALOG: Pixels = px(16.);
+    pub const PALETTE: Pixels = px(16.);
     pub const GLASS: Pixels = px(16.);
-    pub const MENU: Pixels = px(8.);
-    pub const PANEL: Pixels = px(12.);
-    pub const FIELD: Pixels = px(8.);
-    pub const COMPOSER: Pixels = px(16.);
-    pub const WIDGET: Pixels = px(10.);
+    pub const MENU: Pixels = px(16.);
+    pub const PANEL: Pixels = px(14.);
+    pub const FIELD: Pixels = px(14.);
+    pub const COMPOSER: Pixels = px(22.);
+    pub const WIDGET: Pixels = px(14.);
     pub const ITEM: Pixels = px(8.);
-    pub const ICON_BUTTON: Pixels = px(8.);
-    pub const SEGMENT: Pixels = px(7.);
+    pub const ICON_BUTTON: Pixels = PILL;
+    pub const SEGMENT: Pixels = PILL;
     pub const KBD: Pixels = px(6.);
     pub const LETTER: Pixels = px(5.);
-    pub const BADGE: Pixels = px(4.);
+    pub const BADGE: Pixels = px(6.);
 }
 
 pub mod text {
@@ -255,7 +256,7 @@ pub mod text {
 
     /// Section labels and key hints.
     pub fn label() -> Pixels {
-        super::scale(px(11.))
+        super::scale(px(12.))
     }
 
     pub fn title() -> Pixels {
@@ -264,7 +265,7 @@ pub mod text {
 
     /// Change status letters.
     pub fn letter() -> Pixels {
-        super::scale(px(10.))
+        super::scale(px(11.))
     }
 
     /// A dialog's title.

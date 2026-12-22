@@ -111,7 +111,7 @@ fn estimate(
         .text_system()
         .shape_line(title, text::small(), &[run], None);
     text.width.min(TAB_TITLE).as_f32()
-        + if inline_close { 34. } else { 20. }
+        + if inline_close { 37. } else { 22. }
         + if !inline_close && unsaved { 10. } else { 0. }
         + if has_icon { 18. } else { 0. }
         + if has_badge { 16. } else { 0. }

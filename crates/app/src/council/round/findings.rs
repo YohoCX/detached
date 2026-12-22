@@ -175,11 +175,7 @@ impl RunView {
             .get(&f.id)
             .map(|(card, _)| &card.read(cx).row_trigger);
         let actions = self.finding_row_actions(f, fate.as_ref(), row_trigger, cx);
-        let ground = if on {
-            t.active_bg
-        } else {
-            t.panel_bg.blend(t.hover)
-        };
+        let ground = t.on_panel(if on { t.active_bg } else { t.hover });
         let marks = finding_row_marks(f, full_loc, said, fate.as_ref(), verdict, cx);
         let finding = f.clone();
         ui::row(

@@ -42,15 +42,16 @@ macro_rules! tokens {
 }
 
 tokens!(
-    ground, panel, panel_line, code, card, card_hover, card_inset, fg, muted, line, accent,
-    accent_fg, primary, primary_fg, hover, selected, selected_ring, selected_inactive, hit, popup,
-    scrim, input, error, warning, success, wait, wait_dot, wait_bg, ready, ready_dot, ready_bg,
-    fail, fail_dot, fail_bg, added, added_bg, modified, deleted, deleted_bg, conflict, untracked,
-    line_highlight, text_selection;
+    ground, panel, panel_line, code, card, card_hover, card_inset, fg, muted, faint, line, ring,
+    lift, lift_hover, bubble, tag, accent, accent_fg, primary, primary_hover, primary_fg, hover,
+    selected, selected_ring, selected_inactive, hit, popup, scrim, input, error, warning, success,
+    wait, wait_dot, wait_bg, run, run_dot, ready, ready_dot, ready_bg, fail, fail_dot, fail_bg,
+    added, added_bg, modified, deleted, deleted_bg, conflict, untracked, line_highlight,
+    text_selection;
     panel_shadow, shadow;
     ansi: 16, lanes: 8;
     window_bg, panel_bg, header_bg, popover_bg, popover_selected, segment_bg, panel_edge, active_bg,
-    tab_active, tab_unfocused, user_bg, code_block_bg
+    tab_active, tab_unfocused, user_bg, code_block_bg, switch_off
 );
 
 pub(super) fn hex(s: &str) -> Option<Hsla> {
@@ -123,6 +124,18 @@ fn syntax(m: &Map<String, Value>) -> Result<Syntax, String> {
     })
 }
 
+/// A newer token and the older one a file that does not name it had in its place.
+const FOLLOWS: [(&str, &str); 8] = [
+    ("faint", "muted"),
+    ("ring", "line"),
+    ("lift", "card"),
+    ("lift_hover", "card_hover"),
+    ("bubble", "card"),
+    ("tag", "selected"),
+    ("primary_hover", "primary"),
+    ("run", "modified"),
+];
+
 /// A theme file's light and dark tokens over those of the theme it extends.
 pub(super) fn pair(v: &Value, bases: &BTreeMap<String, Value>) -> Result<(Theme, Theme), String> {
     let base = v["extends"].as_str().map_or(DEFAULT, current);
@@ -132,6 +145,11 @@ pub(super) fn pair(v: &Value, bases: &BTreeMap<String, Value>) -> Result<(Theme,
     let side = |mode: &str| {
         let mut m = base[mode].as_object().cloned().unwrap_or_default();
         if let Some(own) = v[mode].as_object() {
+            for (new, old) in FOLLOWS {
+                if let (None, Some(val)) = (own.get(new), own.get(old)) {
+                    m.insert(new.into(), val.clone());
+                }
+            }
             for (k, val) in own {
                 if k == "syntax"
                     && let (Some(base_syn), Some(own_syn)) = (
@@ -153,42 +171,28 @@ pub(super) fn pair(v: &Value, bases: &BTreeMap<String, Value>) -> Result<(Theme,
 }
 
 impl Theme {
-    /// The surfaces the shell paints: the authored panel, the window and bands stepped away from it.
+    /// The surfaces the shell paints, opaque where text of another layer could show through.
     fn derive(mut self, dark: bool) -> Self {
-        let (black, white) = (gpui_kit::black(), gpui_kit::white());
-        // `a` moved `w` of the way to opaque `b`.
-        let mix = |a: Hsla, b: Hsla, w: f32| a.blend(b.opacity(w));
-        let g = black.blend(self.ground);
-        let p = g.blend(self.panel);
-        let (f, a, u) = (p.blend(self.fg), p.blend(self.accent), g.blend(self.popup));
-        self.panel_bg = p;
-        if dark {
-            self.window_bg = mix(g, black, 0.8);
-            self.header_bg = mix(p, f, 0.10);
-            self.popover_bg = mix(mix(self.header_bg, u, 0.25), f, 0.04);
-            self.segment_bg = f.opacity(0.12);
+        self.window_bg = gpui_kit::black().blend(self.ground);
+        self.panel_bg = self.window_bg.blend(self.panel);
+        self.header_bg = self.panel_bg.blend(self.card);
+        self.popover_bg = self.window_bg.blend(self.popup);
+        self.switch_off = if dark {
+            gpui_kit::white().opacity(0.14)
         } else {
-            self.window_bg = mix(g, f, 0.03);
-            self.header_bg = mix(p, self.window_bg, 0.7);
-            self.popover_bg = mix(u, white, 0.5);
-            self.segment_bg = self.popover_bg;
-        }
-        let (edge, user, code) = if dark {
-            (0.06, 0.15, 0.65)
-        } else {
-            (0.04, 0.09, 0.68)
+            gpui_kit::black().opacity(0.15)
         };
-        self.panel_edge = mix(self.panel_bg.blend(self.panel_line), f, edge);
-        self.active_bg = p.blend(self.selected);
-        self.tab_active = self.header_bg.blend(self.selected);
-        self.tab_unfocused = self.header_bg.blend(self.selected_inactive);
-        // Dark popovers start lighter than panels, leaving less contrast for status inks.
-        self.popover_selected = self.popover_bg.blend(Hsla {
-            a: self.selected.a.min(if dark { 0.07 } else { 1. }),
-            ..self.selected
-        });
-        self.user_bg = mix(self.panel_bg, a, user);
-        self.code_block_bg = mix(self.panel_bg.blend(self.code), self.window_bg, code);
+        self.fills()
+    }
+
+    /// The surfaces that are another token under the name of what stands on them.
+    pub(super) fn fills(mut self) -> Self {
+        self.panel_edge = self.panel_line;
+        (self.segment_bg, self.active_bg, self.tab_active) =
+            (self.selected, self.selected, self.selected);
+        self.tab_unfocused = self.selected_inactive;
+        self.popover_selected = self.popover_bg.blend(self.selected);
+        (self.user_bg, self.code_block_bg) = (self.bubble, self.code);
         self
     }
 

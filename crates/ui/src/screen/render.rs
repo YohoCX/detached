@@ -120,7 +120,6 @@ fn render_row(
         )
         .aria_selected(sel)
         .h(ctx.height)
-        .mx(space::SM)
         .when(disabled, |el| el.opacity(0.6))
         .on_hint_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
             this.touched = true;
@@ -182,8 +181,11 @@ fn render_row(
                     .child(Icon::Chevron.size(control::CHEVRON)),
             )
         });
-    crate::disabled(el, disabled)
-        .test_support()
+    // A list lays its rows out by their content, so a block around one gives it the whole width.
+    div()
+        .w_full()
+        .px(space::SM)
+        .child(crate::disabled(el, disabled).test_support())
         .into_any_element()
 }
 
@@ -241,18 +243,15 @@ impl ScreenView {
                         .flex_none()
                         .items_center()
                         .gap(space::XS)
-                        .px(space::MD)
-                        .py(space::XS)
-                        .rounded(radius::ITEM)
-                        .text_size(text::small())
-                        .font_weight(if active {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .bg(if active { t.active_bg } else { t.card })
+                        .h(theme::segment::height())
+                        .px(theme::segment::PAD)
+                        .rounded(radius::PILL)
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(if active { t.fg } else { t.muted })
-                        .hover(|s| s.bg(t.hover).text_color(t.fg))
+                        .map(|d| match active {
+                            true => d.bg(t.active_bg),
+                            false => d.hover(|s| s.bg(t.hover).text_color(t.fg)),
+                        })
                         .on_hint_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.set_section(i, cx);
                             let focus = this.initial_focus(cx);
@@ -261,9 +260,8 @@ impl ScreenView {
                         .child(title)
                         .child(
                             div()
-                                .font_family(mono(cx))
-                                .text_size(text::label())
-                                .text_color(t.muted)
+                                .text_size(text::small())
+                                .text_color(t.faint)
                                 .child(count.to_string()),
                         )
                 })),
@@ -303,8 +301,6 @@ impl ScreenView {
             .gap(space::SM)
             .px(space::XL)
             .py(space::MD)
-            .border_b_1()
-            .border_color(t.line)
             .child(
                 div()
                     .flex()
@@ -324,7 +320,7 @@ impl ScreenView {
                                     .min_w_0()
                                     .truncate()
                                     .text_size(text::title())
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(t.fg)
                                     .child(self.screen.title.clone()),
                             ),

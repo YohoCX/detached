@@ -158,7 +158,7 @@ impl Render for Session {
                                 .absolute()
                                 .left(c.at(cell).x)
                                 .top(c.at(cell).y)
-                                .bg(theme.panel_bg)
+                                .bg(theme.on_panel(theme.panel_bg))
                                 .text_color(theme.fg)
                                 .underline()
                                 .child(self.ime.text.clone()),
@@ -593,7 +593,7 @@ fn style(c: &Cell, focused: bool, hit: MatchKind, t: &Theme) -> Style {
     let a = c.attrs;
     let (mut fg, mut bg) = (c.fg.map_or(t.fg, hsla), c.bg.map(hsla));
     if a.inverse {
-        (fg, bg) = (bg.unwrap_or(t.panel_bg), Some(fg));
+        (fg, bg) = (bg.unwrap_or(t.on_panel(t.panel_bg)), Some(fg));
     }
     if a.dim {
         fg = fg.opacity(0.7);
@@ -611,7 +611,7 @@ fn style(c: &Cell, focused: bool, hit: MatchKind, t: &Theme) -> Style {
     }
     let shape = c.cursor.map(|c| c.shape);
     if shape == Some(Shape::Block) && focused {
-        (fg, bg) = (bg.unwrap_or(t.panel_bg), Some(t.fg));
+        (fg, bg) = (bg.unwrap_or(t.on_panel(t.panel_bg)), Some(t.fg));
     }
     Style {
         fg,

@@ -3,13 +3,13 @@
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, Div, ElementId, FontWeight, InteractiveElement, ParentElement, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, div, px,
 };
 
 use crate::dot;
 use crate::theme::{self, control, radius, space, text, theme};
 
-/// State signal: amber waits, green ready, red failed, or monochrome neutral/working.
+/// State signal: amber waits, blue works, green ready, red failed, or grey.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Signal {
     Wait,
@@ -19,7 +19,7 @@ pub enum Signal {
     Pulse,
 }
 
-/// A 6px signal dot; `Pulse` adds a subtle monochrome halo for active work.
+/// A 6px signal dot; `Pulse` is active work.
 pub fn signal_dot(signal: Signal, cx: &App) -> Div {
     let t = theme(cx);
     let color = match signal {
@@ -27,12 +27,9 @@ pub fn signal_dot(signal: Signal, cx: &App) -> Div {
         Signal::Ready => t.ready_dot,
         Signal::Fail => t.fail_dot,
         Signal::Neutral => t.muted,
-        Signal::Pulse => t.fg,
+        Signal::Pulse => t.run_dot,
     };
-    dot(color).when(signal == Signal::Pulse, |d| {
-        let halo = div().absolute().inset(px(-3.)).rounded_full().border_3();
-        d.relative().child(halo.border_color(t.selected))
-    })
+    dot(color)
 }
 
 /// A compact pill with a leading signal dot and label.
@@ -66,7 +63,7 @@ pub fn signal_pill(
         .bg(bg)
         .text_color(fg)
         .text_size(text::label())
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .child(signal_dot(signal, cx))

@@ -8,8 +8,7 @@ use detached_core::api;
 use detached_core::settings;
 use detached_core::types::RepoInfo;
 use gpui_kit::base::{ObservedElement, TestSupportExt};
-use gpui_kit::component::Sizable;
-use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, ClickEvent, Context, Div, Entity, FontWeight, Hsla,
     InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString, Stateful,
@@ -629,7 +628,6 @@ impl Render for Sidebar {
             let scope = Workspace::get(cx).scope().clone();
             workspace_then(&scope, WorkspaceEdit::Refresh, cx, |_, _| {}).detach();
         };
-        let t = theme(cx);
         let toolbar = ui::band(div(), cx)
             .id("sidebar.toolbar")
             .test_support()
@@ -651,12 +649,7 @@ impl Render for Sidebar {
                             cx.stop_propagation();
                         }
                     }))
-                    .child(
-                        Input::new(&self.filter)
-                            .small()
-                            .bg(t.input)
-                            .rounded(radius::ITEM),
-                    ),
+                    .child(ui::input(&self.filter, cx)),
             )
             .child(
                 add_folder_menu()
@@ -786,10 +779,7 @@ fn failure(message: String, t: &Theme) -> impl IntoElement {
 /// A hovered or selected row's opaque fill, for the hover actions to cover its marks with.
 fn ground(selected: bool, cx: &App) -> Hsla {
     let t = theme(cx);
-    match selected {
-        true => t.active_bg,
-        false => t.panel_bg.blend(t.hover),
-    }
+    t.on_panel(if selected { t.active_bg } else { t.hover })
 }
 
 fn empty(text: &'static str, cx: &App) -> ObservedElement<Stateful<Div>> {

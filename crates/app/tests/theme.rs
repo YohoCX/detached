@@ -4,6 +4,7 @@ use detached_core::settings::Settings;
 use gpui_kit::component::Theme as Kit;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Hsla, TestAppContext, VisualTestContext, WindowAppearance, px, rgb};
+use kernel::ground::{Choice, Kind, ground, set_ground};
 use ui::{text, theme};
 
 const MINE: &str = "themes/mine.json";
@@ -28,7 +29,8 @@ fn an_edited_theme_shows_and_a_broken_one_keeps_the_last(cx: &mut TestAppContext
         let config = &sb.state.config_dir;
         std::fs::create_dir_all(config.join("themes")).unwrap();
         std::fs::write(config.join(MINE), mine("#ff0000")).unwrap();
-        std::fs::write(config.join("ui.json"), r#"{"theme.name": "Mine"}"#).unwrap();
+        let ui = r#"{"theme.name": "Mine", "ground.kind": "none"}"#;
+        std::fs::write(config.join("ui.json"), ui).unwrap();
     });
     assert_eq!(accent(cx), red(), "only the accent is its own");
     let default = detached_app::appearance::previews(&cx.sb.state)
@@ -43,8 +45,6 @@ fn an_edited_theme_shows_and_a_broken_one_keeps_the_last(cx: &mut TestAppContext
         };
         assert_eq!(theme::theme(cx).muted, base.muted);
     });
-    let user_bg = |cx: &mut VisualTestContext| cx.update(|_, cx| theme::theme(cx).user_bg);
-    let red_user = user_bg(cx);
     let before = cx.update(|_, cx| std::sync::Arc::downgrade(&theme::theme(cx)));
     cx.update(|_, cx| kernel::invalidate::watch(cx));
     wait_until(cx, |cx| cx.update(|_, cx| kernel::invalidate::watching(cx)));
@@ -56,7 +56,6 @@ fn an_edited_theme_shows_and_a_broken_one_keeps_the_last(cx: &mut TestAppContext
         before.upgrade().is_none(),
         "reloaded theme drops old tokens"
     );
-    assert_ne!(user_bg(cx), red_user, "derived from the edited accent");
 
     std::fs::write(&file, "{ not json").unwrap();
     wait_watched(cx, |cx| {
@@ -67,7 +66,6 @@ fn an_edited_theme_shows_and_a_broken_one_keeps_the_last(cx: &mut TestAppContext
         })
     });
     assert_eq!(accent(cx), green);
-    assert_ne!(user_bg(cx), red_user);
     let error = cx.update(|_, cx| theme::error(cx)).unwrap();
     assert!(error.contains("themes/mine.json"), "{error}");
 }
@@ -76,8 +74,8 @@ fn an_edited_theme_shows_and_a_broken_one_keeps_the_last(cx: &mut TestAppContext
 fn another_theme_is_chosen_and_kept_across_a_restart(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
     let (names, chosen) = cx.update(|_, cx| theme::names(cx));
-    assert_eq!(names, ["Stillness", "Catppuccin"]);
-    assert_eq!(chosen, "Stillness");
+    assert_eq!(names, ["Graphite", "Fleet", "Dracula", "Catppuccin"]);
+    assert_eq!(chosen, "Graphite");
     let default = accent(cx);
     let fonts = |cx: &mut VisualTestContext| {
         cx.update(|_, cx| {
@@ -185,13 +183,41 @@ fn text_size_persists_and_shortcuts_work_in_an_input(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_ground_shows_through_the_sheets_unless_none_or_kept_from_the_chat(cx: &mut TestAppContext) {
+    let cx = &mut open_app(cx);
+    let sheet = |cx: &mut VisualTestContext| {
+        settle(cx);
+        cx.update(|_, cx| theme::theme(cx).panel_bg.a)
+    };
+    assert_eq!(sheet(cx), 0., "Depth is there from the start");
+    for (kind, behind_chat, solid) in [
+        (Kind::Snow, false, 1.),
+        (Kind::Snow, true, 0.),
+        (Kind::None, true, 1.),
+    ] {
+        cx.update(|_, cx| {
+            let was = ground(cx);
+            set_ground(
+                Choice {
+                    kind,
+                    behind_chat,
+                    ..was
+                },
+                cx,
+            )
+        });
+        assert_eq!(sheet(cx), solid, "{kind:?}, behind the chat {behind_chat}");
+    }
+}
+
+#[gpui_kit::test]
 fn opening_the_themes_folder_seeds_a_copy_to_edit(_cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     detached_app::appearance::seed(dir.path()).unwrap();
     let text = std::fs::read_to_string(dir.path().join("my-theme.json")).unwrap();
     let seeded: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(seeded["name"], "My theme");
-    assert_eq!(seeded["extends"], "Stillness");
+    assert_eq!(seeded["extends"], "Graphite");
     std::fs::write(dir.path().join("my-theme.json"), "{}").unwrap();
     detached_app::appearance::seed(dir.path()).unwrap();
     assert_eq!(

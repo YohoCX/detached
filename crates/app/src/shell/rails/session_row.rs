@@ -447,11 +447,7 @@ fn row_slot(
             .gap(space::XXS)
             .children(rename_button)
             .child(chat_button),
-        if row.selected {
-            t.active_bg
-        } else {
-            t.panel_bg.blend(t.hover)
-        },
+        t.on_panel(if row.selected { t.active_bg } else { t.hover }),
         focus.action_focused,
     )
 }

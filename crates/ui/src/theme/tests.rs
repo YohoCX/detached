@@ -40,27 +40,27 @@ fn a_theme_extends_any_bundled_one() {
 #[test]
 fn a_theme_extends_a_single_syntax_token() {
     let v = serde_json::json!({
-        "extends": "Stillness",
+        "extends": "Graphite",
         "dark": {"syntax": {"keyword": "#ff0000"}}
     });
     let (light, dark) = pair(&v, bundled()).unwrap();
-    let (base_l, base_d) = pair(&bundled()["Stillness"], bundled()).unwrap();
+    let (base_l, base_d) = pair(&bundled()["Graphite"], bundled()).unwrap();
     assert_eq!(light.syntax, base_l.syntax);
     assert_eq!(dark.syntax.keyword, hex("#ff0000").unwrap());
     assert_eq!(dark.syntax.string, base_d.syntax.string);
 }
 
 #[test]
-fn a_theme_no_longer_bundled_falls_back_to_the_default() {
+fn a_theme_no_longer_bundled_opens_as_the_default() {
     let default = pair(&bundled()[DEFAULT], bundled()).unwrap().0.accent;
-    let (_, found) = find(&[], "Classic", None);
-    assert_eq!(found.ok().unwrap().light.accent, default);
-    for v in [
-        serde_json::json!({"extends": "Fleet"}),
-        serde_json::json!({}),
-    ] {
-        assert_eq!(pair(&v, bundled()).unwrap().0.accent, default);
+    for name in ["Stillness", "Slate", "Indigo", "Classic"] {
+        let (_, found) = find(&[], name, None);
+        assert_eq!(found.ok().unwrap().light.accent, default, "{name}");
+        let v = serde_json::json!({"extends": name});
+        assert_eq!(pair(&v, bundled()).unwrap().0.accent, default, "{name}");
     }
+    let (_, fleet) = find(&[], "Fleet", None);
+    assert_ne!(fleet.ok().unwrap().light.accent, default);
     let own = ThemeSource {
         path: "themes/classic.json".into(),
         own: true,
@@ -68,6 +68,19 @@ fn a_theme_no_longer_bundled_falls_back_to_the_default() {
     };
     let (_, found) = find(&[own], "Classic", None);
     assert_eq!(found.ok().unwrap().light.accent, hex("#ff0000").unwrap());
+}
+
+#[test]
+fn a_file_without_the_newer_tokens_keeps_its_own_colors_in_their_place() {
+    let v = serde_json::json!({
+        "light": {"muted": "#112233", "card": "#445566", "bubble": "#778899"}
+    });
+    let (light, dark) = pair(&v, bundled()).unwrap();
+    assert_eq!(light.faint, hex("#112233").unwrap());
+    assert_eq!(light.lift, hex("#445566").unwrap());
+    assert_eq!(light.user_bg, hex("#778899").unwrap());
+    let base = pair(&bundled()[DEFAULT], bundled()).unwrap().1;
+    assert_eq!((dark.faint, dark.lift), (base.faint, base.lift));
 }
 
 /// WCAG's contrast ratio of two opaque colors.
@@ -91,124 +104,132 @@ fn hex_of(c: Hsla) -> String {
 }
 
 #[test]
-fn the_surfaces_step_apart_from_the_authored_colors() {
-    let (light, dark) = pair(&bundled()["Catppuccin"], bundled()).unwrap();
-    let surfaces = |t: &Theme| {
-        [
-            t.window_bg,
-            t.panel_bg,
-            t.header_bg,
-            t.popover_bg,
-            t.popover_selected,
-            t.panel_edge,
-            t.active_bg,
-            t.user_bg,
-            t.code_block_bg,
-        ]
-        .map(hex_of)
+fn the_default_theme_has_the_approved_colors() {
+    let (light, dark) = pair(&bundled()[DEFAULT], bundled()).unwrap();
+    let shown =
+        |t: &Theme| [t.window_bg, t.panel_bg, t.header_bg, t.user_bg, t.primary].map(hex_of);
+    assert_eq!(
+        shown(&light),
+        ["#f3f3f4", "#ffffff", "#f7f7f8", "#f1f1f2", "#1b1b1e"]
+    );
+    assert_eq!(
+        shown(&dark),
+        ["#0a0a0b", "#121214", "#17171a", "#1d1d20", "#ededef"]
+    );
+}
+
+/// The brightest and the darkest place of each ground, under the panel's mist.
+fn grounds(dark: bool) -> impl Iterator<Item = (&'static str, Hsla)> {
+    let (mist, seen) = if dark {
+        (
+            0x121419a8,
+            [0x0a1216, 0x335d7d, 0x2b6f98, 0xa0563f, 0x33506f],
+        )
+    } else {
+        (
+            0xffffffcc,
+            [0xa9cde8, 0xa4e0c9, 0xffb58d, 0xaec4d8, 0xffffff],
+        )
     };
-    assert_eq!(
-        surfaces(&light),
-        [
-            "#d8dce4", "#eff1f5", "#dfe2e9", "#f7f8fa", "#ebe3f9", "#999dad", "#e4ddf4", "#e5dff4",
-            "#dfe2ea",
-        ]
-    );
-    assert_eq!(
-        surfaces(&dark),
-        [
-            "#030305", "#1e1e2e", "#2f3042", "#323344", "#3c3b51", "#4d5063", "#3d3752", "#38324c",
-            "#0d0d14",
-        ]
-    );
-    let (sl, sd) = pair(&bundled()[DEFAULT], bundled()).unwrap();
-    for t in [&sl, &sd] {
-        assert_ne!(t.card, t.panel_bg);
-        assert_ne!(t.card_hover, t.card);
-        assert_ne!(t.card_inset, t.card);
-    }
+    seen.into_iter().map(move |n| {
+        let ground: Hsla = gpui_kit::rgb(n).into();
+        ("a ground", ground.blend(rgba(mist).into()))
+    })
 }
 
 #[test]
-fn the_focused_tab_outline_contrasts_with_the_tab_and_strip() {
-    let (light, dark) = pair(&bundled()[DEFAULT], bundled()).unwrap();
-    for (mode, t) in [("light", light), ("dark", dark)] {
-        for bg in [t.tab_active, t.panel_bg] {
-            let ratio = contrast(t.selected_ring, bg);
-            assert!(ratio >= 3., "{mode} focused tab outline is {ratio:.2}:1");
+fn text_keeps_4_5_to_1_on_all_it_stands_on() {
+    for (name, v) in bundled() {
+        let (light, dark) = pair(v, bundled()).unwrap();
+        for (dark, t) in [(false, light), (true, dark)] {
+            let over = t.clone().over_ground(dark);
+            let mut sheets: Vec<_> = grounds(dark).map(|g| (&over, g)).collect();
+            sheets.push((&t, ("the sheet", t.panel_bg)));
+            for (t, (what, sheet)) in sheets {
+                readable(&format!("{name}, dark {dark}, on {what}"), t, sheet);
+            }
         }
     }
 }
 
+fn readable(place: &str, t: &Theme, sheet: Hsla) {
+    let on = |s: Hsla| sheet.blend(s);
+    let quiet = [
+        ("the sheet", sheet),
+        ("popover", t.popover_bg),
+        ("code", on(t.code)),
+        ("card", on(t.card)),
+        ("hover", on(t.hover)),
+        ("lift", on(t.lift)),
+        ("input", on(t.input)),
+    ];
+    let loud = [
+        ("window", t.window_bg),
+        ("selected", on(t.selected)),
+        ("selected popover row", t.popover_selected),
+        ("bubble", on(t.bubble)),
+        ("tag", on(t.tag)),
+        ("lift_hover", on(t.lift_hover)),
+        ("card_hover", on(t.card_hover)),
+    ];
+    let colored = [
+        ("accent", t.accent),
+        ("hit", t.hit),
+        ("error", t.error),
+        ("warning", t.warning),
+        ("success", t.success),
+        ("wait", t.wait),
+        ("run", t.run),
+        ("ready", t.ready),
+        ("fail", t.fail),
+        ("added", t.added),
+        ("modified", t.modified),
+        ("deleted", t.deleted),
+        ("conflict", t.conflict),
+        ("untracked", t.untracked),
+    ];
+    let inks = [("fg", t.fg), ("muted", t.muted)];
+    let code = t.syntax;
+    let mut pairs = vec![
+        ("primary_fg", t.primary_fg, "primary", t.primary),
+        ("primary_fg", t.primary_fg, "primary_hover", t.primary_hover),
+        ("accent_fg", t.accent_fg, "accent", t.accent),
+        ("faint", t.faint, "the sheet", sheet),
+    ];
+    for (what, bg) in quiet.into_iter().chain(loud) {
+        pairs.extend(inks.map(|(k, c)| (k, c, what, bg)));
+    }
+    // At the corners of a ground colored words stand on the sheet, not on a fill.
+    let under = if t.panel_bg.a < 1. { 3 } else { quiet.len() };
+    for &(what, bg) in &quiet[..under] {
+        pairs.extend(colored.map(|(k, c)| (k, c, what, bg)));
+    }
+    for ink in [
+        code.keyword,
+        code.string,
+        code.type_,
+        code.function,
+        code.number,
+        code.constant,
+    ] {
+        pairs.push(("syntax", ink, "code", on(t.code)));
+    }
+    let bad: Vec<_> = pairs
+        .into_iter()
+        .map(|(k, c, what, bg)| (k, what, contrast(c, bg)))
+        .filter(|(.., r)| *r < 4.5)
+        .collect();
+    assert!(bad.is_empty(), "{place}: {bad:?}");
+}
+
 #[test]
-fn text_keeps_4_5_to_1_on_every_ground_it_sits_on() {
-    let black: Hsla = rgba(0x000000ff).into();
+fn the_focus_ring_stands_out_on_a_sheet_and_a_picked_row() {
     for (name, v) in bundled() {
         let (light, dark) = pair(v, bundled()).unwrap();
-        for (mode, t) in [("light", light), ("dark", dark)] {
-            let ground = black.blend(t.ground);
-            let pb = t.panel_bg;
-            let text_grounds = [
-                ("window_bg", t.window_bg),
-                ("ground", ground),
-                ("segment track", t.header_bg.blend(t.hover)),
-                ("user_bg", t.user_bg),
-                ("code_block_bg", t.code_block_bg),
-            ];
-            let ink_grounds = [
-                ("popup", ground.blend(t.popup)),
-                ("popover_bg", t.popover_bg),
-                ("popover_selected", t.popover_selected),
-                ("menu hover", t.popover_bg.blend(t.hover)),
-                ("panel_bg", pb),
-                ("header_bg", t.header_bg),
-                ("code", pb.blend(t.code)),
-                ("card", pb.blend(t.card)),
-                ("card_hover", pb.blend(t.card_hover)),
-                ("card_inset", pb.blend(t.card_inset)),
-                ("input", pb.blend(t.input)),
-                ("active_bg", t.active_bg),
-                ("selected_inactive", pb.blend(t.selected_inactive)),
-            ];
-            let mut pairs = vec![
-                ("primary_fg", t.primary_fg, "primary", t.primary),
-                ("accent_fg", t.accent_fg, "accent", t.accent),
-                ("fg", t.fg, "active tab", t.tab_active),
-                ("fg", t.fg, "unfocused or hovered tab", t.tab_unfocused),
-                (
-                    "fg",
-                    t.fg,
-                    "segment",
-                    t.header_bg.blend(t.hover).blend(t.segment_bg),
-                ),
-            ];
-            for (g, bg) in text_grounds.into_iter().chain(ink_grounds) {
-                pairs.push(("fg", t.fg, g, bg));
-                pairs.push(("muted", t.muted, g, bg));
-            }
-            let colored = [
-                ("accent", t.accent),
-                ("hit", t.hit),
-                ("error", t.error),
-                ("warning", t.warning),
-                ("success", t.success),
-                ("wait", t.wait),
-                ("ready", t.ready),
-                ("fail", t.fail),
-                ("added", t.added),
-                ("modified", t.modified),
-                ("deleted", t.deleted),
-                ("conflict", t.conflict),
-                ("untracked", t.untracked),
-            ];
-            for (k, c) in colored {
-                for (g, bg) in ink_grounds {
-                    pairs.push((k, c, g, bg));
-                }
-            }
-            for (k, c, g, bg) in pairs {
-                let r = contrast(c, bg);
-                assert!(r >= 4.5, "{name} {mode}: {k} on {g} is {r:.2}:1");
+        for t in [light, dark] {
+            for bg in [t.panel_bg, t.panel_bg.blend(t.selected)] {
+                let ratio = contrast(bg.blend(t.selected_ring), bg);
+                assert!(ratio >= 3., "{name}: {ratio:.2}:1");
             }
         }
     }
@@ -220,7 +241,7 @@ fn preview_and_reload_drop_previous_tokens_and_sync_syntax(cx: &mut gpui_kit::Te
     let bases = bundled();
     let make = |kw: &str| {
         let v = serde_json::json!({
-            "extends": "Stillness",
+            "extends": "Graphite",
             "light": {"syntax": {"keyword": kw}},
             "dark": {"syntax": {"keyword": kw}},
         });
@@ -293,7 +314,7 @@ fn preview_and_reload_drop_previous_tokens_and_sync_syntax(cx: &mut gpui_kit::Te
 
 #[test]
 fn repos_dense_metrics_fit_within_toolbar() {
-    assert_eq!(repos::row(), px(24.));
+    assert_eq!(repos::row(), px(28.));
     assert_eq!(repos::toolbar(), px(34.));
     assert!(repos::row() < repos::toolbar());
 }

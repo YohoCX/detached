@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use detached_core::types::{MergeRequest, MrFilter, MrState, PipelineStatus};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::searchable_list::SearchableVec;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{IndexPath, Sizable};
@@ -12,7 +12,7 @@ use gpui_kit::{
     AnyElement, App, AppContext, Context, ElementId, Entity, FocusHandle, FontWeight, Hsla,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role, ScrollStrategy,
     SharedString, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle,
-    Window, div, prelude::FluentBuilder, transparent_black, uniform_list,
+    Window, div, prelude::FluentBuilder, uniform_list,
 };
 
 use super::mr::{bare_title, location, number};
@@ -68,7 +68,7 @@ fn mr_footer(text: &'static str, cx: &App) -> impl IntoElement + use<> {
         .items_center()
         .h(theme::forge::mr_footer())
         .px(ui::space::MD)
-        .bg(t.panel_bg)
+        .bg(t.on_panel(t.panel_bg))
         .border_t_1()
         .border_color(t.line)
         .min_w_0()
@@ -267,9 +267,8 @@ impl MrList {
             .children(picker)
             .when(!self.repos.is_empty(), |d| {
                 d.child(
-                    Input::new(&self.query)
+                    ui::input(&self.query, cx)
                         .id("mrs.search")
-                        .small()
                         .flex_1()
                         .min_w(ui::space::PAGE * 3.),
                 )
@@ -366,12 +365,7 @@ impl MrList {
             .aria_selected(shown)
             .h(theme::control::height())
             .gap(ui::space::SM)
-            .border_1()
-            .border_color(if shown || focused {
-                t.selected_ring
-            } else {
-                transparent_black()
-            })
+            .when(focused, |r| r.shadow(vec![ui::marker(cx)]))
             .tooltip(ui::tooltip::for_text(tip_text))
             .on_hint_click(move |_, w, cx| open_mr(repo.clone(), n, w, cx))
             .children(repo_chip.map(|r| ui::repo_chip(r, cx)))

@@ -3,16 +3,16 @@ use detached_core::backend::{Model, effort_label};
 use detached_core::chat_settings::Preset;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::IndexPath;
-use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
+use gpui_kit::component::select::{SelectEvent, SelectItem, SelectState};
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Div, ElementId, Entity, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    AnyView, App, AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
     Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::{blocking, settings::Settings};
 
 use ui::page::{Opt, Pick, card, error, item, layout, muted, primary, select};
-use ui::{TAB_TITLE, radius, space, theme};
+use ui::{TAB_TITLE, space};
 
 const DEFAULT_MODE_ABOUT: &str = "Uses the provider's default permission mode";
 
@@ -109,16 +109,6 @@ fn mode_options(p: &Provider, saved: &str) -> (Vec<ModeOpt>, usize) {
             opts.len() - 1
         });
     (opts, at)
-}
-
-fn mode_select(pick: &ModePick, id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
-    let select = Select::new(pick)
-        .id(id)
-        .h(theme::chat::option())
-        .px(space::MD)
-        .bg(theme(cx).input)
-        .rounded(radius::ITEM);
-    ui::key_hints::hint_select(select, pick)
 }
 
 fn value(pick: &Pick, cx: &App) -> String {
@@ -418,7 +408,7 @@ impl Page {
                 None,
                 Some(mode_about.clone()),
                 Some(mode_about),
-                mode_select(&f.mode, id("mode"), cx),
+                select(&f.mode, id("mode"), cx),
             ),
         ];
         card(Some(f.p.name), None, rows, cx)

@@ -8,18 +8,19 @@ use detached_core::settings::{DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE, T
 use detached_core::state::AppState;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyView, App, AppContext, BoxShadow, Context, FontWeight, Global, InteractiveElement,
-    IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    Task, Window, div, prelude::FluentBuilder, px, relative,
+    AnyView, App, AppContext, Context, FontWeight, Global, InteractiveElement, IntoElement,
+    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Task, Window,
+    div, px, relative, transparent_black,
 };
 use kernel::blocking;
 use kernel::invalidate;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
+use kernel::ui_state::UiState;
 use ui::key_hints::HintClick;
 use ui::page::{button, card, item, labeled, layout, toggle};
 use ui::theme::{Mode, Theme, space};
-use ui::{Icon, radius, segmented, text, theme};
+use ui::{radius, segmented, text, theme};
 
 use crate::actions::{self, Group, Registration};
 use crate::shell::popups::waiting_hud;
@@ -57,6 +58,8 @@ pub fn init(cx: &mut App) {
     if !theme::init_active(text_size, cx) {
         return;
     }
+    follow_ground(cx);
+    cx.observe_global::<UiState>(follow_ground).detach();
     cx.observe(&Settings::global(cx), |settings, cx| {
         theme::set_text_size(settings.read(cx).text_size(), cx);
     })
@@ -77,6 +80,10 @@ pub fn init(cx: &mut App) {
         _task: None,
     });
     reload(cx);
+}
+
+fn follow_ground(cx: &mut App) {
+    theme::set_over_ground(kernel::ground::ground(cx).shows_through(), cx);
 }
 
 fn read_sources(user: &theme::Stamp, plugins: &[PathBuf]) -> Vec<theme::ThemeSource> {
@@ -206,21 +213,21 @@ struct Appearance {
 }
 
 impl Appearance {
-    /// A radio card for theme `name`, its preview drawn in that theme's own tokens.
+    /// A radio tile for theme `name`, its preview drawn in that theme's own tokens.
     fn swatch(&self, name: String, on: bool, cx: &App) -> impl IntoElement + use<> {
         let t = theme(cx);
         let own = self.previews.iter().find(|p| p.0 == name);
         let own = own.map(|p| if theme::is_dark(cx) { &p.2 } else { &p.1 });
-        let bar = |w: f32, h: f32| div().w(relative(w)).h(px(h)).rounded_full();
+        let bar = |w: f32, color| div().w(relative(w)).h(space::XS).rounded_full().bg(color);
         let preview = own.map(|o| {
             div()
                 .flex()
-                .h(px(72.))
-                .pt(space::MD)
-                .pr(space::MD)
-                .pl(space::XL)
-                .rounded(radius::ICON_BUTTON)
+                .size_full()
+                .rounded(radius::ITEM)
+                .overflow_hidden()
                 .bg(o.window_bg)
+                .pt(space::MD)
+                .pl(space::XXL)
                 .child(
                     div()
                         .flex_1()
@@ -228,14 +235,14 @@ impl Appearance {
                         .flex_col()
                         .gap(space::SM)
                         .p(space::MD)
-                        .rounded_t(radius::KBD)
+                        .rounded_tl(radius::ITEM)
                         .bg(o.panel_bg)
-                        .child(bar(0.4, 6.).bg(o.accent))
-                        .child(bar(0.8, 4.).bg(o.muted.opacity(0.6)))
-                        .child(bar(0.6, 4.).bg(o.muted.opacity(0.6))),
+                        .child(bar(0.4, o.fg))
+                        .child(bar(0.8, o.faint))
+                        .child(bar(0.6, o.faint))
+                        .child(bar(0.3, o.syntax.keyword)),
                 )
         });
-        let ring = BoxShadow::new(px(0.), px(0.), t.selected_ring).spread_radius(px(1.));
         let chosen = name.clone();
         div()
             .id(SharedString::from(format!("settings.theme.{name}")))
@@ -246,40 +253,23 @@ impl Appearance {
             .tooltip(ui::tooltip::for_text(name.clone()))
             .flex()
             .flex_col()
-            .gap(space::MD)
+            .items_center()
+            .gap(space::XS)
             .min_w_0()
-            .pt(space::MD)
-            .px(space::MD)
-            .pb(space::LG)
-            .rounded(radius::FIELD)
-            .border_1()
-            .border_color(if on { t.selected_ring } else { t.line })
-            .bg(t.header_bg)
-            .cursor_pointer()
-            .when(on, |c| c.shadow(vec![ring]))
-            .when(!on, |c| c.hover(|s| s.bg(t.hover)))
+            .text_color(if on { t.fg } else { t.muted })
+            .hover(|s| s.text_color(t.fg))
             .on_hint_click(move |_, _, cx| theme::choose(&chosen, cx))
-            .child(preview.unwrap_or_else(|| div().h(px(72.))))
             .child(
                 div()
-                    .flex()
-                    .min_w_0()
-                    .items_center()
-                    .gap(space::SM)
-                    .px(space::XS)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(div().flex_1().min_w_0().truncate().child(name))
-                    .when(on, |d| {
-                        d.text_color(t.fg).child(
-                            div()
-                                .id("settings.theme.selected")
-                                .test_support()
-                                .flex_none()
-                                .text_color(t.accent)
-                                .child(Icon::Check),
-                        )
-                    }),
+                    .w_full()
+                    .h(px(76.))
+                    .p(space::XXS)
+                    .rounded(radius::WIDGET)
+                    .border_2()
+                    .border_color(if on { t.primary } else { transparent_black() })
+                    .children(preview),
             )
+            .child(div().max_w_full().truncate().child(name))
     }
 }
 
@@ -303,7 +293,7 @@ impl Render for Appearance {
             .child(
                 div()
                     .px(space::XXS)
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::MEDIUM)
                     .child("Theme"),
             )
             .child(

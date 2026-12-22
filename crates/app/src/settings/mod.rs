@@ -729,7 +729,6 @@ impl Render for Dialog {
             .aria_label("Settings")
             .w(w)
             .h(vp.height * 0.84)
-            .bg(t.panel_bg)
             .flex()
             .overflow_hidden()
             .rounded(radius::DIALOG)

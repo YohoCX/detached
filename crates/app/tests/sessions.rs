@@ -1318,7 +1318,15 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
         })
     });
     assert!(app.update(|_, cx| restored.read(cx).shows(&id, cx)));
-    app.click("doc.file.notes.txt");
+    // The file's tab has no room beside the chat's.
+    app.click("tabs.more");
+    let file = (0..5)
+        .find(|&n| {
+            app.find(("menu.item", n as usize))
+                .is_some_and(|e| e.label() == Some("notes.txt"))
+        })
+        .expect("the hidden tab is in the menu");
+    app.click(("menu.item", file as usize));
     assert_eq!(
         app.find("sessions.archive").unwrap().selected(),
         Some(false)

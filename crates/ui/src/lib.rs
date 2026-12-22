@@ -101,7 +101,7 @@ pub fn panel<E: Styled>(e: E, cx: &App) -> E {
         .rounded(radius::PANEL)
 }
 
-/// Popups, notices, the palette and dialogs: lifted by tone and shadow, no outline.
+/// Popups, notices, the palette and dialogs.
 pub fn glass<E: Styled>(e: E, cx: &App) -> E {
     let t = theme(cx);
     e.bg(t.popover_bg)
@@ -134,10 +134,10 @@ pub fn card_inset<E: Styled>(e: E, cx: &App) -> E {
     e.bg(theme(cx).card_inset).rounded(radius::ITEM)
 }
 
-/// The thin ring of a focused control or a picked option, painted inside so it takes no width.
+/// The ring of what has the keyboard, painted inside so no clipping parent cuts it.
 pub fn marker(cx: &App) -> BoxShadow {
     BoxShadow::new(px(0.), px(0.), theme(cx).selected_ring)
-        .spread_radius(px(1.5))
+        .spread_radius(px(2.))
         .inset()
 }
 
@@ -209,9 +209,7 @@ pub fn kbd(chord: impl Into<SharedString>, cx: &App) -> Div {
         .min_w(px(18.))
         .h(theme::scale(px(18.)))
         .px(space::XS)
-        .border_1()
-        .border_color(t.line)
-        .bg(t.card)
+        .bg(t.tag)
         .rounded(radius::KBD)
         .font_family(theme::mono(cx))
         .text_size(text::label())
@@ -256,10 +254,9 @@ pub fn metric(text: impl Into<SharedString>, min_w: Pixels, cx: &App) -> Div {
         .child(text.into())
 }
 
-/// A borderless icon, muted until hovered and ringed on keyboard focus.
+/// An icon in a circle that shows under the pointer; with a word beside the icon, a pill.
 pub fn icon_button(id: impl Into<ElementId>, icon: impl IntoElement, cx: &App) -> Stateful<Div> {
     let t = theme(cx);
-    let ring = BoxShadow::new(px(0.), px(0.), t.selected_ring).spread_radius(px(1.));
     pressable(id)
         .tab_index(0)
         .justify_center()
@@ -270,20 +267,21 @@ pub fn icon_button(id: impl Into<ElementId>, icon: impl IntoElement, cx: &App) -
         .rounded(radius::ICON_BUTTON)
         .text_color(t.muted)
         .hover(|s| s.bg(t.hover).text_color(t.fg))
-        .active(|s| s.bg(t.selected_inactive).opacity(0.8))
-        .focus_visible(|s| s.shadow(vec![ring.inset()]))
+        .active(|s| s.bg(t.selected))
+        .focus_visible(|s| s.shadow(vec![marker(cx)]))
         .child(icon)
 }
 
 fn button_style(b: Stateful<Div>, cx: &App) -> Stateful<Div> {
     let t = theme(cx);
-    b.border_color(t.panel_edge)
-        .bg(t.card)
-        .hover(|s| s.bg(t.card_hover))
+    b.border_color(t.ring)
+        .bg(t.lift)
+        .hover(|s| s.bg(t.lift_hover))
+        .active(|s| s.bg(t.selected))
         .focus_visible(|s| s.shadow(vec![marker(cx)]))
 }
 
-/// A secondary action: a thin outline and a faint fill.
+/// An ordinary action: a light fill with a thin edge.
 pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
     button_style(pill(id, label), cx)
 }
@@ -303,17 +301,17 @@ fn primary_style(b: Stateful<Div>, cx: &App) -> Stateful<Div> {
     b.bg(t.primary)
         .border_color(transparent_black())
         .text_color(t.primary_fg)
-        .hover(|s| s.bg(t.primary.opacity(0.88)))
+        .hover(|s| s.bg(t.primary_hover))
+        .active(|s| s.opacity(0.85))
         .focus_visible(|s| s.shadow(vec![marker(cx)]))
 }
 
 fn quiet_style(b: Stateful<Div>, cx: &App) -> Stateful<Div> {
     let t = theme(cx);
-    b.px(space::MD)
-        .rounded(radius::ITEM)
-        .border_color(transparent_black())
+    b.border_color(transparent_black())
         .text_color(t.muted)
         .hover(|s| s.bg(t.hover).text_color(t.fg))
+        .active(|s| s.bg(t.selected))
         .focus_visible(|s| s.shadow(vec![marker(cx)]))
 }
 
@@ -390,7 +388,6 @@ pub fn option_chip(
                 .py(space::SM),
         })
         .bg(if selected { t.active_bg } else { t.card_inset })
-        .when(selected, |d| d.shadow(vec![marker(cx)]))
         .when(!selected, |d| d.hover(|s| s.bg(t.hover)))
         .child(
             div()
@@ -416,14 +413,10 @@ pub fn option_chip(
 }
 
 fn danger_style(b: Stateful<Div>, cx: &App) -> Stateful<Div> {
-    let t = theme(cx);
-    b.border_color(t.error.opacity(0.5))
-        .text_color(t.error)
-        .hover(|s| s.bg(t.error.opacity(0.14)))
-        .focus_visible(|s| s.shadow(vec![marker(cx)]))
+    button_style(b, cx).text_color(theme(cx).error)
 }
 
-/// A `button` that deletes or discards: an `error` outline, filled faintly on hover.
+/// A `button` that deletes or discards: an ordinary one with `error` words.
 pub fn danger_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -446,12 +439,12 @@ fn pill_box(p: Stateful<Div>) -> Stateful<Div> {
     p.tab_index(0)
         .h(control::height())
         .px(control::TEXT_PAD)
+        .gap(control::GAP)
         .border_1()
-        .rounded(radius::ITEM)
-        .text_size(text::small())
+        .rounded(radius::PILL)
+        .text_size(text::body())
         .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
-        .active(|s| s.opacity(0.75))
 }
 
 // GPUI takes one hover style per element, so each button sets its own.
@@ -515,7 +508,6 @@ pub fn hover_button(
         .h(px(18.))
         .min_w(px(18.))
         .px(space::XXS)
-        .rounded(radius::LETTER)
         .invisible()
         .group_hover(HOVER, |s| s.visible())
 }
@@ -598,17 +590,17 @@ pub fn dot(color: Hsla) -> Div {
     div().flex_none().size(space::SM).rounded_full().bg(color)
 }
 
-/// A small filled label, such as MERGING.
+/// A small label in a tag's fill, such as MERGING.
 pub fn badge(label: impl Into<SharedString>, color: Hsla, cx: &App) -> Div {
     let label = label.into();
     div()
         .flex_none()
-        .px(space::XS)
-        .rounded(radius::BADGE)
-        .bg(color)
-        .text_color(theme(cx).accent_fg)
+        .px(space::SM)
+        .rounded(radius::PILL)
+        .bg(theme(cx).tag)
+        .text_color(color)
         .text_size(text::letter())
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(FontWeight::MEDIUM)
         .child(label.clone().test_text(label))
 }
 
@@ -644,7 +636,7 @@ pub fn list_row(
     row(id, selected, cx).when(selected && !focused, |r| r.bg(t.selected_inactive))
 }
 
-/// A change's status letter in a ring of its color; a fill behind it would cost the letter contrast.
+/// A change's status letter in its color.
 pub fn status(s: Status, cx: &App) -> Div {
     let c = theme(cx).status(s);
     div()
@@ -653,13 +645,9 @@ pub fn status(s: Status, cx: &App) -> Div {
         .items_center()
         .justify_center()
         .size(theme::scale(px(18.)))
-        .rounded(radius::LETTER)
-        .border_1()
-        .border_color(c.opacity(0.4))
         .text_color(c)
         .font_family(theme::mono(cx))
-        .text_size(text::letter())
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(text::small())
         .child(util::letter(s))
 }
 
@@ -713,12 +701,13 @@ pub fn change_label(path: &str, orig_path: Option<&str>, status: Status, cx: &Ap
         })
 }
 
-/// A text field on the kit's input state, as wide as its parent and 32px high.
+/// A text field on the kit's input state, as wide as its parent and as high as a button.
 pub fn input(state: &Entity<InputState>, cx: &App) -> Input {
     // `Input::h` sizes only multi-line inputs.
-    Styled::h(Input::new(state), theme::scale(px(32.)))
-        .px(space::MD)
-        .rounded(radius::ITEM)
+    Styled::h(Input::new(state), control::height())
+        .focus_bordered(false)
+        .px(control::TEXT_PAD)
+        .rounded(radius::PILL)
         .bg(theme(cx).input)
 }
 

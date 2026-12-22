@@ -9,8 +9,10 @@ use serde_json::Value;
 
 use super::{DEFAULT, Loaded, Theme, pair};
 
-pub(super) const BUNDLED: [&str; 2] = [
-    include_str!("../../../app/themes/stillness.json"),
+pub(super) const BUNDLED: [&str; 4] = [
+    include_str!("../../../app/themes/graphite.json"),
+    include_str!("../../../app/themes/fleet.json"),
+    include_str!("../../../app/themes/dracula.json"),
     include_str!("../../../app/themes/catppuccin.json"),
 ];
 const FONTS: [&[u8]; 7] = [
@@ -73,7 +75,7 @@ pub(super) fn bundled() -> &'static BTreeMap<String, Value> {
 /// `name`, or the default for a theme that is no longer bundled.
 pub(super) fn current(name: &str) -> &str {
     match name {
-        "Indigo" | "Slate" | "Fleet" | "Classic" => DEFAULT,
+        "Stillness" | "Indigo" | "Slate" | "Classic" => DEFAULT,
         name => name,
     }
 }

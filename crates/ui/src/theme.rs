@@ -2,6 +2,7 @@
 //! mode says. A file only needs the tokens it changes; the rest come from `extends`.
 
 mod bundled;
+mod ground;
 mod kit;
 mod layout;
 mod metrics;
@@ -32,7 +33,7 @@ use parse::{hex, parse};
 
 use super::host;
 
-pub const DEFAULT: &str = "Stillness";
+pub const DEFAULT: &str = "Graphite";
 const DEFAULT_TEXT_SIZE: i32 = 100;
 const BASE_FONT_SIZE: Pixels = px(13.);
 const KEY: &str = "theme.name";
@@ -168,13 +169,34 @@ pub struct AppliedScan {
     pub file: Option<PathBuf>,
 }
 
+/// One appearance of a theme, on a sheet and on the ground behind the window.
+struct Shade {
+    solid: Arc<Theme>,
+    over: Arc<Theme>,
+}
+
+impl Shade {
+    fn pair(light: Theme, dark: Theme) -> (Self, Self) {
+        let shade = |t: Theme, dark| Self {
+            over: Arc::new(t.clone().over_ground(dark)),
+            solid: Arc::new(t),
+        };
+        (shade(light, false), shade(dark, true))
+    }
+}
+
+fn fallback() -> (Shade, Shade) {
+    let (light, dark) = &*FALLBACK;
+    Shade::pair((**light).clone(), (**dark).clone())
+}
+
 struct Active {
     name: String,
     names: Vec<String>,
-    light: Arc<Theme>,
-    dark: Arc<Theme>,
+    shades: (Shade, Shade),
     /// Single preview slot; replacing or clearing drops the previous tokens.
-    preview: Option<(Arc<Theme>, Arc<Theme>)>,
+    preview: Option<(Shade, Shade)>,
+    over_ground: bool,
     font: SharedString,
     mono: SharedString,
     system: (SharedString, SharedString),
@@ -197,26 +219,20 @@ pub fn init_active(text_size: Option<i32>, cx: &mut App) -> bool {
     let name = chosen(cx);
     let k = Kit::global(cx);
     let system = (k.font_family.clone(), k.mono_font_family.clone());
-    let (light, dark, font, mono) = match load_bundled(&name) {
+    let (shades, font, mono) = match load_bundled(&name) {
         Some(loaded) => (
-            Arc::new(loaded.light),
-            Arc::new(loaded.dark),
+            Shade::pair(loaded.light, loaded.dark),
             loaded.font.unwrap_or_else(|| system.0.clone()),
             loaded.mono.unwrap_or_else(|| system.1.clone()),
         ),
-        None => (
-            Arc::clone(&FALLBACK.0),
-            Arc::clone(&FALLBACK.1),
-            system.0.clone(),
-            system.1.clone(),
-        ),
+        None => (fallback(), system.0.clone(), system.1.clone()),
     };
     cx.set_global(Active {
         name,
         names: bundled_names().to_vec(),
-        light,
-        dark,
+        shades,
         preview: None,
+        over_ground: false,
         font,
         mono,
         system,
@@ -293,7 +309,7 @@ fn apply(name: String, found: Found, cx: &mut App) {
     match found {
         Ok(l) => {
             let a = cx.global_mut::<Active>();
-            (a.light, a.dark) = (Arc::new(l.light), Arc::new(l.dark));
+            a.shades = Shade::pair(l.light, l.dark);
             a.font = l.font.unwrap_or(a.system.0.clone());
             a.mono = l.mono.unwrap_or(a.system.1.clone());
             a.name = name;
@@ -309,6 +325,16 @@ fn apply(name: String, found: Found, cx: &mut App) {
     }
 }
 
+/// Whether screens stand on the ground behind the window and not on a solid sheet.
+pub fn set_over_ground(on: bool, cx: &mut App) {
+    if !cx.has_global::<Active>() || cx.global::<Active>().over_ground == on {
+        return;
+    }
+    cx.global_mut::<Active>().over_ground = on;
+    sync_kit(cx);
+    cx.refresh_windows();
+}
+
 /// Installs a live preview in the single preview slot, dropping any previous preview.
 pub fn preview(light: Theme, dark: Theme, cx: &mut App) {
     if !cx.has_global::<Active>() {
@@ -319,9 +345,9 @@ pub fn preview(light: Theme, dark: Theme, cx: &mut App) {
         cx.set_global(Active {
             name: DEFAULT.into(),
             names: vec![DEFAULT.into()],
-            light: Arc::clone(&FALLBACK.0),
-            dark: Arc::clone(&FALLBACK.1),
+            shades: fallback(),
             preview: None,
+            over_ground: false,
             font: system.0.clone(),
             mono: system.1.clone(),
             system,
@@ -329,7 +355,7 @@ pub fn preview(light: Theme, dark: Theme, cx: &mut App) {
             ready: true,
         });
     }
-    cx.global_mut::<Active>().preview = Some((Arc::new(light), Arc::new(dark)));
+    cx.global_mut::<Active>().preview = Some(Shade::pair(light, dark));
     sync_kit(cx);
     cx.refresh_windows();
 }
@@ -387,14 +413,16 @@ pub fn is_dark(cx: &App) -> bool {
 /// The tokens for the appearance the kit's theme last synced to.
 pub fn theme(cx: &App) -> Arc<Theme> {
     let dark = is_dark(cx);
-    let (light, night) = match cx.try_global::<Active>() {
-        Some(a) => match &a.preview {
-            Some((l, d)) => (l, d),
-            None => (&a.light, &a.dark),
-        },
-        None => (&FALLBACK.0, &FALLBACK.1),
+    let Some(a) = cx.try_global::<Active>() else {
+        return Arc::clone(if dark { &FALLBACK.1 } else { &FALLBACK.0 });
     };
-    Arc::clone(if dark { night } else { light })
+    let (light, night) = a.preview.as_ref().unwrap_or(&a.shades);
+    let shade = if dark { night } else { light };
+    Arc::clone(if a.over_ground {
+        &shade.over
+    } else {
+        &shade.solid
+    })
 }
 
 /// The theme's monospace family, or the platform's, which the kit makes sure is installed.
@@ -463,8 +491,11 @@ fn sync_kit(cx: &mut App) {
         k.foreground = t.fg;
         k.muted_foreground = t.muted;
         k.border = t.line;
-        k.input = t.line;
+        k.input = t.ring;
         k.ring = t.selected_ring;
+        k.focus_ring = false;
+        k.radius = radius::ITEM;
+        k.radius_lg = radius::GLASS;
         k.selection = t.text_selection;
         k.accent = t.hover;
         k.accent_foreground = t.fg;

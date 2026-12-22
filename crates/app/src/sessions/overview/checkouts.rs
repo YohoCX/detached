@@ -367,7 +367,7 @@ impl Overview {
         let action_slot = ui::hover_slot_tabbable(
             div().h(theme::room::row()),
             actions,
-            t.panel_bg.blend(t.hover),
+            t.on_panel(t.hover),
             row.focus.action_focused,
         );
         let name = ui::pressable_shrink(("overview.repository", ix))

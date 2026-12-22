@@ -4,9 +4,9 @@ use std::path::{Component, Path, PathBuf};
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, BoxShadow, Context, Div, FontWeight, InteractiveElement, IntoElement,
-    MouseMoveEvent, ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, div, prelude::FluentBuilder, px,
+    AnyElement, App, Context, Div, FontWeight, InteractiveElement, IntoElement, MouseMoveEvent,
+    ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, div,
+    prelude::FluentBuilder, px,
 };
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
@@ -236,9 +236,6 @@ impl Palette {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let t = theme(cx);
-        let ring = BoxShadow::new(px(0.), px(0.), t.selected_ring)
-            .spread_radius(px(1.))
-            .inset();
         let off_reason = match &row.item {
             Item::Action(_, reason) => *reason,
             _ => None,
@@ -272,7 +269,7 @@ impl Palette {
             .h(theme::scale(ROW))
             .px(space::MD)
             .rounded(radius::ITEM)
-            .when(meta.on, |r| r.bg(t.popover_selected).shadow(vec![ring]))
+            .when(meta.on, |r| r.bg(t.popover_selected))
             .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
                 if this.mouse.replace(e.position) != Some(e.position) && this.sel != i {
                     this.sel = i;

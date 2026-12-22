@@ -9,10 +9,10 @@ use detached_core::types::FindQuery;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::{
-    AnyElement, App, AppContext, BoxShadow, Context, Entity, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, Role,
-    ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-    UniformListScrollHandle, Window, div, prelude::FluentBuilder, px, relative, uniform_list,
+    AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, Role, ScrollStrategy,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle,
+    Window, div, prelude::FluentBuilder, px, relative, uniform_list,
 };
 
 use super::Search;
@@ -338,7 +338,7 @@ impl Find {
                     .flex()
                     .items_center()
                     .gap(space::SM)
-                    .h(theme::scale(px(24.)))
+                    .h(theme::scale(px(28.)))
                     .px(space::MD)
                     .whitespace_nowrap()
                     .child(
@@ -380,9 +380,6 @@ impl Find {
         };
         let hit = &self.files[f].hits[h];
         let on = self.sel == Some(i);
-        let ring = BoxShadow::new(px(0.), px(0.), t.selected_ring)
-            .spread_radius(px(1.))
-            .inset();
         let runs = highlight(&hit.text, &hit.ranges);
         let last = runs.len().saturating_sub(1);
         // Each run is an element, so a hit is a marked node; only the last run truncates.
@@ -416,11 +413,11 @@ impl Find {
             .h(theme::scale(px(24.)))
             .pl(space::XL)
             .pr(space::MD)
-            .rounded(radius::SEGMENT)
+            .rounded(radius::ITEM)
             .font_family(theme::mono(cx))
             .text_size(text::small())
             .whitespace_nowrap()
-            .when(on, |r| r.bg(t.popover_selected).shadow(vec![ring]))
+            .when(on, |r| r.bg(t.popover_selected))
             .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
                 if this.mouse.replace(e.position) != Some(e.position) && this.sel != Some(i) {
                     this.sel = Some(i);
@@ -551,6 +548,7 @@ impl Render for Find {
             Input::new(&self.input).id("find.text"),
             theme::search::find_input(),
         )
+        .focus_bordered(false)
         .flex_1()
         .px(space::LG)
         .font_family(theme::mono(cx))
@@ -558,9 +556,6 @@ impl Render for Find {
         .rounded(radius::FIELD)
         .bg(t.input);
         let mono = theme::mono(cx);
-        let ring = BoxShadow::new(px(0.), px(0.), t.selected_ring)
-            .spread_radius(px(1.))
-            .inset();
         // Not focusable, so a click leaves focus in the input.
         let toggles = TOGGLES.iter().enumerate().map(|(k, &(id, label, title))| {
             let on = self.toggles[k];
@@ -576,7 +571,7 @@ impl Render for Find {
                 .font_family(mono.clone())
                 .font_weight(FontWeight::SEMIBOLD)
                 .map(|b| match on {
-                    true => b.bg(t.selected).text_color(t.fg).shadow(vec![ring.clone()]),
+                    true => b.bg(t.selected).text_color(t.fg),
                     false => b.text_color(t.muted).hover(|s| s.bg(t.hover)),
                 })
                 .tooltip(ui::tooltip::for_text(title))
@@ -590,11 +585,12 @@ impl Render for Find {
             Input::new(&self.glob).id("find.glob"),
             theme::control::height(),
         )
+        .focus_bordered(false)
         .w(theme::search::find_glob_w())
         .max_w_full()
-        .px(space::MD)
+        .px(theme::control::TEXT_PAD)
         .text_size(text::small())
-        .rounded(radius::ITEM)
+        .rounded(radius::PILL)
         .bg(t.input);
         let list = uniform_list(
             "find.list",

@@ -1010,7 +1010,7 @@ pub(super) fn commits_section(
                     .child(ui::hover_slot_tabbable(
                         div().h(room::row()),
                         peek,
-                        t.panel_bg.blend(t.hover),
+                        t.on_panel(t.hover),
                         peek_focused,
                     ))
             },
