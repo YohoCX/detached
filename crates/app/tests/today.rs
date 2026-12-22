@@ -123,7 +123,10 @@ fn an_ask_is_answered_in_place_and_the_key_goes_to_where_it_waits(cx: &mut TestA
     app.click("page.today");
     assert_eq!(label(app, "today").as_deref(), Some("1 mission needs you"));
     assert_eq!(label(app, "today.allow.0").as_deref(), Some("Allow once"));
-    assert_eq!(label(app, "today.always.0").as_deref(), Some("Always allow"));
+    assert_eq!(
+        label(app, "today.always.0").as_deref(),
+        Some("Always allow")
+    );
     assert_eq!(label(app, "today.deny.0").as_deref(), Some("Not now"));
 
     app.press("secondary-j");
@@ -230,7 +233,10 @@ fn finished_work_is_merged_from_its_row(cx: &mut TestAppContext) {
         button.is_some_and(|b| b.disabled().is_none())
     });
     app.click(merge());
-    assert!(app.find("today.merge.back").is_some(), "two are asked about");
+    assert!(
+        app.find("today.merge.back").is_some(),
+        "two are asked about"
+    );
     app.click(merge());
     wait_until(app, |app| app.find(merge()).is_none());
     for repo in &topic.repos {

@@ -15,7 +15,6 @@ fs_io crates/app/src/remote.rs 2
 local_fmt crates/app/src/sessions/finish/left.rs 1
 local_fmt crates/app/src/sessions/mission/next.rs 1
 local_fmt crates/app/src/usage/format.rs 1
-px_literal crates/app/src/appearance.rs 1
 px_literal crates/app/src/chat/list.rs 1
 px_literal crates/app/src/chat/view.rs 1
 px_literal crates/app/src/chat/view/transcript/status.rs 1
