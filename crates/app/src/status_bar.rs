@@ -3,9 +3,9 @@
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    PromptLevel, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window, div, prelude::FluentBuilder, px,
+    ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement, PromptLevel, Render,
+    Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder, px,
 };
 
 use crate::shell::{self, ShellView};
@@ -169,26 +169,24 @@ impl Render for StatusBar {
                 .id(("op", id as usize))
                 .flex()
                 .items_center()
-                .gap(space::SM)
-                .flex_none()
-                .max_w(theme::status::op_max())
-                .overflow_hidden()
+                .gap(kit::tokens::space::ROW)
+                .min_w_0()
                 .text_color(t.fg)
                 .tooltip(ui::tooltip::for_text(tip))
-                .child(ui::spinner(t.accent))
                 .child(
                     div()
+                        .flex()
                         .flex_none()
-                        .whitespace_nowrap()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(op.label.clone()),
+                        .justify_center()
+                        .w(kit::tokens::ICON)
+                        .child(ui::spinner(t.accent)),
                 )
                 .child(
                     div()
+                        .flex_1()
                         .min_w_0()
-                        .max_w(theme::status::repo_max())
                         .truncate()
-                        .child(repo_name),
+                        .child(format!("{} {repo_name}", op.label)),
                 )
                 .child(
                     ui::icon_button(("op.cancel", id as usize), Icon::Close.size(CHEVRON), cx)
@@ -255,6 +253,7 @@ impl Render for StatusBar {
             .max_w(theme::status::max())
             .overflow_hidden()
             .h(theme::segment::height())
+            .px(kit::tokens::space::SM)
             .items_center()
             .gap(space::MD)
             .text_size(text::small())

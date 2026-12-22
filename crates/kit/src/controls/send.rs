@@ -7,7 +7,7 @@ use gpui_kit::{
 };
 
 use super::tip;
-use crate::basis::{Icon, focus_of, ring};
+use crate::basis::{Icon, focus_of, ring, target};
 use crate::theme::colors;
 use crate::tokens::{ICON_SEND, height};
 
@@ -73,6 +73,7 @@ impl RenderOnce for Send {
                 b.cursor_pointer().hover(|s| s.bg(c.pri2))
             })
             .children(ring)
+            .children((!self.disabled).then(|| target(None, Some(self.name.clone()))))
             .child(self.icon.size(ICON_SEND))
             .tooltip(tip(self.name))
             .when_some(self.on_click, |b, f| b.on_click(f))

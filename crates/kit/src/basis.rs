@@ -7,6 +7,7 @@ pub mod icon;
 mod keyboard;
 mod scroll;
 mod surface;
+mod target;
 mod text;
 
 pub(crate) use focus::{focus_of, ring, ring_inside, unfocused};
@@ -18,5 +19,6 @@ pub(crate) use keyboard::{KEYS, walks};
 pub use scroll::{List, Scroll, list, scroll};
 pub use surface::{On, column, divider, panel, raised, row, surface};
 pub(crate) use surface::{edged, fills, shade};
+pub use target::{Found, Press, press, target, targets};
 pub(crate) use text::count;
 pub use text::{Text, body, code, heading, small, tiny, title};

@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 
 use crate::Tone;
-use crate::basis::{Icon, column, ring_inside, row, small, tiny, unfocused};
+use crate::basis::{Icon, column, ring_inside, row, small, target, tiny, unfocused};
 use crate::controls::{Button, icon_button, tip};
 use crate::theme::colors;
 use crate::tokens::{height, prose, radius, space, width};
@@ -127,6 +127,7 @@ impl RenderOnce for Held {
             .text_color(color)
             .focusable(pressed)
             .focus_visible(|s| ring_inside(s, c))
+            .children(pressed.then(|| target(None, Some(self.name.clone()))))
             .child(div().flex_none().child(self.icon))
             .child(small(self.name).strong())
             .when_some(self.tip, |b, t| b.tooltip(tip(t)))

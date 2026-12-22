@@ -13,7 +13,7 @@ pub(super) fn register(cx: &mut App) {
         (
             pages::ISSUES,
             "Issues",
-            Icon::Overview,
+            Icon::Issue,
             Place::More(20),
             |_, w, cx| panel::tool_view("jira", w, cx),
         ),
@@ -27,7 +27,7 @@ pub(super) fn register(cx: &mut App) {
         (
             pages::PIPELINES,
             "Pipelines",
-            Icon::Conductor,
+            Icon::Pipeline,
             Place::More(40),
             |_, w, cx| panel::tool_view("pipelines", w, cx),
         ),

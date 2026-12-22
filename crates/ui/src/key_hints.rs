@@ -1,6 +1,4 @@
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use gpui_kit::base::{Button, TestSupportExt, actions::SelectDown};
 use gpui_kit::component::{
@@ -9,66 +7,15 @@ use gpui_kit::component::{
     select::{Select, SelectDelegate, SelectItem, SelectState},
 };
 use gpui_kit::{
-    App, Bounds, ClickEvent, Div, Element, Entity, FocusHandle, Focusable, Global, GlobalElementId,
-    Hitbox, HitboxBehavior, InteractiveElement, KeyboardClickEvent, Keystroke, Modifiers,
-    ParentElement, Pixels, Point, Role, ScrollEvent, Stateful, StatefulInteractiveElement, Styled,
-    Window, WindowId, accesskit, canvas, deferred, div, point, prelude::FluentBuilder, px,
+    App, ClickEvent, Div, Element, Entity, FocusHandle, Focusable, InteractiveElement, Keystroke,
+    Modifiers, ParentElement, Role, ScrollEvent, Stateful, StatefulInteractiveElement, Styled,
+    Window, accesskit, canvas, deferred, div, prelude::FluentBuilder, px,
 };
+use kit::basis::{self, Found, Press};
 
 use crate as ui;
 
-type Click = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-type TargetId = (WindowId, GlobalElementId);
-
-#[derive(Default)]
-struct Targets(Rc<RefCell<HashMap<TargetId, Weak<Target>>>>);
-
-impl Global for Targets {}
-
-struct Target {
-    id: TargetId,
-    registry: Targets,
-    hitbox: Hitbox,
-    click: Click,
-    name: Option<String>,
-}
-
-impl Drop for Target {
-    fn drop(&mut self) {
-        let mut targets = self.registry.0.borrow_mut();
-        if targets
-            .get(&self.id)
-            .is_some_and(|target| target.strong_count() == 0)
-        {
-            targets.remove(&self.id);
-        }
-    }
-}
-
-impl Target {
-    fn visible(&self, window: &Window) -> Option<(Bounds<Pixels>, Point<Pixels>)> {
-        let bounds = self
-            .hitbox
-            .bounds
-            .intersect(&self.hitbox.content_mask.bounds)
-            .intersect(&Bounds::new(Default::default(), window.viewport_size()));
-        if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
-            return None;
-        }
-        let center = bounds.center();
-        let inset = point(bounds.size.width / 8., bounds.size.height / 8.);
-        [
-            center,
-            bounds.origin + inset,
-            bounds.top_right() + point(-inset.x, inset.y),
-            bounds.bottom_left() + point(inset.x, -inset.y),
-            bounds.bottom_right() - inset,
-        ]
-        .into_iter()
-        .find(|at| self.hitbox.is_hovered_at(*at, window))
-        .map(|at| (bounds, at))
-    }
-}
+type Click = Press;
 
 pub fn label(index: usize) -> Option<String> {
     let letter = |i| char::from(b'a' + i as u8);
@@ -150,45 +97,13 @@ impl HintChange for Checkbox {
     }
 }
 
-/// Over a control that has no labels of its own; its parent is `relative`.
-pub fn over(
-    name: impl Into<String>,
-    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl gpui_kit::IntoElement {
-    target(Rc::new(click), Some(name.into()))
-}
-
 fn target(click: Click, name: Option<String>) -> impl gpui_kit::IntoElement {
-    canvas(
-        |bounds, w, _| w.insert_hitbox(bounds, HitboxBehavior::Normal),
-        move |_, hitbox, w, cx| {
-            w.with_global_id("key-hint-target".into(), |id, w| {
-                let key = (w.window_handle().window_id(), id.clone());
-                let registry = cx.default_global::<Targets>();
-                let entry = Rc::new(Target {
-                    id: key.clone(),
-                    registry: Targets(registry.0.clone()),
-                    hitbox,
-                    click,
-                    name,
-                });
-                registry.0.borrow_mut().insert(key, Rc::downgrade(&entry));
-                // Cached views keep element state across paints.
-                w.with_element_state::<Rc<Target>, _>(id, |_, _| ((), entry));
-            });
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
+    basis::target(Some(click), name.map(Into::into))
 }
 
 struct Label {
     code: String,
-    target: TargetId,
-    visible: (Bounds<Pixels>, Point<Pixels>),
-    name: Option<String>,
+    target: Found,
 }
 
 #[derive(Default)]
@@ -205,32 +120,10 @@ impl Labels {
 
     pub fn open(&mut self, window: &Window, cx: &mut App) {
         self.clear(cx);
-        let Some(registry) = cx.try_global::<Targets>() else {
-            return;
-        };
-        let window_id = window.window_handle().window_id();
-        let mut targets: Vec<_> = registry
-            .0
-            .borrow()
-            .iter()
-            .filter(|((id, _), _)| *id == window_id)
-            .filter_map(|(id, target)| {
-                let target = target.upgrade()?;
-                Some((id.clone(), target.visible(window)?, target.name.clone()))
-            })
-            .collect();
-        targets.sort_by_cached_key(|(id, (bounds, _), _)| {
-            (bounds.top(), bounds.left(), format!("{:?}", id.1))
-        });
-        self.labels = targets
+        self.labels = basis::targets(window, cx)
             .into_iter()
             .zip((0..).map_while(label))
-            .map(|((target, visible, name), code)| Label {
-                code,
-                target,
-                visible,
-                name,
-            })
+            .map(|(target, code)| Label { code, target })
             .collect();
         self.focus = window.focused(cx);
         if self.is_open() {
@@ -271,26 +164,8 @@ impl Labels {
             if let Some(first) = self.first {
                 let code = format!("{first}{letter}");
                 if let Some(label) = self.labels.iter().find(|label| label.code == code) {
-                    let (id, visible, name) =
-                        (label.target.clone(), label.visible, label.name.clone());
-                    window.defer(cx, move |w, cx| {
-                        let entry = cx.try_global::<Targets>().and_then(|targets| {
-                            targets.0.borrow().get(&id).and_then(Weak::upgrade)
-                        });
-                        if let Some(entry) = entry
-                            && entry.name == name
-                            && entry.visible(w) == Some(visible)
-                        {
-                            (entry.click)(
-                                &ClickEvent::Keyboard(KeyboardClickEvent {
-                                    bounds: visible.0,
-                                    ..Default::default()
-                                }),
-                                w,
-                                cx,
-                            );
-                        }
-                    });
+                    let target = label.target.clone();
+                    window.defer(cx, move |w, cx| basis::press(&target, w, cx));
                 }
             } else if self
                 .labels
@@ -336,14 +211,16 @@ impl Labels {
             .iter()
             .filter(|label| self.first.is_none_or(|first| label.code.starts_with(first)))
             .map(|label| {
-                let at = label.visible.1;
+                let at = label.target.at;
                 let x = (at.x - ui::space::LG).min(viewport.width - ui::space::XXL);
                 let y = (at.y - ui::space::MD).min(viewport.height - ui::space::XXL);
                 div()
                     .id(format!("key-hint.label.{}", label.code))
                     .test_support()
                     .aria_label(label.code.clone())
-                    .when_some(label.name.clone(), |d, name| d.aria_description(name))
+                    .when_some(label.target.name.clone(), |d, name| {
+                        d.aria_description(name)
+                    })
                     .absolute()
                     .left(x.max(px(0.)))
                     .top(y.max(px(0.)))

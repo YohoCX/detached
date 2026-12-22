@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 
 use crate::Tone;
-use crate::basis::{Icon, On, column, fills, ring_inside, row, small, tiny, unfocused};
+use crate::basis::{Icon, On, column, fills, ring_inside, row, small, target, tiny, unfocused};
 use crate::controls::{Button, Menu, Shared, context_menu, icon_button, tip};
 use crate::theme::colors;
 use crate::tokens::{CHEVRON, height, radius, space};
@@ -256,6 +256,7 @@ impl ListRow {
         let place = self.folder.clone().unwrap_or_default();
         let unread = if self.unread { ", unread" } else { "" };
         let name = format!("{place}{}{unread}", self.title);
+        let reached = acts.then(|| target(None, Some(name.clone().into())));
         let quiet = self.on == On::Ground && !self.picked && !self.unread;
         let title = small(self.title).tone(match self.tone {
             Tone::Ink if quiet => Tone::Dim,
@@ -347,6 +348,7 @@ impl ListRow {
             .when(acts, |b| b.cursor_pointer().hover(move |s| s.bg(over)))
             .focus_visible(|s| ring_inside(s, c))
             .when(ringed, |b| ring_inside(b, c).aria_active_descendant())
+            .children(reached)
             .children(self.branch.as_ref().map(fold))
             .children(
                 self.leading

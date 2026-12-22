@@ -9,16 +9,14 @@ use gpui_kit::{
 use kernel::calls::ChatAction;
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
-use kit::basis::{Icon, small};
+use kit::basis::{Icon, small, target};
 use kit::controls::{Menu, icon_button, item, menu_button};
 use kit::frame::grab;
 use kit::tokens::{height, space};
 
 use super::Shell;
-use super::menu::hinted;
 use super::missions::{Spot, acts, main_acts};
 use crate::{actions, chat, dock, util};
-use ui::key_hints::over;
 
 pub(super) fn head(
     shell: &Shell,
@@ -35,11 +33,8 @@ pub(super) fn head(
         None => name_of(name, &id, cx),
     };
     let back = dock::beside_first(cx).then(|| {
-        hinted(
-            "Back to the mission's chat",
-            icon_button("mission.back", Icon::Chat, "Back to the mission's chat"),
-            dock::show_first,
-        )
+        icon_button("mission.back", Icon::Chat, "Back to the mission's chat")
+            .on_click(|_, w, cx| dock::show_first(w, cx))
     });
     let repos = (!repos.is_empty()).then(|| {
         let open = |w: &mut Window, cx: &mut App| {
@@ -55,7 +50,7 @@ pub(super) fn head(
             .tooltip(ui::tooltip::for_text(repos.clone()))
             .on_click(move |_, w, cx| open(w, cx))
             .child(small(repos).faint())
-            .child(over("Repositories", move |_, w, cx| open(w, cx)))
+            .child(target(None, Some("Repositories".into())))
     });
     let shell = cx.entity().downgrade();
     let more = menu_button(icon_button("mission.more", Icon::More, "More"), move |cx| {
@@ -77,16 +72,16 @@ pub(super) fn head(
         .children(repos.filter(|_| named || panel_shown))
         .child(div().flex_1())
         .child(more)
-        .child(hinted(
-            "Terminal",
-            kit::controls::button("mission.terminal", "Terminal").icon(Icon::Terminal),
-            |w, cx| actions::dispatch(w, cx, "panel.terminal"),
-        ))
-        .child(hinted(
-            word,
-            icon_button("mission.panel.hide", Icon::PanelRight, word).plain(),
-            |w, cx| actions::dispatch(w, cx, "panel.rightRail"),
-        ))
+        .child(
+            kit::controls::button("mission.terminal", "Terminal")
+                .icon(Icon::Terminal)
+                .on_click(|_, w, cx| actions::dispatch(w, cx, "panel.terminal")),
+        )
+        .child(
+            icon_button("mission.panel.hide", Icon::PanelRight, word)
+                .plain()
+                .on_click(|_, w, cx| actions::dispatch(w, cx, "panel.rightRail")),
+        )
 }
 
 fn name_of(name: String, id: &str, cx: &mut Context<Shell>) -> AnyElement {
@@ -172,23 +167,19 @@ fn mission_menu(shell: gpui_kit::WeakEntity<Shell>, cx: &mut App) -> Menu {
 
 /// The first of the panel's strip while the chat has no place beside it.
 pub(super) fn back_to_chat() -> impl IntoElement {
-    hinted(
-        "Back to chat",
-        kit::controls::button("mission.toChat", "Back to chat").icon(Icon::Chat),
-        |w, cx| {
+    kit::controls::button("mission.toChat", "Back to chat")
+        .icon(Icon::Chat)
+        .on_click(|_, w, cx| {
             dock::set_place(|place| place.fill = dock::Fill::Beside, w, cx);
             dock::focus_chat(w, cx);
-        },
-    )
+        })
 }
 
 /// Gives the panel the whole page, and back.
 pub(super) fn wide(cx: &App) -> impl IntoElement + use<> {
     let is_wide = dock::place(cx).fill != dock::Fill::Beside;
     let word = if is_wide { "Beside the chat" } else { "Wide" };
-    hinted(
-        word,
-        icon_button("mission.panel.wide", Icon::Square, word).picked(is_wide),
-        |w, cx| dock::toggle_fill(dock::Fill::Page, w, cx),
-    )
+    icon_button("mission.panel.wide", Icon::Square, word)
+        .picked(is_wide)
+        .on_click(|_, w, cx| dock::toggle_fill(dock::Fill::Page, w, cx))
 }

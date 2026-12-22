@@ -9,7 +9,7 @@ use gpui_kit::{
     Styled, Window, div, prelude::FluentBuilder,
 };
 
-use crate::basis::{Icon, ring_inside, row, small, tiny, walks};
+use crate::basis::{Icon, ring_inside, row, small, target, tiny, walks};
 use crate::controls::{Menu, context_menu, tip, wider};
 use crate::theme::{Colors, colors};
 use crate::tokens::{CHEVRON, DOT, height, space, text, width};
@@ -222,6 +222,7 @@ fn face(tab: Tab, picked: bool, window: &Window, cx: &App) -> Base {
             |b, t| b.tooltip(tip(t)),
         )
         .when(tab.passing, |b| b.italic())
+        .child(target(None, Some(tab.title.clone())))
         .child(div().max_w(most).child(small(tab.title).strong()))
         .children(tab.count.map(|n| tiny(n.to_string()).faint()))
 }

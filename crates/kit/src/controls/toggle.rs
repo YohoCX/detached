@@ -7,7 +7,7 @@ use gpui_kit::{
 };
 
 use super::tip;
-use crate::basis::{focus_of, ring, shade};
+use crate::basis::{focus_of, ring, shade, target};
 use crate::theme::colors;
 use crate::tokens::{KNOB, RING, SWITCH};
 
@@ -73,6 +73,7 @@ impl RenderOnce for Toggle {
             .rounded_full()
             .bg(knob)
             .shadow(vec![shade(black().opacity(0.3), 1., 1., 0.)]);
+        let reached = (!self.disabled).then(|| target(None, Some(self.label.clone())));
         Switch::new(self.id)
             .accessibility_label(self.label)
             .checked(self.on)
@@ -83,6 +84,7 @@ impl RenderOnce for Toggle {
             .when(self.disabled, |s| s.opacity(0.4))
             .when(!self.disabled, |s| s.cursor_pointer())
             .children(ring)
+            .children(reached)
             .child(
                 SwitchTrack::new("track")
                     .flex()

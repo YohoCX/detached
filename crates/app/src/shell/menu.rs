@@ -11,7 +11,7 @@ use gpui_kit::{
 use kernel::update::{State as UpdateState, Update};
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, On, column, row, tiny};
-use kit::controls::{button, icon_button, popover};
+use kit::controls::{Button, button, icon_button, popover};
 use kit::frame::{Rail, rail};
 use kit::patterns::{ListRow, agent, list_row};
 use kit::tokens::{height, space};
@@ -21,7 +21,7 @@ use super::{Shell, ground};
 use crate::pages::{self, Badge, PageSpec};
 use crate::repos::LOCAL_NAME;
 use crate::{actions, settings, util};
-use ui::key_hints::{HintClick, over};
+use ui::key_hints::HintClick;
 
 const MORE: &str = "menu.more";
 /// The part of a limit past which the menu shows it, in percent.
@@ -62,7 +62,7 @@ impl Shell {
             )),
             false => fold,
         };
-        let fold = pressed(word, fold, move |_, cx| {
+        let fold = fold.on_click(move |_, _, cx| {
             kernel::ui_state::set(MORE, !unfolded, cx);
             cx.refresh_windows();
         });
@@ -85,7 +85,7 @@ impl Shell {
                 let row = list_row(SharedString::from(format!("page.{id}")), tab.title.clone())
                     .on(On::Ground)
                     .leading(Icon::Plugin);
-                pressed(&tab.title, row, move |w, cx| actions::dispatch(w, cx, &id))
+                row.on_click(move |_, w, cx| actions::dispatch(w, cx, &id))
                     .into_any_element()
             })
             .collect()
@@ -99,11 +99,8 @@ impl Shell {
         });
         let ground = icon_button("menu.ground", Icon::Picture, "Background");
         let ground = popover(ground, |_, cx| ground::picker(cx)).bare();
-        let settings = hinted(
-            "Settings",
-            icon_button("rail.settings", Icon::Gear, "Settings"),
-            |w, cx| actions::dispatch(w, cx, "app.settings"),
-        );
+        let settings = icon_button("rail.settings", Icon::Gear, "Settings")
+            .on_click(|_, w, cx| actions::dispatch(w, cx, "app.settings"));
         column()
             .gap(space::XS)
             .pt(space::SM)
@@ -115,7 +112,7 @@ impl Shell {
                     .gap(space::XS)
                     .child(div().flex_1().min_w_0().child(machine))
                     .child(ground)
-                    .child(settings.child(ui::anchor("rail.settings"))),
+                    .child(marked(settings, "rail.settings")),
             )
     }
 
@@ -144,59 +141,25 @@ impl Shell {
     }
 }
 
-/// `control` with a key label of its own over it.
-pub(super) fn hinted(
-    name: &str,
-    control: kit::controls::Button,
-    act: impl Fn(&mut Window, &mut App) + Clone + 'static,
-) -> gpui_kit::Div {
-    let click = act.clone();
-    div()
-        .relative()
-        .flex_none()
-        .child(control.on_click(move |_, w, cx| click(w, cx)))
-        .child(over(name, move |_, w, cx| act(w, cx)))
-}
-
-/// A row on the ground which `act` answers, by a click or its key label.
+/// A row on the ground which `act` answers.
 pub(super) fn action_row(
     id: impl Into<SharedString>,
     name: impl Into<SharedString>,
     icon: Icon,
-    act: impl Fn(&mut Window, &mut App) + Clone + 'static,
-) -> gpui_kit::Div {
-    let (id, name) = (id.into(), name.into());
-    let row = list_row(id, name.clone()).leading(icon).on(On::Ground);
-    pressed(name, row, act)
-}
-
-pub(super) fn pressed(
-    name: impl Into<String>,
-    row: ListRow,
-    act: impl Fn(&mut Window, &mut App) + Clone + 'static,
-) -> gpui_kit::Div {
-    let click = act.clone();
-    div()
-        .relative()
-        .w_full()
-        .child(row.on_click(move |_, w, cx| click(w, cx)))
-        .child(over(name, move |_, w, cx| act(w, cx)))
+    act: impl Fn(&mut Window, &mut App) + 'static,
+) -> ListRow {
+    let row = list_row(id.into(), name).leading(icon).on(On::Ground);
+    row.on_click(move |_, w, cx| act(w, cx))
 }
 
 pub(super) fn menu_button() -> impl IntoElement {
-    hinted(
-        "Show the menu",
-        icon_button("menu.show", Icon::PanelLeft, "Show the menu"),
-        |w, cx| actions::dispatch(w, cx, "panel.sessions"),
-    )
+    icon_button("menu.show", Icon::PanelLeft, "Show the menu")
+        .on_click(|_, w, cx| actions::dispatch(w, cx, "panel.sessions"))
 }
 
 fn hide_button() -> impl IntoElement {
-    hinted(
-        "Hide the menu",
-        icon_button("menu.hide", Icon::PanelLeft, "Hide the menu"),
-        |w, cx| actions::dispatch(w, cx, "panel.sessions"),
-    )
+    icon_button("menu.hide", Icon::PanelLeft, "Hide the menu")
+        .on_click(|_, w, cx| actions::dispatch(w, cx, "panel.sessions"))
 }
 
 fn top(cx: &App) -> impl IntoElement + use<> {
@@ -216,9 +179,10 @@ fn top(cx: &App) -> impl IntoElement + use<> {
         .relative()
         .min_w_0()
         .child(agent("workspaces", name, "").on_click(move |_, w, cx| places(w, cx)))
-        .child(over("Workspaces", move |_, w, cx| places(w, cx)))
         .child(ui::anchor("workspaces"));
-    let new = icon_button("menu.new", Icon::Edit, "New mission").plain();
+    let new = icon_button("menu.new", Icon::Edit, "New mission")
+        .plain()
+        .on_click(|_, w, cx| actions::dispatch(w, cx, "mission.new"));
     row()
         .flex_none()
         .h(height::code_head())
@@ -228,17 +192,20 @@ fn top(cx: &App) -> impl IntoElement + use<> {
         .child(logo)
         .child(workspace)
         .child(div().flex_1())
-        .child(hinted(
-            "Search",
-            icon_button("menu.search", Icon::Search, "Search"),
-            |w, cx| actions::dispatch(w, cx, "search.everywhere"),
-        ))
         .child(
-            hinted("New mission", new, |w, cx| {
-                actions::dispatch(w, cx, "mission.new")
-            })
-            .child(ui::anchor("title.newMission")),
+            icon_button("menu.search", Icon::Search, "Search")
+                .on_click(|_, w, cx| actions::dispatch(w, cx, "search.everywhere")),
         )
+        .child(marked(new, "title.newMission"))
+}
+
+/// `control` with a place for the tour to point at.
+fn marked(control: Button, anchor: &'static str) -> impl IntoElement {
+    div()
+        .relative()
+        .flex_none()
+        .child(control)
+        .child(ui::anchor(anchor))
 }
 
 fn place(page: PageSpec, open: &pages::Page, cx: &App) -> AnyElement {
@@ -256,10 +223,8 @@ fn place(page: PageSpec, open: &pages::Page, cx: &App) -> AnyElement {
         None => row,
     };
     let id = page.id.clone();
-    pressed(page.title.to_string(), row, move |w, cx| {
-        pages::open(&id, w, cx)
-    })
-    .into_any_element()
+    row.on_click(move |_, w, cx| pages::open(&id, w, cx))
+        .into_any_element()
 }
 
 /// An offered release, with the download's percent; a click opens the Updates page.
@@ -282,17 +247,11 @@ fn update(cx: &App) -> Option<impl IntoElement + use<>> {
         update.state,
         UpdateState::Downloading { .. } | UpdateState::Verifying | UpdateState::Installing
     );
-    let name = label.clone();
     Some(
-        div()
-            .id("update.line")
-            .test_support()
-            .relative()
-            .child(
-                button("update", label)
-                    .busy(busy)
-                    .on_click(|_, _, cx| settings::open(cx, "updates")),
-            )
-            .child(over(name, |_, _, cx| settings::open(cx, "updates"))),
+        div().id("update.line").test_support().relative().child(
+            button("update", label)
+                .busy(busy)
+                .on_click(|_, _, cx| settings::open(cx, "updates")),
+        ),
     )
 }

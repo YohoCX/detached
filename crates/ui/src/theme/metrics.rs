@@ -179,14 +179,6 @@ pub mod status {
         super::scale(px(360.))
     }
 
-    pub fn op_max() -> Pixels {
-        super::scale(px(280.))
-    }
-
-    pub fn repo_max() -> Pixels {
-        super::scale(px(120.))
-    }
-
     pub fn unread_min() -> Pixels {
         super::scale(px(18.))
     }

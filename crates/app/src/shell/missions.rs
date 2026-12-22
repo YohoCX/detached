@@ -15,7 +15,7 @@ use kit::controls::{FieldEvent, FieldState, Menu, State, context_menu, field, it
 use kit::patterns::list_row;
 use kit::tokens::{height, space};
 
-use super::{Shell, data, menu as rows};
+use super::{Shell, data};
 use crate::{chat, dock, pages, repos, sessions, util};
 use ui::Signal;
 
@@ -208,7 +208,7 @@ fn mission(
         .collect::<Vec<_>>()
         .join("\n");
     let open = id.to_string();
-    let row = rows::pressed(name.to_string(), row, move |window, cx| {
+    let row = row.on_click(move |_, window, cx| {
         sessions::resume(&open, window, cx);
     });
     let tip = SharedString::from(format!("{name}\n{about}"));
