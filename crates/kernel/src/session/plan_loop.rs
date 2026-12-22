@@ -241,8 +241,6 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
                 _ => return Err("The turn ended before the plan started.".into()),
             }
             cx.update(|cx| allowed(cx, &me, &plan.repo))?;
-            let changed = "The mission scope changed before the loop opened.";
-            super::mission::confirm(&me, act.clone(), mission_revision, changed, cx).await?;
             let (result, saved) = cx.update(|cx| {
                 allowed(cx, &me, &plan.repo)?;
                 let id = backend::random();

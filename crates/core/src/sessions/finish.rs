@@ -24,14 +24,16 @@ pub struct Summary {
 /// The form's start for a session: its mission goal and the checklist items still open.
 pub fn draft(core: &AppState, workspace: &str, session: &str) -> Result<Summary> {
     let owner = (workspace.to_owned(), session.to_owned());
-    let remaining = super::tasks::list(core, workspace, session)?
-        .tasks
-        .iter()
+    let list = super::tasks::list(core, workspace, session)?;
+    let remaining = (list.tasks.iter())
         .filter(|t| !t.done())
         .map(|t| format!("- {}", t.title))
         .collect::<Vec<_>>();
     Ok(Summary {
-        goal: super::mission::get(core, &owner)?.brief.goal,
+        goal: match list.goal.is_empty() {
+            true => super::mission::get(core, &owner)?.brief.goal,
+            false => list.goal,
+        },
         remaining: remaining.join("\n"),
         ..Summary::default()
     })

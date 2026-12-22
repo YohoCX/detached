@@ -2,7 +2,19 @@ use serde_json::{Value, json};
 
 use super::{ACT, READ, Role};
 
-const CONDUCTOR_ACTIONS: &str = " `work` launches a worker in a trusted worktree of this session under the Council \
+const SESSION_ACTIONS: &str = " `answer` allows, once, or refuses what a worker of this chat asks permission for: \
+     in Auto or Full mode the ask arrives in this chat's inbox first. \
+     `resume_loop` retries the paused step of a running plan with the same worker \
+     conversation, or with `commit` accepts a step that is already done; `stop_loop` stops \
+     the plan and frees its checkout. \
+     `finish_session` removes this session's managed worktrees through Detached and \
+     archives the session; never remove managed worktrees with git or shell commands. It \
+     refuses if any worktree has uncommitted, untracked or ignored files unless `force: true` \
+     is passed. The user confirms these unless this chat is in Auto or Full mode; \
+     `finish_session` with `force: true` and resuming after a trust checkpoint always wait \
+     for the user.";
+
+const WORKER_ACTIONS: &str = " `work` launches a worker in a trusted worktree of this session under the Council \
      launch policy (Settings › Agents). Include the brief's `scope` to show Detached's \
      estimate from comparable runs. The action returns the worker's conversation id and \
      any estimate on dispatch. Read its final report through `detached_read`'s `inbox`. \
@@ -10,18 +22,53 @@ const CONDUCTOR_ACTIONS: &str = " `work` launches a worker in a trusted worktree
      it leaves out comes from this chat, and another provider starts on its defaults. \
      `plugins` limits a worker or plan step to the listed plugin ids; omit it to inherit \
      this session's selection. \
-     `answer` allows, once, or refuses what a worker of this chat asks permission for: \
-     in Auto or Full mode the ask arrives in this chat's inbox first. \
      `loop` starts a sequential plan in a stage worktree and returns its plan id. Its \
-     progress and any pause arrive as inbox reports. Use `resume_loop` to retry a paused \
-     step with the same worker conversation, or with `commit` to accept a step that is \
-     already done. `stop_loop` stops a plan of this session and frees its checkout. \
-     `finish_session` removes this session's managed worktrees through Detached and \
-     archives the session; never remove managed worktrees with git or shell commands. It \
-     refuses if any worktree has uncommitted, untracked or ignored files unless `force: true` \
-     is passed. The user confirms `work`, `loop`, `resume_loop`, `stop_loop` and clean \
-     `finish_session` unless this chat is in Auto or Full mode; `finish_session` with \
-     `force: true` and resuming after a trust checkpoint always wait for the user.";
+     progress and any pause arrive as inbox reports. The user confirms `work` and `loop` \
+     unless this chat is in Auto or Full mode.";
+
+const MISSION_ACTIONS: &str = " As the mission conductor, follow detached_read's `{ playbook(name: \"conductor\") }`. \
+     `track` is this mission's list of tasks, and Detached runs it: a task in `next` starts by itself \
+     once what it comes `after` is done and no running task changes the same `paths`, with a worker \
+     in a worktree of its own off the mission's branch. Finished work is joined with the mission's \
+     branch and checked; a failed check or a conflict goes back to the worker, five times at most. \
+     You are woken when a worker asks, when a task is stuck and when nothing is left to start; \
+     finished tasks wait for your next turn. Only you and the owner change the list; no approval \
+     is needed. `track` answers with the list as it stands, and without arguments only reads it. \
+     `name` names this mission once, in place of its first prompt; the \
+     owner's name stays. `finish` proposes ending this session: it opens the owner's Finish \
+     work form filled with `goal`, `result`, `checks` and `remaining` and waits for the owner \
+     in every mode. It answers `finished` once the owner confirms, or says that the owner declined \
+     or cancelled. Without a desktop to show the form it errors at once: report your summary instead.";
+
+fn track(agent: Value) -> Value {
+    let s = |d: &str| json!({"type": "string", "description": d});
+    let ints = |d: &str| json!({"type": "array", "items": {"type": "integer"}, "description": d});
+    let texts = |d: &str| json!({"type": "array", "items": {"type": "string"}, "description": d});
+    let item = json!({
+        "id": {"type": "integer", "description": "A task's id; leave out to add one"},
+        "title": s("What to do, in a line; required for a new task"),
+        "brief": s("What the worker has to know beyond the title: what may change, what was decided, where to look"),
+        "check": s("How the worker proves it is done"),
+        "repo": s("The repository's name or path; needed when the mission has several"),
+        "after": ints("Tasks that have to be done first; -1 is the first item of this call, -2 the second"),
+        "paths": texts("Files and folders it changes, relative to the repository; without them it runs alone in the repository"),
+        "agent": agent,
+        "state": {"type": "string", "enum": ["later", "next", "now", "done", "waiting", "stuck"],
+            "description": "next (the default) starts by itself, now at once, later not until you say, waiting needs the owner's decision"},
+        "why": s("With waiting: the decision the owner has to make, with your recommendation"),
+        "note": s("Words for its worker: an answer, a correction, help for a stuck task, which then goes on"),
+        "before": {"type": "integer", "description": "Move it before that task, 0 for the end"},
+        "by": s("Who does it when it is not Detached's worker, such as you"),
+    });
+    json!({"type": "object", "properties": {
+        "goal": s("What the mission is for; workers read it"),
+        "decided": texts("Decisions made since the last call, one line each; workers read them"),
+        "stopped": s("Where the mission stands and what comes next, for a fresh conversation"),
+        "items": {"type": "array", "items": {"type": "object", "properties": item}},
+        "remove": ints("Ids to drop; a running one is stopped"),
+        "paused": {"type": "boolean", "description": "Nothing new starts while true"},
+    }, "required": []})
+}
 
 pub(super) fn tools(role: Role) -> Value {
     let s = |d: &str| json!({"type": "string", "description": d});
@@ -326,52 +373,13 @@ pub(super) fn tools(role: Role) -> Value {
          except `approve` and `merge` which wait for the user in every mode.",
     );
     if matches!(role, Role::Session | Role::Mission) {
-        actions.extend([
-            "work",
-            "answer",
-            "loop",
-            "resume_loop",
-            "stop_loop",
-            "finish_session",
-        ]);
-        let agent = object(
-            json!({"provider": one_of(&crate::adapters::PROVIDERS.map(|p| p.id)),
-                "model": s("A model id of that provider"),
-                "effort": s("A reasoning effort of that model")}),
-            &[],
-        );
-        let request = s(
-            "Optional mission request ID. Reuse it for retries; use a new ID for a distinct launch within the approved scope.",
-        );
-        let step = object(
-            json!({"item": s("The change to make"), "check": s("The step's acceptance check"),
-                "paths": {"type": "array", "items": {"type": "string"},
-                    "description": "Expected changed paths, relative to the checkout, for doc lookup"}}),
-            &["item", "check"],
-        );
-        let plugins_arg = json!({"type": "array", "items": {"type": "string"},
-            "description": "Plugin ids this worker may use; defaults to this session's selection"});
+        actions.extend(["answer", "resume_loop", "stop_loop", "finish_session"]);
         args.extend([
-            object(
-                json!({"repo": s("The session worktree's absolute path; this session's when left out"),
-                    "brief": s("Goal, allowed changes, expected result and check"),
-                    "agent": agent, "scope": scope, "requestId": request, "plugins": plugins_arg}),
-                &["brief"],
-            ),
             object(
                 json!({"ask": s("The ask's id, from the worker's message"),
                     "allow": {"type": "boolean"},
                     "reason": s("Why not, and what to do instead; the worker reads it")}),
                 &["ask", "allow"],
-            ),
-            object(
-                json!({"repo": s("The stage worktree's absolute path"), "branch": s("Its stage branch"),
-                    "steps": {"type": "array", "items": step, "minItems": 1},
-                    "requestId": request,
-                    "budget": {"type": "integer", "minimum": 1,
-                        "description": "Reported input plus output tokens after which the plan pauses for approval"},
-                    "agent": agent, "plugins": plugins_arg}),
-                &["repo", "branch", "steps"],
             ),
             object(
                 json!({"plan": s("The loop id"), "hint": s("Optional guidance for retrying the paused step; the summary when `commit` is given"),
@@ -385,57 +393,61 @@ pub(super) fn tools(role: Role) -> Value {
                 &[],
             ),
         ]);
-        act_description.push_str(CONDUCTOR_ACTIONS);
+        act_description.push_str(SESSION_ACTIONS);
     }
-    if role == Role::Mission {
-        actions.extend(["track", "name", "mission", "finish"]);
+    let agent = object(
+        json!({"provider": one_of(&crate::adapters::PROVIDERS.map(|p| p.id)),
+            "model": s("A model id of that provider"),
+            "effort": s("A reasoning effort of that model")}),
+        &[],
+    );
+    if role == Role::Session {
+        let request = s("Reuse it to retry a launch; a new one starts the same work again");
+        let step = object(
+            json!({"item": s("The change to make"), "check": s("The step's acceptance check"),
+                "paths": {"type": "array", "items": {"type": "string"},
+                    "description": "Expected changed paths, relative to the checkout, for doc lookup"}}),
+            &["item", "check"],
+        );
+        let plugins_arg = json!({"type": "array", "items": {"type": "string"},
+            "description": "Plugin ids this worker may use; defaults to this session's selection"});
+        actions.extend(["work", "loop"]);
         args.extend([
             object(
-                json!({"items": {"type": "array", "items": object(
-                    json!({"id": {"type": "integer", "description": "A task's id; leave out to add one"},
-                        "title": s("Required for a new task"), "done": {"type": "boolean"},
-                        "by": s("Who does it: a worker id or loop:<plan id>")}), &[])},
-                    "remove": {"type": "array", "items": {"type": "integer"}, "description": "Ids to remove"}}),
-                &[],
+                json!({"repo": s("The session worktree's absolute path; this session's when left out"),
+                    "brief": s("Goal, allowed changes, expected result and check"),
+                    "agent": agent, "scope": scope, "requestId": request, "plugins": plugins_arg}),
+                &["brief"],
             ),
+            object(
+                json!({"repo": s("The stage worktree's absolute path"), "branch": s("Its stage branch"),
+                    "steps": {"type": "array", "items": step, "minItems": 1},
+                    "requestId": request,
+                    "budget": {"type": "integer", "minimum": 1,
+                        "description": "Reported input plus output tokens after which the plan pauses for approval"},
+                    "agent": agent, "plugins": plugins_arg}),
+                &["repo", "branch", "steps"],
+            ),
+        ]);
+        act_description.push_str(WORKER_ACTIONS);
+    } else if role == Role::Mission {
+        actions.extend(["track", "name", "finish"]);
+        args.extend([
+            track(agent),
             object(json!({"name": s("A few words, like a task title")}), &["name"]),
-            object(json!({
-                "brief": object(json!({
-                    "goal": s("What the owner wants"),
-                    "limits": s("What may change and what is excluded"),
-                    "acceptance": s("What counts as done"),
-                    "verification": s("How to check it"),
-                    "playbook": s("work, brainstorm, plan-review, loop, or <plugin-id>:<name>"),
-                    "decisions": {"type": "array", "items": {"type": "string"}},
-                    "workers": {"type": "array", "items": {"type": "object"}, "description": "The exact work arguments for each assignment"},
-                    "loops": {"type": "array", "items": {"type": "object"}, "description": "The exact loop arguments for each plan"}
-                }), &[]),
-                "requestApproval": {"type": "boolean", "description": "Ask the owner to agree to the current brief"}
-            }), &["brief"]),
             object(
                 json!({"goal": s("What the session set out to do"), "result": s("What was actually done"),
                     "checks": s("The checks run and their outcomes"), "remaining": s("Work left undone")}),
                 &[],
             ),
         ]);
-        act_description.push_str(
-            " As the mission conductor, follow detached_read's `{ playbook(name: \"conductor\") }` \
-             and use the scope the owner agreed to. Auto or Full skips eligible action confirmations. \
-             The owner approves the mission scope once, in every mode: record the brief and the exact `work` and `loop` arguments with `mission` and request the approval. After it, launch what it covers at once instead of proposing it and waiting; a launch that differs from it is refused. Repeating the same launch returns its original id. Use a new `requestId` only for a distinct intended launch within that scope. `track` keeps this \
-             session's task checklist: add items, tick them done, name who does one (`by`: a \
-             worker id or `loop:<plan id>`), remove; returns the list. Keep it current as work \
-             moves. `name` names this mission once, in place of its first prompt; the \
-             owner's name stays. `finish` proposes ending this session: it opens the owner's Finish \
-             work form filled with `goal`, `result`, `checks` and `remaining` and waits for the owner \
-             in every mode. It answers `finished` once the owner confirms, or says that the owner declined or cancelled. Without a desktop to show the form it errors at once: report your summary instead.",
-        );
+        act_description.push_str(MISSION_ACTIONS);
         read_description.push_str(
             " As the mission conductor, follow \
              `{ playbook(name: \"conductor\") }`; recipes are in `{ playbook(name: \"cookbook\") }`. Answer a question directly when it only needs a reply. \
-             Ask the owner only for goals, limits, acceptance or verification that the repos, tracker and docs do not answer. \
-             Auto or Full skips eligible action confirmations. The owner approves the mission \
-             scope once, in every mode; then act until the acceptance is met. Read the chosen playbook, for example `{ playbook(name: \"work\") }`. Pass `repo` with \
-             a session checkout's path for its override, or omit it for the built-in.",
+             Ask the owner only for what the repos, tracker and docs do not answer. \
+             Auto or Full skips eligible action confirmations. Pass `repo` with \
+             a session checkout's path for its override of a playbook, or omit it for the built-in.",
         );
     }
     let act = object(

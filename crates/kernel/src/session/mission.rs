@@ -1,9 +1,8 @@
 use detached_core::backend::{self, Answer, Reply, Tool};
-use detached_core::host::{Act, WorkAct};
+use detached_core::host::Act;
 use detached_core::sessions::mission::{self, Proposal};
-use detached_core::state::AppState;
 use futures::channel::oneshot;
-use gpui::{App, AsyncApp, Entity, Task};
+use gpui::{App, Entity, Task};
 use serde_json::{Value, json};
 
 use super::Session;
@@ -112,119 +111,6 @@ fn mission_owner(run: &Session) -> Option<(String, String)> {
         .cloned()
 }
 
-fn default_repo(run: &Session, act: &Act, cx: &App) -> Option<String> {
-    if !matches!(act, Act::Work(_)) {
-        return None;
-    }
-    run.who
-        .resolve_repo(run.workspace(), Some(&run.repos(cx)), None, cx)
-        .ok()
-        .map(|r| r.path)
-}
-
-/// An approved brief authorizes its recorded worker and plan requests, plus follow-up workers
-/// within an already-launched worker's repo, scope, agent and plugins.
-pub(super) fn authorize(run: &Session, act: Act, cx: &App) -> Task<Result<Option<u64>, String>> {
-    let Some(owner) = mission_owner(run) else {
-        return Task::ready(Ok(None));
-    };
-    let default_repo = default_repo(run, &act, cx);
-    let core = crate::core(cx).clone();
-    blocking::run(cx, move || {
-        authorize_blocking(&core, &owner, default_repo.as_deref(), &act).map(Some)
-    })
-}
-
-pub(super) async fn confirm(
-    me: &Entity<Session>,
-    act: Act,
-    expected: Option<u64>,
-    changed: &str,
-    cx: &mut AsyncApp,
-) -> Result<(), String> {
-    let current = cx.update(|cx| authorize(me.read(cx), act, cx)).await?;
-    if current != expected {
-        return Err(changed.into());
-    }
-    Ok(())
-}
-
-fn authorize_blocking(
-    core: &AppState,
-    owner: &(String, String),
-    default_repo: Option<&str>,
-    act: &Act,
-) -> Result<u64, String> {
-    let current = mission::get(core, owner).map_err(|e| e.to_string())?;
-    current.readiness().map_err(|e| e.to_string())?;
-    if !current.approved() {
-        return Err(current.next_step());
-    }
-    let allowed = match act {
-        Act::Work(work) => authorize_work(core, owner, default_repo, &current, work)?,
-        Act::Loop(plan) => current.brief.loops.iter().any(|approved| {
-            approved.repo == plan.repo
-                && approved.branch == plan.branch
-                && approved.steps == plan.steps
-                && approved.budget == plan.budget
-                && approved.agent == plan.agent
-                && approved.plugins == plan.plugins
-        }),
-        _ => false,
-    };
-    if !allowed {
-        return Err("This assignment differs from the owner's approved scope. Record the proposed assignment and obtain approval before launching.".into());
-    }
-    Ok(current.revision)
-}
-
-fn authorize_work<'a>(
-    core: &AppState,
-    owner: &(String, String),
-    default_repo: Option<&'a str>,
-    current: &'a mission::Mission,
-    work: &'a WorkAct,
-) -> Result<bool, String> {
-    let repo_of = |w: &'a WorkAct| w.repo.as_deref().or(default_repo);
-    let same_bounds = |approved: &'a WorkAct| {
-        repo_of(approved) == work.repo.as_deref()
-            && approved.scope == work.scope
-            && approved.agent == work.agent
-            && approved.plugins == work.plugins
-    };
-    if current
-        .brief
-        .workers
-        .iter()
-        .any(|approved| same_bounds(approved) && approved.brief == work.brief)
-    {
-        return Ok(true);
-    }
-    let candidates: Vec<_> = current
-        .brief
-        .workers
-        .iter()
-        .filter(|approved| same_bounds(approved))
-        .collect();
-    if candidates.is_empty() {
-        return Ok(false);
-    }
-    let launched = mission::launched(core, owner, current.revision).map_err(|e| e.to_string())?;
-    Ok(candidates.iter().any(|approved| {
-        let approved_repo = repo_of(approved);
-        launched.iter().any(|act| match act {
-            Act::Work(prior) => {
-                prior.repo.as_deref() == approved_repo
-                    && prior.brief == approved.brief
-                    && prior.scope == approved.scope
-                    && prior.agent == approved.agent
-                    && prior.plugins == approved.plugins
-            }
-            _ => false,
-        })
-    }))
-}
-
 pub(super) enum Launch {
     Started(Value),
     Start {
@@ -233,6 +119,7 @@ pub(super) enum Launch {
     },
 }
 
+/// Repeating a launch returns its first result.
 pub(super) fn reserve(run: &Session, action: Act, cx: &App) -> Task<Result<Launch, String>> {
     let Some(owner) = mission_owner(run) else {
         return Task::ready(Ok(Launch::Start {
@@ -240,10 +127,11 @@ pub(super) fn reserve(run: &Session, action: Act, cx: &App) -> Task<Result<Launc
             receipt: None,
         }));
     };
-    let default_repo = default_repo(run, &action, cx);
     let core = crate::core(cx).clone();
     blocking::run(cx, move || {
-        let revision = authorize_blocking(&core, &owner, default_repo.as_deref(), &action)?;
+        let revision = mission::get(&core, &owner)
+            .map_err(|e| e.to_string())?
+            .revision;
         match mission::reserve_launch(&core, &owner, revision, &action) {
             Ok(mission::Launch::Started(result)) => Ok(Launch::Started(result)),
             Ok(mission::Launch::Reserved(receipt)) => Ok(Launch::Start {

@@ -325,9 +325,6 @@ pub(super) fn start(
                 policy(&me, cx)?;
                 check_plan(cx, &repo)
             })?;
-            let changed = "The mission scope changed before the worker opened.";
-            super::mission::confirm(&me, Act::Work(act.clone()), mission_revision, changed, cx)
-                .await?;
             let mut worker = cx.update(|cx| {
                 policy(&me, cx)?;
                 check_plan(cx, &repo)?;
@@ -363,17 +360,10 @@ pub(super) fn start(
                 Ok::<_, String>((inbox::dispatch(cx, id.clone(), dispatch.clone()), dispatch))
             })?;
             joined.await.map_err(|e| e.to_string())?;
-            let changed = "The mission scope changed before the worker started.";
-            let confirmed =
-                super::mission::confirm(&me, Act::Work(act.clone()), mission_revision, changed, cx)
-                    .await;
             cx.update(|cx| {
-                let ready = policy(&me, cx).and_then(|_| {
-                    confirmed?;
-                    match worker.session.read(cx).state {
-                        State::Idle => Ok(()),
-                        _ => Err("The worker closed before it received its brief.".into()),
-                    }
+                let ready = policy(&me, cx).and_then(|_| match worker.session.read(cx).state {
+                    State::Idle => Ok(()),
+                    _ => Err("The worker closed before it received its brief.".into()),
                 });
             if let Err(e) = ready {
                 inbox::forget(cx, id).detach();
