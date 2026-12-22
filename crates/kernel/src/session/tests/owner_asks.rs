@@ -1,0 +1,268 @@
+//! What waits for the owner in every mode, and the routine that does not ask.
+
+use detached_core::asks::{self, Danger, Record, Row, Rule};
+use detached_core::processes::{self, Agents, Definition};
+
+use super::resilience::{conductor, work};
+use super::*;
+use crate::waiting::Waiting;
+
+fn git(dir: &str, args: &[&str]) {
+    let done = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{args:?}: {done:?}");
+}
+
+/// A server for `repo` with its main branch, and `repo` on `feat` pushed there.
+fn served(f: &Fixture) {
+    let server = f.dir.path().join("server.git");
+    let server = server.to_str().unwrap();
+    git(&f.repo, &["init", "-q", "--bare", server]);
+    git(&f.repo, &["branch", "-M", "main"]);
+    git(&f.repo, &["remote", "add", "origin", server]);
+    git(&f.repo, &["push", "-q", "origin", "main"]);
+    git(&f.repo, &["remote", "set-head", "origin", "main"]);
+    git(&f.repo, &["switch", "-qc", "feat"]);
+    git(&f.repo, &["push", "-qu", "origin", "feat"]);
+}
+
+/// Someone else's commit on `branch` of the server, which `dir` does not have.
+fn theirs(dir: &str, branch: &str) {
+    let author = "--author=Other <other@example.com>";
+    git(
+        dir,
+        &["commit", "-q", "--allow-empty", author, "-m", "theirs"],
+    );
+    git(dir, &["push", "-q", "origin", branch]);
+    git(dir, &["reset", "-q", "--hard", "HEAD~1"]);
+}
+
+fn chat(f: &Fixture, mode: Mode, cx: &mut TestAppContext) -> Entity<Session> {
+    let mut spec = f.spec(Kind::Chat);
+    spec.mode = mode.as_str().into();
+    open_spec(spec, None, cx)
+}
+
+fn waits(s: &Entity<Session>, prompt: &str, cx: &mut TestAppContext) -> (String, Danger) {
+    s.update(cx, |s, cx| s.prompt(prompt.into(), cx));
+    wait_until(cx, |cx| {
+        !s.read(cx).replies.is_empty() || s.read(cx).state == State::Idle
+    });
+    s.read_with(cx, |s, _| {
+        let Some(Item::Ask {
+            id,
+            answer: Answer::Waiting,
+            danger: Some(danger),
+            ..
+        }) = s.items.last()
+        else {
+            panic!("{prompt} did not ask: {:?}", s.items.last());
+        };
+        (id.clone(), danger.clone())
+    })
+}
+
+fn answer(s: &Entity<Session>, id: &str, answer: Answer, cx: &mut TestAppContext) -> String {
+    let from = s.read_with(cx, |s, _| s.items.len());
+    s.update(cx, |s, cx| s.answer(id, answer, cx)).unwrap();
+    wait_until(cx, |cx| s.read(cx).state == State::Idle);
+    said(s, from, cx)
+}
+
+#[gpui::test]
+fn routine_work_never_asks(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    served(&f);
+    for mode in [Mode::Auto, Mode::Full] {
+        let s = chat(&f, mode, cx);
+        for command in [
+            "git add -A && git commit -m 'Fix it'",
+            "git push",
+            "git push --force-with-lease",
+            "gh pr create --fill",
+            "cargo test",
+            "npm install",
+            "rm -rf target",
+        ] {
+            let said = turn(&s, &format!("bash {command}"), cx);
+            assert_eq!(said.trim(), format!("ran {command}"));
+        }
+        assert!(s.read_with(cx, |s, _| {
+            !s.items.iter().any(|i| matches!(i, Item::Ask { .. }))
+        }));
+    }
+}
+
+#[gpui::test]
+fn a_command_on_the_list_waits_for_the_owner_in_every_mode(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    served(&f);
+    theirs(&f.repo, "feat");
+    for mode in [Mode::Auto, Mode::Full, Mode::Ask] {
+        let s = chat(&f, mode, cx);
+        for (command, row) in [
+            ("git push origin feat:main", Row::Main),
+            ("git push --force", Row::Lost),
+            ("dropdb shop", Row::Lost),
+            ("docker stop db", Row::Foreign),
+            ("gh pr review 1 --approve", Row::Name),
+        ] {
+            let (id, danger) = waits(&s, &format!("bash {command}"), cx);
+            assert_eq!((danger.row, &*danger.what), (row, command), "{mode:?}");
+            assert!(!danger.why.is_empty());
+            assert!(cx.read(|cx| Waiting::get(cx).ask(&id).is_some()));
+            let said = answer(&s, &id, Answer::Rejected, cx);
+            assert!(!said.contains("ran "), "{said}");
+        }
+    }
+}
+
+#[gpui::test]
+fn always_names_the_act_and_a_row_can_be_done_without_asking(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    served(&f);
+    let s = chat(&f, Mode::Auto, cx);
+    let push = "bash git push origin feat:main";
+    let (id, danger) = waits(&s, push, cx);
+    let text = danger.always.unwrap().text();
+    assert!(text.starts_with("push to main in "), "{text}");
+    answer(&s, &id, Answer::Always, cx);
+    wait_until(cx, |cx| {
+        let rules = asks::Rules::read(crate::settings::Settings::get(cx));
+        rules.always.len() == 1
+    });
+    assert!(turn(&s, push, cx).contains("ran git push"));
+
+    let stop = "bash docker stop db";
+    let (id, _) = waits(&s, stop, cx);
+    answer(&s, &id, Answer::Once, cx);
+    asks::set_row(&f.core, Row::Foreign, Rule::Do).unwrap();
+    assert!(turn(&s, stop, cx).contains("ran docker stop db"));
+    assert!(asks::set_row(&f.core, Row::Access, Rule::Do).is_err());
+}
+
+#[gpui::test]
+fn an_act_that_always_asks_refuses_always(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    detached_core::secrets::save(&f.core, "qa", &[("KEY".into(), "fixture".into())]).unwrap();
+    let s = chat(&f, Mode::Full, cx);
+    let act = json!({"action": "define", "args":
+        {"repo": f.repo, "name": "dev", "command": "true", "profile": "qa"}});
+    let (id, danger) = waits(&s, &act_prompt(&act), cx);
+    assert_eq!((danger.row, danger.always), (Row::Access, None));
+    let refused = s.update(cx, |s, cx| s.answer(&id, Answer::Always, cx));
+    assert!(refused.is_err());
+    assert!(answer(&s, &id, Answer::Once, cx).contains("Saved"));
+
+    let act = json!({"action": "define", "args":
+        {"repo": f.repo, "name": "ship", "command": "make deploy"}});
+    let (id, danger) = waits(&s, &act_prompt(&act), cx);
+    assert_eq!((danger.row, &*danger.what), (Row::Main, "make deploy"));
+    assert!(answer(&s, &id, Answer::Rejected, cx).contains("Declined"));
+}
+
+#[gpui::test]
+fn a_worker_s_force_push_waits_for_the_owner_and_not_for_its_lead(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (lead, checkout) = conductor(&f, cx);
+    served(&f);
+    git(&checkout, &["push", "-qu", "origin", "worker-tree"]);
+    theirs(&checkout, "worker-tree");
+    let act = work(&checkout, "fake: bash git push --force");
+    approve_chat_assignments(&lead, std::slice::from_ref(&act), cx);
+    let result = turn_json(&lead, &act_prompt(&act), cx);
+    let id = result["worker"].as_str().unwrap().to_owned();
+    let find = |cx: &App| {
+        all(cx).find(|s| {
+            let s = s.read(cx);
+            s.id.as_deref() == Some(&*id) && !s.replies.is_empty()
+        })
+    };
+    wait_until(cx, |cx| find(cx).is_some());
+    let worker = cx.read(find).unwrap();
+    let ask = worker.read_with(cx, |s, _| s.replies.keys().next().unwrap().clone());
+    assert!(cx.read(|cx| Waiting::get(cx).ask(&ask).is_some()));
+    let told = |cx: &App| {
+        let id = lead.read(cx).id.clone().unwrap();
+        inbox::Messages::get(cx)
+            .inbox(&id)
+            .iter()
+            .any(|m| m.text.contains("waits for permission"))
+    };
+    assert!(!cx.read(told));
+    let answered = json!({"action": "answer", "args": {"ask": ask, "allow": true}});
+    let refused = turn(&lead, &act_prompt(&answered), cx);
+    assert!(refused.contains("waits for that answer"), "{refused}");
+    assert!(worker.read_with(cx, |s, _| s.replies.contains_key(&ask)));
+    assert!(answer(&worker, &ask, Answer::Rejected, cx).contains("refused"));
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn stopping_a_process_asks_unless_the_chat_started_it(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    for name in ["ours", "mine"] {
+        let def = Definition {
+            name: name.into(),
+            command: "sleep 60".into(),
+            agents: Agents::Start,
+            ..Default::default()
+        };
+        processes::save(&f.core, Path::new(&f.repo), &def).unwrap();
+    }
+    let s = chat(&f, Mode::Full, cx);
+    let act = |op: &str, name: &str| {
+        act_prompt(&json!({"action": "proc", "args": {"op": op, "repo": f.repo, "name": name}}))
+    };
+    let started = cx.update(|cx| crate::proc::start(cx, &f.repo, "ours", false));
+    cx.foreground_executor().block_test(started).unwrap();
+    let runs = |name: &str, cx: &App| {
+        crate::proc::running_local(cx)
+            .iter()
+            .any(|r| r.name == name)
+    };
+    wait_until(cx, |cx| runs("ours", cx));
+    let (id, danger) = waits(&s, &act("stop", "ours"), cx);
+    assert_eq!(danger.row, Row::Foreign);
+    assert!(answer(&s, &id, Answer::Rejected, cx).contains("Declined"));
+    assert!(cx.read(|cx| runs("ours", cx)));
+
+    turn(&s, &act("start", "mine"), cx);
+    wait_until(cx, |cx| runs("mine", cx));
+    wait_until(cx, |cx| {
+        let guard = s.read(cx).spec.guard.clone().unwrap();
+        let pid = crate::proc::running_local(cx)
+            .into_iter()
+            .find(|r| r.name == "mine")
+            .unwrap()
+            .pid;
+        guard.owns(pid)
+    });
+    turn(&s, &act("stop", "mine"), cx);
+    wait_until(cx, |cx| !runs("mine", cx));
+    let stopped = cx.update(|cx| {
+        let who = s.read(cx).who.clone();
+        let stop = json!({"op": "stop", "repo": f.repo, "name": "ours"});
+        crate::proc::act(cx, &who, &serde_json::from_value(stop).unwrap())
+    });
+    cx.foreground_executor().block_test(stopped).unwrap();
+}
+
+#[gpui::test]
+fn a_mission_drops_what_it_made_without_asking(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (lead, _) = conductor(&f, cx);
+    let (ws, id) = lead.read_with(cx, |s, _| s.who.workset.clone().unwrap());
+    let drop = "bash dropdb shop";
+    let (ask, _) = waits(&lead, drop, cx);
+    answer(&lead, &ask, Answer::Rejected, cx);
+    turn(&lead, "bash createdb shop", cx);
+    let made = Record::of(&f.core, &ws, &id).unwrap();
+    wait_until(cx, |_| made.has(asks::Kind::Database, "shop"));
+    assert!(turn(&lead, drop, cx).contains("ran dropdb shop"));
+}

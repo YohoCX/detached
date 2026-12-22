@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::Duration;
 
+use detached_core::asks::{Danger, Row};
 use detached_core::backend;
 use detached_core::error::Error;
 use detached_core::host::{self as tools, Act, Call};
@@ -15,7 +16,7 @@ use detached_core::state::{AppState, Cancel};
 use futures::channel::mpsc;
 use gpui::{App, Task, WeakEntity};
 
-use super::{Job, Session, State, mission, plan, plan_loop, retitle, work, worker_asks};
+use super::{Job, Session, State, guard, mission, plan, plan_loop, retitle, work, worker_asks};
 use crate::activity::{Level, Notice, ToastSignal};
 use crate::blocking;
 use crate::calls::ScopeId;
@@ -241,6 +242,7 @@ impl SessionPlugins {
             input: Some(arguments.clone()),
             ..Default::default()
         };
+        let act = format!("use {tool} of {plugin_name}");
         let (said, answer) = std::sync::mpsc::channel();
         let me = self.me.clone();
         let job: Job = Box::new(move |cx| {
@@ -254,7 +256,8 @@ impl SessionPlugins {
                     return;
                 }
                 if always_confirm {
-                    s.ask_user(card, None, reply, cx);
+                    let why = "The plugin wants a yes each time";
+                    s.ask_owner(card, Danger::new(Row::Plugins, &act, why), reply, cx);
                 } else {
                     s.ask_action(card, None, reply, cx);
                 }
@@ -364,33 +367,20 @@ pub(super) fn host_tools(
                 cx.spawn(async move |_| _ = said.send(read.await.map_err(|e| e.to_string())))
                     .detach();
             }),
-            Call::Act(Act::Proc(mut p)) => {
+            Call::Act(Act::Proc(p)) => {
                 who.may(&Act::Proc(p.clone()))?;
                 Box::new(move |cx| {
                     let Some(session) = me.upgrade() else {
                         _ = said.send(Err("The session is gone.".into()));
                         return;
                     };
-                    let (scope, defaults, active) = {
-                        let s = session.read(cx);
-                        (s.workspace.clone(), s.repos(cx), s.step_active())
-                    };
-                    if role == tools::Role::Step && !active {
+                    if role == tools::Role::Step && !session.read(cx).step_active() {
                         _ = said.send(Err("The plan step is no longer running.".into()));
                         return;
                     }
-                    let done = crate::proc::act_in(cx, &scope, &who, Some(&defaults), &mut p);
-                    crate::spawn(cx, async move |cx| {
-                        let done = done.await;
-                        if done.is_ok() {
-                            me.update(cx, |s, cx| s.acted(Act::Proc(p), cx)).ok();
-                        }
-                        _ = said.send(
-                            done.map(serde_json::Value::String)
-                                .map_err(|e| e.to_string()),
-                        );
-                    })
-                    .detach();
+                    let done = guard::process_act(cx, session, who, p);
+                    cx.spawn(async move |_| _ = said.send(done.await.map(Into::into)))
+                        .detach();
                 })
             }
             Call::Act(Act::Define(d)) => {

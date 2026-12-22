@@ -35,6 +35,7 @@ mod begin;
 mod claude;
 mod host_actions;
 mod own_turn;
+mod owner_asks;
 #[cfg(unix)]
 mod plans;
 pub(crate) mod real;

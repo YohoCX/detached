@@ -244,7 +244,7 @@ impl Mission {
         if self.approved() {
             "The brief is approved: launch its assignments now and go on until the acceptance is met.".into()
         } else {
-            "Request the owner's approval of this brief once with `mission`, then launch it.".into()
+            "In Auto or Full launch its assignments now. In the other modes request the owner's approval of this brief once with `mission` first.".into()
         }
     }
 }

@@ -17,19 +17,9 @@ const INPUT_MAX: usize = 4000;
 
 impl Session {
     /// Shows the waiting ask `id`: a worker's to its conductor in Auto or Full, any other to the owner.
-    pub(super) fn raise_ask(
-        &mut self,
-        id: &str,
-        tool: &Tool,
-        question: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(me) = self
-            .id
-            .clone()
-            .filter(|_| self.worker.is_some() && !question)
-        else {
-            return self.index_ask(id, tool, question, cx);
+    pub(super) fn raise_ask(&mut self, id: &str, tool: &Tool, cx: &mut Context<Self>) {
+        let Some(me) = self.id.clone().filter(|_| self.worker.is_some()) else {
+            return self.index_ask(id, tool, false, cx);
         };
         let (id, tool) = (id.to_string(), tool.clone());
         self.task(cx, async move |this, cx| {

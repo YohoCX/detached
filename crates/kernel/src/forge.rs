@@ -5,6 +5,7 @@ mod resources;
 
 use std::path::Path;
 
+use detached_core::asks::Danger;
 use detached_core::backend::{Answer as ReplyAnswer, Reply, Tool};
 use detached_core::forge as core_forge;
 use detached_core::host::{Act, ForgeAct, ForgeOp};
@@ -79,6 +80,7 @@ enum Prepared {
     RetryJob {
         project: Project,
         job: u64,
+        danger: Option<Danger>,
         card: Tool,
     },
     CancelPipeline {
@@ -88,11 +90,13 @@ enum Prepared {
     },
     RunPipeline {
         input: RunPipeline,
+        danger: Option<Danger>,
         card: Tool,
     },
     Approve {
         mr: u64,
         head_sha: String,
+        danger: Danger,
         card: Tool,
     },
     Merge {
@@ -100,6 +104,7 @@ enum Prepared {
         method: MergeMethod,
         delete_source_branch: bool,
         head_sha: String,
+        danger: Danger,
         card: Tool,
     },
 }
@@ -120,8 +125,16 @@ impl Prepared {
         }
     }
 
-    fn always_confirm(&self) -> bool {
-        matches!(self, Prepared::Approve { .. } | Prepared::Merge { .. })
+    fn danger(&self) -> Option<Danger> {
+        match self {
+            Prepared::Approve { danger, .. } | Prepared::Merge { danger, .. } => {
+                Some(danger.clone())
+            }
+            Prepared::RetryJob { danger, .. } | Prepared::RunPipeline { danger, .. } => {
+                danger.clone()
+            }
+            _ => None,
+        }
     }
 
     fn invalidation(&self, repo: String) -> Option<On> {
@@ -305,7 +318,7 @@ pub(crate) fn act(
         async move |cx| {
             let prep = prepared.await?;
             let card = prep.card();
-            let always_confirm = prep.always_confirm();
+            let danger = prep.danger();
             let on = prep.invalidation(repo_path.clone());
             let (said, answer) = oneshot::channel();
             let reply = Reply::new(move |a| _ = said.send(a));
@@ -314,10 +327,9 @@ pub(crate) fn act(
                     if !s.same_turn(Some(at)) {
                         return;
                     }
-                    if always_confirm {
-                        s.ask_user(card, None, reply, cx);
-                    } else {
-                        s.ask_action(card, None, reply, cx);
+                    match danger {
+                        Some(danger) => s.ask_owner(card, danger, reply, cx),
+                        None => s.ask_action(card, None, reply, cx),
                     }
                 });
             });

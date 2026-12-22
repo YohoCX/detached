@@ -1323,6 +1323,7 @@ fn edit_ask_renders_unified_diff_and_tool_row_splits_output_from_open_across_rep
                 always: None,
                 questions: vec![],
                 answer: Answer::Waiting,
+                danger: None,
             });
             s.items.push(Item::Ask {
                 id: "ask-patch".into(),
@@ -1336,6 +1337,7 @@ fn edit_ask_renders_unified_diff_and_tool_row_splits_output_from_open_across_rep
                 always: None,
                 questions: vec![],
                 answer: Answer::Waiting,
+                danger: None,
             });
             cx.notify();
         });
@@ -1818,6 +1820,7 @@ fn asks_say_their_place_and_a_mission_s_terms_open_from_its_card(cx: &mut TestAp
                 always: None,
                 questions: vec![],
                 answer: Answer::Waiting,
+                danger: None,
             });
             cx.notify();
         });
@@ -1955,6 +1958,7 @@ fn asks_come_one_at_a_time_and_a_no_can_say_what_to_do_instead(cx: &mut TestAppC
                 always: None,
                 questions: vec![],
                 answer: Answer::Waiting,
+                danger: None,
             });
             cx.notify();
         });

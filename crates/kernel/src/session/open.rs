@@ -20,6 +20,7 @@ use gpui::{App, AppContext, Context, Entity};
 
 use super::access::{Access, OpenOpts, Started, Worker, access, start};
 use super::events::{events, record, wake};
+use super::guard::{guard, guarded};
 use super::tools::{SessionPlugins, host_tools};
 use super::{
     CONTINUE_ASSEMBLY, End, Item, Seat, Session, Sessions, State, backend_name_for,
@@ -325,6 +326,7 @@ impl Session {
                     warm: Default::default(),
                 }) as Arc<dyn tools::PluginHost>
             });
+            spec.guard = guard(&spec, &who, cx);
             spec.tools = Some(host_tools(who.clone(), cx.weak_entity(), tx, core, plugins));
             let backend = configured_name(spec.provider, cx);
             let mut s = Self::new(spec, past, who, seat, scope, backend);
@@ -597,7 +599,7 @@ impl Session {
                 name,
                 spec.clone(),
                 past.as_deref(),
-                events,
+                guarded(&spec, events),
                 accept,
                 (room, workspace, plugin_skills),
             );
@@ -643,6 +645,9 @@ impl Session {
         };
         self.set_backend(s.backend_name);
         self.open = Some(s.session);
+        if let (Some(guard), Some(agent)) = (&self.spec.guard, self.process_tree()) {
+            guard.runs_as(agent);
+        }
         self.spec.trusted = s.access.trusted;
         self.spec.extra_dirs.clone_from(&s.access.dirs);
         if let Some(repos) = &s.access.repos {

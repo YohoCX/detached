@@ -22,6 +22,7 @@ pub(crate) fn ask_item<'a>(
             answer: Answer::Waiting,
             always,
             questions,
+            ..
         } if id == ask_id => Some((tool, always.as_deref(), questions.as_slice())),
         _ => None,
     })

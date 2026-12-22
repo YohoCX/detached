@@ -151,6 +151,11 @@ fn headless_chats_mirror_two_worksets_and_keep_their_session_chain(cx: &mut Test
             cx,
         )
     });
+    second
+        .update(&mut host, |c, cx| {
+            c.set(Setting::Mode(Mode::Ask.as_str().into()), cx)
+        })
+        .unwrap();
     let command = format!("echo first line\necho {}", "full input ".repeat(30));
     let input = json!({"command": command, "description": "All of the input"});
     assert!(second.update(&mut host, |c, cx| c.send(format!("ask Bash {input}"), cx)));
@@ -295,6 +300,14 @@ fn remote_chat_commands_race_by_ask_id_and_reject_an_old_restore(cx: &mut TestAp
             )
         }))
         .unwrap();
+    host.update(|cx| {
+        let scope = crate::calls::ScopeId::local(ws.clone());
+        let chat = chat::by_id(&scope, &opened.id, cx).unwrap();
+        chat.update(cx, |c, cx| {
+            c.set(Setting::Mode(Mode::Ask.as_str().into()), cx)
+        })
+    })
+    .unwrap();
     let prompt = Prompt {
         text: r#"parts;ask Bash {"command":"echo ready"};write remote.txt made;say finished"#
             .into(),
@@ -798,6 +811,10 @@ fn assembly_does_not_continue_after_an_independent_trust_change(cx: &mut TestApp
     use detached_core::host::{AssembleAct, AssembleRepo};
 
     let (f, ws, set, cwd, chat) = assembly_chat(cx);
+    chat.update(cx, |c, cx| {
+        c.set(Setting::Mode(Mode::Ask.as_str().into()), cx)
+    })
+    .unwrap();
     chat.update(cx, |c, cx| assert!(c.send("ask", cx)));
     let first = chat.read_with(cx, |c, _| c.current().unwrap().clone());
     wait_until(cx, |cx| {
@@ -887,12 +904,19 @@ fn a_worker_takes_the_conductor_s_mode_and_the_asked_provider_model_and_effort(
     });
 }
 
+fn step_by_step(chat: &Entity<Session>, cx: &mut TestAppContext) {
+    chat.update(cx, |s, _| s.set(Setting::Mode(Mode::Ask.as_str().into())))
+        .unwrap();
+    wait_until(cx, |cx| chat.read(cx).option("mode") == Some("ask"));
+}
+
 #[gpui::test]
 fn a_mission_s_scope_is_agreed_once_the_owner_approves_it(cx: &mut TestAppContext) {
     use detached_core::sessions::mission::{self, Proposal};
 
     let f = boot_fake(cx, Fake::Claude);
     let (chat, checkout) = resilience::conductor(&f, cx);
+    step_by_step(&chat, cx);
     let owner = chat.read_with(cx, |s, _| s.who.workset.clone().unwrap());
     let work = resilience::work(&checkout, "fake: say Approved worker.");
     let loop_act = json!({"action": "loop", "args": {
@@ -1168,7 +1192,7 @@ fn auto_mode_starts_a_worker_from_any_session_chat_and_ask_mode_waits(cx: &mut T
 }
 
 #[gpui::test]
-fn define_goes_by_the_mode_only_for_a_new_plain_process(cx: &mut TestAppContext) {
+fn define_goes_by_the_mode_and_a_profile_waits_for_the_owner(cx: &mut TestAppContext) {
     define_in_mode(Mode::Auto, cx);
 }
 
@@ -1178,7 +1202,7 @@ fn define_waits_for_the_owner_in_ask_and_shared_check_needs_acceptance(cx: &mut 
 }
 
 #[gpui::test]
-fn define_in_full_still_waits_for_check_profiles_and_replacements(cx: &mut TestAppContext) {
+fn define_in_full_still_waits_for_profiles(cx: &mut TestAppContext) {
     define_in_mode(Mode::Full, cx);
 }
 
@@ -1300,15 +1324,16 @@ fn define_in_mode(mode: Mode, cx: &mut TestAppContext) {
         (plain.agents, plain.ready.as_deref(), plain.command.as_str()),
         (Agents::Start, Some("up"), command)
     );
-    assert!(
-        decide(
-            name,
-            json!({"command": "replacement"}),
-            Answer::Rejected,
-            cx
-        )
-        .contains("Declined")
-    );
+    let replaced = json!({"command": "replacement"});
+    if mode == Mode::Ask {
+        assert!(decide(name, replaced, Answer::Rejected, cx).contains("Declined"));
+    } else {
+        assert!(turn(&chat, &define(name, replaced), cx).contains("Saved"));
+        assert_eq!(
+            processes::get(&f.core, repo, name).unwrap().command,
+            "replacement"
+        );
+    }
     assert!(decide("env", json!({"profile": "qa"}), Answer::Rejected, cx).contains("Declined"));
     assert_eq!(bytes("env"), [None, None]);
     for (name, agents) in [("db", Agents::Off), ("logs", Agents::Read)] {
@@ -1346,8 +1371,12 @@ fn define_in_mode(mode: Mode, cx: &mut TestAppContext) {
             .unwrap();
     }
     assert_eq!(bytes(gate::NAME), [None, None]);
-    assert!(decide(gate::NAME, json!({}), Answer::Rejected, cx).contains("Declined"));
-    let saved = decide(gate::NAME, json!({}), Answer::Once, cx);
+    let saved = if mode == Mode::Ask {
+        assert!(decide(gate::NAME, json!({}), Answer::Rejected, cx).contains("Declined"));
+        decide(gate::NAME, json!({}), Answer::Once, cx)
+    } else {
+        turn(&chat, &define(gate::NAME, json!({})), cx)
+    };
     let item = processes::entry(&f.core, repo, gate::NAME)
         .unwrap()
         .unwrap();
@@ -1374,24 +1403,12 @@ fn define_in_mode(mode: Mode, cx: &mut TestAppContext) {
         processes::get(&f.core, repo, gate::NAME).unwrap().command,
         command
     );
-    assert!(
-        decide(
-            gate::NAME,
-            json!({"command": "replacement"}),
-            Answer::Rejected,
-            cx
-        )
-        .contains("Declined")
-    );
-    assert!(
-        decide(
-            gate::NAME,
-            json!({"command": "replacement"}),
-            Answer::Once,
-            cx
-        )
-        .contains("Saved")
-    );
+    let replaced = json!({"command": "replacement"});
+    if mode == Mode::Ask {
+        assert!(decide(gate::NAME, replaced, Answer::Once, cx).contains("Saved"));
+    } else {
+        assert!(turn(&chat, &define(gate::NAME, replaced), cx).contains("Saved"));
+    }
     assert_ne!(bytes(gate::NAME), written);
     let edited = processes::get(&f.core, repo, gate::NAME).unwrap();
     assert_eq!(
@@ -1733,6 +1750,11 @@ fn a_mirrored_turn_carries_its_start_time(cx: &mut TestAppContext) {
     wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
     let scope = cx.read(|cx| remote.read(cx).scope().id().clone());
 
+    local
+        .update(&mut host, |c, cx| {
+            c.set(Setting::Mode(Mode::Ask.as_str().into()), cx)
+        })
+        .unwrap();
     let input = json!({"command": "echo hi"});
     assert!(local.update(&mut host, |c, cx| c.send(format!("ask Bash {input}"), cx)));
     wait_until(&mut host, |cx| {

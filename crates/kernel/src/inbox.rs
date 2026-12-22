@@ -1197,14 +1197,14 @@ pub(crate) fn watch_in(
                 _ if run.read(cx).ready => Some(format!("{said} is ready.")),
                 proc::State::Exited(code) => {
                     let code = code.map_or("a signal".into(), |c| format!("code {c}"));
-                    Some(format!("{said} exited with {code} before it was ready."))
+                    Some(format!("{said} exited with {code}."))
                 }
                 proc::State::Failed(e) => Some(format!("{said} did not start: {e}")),
                 _ => None,
             },
         );
         return Ok(format!(
-            "Watching {name} in {repo}: one message once it is ready."
+            "Watching {name} in {repo}: one message once it is ready or ends."
         ));
     }
     let given = (w.pipeline.as_ref())
