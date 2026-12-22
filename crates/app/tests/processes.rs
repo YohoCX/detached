@@ -526,7 +526,7 @@ fn the_env_profiles_page_keeps_values_in_the_store_and_names_in_settings(cx: &mu
     type_in(cx, "env.var.1.name", "PORT");
     type_in(cx, "env.var.1.value", "3000");
     cx.click("env.save");
-    wait_label(cx, "env.profile.dev", "dev · API_TOKEN, PORT");
+    wait_label(cx, "env.vars.dev", "API_TOKEN, PORT");
     wait_until(cx, |cx| cx.find("env.save").is_none());
     cx.click("env.edit.dev");
     type_in(cx, "env.var.1.value", "4000");

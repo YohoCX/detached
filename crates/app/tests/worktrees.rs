@@ -74,9 +74,9 @@ fn the_worktrees_page_creates_a_worktree_with_its_recipe_and_removes_it(cx: &mut
             .is_some_and(|button| button.label() == Some("Retry"))
     });
     assert!(
-        cx.find("worktrees.tree.0")
+        cx.find("worktrees.error")
             .unwrap()
-            .description()
+            .label()
             .unwrap()
             .contains("is locked")
     );
@@ -88,9 +88,9 @@ fn the_worktrees_page_creates_a_worktree_with_its_recipe_and_removes_it(cx: &mut
     cx.click("worktrees.remove.0");
     wait_until(cx, |cx| cx.find("worktrees.force.0").is_some());
     assert!(
-        cx.find("worktrees.tree.0")
+        cx.find("worktrees.error")
             .unwrap()
-            .description()
+            .label()
             .unwrap()
             .contains("has changes")
     );
@@ -306,8 +306,8 @@ fn worktree_confirm_row_and_long_branch_stay_within_page_at_130_percent(cx: &mut
     let cancel_b = cx.find("worktrees.cancel.0").unwrap().bounds();
     let confirm_b = cx.find("worktrees.confirm.0").unwrap().bounds();
     assert!(
-        cancel_b.top() >= path_b.bottom() - gpui_kit::px(1.),
-        "confirm sub-row sits below worktree row: {cancel_b:?} vs {path_b:?}"
+        cancel_b.left() >= path_b.right() - gpui_kit::px(1.),
+        "confirm sits beside the worktree: {cancel_b:?} vs {path_b:?}"
     );
     assert!(
         confirm_b.right() <= page.right() + gpui_kit::px(1.),

@@ -231,7 +231,7 @@ fn sharing_an_item_moves_it_in_the_host_checkout(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn sharing_trust_and_untrusted_item_subrows_hold_layout_at_130_percent(cx: &mut TestAppContext) {
+fn a_long_remote_and_an_untrusted_item_hold_layout_at_130_percent(cx: &mut TestAppContext) {
     let long = "very-long-untrusted-shared-role-name-for-layout-stability-check.md";
     let long_remote =
         "very-long-upstream-git-remote-name-that-must-be-capped-in-sharing-settings-layout";
@@ -257,23 +257,16 @@ fn sharing_trust_and_untrusted_item_subrows_hold_layout_at_130_percent(cx: &mut 
     cx.update(|_, cx| settings::open(cx, "sharing"));
 
     let accept_id = format!("sharing.roles.{long}.Shared.accept");
-    wait_until(cx, |cx| {
-        cx.find("sharing.marks.repo").is_some() && cx.find(accept_id.clone()).is_some()
-    });
+    wait_until(cx, |cx| cx.find(accept_id.clone()).is_some());
 
-    reveal_setting(cx, "sharing.marks.repo");
-    cx.click("sharing.marks.repo");
+    reveal_setting(cx, "project.overview.trust");
+    cx.click("project.overview.trust");
     wait_until(cx, |cx| {
-        cx.find("sharing.marks.forks").is_some() && cx.find("sharing.marks.repo.remote").is_some()
+        cx.find("project.overview.forks").is_some()
+            && cx.find("sharing.marks.repo.remote").is_some()
     });
-    cx.click("sharing.marks.repo.remote");
-    let chosen = (0usize..4)
-        .find(|&n| {
-            cx.find(("menu.item", n))
-                .is_some_and(|e| e.label() == Some(long_remote))
-        })
-        .unwrap();
-    cx.click(("menu.item", chosen));
+    reveal_setting(cx, "sharing.marks.repo.remote");
+    choose(cx, "sharing.marks.repo.remote", long_remote);
     wait_until(cx, |cx| {
         cx.settings(|s| {
             s.block::<Council>(marks::BLOCK).is_some_and(|c| {
@@ -284,24 +277,14 @@ fn sharing_trust_and_untrusted_item_subrows_hold_layout_at_130_percent(cx: &mut 
     settle(cx);
 
     let page = cx.find("settings.sharing").unwrap().bounds();
-    let trust_b = cx.find("sharing.marks.repo").unwrap().bounds();
     let remote_b = cx.find("sharing.marks.repo.remote").unwrap().bounds();
-    let forks_b = cx.find("sharing.marks.forks").unwrap().bounds();
     assert!(
         remote_b.right() <= page.right() + gpui_kit::px(1.),
-        "Own remote trigger stays capped inside page: {remote_b:?} vs {page:?}"
+        "The remote's choice stays inside page: {remote_b:?} vs {page:?}"
     );
     assert!(
         remote_b.size.width <= gpui_kit::px(360.),
-        "Own remote trigger caps width: {remote_b:?}"
-    );
-    assert!(
-        forks_b.top() >= trust_b.bottom() - gpui_kit::px(1.),
-        "Include forks sits on a sub-row below Trust: {forks_b:?} vs {trust_b:?}"
-    );
-    assert!(
-        forks_b.right() <= page.right() + gpui_kit::px(1.),
-        "Include forks stays inside page: {forks_b:?} vs {page:?}"
+        "The remote's choice caps width: {remote_b:?}"
     );
 
     let accept_b = cx.find(accept_id).unwrap().bounds();

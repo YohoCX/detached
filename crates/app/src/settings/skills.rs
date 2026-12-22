@@ -1,21 +1,20 @@
 //! The Skills page: the folder list and every skill in it, with its source and what overrides it.
 
-use detached_core::skills::{Skills, Source};
+use detached_core::skills::{Folder, Skill, Skills, Source};
+use detached_core::store::Scope as StoreScope;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder, px,
+    AnyView, App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, prelude::FluentBuilder,
 };
-use kernel::calls::{Machine, Scope};
+use kernel::calls::Scope;
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
-
-use ui::key_hints::HintClick;
-use ui::page::{
-    Tone, button, card, item, item_actions, labeled, layout, muted, refresh, state, tag,
-};
-use ui::{self, theme};
+use kit::Tone;
+use kit::basis::{column, small};
+use kit::controls::{button, toggle};
+use kit::patterns::{Setting, said, setting, settings};
+use kit::tokens::space;
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
     let scope = Workspace::get(cx).scope().clone();
@@ -25,7 +24,6 @@ pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
             repo: None,
             data: None,
             busy: false,
-            show_inactive: false,
             error: None,
             _workspace: super::observe_repo(cx, |this: &mut Page, cx| this.follow(cx)),
         };
@@ -40,7 +38,6 @@ struct Page {
     repo: Option<String>,
     data: Option<Interest<Skills>>,
     busy: bool,
-    show_inactive: bool,
     error: Option<String>,
     _workspace: Subscription,
 }
@@ -93,286 +90,123 @@ impl Page {
     }
 }
 
-/// The short name of a skill's source, for its chip.
-fn source(s: Source) -> &'static str {
-    match s {
-        Source::Project => "repo",
-        s => s.title(),
+/// Its place among the elements: a plugin's skill is found by the plugin too.
+fn place(source: Source, plugin: Option<&str>) -> String {
+    match plugin {
+        Some(id) => format!("Plugin.{id}"),
+        None => format!("{source:?}"),
+    }
+}
+
+/// Where a skill comes from, and why agents do not get it.
+fn state(s: &Skill) -> (String, Tone) {
+    let from = (s.plugin.as_ref()).map_or(s.source.title(), |p| p.name.as_str());
+    let (why, tone) = match (&s.error, s.disabled, s.overridden, s.trusted, s.source) {
+        (Some(e), ..) => (format!("agents do not get it: {e}"), Tone::Bad),
+        (_, true, ..) => ("off".into(), Tone::Dim),
+        (_, _, Some(by), ..) => (format!("the one of {} is used", by.title()), Tone::Dim),
+        (_, _, _, false, Source::Project) => ("the repository is not trusted".into(), Tone::Waits),
+        (_, _, _, false, _) => ("waits for your yes".into(), Tone::Waits),
+        _ => return (from.to_owned(), Tone::Dim),
+    };
+    (format!("{from}, {why}"), tone)
+}
+
+impl Page {
+    fn skill(&self, s: &Skill, cx: &Context<Self>) -> Setting {
+        let of = place(s.source, s.plugin.as_ref().map(|p| p.id.as_str()));
+        let id = |what: &str| SharedString::from(format!("skills.{what}{of}.{}", s.name));
+        let (line, tone) = state(s);
+        let known = s.error.is_none() && s.trusted;
+        let switch = (known && (s.overridden.is_none() || s.disabled)).then(|| {
+            let key = s.key();
+            toggle(id("toggle."), format!("Agents get {}", s.name))
+                .on(!s.disabled)
+                .disabled(self.busy)
+                .on_change(cx.processor(move |this, on, _, cx| {
+                    this.toggle_skill(key.clone(), on, cx);
+                }))
+        });
+        let kept = match s.source {
+            Source::Local => Some(StoreScope::Local),
+            Source::Shared => Some(StoreScope::Shared),
+            _ => None,
+        };
+        let waits = !s.trusted && s.error.is_none() && s.overridden.is_none();
+        let review = kept.filter(|_| waits).map(|kept| {
+            let name = s.name.clone();
+            button(id("review."), "Look")
+                .on_click(move |_, _, cx| super::open_shared_skill(name.clone(), kept, cx))
+        });
+        let about = s.description.clone().filter(|d| !d.is_empty());
+        setting(id(""), s.name.clone())
+            .says(id("state."), line)
+            .tone(tone)
+            .when_some(review, Setting::control)
+            .when_some(switch, Setting::control)
+            .when_some(about, |row, about| row.under(small(about).faint()))
+    }
+
+    fn folder(&self, f: &Folder, cx: &Context<Self>) -> Setting {
+        let of = place(f.source, f.plugin.as_ref().map(|p| p.id.as_str()));
+        let title = (f.plugin.as_ref()).map_or(f.source.title(), |p| p.name.as_str());
+        let id = SharedString::from(format!("skills.folder.{of}"));
+        let switch = (f.source == Source::Agents).then(|| {
+            toggle("skills.agents", "Read ~/.agents/skills")
+                .on(f.on)
+                .disabled(self.busy)
+                .on_change(cx.processor(|this, on, _, cx| this.read_agents(on, cx)))
+        });
+        setting(id.clone(), title.to_owned())
+            .says(format!("{id}.path"), f.path.display().to_string())
+            .when_some(switch, Setting::control)
     }
 }
 
 impl Render for Page {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let refresh = refresh("skills.refresh", !self.busy, cx, |this, cx| {
-            if let Some(data) = &this.data {
-                data.refresh(cx);
-            }
-        });
-        let about = "What the agents can load in this repository, and where it comes from.";
-        let title = match &self.repo {
-            Some(r) => format!(
-                "Skills · {}",
-                Workspace::get(cx).name_of_in(self.scope.id(), r)
-            ),
-            None => "Skills".into(),
-        };
-        let mut page = layout("settings.skills", &title, about, Some(refresh), cx);
-        if let Machine::Host(host) = &self.scope.id().machine {
-            page = page.child(tag("settings.skills.host", host.clone(), cx));
-        }
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = column()
+            .id("settings.skills")
+            .test_support()
+            .aria_label("Skills")
+            .w_full()
+            .gap(space::MD);
         let Some(data) = &self.data else {
             return page;
         };
         let resource = data.read(cx);
-        if let Some(error) = &resource.error {
-            page = page.child(labeled("skills.error", error.clone()).text_color(theme(cx).error));
-            return page.child(button(
-                "skills.retry",
-                "Retry",
-                !self.busy,
-                cx,
-                |this, _, cx| {
+        let read = |id: &'static str, label: &'static str| {
+            button(id, label)
+                .quiet()
+                .disabled(self.busy)
+                .on_click(cx.listener(|this, _, _, cx| {
                     if let Some(data) = &this.data {
                         data.refresh(cx);
                     }
-                },
-            ));
+                }))
+        };
+        if let Some(e) = &resource.error {
+            let line = said("skills.error", e.clone(), Tone::Bad);
+            return page.child(line).child(read("skills.retry", "Try again"));
         }
         let Some(value) = &resource.value else {
-            return page.child(muted("Loading…", cx).id("skills.loading").test_support());
+            return page.child(said("skills.loading", "Loading", Tone::Dim));
         };
-        let value = value.clone();
-        let skills = value
-            .all
-            .iter()
-            .map(|s| {
-                let state = match (&s.error, s.disabled, s.overridden, s.trusted, s.source) {
-                    (Some(e), ..) => Some(("not passed", format!("not passed: {e}"), Tone::Bad)),
-                    (_, true, ..) => Some(("off", "turned off".into(), Tone::Muted)),
-                    (_, _, Some(by), ..) => {
-                        let why = format!("overridden by {}", by.title());
-                        Some(("overridden", why, Tone::Muted))
-                    }
-                    (_, _, _, false, Source::Project) => Some((
-                        "not trusted",
-                        "the repo's agent settings are not trusted".into(),
-                        Tone::Warn,
-                    )),
-                    (_, _, _, false, _) => Some((
-                        "needs acceptance",
-                        "needs acceptance on the Sharing page".into(),
-                        Tone::Warn,
-                    )),
-                    _ => None,
-                };
-                let why = state
-                    .as_ref()
-                    .map_or(String::new(), |(_, why, _)| format!(" · {why}"));
-                let source_title = s
-                    .plugin
-                    .as_ref()
-                    .map_or(s.source.title(), |p| p.name.as_str());
-                let chip = s
-                    .plugin
-                    .as_ref()
-                    .map_or(source(s.source), |p| p.name.as_str());
-                let aria = format!("{} · {source_title}{why}", s.name);
-                let description = s.description.clone().unwrap_or_default();
-                let tip: SharedString = match &state {
-                    Some((_, why, _)) => {
-                        format!("{description}\n\n{why}").trim().to_string().into()
-                    }
-                    None => description.clone().into(),
-                };
-                let name = div()
-                    .flex()
-                    .min_w_0()
-                    .items_center()
-                    .gap(ui::space::SM)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(s.name.clone()),
-                    )
-                    .child(tag("source", chip.to_string(), cx));
-                let row_id = match &s.plugin {
-                    Some(p) => format!("skills.Plugin.{}.{}", p.id, s.name),
-                    None => format!("skills.{:?}.{}", s.source, s.name),
-                };
-                let mut row = item(name, None, cx)
-                    .id(SharedString::from(row_id))
-                    .test_support()
-                    .aria_label(aria)
-                    .when(!tip.is_empty(), |r| r.tooltip(ui::tooltip::for_text(tip)))
-                    .children(state.map(|(word, _, tone)| ui::page::state(word, tone, cx)));
-                if s.error.is_none() && s.trusted && (s.overridden.is_none() || s.disabled) {
-                    let toggle_id = match &s.plugin {
-                        Some(p) => format!("skills.toggle.Plugin.{}.{}", p.id, s.name),
-                        None => format!("skills.toggle.{:?}.{}", s.source, s.name),
-                    };
-                    let key = s.key();
-                    let next = s.disabled;
-                    let switch = ui::page::toggle_when(
-                        toggle_id,
-                        !s.disabled,
-                        !self.busy,
-                        format!("Enable {} skill", s.name),
-                        window,
-                        cx,
-                        move |this, _, cx| this.toggle_skill(key.clone(), next, cx),
-                    );
-                    row = row.child(switch);
-                }
-                let review = (!s.trusted && s.error.is_none() && s.overridden.is_none())
-                    .then(|| {
-                        let scope = match s.source {
-                            Source::Local => detached_core::store::Scope::Local,
-                            Source::Shared => detached_core::store::Scope::Shared,
-                            _ => return None,
-                        };
-                        let name = s.name.clone();
-                        Some(button(
-                            format!("skills.review.{:?}.{name}", s.source),
-                            "Review in Sharing",
-                            true,
-                            cx,
-                            move |_, _, cx| super::open_shared_skill(name.clone(), scope, cx),
-                        ))
-                    })
-                    .flatten();
-                match review {
-                    Some(action) => item_actions(row, [action]).into_any_element(),
-                    None => row.into_any_element(),
-                }
-            })
-            .collect::<Vec<_>>();
-        let none = value.all.is_empty().then(|| {
-            item(
-                labeled("skills.empty", "No skills found.")
-                    .role(gpui_kit::Role::Status)
-                    .text_color(theme(cx).muted),
-                None,
-                cx,
+        let none = (value.all.is_empty()).then(|| said("skills.empty", "No skills yet", Tone::Dim));
+        let fault = (self.error.clone()).map(|e| said("skills.sources.error", e, Tone::Bad));
+        let skills: Vec<_> = value.all.iter().map(|s| self.skill(s, cx)).collect();
+        let folders: Vec<_> = (value.folders.iter())
+            .filter(|f| (f.on && f.present) || f.source == Source::Agents)
+            .map(|f| self.folder(f, cx))
+            .collect();
+        page.child(settings().children(none).children(skills))
+            .children(fault)
+            .child(
+                settings()
+                    .title("Read from")
+                    .about("The first one wins a name")
+                    .action(read("skills.refresh", "Read again"))
+                    .children(folders),
             )
-        });
-        page = page.child(card(
-            Some("Skills"),
-            None,
-            skills
-                .into_iter()
-                .chain(none.map(IntoElement::into_any_element)),
-            cx,
-        ));
-        let mut active_sources = vec![];
-        let mut inactive_sources = vec![];
-        for f in &value.folders {
-            let word = match (f.on, f.present) {
-                (false, _) => Some("off"),
-                (true, false) => Some("missing"),
-                (true, true) => None,
-            };
-            let id = match &f.plugin {
-                Some(p) => format!("skills.folder.Plugin.{}", p.id),
-                None => format!("skills.folder.{:?}", f.source),
-            };
-            let title = f
-                .plugin
-                .as_ref()
-                .map_or(f.source.title(), |p| p.name.as_str());
-            let path = f.path.display().to_string();
-            let label = div()
-                .flex()
-                .items_center()
-                .min_w_0()
-                .gap(ui::space::MD)
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(136.))
-                        .truncate()
-                        .child(title.to_string()),
-                )
-                .child(ui::page::path(
-                    SharedString::from(format!("{id}.path")),
-                    path.clone(),
-                    cx,
-                ));
-            let mut row = item(label, None, cx)
-                .id(SharedString::from(id.clone()))
-                .test_support()
-                .aria_label(format!(
-                    "{title}: {path}{}",
-                    match word {
-                        Some("off") => " · not read",
-                        Some(_) => " · not present",
-                        None => "",
-                    }
-                ))
-                .children(word.map(|w| state(w, Tone::Muted, cx)));
-            if f.source == Source::Agents {
-                let on = f.on;
-                let switch = ui::page::toggle_when(
-                    "skills.agents",
-                    on,
-                    !self.busy,
-                    "Read ~/.agents/skills",
-                    window,
-                    cx,
-                    move |this, _, cx| this.read_agents(!on, cx),
-                );
-                row = row.child(switch);
-            }
-            if word.is_none() || f.source == Source::Agents {
-                active_sources.push(row.into_any_element());
-            } else {
-                inactive_sources.push(row.into_any_element());
-            }
-        }
-        if !inactive_sources.is_empty() {
-            let count = inactive_sources.len();
-            let label = format!(
-                "{count} unavailable {}",
-                if count == 1 { "source" } else { "sources" }
-            );
-            active_sources.push(
-                ui::pressable("skills.folders.inactive")
-                    .test_support()
-                    .role(Role::Button)
-                    .aria_expanded(self.show_inactive)
-                    .aria_label(label.clone())
-                    .flex()
-                    .items_center()
-                    .gap(ui::space::SM)
-                    .min_h(ui::theme::settings::ROW_MIN_H)
-                    .px(ui::space::LG)
-                    .py(ui::space::SM)
-                    .text_size(ui::text::small())
-                    .text_color(theme(cx).muted)
-                    .on_hint_click(cx.listener(|this, _, _, cx| {
-                        this.show_inactive = !this.show_inactive;
-                        cx.notify();
-                    }))
-                    .child(ui::tree::chevron(self.show_inactive))
-                    .child(label)
-                    .into_any_element(),
-            );
-            if self.show_inactive {
-                active_sources.extend(inactive_sources);
-            }
-        }
-        let about = "Where skills are read from, the first one winning a name.";
-        let failed = self
-            .error
-            .clone()
-            .map(|e| ui::page::error("skills.sources.error", e, cx));
-        page.child(card(
-            Some("Sources"),
-            Some(about.into()),
-            active_sources.into_iter().chain(failed),
-            cx,
-        ))
     }
 }

@@ -39,28 +39,20 @@ fn the_skills_page_lists_each_skill_with_its_source_and_stops_reading_agents(
     cx.workspace(|w, cx| w.set_current(Some(main.clone()), cx));
     cx.update(|_, cx| settings::open(cx, "skills"));
     wait_until(cx, |cx| cx.find("skills.Agents.lint").is_some());
-    assert_eq!(label(cx, "skills.Local.lint"), "lint · local");
+    assert_eq!(label(cx, "skills.state.Local.lint"), "local");
     assert_eq!(
-        label(cx, "skills.Shared.team"),
-        "team · shared · needs acceptance on the Sharing page"
+        label(cx, "skills.state.Shared.team"),
+        "shared, waits for your yes"
     );
     assert_eq!(
-        label(cx, "skills.Agents.lint"),
-        "lint · ~/.agents · overridden by local"
+        label(cx, "skills.state.Agents.lint"),
+        "~/.agents, the one of local is used"
     );
     let agents = cx.sb.path("home/.agents/skills").display().to_string();
-    assert_eq!(
-        label(cx, "skills.folder.Agents"),
-        format!("~/.agents: {agents}")
-    );
     assert_eq!(label(cx, "skills.folder.Agents.path"), agents);
     assert_eq!(cx.find("skills.agents").unwrap().checked(), Some(true));
     cx.click("skills.agents");
     wait_until(cx, |cx| cx.find("skills.Agents.lint").is_none());
-    assert_eq!(
-        label(cx, "skills.folder.Agents"),
-        format!("~/.agents: {agents} · not read")
-    );
     assert_eq!(cx.find("skills.agents").unwrap().checked(), Some(false));
     let config = cx.update(|_, cx| kernel::core(cx).get_settings().block::<Config>(BLOCK));
     assert_eq!(
@@ -158,8 +150,8 @@ fn retry_recovers_a_shared_skill_and_returns_to_an_empty_list(cx: &mut TestAppCo
     wait_until_or(app, |cx| cx.find("skills.Shared.team").is_some(), state);
     assert!(app.find("skills.error").is_none());
     assert_eq!(
-        label(app, "skills.Shared.team"),
-        "team · shared · needs acceptance on the Sharing page"
+        label(app, "skills.state.Shared.team"),
+        "shared, waits for your yes"
     );
     reveal_setting(app, "skills.review.Shared.team");
     app.click("skills.review.Shared.team");
@@ -181,7 +173,7 @@ fn retry_recovers_a_shared_skill_and_returns_to_an_empty_list(cx: &mut TestAppCo
     .unwrap();
     app.click("skills.refresh");
     wait_until_or(app, |cx| cx.find("skills.empty").is_some(), state);
-    assert_eq!(label(app, "skills.empty"), "No skills found.");
+    assert_eq!(label(app, "skills.empty"), "No skills yet");
     for stale in ["skills.error", "skills.loading", "skills.Shared.team"] {
         assert!(app.find(stale).is_none());
     }
@@ -210,8 +202,8 @@ fn skills_untrusted_review_subrow_and_long_name_hold_layout_at_130_percent(
     let row_b = cx.find(row_id).unwrap().bounds();
     let review_b = cx.find(review_id).unwrap().bounds();
     assert!(
-        review_b.top() >= row_b.bottom() - gpui_kit::px(1.),
-        "Review in Sharing sits on a sub-row below skill row: {review_b:?} vs {row_b:?}"
+        review_b.bottom() <= row_b.bottom() + gpui_kit::px(1.),
+        "The way to Sharing sits in its skill's row: {review_b:?} vs {row_b:?}"
     );
     assert!(
         row_b.right() <= page.right() + gpui_kit::px(1.),
@@ -219,7 +211,7 @@ fn skills_untrusted_review_subrow_and_long_name_hold_layout_at_130_percent(
     );
     assert!(
         review_b.right() <= page.right() + gpui_kit::px(1.),
-        "Review in Sharing stays inside page: {review_b:?} vs {page:?}"
+        "The way to Sharing stays inside page: {review_b:?} vs {page:?}"
     );
 }
 
