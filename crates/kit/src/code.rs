@@ -93,9 +93,9 @@ impl RenderOnce for Code {
         let style = InputEditorStyle {
             highlight_styles: Arc::new(highlight::Colors::of(c)),
             editor_active_line: self.editable.then_some(c.raised),
-            editor_gutter_background: Some(c.sheet),
+            editor_gutter_background: Some(c.well()),
             fold_icon_renderer: self.fold_mark,
-            ..look(c, c.sheet)
+            ..look(c, c.well())
         };
         let editor = Editor::new(&self.state);
         let typed = self.state.clone();
@@ -114,7 +114,7 @@ impl RenderOnce for Code {
             .id(("code", id))
             .test_support()
             .size_full()
-            .bg(c.sheet)
+            .bg(c.well())
             .text_color(c.ink)
             .font_family(theme(cx).mono.clone())
             .text_size(tokens::text::code())

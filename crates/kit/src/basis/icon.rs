@@ -56,6 +56,11 @@ pub enum Icon {
     Book,
     Conductor,
     Case,
+    Machine,
+    Spark,
+    Send,
+    Today,
+    History,
 }
 
 macro_rules! svg16 {
@@ -141,6 +146,17 @@ impl Icon {
             Icon::Case => svg16!(
                 "M1.5 12.5 5 3.5l3.5 9M2.7 9.5h4.6M14 7.5v5M14 10a1.9 2.4 0 1 0-3.8 0 1.9 2.4 0 1 0 3.8 0"
             ),
+            Icon::Machine => svg16!("M2.2 3h11.6v7.6H2.2zM8 10.6v2.6M5.4 13.3h5.2"),
+            Icon::Spark => {
+                svg16!("M8 1.8v12.4M1.8 8h12.4M3.6 3.6l8.8 8.8M12.4 3.6l-8.8 8.8")
+            }
+            Icon::Send => svg16!("M8 13V3.2M3.8 7.4 8 3.2l4.2 4.2"),
+            Icon::Today => {
+                svg16!("M2.5 9 4.2 3.5h7.6L13.5 9v3.5h-11zM2.5 9h3l1 1.8h3l1-1.8h3")
+            }
+            Icon::History => {
+                svg16!("M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11M8 5v3.2l2.2 1.3")
+            }
             Icon::Conductor => {
                 svg16!("M8 2 9.7 6.3 14 8 9.7 9.7 8 14 6.3 9.7 2 8 6.3 6.3z")
             }
@@ -178,16 +194,27 @@ impl IntoElement for Icon {
 
 const SPINNER: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" fill="none" stroke="#000" stroke-width="1.5"><path d="M8 8A4.25 4.25 0 1 1 8 2"/></svg>"##;
 
+const ORBIT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" fill="none" stroke="#000" stroke-width="1.6" stroke-linecap="round"><path d="M18 1a17 17 0 0 1 17 17"/></svg>"##;
+
 /// The 10px ring of a running op, turning once every 0.8 s.
 pub fn spinner(color: Hsla) -> impl IntoElement {
+    turning(SPINNER, tokens::SPINNER, color, 800)
+}
+
+/// An arc that goes around a button while its work runs.
+pub(crate) fn orbit(size: Pixels, color: Hsla) -> impl IntoElement {
+    turning(ORBIT, size, color, 1400)
+}
+
+fn turning(drawn: &'static str, size: Pixels, color: Hsla, ms: u64) -> impl IntoElement {
     svg()
-        .data(SPINNER.as_bytes())
-        .size(tokens::SPINNER)
+        .data(drawn.as_bytes())
+        .size(size)
         .flex_none()
         .text_color(color)
         .with_animation(
             "spinner",
-            Animation::new(Duration::from_millis(800)).repeat(),
+            Animation::new(Duration::from_millis(ms)).repeat(),
             |s, t| s.with_transformation(Transformation::rotate(percentage(t))),
         )
 }

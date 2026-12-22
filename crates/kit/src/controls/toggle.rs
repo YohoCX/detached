@@ -7,7 +7,7 @@ use gpui_kit::{
 };
 
 use super::{ring, tip};
-use crate::basis::edged;
+use crate::basis::{glossy, lifted, sunk};
 use crate::theme::colors;
 use crate::tokens::{KNOB, RING, SWITCH, radius};
 
@@ -61,10 +61,9 @@ impl Toggle {
 impl RenderOnce for Toggle {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = colors(cx);
-        let (track, knob) = if self.on {
-            (c.main, c.on_main)
-        } else {
-            (c.fill, c.dim)
+        let knob = match self.on || !c.dark() {
+            true => gpui_kit::white(),
+            false => c.dim,
         };
         let (width, height) = SWITCH;
         Switch::new(self.id)
@@ -77,16 +76,23 @@ impl RenderOnce for Toggle {
             .when(!self.disabled, |s| s.cursor_pointer())
             .focus_visible(|s| ring(s, c))
             .child(
-                edged(SwitchTrack::new("track"), c)
+                SwitchTrack::new("track")
+                    .map(|t| match self.on {
+                        true => glossy(t, c),
+                        false => sunk(t, c).bg(c.ground),
+                    })
                     .flex()
                     .items_center()
                     .w(width)
                     .h(height)
                     .px(RING)
-                    .rounded(radius::MD)
-                    .bg(track)
+                    .rounded_full()
                     .when(self.on, |t| t.justify_end())
-                    .child(SwitchThumb::new(self.on).size(KNOB).rounded_full().bg(knob)),
+                    .child(
+                        lifted(SwitchThumb::new(self.on), knob, 1., c)
+                            .size(KNOB)
+                            .rounded_full(),
+                    ),
             )
             .when_some(self.tip, |s, t| s.tooltip(tip(t)))
             .when_some(self.on_change, |s, f| {

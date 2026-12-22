@@ -37,8 +37,8 @@ make structure # the baseline ratchet, structure checks and crate layer tests al
 make check-linux-docker # Linux merge gate and smoke in Docker, with logs in target/linux-qa
 make linux-stand # report the active Linux graphics and input setup
 make app      # the client at release speed, on the real config directory (the owner's only)
-make kit      # the gallery: every component of crates/kit in every state and theme; SHOTS=<dir> draws
-              # them there instead
+make kit      # the gallery: a whole mission, and every component of crates/kit in every state and theme;
+              # SHOTS=<dir> draws the mission there instead, with FROM=<section> the components
 make ui-test  # the UI tests only; t=repos runs tests/repos.rs alone
 make agent-test  # your `claude` on a fake Messages API, through the direct backend
 make codex-live  # the owner's, never CI's: Codex's live rows on his own `codex` and login, a few

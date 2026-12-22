@@ -5,7 +5,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, div,
 };
 
-use crate::basis::{edged, row, tiny};
+use crate::basis::{lifted, row, tiny};
 use crate::theme::colors;
 use crate::tokens::{height, radius, space};
 
@@ -65,7 +65,7 @@ impl RenderOnce for Keys {
         let c = colors(cx);
         let mac = cx.platform_info().is_mac();
         let caps = names(&self.0, mac, cx).into_iter().map(|name| {
-            edged(div(), c)
+            lifted(div(), c.face(), 1., c)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -73,7 +73,6 @@ impl RenderOnce for Keys {
                 .min_w(height::tag())
                 .px(space::XS)
                 .rounded(radius::XS)
-                .bg(c.raised)
                 .child(tiny(name).dim())
         });
         row()

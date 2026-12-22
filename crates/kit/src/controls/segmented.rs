@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 
 use super::{ring, tip};
-use crate::basis::{edged, small, walks};
+use crate::basis::{edgeless, lifted, small, sunk, walks};
 use crate::theme::colors;
 use crate::tokens::{RING, height, radius, space};
 
@@ -87,9 +87,14 @@ impl RenderOnce for Segmented {
                 .items_center()
                 .h_full()
                 .px(space::SM)
-                .rounded(radius::XS)
+                .rounded(radius::SM - RING)
                 .text_color(if picked { c.ink } else { c.dim })
-                .when(picked, |o| o.bg(c.fill).tab_stop(true).track_focus(&focus))
+                .map(edgeless)
+                .when(picked, |o| {
+                    lifted(o, c.face(), 1., c)
+                        .tab_stop(true)
+                        .track_focus(&focus)
+                })
                 .when(!picked && !off, |o| {
                     o.cursor_pointer().hover(|s| s.text_color(c.ink))
                 })
@@ -102,7 +107,8 @@ impl RenderOnce for Segmented {
                     })
                 })
         });
-        let group = edged(RadioGroup::new(self.id), c)
+        let group = sunk(RadioGroup::new(self.id), c)
+            .bg(c.ground)
             .axis(Axis::Horizontal)
             .aria_label(self.label)
             .flex()
@@ -110,7 +116,6 @@ impl RenderOnce for Segmented {
             .h(height::control())
             .p(RING)
             .rounded(radius::SM)
-            .bg(c.raised)
             .when(off, |g| g.opacity(0.5))
             .children(options)
             .when_some(self.tip, |g, t| g.tooltip(tip(t)))

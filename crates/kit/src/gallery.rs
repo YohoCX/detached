@@ -2,11 +2,13 @@
 
 mod basis;
 mod choices;
+mod composer;
 mod controls;
 mod frame;
 mod markdown;
 mod overlays;
 mod patterns;
+mod screen;
 mod views;
 
 use std::borrow::Cow;
@@ -48,6 +50,7 @@ pub struct Section {
 
 pub fn sections() -> impl Iterator<Item = &'static Section> {
     [
+        composer::SECTIONS,
         basis::SECTIONS,
         controls::SECTIONS,
         choices::SECTIONS,
@@ -66,6 +69,8 @@ pub struct Gallery {
     pub theme: &'static str,
     pub dark: bool,
     pub text: f32,
+    /// A whole screen rather than the components.
+    pub screen: bool,
     /// The sections before this one are left out.
     pub first: usize,
 }
@@ -99,6 +104,7 @@ impl Gallery {
                 WindowAppearance::Dark | WindowAppearance::VibrantDark
             ),
             text: TEXTS[1],
+            screen: true,
             first: 0,
         };
         gallery.install(cx);
@@ -143,10 +149,20 @@ impl Gallery {
                 .picked(self.text == text)
                 .on_click(set(|s, n| s.text = TEXTS[n], n))
         });
+        let views = ["Mission", "Components"]
+            .into_iter()
+            .enumerate()
+            .map(|(n, view)| {
+                button(("view", n), view)
+                    .quiet()
+                    .picked(self.screen == (n == 0))
+                    .on_click(set(|s, n| s.screen = n == 0, n))
+            });
         row()
             .flex_wrap()
             .p(space::MD)
             .gap(space::XL)
+            .child(row().gap(space::XS).children(views))
             .child(row().gap(space::XS).children(themes))
             .child(row().gap(space::XS).children(modes))
             .child(row().gap(space::XS).children(texts))
@@ -180,6 +196,10 @@ fn section(section: &'static Section, window: &mut Window, cx: &mut App) -> impl
 
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.screen {
+            let bar = self.bar(cx).into_any_element();
+            return screen::mission(bar, window, cx).into_any_element();
+        }
         let all: Vec<_> = sections()
             .skip(self.first)
             .map(|s| section(s, window, cx).into_any_element())
@@ -206,6 +226,7 @@ impl Render for Gallery {
                             .children(all),
                     )),
             )
+            .into_any_element()
     }
 }
 

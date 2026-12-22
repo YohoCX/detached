@@ -19,7 +19,7 @@ pub use gpui_kit::base::input::{
 
 use super::menu::ContextMenu;
 use super::{context_menu, icon_button, item, menu, ring};
-use crate::basis::{Icon, column, edged, small};
+use crate::basis::{Icon, column, small, sunk};
 use crate::caret::{GLIDE, around};
 use crate::theme::{Colors, Tone, colors};
 use crate::tokens::{height, radius, space, text};
@@ -204,7 +204,7 @@ impl<M: InputModeKind> RenderOnce for Field<M> {
         let text = around(
             &self.state,
             self.state.clone(),
-            look(c, c.sheet),
+            look(c, c.well()),
             self.glide,
             window,
             cx,
@@ -223,10 +223,7 @@ impl<M: InputModeKind> RenderOnce for Field<M> {
                 false => d.items_center().h(height::control()),
             })
             .when(!self.bare, |d| {
-                edged(d, c)
-                    .px(space::SM)
-                    .bg(c.sheet.opacity(shown))
-                    .rounded(radius::SM)
+                sunk(d, c).px(space::WORDS).rounded(radius::SM)
             })
             .when(focused && !self.bare, |d| ring(d, c))
             .when(!self.disabled, |d| {

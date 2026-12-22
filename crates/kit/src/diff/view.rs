@@ -28,7 +28,7 @@ use super::{
 use crate::find::{Find, findable, mark};
 use crate::highlight::{self, Styles};
 use crate::theme::{Colors, colors, theme};
-use crate::tokens::{height, space, text};
+use crate::tokens::{RING, height, space, text};
 
 type Draw = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 type Marker = Rc<dyn Fn(Line, &mut Window, &mut App) -> Option<AnyElement>>;
@@ -162,7 +162,7 @@ impl Diff {
             .key_context(keys::CONTEXT)
             .role(Role::Document)
             .aria_label(name)
-            .bg(c.sheet)
+            .bg(c.well())
             .text_color(c.ink)
             .font_family(theme(cx).mono.clone())
             .text_size(text::code())
@@ -256,6 +256,7 @@ impl Frame {
                 let lines = if count == 1 { "line" } else { "lines" };
                 return base
                     .px(space::SM)
+                    .bg(self.colors.fill.opacity(0.45))
                     .text_color(self.colors.dim)
                     .child(format!("{count} {lines} not in the patch"))
                     .into_any_element();
@@ -363,8 +364,8 @@ impl Frame {
         let c = self.colors;
         let (background, sign, kind) = match (cell.changed, cell.side) {
             (false, _) => (None, "", "Line"),
-            (true, Side::Old) => (Some(c.removed), "−", "Removed line"),
-            (true, Side::New) => (Some(c.added), "+", "Added line"),
+            (true, Side::Old) => (Some((c.removed, c.bad)), "−", "Removed line"),
+            (true, Side::New) => (Some((c.added, c.good)), "+", "Added line"),
         };
         let selected = self.selected.as_ref().is_some_and(|(side, rows)| {
             rows.contains(&cell.row) && (self.mode == Mode::Unified || *side == cell.side)
@@ -411,7 +412,16 @@ impl Frame {
             .flex()
             .items_start()
             .pr(space::SM)
-            .when_some(background, |this, color| this.bg(color))
+            .when_some(background, |this, (color, edge)| {
+                let edge = div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .w(RING)
+                    .bg(edge);
+                this.relative().bg(color).child(edge)
+            })
             .when(selected, |this| this.bg(c.selection()))
             .when_some(on_hover.clone(), |this, tell| {
                 this.on_hover(move |on, window, cx| {

@@ -9,7 +9,7 @@ use gpui_kit::{
     Styled, Window, div, prelude::FluentBuilder,
 };
 
-use crate::basis::{Icon, row, small, walks};
+use crate::basis::{Icon, edgeless, lifted, row, small, walks};
 use crate::controls::{ring_inside, tip, wider};
 use crate::theme::{Colors, colors};
 use crate::tokens::{DOT, height, radius, space, text, width};
@@ -165,7 +165,8 @@ fn face(tab: Tab, picked: bool, window: &Window, cx: &App) -> Base {
         .rounded(radius::SM)
         .cursor_pointer()
         .text_color(if picked { c.ink } else { c.dim })
-        .when(picked, |b| b.bg(c.fill))
+        .map(edgeless)
+        .when(picked, |b| lifted(b, c.face(), 1., c))
         .when(!picked, |b| b.hover(|s| s.bg(c.raised).text_color(c.ink)))
         .focus_visible(|s| ring_inside(s, c))
         .when(cut, |b| b.tooltip(tip(tab.title.clone())))

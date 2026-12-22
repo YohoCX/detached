@@ -28,7 +28,7 @@ pub use self::image::{data_image, percent_decode};
 use self::diagram::Diagram;
 use self::paint::{Code, Paint};
 use self::prepare::{Def, PIECE, Prep, Prepared, heading};
-use crate::basis::{edged, row, small};
+use crate::basis::{row, small, sunk};
 use crate::controls::{Copy, copy};
 use crate::highlight;
 use crate::theme::{Colors, colors, theme};
@@ -467,7 +467,7 @@ fn style(page: bool, cx: &App) -> TextViewStyle {
         .with_muted_foreground(c.dim)
         .with_link(c.runs)
         .with_selection(c.selection())
-        .with_code_background(c.raised)
+        .with_code_background(c.well())
         .with_border(c.grid())
         .with_dark(c.dark())
         .with_heading(move |level| {
@@ -477,12 +477,12 @@ fn style(page: bool, cx: &App) -> TextViewStyle {
                 .font_weight(FontWeight::SEMIBOLD)
         })
         .with_inline_code(HighlightStyle {
-            background_color: Some(c.raised),
+            background_color: Some(c.fill),
             ..HighlightStyle::default()
         })
         .with_inline_code_style(mono.clone().rounded(space::XS).px(space::XS))
         .with_code_block(
-            edged(mono, c)
+            sunk(mono, c)
                 .rounded(radius::SM)
                 .p(space::MD)
                 // The language and Copy have a line of their own.

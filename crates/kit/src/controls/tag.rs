@@ -8,9 +8,9 @@ use gpui_kit::{
 
 use super::tip::{tip, wider};
 use crate::Tone;
-use crate::basis::{edged, tiny};
+use crate::basis::tiny;
 use crate::theme::colors;
-use crate::tokens::{height, radius, space, text, width};
+use crate::tokens::{height, space, text, width};
 
 #[derive(IntoElement)]
 pub struct Tag {
@@ -37,7 +37,7 @@ impl RenderOnce for Tag {
         let most = width::tag();
         let cut = wider(&self.word, text::tiny(), most - space::SM * 2., window);
         let c = colors(cx);
-        edged(div(), c)
+        div()
             .id(self.word.clone())
             .test_support()
             .flex()
@@ -46,8 +46,11 @@ impl RenderOnce for Tag {
             .h(height::tag())
             .max_w(most)
             .px(space::SM)
-            .rounded(radius::SM)
-            .bg(c.raised)
+            .rounded_full()
+            .bg(match self.tone {
+                Tone::Dim => c.fill.opacity(0.7),
+                tone => tone.color(cx).opacity(0.14),
+            })
             .when(cut, |d| d.tooltip(tip(self.word.clone())))
             .child(tiny(self.word).tone(self.tone))
     }

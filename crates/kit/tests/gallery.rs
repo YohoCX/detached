@@ -1,5 +1,6 @@
 //! The gallery laid out with real fonts: nothing leaves its place or stands on something else. With
-//! SHOTS=<dir> it draws every theme there instead, HEIGHT px high and from the section FROM. Runs on
+//! SHOTS=<dir> it draws every theme there instead, WIDTH by HEIGHT px: the whole screen, or the components
+//! from the section FROM. Runs on
 //! the main thread, as macOS asks of its text system.
 
 use std::path::Path;
@@ -29,7 +30,7 @@ fn nothing_leaves_its_place_at_any_width_and_text_size() {
             .unwrap();
         for text in TEXTS {
             cx.update(|cx| {
-                gallery.update(cx, |g, _| g.text = text);
+                gallery.update(cx, |g, _| (g.text, g.screen) = (text, false));
                 gallery.read(cx).clone().install(cx);
             });
             cx.run_until_parked();
@@ -110,12 +111,14 @@ fn shots(dir: &Path) {
     cx.update(gpui_kit::init);
     cx.update(kit::init);
     let height = std::env::var("HEIGHT").map_or(1600., |h| h.parse().expect("HEIGHT is a number"));
+    let width = std::env::var("WIDTH").map_or(1200., |w| w.parse().expect("WIDTH is a number"));
     let (window, gallery) = cx
-        .update(|cx| open(size(px(1200.), px(height)), cx))
+        .update(|cx| open(size(px(width), px(height)), cx))
         .unwrap();
     if let Ok(from) = std::env::var("FROM") {
         let first = sections().position(|s| s.name == from);
-        cx.update(|cx| gallery.update(cx, |g, _| g.first = first.expect("FROM is a section")));
+        let first = first.expect("FROM is a section");
+        cx.update(|cx| gallery.update(cx, |g, _| (g.first, g.screen) = (first, false)));
     }
     for (name, dark) in names().flat_map(|n| [(n, true), (n, false)]) {
         cx.update(|cx| {

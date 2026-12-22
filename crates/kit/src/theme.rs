@@ -79,6 +79,19 @@ impl Colors {
         }
     }
 
+    /// A button at rest: lighter than what it stands on.
+    pub fn face(&self) -> Hsla {
+        if self.dark() { self.fill } else { self.raised }
+    }
+
+    /// What is typed into, and code.
+    pub fn well(&self) -> Hsla {
+        if self.dark() {
+            self.ground
+        } else {
+            self.raised
+        }
+    }
     pub fn dark(&self) -> bool {
         self.sheet.l < 0.5
     }

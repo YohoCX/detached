@@ -2,13 +2,13 @@
 
 use gpui_kit::base::Button as Base;
 use gpui_kit::{
-    App, BoxShadow, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, point,
+    App, BoxShadow, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement,
+    Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, point,
     prelude::FluentBuilder, px,
 };
 
 use super::tip;
-use crate::basis::{Icon, edged, small, spinner};
+use crate::basis::{Icon, glint, glossy, lifted, lit, shade, small, spinner};
 use crate::theme::{Colors, colors};
 use crate::tokens::{RING, height, radius, space};
 
@@ -158,6 +158,21 @@ fn rung<S: Styled>(place: S, c: Colors, inset: bool) -> S {
     ])
 }
 
+pub(crate) fn brighter(color: Hsla, by: f32) -> Hsla {
+    Hsla {
+        l: (color.l + by).clamp(0., 1.),
+        ..color
+    }
+}
+
+/// The shadow inside what is held down.
+pub(crate) fn pressed() -> BoxShadow {
+    BoxShadow {
+        inset: true,
+        ..shade(gpui_kit::black().opacity(0.35), 2., 4.)
+    }
+}
+
 impl RenderOnce for Button {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = colors(cx);
@@ -166,11 +181,15 @@ impl RenderOnce for Button {
             Look::Main if self.disabled => Look::Plain,
             look => look,
         };
-        let (ink, under, over) = match look {
-            Look::Main => (c.on_main, Some(c.main), c.main.opacity(0.88)),
-            Look::Plain => (c.ink, Some(c.raised), c.fill),
-            Look::Quiet if self.picked => (c.ink, Some(c.fill), c.fill),
-            Look::Quiet => (c.dim, None, c.fill),
+        let ink = match look {
+            Look::Main => c.on_main,
+            Look::Quiet if !self.picked => c.dim,
+            _ => c.ink,
+        };
+        let over = move |up: f32| match look {
+            Look::Main => lit(brighter(c.main, up), 0.035),
+            Look::Plain => lit(brighter(c.face(), up / 2.), 0.012),
+            Look::Quiet => c.fill.into(),
         };
         let size = self.size.unwrap_or_else(height::control);
         let lead = if self.busy {
@@ -188,16 +207,20 @@ impl RenderOnce for Button {
             .h(size)
             .rounded(radius::SM)
             .text_color(ink)
-            .when_some(under, |b, under| b.bg(under))
-            .when(look == Look::Plain, |b| edged(b, c))
+            .map(|b| match look {
+                Look::Main => glossy(b, c),
+                Look::Plain => lifted(b, c.face(), 1., c),
+                Look::Quiet if self.picked => b.bg(c.fill).shadow(vec![glint(0.06)]),
+                Look::Quiet => b,
+            })
             .when(self.disabled, |b| b.opacity(0.5))
             .when(!off, |b| {
                 b.cursor_pointer()
                     .hover(|s| {
-                        s.bg(over)
+                        s.bg(over(0.04))
                             .text_color(if look == Look::Quiet { c.ink } else { ink })
                     })
-                    .active(|s| s.opacity(0.8))
+                    .active(move |s| s.bg(over(-0.05)).shadow(vec![pressed()]))
             })
             .focus_visible(|s| ring(s, c))
             .map(|b| {

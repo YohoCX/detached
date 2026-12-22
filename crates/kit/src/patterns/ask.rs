@@ -7,7 +7,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
 };
 
-use crate::basis::{Icon, body, code, column, raised, row, small};
+use crate::basis::{Icon, body, code, column, glint, raised, row, small, sunk};
 use crate::controls::{Button, ring, tick};
 use crate::theme::colors;
 use crate::tokens::{radius, space};
@@ -67,14 +67,15 @@ impl RenderOnce for Ask {
             .child(body(self.title.clone()).strong().wraps())
             .children(self.why.map(|why| small(why).dim().wraps()));
         let exactly = self.exactly.map(|exactly| {
-            div()
-                .px(space::SM)
-                .py(space::XS)
-                .bg(c.sheet)
+            sunk(div(), c)
+                .px(space::WORDS)
+                .py(space::ICON)
                 .rounded(radius::SM)
                 .child(code(exactly).wraps())
         });
+        // It waits for the person, and its edge says so.
         raised(cx)
+            .border_color(c.waits.opacity(0.45))
             .id(self.id)
             .test_support()
             .role(Role::Group)
@@ -170,7 +171,7 @@ impl RenderOnce for Choice {
             .rounded(radius::SM)
             .text_left()
             .cursor_pointer()
-            .when(self.picked, |b| b.bg(c.fill))
+            .when(self.picked, |b| b.bg(c.fill).shadow(vec![glint(0.06)]))
             .hover(|s| s.bg(c.fill))
             .focus_visible(|s| ring(s, c))
             .child(mark)

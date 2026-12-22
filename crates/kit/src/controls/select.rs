@@ -9,8 +9,8 @@ use gpui_kit::{
 };
 
 use super::menu::{item, menu, under};
-use super::{ring, tip};
-use crate::basis::{Icon, edged, small};
+use super::{brighter, ring, tip};
+use crate::basis::{Icon, lifted, lit, small};
 use crate::theme::colors;
 use crate::tokens::{height, radius, space, width};
 
@@ -85,7 +85,7 @@ impl RenderOnce for Select {
         under(id, make, window, cx, move |open, show, cx| {
             let c = colors(cx);
             let words = chosen.clone().unwrap_or_else(|| self.label.clone());
-            edged(Base::new(self.id), c)
+            lifted(Base::new(self.id), c.face(), 1., c)
                 .role(Role::ComboBox)
                 .accessibility_label(self.label)
                 .when_some(chosen, |b, v| b.aria_value(v))
@@ -97,9 +97,11 @@ impl RenderOnce for Select {
                 .pr(space::SM)
                 .gap(space::ICON)
                 .rounded(radius::SM)
-                .bg(c.raised)
                 .when(off, |b| b.opacity(0.5))
-                .when(!off, |b| b.cursor_pointer().hover(|s| s.bg(c.fill)))
+                .when(!off, |b| {
+                    b.cursor_pointer()
+                        .hover(|s| s.bg(lit(brighter(c.face(), 0.02), 0.012)))
+                })
                 .focus_visible(|s| ring(s, c))
                 .child(small(words))
                 .child(Icon::Down)

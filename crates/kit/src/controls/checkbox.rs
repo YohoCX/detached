@@ -7,9 +7,9 @@ use gpui_kit::{
 };
 
 use super::{ring, tip};
-use crate::basis::{Icon, small};
+use crate::basis::{Icon, glossy, small, sunk};
 use crate::theme::{Colors, colors};
-use crate::tokens::{BOX, CHECK, HAIR, height, radius, space};
+use crate::tokens::{BOX, CHECK, height, radius, space};
 
 type Change = Box<dyn Fn(bool, &mut Window, &mut App)>;
 
@@ -76,8 +76,8 @@ pub(crate) fn tick(mark: Option<Icon>, c: Colors) -> Div {
         .justify_center()
         .size(BOX)
         .map(|d| match mark {
-            Some(_) => d.bg(c.main).text_color(c.on_main),
-            None => d.border(HAIR).border_color(c.dim),
+            Some(_) => glossy(d, c).text_color(c.on_main),
+            None => sunk(d, c).border_color(c.dim),
         })
         .children(mark.map(|m| m.size(CHECK)))
 }

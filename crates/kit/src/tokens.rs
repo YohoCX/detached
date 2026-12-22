@@ -37,10 +37,12 @@ pub mod radius {
     use gpui_kit::{Pixels, px};
 
     /// What is no bigger than a letter: a check box, a key.
-    pub const XS: Pixels = px(3.);
-    pub const SM: Pixels = px(5.);
-    pub const MD: Pixels = px(8.);
-    pub const LG: Pixels = px(10.);
+    pub const XS: Pixels = px(4.);
+    pub const SM: Pixels = px(7.);
+    pub const MD: Pixels = px(10.);
+    pub const LG: Pixels = px(12.);
+    /// The place where a message is written.
+    pub const XL: Pixels = px(18.);
 }
 
 pub mod text {
@@ -66,6 +68,11 @@ pub mod text {
 
     pub fn tiny() -> Pixels {
         grown(12.)
+    }
+
+    /// A message being written.
+    pub fn message() -> Pixels {
+        grown(16.)
     }
 
     /// Code to read or edit, and a diff.
@@ -124,12 +131,27 @@ pub mod height {
 
     /// A button, a field, a select: they stand side by side.
     pub fn control() -> Pixels {
-        grown(26.)
+        grown(28.)
+    }
+
+    /// A round button beside a message.
+    pub fn round() -> Pixels {
+        grown(30.)
+    }
+
+    /// The button that sends it, bigger than what is around it.
+    pub fn send() -> Pixels {
+        grown(36.)
+    }
+
+    /// A line of a message, with room for a mark in it.
+    pub fn message() -> Pixels {
+        grown(28.)
     }
 
     /// A row of a list, a menu, a tree or a table.
     pub fn row() -> Pixels {
-        grown(24.)
+        grown(26.)
     }
 
     /// The strip at the top of a window.
@@ -161,6 +183,11 @@ pub mod width {
         grown(320.)
     }
 
+    /// The column of a chat.
+    pub fn chat() -> Pixels {
+        grown(736.)
+    }
+
     /// A page's text is not read wider.
     pub fn page() -> Pixels {
         grown(760.)
@@ -182,15 +209,19 @@ pub mod width {
 }
 
 pub const ICON: Pixels = px(14.);
+/// An icon that stands alone.
+pub const LONE: Pixels = px(18.);
+/// The square on the button that stops an agent.
+pub const STOP: Pixels = px(11.);
 pub const SPINNER: Pixels = px(10.);
 /// A signal, an unsaved file.
 pub const DOT: Pixels = px(7.);
 /// A check box and the mark in it.
-pub const BOX: Pixels = px(14.);
+pub const BOX: Pixels = px(15.);
 pub const CHECK: Pixels = px(10.);
 /// The track of a switch and the knob in it.
-pub const SWITCH: (Pixels, Pixels) = (px(28.), px(16.));
-pub const KNOB: Pixels = px(12.);
+pub const SWITCH: (Pixels, Pixels) = (px(32.), px(19.));
+pub const KNOB: Pixels = px(15.);
 /// A menu's edge around its rows.
 pub const MENU: Pixels = px(4.);
 /// How thick a meter is.

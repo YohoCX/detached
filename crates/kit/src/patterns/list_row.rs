@@ -7,7 +7,7 @@ use gpui_kit::{
     Window, div, prelude::FluentBuilder,
 };
 
-use crate::basis::{Icon, On, column, row, small, tiny};
+use crate::basis::{Icon, On, column, edgeless, glint, lifted, row, small, tiny};
 use crate::controls::{Button, ring_inside};
 use crate::theme::colors;
 use crate::tokens::{ICON, height, radius, space};
@@ -216,7 +216,11 @@ impl RenderOnce for ListRow {
             .gap(space::ICON)
             .rounded(radius::SM)
             .text_left()
-            .when(self.picked, |b| b.bg(ground))
+            .map(edgeless)
+            .when(self.picked, |b| match self.on {
+                On::Ground => lifted(b, ground, 1., c),
+                _ => b.bg(ground).shadow(vec![glint(0.06)]),
+            })
             .when(acts, |b| b.cursor_pointer().hover(move |s| s.bg(ground)))
             .focus_visible(|s| ring_inside(s, c))
             .when(ringed, |b| ring_inside(b, c).aria_active_descendant())
