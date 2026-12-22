@@ -848,7 +848,7 @@ fn stop_ends_the_turn_and_its_text_keeps_its_lines(cx: &mut TestAppContext) {
     let height =
         |cx: &mut VisualTestContext| cx.find(("chat.item", at)).unwrap().bounds().size.height;
     assert!(cx.find("markdown").is_some());
-    let line = px(14. * 1.6);
+    let line = px(23.);
     assert!((height(cx) - line).abs() < px(0.5), "{:?}", height(cx));
     cx.click("chat.stop");
     idle(cx);

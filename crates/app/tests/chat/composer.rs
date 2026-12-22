@@ -155,19 +155,18 @@ fn the_composer_stays_with_its_content_in_empty_and_active_chats(cx: &mut TestAp
             let scale = w.scale_factor();
             let heading = heading.scale(scale);
             let composer = composer.scale(scale);
-            let table = w
-                .painted_quads()
-                .into_iter()
-                .find(|q| {
-                    q.border_color == kit::theme::colors(cx).line
-                        && q.border_widths.left.as_f32() > 0.
-                        && q.border_widths.right.as_f32() > 0.
-                        && q.bounds.top() <= heading.top()
-                        && q.bounds.bottom() >= heading.bottom()
-                        && q.bounds.left() == composer.left()
-                })
-                .unwrap();
-            assert_eq!(table.bounds.right(), composer.right());
+            let quads = w.painted_quads();
+            let head = quads.iter().find(|q| {
+                q.border_color == kit::theme::colors(cx).line
+                    && q.border_widths.bottom.as_f32() > 0.
+                    && q.bounds.top() <= heading.top()
+                    && q.bounds.bottom() >= heading.bottom()
+            });
+            let head = head.expect("a line under the head of the table");
+            // The table has a clear edge, 1 px wide.
+            let edge = px(1.).scale(scale);
+            assert_eq!(head.bounds.left(), composer.left() + edge);
+            assert_eq!(head.bounds.right(), composer.right() - edge);
         })
     };
     let composer = cx.find("chat.composer").unwrap().bounds();
