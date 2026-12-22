@@ -1,72 +1,38 @@
 //! The Log panel: the current repo's commits with their graph, streamed in batches, its filters, and
 //! the rows' context menu with its New Branch bar.
 
-use std::collections::{HashMap, HashSet};
-use std::ops::Range;
+use std::collections::HashSet;
 use std::time::Duration;
 
-use detached_core::error::Error;
 use detached_core::types::{LogQuery, LogRefs, LogRow};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::IndexPath;
-use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Escape, InputEvent, InputState};
-use gpui_kit::component::select::{SelectEvent, SelectItem, SelectState};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
-    FontWeight, Global, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels,
-    Point, Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, UniformListScrollHandle, Window, canvas, div, prelude::FluentBuilder, px,
-    uniform_list,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Pixels, Render, Role, ScrollStrategy, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, Window,
+    canvas, div, prelude::FluentBuilder, px, uniform_list,
 };
 
-use super::graph::{self, LANE, ROW};
-use super::{Chip, CommitDetails, Pick, chip, lanes, message, pick};
+mod acts;
+mod filters;
+mod rows;
+
+use acts::NewBranch;
+use filters::{FIELDS, Filters, LogFilters, PATH, Refs, choices};
+
+use super::{CommitDetails, Pick, lanes, message, pick};
 use crate::actions::{self, Group, Registration};
-use crate::repos::{self, CheckoutTarget, RepoScope};
-use crate::util::{ago, now, when};
-use kernel::activity::{Activity, Level, Notice};
+use crate::repos::{self, RepoScope};
 use kernel::blocking::QueryId;
-use kernel::calls::{BranchEdit, BranchResult, CommitComparison, Scope, ScopeId};
+use kernel::calls::{CommitComparison, Scope, ScopeId};
 use kernel::doc::Doc;
-use kernel::invalidate;
 use kernel::repo::Repo;
 use kernel::workspace::{Event, Workspace};
-use ui::key_hints::{HintChange, HintClick};
-use ui::{self, Edge, Icon, radius, space, text, theme};
-
-/// Filters kept while the panel is closed.
-#[derive(Clone, PartialEq)]
-struct Filters {
-    repo: Option<String>,
-    refs: LogRefs,
-    /// Text or hash, author and path, as typed.
-    fields: [String; 3],
-}
-
-impl Default for Filters {
-    fn default() -> Self {
-        Filters {
-            repo: None,
-            refs: LogRefs::All,
-            fields: Default::default(),
-        }
-    }
-}
-
-#[derive(Default)]
-struct LogFilters(HashMap<ScopeId, Filters>);
-
-impl Global for LogFilters {}
-
-const PATH: usize = 2;
-
-/// The inputs of `Filters::fields`: id, placeholder and width.
-const FIELDS: [(&str, &str, f32); 3] = [
-    ("log.text", "Text or hash", 180.),
-    ("log.author", "Author", 120.),
-    ("log.path", "Path", 120.),
-];
+use ui::key_hints::HintClick;
+use ui::{self, Edge, Icon, space, text, theme};
 
 const DEBOUNCE: Duration = Duration::from_millis(300);
 
@@ -88,31 +54,6 @@ fn file_history(window: &mut Window, cx: &mut App) {
     super::open_file_history(repo, path, window, cx);
 }
 
-#[derive(Clone)]
-struct Refs(SharedString, LogRefs);
-
-impl SelectItem for Refs {
-    type Value = LogRefs;
-
-    fn title(&self) -> SharedString {
-        self.0.clone()
-    }
-
-    fn value(&self) -> &LogRefs {
-        &self.1
-    }
-}
-
-fn choices(names: &[String]) -> Vec<Refs> {
-    let fixed = [("All branches", LogRefs::All), ("HEAD", LogRefs::Head)];
-    let fixed = fixed.map(|(title, refs)| Refs(title.into(), refs));
-    let branches = names.iter().map(|name| {
-        let refs = LogRefs::Branch { name: name.clone() };
-        Refs(name.clone().into(), refs)
-    });
-    fixed.into_iter().chain(branches).collect()
-}
-
 /// What reloads the log when it changes: HEAD moving or a fetch bringing commits.
 type Head = Option<(Option<String>, Option<String>, u32)>;
 
@@ -121,14 +62,6 @@ fn head(cx: &App, scope: &ScopeId, repo: &str) -> Head {
         .status()
         .map(|st| (st.head.clone(), st.branch.clone(), st.behind))
 }
-
-struct NewBranch {
-    sha: String,
-    checkout: bool,
-}
-
-/// What a context menu item does with the repo and the row's SHA.
-type Item = fn(&mut Log, &str, &str, &mut Window, &mut Context<Log>);
 
 pub struct Log {
     scope: Scope,
@@ -558,443 +491,8 @@ impl Log {
         });
         cx.notify();
     }
-
-    fn keyboard_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((index, row)) = self
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| self.sel.contains(&row.sha))
-            .min_by_key(|(index, _)| index.abs_diff(self.anchor))
-        else {
-            return;
-        };
-        let sha = row.sha.clone();
-        let at = ui::menu::list_anchor(&self.scroll, index, theme::scale(px(ROW)));
-        self.menu(&sha, at, window, cx);
-    }
-
-    fn menu(&mut self, sha: &str, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(repo), Some(i)) = (self.filters.repo.clone(), self.index(sha)) else {
-            return;
-        };
-        if !self.sel.contains(sha) {
-            self.choose(i, Pick::One, false, cx);
-        }
-        let sha = sha.to_string();
-        let short = ui::fmt::short_sha(&sha, 8).to_owned();
-        let scope = self.scope.id().clone();
-        let log = cx.weak_entity();
-        let item = move |f: Item| {
-            let (log, repo, sha) = (log.clone(), repo.clone(), sha.clone());
-            let scope = scope.clone();
-            move |window: &mut Window, cx: &mut App| {
-                log.update(cx, |this, cx| {
-                    if this.scope.id() == &scope && this.filters.repo.as_ref() == Some(&repo) {
-                        f(this, &repo, &sha, window, cx);
-                    }
-                })
-                .ok();
-            }
-        };
-        ui::Menu::default()
-            .item(format!("Copy revision {short}"), item(Self::copy))
-            .item(format!("New branch from {short}…"), item(Self::new_branch))
-            .item(format!("Checkout {short}"), item(Self::checkout))
-            .item(format!("Compare {short} with local"), item(Self::compare))
-            .item_if(
-                self.sel.len() == 2,
-                "Compare Selected Revisions",
-                item(Self::compare_selected),
-            )
-            .separator()
-            .item(format!("Open {short} in browser"), item(Self::browse))
-            .show(at, window, cx);
-    }
-
-    fn copy(&mut self, _: &str, sha: &str, _: &mut Window, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(sha.into()));
-        kernel::activity::say(format!("Copied {sha}"), false, cx);
-    }
-
-    fn new_branch(&mut self, _: &str, sha: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.branch = Some(NewBranch {
-            sha: sha.into(),
-            checkout: true,
-        });
-        self.name.update(cx, |name, cx| {
-            name.set_value("", window, cx);
-            name.focus(window, cx);
-        });
-        cx.notify();
-    }
-
-    fn checkout(&mut self, repo: &str, sha: &str, _: &mut Window, cx: &mut Context<Self>) {
-        repos::checkout_in(
-            cx,
-            &self.scope,
-            repo,
-            CheckoutTarget::Rev { sha: sha.into() },
-        )
-        .detach();
-    }
-
-    fn compare(&mut self, _: &str, sha: &str, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(i) = self.index(sha) {
-            self.choose(i, Pick::One, true, cx);
-        }
-    }
-
-    fn compare_selected(&mut self, _: &str, _: &str, _: &mut Window, cx: &mut Context<Self>) {
-        if self.sel.len() == 2 {
-            self.comparison = CommitComparison::Between;
-            self.show(cx);
-        }
-    }
-
-    fn browse(&mut self, repo: &str, sha: &str, _: &mut Window, cx: &mut Context<Self>) {
-        let url = self.scope.commit_url(cx, repo.into(), sha.into());
-        kernel::spawn(cx, async move |cx| {
-            let url = url.await;
-            cx.update(|cx| match url {
-                Ok(Some(url)) => crate::util::open_link(&url, cx),
-                Ok(None) => {
-                    kernel::activity::say("No web page is known for this repository", true, cx)
-                }
-                Err(e) => kernel::activity::say(e.to_string(), true, cx),
-            })
-        })
-        .detach();
-    }
-
-    fn create(&mut self, cx: &mut Context<Self>) {
-        let name = self.name.read(cx).value().trim().to_string();
-        if name.is_empty() {
-            return;
-        }
-        let (Some(repo), Some(NewBranch { sha, checkout })) =
-            (self.filters.repo.clone(), self.branch.take())
-        else {
-            return;
-        };
-        cx.notify();
-        let scope = self.scope.id().clone();
-        let from = repos::branch_before(cx, &scope, &repo);
-        let made = self.scope.edit_branch(
-            cx,
-            repo.clone(),
-            BranchEdit::Create {
-                name: name.clone(),
-                start: sha,
-                checkout,
-            },
-        );
-        kernel::spawn_entity(cx, async move |this, cx| {
-            let made = made.await.and_then(|reply| match reply {
-                BranchResult::Created(checkout) => Ok(checkout),
-                _ => Err(Error::Other("Invalid branch creation result".into())),
-            });
-            cx.update(|cx| match made {
-                Ok(checkout) => {
-                    kernel::activity::say(format!("Created branch {name}"), false, cx);
-                    if let Some(result) = checkout {
-                        repos::finish_checkout(
-                            cx,
-                            &scope,
-                            &repo,
-                            &name,
-                            from,
-                            false,
-                            result.map_err(Error::Other),
-                        );
-                    }
-                    if !scope.is_local() {
-                        invalidate::status_in(cx, &scope, &repo).detach();
-                    }
-                    this.update(cx, |this, cx| {
-                        if this.scope.id() == &scope && this.filters.repo.as_ref() == Some(&repo) {
-                            this.refresh(cx);
-                        }
-                    })
-                    .ok();
-                }
-                Err(e) => {
-                    let details = e.to_string();
-                    let failed = Notice {
-                        level: Level::Error,
-                        title: format!("New branch {name} failed"),
-                        body: Some(detached_core::git::error_summary(&details)),
-                        ..Default::default()
-                    };
-                    Activity::global(cx)
-                        .update(cx, |a, cx| a.notify_with_details(failed, Some(details), cx));
-                }
-            })
-        })
-        .detach();
-    }
-
-    fn cancel(&mut self, cx: &mut Context<Self>) {
-        self.branch = None;
-        cx.notify();
-    }
-
-    fn bar(&self, b: &NewBranch, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = theme(cx);
-        let short = ui::fmt::short_sha(&b.sha, 10).to_string();
-        let blank = self.name.read(cx).value().trim().is_empty();
-        div()
-            .id("log.newBar")
-            .test_support()
-            .flex()
-            .flex_none()
-            .flex_wrap()
-            .min_w_0()
-            .items_center()
-            .gap(space::SM)
-            .px(space::MD)
-            .py(space::SM)
-            .border_b_1()
-            .border_color(t.line)
-            .text_size(text::small())
-            .on_action(cx.listener(|this, _: &Escape, _, cx| this.cancel(cx)))
-            .child(
-                div()
-                    .id("log.new")
-                    .test_support()
-                    .aria_label(format!("New branch at {short}"))
-                    .flex()
-                    .flex_none()
-                    .whitespace_nowrap()
-                    .gap(space::XS)
-                    .text_color(t.muted)
-                    .child("New branch at")
-                    .child(div().font_family(theme::mono(cx)).child(short)),
-            )
-            .child(
-                ui::input(&self.name, cx)
-                    .id("log.branch")
-                    .flex_1()
-                    .min_w(theme::history::BRANCH_MIN)
-                    .max_w(theme::history::branch_max()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(space::SM)
-                    .child(
-                        Checkbox::new("log.checkout")
-                            .checked(b.checkout)
-                            .label("Checkout")
-                            .text_size(text::small())
-                            .on_hint_change(
-                                true,
-                                cx.listener(|this, on: &bool, _, cx| {
-                                    if let Some(b) = &mut this.branch {
-                                        b.checkout = *on;
-                                        cx.notify();
-                                    }
-                                }),
-                            ),
-                    )
-                    .child(
-                        ui::primary_button("log.create", "Create", cx)
-                            .test_support()
-                            .when(blank, |b| b.opacity(0.5))
-                            .on_hint_click(cx.listener(|this, _, _, cx| this.create(cx))),
-                    )
-                    .child(
-                        ui::button("log.cancel", "Cancel", cx)
-                            .test_support()
-                            .on_hint_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-                    ),
-            )
-    }
-
-    fn rows(
-        &mut self,
-        range: Range<usize>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<impl IntoElement + use<>> {
-        let t = theme(cx);
-        let focused = self.focus.is_focused(window);
-        let width = px(self.lanes.min(24) as f32 * LANE);
-        let graph = self.graph;
-        let author = self.width - if graph { width } else { px(0.) } > px(520.);
-        let now = now();
-        let scope = self.scope.clone();
-        self.jira.sync(&scope, cx);
-        let jira_hits: Vec<_> = self.rows[range.clone()]
-            .iter()
-            .map(|r| r.subject.clone())
-            .collect::<Vec<_>>()
-            .into_iter()
-            .map(|subject| self.jira.key_for(&scope, [subject.as_str()], cx))
-            .collect();
-        let pill = |id: SharedString, label: SharedString, tip: SharedString, color: Hsla| {
-            div()
-                .id(id)
-                .test_support()
-                .aria_label(tip.clone())
-                .min_w_0()
-                .max_w(px(120.))
-                .px(space::SM)
-                .rounded(radius::KBD)
-                .border_1()
-                .border_color(color.opacity(0.35))
-                .bg(color.opacity(0.15))
-                .text_color(color)
-                .text_size(text::label())
-                .font_weight(FontWeight::SEMIBOLD)
-                .line_height(theme::scale(px(16.)))
-                .truncate()
-                .tooltip(ui::tooltip::for_text(tip))
-                .child(label)
-        };
-        let start = range.start;
-        self.rows[range]
-            .iter()
-            .zip(start..)
-            .zip(jira_hits)
-            .map(|((r, i), jira_hit)| {
-                let jira_chip = jira_hit.map(|(key, chip)| {
-                    crate::jira::issue_chip(("log.jira", i), &key, &chip, scope.clone(), window, cx)
-                });
-                let chips = r.refs.iter().take(2).enumerate().map(|(j, full)| {
-                    let (kind, label) = chip(full);
-                    let color = match kind {
-                        Chip::Head => t.accent,
-                        Chip::Branch => t.success,
-                        Chip::Tag => t.warning,
-                    };
-                    let id = format!("chip.{j}").into();
-                    pill(id, label.to_string().into(), full.clone().into(), color)
-                });
-                let more = (r.refs.len() > 2).then(|| {
-                    let (n, rest) = (r.refs.len() - 2, r.refs[2..].join("\n"));
-                    pill(
-                        "chip.more".into(),
-                        format!("+{n}").into(),
-                        rest.into(),
-                        t.muted,
-                    )
-                    .flex_none()
-                });
-                let at = when(r.time);
-                let on = self.sel.contains(&r.sha);
-                // A click can land before the next paint, after a reload moved the rows.
-                let sha = r.sha.clone();
-                ui::list_row(("log.row", i), on, focused, cx)
-                    .test_support()
-                    .role(Role::ListBoxOption)
-                    .aria_label(r.subject.clone())
-                    .aria_selected(on)
-                    .w_full()
-                    .h(theme::scale(px(ROW)))
-                    .gap(space::MD)
-                    .pl(space::XS)
-                    .pr(space::MD)
-                    .whitespace_nowrap()
-                    .when(graph, |row| {
-                        row.child(
-                            div()
-                                .id("graph")
-                                .test_support()
-                                .flex_none()
-                                .w(width)
-                                .h_full()
-                                .overflow_hidden()
-                                .child(graph::paint(r)),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .items_center()
-                            .gap(space::XS)
-                            .overflow_hidden()
-                            .when(!r.refs.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .id("chips")
-                                        .test_support()
-                                        .flex()
-                                        .min_w_0()
-                                        // The chips give way to the subject three times as fast.
-                                        .map(|mut d| {
-                                            d.style().flex_shrink = Some(3.);
-                                            d
-                                        })
-                                        .gap(space::XS)
-                                        .overflow_hidden()
-                                        .children(chips)
-                                        .children(more),
-                                )
-                            })
-                            .children(jira_chip)
-                            .child(
-                                div()
-                                    .id("subject")
-                                    .test_support()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(r.subject.clone()),
-                            ),
-                    )
-                    .when(author, |row| {
-                        row.child(
-                            div()
-                                .id("author")
-                                .test_support()
-                                .flex_none()
-                                .w(px(110.))
-                                .truncate()
-                                .text_color(t.muted)
-                                .child(r.author.clone()),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id("date")
-                            .test_support()
-                            .aria_label(at.clone())
-                            .flex_none()
-                            .text_size(text::small())
-                            .text_color(t.muted)
-                            .tooltip(ui::tooltip::for_text(at))
-                            .child(ago(r.time, now)),
-                    )
-                    .on_hint_click(cx.listener({
-                        let sha = sha.clone();
-                        move |this, e: &ClickEvent, window, cx| {
-                            this.focus.focus(window, cx);
-                            let m = e.modifiers();
-                            let how = match (m.shift, m.secondary(cx)) {
-                                (true, _) => Pick::Range,
-                                (_, true) => Pick::Toggle,
-                                _ => Pick::One,
-                            };
-                            if let Some(i) = this.index(&sha) {
-                                this.choose(i, how, false, cx);
-                            }
-                        }
-                    }))
-                    .on_aux_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                        if e.is_secondary() {
-                            this.menu(&sha, e.position(), window, cx)
-                        }
-                    }))
-            })
-            .collect()
-    }
 }
 
-/// A kit input or select in the look of ours.
 impl Render for Log {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
