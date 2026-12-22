@@ -743,7 +743,7 @@ fn events_clear_only_the_filtered_level_and_keep_unread_neighbors(cx: &mut TestA
     assert!(painted(app, empty).is_some());
     app.activity(|a, cx| a.record(Level::Warn, "warning 1", cx));
     filter_events(app, 2);
-    open_tab(app, "tab.repos");
+    open_tab(app, "tab.docs");
     app.activity(|a, cx| {
         a.record(Level::Error, "error 1", cx);
         a.record(Level::Warn, "warning 2", cx);

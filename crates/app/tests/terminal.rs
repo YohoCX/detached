@@ -22,7 +22,7 @@ fn open(cx: &mut TestAppContext) -> TestApp {
     let mut app = open_app_with(cx, solo_layout);
     let solo = app.sb.solo().display().to_string();
     app.workspace(|w, cx| w.set_current(Some(solo), cx));
-    open_tab(&mut app, "tab.repos");
+    open_tab(&mut app, "tab.docs");
     app.press("secondary-t");
     app
 }
@@ -326,7 +326,7 @@ fn terminal_shell_block_returns_a_chord_to_the_shell(cx: &mut TestAppContext) {
     });
     let solo = app.sb.solo().display().to_string();
     app.workspace(|w, cx| w.set_current(Some(solo), cx));
-    open_tab(&mut app, "tab.repos");
+    open_tab(&mut app, "tab.docs");
     app.press("secondary-t");
     assert!(app.find("terminal").is_some());
 
@@ -365,7 +365,7 @@ fn double_shift_and_custom_sequence_pass_from_terminal(cx: &mut TestAppContext) 
     });
     let solo = app.sb.solo().display().to_string();
     app.workspace(|w, cx| w.set_current(Some(solo), cx));
-    open_tab(&mut app, "tab.repos");
+    open_tab(&mut app, "tab.docs");
     app.press("secondary-t");
     let term_focus = session(&mut app, |s| s.focus.clone());
     assert!(app.update(|w, _| term_focus.is_focused(w)));
@@ -394,7 +394,7 @@ fn double_shift_stops_in_terminal_when_blocked_by_terminal_shell(cx: &mut TestAp
     });
     let solo = app.sb.solo().display().to_string();
     app.workspace(|w, cx| w.set_current(Some(solo), cx));
-    open_tab(&mut app, "tab.repos");
+    open_tab(&mut app, "tab.docs");
     app.press("secondary-t");
     tap_double_shift(&mut app);
     assert!(app.find("palette.query").is_none());
@@ -1350,7 +1350,7 @@ fn a_local_hosted_terminal_shows_memory_and_pauses_when_hidden(cx: &mut TestAppC
     let cx = &mut open_app_with(cx, solo_layout);
     let solo = cx.sb.solo().display().to_string();
     cx.workspace(|w, cx| w.set_current(Some(solo), cx));
-    open_tab(cx, "tab.repos");
+    open_tab(cx, "tab.docs");
 
     #[cfg(unix)]
     let _runtime = {

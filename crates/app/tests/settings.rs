@@ -1243,9 +1243,6 @@ fn project_page_shows_its_sections_for_the_selected_repo(cx: &mut TestAppContext
 
 #[gpui_kit::test]
 fn project_settings_from_repo_context_menu_and_palette_opens_that_repo(cx: &mut TestAppContext) {
-    use gpui_kit::{ElementId, Role};
-    use ui::menu;
-
     let cx = &mut open_app_with(cx, |sb| {
         repo(sb, "api");
         repo(sb, "web");
@@ -1255,27 +1252,8 @@ fn project_settings_from_repo_context_menu_and_palette_opens_that_repo(cx: &mut 
         (find("api"), find("web"))
     });
     cx.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
-    open_tab(cx, "tab.repos");
-    wait_until(cx, |cx| cx.find(("sidebar.row", 1usize)).is_some());
-
-    let web_row = cx.update(|w, cx| {
-        w.render_frame(cx);
-        (0usize..)
-            .map_while(|i| {
-                let id = ElementId::from(("sidebar.row", i));
-                Some((id.clone(), w.try_find(id)?))
-            })
-            .find_map(|(id, row)| {
-                (row.role() == Some(Role::ListItem)
-                    && row
-                        .description()
-                        .is_some_and(|d| d.lines().next() == Some(web.as_str())))
-                .then_some(id)
-            })
-            .expect("sidebar row for web")
-    });
-    cx.update(|w, cx| w.right_click(web_row, cx));
-    cx.update(|w, cx| assert!(menu::pick("Project settings…", w, cx)));
+    open_repositories(cx);
+    pick_for_repo(cx, &web, "settings");
     wait_until(cx, |cx| {
         cx.find("settings.project")
             .is_some_and(|e| e.label() == Some("Project · web"))
@@ -1404,7 +1382,7 @@ fn project_settings_normalizes_worktrees_to_their_main_repo(cx: &mut TestAppCont
     }));
 
     cx.workspace(|w, cx| w.set_current(Some(wt.clone()), cx));
-    open_tab(cx, "tab.repos");
+    open_repositories(cx);
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "settings.project"));
     wait_until(cx, |cx| {
         cx.find("settings.project")
