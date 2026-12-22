@@ -1,9 +1,8 @@
-//! In-window popups hosted on `ui::overlay`: Ask sheet, Quick Look, Event popover.
+//! In-window popups hosted on `ui::overlay`: Quick Look, Event popover.
 
-pub(crate) mod ask_sheet;
+pub(crate) mod alerts;
 pub(crate) mod event_popover;
 pub(crate) mod quick_look;
-pub(crate) mod waiting_hud;
 
 use gpui_kit::{
     AnyElement, App, Div, FontWeight, IntoElement, ParentElement, Pixels, Point, SharedString,

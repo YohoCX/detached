@@ -203,11 +203,11 @@ pub fn open(cx: &mut App) -> gpui_kit::Result<AnyWindowHandle> {
 }
 
 pub fn start_waiting_alerts(cx: &mut App) {
-    popups::waiting_hud::start(cx);
+    popups::alerts::start(cx);
 }
 
-pub fn dismiss_waiting_hud(cx: &mut App) {
-    popups::waiting_hud::dismiss(cx);
+pub fn dismiss_alerts(cx: &mut App) {
+    popups::alerts::dismiss(cx);
 }
 
 pub struct Shell {
@@ -374,7 +374,7 @@ impl Shell {
                 if window.is_window_active() {
                     invalidate::activated(cx);
                     cx.defer(|cx| {
-                        popups::waiting_hud::dismiss(cx);
+                        popups::alerts::dismiss(cx);
                         dock::sync_chat_visibility(cx);
                     });
                 } else {

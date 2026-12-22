@@ -44,7 +44,7 @@ impl Render for Page {
             .picked(TELLS.iter().position(|t| t.0 == now).unwrap_or(0))
             .on_pick(cx.processor(|_, n: usize, _, cx| {
                 ui_state::set(KEY, TELLS[n].0, cx);
-                cx.defer(crate::shell::popups::waiting_hud::refresh);
+                cx.defer(crate::shell::popups::alerts::refresh);
                 cx.notify();
             }));
         settings_page("settings.alerts", "Alerts", []).child(

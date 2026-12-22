@@ -51,16 +51,3 @@ pub(crate) fn next_steps(row: &Row) -> Vec<String> {
     }
     steps
 }
-
-pub(crate) fn summary(rows: &[Row]) -> String {
-    let available = rows.iter().filter(|row| can_merge(row)).count();
-    let total = rows.len();
-    let noun = if total == 1 { "repo" } else { "repos" };
-    let mut parts = vec![format!("{available}/{total} {noun} can merge")];
-    for step in rows.iter().flat_map(next_steps) {
-        if !parts.contains(&step) {
-            parts.push(step);
-        }
-    }
-    parts.join(" · ")
-}

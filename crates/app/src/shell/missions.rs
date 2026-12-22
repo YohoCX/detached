@@ -140,22 +140,9 @@ pub(super) fn groups(
         .filter(|set| set.visible())
         .cloned()
         .collect();
-    let new = sessions::provision::new_page(cx);
     let on_mission = pages::is_open(pages::MISSION, window, cx);
-    let current = on_mission.then(|| Workspace::get(cx).session_id().to_string());
-    let picked = match &new {
-        Some((_, id)) if on_mission => id.clone(),
-        _ => current,
-    };
+    let picked = on_mission.then(|| Workspace::get(cx).session_id().to_string());
     let mut found: [Vec<AnyElement>; 4] = Default::default();
-    let unlisted = |id: &Option<String>| !sets.iter().any(|set| Some(&set.id) == id.as_ref());
-    if let Some((name, _)) = new.filter(|(_, id)| on_mission && unlisted(id)) {
-        let row = list_row("sessions.provisional", name)
-            .on(On::Ground)
-            .leading(mark(State::Quiet))
-            .picked(true);
-        found[3].push(row.into_any_element());
-    }
     for set in sets.iter().map(Some).chain([None]) {
         let meta = data::session_signal(cx, set);
         let at = state(meta.signal);
@@ -253,9 +240,9 @@ pub(super) fn main_acts() -> Menu {
             sessions::select(MAIN, window, cx);
             chat::new_session_chat(cx);
         }))
-        .item(item("repo", "New mission here…").on_click(|window, cx| {
+        .item(item("repo", "New mission here").on_click(|window, cx| {
             sessions::select(MAIN, window, cx);
-            chat::choose_repo_chat(window, cx);
+            chat::new_mission_here(window, cx);
         }))
         .line()
         .item(item("room", "Repositories").on_click(|window, cx| {

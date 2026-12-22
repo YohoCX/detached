@@ -32,10 +32,8 @@ impl PathBar {
 impl Render for PathBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let w = Workspace::get(cx);
-        let path = match w.shown().filter(|_| {
-            shell::active_view(cx) == Some(ShellView::Session)
-                && crate::sessions::provision::page(cx).is_none()
-        }) {
+        let on_mission = shell::active_view(cx) == Some(ShellView::Session);
+        let path = match w.shown().filter(|_| on_mission) {
             Some(Doc::File(loc)) => format!("{}/{}", w.name_of(&loc.repo), loc.path),
             Some(Doc::Diff(diff)) => format!("{}/{}", w.name_of(&diff.repo), diff.path),
             _ => return div().into_any_element(),

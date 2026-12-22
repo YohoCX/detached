@@ -21,7 +21,7 @@ use kit::tokens::{height, space, window as size};
 use super::{
     Shell, close_overlay, current_view, data, events, ground, menu, mission, popups, remote_state,
 };
-use crate::{actions, chat, dock, keymap, pages, sessions, window};
+use crate::{actions, chat, dock, keymap, pages, window};
 use ui::key_hints;
 
 /// All but the ground, so that a ground that moves draws nothing else again.
@@ -63,7 +63,6 @@ impl Shell {
         let on = self.page.id == pages::MISSION;
         cx.defer_in(window, move |shell, window, cx| {
             if !on {
-                sessions::provision::dismiss_new(cx);
                 window.focus(&shell.focus, cx);
             }
             if let Some(view) = current_view(window, cx) {

@@ -44,30 +44,6 @@ fn chat_new_tab_items(menu: ui::DrawnMenu, target: dock::PaneTarget, cx: &App) -
     })
 }
 
-fn worktree_chat_tab_item(
-    menu: ui::DrawnMenu,
-    target: dock::PaneTarget,
-    cx: &App,
-) -> ui::DrawnMenu {
-    let repos = kernel::workspace::Workspace::get(cx).session_repos();
-    let provider = repos
-        .iter()
-        .any(|repo| worktree_repo(&repo.path, cx).is_some());
-    if !provider {
-        return menu;
-    }
-    let has_writable = repos.iter().any(|r| !r.read_only);
-    menu.item_if(has_writable, "New chat in a worktree…", move |w, cx| {
-        target.choose_checkout(
-            "Choose repository for worktree chat",
-            true,
-            new_worktree_chat,
-            w,
-            cx,
-        );
-    })
-}
-
 fn register_dock(cx: &mut App) {
     // Saved layouts still resolve the Chats tool by name.
     let chats = ToolSpec {
@@ -87,7 +63,6 @@ fn register_dock(cx: &mut App) {
     dock::register_live_work(cx, "chat", live);
     dock::register_chat_visibility(cx, visibility);
     dock::register_new_tab(cx, "chat.session", 30, chat_new_tab_items);
-    dock::register_new_tab(cx, "chat.worktree", 60, worktree_chat_tab_item);
 }
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
@@ -190,9 +165,9 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         actions::register(
             cx,
             "agent.chatInRepo",
-            "New Mission Here…",
+            "New Mission Here",
             actions::Group::View,
-            choose_repo_chat,
+            open::new_mission_here,
         ),
         actions::register_when(
             cx,
@@ -211,7 +186,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
 
 /// Shows the chat a clicked system notification names.
 fn notification_response(r: gpui_kit::SystemNotificationResponse, cx: &mut App) {
-    if crate::shell::popups::waiting_hud::notification_response(&r.tag, cx) {
+    if crate::shell::popups::alerts::notification_response(&r.tag, cx) {
         return;
     }
     let Some(target) = r

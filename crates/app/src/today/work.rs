@@ -9,13 +9,15 @@ use kernel::calls::ScopeId;
 use kernel::council::{fixes, live};
 use kernel::doc::Doc;
 use kernel::repo::Repo;
+use kernel::session::plan_loop::StepState;
 use kernel::session::resources::Usage;
 use kernel::session::{Item, Session, State as RunState};
 use kernel::waiting::{Entry, Kind, Waiting};
 use kernel::workspace::Workspace;
 use kit::controls::{State, mark};
-use kit::patterns::{list_row, section};
+use kit::patterns::{ListRow, list_row, section};
 
+use crate::sessions::{self, attention};
 use crate::{chat, dock, util, waiting};
 use ui::Signal;
 
@@ -408,6 +410,44 @@ pub(crate) fn format_duration(d: Duration) -> String {
     }
 }
 
+/// Plans that go on by themselves once a limit is over.
+fn sleeping(cx: &App) -> Vec<ListRow> {
+    let row = |need: attention::MissionAttention| {
+        let attention::Attention::Plan(step) = &need.item else {
+            return None;
+        };
+        let StepState::Sleeping(at) = step.state else {
+            return None;
+        };
+        let of = (need.scope, need.session);
+        let id = of.1.clone();
+        let row = list_row(
+            SharedString::from(format!("today.sleeping.{}", step.step.plan)),
+            super::needs::mission(Some(&of), cx),
+        );
+        let row = row
+            .under(goes_on((at / 1000) as i64, util::now()))
+            .leading(mark(State::Quiet));
+        let here = Workspace::get(cx).scope().id() == &of.0;
+        Some(match here {
+            true => row.on_click(move |_, window, cx| sessions::resume(&id, window, cx)),
+            false => row,
+        })
+    };
+    attention::pending(cx).into_iter().filter_map(row).collect()
+}
+
+fn goes_on(at: i64, now: i64) -> String {
+    match at - now {
+        left if left > 0 => format!(
+            "The limit is reached, goes on in {} · {}",
+            util::span(left),
+            util::when(at)
+        ),
+        _ => "The limit is over, goes on now".into(),
+    }
+}
+
 /// Missions at work: what each does now and for how long.
 pub(super) fn working(cx: &App) -> Option<impl IntoElement + use<>> {
     let mut turns: Vec<(LiveTurn, usize)> = Vec::new();
@@ -417,26 +457,42 @@ pub(super) fn working(cx: &App) -> Option<impl IntoElement + use<>> {
             None => turns.push((turn, 0)),
         }
     }
-    let rows: Vec<_> = turns
-        .into_iter()
-        .map(|(turn, more)| {
-            let under = match more {
-                0 => turn.detail,
-                more => format!("{}, and {more} more at work", turn.detail),
-            };
-            let row = list_row(
-                SharedString::from(format!("today.working.{}", turn.mission)),
-                turn.place,
-            )
-            .under(under)
-            .leading(mark(State::Running));
-            let row = match turn.elapsed {
-                Some(elapsed) => row.aside(elapsed),
-                None => row,
-            };
-            let target = turn.target;
-            row.on_click(move |_, window, cx| target.open(window, cx))
-        })
-        .collect();
+    let turns = turns.into_iter().map(|(turn, more)| {
+        let under = match more {
+            0 => turn.detail,
+            more => format!("{}, and {more} more at work", turn.detail),
+        };
+        let row = list_row(
+            SharedString::from(format!("today.working.{}", turn.mission)),
+            turn.place,
+        )
+        .under(under)
+        .leading(mark(State::Running));
+        let row = match turn.elapsed {
+            Some(elapsed) => row.aside(elapsed),
+            None => row,
+        };
+        let target = turn.target;
+        row.on_click(move |_, window, cx| target.open(window, cx))
+    });
+    let rows: Vec<_> = turns.chain(sleeping(cx)).collect();
     (!rows.is_empty()).then(|| section("today.working", "Working now").rows(rows))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plan_that_waits_for_a_limit_says_when_it_goes_on() {
+        let at = 1_800_000_000;
+        assert_eq!(
+            goes_on(at, at - 180),
+            format!(
+                "The limit is reached, goes on in 3 min · {}",
+                util::when(at)
+            )
+        );
+        assert_eq!(goes_on(at, at), "The limit is over, goes on now");
+    }
 }

@@ -31,26 +31,17 @@ pub(super) fn overlay(window: &mut Window, cx: &mut App) -> AnyView {
 }
 
 pub(super) fn adopt(window: &mut Window, cx: &mut App) {
-    open(None, None, window, cx);
+    open(None, window, cx);
 }
 
-pub(super) fn adopt_from_new(name: String, window: &mut Window, cx: &mut App) {
-    open(None, Some(name), window, cx);
-}
-
-fn open(
-    rename: Option<(String, String)>,
-    draft_name: Option<String>,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn open(rename: Option<(String, String)>, window: &mut Window, cx: &mut App) {
     let w = Workspace::get(cx);
     if w.id().is_none() {
         return;
     }
     let scope = w.scope().clone();
     if let Some(sheet) = cx.try_global::<Controller>().and_then(|c| c.0.upgrade()) {
-        sheet.update(cx, |s, cx| s.open(scope, rename, draft_name, window, cx));
+        sheet.update(cx, |s, cx| s.open(scope, rename, window, cx));
     }
 }
 
@@ -62,7 +53,6 @@ struct Sheet {
 struct Form {
     scope: Scope,
     rename: Option<String>,
-    from_new: bool,
     rows: Vec<Candidate>,
     selected: HashMap<String, String>,
     error: Option<String>,
@@ -75,7 +65,6 @@ impl Sheet {
         &mut self,
         scope: Scope,
         rename: Option<(String, String)>,
-        draft_name: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -83,18 +72,14 @@ impl Sheet {
             return;
         }
         self.name.update(cx, |input, cx| {
-            let name = rename
-                .as_ref()
-                .map(|(_, name)| name)
-                .or(draft_name.as_ref());
-            input.set_value(name.map_or("", String::as_str), window, cx);
+            let name = rename.as_ref().map_or("", |(_, name)| name);
+            input.set_value(name, window, cx);
             input.focus(window, cx);
             input.select_all(window, cx);
         });
         let mut form = Form {
             scope: scope.clone(),
             rename: rename.map(|(id, _)| id),
-            from_new: draft_name.is_some(),
             rows: vec![],
             selected: HashMap::new(),
             error: None,
@@ -121,11 +106,9 @@ impl Sheet {
         cx.notify();
     }
 
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn close(&mut self, cx: &mut Context<Self>) {
         if self.form.as_ref().is_some_and(|f| !f.saving) {
-            if self.form.take().is_some_and(|f| f.from_new) {
-                super::provision::focus_new(window, cx);
-            }
+            self.form = None;
             cx.notify();
         }
     }
@@ -157,11 +140,8 @@ impl Sheet {
             _ = this.update_in(cx, |s, window, cx| {
                 match done {
                     Ok(set) => {
-                        let from_new = s.form.take().is_some_and(|f| f.from_new);
+                        s.form = None;
                         if Workspace::get(cx).scope().id() == scope.id() {
-                            if from_new {
-                                super::provision::dismiss_new(cx);
-                            }
                             if let Some(set) = set {
                                 Workspace::global(cx).update(cx, |w, cx| {
                                     w.select_saved_session(scope.id(), &set.id, cx)
@@ -335,7 +315,7 @@ impl Render for Sheet {
             .child(
                 ui::disabled(
                     ui::quiet_button("sessions.cancel", "Cancel", cx)
-                        .on_hint_click(cx.listener(|s, _, window, cx| s.close(window, cx))),
+                        .on_hint_click(cx.listener(|s, _, _, cx| s.close(cx))),
                     form.saving,
                 )
                 .test_support(),
@@ -360,8 +340,8 @@ impl Render for Sheet {
             .flex_col()
             .min_h_0()
             .overflow_hidden()
-            .capture_action(cx.listener(|s, _: &Escape, window, cx| {
-                s.close(window, cx);
+            .capture_action(cx.listener(|s, _: &Escape, _, cx| {
+                s.close(cx);
                 cx.stop_propagation();
             }))
             .capture_action(cx.listener(|s, _: &Enter, window, cx| {
@@ -375,8 +355,8 @@ impl Render for Sheet {
             px(560.),
             0.12,
             ui::radius::GLASS,
-            move |window, cx| {
-                _ = handle.update(cx, |s, cx| s.close(window, cx));
+            move |_, cx| {
+                _ = handle.update(cx, |s, cx| s.close(cx));
             },
             dialog,
             None,

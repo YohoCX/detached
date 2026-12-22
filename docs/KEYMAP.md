@@ -59,8 +59,7 @@ scrolling or a focus change dismisses the labels.
 | `panel.events` | The Events page | Cmd+8, Cmd+Shift+Space E | 0.7.1 | F |
 | `panel.repositories` | The Repositories page | Cmd+Shift+Space R | 0.7.1 | V1 |
 | `panel.machines` | The Machines page | Cmd+Shift+Space Y | 0.11.0 | F |
-| `mission.new` | New mission | Cmd+N, Cmd+Shift+Space N | 0.8.0 | M1 |
-| `session.new` | New Session… | — | Sessions | F |
+| `mission.new` | Today, its field ready for a new mission | Cmd+N, Cmd+Shift+Space N | 0.8.0 | M1 |
 | `session.adopt` | Adopt Worktrees… | — | Sessions | F |
 | `session.addRepo` | Add a repository to the mission | — | Sessions | F |
 | `session.archiveCurrent` | Archive the mission | — | Sessions | F |
@@ -90,7 +89,7 @@ scrolling or a focus change dismisses the labels.
 | `panel.terminal` | A terminal in the mission's panel; on its host in a host workspace | Cmd+T, Cmd+Shift+Space T | M2 | V7, RM35 |
 | `panel.terminalLocal` | A terminal on this machine, in the panel | Cmd+Shift+T | 0.8.0 | RM35 |
 | `agent.chat` | Another chat among the main checkouts; a mission has one | — | M2 | H11 |
-| `agent.chatInRepo` | A new mission in a repository one chooses | — | 0.9.3 | H11 |
+| `agent.chatInRepo` | A new mission, the repository in view picked | — | 0.9.3 | H11 |
 | `chat.stop` | Stop the running agent in the active chat | Cmd+. | 0.9.0 | H11 |
 | `tabs.next` / `tabs.prev` | Next / previous tab in the focused pane | Cmd+Shift+] / Cmd+Shift+[ (Ctrl+PgDn / Ctrl+PgUp on Linux) | W4 | F |
 | `panel.sessions` | Show or hide the menu | Cmd+2 | Sessions | F |
@@ -106,7 +105,7 @@ scrolling or a focus change dismisses the labels.
 | `session.switch` | Switch mission or tab | Cmd+K, Cmd+Shift+Space S | Sessions | F |
 | `hints.open` | Show Navigation Labels | F, Cmd+Shift+Space F | 0.8.0 | X4 |
 | `keymap.sheet` | Keyboard shortcuts sheet | Cmd+/, ?, Cmd+Shift+Space ? | 0.9.0 | F |
-| `waiting.show` | The Today page: what waits for one | Cmd+J, Cmd+Shift+Space O | 0.8.0 | F |
+| `waiting.show` | The next thing that waits for one, wherever it is | Cmd+J, Cmd+Shift+Space O | 0.8.0 | F |
 | `session.next` | Next mission | Alt+Down | Sessions | F |
 | `session.prev` | Previous mission | Alt+Up | Sessions | F |
 | `pane.splitDown` | A second tool under the first | Cmd+\ (unbound on Linux), Cmd+Shift+Space Down | Sessions | F |

@@ -14,6 +14,7 @@ use kernel::workspace::Workspace;
 use super::state::CreatingMission;
 use super::tabs::{find, next_owned_number, open, owned_here, registered, session_tabs, tabs};
 use crate::dock;
+use crate::pages::{self, Work};
 pub(super) use control::active_stoppable;
 pub(crate) use control::{answer, command, confirm_stop, connected, route, stop};
 
@@ -139,9 +140,7 @@ pub(crate) fn show_owned(owner: Option<(String, String)>, doc: Doc, cx: &mut App
 }
 
 pub(crate) fn show_scoped(scope: ScopeId, workset: String, doc: Doc, cx: &mut App) {
-    if crate::sessions::provision::dismiss_new(cx) {
-        Workspace::global(cx).update(cx, |w, cx| w.show_in_scope(scope, workset, doc, false, cx));
-    }
+    Workspace::global(cx).update(cx, |w, cx| w.show_in_scope(scope, workset, doc, false, cx));
 }
 
 pub(crate) fn foreground_worker(worker: Entity<kernel::session::Session>, cx: &mut App) {
@@ -198,36 +197,6 @@ fn can_open_here(repo: &str, cx: &mut App) -> bool {
         cx,
     );
     false
-}
-
-pub(crate) fn worktree_repo(path: &str, cx: &App) -> Option<String> {
-    let w = Workspace::get(cx);
-    if !w.scope().id().is_local() {
-        return None;
-    }
-    let providers = kernel::plugins::loaded(cx, w.scope().id())?;
-    if !providers.iter().any(|p| {
-        !p.shadowed && p.state == detached_core::plugins::State::On && p.manifest.worktree.is_some()
-    }) {
-        return None;
-    }
-    let target = w
-        .session_repos()
-        .iter()
-        .find(|r| r.path == path && !r.read_only)?;
-    let main = target.worktree_of.as_ref().unwrap_or(&target.path);
-    w.repos()
-        .iter()
-        .any(|r| r.path == *main && r.worktree_of.is_none())
-        .then(|| main.clone())
-}
-
-pub(crate) fn new_worktree_chat(path: String, window: &mut Window, cx: &mut App) {
-    if let Some(repo) = worktree_repo(&path, cx)
-        && can_start(cx)
-    {
-        crate::sessions::provision::new_chat(repo, window, cx);
-    }
 }
 
 /// Starts a new mission that goes on with a past conversation, its first message ready to send.
@@ -435,17 +404,17 @@ fn read_only_target(path: &str, cx: &App) -> bool {
     inside.peek().is_some() && inside.all(|r| r.read_only)
 }
 
-pub(crate) fn choose_repo_chat(window: &mut Window, cx: &mut App) {
-    if Workspace::get(cx).session_repos().is_empty() {
-        need_repo(cx);
-        return;
-    }
-    crate::search::choose_writable_checkout(
-        "Choose checkout for new chat",
-        |repo, _, cx| new_chat(repo, cx),
-        window,
-        cx,
-    );
+/// Today, with the repository in view picked for the new mission.
+pub(crate) fn new_mission_here(window: &mut Window, cx: &mut App) {
+    let main = dock::active_repo(cx).map(|path| {
+        let repo = Workspace::get(cx).repos().iter().find(|r| r.path == path);
+        repo.and_then(|r| r.worktree_of.clone()).unwrap_or(path)
+    });
+    let work = Work {
+        repos: main.into_iter().collect(),
+        ..Work::default()
+    };
+    pages::new_work(work, window, cx);
 }
 
 /// Shows a new chat on `repo`, reusing an untouched blank tab when possible.

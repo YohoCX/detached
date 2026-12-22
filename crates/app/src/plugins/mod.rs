@@ -212,9 +212,6 @@ fn show_output(out: ActionResult, cx: &mut App) {
 }
 
 fn open(plugin: &str, tab: &str, window: &mut Window, cx: &mut App) {
-    if !crate::sessions::provision::dismiss_new(cx) {
-        return;
-    }
     let w = Workspace::get(cx);
     let scope = w.scope().id();
     let workspace = scope.workspace.clone();

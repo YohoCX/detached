@@ -40,9 +40,6 @@ pub(crate) fn register_tabs(plugins: &[Plugin], cx: &mut App) -> Vec<Registratio
 }
 
 pub(crate) fn open_ext_doc(hit: DocHit, window: &mut Window, cx: &mut App) {
-    if !crate::sessions::provision::dismiss_new(cx) {
-        return;
-    }
     let workspace = Workspace::get(cx).scope().id().workspace.clone();
     super::shell::enter_session(window, cx);
     dock::open_doc(
