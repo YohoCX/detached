@@ -45,14 +45,8 @@ fn keymap_json_rebinds_and_unbinds_chords(cx: &mut TestAppContext) {
     assert_eq!(on(cx, "doc.log"), None, "the default chord is free");
     cx.press("secondary-shift-l");
     assert_eq!(on(cx, "doc.log"), Some(true));
-    cx.click("tree.changes");
-    assert_eq!(on(cx, "tree.changes"), Some(true));
     cx.press("secondary-1");
-    assert_eq!(
-        on(cx, "tree.changes"),
-        Some(true),
-        "the unbound chord leaves Changes open"
-    );
+    assert!(cx.find("files.tabs").is_none(), "the chord is unbound");
 }
 
 fn names(cx: &mut VisualTestContext) -> Vec<String> {

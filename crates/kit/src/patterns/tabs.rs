@@ -187,7 +187,9 @@ impl RenderOnce for Tabs {
                     }
                 })
             });
-        walks(list, Axis::Horizontal, picked, n, move |to, window, cx| {
+        // Nothing is picked when it is past the end.
+        let at = picked.min(n.saturating_sub(1));
+        walks(list, Axis::Horizontal, at, n, move |to, window, cx| {
             go(to, window, cx);
         })
     }

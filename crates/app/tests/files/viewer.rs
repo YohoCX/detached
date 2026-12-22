@@ -549,7 +549,7 @@ fn markdown_previews_code_diagrams_anchors_and_links_and_source_sticks(cx: &mut 
     });
     wait_until(cx, |cx| visible(cx, "Other") && !visible(cx, "Guide"));
 
-    cx.update(|w, cx| w.within("viewer.md").click(1usize, cx));
+    cx.update(|w, cx| w.within("viewer.md").click(("option", 1usize), cx));
     settle(cx);
     shown(cx, "# Other");
     assert!(cx.find("markdown").is_none());

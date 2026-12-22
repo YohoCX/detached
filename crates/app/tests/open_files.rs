@@ -120,7 +120,7 @@ fn loose_markdown_previews_edits_and_reloads_from_disk(cx: &mut TestAppContext) 
         cx.find("markdown").is_some() && heading(cx, "Original")
     });
 
-    cx.update(|w, cx| w.within("viewer.md").click(1usize, cx));
+    cx.update(|w, cx| w.within("viewer.md").click(("option", 1usize), cx));
     wait_until(cx, |cx| editor_text(cx).as_deref() == Some("# Original"));
     cx.press("secondary-a");
     cx.input("# Draft");
@@ -675,9 +675,7 @@ fn closing_second_editor_returns_keyboard_to_first_editor(cx: &mut TestAppContex
     });
     let doc = loose_id(&first);
     cx.update(|w, cx| w.double_click(doc, cx));
-    let e = editor(cx).unwrap();
-    let editor_origin = cx.find("shell.center").unwrap().bounds().origin;
-    cx.update(|w, cx| w.click_at("shell.center", e.bounds().center() - editor_origin, cx));
+    cx.click("viewer.code");
     assert_eq!(editor(cx).unwrap().focused(), Some(true));
     open(cx, &second);
     wait_until_or(
@@ -694,11 +692,6 @@ fn closing_second_editor_returns_keyboard_to_first_editor(cx: &mut TestAppContex
     );
     cx.input("typed after closing the neighboring editor");
     let first_editor = editor(cx).unwrap();
-    println!(
-        "QA-07 ordinary editor return focus={:?}, value={:?}",
-        first_editor.focused(),
-        first_editor.value()
-    );
     assert!(
         first_editor
             .value()
