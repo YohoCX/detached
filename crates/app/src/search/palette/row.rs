@@ -199,7 +199,6 @@ impl Palette {
                             *id,
                             "panel.mergeRequests"
                                 | "panel.pipelines"
-                                | "panel.council"
                                 | "panel.docs"
                                 | "panel.events"
                         )

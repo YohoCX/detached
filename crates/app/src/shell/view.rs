@@ -62,8 +62,13 @@ impl Shell {
         }
         self.page = page;
         self.synced = None;
+        self.menu_over = false;
         let on = self.page.id == pages::MISSION;
-        cx.defer_in(window, move |_, window, cx| {
+        cx.defer_in(window, move |shell, window, cx| {
+            if !on {
+                sessions::provision::dismiss_new(cx);
+                window.focus(&shell.focus, cx);
+            }
             if let Some(view) = current_view(window, cx) {
                 window::set_active_view(view, cx);
             }

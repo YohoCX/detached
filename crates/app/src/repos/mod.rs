@@ -84,7 +84,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         title: "Repositories",
         icon: kit::basis::Icon::Repo,
         shelf: Shelf::Hidden,
-        action: Some("panel.repositories"),
+        action: None,
         badge: None,
         view: sidebar,
         shown: None,

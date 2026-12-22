@@ -184,7 +184,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         },
     );
     vec![
-        actions::register(cx, "panel.project", "Project Tree", Group::View, |w, cx| {
+        actions::register(cx, "panel.project", "Files", Group::View, |w, cx| {
             choose_explorer(ExplorerMode::Files, w, cx);
         }),
         actions::register_with_context(

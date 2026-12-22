@@ -28,7 +28,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         title: "Events",
         icon: kit::basis::Icon::Bell,
         shelf: Shelf::Hidden,
-        action: Some("panel.events"),
+        action: None,
         badge: None,
         view: |_, cx| view(cx),
         shown: None,
@@ -40,7 +40,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         "panel.events",
         "Events",
         Group::View,
-        open_screen,
+        |w, cx| crate::pages::open(crate::pages::EVENTS, w, cx),
     )]
 }
 

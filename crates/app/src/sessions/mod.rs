@@ -178,12 +178,12 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     let session_actions = [
         (
             "session.addRepo",
-            "Add Repository…",
+            "Add a Repository to the Mission…",
             provision::add as fn(&mut Window, &mut App),
         ),
         (
             "session.archiveCurrent",
-            "Archive Session…",
+            "Archive the Mission…",
             provision::archive,
         ),
     ]
@@ -193,7 +193,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     [
         (
             "mission.new",
-            "New mission",
+            "New Mission",
             crate::chat::new_mission as fn(&mut Window, &mut App),
         ),
         ("session.adopt", "Adopt Worktrees…", sheet::adopt),
@@ -208,15 +208,15 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         ("panel.changes", "Changes", overview::toggle_changes),
         ("room.preview", "Preview", overview::toggle_preview),
         ("room.council", "Council Findings", overview::toggle_council),
-        ("room.ci", "CI", overview::toggle_ci),
+        ("room.ci", "Checks", overview::toggle_ci),
         (
             "room.processes",
             "Processes & Files",
             overview::toggle_processes,
         ),
-        ("chat.workers", "Workers board", overview::focus_workers),
-        ("session.next", "Next Session", |w, cx| step(1, w, cx)),
-        ("session.prev", "Previous Session", |w, cx| step(-1, w, cx)),
+        ("chat.workers", "Team", overview::focus_workers),
+        ("session.next", "Next Mission", |w, cx| step(1, w, cx)),
+        ("session.prev", "Previous Mission", |w, cx| step(-1, w, cx)),
     ]
     .into_iter()
     .map(|(id, title, f)| actions::register(cx, id, title, Group::View, f))

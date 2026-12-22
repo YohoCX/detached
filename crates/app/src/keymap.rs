@@ -56,7 +56,6 @@ const MAC: bool = Platform::CURRENT.is_mac();
 
 /// The shell's key context; it holds focus whenever nothing inside it does.
 pub const CONTEXT: &str = "Detached";
-pub const REVIEW: &str = "Review";
 pub const DIFF: &str = "Diff";
 pub const JIRA_BOARD: &str = "JiraBoard";
 const NAVIGATION: &str = "Detached && !Input && !Terminal";
@@ -91,7 +90,6 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("nav.forward", "Cmd+]"),
     ("panel.project", "Cmd+1"),
     ("mission.new", "Cmd+N"),
-    ("agent.chat", "Cmd+Shift+N"),
     ("vcs.popup", "Cmd+Shift+G"),
     ("vcs.checkout", "Cmd+B"),
     ("diff.show", "Cmd+D"),
@@ -107,10 +105,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("tabs.prev", "Cmd+Shift+["),
     ("panel.sessions", "Cmd+2"),
     ("panel.changes", "Cmd+3"),
-    ("room.preview", "Cmd+4"),
-    ("room.council", "Cmd+5"),
     ("room.processes", "Cmd+6"),
-    ("chat.workers", "Cmd+7"),
+    ("chat.workers", "Cmd+5"),
     ("panel.events", "Cmd+8"),
     ("panel.rightRail", "Cmd+Alt+B"),
     ("text.increase", "Cmd+="),
@@ -123,8 +119,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("waiting.show", "Cmd+J"),
     ("session.prev", "Alt+Up"),
     ("session.next", "Alt+Down"),
-    ("pane.splitRight", "Cmd+\\"),
-    ("pane.splitDown", "Cmd+Shift+\\"),
+    ("pane.splitDown", "Cmd+\\"),
     ("pane.next", "Alt+Tab"),
     ("pane.prev", "Alt+Shift+Tab"),
     ("pane.maximize", "Cmd+Shift+Enter"),
@@ -140,16 +135,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("tab.moveRight", "Cmd+Alt+Shift+Right"),
     ("pane.focusUp", "Cmd+Alt+Up"),
     ("pane.resizeUp", "Ctrl+Cmd+Up"),
-    ("tab.moveUp", "Cmd+Alt+Shift+Up"),
     ("pane.focusDown", "Cmd+Alt+Down"),
     ("pane.resizeDown", "Ctrl+Cmd+Down"),
-    ("tab.moveDown", "Cmd+Alt+Shift+Down"),
-    ("review.merge", "A"),
-    ("review.confirm", "Enter"),
-    ("review.next", "J"),
-    ("review.prev", "K"),
-    ("review.rework", "C"),
-    ("review.skip", "S"),
     ("workspace.switch", "Cmd+O"),
     ("hints.open", "F"),
     ("keymap.sheet", "Cmd+/"),
@@ -174,11 +161,12 @@ const LEADER_GROUPS: &[(&str, &[(&str, &str)])] = &[
     (
         "Go to",
         &[
-            ("panel.overview", "O"),
-            ("panel.review", "R"),
+            ("waiting.show", "O"),
             ("session.switch", "S"),
             ("workspace.switch", "H"),
-            ("waiting.show", "J"),
+            ("panel.repositories", "R"),
+            ("panel.machines", "Y"),
+            ("session.archive", "A"),
             ("panel.events", "E"),
             ("action.find", "Space"),
         ],
@@ -186,14 +174,15 @@ const LEADER_GROUPS: &[(&str, &[(&str, &str)])] = &[
     (
         "Mission",
         &[
-            ("agent.chat", "N"),
+            ("mission.new", "N"),
             ("panel.changes", "C"),
-            ("vcs.checkout", "B"),
-            ("room.preview", "V"),
             ("room.ci", "I"),
-            ("room.council", "K"),
-            ("chat.workers", "W"),
+            ("chat.workers", "K"),
             ("room.processes", "X"),
+            ("vcs.checkout", "B"),
+            ("ports.open", "P"),
+            ("pane.splitDown", "Down"),
+            ("pane.maximize", "Z"),
         ],
     ),
     (
@@ -202,24 +191,12 @@ const LEADER_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("panel.terminal", "T"),
             ("panel.mergeRequests", "M"),
             ("panel.pipelines", "G"),
-            ("panel.council", "U"),
-            ("panel.docs", "D"),
             ("panel.jira", "L"),
-            ("ports.open", "P"),
+            ("panel.docs", "D"),
             ("panel.usage", "Q"),
-            ("session.archive", "A"),
         ],
     ),
-    (
-        "Window",
-        &[
-            ("pane.splitRight", "Right"),
-            ("pane.splitDown", "Down"),
-            ("pane.maximize", "Z"),
-            ("hints.open", "F"),
-            ("keymap.sheet", "?"),
-        ],
-    ),
+    ("Window", &[("hints.open", "F"), ("keymap.sheet", "?")]),
 ];
 
 fn leader_defaults() -> impl Iterator<Item = (&'static str, &'static str)> {
@@ -247,7 +224,7 @@ pub fn defaults_for(platform: Platform) -> impl Iterator<Item = (&'static str, &
                     "tabs.next" => Some("Ctrl+PgDn"),
                     "tab.moveLeft" => Some("Ctrl+Shift+PgUp"),
                     "tab.moveRight" => Some("Ctrl+Shift+PgDn"),
-                    "tab.moveUp" | "tab.moveDown" | "pane.splitRight" | "pane.splitDown" => None,
+                    "pane.splitDown" => None,
                     "pane.focusLeft" => Some("Ctrl+Shift+Left"),
                     "pane.focusRight" => Some("Ctrl+Shift+Right"),
                     "pane.focusUp" => Some("Ctrl+Shift+Up"),
@@ -528,7 +505,6 @@ pub fn bind_config(config: &Keymap, cx: &mut App) {
     let viewer = format!("{VIEWER} > Input");
     let contexts = parse_contexts([CONTEXT, &viewer]);
     let terminal = parse_contexts(["Terminal", "Terminal > Input"]);
-    let review = parse_contexts(["Review && !Input && !Terminal"]);
     let diff = parse_contexts(["Diff && !Input && !Terminal"]);
     let jira_board = parse_contexts(["JiraBoard && !Input && !Terminal && !DrawnMenu"]);
     let navigation = parse_contexts([NAVIGATION]);
@@ -547,8 +523,6 @@ pub fn bind_config(config: &Keymap, cx: &mut App) {
         let nav_only = is_navigation_only(c);
         let scopes = if id.starts_with("terminal.") {
             &terminal[..]
-        } else if id.starts_with("review.") {
-            &review[..]
         } else if id.starts_with("jira.board.") {
             &jira_board[..]
         } else if matches!(*id, "diff.next" | "diff.prev")

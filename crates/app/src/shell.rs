@@ -48,7 +48,7 @@ pub(crate) use crate::window::{
 };
 pub(crate) use controls::{
     anchored_event, current_view, enter_session, label_key, set_anchored_event, set_menu,
-    show_labels_after_palette, show_overview, show_page, toggle_all_events,
+    show_labels_after_palette, show_overview, toggle_all_events,
 };
 use controls::{menu_beside, shell, toggle_chat_alone, toggle_menu, toggle_panel};
 
@@ -89,7 +89,7 @@ type Act = fn(&mut Window, &mut App);
 fn register_guides(cx: &mut App) {
     let open_events = |w: &mut Window, cx: &mut App| {
         crate::tour::prepare_overview(w, cx);
-        show_page(pages::EVENTS, w, cx);
+        pages::open(pages::EVENTS, w, cx);
     };
     crate::tour::register_guide(
         cx,
@@ -128,7 +128,13 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         actions::register(cx, id, title, Group::View, run)
     };
     vec![
-        view(cx, "waiting.show", "Needs You", show_overview),
+        view(cx, "waiting.show", "Today", show_overview),
+        view(cx, "panel.repositories", "Repositories", |w, cx| {
+            pages::open(pages::REPOSITORIES, w, cx)
+        }),
+        view(cx, "panel.machines", "Machines", |w, cx| {
+            pages::open(pages::MACHINES, w, cx)
+        }),
         view(cx, "panel.sessions", "Show or Hide the Menu", toggle_menu),
         view(
             cx,

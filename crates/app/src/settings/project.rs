@@ -406,7 +406,7 @@ impl Render for Page {
         let Some((scope, repo)) = self.target.clone() else {
             return layout(
                 "settings.project",
-                "Project",
+                "Repository Settings…",
                 "Select a project from the sidebar to configure it.",
                 None,
                 cx,
