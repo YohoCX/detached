@@ -14,23 +14,27 @@ use gpui_kit::{
 };
 
 use crate::actions::{self, Group, Registration};
-use crate::dock::{self, AppSpec};
+use crate::dock;
+use crate::panel::{self, Shelf, ToolSpec};
 use kernel::activity::{Activity, Level};
 use ui::key_hints::HintClick;
 use ui::overlay::{Kind, Layer};
 use ui::{self, DrawnMenu, Icon, Menu, Row, Screen, Signal, space, text, theme};
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
-    let events = AppSpec {
+    let events = ToolSpec {
         name: "events",
         id: "bottom.Events",
         title: "Events",
+        icon: kit::basis::Icon::Bell,
+        shelf: Shelf::Hidden,
         action: Some("panel.events"),
+        badge: None,
         view: |_, cx| view(cx),
         shown: None,
         repo: None,
     };
-    dock::register_app(cx, events);
+    panel::register_tool(cx, events);
     vec![actions::register(
         cx,
         "panel.events",

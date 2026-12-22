@@ -25,7 +25,8 @@ use sidebar::sidebar;
 use sync::sync_buttons;
 
 use crate::actions::{self, Registration};
-use crate::dock::{self, AppSpec};
+use crate::dock;
+use crate::panel::{self, Shelf, ToolSpec};
 use crate::settings;
 use crate::window::{self, TopBar};
 use branches::Intent;
@@ -78,16 +79,19 @@ impl State {
 }
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
-    let repos = AppSpec {
+    let repos = ToolSpec {
         name: "repos",
         id: "tab.repos",
         title: "Repositories",
+        icon: kit::basis::Icon::Repo,
+        shelf: Shelf::Hidden,
         action: Some("panel.repositories"),
+        badge: None,
         view: sidebar,
         shown: None,
         repo: None,
     };
-    dock::register_app(cx, repos);
+    panel::register_tool(cx, repos);
     window::top_bar(cx, TopBar::Workspace, 0, workspaces);
     window::top_bar(cx, TopBar::Branch, 0, branches);
     window::top_bar(cx, TopBar::Right, 1, |_, cx| sync_buttons(cx));

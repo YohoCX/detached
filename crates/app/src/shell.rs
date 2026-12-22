@@ -10,6 +10,7 @@ mod rails;
 mod readiness;
 mod remote_state;
 mod review;
+mod stubs;
 mod title_bar;
 mod view;
 
@@ -35,7 +36,7 @@ use kernel::{invalidate, proc, session};
 use crate::actions::{self, Group, Registration};
 use crate::notices::Notices;
 use crate::status_bar::{PathBar, StatusBar};
-use crate::{chat, dock, keymap, window};
+use crate::{chat, dock, keymap, pages, window};
 use ui::grip;
 use ui::key_hints::Labels;
 
@@ -126,6 +127,7 @@ fn register_guides(cx: &mut App) {
 pub fn register(cx: &mut App) -> Vec<Registration> {
     register_hosts(cx);
     register_guides(cx);
+    stubs::register(cx);
     vec![
         actions::register(
             cx,
@@ -308,11 +310,16 @@ impl Shell {
         self.cached_events = None;
     }
 
-    fn set_view(&mut self, view: ShellView, cx: &mut Context<Self>) {
+    fn set_view(&mut self, view: ShellView, window: &mut Window, cx: &mut Context<Self>) {
         if self.view != view {
             self.synced_right_open = None;
         }
         self.view = view;
+        let page = match view {
+            ShellView::Overview => pages::TODAY,
+            _ => pages::MISSION,
+        };
+        pages::open(page, window, cx);
         window::set_active_view(view, cx);
         self.path.update(cx, |_, cx| cx.notify());
     }
@@ -328,9 +335,8 @@ impl Shell {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::appearance::init(cx);
         ui::theme::sync(window, cx);
-        let workspace = Workspace::global(cx);
-        let focus = cx.focus_handle();
-        let review_focus = cx.focus_handle();
+        let workspace = window::workspace(window, cx);
+        let (focus, review_focus) = (cx.focus_handle(), cx.focus_handle());
         window.focus(&focus, cx);
         dock::new_window(window, cx);
         let side_sizes = SIDES.map(|side| cx.new(|cx| side.load_size(cx)));
@@ -338,7 +344,7 @@ impl Shell {
         let overlay_layer = cx.new(ui::Overlay::new);
         ui::overlay::bind_window(window, &overlay_layer, cx);
         ui::screen::init(cx);
-        let scope = Workspace::get(cx).scope().clone();
+        let scope = workspace.read(cx).scope().clone();
         let plugin_scope = scope.id().clone();
         let plugins_interest = Interest::observe_view(
             kernel::plugins::list(cx, scope.clone()),
@@ -448,7 +454,7 @@ impl Shell {
                         }
                         cx.notify();
                     } else {
-                        this.set_view(ShellView::Session, cx);
+                        this.set_view(ShellView::Session, window, cx);
                         let (scope, session, doc, keep) =
                             (scope.clone(), session.clone(), doc.as_ref().clone(), *keep);
                         window.defer(cx, move |window, cx| {
@@ -459,11 +465,12 @@ impl Shell {
                         });
                     }
                 } else if matches!(e, Event::SessionChanged) {
-                    this.set_view(ShellView::Session, cx);
+                    this.set_view(ShellView::Session, window, cx);
                     this.chat_only = None;
                     this.invalidate_all();
                     window.defer(cx, dock::restore);
                 } else if matches!(e, Event::Switched) {
+                    pages::reset(window, cx);
                     this.chat_only = None;
                     this.invalidate_all();
                     this.overview_state.update(cx, |s, _| {

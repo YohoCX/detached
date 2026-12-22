@@ -17,7 +17,8 @@ use kernel::workspace::Workspace;
 use ui::{self, overlay};
 
 use crate::actions::{self, Group, Registration};
-use crate::dock::{self, AppSpec};
+use crate::dock;
+use crate::panel::{self, Shelf, ToolSpec};
 use crate::window::{self, TopBar};
 
 #[derive(Default)]
@@ -28,11 +29,14 @@ struct PendingIssue {
 impl Global for PendingIssue {}
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
-    let app = AppSpec {
+    let app = ToolSpec {
         name: "jira",
         id: "tool.Jira",
         title: "Issues",
+        icon: kit::basis::Icon::Overview,
+        shelf: Shelf::Add(80),
         action: Some("panel.jira"),
+        badge: None,
         view: |w, cx| {
             let pending = cx.default_global::<PendingIssue>();
             let (key, source) = (pending.key.take(), pending.source.take());
@@ -41,7 +45,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         shown: None,
         repo: None,
     };
-    dock::register_app(cx, app);
+    panel::register_tool(cx, app);
     window::top_bar(cx, TopBar::Branch, 1, |w, cx| {
         cx.new(|cx| chip::BranchJiraChip::new(w, cx)).into()
     });

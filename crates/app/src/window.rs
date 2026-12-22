@@ -2,7 +2,8 @@
 //! and feature modules.
 
 use gpui_kit::base::Root;
-use gpui_kit::{AnyView, AnyWindowHandle, App, Global, Pixels, Point, Window};
+use gpui_kit::{AnyView, AnyWindowHandle, App, Entity, Global, Pixels, Point, Window};
+use kernel::workspace::Workspace;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TopBar {
@@ -79,6 +80,11 @@ pub(crate) fn register_controls(cx: &mut App, controls: Controls) {
 #[cfg(test)]
 pub(crate) fn has_controls(cx: &App) -> bool {
     cx.try_global::<Controls>().is_some()
+}
+
+/// The workspace of `window`.
+pub(crate) fn workspace(_: &Window, cx: &App) -> Entity<Workspace> {
+    Workspace::global(cx)
 }
 
 pub fn main_window(cx: &App) -> Option<AnyWindowHandle> {

@@ -28,7 +28,8 @@ use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
 use crate::actions::{self, Group, Registration};
-use crate::dock::{self, AppSpec};
+use crate::dock;
+use crate::panel::{self, Shelf, ToolSpec};
 use changes::Changes;
 use loose::LooseDocs;
 use tree::Tree;
@@ -140,11 +141,14 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         crate::settings::Group::General,
         settings::page,
     );
-    let changes = AppSpec {
+    let changes = ToolSpec {
         name: "changes",
         id: "tool.Changes",
         title: "Changes",
+        icon: kit::basis::Icon::Changes,
+        shelf: Shelf::Pinned(20),
         action: None,
+        badge: None,
         view: |w, cx| cx.new(|cx| Changes::new(w, cx)).into(),
         shown: None,
         repo: Some(|v, cx| {
@@ -155,17 +159,20 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
                 .picked_repo(cx)
         }),
     };
-    let project = AppSpec {
+    let project = ToolSpec {
         name: "project",
         id: "tool.Project",
         title: "Project",
+        icon: kit::basis::Icon::Folder,
+        shelf: Shelf::Pinned(30),
         action: None,
+        badge: None,
         view: |w, cx| cx.new(|cx| Tree::new(false, w, cx)).into(),
         shown: None,
         repo: None,
     };
-    dock::register_app(cx, changes);
-    dock::register_app(cx, project);
+    panel::register_tool(cx, changes);
+    panel::register_tool(cx, project);
     dock::register_doc(cx, "file", ViewerDocs);
     dock::register_doc(cx, "diff", ViewerDocs);
     dock::register_doc(cx, "loose", LooseDocs);

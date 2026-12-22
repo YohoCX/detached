@@ -390,7 +390,7 @@ fn the_explorer_header_fits_one_row_at_its_default_width(cx: &mut TestAppContext
 
 #[gpui_kit::test]
 fn repo_picker_follows_current_until_pinned_and_reports_active_repo(cx: &mut TestAppContext) {
-    use detached_app::dock::AppSpec;
+    use detached_app::panel::{self, Shelf, ToolSpec};
     use detached_app::repos::{self, RepoScope};
     use gpui_kit::base::TestSupportExt;
     use gpui_kit::{
@@ -464,13 +464,16 @@ fn repo_picker_follows_current_until_pinned_and_reports_active_repo(cx: &mut Tes
     settle(app);
 
     app.update(|w, cx| {
-        dock::register_app(
+        panel::register_tool(
             cx,
-            AppSpec {
+            ToolSpec {
                 name: "repo-probe",
                 id: "tab.repoProbe",
                 title: "Repo Probe",
+                icon: kit::basis::Icon::Repo,
+                shelf: Shelf::Hidden,
                 action: None,
+                badge: None,
                 view: |_, cx| {
                     cx.new(|_| Probe {
                         scope: RepoScope::Follow,

@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use gpui_kit::{AnyView, App, Context, EntityId, Subscription, Window};
+use gpui_kit::{AnyView, App, AppContext, Context, EntityId, Subscription, Window};
 use kernel::workspace::Workspace;
 
 use super::{
@@ -78,6 +78,15 @@ pub fn register_page_after(
             view,
         },
     );
+}
+
+/// The view of page `id` in a place of its own.
+pub(crate) fn page_view(id: &str, window: &mut Window, cx: &mut App) -> AnyView {
+    let pages = cx.try_global::<Pages>();
+    match pages.and_then(|p| p.0.iter().find(|p| p.id == id).map(|p| p.view)) {
+        Some(view) => view(window, cx),
+        None => cx.new(|_| gpui_kit::Empty).into(),
+    }
 }
 
 /// Opens Settings at page `id`, or shows that page when it is open.

@@ -676,7 +676,7 @@ pub fn new_session_form(cx: &mut VisualTestContext) {
 }
 
 fn app_name(cx: &mut VisualTestContext, id: &str) -> &'static str {
-    let apps = cx.update(|_, cx| detached_app::dock::apps(cx));
+    let apps = cx.update(|_, cx| detached_app::panel::tools(cx));
     apps.into_iter()
         .find(|a| a.id == id)
         .expect("an app's tab id")

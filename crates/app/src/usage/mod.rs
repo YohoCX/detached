@@ -10,19 +10,23 @@ use gpui_kit::{App, AppContext, Window};
 use ui::overlay;
 
 use crate::actions::{self, Group, Registration};
-use crate::dock::{self, AppSpec};
+use crate::dock;
+use crate::panel::{self, Shelf, ToolSpec};
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
-    let app = AppSpec {
+    let app = ToolSpec {
         name: "usage",
         id: "tool.Usage",
         title: "Usage",
+        icon: kit::basis::Icon::Chart,
+        shelf: Shelf::Hidden,
         action: Some("panel.usage"),
+        badge: None,
         view: |w, cx| cx.new(|cx| view::UsageView::new(false, w, cx)).into(),
         shown: None,
         repo: None,
     };
-    dock::register_app(cx, app);
+    panel::register_tool(cx, app);
     crate::settings::register_page(
         cx,
         "usage",

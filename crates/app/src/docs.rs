@@ -21,7 +21,8 @@ use kernel::resource::Interest;
 use kernel::workspace::Workspace;
 
 use crate::actions::{self, Group, Registration};
-use crate::dock::{self, AppSpec};
+use crate::dock;
+use crate::panel::{self, Shelf, ToolSpec};
 use crate::shell;
 use ui::key_hints::HintClick;
 use ui::overlay::{self, Layer};
@@ -29,16 +30,19 @@ use ui::screen::{Row, Screen};
 use ui::{self, GAP, Icon, Signal, radius, space, text, theme, theme::control::SMALL_ICON};
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
-    let docs = AppSpec {
+    let docs = ToolSpec {
         name: "docs",
         id: "tab.docs",
         title: "Docs",
+        icon: kit::basis::Icon::Book,
+        shelf: Shelf::Add(70),
         action: Some("panel.docs"),
+        badge: None,
         view: |_, cx| cx.new(DocsApp::new).into(),
         shown: None,
         repo: Some(|v, cx| v.clone().downcast::<DocsApp>().ok()?.read(cx).repo.clone()),
     };
-    dock::register_app(cx, docs);
+    panel::register_tool(cx, docs);
     vec![actions::register(
         cx,
         "panel.docs",

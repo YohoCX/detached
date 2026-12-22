@@ -11,7 +11,7 @@ use kernel::workspace::Workspace;
 
 use super::super::{Shell, ShellView, Side, close_overlay, data, overview, popups, rails};
 use super::ShellInput;
-use crate::{dock, keymap};
+use crate::{dock, keymap, pages};
 use ui::theme::rail;
 use ui::{self, space};
 
@@ -150,6 +150,13 @@ impl Shell {
     ) -> AnyElement {
         if let Some(view) = blocking {
             return view;
+        }
+        if !matches!(
+            pages::current(window, cx).id.as_ref(),
+            pages::TODAY | pages::MISSION
+        ) && let Some(view) = pages::view(window, cx)
+        {
+            return div().flex_1().min_h_0().child(view).into_any_element();
         }
         match self.view {
             ShellView::Review => div()

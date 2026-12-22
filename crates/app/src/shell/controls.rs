@@ -8,7 +8,7 @@ use kernel::ui_state;
 use kernel::workspace::Workspace;
 
 use super::{Shell, ShellView, Side, data, review};
-use crate::{chat, dock, keymap, sessions};
+use crate::{chat, dock, keymap, pages, sessions};
 use ui::grip::{Pane, Size};
 use ui::theme::rail;
 use ui::{self, space};
@@ -114,7 +114,7 @@ pub(crate) fn show_overview(window: &mut Window, cx: &mut App) {
     sessions::provision::dismiss_new(cx);
     if let Some(shell) = shell(window, cx) {
         shell.update(cx, |s, cx| {
-            s.set_view(ShellView::Overview, cx);
+            s.set_view(ShellView::Overview, window, cx);
             if s.review_focus.contains_focused(window, cx) {
                 window.focus(&s.focus, cx);
             }
@@ -126,10 +126,11 @@ pub(crate) fn show_overview(window: &mut Window, cx: &mut App) {
 
 pub(crate) fn enter_session(window: &mut Window, cx: &mut App) {
     if let Some(shell) = shell(window, cx)
-        && shell.read(cx).view != ShellView::Session
+        && (shell.read(cx).view != ShellView::Session
+            || !pages::is_open(pages::MISSION, window, cx))
     {
         shell.update(cx, |s, cx| {
-            s.set_view(ShellView::Session, cx);
+            s.set_view(ShellView::Session, window, cx);
             if s.review_focus.contains_focused(window, cx) {
                 window.focus(&s.focus, cx);
             }
@@ -152,7 +153,7 @@ fn enter_chat_only(window: &mut Window, cx: &mut App) {
         return;
     };
     let view = shell.update(cx, |s, cx| {
-        s.set_view(ShellView::ChatOnly, cx);
+        s.set_view(ShellView::ChatOnly, window, cx);
         let key = (repo.clone(), n);
         let view = match &s.chat_only {
             Some((k, v)) if *k == key && v.read(cx).shows(&chat) => v.clone(),
@@ -268,7 +269,7 @@ pub(crate) fn show_review(id: Option<String>, window: &mut Window, cx: &mut App)
     sessions::provision::dismiss_new(cx);
     if let Some(shell) = shell(window, cx) {
         shell.update(cx, |s, cx| {
-            s.set_view(ShellView::Review, cx);
+            s.set_view(ShellView::Review, window, cx);
             s.review.update(cx, |r, cx| r.select(id, cx));
             window.focus(s.default_focus(), cx);
             cx.notify();

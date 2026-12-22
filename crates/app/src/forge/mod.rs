@@ -24,7 +24,8 @@ use gpui_kit::{
 };
 
 use crate::actions::{self, Group, Registration};
-use crate::dock::{self, AppSpec, DocKind};
+use crate::dock::{self, DocKind};
+use crate::panel::{self, Shelf, ToolSpec};
 use crate::settings;
 use crate::util::{first_line, now};
 use crate::window::{self, TopBar};
@@ -36,11 +37,14 @@ use ui::page::labeled;
 use ui::{self, theme};
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
-    let mrs = AppSpec {
+    let mrs = ToolSpec {
         name: "mrs",
         id: "tool.MRs",
         title: "Merge Requests",
+        icon: kit::basis::Icon::Mr,
+        shelf: Shelf::Add(90),
         action: Some("panel.mergeRequests"),
+        badge: None,
         view: |w, cx| cx.new(|cx| MrList::new(w, cx)).into(),
         shown: None,
         repo: Some(|v, cx| {
@@ -51,11 +55,14 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
                 .picked_repo(cx)
         }),
     };
-    let pipelines = AppSpec {
+    let pipelines = ToolSpec {
         name: "pipelines",
         id: "bottom.Pipelines",
         title: "Pipelines",
+        icon: kit::basis::Icon::Check,
+        shelf: Shelf::Add(30),
         action: Some("panel.pipelines"),
+        badge: None,
         view: |w, cx| cx.new(|cx| Pipelines::new(None, None, false, w, cx)).into(),
         shown: None,
         repo: Some(|v, cx| {
@@ -66,8 +73,8 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
                 .picked_repo(cx)
         }),
     };
-    dock::register_app(cx, mrs);
-    dock::register_app(cx, pipelines);
+    panel::register_tool(cx, mrs);
+    panel::register_tool(cx, pipelines);
     dock::register_doc(cx, "mr", MrDocs);
     dock::register_doc(cx, "job", JobDocs);
     window::top_bar(cx, TopBar::Center, 0, |w, cx| {

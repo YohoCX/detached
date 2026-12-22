@@ -15,6 +15,8 @@ pub mod keymap;
 pub mod nav;
 pub mod notices;
 pub mod owner;
+pub mod pages;
+pub mod panel;
 mod plugins;
 pub mod processes;
 pub mod remote;

@@ -18,6 +18,8 @@ const APP_ORDER: &[&str] = &[
     "actions",
     "tour",
     "keymap",
+    "pages",
+    "panel",
     "dock",
     "notices",
     "nav",
