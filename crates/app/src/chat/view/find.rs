@@ -12,7 +12,7 @@ use super::{At, ChatView};
 
 /// What the transcript says, by item, and the state of the sessions it was read in.
 #[derive(Clone)]
-pub(super) struct Said {
+pub struct Said {
     stamp: Vec<(EntityId, usize, u64, u64)>,
     folded: bool,
     texts: Arc<Vec<(At, String)>>,

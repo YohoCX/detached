@@ -14,7 +14,7 @@ use crate::find::{AROUND, Searched};
 
 /// A place in what a line shows. An unchanged line has its places once, on the new side.
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
-pub(crate) struct Place {
+pub struct Place {
     pub row: usize,
     pub side: Side,
     ix: usize,
