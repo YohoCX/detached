@@ -1,0 +1,421 @@
+use gpui_kit::{AnyElement, App, Entity, IntoElement, ParentElement, Styled, Window};
+
+use super::{Cell, Section};
+use crate::Tone;
+use crate::basis::{Icon, body, code, column, small, surface, tiny};
+use crate::controls::{
+    Dot, FieldState, button, dot, icon_button, item, menu, segmented, tag, toggle,
+};
+use crate::patterns::*;
+use crate::tokens::{TIP, height, sheet as width};
+
+fn usual(inner: impl IntoElement) -> AnyElement {
+    column().w(TIP).child(inner).into_any_element()
+}
+
+fn wide(inner: impl IntoElement) -> AnyElement {
+    column().w(width::USUAL).child(inner).into_any_element()
+}
+
+/// A place of a few rows, for what scrolls in it.
+fn low(inner: impl IntoElement) -> AnyElement {
+    wide(column().h(height::row() * 6.).child(inner))
+}
+
+fn find(
+    id: &'static str,
+    value: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<FieldState> {
+    window.use_keyed_state(id, cx, |window, cx| {
+        FieldState::new(window, cx)
+            .placeholder("Find or do")
+            .default_value(value)
+    })
+}
+
+fn works() -> Dot {
+    dot(Tone::Runs, "Works")
+}
+
+const MODELS: [(&str, &str, &str); 4] = [
+    ("Large", "1,284,000", "$31.20"),
+    ("Middle", "912,400", "$8.05"),
+    ("Fast", "640,150", "$6.74"),
+    ("Small", "88,020", "$0.21"),
+];
+
+pub(super) const SECTIONS: &[Section] = &[
+    Section {
+        name: "List row",
+        cells: &[
+            Cell {
+                state: "Plain",
+                draw: |_, _| usual(list_row("r.plain", "Old invoices").on_click(|_, _, _| {})),
+            },
+            Cell {
+                state: "With all it can have",
+                draw: |_, _| {
+                    usual(
+                        list_row("r.all", "Keep old invoices for a year")
+                            .under("Runs the tests")
+                            .leading(works())
+                            .trailing(tiny("4 min").dim())
+                            .action(icon_button("r.stop", Icon::Stop, "Stop"))
+                            .action(icon_button("r.more", Icon::More, "More"))
+                            .on_click(|_, _, _| {}),
+                    )
+                },
+            },
+            Cell {
+                state: "Picked",
+                draw: |_, _| usual(list_row("r.picked", "Retry failed payments").picked(true)),
+            },
+            Cell {
+                state: "Unread",
+                draw: |_, _| {
+                    usual(
+                        list_row("r.unread", "Which currency goes first?")
+                            .leading(dot(Tone::Waits, "Waits for you"))
+                            .trailing(tiny("now").dim())
+                            .unread(true),
+                    )
+                },
+            },
+            Cell {
+                state: "Long",
+                draw: |_, _| {
+                    usual(
+                        list_row(
+                            "r.long",
+                            "Move every customer to the new billing before the end of the year",
+                        )
+                        .under("Waits until the export of last year's invoices has been checked")
+                        .leading(Icon::Chat)
+                        .trailing(tag("feat/billing-old-invoices")),
+                    )
+                },
+            },
+        ],
+    },
+    Section {
+        name: "Section",
+        cells: &[
+            Cell {
+                state: "Open",
+                draw: |_, _| {
+                    usual(
+                        section("sc.open", "Working")
+                            .count(3)
+                            .action(icon_button("sc.new", Icon::Plus, "New chat"))
+                            .on_fold(|_, _, _| {})
+                            .rows([
+                                list_row("sc.a", "Old invoices")
+                                    .leading(works())
+                                    .picked(true),
+                                list_row("sc.b", "Search is slow").leading(works()),
+                                list_row("sc.c", "Dark icons").leading(dot(Tone::Dim, "Quiet")),
+                            ]),
+                    )
+                },
+            },
+            Cell {
+                state: "Folded",
+                draw: |_, _| {
+                    usual(
+                        section("sc.folded", "Finished")
+                            .count(12)
+                            .folded(true)
+                            .on_fold(|_, _, _| {}),
+                    )
+                },
+            },
+            Cell {
+                state: "Only a heading",
+                draw: |_, _| {
+                    usual(section("sc.plain", "Today").rows([list_row("sc.d", "Release notes")]))
+                },
+            },
+        ],
+    },
+    Section {
+        name: "Page",
+        cells: &[Cell {
+            state: "With acts",
+            draw: |_, cx| {
+                let chat = section("p.chat", "Chat").rows([
+                    list_row("p.sound", "Sound when a turn ends")
+                        .trailing(toggle("p.sound.on", "").on(true)),
+                    list_row("p.view", "Changes").trailing(segmented(
+                        "p.view.as",
+                        "Changes",
+                        ["Split", "Unified"],
+                    )),
+                ]);
+                let page = page("p", "Settings")
+                    .action(button("p.reset", "Reset").quiet())
+                    .action(button("p.file", "Open the file"))
+                    .child(body("What you change here is kept on this computer.").wraps())
+                    .child(chat);
+                wide(surface(cx).h(TIP).child(page))
+            },
+        }],
+    },
+    Section {
+        name: "Tabs",
+        cells: &[
+            Cell {
+                state: "A few",
+                draw: |_, _| {
+                    let files = [
+                        tab("tb.main", "main.rs"),
+                        tab("tb.keys", "keymap.rs").dirty(true),
+                        tab("tb.read", "README.md"),
+                    ];
+                    wide(tabs("tb.few", files).on_close(|_, _, _| {}))
+                },
+            },
+            Cell {
+                state: "That stay",
+                draw: |_, _| {
+                    wide(tabs("tb.stay", [tab("tb.a", "Changes"), tab("tb.b", "Files")]).picked(1))
+                },
+            },
+        ],
+    },
+    Section {
+        name: "Scroll",
+        cells: &[
+            Cell {
+                state: "Many tabs",
+                draw: |_, _| {
+                    let files = (0..12_usize).map(|n| tab(("tb.many", n), format!("part_{n}.rs")));
+                    wide(tabs("tb.many", files).picked(5).on_close(|_, _, _| {}))
+                },
+            },
+            Cell {
+                state: "Ten thousand files",
+                draw: |_, _| {
+                    let file = |n, _: &mut App| match n {
+                        0 => node("crates").icon(Icon::Folder).open(true),
+                        _ => node(format!("file_{n}.rs")).depth(1).icon(Icon::File),
+                    };
+                    low(tree("tr.many", "Files", 10_000, file).picked(Some(2)))
+                },
+            },
+            Cell {
+                state: "A thousand lines",
+                draw: |_, _| {
+                    let columns = [col("Commit").letters(12), col("Summary")];
+                    let row = |n, _: &mut Window, _: &mut App| {
+                        vec![
+                            code(format!("{:07x}", n * 7_919 + 1_000_003)).into_any_element(),
+                            small(format!("Change {n}")).into_any_element(),
+                        ]
+                    };
+                    low(table("tbl.many", "Commits", columns, 1_000, row).on_pick(|_, _, _| {}))
+                },
+            },
+        ],
+    },
+    Section {
+        name: "Steps",
+        cells: &[Cell {
+            state: "All four",
+            draw: |_, _| {
+                usual(section("st", "Plan").rows([
+                    step("st.a", "Read how invoices are kept", Step::Done),
+                    step("st.b", "Keep them for a year", Step::Runs).under("Writes the migration"),
+                    step("st.c", "Ask the reviewers", Step::Stuck).under("GitLab does not answer"),
+                    step("st.d", "Merge", Step::Waits),
+                ]))
+            },
+        }],
+    },
+    Section {
+        name: "Tree",
+        cells: &[
+            Cell {
+                state: "Files",
+                draw: |_, _| {
+                    let files = |n, _: &mut App| match n {
+                        0 => node("crates").icon(Icon::Folder).open(true),
+                        1 => node("kit").depth(1).icon(Icon::Folder).open(true),
+                        2 => (node("lib.rs").depth(2).icon(Icon::File))
+                            .trailing(tiny("Changed").tone(Tone::Waits)),
+                        3 => node("tokens.rs").depth(2).icon(Icon::File),
+                        4 => node("ui").depth(1).icon(Icon::Folder).open(false),
+                        _ => node("Cargo.toml").icon(Icon::File),
+                    };
+                    usual(tree("tr.files", "Files", 6, files).picked(Some(3)))
+                },
+            },
+            Cell {
+                state: "Settings",
+                draw: |_, _| {
+                    let pages = |n, _: &mut App| match n {
+                        0 => node("Look").open(true),
+                        1 => node("Theme").depth(1),
+                        2 => node("Text").depth(1),
+                        3 => node("Agents").open(false),
+                        _ => node("Accounts").open(false),
+                    };
+                    usual(tree("tr.set", "Settings", 5, pages).picked(Some(1)))
+                },
+            },
+        ],
+    },
+    Section {
+        name: "Table",
+        cells: &[Cell {
+            state: "Sorted",
+            draw: |_, _| {
+                let columns = [
+                    col("Model"),
+                    col("Tokens").letters(12).right(),
+                    col("Cost").letters(10).right(),
+                ];
+                let row = |n: usize, _: &mut Window, _: &mut App| {
+                    let (model, tokens, cost) = MODELS[n];
+                    [model, tokens, cost]
+                        .map(|t| small(t).into_any_element())
+                        .into()
+                };
+                wide(
+                    table("tbl.sorted", "Usage", columns, MODELS.len(), row)
+                        .sorted(1, Sort::Down)
+                        .on_sort(|_, _, _| {})
+                        .picked(Some(1))
+                        .on_pick(|_, _, _| {}),
+                )
+            },
+        }],
+    },
+    Section {
+        name: "Banner",
+        cells: &[
+            Cell {
+                state: "Good to know",
+                draw: |_, _| {
+                    wide(
+                        banner("bn.update", "0.11.0 is ready to install")
+                            .button(button("bn.restart", "Restart")),
+                    )
+                },
+            },
+            Cell {
+                state: "Waits",
+                draw: |_, _| {
+                    wide(
+                        banner("bn.push", "Two commits are only on this computer")
+                            .tone(Tone::Waits)
+                            .button(button("bn.push.now", "Push")),
+                    )
+                },
+            },
+            Cell {
+                state: "Bad and long",
+                draw: |_, _| {
+                    wide(
+                        banner(
+                            "bn.bad",
+                            "GitLab has not answered since 14:20, so the checks may be older than they look",
+                        )
+                        .tone(Tone::Bad)
+                        .button(button("bn.again", "Try again")),
+                    )
+                },
+            },
+        ],
+    },
+    Section {
+        name: "Empty",
+        cells: &[
+            Cell {
+                state: "With a button",
+                draw: |_, _| {
+                    usual(
+                        empty("No repositories yet")
+                            .button(button("e.add", "Add a folder").icon(Icon::Plus)),
+                    )
+                },
+            },
+            Cell {
+                state: "Only words",
+                draw: |_, _| usual(empty("Nothing waits for you")),
+            },
+        ],
+    },
+    Section {
+        name: "Meter",
+        cells: &[
+            Cell {
+                state: "Usual",
+                draw: |_, _| meter("mt.usual", "31% of a week", 0.31).into_any_element(),
+            },
+            Cell {
+                state: "Nearly out",
+                draw: |_, _| {
+                    meter("mt.near", "88% of a week", 0.88)
+                        .tone(Tone::Waits)
+                        .into_any_element()
+                },
+            },
+            Cell {
+                state: "Out",
+                draw: |_, _| {
+                    meter("mt.out", "The week is used up", 1.)
+                        .tone(Tone::Bad)
+                        .into_any_element()
+                },
+            },
+        ],
+    },
+    Section {
+        name: "Palette",
+        cells: &[
+            Cell {
+                state: "Found",
+                draw: |window, cx| {
+                    let rows = menu()
+                        .group("Do")
+                        .item(
+                            item("pl.fetch", "Fetch everything")
+                                .icon(Icon::Fetch)
+                                .keys("secondary-r"),
+                        )
+                        .item(
+                            item("pl.new", "New mission")
+                                .icon(Icon::Plus)
+                                .keys("secondary-n"),
+                        )
+                        .group("Open")
+                        .item(
+                            item("pl.a", "Old invoices")
+                                .icon(Icon::Chat)
+                                .place("billing"),
+                        )
+                        .item(
+                            item("pl.b", "invoice.rs")
+                                .icon(Icon::File)
+                                .place("billing/src"),
+                        );
+                    let field = find("pl.found", "", window, cx);
+                    palette("pl.found.face", &field, rows, |_, _| {})
+                        .face(window, cx)
+                        .into_any_element()
+                },
+            },
+            Cell {
+                state: "Nothing found",
+                draw: |window, cx| {
+                    let field = find("pl.none", "zebra", window, cx);
+                    palette("pl.none.face", &field, menu(), |_, _| {})
+                        .face(window, cx)
+                        .into_any_element()
+                },
+            },
+        ],
+    },
+];

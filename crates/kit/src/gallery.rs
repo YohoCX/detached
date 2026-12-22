@@ -5,6 +5,7 @@ mod choices;
 mod controls;
 mod frame;
 mod overlays;
+mod patterns;
 
 use std::borrow::Cow;
 
@@ -48,6 +49,7 @@ pub fn sections() -> impl Iterator<Item = &'static Section> {
         basis::SECTIONS,
         controls::SECTIONS,
         choices::SECTIONS,
+        patterns::SECTIONS,
         overlays::SECTIONS,
         frame::SECTIONS,
     ]

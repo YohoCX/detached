@@ -1,0 +1,274 @@
+//! What is open in one place, one of it in sight.
+
+use std::rc::Rc;
+
+use gpui_kit::base::{Button as Base, TestSupportExt};
+use gpui_kit::{
+    App, Axis, ElementId, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, prelude::FluentBuilder,
+};
+
+use crate::basis::{Icon, row, small, walks};
+use crate::controls::{ring_inside, tip, wider};
+use crate::theme::{Colors, colors};
+use crate::tokens::{DOT, height, radius, space, text, width};
+
+type OnTab = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+pub struct Tab {
+    id: ElementId,
+    title: SharedString,
+    dirty: bool,
+}
+
+pub fn tab(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Tab {
+    Tab {
+        id: id.into(),
+        title: title.into(),
+        dirty: false,
+    }
+}
+
+impl Tab {
+    /// It has changes that are not saved.
+    pub fn dirty(mut self, dirty: bool) -> Self {
+        self.dirty = dirty;
+        self
+    }
+}
+
+#[derive(IntoElement)]
+pub struct Tabs {
+    id: ElementId,
+    tabs: Vec<Tab>,
+    picked: usize,
+    on_pick: OnTab,
+    on_close: Option<OnTab>,
+}
+
+/// The cross of a tab is `("close", n)`.
+pub fn tabs(id: impl Into<ElementId>, tabs: impl IntoIterator<Item = Tab>) -> Tabs {
+    Tabs {
+        id: id.into(),
+        tabs: tabs.into_iter().collect(),
+        picked: 0,
+        on_pick: Rc::new(|_, _, _| {}),
+        on_close: None,
+    }
+}
+
+impl Tabs {
+    pub fn picked(mut self, n: usize) -> Self {
+        self.picked = n;
+        self
+    }
+
+    pub fn on_pick(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_pick = Rc::new(f);
+        self
+    }
+
+    /// Lets tabs be closed, by the cross or by Delete.
+    pub fn on_close(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_close = Some(Rc::new(f));
+        self
+    }
+}
+
+/// The strip's one focus, which the picked tab has, and what was brought into view.
+struct Strip {
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    shown: Option<usize>,
+}
+
+impl RenderOnce for Tabs {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = colors(cx);
+        let (n, picked) = (self.tabs.len(), self.picked);
+        let strip = window.use_keyed_state(self.id.clone(), cx, |_, cx| Strip {
+            focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            shown: None,
+        });
+        let (focus, scroll) = strip.update(cx, |s, _| {
+            if s.shown != Some(picked) {
+                s.scroll.scroll_to_item(picked);
+                // Before the first frame there is nothing to scroll.
+                match s.scroll.children_count() {
+                    0 => window.request_animation_frame(),
+                    _ => s.shown = Some(picked),
+                }
+            }
+            (s.focus.clone(), s.scroll.clone())
+        });
+        let tabs: Vec<_> = (self.tabs.into_iter().enumerate())
+            .map(|(ix, tab)| {
+                let close = self
+                    .on_close
+                    .clone()
+                    .map(|f| cross(ix, &tab, ix == picked, f, c));
+                let pick = self.on_pick.clone();
+                face(tab, ix == picked, window, cx)
+                    .aria_position_in_set(ix + 1)
+                    .aria_size_of_set(n)
+                    .focusable(ix == picked)
+                    .when(ix == picked, |b| b.track_focus(&focus))
+                    .children(close)
+                    .on_click(move |_, window, cx| pick(ix, window, cx))
+            })
+            .collect();
+        let go = self.on_pick;
+        let list = row()
+            .id(self.id)
+            .test_support()
+            .role(Role::TabList)
+            .w_full()
+            .gap(space::XS / 2.)
+            .overflow_x_scroll()
+            .track_scroll(&scroll)
+            .children(tabs)
+            .when_some(self.on_close, |d, close| {
+                d.on_key_down(move |e: &KeyDownEvent, window, cx| {
+                    if matches!(e.keystroke.key.as_str(), "delete" | "backspace") {
+                        cx.stop_propagation();
+                        close(picked, window, cx);
+                    }
+                })
+            });
+        walks(list, Axis::Horizontal, picked, n, move |to, window, cx| {
+            go(to, window, cx);
+        })
+    }
+}
+
+fn face(tab: Tab, picked: bool, window: &Window, cx: &App) -> Base {
+    let c = colors(cx);
+    let most = width::tag();
+    let name = match tab.dirty {
+        true => format!("{}, not saved", tab.title).into(),
+        false => tab.title.clone(),
+    };
+    let cut = wider(&tab.title, text::small(), most, window);
+    Base::new(tab.id)
+        .role(Role::Tab)
+        .accessibility_label(name)
+        .aria_selected(picked)
+        .group("tab")
+        .flex_none()
+        .h(height::control())
+        .pl(space::MD)
+        .pr(space::SM)
+        .gap(space::XS)
+        .rounded(radius::SM)
+        .cursor_pointer()
+        .text_color(if picked { c.ink } else { c.dim })
+        .when(picked, |b| b.bg(c.fill))
+        .when(!picked, |b| b.hover(|s| s.bg(c.raised).text_color(c.ink)))
+        .focus_visible(|s| ring_inside(s, c))
+        .when(cut, |b| b.tooltip(tip(tab.title.clone())))
+        .child(div().max_w(most).child(small(tab.title)))
+}
+
+/// Closes the tab. Until the pointer comes, the mark of what is not saved is in its place.
+fn cross(ix: usize, tab: &Tab, picked: bool, close: OnTab, c: Colors) -> impl IntoElement + use<> {
+    let shown = if picked && !tab.dirty { 1. } else { 0. };
+    let dirty = tab.dirty.then(|| {
+        (div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center())
+        .group_hover("tab", |s| s.opacity(0.))
+        .child(div().size(DOT).rounded_full().bg(c.dim))
+    });
+    let cross = Base::new(("close", ix))
+        .accessibility_label(format!("Close {}", tab.title))
+        .focusable(false)
+        .size(height::tag())
+        .rounded(radius::XS)
+        .text_color(c.dim)
+        .opacity(shown)
+        .group_hover("tab", |s| s.opacity(1.))
+        .hover(|s| s.bg(c.line()).text_color(c.ink))
+        .child(Icon::Close)
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            close(ix, window, cx);
+        });
+    div().relative().flex_none().children(dirty).child(cross)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{TestAppContext, VisualTestContext, px};
+
+    use super::*;
+    use crate::stage::{press, stage};
+
+    type Open = Rc<RefCell<(Vec<usize>, usize)>>;
+
+    /// Files 0, 1… of which the first is picked, in a strip 400 px wide.
+    fn files(n: usize, cx: &mut TestAppContext) -> (VisualTestContext, Open) {
+        let open: Open = Rc::new(RefCell::new(((0..n).collect(), 0)));
+        let now = open.clone();
+        let cx = stage(cx, move |_, _| {
+            let (pick, close) = (now.clone(), now.clone());
+            let (files, picked) = now.borrow().clone();
+            let tabs = tabs(
+                "files",
+                files.iter().map(|n| tab(("file", *n), format!("{n}.rs"))),
+            );
+            let tabs = tabs
+                .picked(picked)
+                .on_pick(move |n, window, _| {
+                    pick.borrow_mut().1 = n;
+                    window.refresh();
+                })
+                .on_close(move |n, window, _| {
+                    close.borrow_mut().0.remove(n);
+                    window.refresh();
+                });
+            div().w(px(400.)).child(tabs)
+        });
+        (cx, open)
+    }
+
+    #[gpui_kit::test]
+    fn arrows_pick_and_delete_closes(cx: &mut TestAppContext) {
+        let (mut cx, open) = files(3, cx);
+        cx.update(|w, cx| w.focus_next(cx));
+        press(&mut cx, &["right", "delete"]);
+        cx.update(|w, _| {
+            assert_eq!(*open.borrow(), (vec![0, 2], 1));
+            assert_eq!(w.find(("file", 2_usize)).focused(), Some(true));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_cross_closes_and_does_not_pick(cx: &mut TestAppContext) {
+        let (mut cx, open) = files(3, cx);
+        cx.update(|w, cx| {
+            w.hover(("file", 2_usize), cx);
+            w.click(("close", 2_usize), cx);
+        });
+        assert_eq!(*open.borrow(), (vec![0, 1], 0));
+    }
+
+    #[gpui_kit::test]
+    fn the_picked_one_of_many_comes_into_view(cx: &mut TestAppContext) {
+        let (mut cx, _) = files(20, cx);
+        cx.update(|w, cx| w.focus_next(cx));
+        press(&mut cx, &["end"]);
+        cx.update(|w, _| {
+            let (last, strip) = (w.find(("file", 19_usize)), w.find("files"));
+            assert!(last.bounds().right() <= strip.bounds().right());
+            assert!(w.find(("file", 0_usize)).bounds().right() < strip.bounds().left());
+        });
+    }
+}

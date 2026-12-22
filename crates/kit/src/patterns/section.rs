@@ -1,0 +1,236 @@
+//! Rows under a heading, walked with the arrows.
+
+use std::rc::Rc;
+
+use gpui_kit::base::{Button as Base, TestSupportExt};
+use gpui_kit::{
+    App, Axis, Context, ElementId, FocusHandle, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
+};
+
+use super::ListRow;
+use super::list_row::Hold;
+use crate::basis::{Icon, column, row, small, walks};
+use crate::controls::{Button, ring_inside};
+use crate::theme::colors;
+use crate::tokens::{height, radius, space};
+
+type Fold = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
+#[derive(IntoElement)]
+pub struct Section {
+    id: ElementId,
+    title: SharedString,
+    count: Option<usize>,
+    action: Option<Button>,
+    rows: Vec<ListRow>,
+    folded: bool,
+    on_fold: Option<Fold>,
+}
+
+pub fn section(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Section {
+    Section {
+        id: id.into(),
+        title: title.into(),
+        count: None,
+        action: None,
+        rows: Vec::new(),
+        folded: false,
+        on_fold: None,
+    }
+}
+
+impl Section {
+    /// How many there are, which can be more than are shown.
+    pub fn count(mut self, count: usize) -> Self {
+        self.count = Some(count);
+        self
+    }
+
+    pub fn action(mut self, action: Button) -> Self {
+        self.action = Some(action);
+        self
+    }
+
+    pub fn rows(mut self, rows: impl IntoIterator<Item = ListRow>) -> Self {
+        self.rows.extend(rows);
+        self
+    }
+
+    pub fn folded(mut self, folded: bool) -> Self {
+        self.folded = folded;
+        self
+    }
+
+    /// Lets it fold; gets whether it should be folded.
+    pub fn on_fold(mut self, f: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_fold = Some(Rc::new(f));
+        self
+    }
+}
+
+/// The row that has the section's one focus.
+struct Walk {
+    focus: FocusHandle,
+    at: usize,
+}
+
+impl Walk {
+    fn go(&mut self, to: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.at = to;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+}
+
+impl RenderOnce for Section {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = colors(cx);
+        let n = self.rows.len();
+        let picked = self.rows.iter().position(ListRow::is_picked);
+        let walk = window.use_keyed_state((self.id.clone(), "walk"), cx, |_, cx| Walk {
+            focus: cx.focus_handle().tab_stop(true),
+            at: 0,
+        });
+        let focus = walk.read(cx).focus.clone();
+        let at = match picked {
+            Some(picked) if !focus.contains_focused(window, cx) => picked,
+            _ => walk.read(cx).at.min(n.saturating_sub(1)),
+        };
+        walk.update(cx, |w, _| w.at = at);
+
+        let words = row()
+            .child(small(self.title.clone()).strong().dim())
+            .children(self.count.map(|n| small(n.to_string()).dim()));
+        let words = match self.on_fold {
+            Some(fold) => {
+                let folded = self.folded;
+                let mark = if folded { Icon::Chevron } else { Icon::Down };
+                Base::new("fold")
+                    .accessibility_label(self.title.clone())
+                    .aria_expanded(!folded)
+                    .h(height::control())
+                    .min_w_0()
+                    .px(space::SM)
+                    .gap(space::XS)
+                    .rounded(radius::SM)
+                    .cursor_pointer()
+                    .text_color(c.dim)
+                    .hover(|s| s.bg(c.raised))
+                    .focus_visible(|s| ring_inside(s, c))
+                    .child(words)
+                    .child(mark)
+                    .on_click(move |_, window, cx| fold(!folded, window, cx))
+                    .into_any_element()
+            }
+            None => words.px(space::SM).into_any_element(),
+        };
+        let head = row()
+            .flex_none()
+            .justify_between()
+            .min_h(height::row())
+            .child(words)
+            .children(self.action);
+        let rows = self.rows.into_iter().enumerate().map(|(ix, r)| {
+            let walk = walk.clone();
+            div()
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    walk.update(cx, |w, cx| w.go(ix, window, cx));
+                    window.prevent_default();
+                })
+                .child(r.hold(Hold::Group((ix == at).then(|| focus.clone()))))
+        });
+        let rows = (!self.folded).then(|| {
+            let rows = column().gap(space::XS / 2.).children(rows);
+            let walk = walk.clone();
+            walks(rows, Axis::Vertical, at, n, move |to, window, cx| {
+                walk.update(cx, |w, cx| w.go(to, window, cx));
+            })
+        });
+        column()
+            .id(self.id)
+            .test_support()
+            .role(Role::List)
+            .aria_label(self.title)
+            .w_full()
+            .gap(space::XS)
+            .child(head)
+            .children(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+
+    use gpui_kit::TestAppContext;
+    use gpui_kit::test::TestWindowExt;
+
+    use super::*;
+    use crate::controls::icon_button;
+    use crate::patterns::list_row;
+    use crate::stage::{press, settle, stage};
+
+    #[gpui_kit::test]
+    fn arrows_walk_the_rows_and_enter_opens_one(cx: &mut TestAppContext) {
+        let ran = Rc::new(RefCell::new(Vec::new()));
+        let log = ran.clone();
+        let mut cx = stage(cx, move |_, _| {
+            let rows = (0..3_usize).map(|n| {
+                let (open, archive) = (log.clone(), log.clone());
+                list_row(("chat", n), format!("Chat {n}"))
+                    .picked(n == 1)
+                    .on_click(move |_, _, _| open.borrow_mut().push(("open", n)))
+                    .action(
+                        icon_button(("archive", n), Icon::Archive, "Archive")
+                            .on_click(move |_, _, _| archive.borrow_mut().push(("archive", n))),
+                    )
+            });
+            section("chats", "Chats").rows(rows)
+        });
+        cx.update(|w, cx| w.focus_next(cx));
+        settle(&mut cx);
+        cx.update(|w, _| assert_eq!(w.find(("chat", 1_usize)).focused(), Some(true)));
+        press(&mut cx, &["down", "enter", "home", "space", "tab", "enter"]);
+        cx.update(|w, cx| {
+            w.click(("archive", 2_usize), cx);
+            w.click(("chat", 2_usize), cx);
+            w.render_frame(cx);
+            assert_eq!(w.find(("chat", 2_usize)).focused(), Some(true));
+        });
+        assert_eq!(
+            *ran.borrow(),
+            [
+                ("open", 2),
+                ("open", 0),
+                ("archive", 0),
+                ("archive", 2),
+                ("open", 2)
+            ]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn it_folds_by_its_heading(cx: &mut TestAppContext) {
+        let folded = Rc::new(Cell::new(false));
+        let now = folded.clone();
+        let mut cx = stage(cx, move |_, _| {
+            let set = now.clone();
+            section("done", "Done")
+                .folded(now.get())
+                .on_fold(move |folded, window, _| {
+                    set.set(folded);
+                    window.refresh();
+                })
+                .rows([list_row("one", "One")])
+        });
+        cx.update(|w, cx| w.focus_next(cx));
+        settle(&mut cx);
+        cx.update(|w, _| assert_eq!(w.find("fold").expanded(), Some(true)));
+        press(&mut cx, &["space"]);
+        cx.update(|w, _| {
+            assert!(w.try_find("one").is_none());
+            assert_eq!(w.find("fold").expanded(), Some(false));
+        });
+    }
+}

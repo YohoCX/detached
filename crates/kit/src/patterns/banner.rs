@@ -1,0 +1,66 @@
+//! One line about the whole place, and what can be done about it.
+
+use gpui_kit::base::TestSupportExt;
+use gpui_kit::{
+    App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement, Styled, Window, div,
+};
+
+use crate::Tone;
+use crate::basis::{row, small};
+use crate::controls::{Button, signal};
+use crate::theme::colors;
+use crate::tokens::{height, radius, space};
+
+#[derive(IntoElement)]
+pub struct Banner {
+    id: ElementId,
+    text: SharedString,
+    tone: Tone,
+    button: Option<Button>,
+}
+
+pub fn banner(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Banner {
+    Banner {
+        id: id.into(),
+        text: text.into(),
+        tone: Tone::Dim,
+        button: None,
+    }
+}
+
+impl Banner {
+    pub fn tone(mut self, tone: Tone) -> Self {
+        self.tone = tone;
+        self
+    }
+
+    pub fn button(mut self, button: Button) -> Self {
+        self.button = Some(button);
+        self
+    }
+}
+
+impl RenderOnce for Banner {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        row()
+            .id(self.id)
+            .test_support()
+            .role(match self.tone {
+                Tone::Bad => Role::Alert,
+                _ => Role::Status,
+            })
+            .aria_label(self.text.clone())
+            .w_full()
+            .min_h(height::bar())
+            .pl(space::MD)
+            .pr(space::XS)
+            .py(space::XS)
+            .rounded(radius::MD)
+            .bg(colors(cx).raised)
+            .child(signal(self.tone, cx))
+            // A narrow window wraps it, since a warning cut off says nothing.
+            .child(div().flex_1().min_w_0().child(small(self.text).wraps()))
+            .children(self.button)
+    }
+}

@@ -1,0 +1,66 @@
+//! A page: its name and acts stay, its body scrolls and is not read wider than a book.
+
+use gpui_kit::base::TestSupportExt;
+use gpui_kit::{
+    AnyElement, App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
+};
+
+use crate::basis::{column, row, scroll, title};
+use crate::controls::Button;
+use crate::tokens::{space, width};
+
+#[derive(IntoElement)]
+pub struct Page {
+    id: ElementId,
+    title: SharedString,
+    actions: Vec<Button>,
+    body: Vec<AnyElement>,
+}
+
+/// Fills the place it is in.
+pub fn page(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Page {
+    Page {
+        id: id.into(),
+        title: title.into(),
+        actions: Vec::new(),
+        body: Vec::new(),
+    }
+}
+
+impl Page {
+    pub fn action(mut self, action: Button) -> Self {
+        self.actions.push(action);
+        self
+    }
+}
+
+impl ParentElement for Page {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.body.extend(elements);
+    }
+}
+
+impl RenderOnce for Page {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let middle = |inner: Div| {
+            let inner = inner.w_full().max_w(width::page());
+            row().w_full().justify_center().px(space::XL).child(inner)
+        };
+        let head = row()
+            .gap(space::LG)
+            .child(div().flex_1().min_w_0().child(title(self.title.clone())))
+            .child(row().flex_none().children(self.actions));
+        let body = column().gap(space::XL).children(self.body);
+        column()
+            .id(self.id)
+            .test_support()
+            .role(Role::Main)
+            .aria_label(self.title)
+            .size_full()
+            .min_h_0()
+            .gap_0()
+            .child(middle(head).flex_none().pt(space::XL).pb(space::LG))
+            .child(scroll("body", middle(body).pb(space::XL)))
+    }
+}
