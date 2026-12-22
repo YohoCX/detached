@@ -6,7 +6,7 @@ use std::time::Duration;
 use detached_acp::testutil::install;
 use detached_core::adapters::{self, BLOCK, CLAUDE, CODEX, Config, Provider};
 use detached_core::api;
-use detached_core::backend::{AgentChoice, Event, Kind};
+use detached_core::backend::{AgentChoice, Event, Kind, Prompt};
 use detached_core::chat_settings::Preset;
 use detached_core::council::record as council_record;
 use detached_core::git::testutil::{Sandbox, Template};

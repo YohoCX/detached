@@ -14,7 +14,7 @@ use detached_core::processes::gate;
 use detached_core::sessions;
 use detached_core::state::{AppState, Cancel};
 use futures::channel::mpsc;
-use gpui::{App, Task, WeakEntity};
+use gpui::{App, Context, Task, WeakEntity};
 
 use super::{Job, Session, State, guard, mission, plan, plan_loop, retitle, work, worker_asks};
 use crate::activity::{Level, Notice, ToastSignal};
@@ -559,24 +559,16 @@ pub(super) fn host_tools(
                     cx.spawn(async move |_| _ = said.send(done.await)).detach();
                 })
             }
-            Call::Act(Act::ReportStep(report)) => {
-                who.may(&Act::ReportStep(report.clone()))?;
+            Call::Act(act @ (Act::ReportStep(_) | Act::AskLead(_))) => {
+                who.may(&act)?;
                 Box::new(move |cx| {
-                    let result = me
-                        .upgrade()
-                        .ok_or_else(|| "The session is gone.".to_string())
-                        .and_then(|me| me.update(cx, |s, cx| plan_loop::report(s, cx, report)));
-                    _ = said.send(result);
-                })
-            }
-            Call::Act(Act::AskLead(ask)) => {
-                who.may(&Act::AskLead(ask.clone()))?;
-                Box::new(move |cx| {
-                    let result = me
-                        .upgrade()
-                        .ok_or_else(|| "The session is gone.".to_string())
-                        .and_then(|me| me.update(cx, |s, cx| plan::ask_lead(s, cx, ask)));
-                    _ = said.send(result);
+                    let me = me.upgrade().ok_or("The session is gone.".to_string());
+                    let step = |s: &mut Session, cx: &mut Context<Session>| match act {
+                        Act::ReportStep(report) => plan_loop::report(s, cx, report),
+                        Act::AskLead(ask) => plan::ask_lead(s, cx, ask),
+                        _ => unreachable!("matched above"),
+                    };
+                    _ = said.send(me.and_then(|me| me.update(cx, step)));
                 })
             }
             Call::Act(Act::Mission(proposal)) => {

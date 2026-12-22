@@ -108,7 +108,7 @@ pub(super) fn news(core: &AppState, room: Option<&Room>) -> String {
     else {
         return String::new();
     };
-    let news = tasks::take_news(core, &ws, &id).unwrap_or_default();
+    let news = tasks::take_news(core, ws, id).unwrap_or_default();
     match news.is_empty() {
         true => String::new(),
         false => format!(

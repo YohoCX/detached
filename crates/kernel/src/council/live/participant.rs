@@ -439,13 +439,10 @@ impl Council {
                     cx,
                 );
             }
-            Act::ReportRank(rank) => self.emit(
-                Event::Rank {
-                    participant: name.into(),
-                    rank,
-                },
-                cx,
-            ),
+            Act::ReportRank(rank) => {
+                let participant = name.into();
+                self.emit(Event::Rank { participant, rank }, cx);
+            }
             Act::Proc(_)
             | Act::Define(_)
             | Act::Gate(_)
