@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use detached_core::git::patch::FilePatch;
-use detached_core::types::{Content, DiffSide as PatchSide, FileDiff};
+use detached_core::types::{Content, FileDiff};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::diff::{
     Diff, DiffAnnotation, DiffEvent, DiffFile, DiffGutterMarker, DiffHunkSeparator,

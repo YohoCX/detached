@@ -6,8 +6,8 @@ use detached_core::git::worktree::Cleanup;
 use detached_core::sessions::{Plan, Tree, Workset};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Task, Window, div,
+    AnyElement, App, AsyncApp, Context, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Task, Window, div,
 };
 use kernel::calls::{EditSession, HistoryEdit, InspectWorktrees, RunWorkset, Scope};
 use kernel::doc::Doc;
@@ -404,33 +404,7 @@ fn remove_clean(trees: Vec<Trees>, cx: &mut App) {
             scope, id, rows, ..
         } in trees
         {
-            let clean = |(m, r): (_, std::result::Result<Cleanup, String>)| {
-                r.is_ok_and(|c| c.clean()).then_some(m)
-            };
-            let expected: Vec<_> = rows.into_iter().filter_map(clean).collect();
-            if expected.is_empty() {
-                continue;
-            }
-            let repos: Vec<_> = expected.iter().map(|m| m.repo.clone()).collect();
-            let run = RunWorkset::Change {
-                id,
-                repos: repos.clone(),
-                action: Change::Remove {
-                    force: false,
-                    drop_member: false,
-                    expected,
-                },
-            };
-            let tag = detached_core::backend::random();
-            let errors: Vec<_> = match cx.update(|cx| scope.run_workset(cx, tag, run)).await {
-                Ok(done) => {
-                    let members = done.set.members.into_iter();
-                    let failed = members.filter(|m| repos.contains(&m.repo));
-                    let failed = failed.filter_map(|m| m.error);
-                    done.error.into_iter().chain(failed).collect()
-                }
-                Err(e) => vec![e.to_string()],
-            };
+            let errors = remove_trees(&scope, id, rows, cx).await;
             cx.update(|cx| {
                 for e in errors {
                     kernel::activity::say(e, true, cx);
@@ -439,6 +413,41 @@ fn remove_clean(trees: Vec<Trees>, cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Removes the worktrees without changes and says what went wrong.
+pub(in crate::sessions) async fn remove_trees(
+    scope: &Scope,
+    id: String,
+    rows: InspectWorktrees,
+    cx: &mut AsyncApp,
+) -> Vec<String> {
+    let clean =
+        |(m, r): (_, std::result::Result<Cleanup, String>)| r.is_ok_and(|c| c.clean()).then_some(m);
+    let expected: Vec<_> = rows.into_iter().filter_map(clean).collect();
+    if expected.is_empty() {
+        return vec![];
+    }
+    let repos: Vec<_> = expected.iter().map(|m| m.repo.clone()).collect();
+    let run = RunWorkset::Change {
+        id,
+        repos: repos.clone(),
+        action: Change::Remove {
+            force: false,
+            drop_member: false,
+            expected,
+        },
+    };
+    let tag = detached_core::backend::random();
+    match cx.update(|cx| scope.run_workset(cx, tag, run)).await {
+        Ok(done) => {
+            let members = done.set.members.into_iter();
+            let failed = members.filter(|m| repos.contains(&m.repo));
+            let failed = failed.filter_map(|m| m.error);
+            done.error.into_iter().chain(failed).collect()
+        }
+        Err(e) => vec![e.to_string()],
+    }
 }
 
 fn clear(scope: Scope, chats: Vec<Past>, window: &mut Window, cx: &mut Context<Archive>) {

@@ -8,8 +8,9 @@ mod group;
 mod next;
 mod sheets;
 mod tasks;
+mod trouble;
 
-use detached_core::sessions::{MAIN, MemberState, Overlap, Workset};
+use detached_core::sessions::{MAIN, Overlap};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
@@ -19,13 +20,12 @@ use kernel::doc::Doc;
 use kernel::resource::Interest;
 use kernel::workset;
 use kernel::workspace::Workspace;
-use kit::Tone;
 use kit::basis::{Icon, column, scroll};
 use kit::controls::button;
-use kit::patterns::{Section, banner, empty, list_row, section};
+use kit::patterns::{Section, empty, list_row, section};
 use kit::tokens::space;
 
-use super::{checks, provision, team};
+use super::{checks, team};
 use crate::dock::{self, DocKind};
 use acts::How;
 use facts::{Facts, set};
@@ -145,43 +145,11 @@ impl Mission {
     }
 }
 
-/// Worktrees that are gone or could not be made, with what can be done about them.
-fn trouble(set: &Workset, cx: &App) -> Option<impl IntoElement + use<>> {
-    let w = Workspace::get(cx);
-    let broken: Vec<_> = (set.members.iter())
-        .filter(|m| m.state != MemberState::Ready && m.state != MemberState::Provisioning)
-        .collect();
-    let first = broken.first()?;
-    let state = match first.state.is_gone() {
-        true => "its worktree is gone".to_owned(),
-        false => first.state.label().to_lowercase(),
-    };
-    let names: Vec<_> = broken.iter().map(|m| w.name_of(&m.repo)).collect();
-    let repos: Vec<_> = broken.iter().map(|m| m.repo.clone()).collect();
-    let (archived, dropped, whole) = (set.id.clone(), set.id.clone(), set.clone());
-    let out = button("mission.archive", "Archive")
-        .quiet()
-        .on_click(move |_, _, cx| provision::archive_now(archived.clone(), cx));
-    let less = button("mission.drop", "Go on without it")
-        .quiet()
-        .on_click(move |_, _, cx| provision::drop_members_now(dropped.clone(), repos.clone(), cx));
-    let again = button("mission.recover", "Repair…")
-        .on_click(move |_, w, cx| provision::recover(whole.clone(), w, cx));
-    let words = format!("{}: {state}", names.join(", "));
-    Some(
-        banner("mission.trees", words)
-            .tone(Tone::Waits)
-            .button(out)
-            .button(less)
-            .button(again),
-    )
-}
-
 impl Render for Mission {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let next = self.facts.read(cx).next(cx);
         let card = next.map(|next| self.card(&next, cx).into_any_element());
-        let trouble = set(cx).and_then(|set| trouble(set, cx));
+        let trouble = trouble::banners(cx);
         let changed = files::changed(self.facts.read(cx), cx);
         let checks = checks::group(&self.facts, cx);
         let elsewhere = self.elsewhere(cx);
@@ -194,7 +162,7 @@ impl Render for Mission {
             && tasks.is_none()
             && team.is_none()
             && services.is_none();
-        let nothing = (bare && card.is_none() && trouble.is_none()).then(|| {
+        let nothing = (bare && card.is_none() && trouble.is_empty()).then(|| {
             let add = cx.listener(|this, _, window, cx| this.tasks.add(window, cx));
             let empty = empty("What the agent changes, checks and runs shows here.");
             match set(cx) {

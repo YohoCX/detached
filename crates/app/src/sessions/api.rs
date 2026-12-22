@@ -1,7 +1,7 @@
 //! What other verticals call on `sessions`.
 
 use detached_core::sessions::{MAIN, Workset};
-use gpui_kit::{AnyView, App, AppContext, Entity, Window};
+use gpui_kit::{AnyView, App, AppContext, Window};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 

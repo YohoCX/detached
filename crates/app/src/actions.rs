@@ -87,6 +87,8 @@ pub const ACTIONS: &[Action] = &[
         "Archive the Mission…",
         Group::View,
     ),
+    a("work.finish", "Finish the Mission…", Group::View),
+    a("work.history", "Finished Work", Group::View),
     a("session.rename", "Rename the Mission", Group::View),
     a("session.archive", "History", Group::View),
     a("panel.sessions", "Show or Hide the Menu", Group::View),
