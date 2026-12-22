@@ -88,6 +88,6 @@ mod tests {
     #[test]
     fn a_code_is_two_short_parts_in_capitals() {
         assert!(is_code("ABCD-1234") && is_code("WDJB-MJHTX"));
-        assert!(!is_code("codex-acp") && !is_code("2026-12-23") && !is_code("ABCD"));
+        assert!(!is_code("some-agent") && !is_code("2026-12-23") && !is_code("ABCD"));
     }
 }

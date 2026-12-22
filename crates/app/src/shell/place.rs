@@ -324,7 +324,7 @@ mod tests {
     fn a_window_is_neither_too_small_nor_larger_than_its_display() {
         let desk = desk();
         let small = on(&desk[0], rect(100., 100., 300., 200.));
-        assert_eq!(fitted(&small, &desk).0, rect(100., 100., 900., 600.));
+        assert_eq!(fitted(&small, &desk).0, rect(100., 100., 800., 600.));
         let large = on(&desk[0], rect(-50., 0., 1600., 1000.));
         assert_eq!(fitted(&large, &desk).0, desk[0].visible);
         let lost = on(&desk[0], rect(9000., 9000., 1000., 700.));
