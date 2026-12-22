@@ -106,8 +106,13 @@ pub fn colors_of(name: &str, dark: bool) -> Option<Colors> {
 }
 
 impl Theme {
-    pub fn install(self, cx: &mut App) {
+    /// For the kit alone, in an app whose windows still belong to another one.
+    pub fn share(self, cx: &mut App) {
         tokens::set_text(self.text);
+        cx.set_global(self);
+    }
+
+    pub fn install(self, cx: &mut App) {
         let c = self.colors;
         let base = Base::global_mut(cx);
         base.cursor_blink = CursorBlink::steady();
@@ -123,7 +128,7 @@ impl Theme {
         (to.primary, to.primary_foreground, to.ring) = (c.main, c.on_main, c.runs);
         (to.muted_foreground, to.border) = (c.dim, c.line());
         to.selection = c.runs.opacity(0.3);
-        cx.set_global(self);
+        self.share(cx);
         cx.refresh_windows();
     }
 }

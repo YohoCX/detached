@@ -2,6 +2,7 @@
 //! mode says. A file only needs the tokens it changes; the rest come from `extends`.
 
 mod bundled;
+mod kit;
 mod layout;
 mod metrics;
 mod parse;
@@ -512,4 +513,5 @@ fn sync_kit(cx: &mut App) {
         syn.punctuation_delimiter = token(t.muted);
         k.highlight_theme = Arc::new(code);
     });
+    kit::share(&t, cx);
 }

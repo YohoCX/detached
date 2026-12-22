@@ -297,3 +297,20 @@ fn repos_dense_metrics_fit_within_toolbar() {
     assert_eq!(repos::toolbar(), px(34.));
     assert!(repos::row() < repos::toolbar());
 }
+
+#[gpui_kit::test]
+fn the_kit_follows_the_theme_the_mode_and_the_text_size(cx: &mut gpui_kit::TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        init_active(None, cx);
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            Kit::change(mode, None, cx);
+            sync_kit(cx);
+            let (ours, its) = (theme(cx), ::kit::colors(cx));
+            assert_eq!((its.ink, its.sheet), (ours.fg, ours.panel));
+        }
+        set_text_size(150, cx);
+        assert_eq!(px(::kit::theme(cx).text), text::body());
+        set_text_size(DEFAULT_TEXT_SIZE, cx);
+    });
+}
