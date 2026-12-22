@@ -280,7 +280,7 @@ impl ChatView {
         }
         if let Some(workers) = workers(chat, cx) {
             let row = item("chat.workers", "Workers").on_click(
-                self.picks(|this, window, cx| crate::panel::open_tool("team", window, cx)),
+                self.picks(|_, window, cx| crate::panel::open_tool("team", window, cx)),
             );
             menu = menu.item(match workers {
                 0 => row,
