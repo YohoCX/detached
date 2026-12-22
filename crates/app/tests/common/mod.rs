@@ -1054,6 +1054,17 @@ pub fn choices(cx: &mut VisualTestContext, id: &str) -> Vec<String> {
     names
 }
 
+/// Opens a plugin's tab, `plugin.tab`, behind the menu's More.
+#[track_caller]
+pub fn plugin_tab(cx: &mut VisualTestContext, tab: &str) {
+    let row = SharedString::from(format!("page.plugin.{tab}"));
+    if cx.find("menu.more").unwrap().label() == Some("More") {
+        cx.click("menu.more");
+    }
+    wait_until(cx, |cx| cx.find(row.clone()).is_some());
+    cx.click(row);
+}
+
 /// Picks `option` in the kit's select `id`.
 #[track_caller]
 pub fn choose(cx: &mut VisualTestContext, id: &str, option: &str) {

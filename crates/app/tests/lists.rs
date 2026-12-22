@@ -356,10 +356,7 @@ columns = [["name", "Database"], ["owner", "Owner"]]
     });
     app.update(|_, cx| detached_app::settings::close(cx));
 
-    wait_until(&mut app, |cx| {
-        cx.find("rail.plugin.local-postgres.databases").is_some()
-    });
-    app.click("rail.plugin.local-postgres.databases");
+    plugin_tab(&mut app, "local-postgres.databases");
     app.simulate_resize(size(px(1000.), px(420.)));
     wait_until(&mut app, |cx| cx.find("plugin.row.0").is_some());
 

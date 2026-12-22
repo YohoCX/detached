@@ -1,10 +1,11 @@
 //! The menu on the left: the workspace, the pages, the missions, what needs a look at its foot.
 
 use detached_core::adapters::QUOTA_PROVIDERS;
+use detached_core::plugins::State as PluginState;
 use detached_core::update::Install;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Role,
+    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use kernel::update::{State as UpdateState, Update};
@@ -45,6 +46,7 @@ impl Shell {
         let place = |page: PageSpec| place(page, &open, cx);
         let shown = pages::menu(cx).into_iter().map(place);
         let rest = unfolded.then(|| more.iter().cloned().map(place));
+        let tabs = unfolded.then(|| self.plugin_rows(cx));
         let word = if unfolded { "Less" } else { "More" };
         let hidden_news = !unfolded
             && more
@@ -68,7 +70,25 @@ impl Shell {
             .gap_0()
             .children(shown)
             .children(rest.into_iter().flatten())
+            .children(tabs.into_iter().flatten())
             .when(!more.is_empty(), |d| d.child(fold))
+    }
+
+    /// The tabs plugins add, after the pages behind More.
+    fn plugin_rows(&self, cx: &App) -> Vec<AnyElement> {
+        let plugins = self.plugins.1.read(cx).value.as_deref().unwrap_or_default();
+        (plugins.iter())
+            .filter(|p| p.state == PluginState::On && !p.shadowed)
+            .flat_map(|p| p.manifest.tabs.iter().map(move |tab| (&p.manifest.id, tab)))
+            .map(|(plugin, tab)| {
+                let id = format!("plugin.{plugin}.{}", tab.id);
+                let row = list_row(SharedString::from(format!("page.{id}")), tab.title.clone())
+                    .on(On::Ground)
+                    .leading(Icon::Plugin);
+                pressed(&tab.title, row, move |w, cx| actions::dispatch(w, cx, &id))
+                    .into_any_element()
+            })
+            .collect()
     }
 
     fn foot(&self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -140,8 +160,8 @@ pub(super) fn hinted(
 
 /// A row on the ground which `act` answers, by a click or its key label.
 pub(super) fn action_row(
-    id: impl Into<gpui_kit::SharedString>,
-    name: impl Into<gpui_kit::SharedString>,
+    id: impl Into<SharedString>,
+    name: impl Into<SharedString>,
     icon: Icon,
     act: impl Fn(&mut Window, &mut App) + Clone + 'static,
 ) -> gpui_kit::Div {
@@ -224,7 +244,7 @@ fn top(cx: &App) -> impl IntoElement + use<> {
 fn place(page: PageSpec, open: &pages::Page, cx: &App) -> AnyElement {
     let badge = page.badge.and_then(|badge| badge(cx));
     let row = list_row(
-        gpui_kit::SharedString::from(format!("page.{}", page.id)),
+        SharedString::from(format!("page.{}", page.id)),
         page.title.clone(),
     )
     .on(On::Ground)
