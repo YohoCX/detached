@@ -18,17 +18,14 @@ fn on(cx: &mut VisualTestContext, id: &'static str) -> Option<bool> {
 }
 
 #[gpui_kit::test]
-fn archive_uses_the_live_center_and_keeps_the_shell(cx: &mut TestAppContext) {
-    use kernel::doc::Doc;
-
+fn history_is_a_page_and_keeps_the_shell(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| drop(repo(sb, "api")));
     app.simulate_resize(size(px(1400.), px(900.)));
     app.click("sessions.archive");
     app.update(|w, cx| {
         w.render_frame(cx);
         let center = w.within("shell.center");
-        assert!(center.find("sessions.archive.page").visible());
-        assert!(center.find("archive.tab").checked() == Some(true));
+        assert!(center.find("history.page").visible());
         assert!(w.find("sessions.archive").selected() == Some(true));
         for id in [
             "shell.rail",
@@ -51,12 +48,9 @@ fn archive_uses_the_live_center_and_keeps_the_shell(cx: &mut TestAppContext) {
             assert!(w.try_find(id).is_none(), "{id}");
         }
     });
-    assert_eq!(
-        app.workspace(|w, _| w.shown().cloned()),
-        Some(Doc::SessionArchive)
-    );
     assert_eq!(app.workspace(|w, _| w.session_repos().len()), 1);
-    app.click("doc.session-overview");
+    app.click("sessions.row.main");
+    assert!(app.find("history.page").is_none());
     assert_eq!(on(app, "sessions.archive"), Some(false));
 }
 

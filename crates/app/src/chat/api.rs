@@ -6,8 +6,9 @@ pub(crate) use super::open::history::{
 };
 pub(crate) use super::open::{
     answer, choose_repo_chat, command, confirm_stop, connected, foreground_worker,
-    fresh_session_chat, new_mission, new_mission_with, new_session_chat, new_worktree_chat, route,
-    send_to_host_session, show_chat, show_owned, show_scoped, stop, tab_session, worktree_repo,
+    fresh_session_chat, go_on, new_mission, new_mission_with, new_session_chat, new_worktree_chat,
+    route, send_to_host_session, show_chat, show_owned, show_scoped, stop, tab_session,
+    worktree_repo,
 };
 pub use super::open::{ask, compose, new_chat, resume, session, show};
 #[cfg(target_os = "macos")]

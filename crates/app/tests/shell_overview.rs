@@ -1359,7 +1359,7 @@ fn overview_header_waiting_and_completed_cards_stay_bounded_at_narrow_130_percen
 }
 
 #[gpui_kit::test]
-fn docs_and_archive_screens_open_on_leader_move_act_and_open_tabs(cx: &mut TestAppContext) {
+fn docs_and_history_open_on_leader_move_and_act(cx: &mut TestAppContext) {
     use detached_core::sessions;
     use kernel::doc::Doc;
 
@@ -1429,53 +1429,19 @@ fn docs_and_archive_screens_open_on_leader_move_act_and_open_tabs(cx: &mut TestA
     assert!(app.find("docs.screen").is_none());
     wait_until(app, |cx| cx.find("docs.app").is_some());
 
-    // Leader A opens Session Archive screen, Ctrl+N/P move, Enter resumes, Shift+Enter opens tab.
+    // Leader A opens History with the keyboard in its search; Enter reads what is found first.
     app.press("secondary-shift-space");
     app.press("a");
-    wait_until(app, |cx| cx.find(("archive.screen.row", 1usize)).is_some());
-    assert_eq!(
-        app.find(("archive.screen.row", 0usize)).unwrap().selected(),
-        Some(true)
-    );
-    app.press("ctrl-n");
-    assert_eq!(
-        app.find(("archive.screen.row", 1usize)).unwrap().selected(),
-        Some(true)
-    );
-    app.press("ctrl-p");
-    assert_eq!(
-        app.find(("archive.screen.row", 0usize)).unwrap().selected(),
-        Some(true)
-    );
-    let resumed = app
-        .find(("archive.screen.row", 0usize))
-        .unwrap()
-        .label()
-        .unwrap()
-        .to_owned();
+    wait_until(app, |cx| cx.find(("history.mission", 1usize)).is_some());
+    app.input("beta");
+    wait_until(app, |cx| cx.find(("history.mission", 1usize)).is_none());
     app.press("enter");
-    assert!(app.find("archive.screen").is_none());
-    // Resuming selects the session when its job ends, which replaces the center.
+    wait_until(app, |cx| cx.find("history.bringBack").is_some());
+    app.click("history.bringBack");
     wait_until(app, |cx| {
-        let id = cx.workspace(|w, _| {
-            w.sessions()
-                .iter()
-                .find(|s| s.name == resumed && s.archived.is_none())
-                .map(|s| s.id.clone())
-        });
-        id.is_some_and(|id| {
-            cx.find(SharedString::from(format!("rail.session.{id}")))
-                .or_else(|| cx.find(SharedString::from(format!("sessions.row.{id}"))))
-                .is_some_and(|row| row.selected() == Some(true))
-        })
+        cx.workspace(|w, _| w.session_name() == "Beta archive")
     });
-
-    app.press("secondary-shift-space");
-    app.press("a");
-    wait_until(app, |cx| cx.find("archive.screen").is_some());
-    app.press("shift-enter");
-    assert!(app.find("archive.screen").is_none());
-    wait_until(app, |cx| cx.find("sessions.archive.page").is_some());
+    assert!(app.find("history.page").is_none());
 }
 
 #[gpui_kit::test]

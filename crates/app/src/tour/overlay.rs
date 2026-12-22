@@ -12,6 +12,7 @@ use ui::key_hints::HintClick;
 use ui::{self, radius, space, text, theme};
 
 use super::{Step, record_finished};
+use crate::pages::{self, Page};
 use crate::{settings, shell};
 
 struct Start {
@@ -85,6 +86,7 @@ pub(super) fn layer(window: &mut Window, cx: &mut App) -> AnyView {
         TourOverlay {
             focus: cx.focus_handle(),
             return_focus: None,
+            page: None,
             active: None,
             _start,
             _bounds,
@@ -108,6 +110,8 @@ struct Active {
 struct TourOverlay {
     focus: FocusHandle,
     return_focus: Option<FocusHandle>,
+    /// The page the tour began on.
+    page: Option<Page>,
     active: Option<Active>,
     _start: Subscription,
     _bounds: Subscription,
@@ -128,6 +132,7 @@ impl TourOverlay {
         settings::close(cx);
         if self.active.is_none() {
             self.return_focus = window.focused(cx);
+            self.page = Some(pages::current(window, cx));
         }
         self.active = Some(Active {
             guide_ids,
@@ -221,6 +226,11 @@ impl TourOverlay {
         settings::close(cx);
         shell::close_overlay(window, cx);
         shell::clear_side_previews(window, cx);
+        if let Some(page) = self.page.take()
+            && pages::is_open(pages::HISTORY, window, cx)
+        {
+            pages::open_page(page, window, cx);
+        }
         if let Some(focus) = self.return_focus.take() {
             window.focus(&focus, cx);
         }

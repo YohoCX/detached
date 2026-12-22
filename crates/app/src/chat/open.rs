@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use detached_core::adapters::Provider;
 use detached_core::sessions::{self, MAIN};
 use gpui_kit::{App, Entity, Task, Window};
-use kernel::calls::{OpenChat, Scope, ScopeId};
+use kernel::calls::{EARLIER, Earlier, OpenChat, Scope, ScopeId};
 use kernel::chat::{self as model, Chat, Chats, provider_config};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
@@ -252,12 +252,22 @@ fn new_mission_draft(draft: Option<String>, cx: &mut App) {
     open_chat_with(scope, OpenChat::Mission, draft, cx);
 }
 
+/// Starts a new mission that goes on with a past conversation, its first message ready to send.
+pub(crate) fn go_on(scope: Scope, chat: Earlier, cx: &mut App) {
+    if cx.has_global::<CreatingMission>() {
+        return;
+    }
+    cx.set_global(CreatingMission);
+    let draft = format!("Read {EARLIER}, our conversation so far, and go on from there.");
+    open_chat_with(scope, OpenChat::GoOn(chat), Some(draft), cx);
+}
+
 pub(crate) fn open_chat(scope: Scope, open: OpenChat, cx: &mut App) {
     open_chat_with(scope, open, None, cx);
 }
 
 fn open_chat_with(scope: Scope, open: OpenChat, draft: Option<String>, cx: &mut App) {
-    let mission = matches!(open, OpenChat::Mission);
+    let mission = matches!(open, OpenChat::Mission | OpenChat::GoOn(_));
     let selected = Workspace::get(cx).scope().id().clone();
     let done = scope.open_chat(cx, open);
     kernel::spawn(cx, async move |cx| {

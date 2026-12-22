@@ -81,7 +81,7 @@ pub const ACTIONS: &[Action] = &[
     a("session.addRepo", "Add Repository…", Group::View),
     a("session.archiveCurrent", "Archive Session…", Group::View),
     a("session.rename", "Rename Session…", Group::View),
-    a("session.archive", "Session Archive", Group::View),
+    a("session.archive", "History", Group::View),
     a("panel.sessions", "Show or Hide Sessions", Group::View),
     a("panel.changes", "Changes", Group::View),
     a("room.preview", "Preview", Group::View),

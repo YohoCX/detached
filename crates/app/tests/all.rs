@@ -2,6 +2,7 @@ mod common;
 
 mod agent_forge;
 mod agents;
+mod archive;
 mod chat;
 mod chat_orphans;
 mod cli;

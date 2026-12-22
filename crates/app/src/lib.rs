@@ -91,8 +91,8 @@ pub fn register(cx: &mut App) {
         plugins::register(cx),
         sessions::register(cx),
         tour::register(cx),
-        usage::register(cx),
     ];
+    usage::register(cx);
     cx.set_global(Kept {
         _actions: kept.into_iter().flatten().collect(),
     });

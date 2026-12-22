@@ -6,9 +6,6 @@ use kernel::calls::ScopeId;
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
-pub(crate) const CATEGORIES: [(&str, &str); 3] =
-    [("docs", "Docs"), ("chats", "Chats"), ("code", "Code")];
-
 pub(super) fn mine(tab: &DocTab, cx: &App) -> bool {
     let w = Workspace::get(cx);
     tab.machine == w.scope().id().machine

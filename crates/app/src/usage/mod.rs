@@ -1,32 +1,17 @@
-//! Usage report app, overlay screen, and per-model pricing Settings page.
+//! What the agents spent, a tab of History, and the prices in Settings.
 
-mod api;
+mod chart;
+mod format;
 mod settings;
+mod table;
 mod view;
 
-pub use api::*;
+pub use format::{cost, cost_source, tokens};
+pub use view::{Machine, Picked, UsageView};
 
-use gpui_kit::{App, AppContext, Window};
-use ui::overlay;
+use gpui_kit::App;
 
-use crate::actions::{self, Group, Registration};
-use crate::dock;
-use crate::panel::{self, Shelf, ToolSpec};
-
-pub fn register(cx: &mut App) -> Vec<Registration> {
-    let app = ToolSpec {
-        name: "usage",
-        id: "tool.Usage",
-        title: "Usage",
-        icon: kit::basis::Icon::Chart,
-        shelf: Shelf::Hidden,
-        action: Some("panel.usage"),
-        badge: None,
-        view: |w, cx| cx.new(|cx| view::UsageView::new(false, w, cx)).into(),
-        shown: None,
-        repo: None,
-    };
-    panel::register_tool(cx, app);
+pub fn register(cx: &mut App) {
     crate::settings::register_page(
         cx,
         "usage",
@@ -46,19 +31,19 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
                 crate::tour::Step {
                     target: "usage.period",
                     title: "Usage report",
-                    body: "Open Usage to see tokens, turns, active time, and costs across providers, models, repos, and sessions. Pick a period or custom date range here.",
+                    body: "Usage in History has the tokens, turns, time and cost by agent, model, repository, mission and chat. Pick a period or your own dates here.",
                     chord: Some(crate::tour::Chord::Action("panel.usage")),
                     prepare: Some(|w, cx| {
-                        crate::tour::prepare_screen(SCREEN_ID, "panel.usage", w, cx)
+                        crate::tour::prepare_screen("history.page", "panel.usage", w, cx)
                     }),
                 },
                 crate::tour::Step {
                     target: "usage.export",
-                    title: "Export CSV or open as a tab",
-                    body: "Export the active breakdown to CSV, refresh totals, or dock Usage as a tab beside your work.",
+                    title: "Save as CSV",
+                    body: "Saves the table in sight to a folder of your choice.",
                     chord: None,
                     prepare: Some(|w, cx| {
-                        crate::tour::prepare_screen(SCREEN_ID, "panel.usage", w, cx)
+                        crate::tour::prepare_screen("history.page", "panel.usage", w, cx)
                     }),
                 },
                 crate::tour::Step {
@@ -71,16 +56,4 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             ],
         },
     );
-    vec![actions::register(
-        cx,
-        "panel.usage",
-        "Usage",
-        Group::View,
-        toggle_screen,
-    )]
-}
-
-fn open_as_tab(window: &mut Window, cx: &mut App) {
-    overlay::close(window, cx);
-    dock::open("usage", window, cx);
 }

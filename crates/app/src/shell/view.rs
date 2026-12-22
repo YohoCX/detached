@@ -478,6 +478,7 @@ impl Shell {
                     pane.mr(space::MD).in_gap(space::MD).child(rails::full_left(
                         rails::LeftData {
                             view: self.view,
+                            history: pages::is_open(pages::HISTORY, window, cx),
                             explorer_open: files.is_some(),
                             narrow: list.is_some_and(|width| width < theme::scale(px(245.))),
                             waiting_count: input.waiting.len() + input.attention.len(),
@@ -516,7 +517,7 @@ impl Render for Shell {
             attention: &attention,
             live_turns: turns.len(),
         };
-        let slim_zone = self.slim_zone(columns, waiting_count, creating, cx);
+        let slim_zone = self.slim_zone(columns, waiting_count, creating, window, cx);
         let left_pane = self.left_pane(&input, window, cx);
         if self.view == ShellView::Review && !self.blocked && self.focus.is_focused(window) {
             let focus = self.review_focus.clone();

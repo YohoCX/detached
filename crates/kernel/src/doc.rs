@@ -116,8 +116,9 @@ pub enum Doc {
         title: String,
     },
     SessionOverview,
+    /// Also what layouts saved while the archive was a tab have in its place.
+    #[serde(alias = "SessionArchive")]
     NewTab,
-    SessionArchive,
     PastChat {
         repo: String,
         provider: String,
@@ -137,7 +138,7 @@ pub enum Doc {
 
 impl Doc {
     /// Every `kind`.
-    pub const KINDS: [&str; 19] = [
+    pub const KINDS: [&str; 18] = [
         "file",
         "loose",
         "diff",
@@ -151,7 +152,6 @@ impl Doc {
         "external-doc",
         "session-overview",
         "new-tab",
-        "session-archive",
         "past-chat",
         "terminal",
         "council",
@@ -197,7 +197,6 @@ impl Doc {
             Doc::ExternalDoc { .. } => "external-doc",
             Doc::SessionOverview => "session-overview",
             Doc::NewTab => "new-tab",
-            Doc::SessionArchive => "session-archive",
             Doc::PastChat { .. } => "past-chat",
             Doc::Terminal { .. } => "terminal",
         }

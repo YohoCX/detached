@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use crate::archive::history;
 use crate::common::*;
 use detached_app::chat;
 use detached_core::adapters::{ANTIGRAVITY, BLOCK, CLAUDE, Config};
@@ -127,15 +128,9 @@ fn closing_session_and_removing_worktree_archives_antigravity_chat_and_keeps_it_
     assert!(!PathBuf::from(&tree).exists());
     assert!(chat_index::index(&app.sb.state)[&id].archived);
 
-    app.click("sessions.archive");
-    wait_until(app, |app| {
-        app.find(("sessions.archive.expand", 0usize)).is_some()
-    });
-    app.click(("sessions.archive.expand", 0usize));
-    wait_until(app, |app| {
-        label(app, ("archive.pastChat", 0usize)).is_some()
-    });
-    app.click(("archive.pastChat", 0usize));
+    history(app);
+    wait_until(app, |app| app.find(("history.mission", 0usize)).is_some());
+    app.click(("history.mission", 0usize));
     wait_until(app, |app| {
         app.find("archive.transcript").is_some()
             && label(app, ("archive.message", 1usize)).as_deref() == Some("Console fixed")
@@ -300,7 +295,7 @@ fn clicking_unmounted_saved_chat_tab_on_gone_folder_closes_it_and_opens_archive(
                 "children": [],
                 "info": {
                     "panel": {
-                        "doc": Doc::SessionArchive,
+                        "doc": "SessionArchive",
                         "workspace": ws,
                         "session": sessions::MAIN,
                         "keep": true

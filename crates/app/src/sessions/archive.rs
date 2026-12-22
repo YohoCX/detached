@@ -1,1418 +1,342 @@
-mod sections;
+//! The History page: the missions of every machine, what was said in them and what they spent.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+mod bulk;
+mod chats;
+mod missions;
+mod reader;
+mod transcript;
 
-use detached_core::adapters::{PROVIDERS, Provider};
-use detached_core::backend::{Kind, Past, Spec};
-use detached_core::git::worktree::Cleanup;
-use detached_core::sessions::{MAIN, MemberState, Plan, Tree, Workset, older_than};
+use detached_core::adapters::PROVIDERS;
+use detached_core::sessions::ledger::Line;
+use detached_core::usage::SessionRow;
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    AnyView, App, AppContext, Context, Empty, Entity, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    div, prelude::FluentBuilder,
+    div,
 };
-
-use crate::dock::{self, DocKind};
-use kernel::calls::{ArchiveHistory, EditSession, InspectWorktrees, RunWorkset, Scope};
+use kernel::calls::{Earlier, Scope, ScopeId};
 use kernel::doc::Doc;
-use kernel::resource::Interest;
-use kernel::session::Item;
+use kernel::remote::Remote;
+use kernel::resource::{self, Interest, On};
 use kernel::settings::Settings;
-use kernel::workset::Change;
 use kernel::workspace::Workspace;
-use ui::key_hints::HintClick;
-use ui::menu::ContextMenu;
-use ui::screen::{self, Row, Screen};
-use ui::{self, GAP, space, text, theme};
+use kit::basis::{column, row, title};
+use kit::controls::{FieldEvent, FieldState};
+use kit::patterns::{tab, tabs};
+use kit::tokens::{space, width};
 
-pub const SCREEN_ID: &str = "archive.screen";
+use crate::dock::DocKind;
+use crate::pages;
+use crate::usage::{Machine, Picked, UsageView};
+use transcript::Past;
 
-pub(super) struct ArchiveDocs;
+pub(super) struct PastChats;
 
-impl DocKind for ArchiveDocs {
-    fn view(&self, doc: &mut Doc, _: bool, window: &mut Window, cx: &mut App) -> AnyView {
-        if let Doc::PastChat {
+impl DocKind for PastChats {
+    fn view(&self, doc: &mut Doc, _: bool, _: &mut Window, cx: &mut App) -> AnyView {
+        let Doc::PastChat {
             repo,
             provider,
             id,
             title,
         } = doc
-        {
-            let (repo, id, title) = (repo.clone(), id.clone(), title.clone());
-            let provider = crate::chat::provider(provider);
-            cx.new(|cx| Transcript::new(repo, provider, id, title, cx))
-                .into()
-        } else {
-            cx.new(|cx| Archive::new(window, cx)).into()
-        }
+        else {
+            return cx.new(|_| Empty).into();
+        };
+        let chat = Earlier {
+            provider: provider.clone(),
+            repo: repo.clone(),
+            id: id.clone(),
+            title: title.clone(),
+        };
+        cx.new(|cx| {
+            PastDoc(cx.new(|cx| Past::new(Workspace::get(cx).scope().clone(), chat, None, cx)))
+        })
+        .into()
     }
 
     fn id(&self, doc: &Doc) -> SharedString {
         match doc {
             Doc::PastChat { id, .. } => format!("archive.chat.{id}").into(),
-            _ => "archive.tab".into(),
+            _ => "archive.chat".into(),
         }
     }
 
-    fn category(&self, doc: &Doc) -> &'static str {
-        match doc {
-            Doc::PastChat { .. } => "chats",
-            _ => "code",
-        }
+    fn category(&self, _: &Doc) -> &'static str {
+        "chats"
     }
 
     fn title(&self, doc: &Doc, _: Option<&AnyView>, _: &App) -> SharedString {
         match doc {
             Doc::PastChat { title, .. } => title.clone().into(),
-            _ => "Archive".into(),
+            _ => "Chat".into(),
         }
     }
 }
 
-pub(super) fn open_session(id: &str, window: &mut Window, cx: &mut App) {
-    if let Some(view) = dock::open_doc_view(Doc::SessionArchive, window, cx)
-        && let Ok(view) = view.downcast::<Archive>()
-    {
-        view.update(cx, |archive, cx| {
-            if !archive.filter.read(cx).value().is_empty() {
-                archive
-                    .filter
-                    .update(cx, |input, cx| input.set_value("", window, cx));
-                archive.expanded.clear();
-            }
-            archive.confirm_clear = false;
-            archive.expanded.insert(id.to_owned());
-            cx.notify();
-        });
+/// A past conversation in a tab of its own.
+struct PastDoc(Entity<Past>);
+
+impl Render for PastDoc {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        middle(self.0.clone()).size_full().py(space::XL)
     }
 }
+
+/// What is not read wider than a page, in the middle of its place.
+fn middle(inner: impl IntoElement) -> gpui_kit::Div {
+    let inner = column().size_full().max_w(width::page()).child(inner);
+    row()
+        .w_full()
+        .items_stretch()
+        .justify_center()
+        .px(space::XL)
+        .child(inner)
+}
+
+/// A machine and the lines of its missions.
+struct Shelf {
+    machine: Machine,
+    lines: Interest<Vec<Line>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Missions,
+    Usage,
+}
+
+const TABS: [(Tab, &str, &str); 2] = [
+    (Tab::Missions, "history.missions", "Missions"),
+    (Tab::Usage, "history.usage", "Usage"),
+];
 
 pub(super) struct Archive {
-    scope: Scope,
-    folders: Vec<String>,
-    past: Vec<(&'static str, Interest<ArchiveHistory>)>,
-    archived: Vec<Workset>,
-    expanded: BTreeSet<String>,
-    filter: Entity<InputState>,
-    _filter: Subscription,
-    summaries: HashMap<String, (String, usize)>,
-    _inspect: Option<gpui_kit::Task<()>>,
-    category: Option<&'static str>,
-    confirm_clear: bool,
-    clearing: bool,
-    days: Entity<InputState>,
-    _days: Subscription,
-    sheet: Option<BulkSheet>,
-    _workspace: Subscription,
-    _settings: Subscription,
-}
-
-struct BulkSheet {
-    kind: BulkKind,
-    _task: gpui_kit::Task<()>,
-}
-
-enum BulkKind {
-    Delete(Option<Vec<Plan>>),
-    RemoveWorktrees(Option<Vec<WorktreePlan>>),
-}
-
-struct WorktreePlan {
-    id: String,
-    name: String,
-    rows: InspectWorktrees,
-}
-
-impl BulkKind {
-    fn overlay_id(&self) -> &'static str {
-        match self {
-            Self::Delete(_) => "archive.delete",
-            Self::RemoveWorktrees(_) => "archive.removeWorktrees",
-        }
-    }
+    tab: Tab,
+    shelves: Vec<Shelf>,
+    words: Entity<FieldState>,
+    filter: missions::Filter,
+    open: Option<reader::Open>,
+    sheet: Option<bulk::Sheet>,
+    /// The missions of the active workspace as last seen; a change reads the lines again.
+    seen: Vec<(String, String, Option<i64>)>,
+    usage: Option<(Entity<UsageView>, Subscription)>,
+    _subs: [Subscription; 4],
 }
 
 impl Archive {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let days = cx.new(|cx| InputState::new(window, cx).placeholder("days"));
-        days.update(cx, |input, cx| input.set_value("30", window, cx));
-        let filter = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Filter archive")
-                .clean_on_escape()
-        });
+        let words = cx.new(|cx| FieldState::new(window, cx).placeholder("Find a mission"));
+        let hosts = crate::remote::Hosts::global(cx);
         let mut view = Self {
-            scope: Workspace::get(cx).scope().clone(),
-            folders: vec![],
-            past: vec![],
-            archived: vec![],
-            expanded: BTreeSet::new(),
-            _filter: cx.subscribe(&filter, |s, _, event, cx| {
-                if matches!(event, InputEvent::Change) {
-                    s.confirm_clear = false;
-                    s.expanded.clear();
-                    cx.notify();
-                }
-            }),
-            filter,
-            summaries: HashMap::new(),
-            _inspect: None,
-            category: None,
-            confirm_clear: false,
-            clearing: false,
-            _days: cx.subscribe(&days, |_, _, event, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            }),
-            days,
+            tab: Tab::Missions,
+            shelves: vec![],
+            _subs: [
+                Workspace::observe(cx, Self::sync),
+                cx.observe(&Settings::global(cx), |this, _, cx| this.sync(cx)),
+                cx.observe(&hosts, |this, _, cx| this.sync(cx)),
+                cx.subscribe_in(&words, window, |this, _, event, window, cx| match event {
+                    FieldEvent::Change => cx.notify(),
+                    FieldEvent::PressEnter { .. } => this.pick_first(window, cx),
+                    _ => {}
+                }),
+            ],
+            words,
+            filter: missions::Filter::default(),
+            open: None,
             sheet: None,
-            _workspace: Workspace::observe(cx, Self::sync),
-            _settings: cx.observe(&Settings::global(cx), |view, _, cx| view.sync(cx)),
+            seen: vec![],
+            usage: None,
         };
         view.sync(cx);
         view
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {
-        let w = Workspace::get(cx);
-        if self.scope.id() != w.scope().id() {
-            return;
-        }
-        let mut archived: Vec<_> = w
-            .sessions()
-            .iter()
-            .filter(|s| s.archived.is_some())
-            .cloned()
-            .collect();
-        archived.sort_by_key(|s| (std::cmp::Reverse(s.archived), s.name.clone()));
-        let changed = self.archived != archived;
-        if changed {
-            self.archived.clone_from(&archived);
-            self.expanded
-                .retain(|id| archived.iter().any(|s| &s.id == id));
-            self.summaries
-                .retain(|id, _| archived.iter().any(|s| &s.id == id));
-            let scope = self.scope.clone();
-            self._inspect = Some(cx.spawn(async move |this, cx| {
-                for set in archived {
-                    let task = cx.update(|cx| scope.inspect_worktrees(cx, set.id.clone()));
-                    let description = match task.await {
-                        Ok(rows) => summary(&set, &rows),
-                        Err(e) => (format!("Could not check worktrees: {e}"), 0),
-                    };
-                    _ = this.update(cx, |view, cx| {
-                        view.summaries.insert(set.id, description);
-                        cx.notify();
-                    });
-                }
-            }));
-        }
-        if !self.scope.id().workspace.is_empty() {
-            let folders = Settings::in_scope(cx, self.scope.id())
-                .into_iter()
-                .flat_map(|s| &s.workspaces)
-                .find(|ws| ws.id == self.scope.id().workspace)
-                .into_iter()
-                .flat_map(|ws| ws.folders.iter());
-            let places: BTreeSet<_> = w
-                .repos()
+        let machines = machines(cx);
+        let ids = |machines: &[Machine]| {
+            machines
                 .iter()
-                .map(|r| &r.path)
-                .chain(folders)
-                .chain(
-                    w.sessions()
-                        .iter()
-                        .flat_map(|s| s.members.iter().map(|m| &m.path)),
-                )
-                .cloned()
+                .map(|m| m.scope.id().clone())
+                .collect::<Vec<_>>()
+        };
+        if ids(&machines) != ids(&self.machines()) {
+            self.shelves = machines
+                .iter()
+                .map(|machine| {
+                    let lines = resource::named_for_view(
+                        cx,
+                        machine.scope.clone(),
+                        "ledger".into(),
+                        kernel::session::history_policy(),
+                        vec![On::ChatHistory],
+                        |scope, cx| scope.ledger(cx),
+                    );
+                    Shelf {
+                        machine: machine.clone(),
+                        lines: Interest::view(lines, cx),
+                    }
+                })
                 .collect();
-            let folders: Vec<_> = places.into_iter().collect();
-            if changed || self.folders != folders || self.past.is_empty() {
-                let archived: BTreeMap<_, Vec<_>> = self
-                    .archived
-                    .iter()
-                    .map(|s| {
-                        (
-                            s.id.clone(),
-                            s.members.iter().map(|m| m.path.clone()).collect(),
-                        )
-                    })
-                    .collect();
-                self.past = PROVIDERS
-                    .iter()
-                    .map(|provider| {
-                        let folders = folders.clone();
-                        let archived = archived.clone();
-                        let past = kernel::resource::named_for_view(
-                            cx,
-                            self.scope.clone(),
-                            format!("chat.archive:{}:{folders:?}:{archived:?}", provider.id),
-                            kernel::session::history_policy(),
-                            vec![kernel::resource::On::ChatHistory],
-                            move |scope, cx| {
-                                scope.chat_archive(
-                                    cx,
-                                    provider.id.into(),
-                                    folders.clone(),
-                                    archived.clone(),
-                                )
-                            },
-                        );
-                        (provider.id, Interest::view(past, cx))
-                    })
-                    .collect();
-                self.folders = folders;
+            if let Some((usage, _)) = &self.usage {
+                usage.update(cx, |u, cx| u.set_machines(machines, cx));
             }
+        }
+        let sets = Workspace::get(cx).sessions().iter();
+        let seen: Vec<_> = sets
+            .map(|s| (s.id.clone(), s.name.clone(), s.archived))
+            .collect();
+        if self.seen != seen {
+            if !self.seen.is_empty() {
+                self.reload(cx);
+            }
+            self.seen = seen;
         }
         cx.notify();
     }
 
-    fn open_sheet(
-        &mut self,
-        id: &'static str,
-        title: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let archive = cx.entity();
-        let body_archive = archive.clone();
-        let footer_archive = archive.clone();
-        let primary_archive = archive.clone();
-        let close_archive = archive.clone();
-        let layer = ui::Layer::new(
-            id,
-            title,
-            ui::overlay::Kind::sheet(ui::overlay::size::SHEET),
-            move |_, cx| body_archive.read(cx).render_sheet_body(cx),
-        )
-        .watch(&archive)
-        .footer(move |_, cx| footer_archive.update(cx, |this, cx| this.render_sheet_footer(cx)))
-        .primary(move |w, cx| primary_archive.update(cx, |this, cx| this.confirm_sheet(w, cx)))
-        .on_close(move |_, cx| {
-            close_archive.update(cx, |this, cx| {
-                this.sheet = None;
-                cx.notify();
-            })
-        });
-        if crate::shell::overlay_active(window, cx).as_deref() == Some(id) {
-            crate::shell::replace_overlay(layer, window, cx);
-        } else {
-            crate::shell::open_overlay(layer, window, cx);
-        }
-        cx.notify();
+    fn machines(&self) -> Vec<Machine> {
+        self.shelves.iter().map(|s| s.machine.clone()).collect()
     }
 
-    fn fail_sheet(&mut self, id: &str, error: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.sheet = None;
-        if crate::shell::overlay_active(window, cx).as_deref() == Some(id) {
-            crate::shell::close_overlay(window, cx);
+    fn reload(&self, cx: &mut App) {
+        for shelf in &self.shelves {
+            shelf.lines.refresh(cx);
         }
-        kernel::activity::say(error, true, cx);
     }
 
-    fn preview_delete(
-        &mut self,
-        title: String,
-        ids: Vec<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.scope.is_connected() {
-            return;
-        }
-        let task = self.scope.preview_delete(cx, ids);
-        let _task = cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
-            _ = this.update_in(cx, |s, window, cx| {
-                match (result, s.sheet.as_mut().map(|b| &mut b.kind)) {
-                    (Ok(plans), Some(BulkKind::Delete(slot))) => *slot = Some(plans),
-                    (Err(e), _) => s.fail_sheet("archive.delete", e.to_string(), window, cx),
-                    _ => {}
-                }
-                cx.notify();
-            });
-        });
-        self.sheet = Some(BulkSheet {
-            kind: BulkKind::Delete(None),
-            _task,
-        });
-        self.open_sheet("archive.delete", title, window, cx);
-    }
-
-    fn preview_remove_worktrees(
-        &mut self,
-        title: String,
-        sets: Vec<(String, String)>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.scope.is_connected() {
-            return;
-        }
-        let scope = self.scope.clone();
-        let _task = cx.spawn_in(window, async move |this, cx| {
-            let mut plans = Vec::new();
-            let mut error = None;
-            for (id, name) in sets {
-                let Ok(task) = cx.update(|_, cx| scope.inspect_worktrees(cx, id.clone())) else {
-                    return;
-                };
-                match task.await {
-                    Ok(rows) if !rows.is_empty() => plans.push(WorktreePlan { id, name, rows }),
-                    Ok(_) => {}
-                    Err(e) => {
-                        error = Some(e);
-                        break;
-                    }
-                }
-            }
-            _ = this.update_in(cx, |s, window, cx| {
-                match (error, s.sheet.as_mut().map(|b| &mut b.kind)) {
-                    (None, Some(BulkKind::RemoveWorktrees(slot))) => *slot = Some(plans),
-                    (Some(e), _) => {
-                        s.fail_sheet("archive.removeWorktrees", e.to_string(), window, cx)
-                    }
-                    _ => {}
-                }
-                cx.notify();
-            });
-        });
-        self.sheet = Some(BulkSheet {
-            kind: BulkKind::RemoveWorktrees(None),
-            _task,
-        });
-        self.open_sheet("archive.removeWorktrees", title, window, cx);
-    }
-
-    fn render_sheet_body(&self, cx: &App) -> gpui_kit::AnyElement {
-        let t = theme(cx);
-        let Some(sheet) = &self.sheet else {
-            return div().into_any_element();
-        };
-        let mut panel = div()
-            .id(sheet.kind.overlay_id())
-            .test_support()
-            .flex()
-            .flex_col()
-            .gap(GAP)
-            .p(ui::space::XL);
-        let mut line_index = 0usize;
-        let mut make_line = |text: String| {
-            let id = ("archive.sheet.line", line_index);
-            line_index += 1;
-            div()
-                .id(id)
-                .test_support()
-                .aria_label(text.clone())
-                .text_color(t.muted)
-                .text_size(text::small())
-                .child(text)
-        };
-        let mut group = |name: &str, lines: Vec<String>| {
-            let rows: Vec<_> = lines.into_iter().map(&mut make_line).collect();
-            div()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(name.to_owned()),
-                )
-                .children(rows)
-        };
-        panel = match &sheet.kind {
-            BulkKind::Delete(None) | BulkKind::RemoveWorktrees(None) => {
-                panel.child(div().text_color(t.muted).child("Checking worktrees…"))
-            }
-            BulkKind::Delete(Some(plans)) if plans.is_empty() => {
-                panel.child(div().text_color(t.muted).child("Nothing to delete."))
-            }
-            BulkKind::Delete(Some(plans)) => {
-                let groups: Vec<_> = plans
-                    .iter()
-                    .map(|p| group(&p.name, plan_lines(p)))
-                    .collect();
-                panel.children(groups)
-            }
-            BulkKind::RemoveWorktrees(Some(plans)) if plans.is_empty() => {
-                panel.child(div().text_color(t.muted).child("No worktrees to remove."))
-            }
-            BulkKind::RemoveWorktrees(Some(plans)) => {
-                let note = if clean_worktree_count(plans) > 0 {
-                    "Sessions, chats and branches stay."
-                } else {
-                    "No clean worktrees to remove."
-                };
-                let groups: Vec<_> = plans
-                    .iter()
-                    .map(|p| group(&p.name, worktree_lines(&p.rows)))
-                    .collect();
-                panel.children(groups).child(make_line(note.into()))
-            }
-        };
-        panel.into_any_element()
-    }
-
-    fn render_sheet_footer(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let Some(sheet) = &self.sheet else {
-            return div().into_any_element();
-        };
-        let (cancel_id, confirm) = match &sheet.kind {
-            BulkKind::Delete(plans) => (
-                "sessions.archive.delete.cancel",
-                plans
-                    .as_ref()
-                    .is_some_and(|p| !p.is_empty())
-                    .then(|| ("sessions.archive.delete.confirm", "Delete".to_owned())),
-            ),
-            BulkKind::RemoveWorktrees(plans) => {
-                let count = plans.as_deref().map_or(0, clean_worktree_count);
-                let label = if count == 1 {
-                    "Remove 1 worktree".into()
-                } else {
-                    format!("Remove {count} worktrees")
-                };
-                (
-                    "sessions.archive.removeAll.cancel",
-                    (count > 0).then_some(("sessions.archive.removeAll.confirm", label)),
-                )
-            }
-        };
-        div()
-            .px(ui::space::XL)
-            .py(ui::space::LG)
-            .flex()
-            .flex_wrap()
-            .justify_end()
-            .gap(GAP)
-            .child(
-                ui::quiet_button(cancel_id, "Cancel", cx)
-                    .test_support()
-                    .on_hint_click(cx.listener(|s, _, window, cx| {
-                        s.sheet = None;
-                        crate::shell::close_overlay(window, cx);
-                        cx.notify();
-                    })),
-            )
-            .when_some(confirm, |row, (confirm_id, label)| {
-                row.child(
-                    ui::danger_button(confirm_id, label, cx)
-                        .test_support()
-                        .on_hint_click(cx.listener(|s, _, window, cx| s.confirm_sheet(window, cx))),
-                )
-            })
-            .into_any_element()
-    }
-
-    fn older_than(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Ok(n) = self.days.read(cx).value().trim().parse::<i64>() else {
-            return;
-        };
-        let ids = older_than(&self.archived, n, detached_core::os::now());
-        self.preview_delete(
-            format!("Delete archived sessions older than {n} days?"),
-            ids,
-            window,
-            cx,
-        );
-    }
-
-    fn confirm_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let ready = match self.sheet.as_ref().map(|b| &b.kind) {
-            Some(BulkKind::Delete(Some(plans))) => !plans.is_empty(),
-            Some(BulkKind::RemoveWorktrees(Some(plans))) => clean_worktree_count(plans) > 0,
-            _ => false,
-        };
-        if !ready {
-            return;
-        }
-        let Some(sheet) = self.sheet.take() else {
-            return;
-        };
-        if crate::shell::overlay_active(window, cx).as_deref() == Some(sheet.kind.overlay_id()) {
-            crate::shell::close_overlay(window, cx);
-        }
-        match sheet.kind {
-            BulkKind::Delete(Some(plans)) => {
-                let task = self.scope.edit_session(
-                    cx,
-                    EditSession::Delete(plans.into_iter().map(|p| p.id).collect()),
-                );
-                kernel::spawn(cx, async move |cx| {
-                    if let Err(e) = task.await {
-                        cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
-                    }
-                })
-                .detach();
-            }
-            BulkKind::RemoveWorktrees(Some(plans)) => {
-                let scope = self.scope.clone();
-                kernel::spawn(cx, async move |cx| {
-                    for WorktreePlan { id, rows, .. } in plans {
-                        let expected: Vec<_> = rows
-                            .into_iter()
-                            .filter_map(|(m, r)| r.as_ref().is_ok_and(Cleanup::clean).then_some(m))
-                            .collect();
-                        if expected.is_empty() {
-                            continue;
-                        }
-                        let repos: Vec<_> = expected.iter().map(|m| m.repo.clone()).collect();
-                        let tag = detached_core::backend::random();
-                        let task = cx.update(|cx| {
-                            scope.run_workset(
-                                cx,
-                                tag,
-                                RunWorkset::Change {
-                                    id,
-                                    repos: repos.clone(),
-                                    action: Change::Remove {
-                                        force: false,
-                                        drop_member: false,
-                                        expected,
-                                    },
-                                },
-                            )
-                        });
-                        let errors: Vec<_> = match task.await {
-                            Ok(outcome) => outcome
-                                .error
-                                .into_iter()
-                                .chain(outcome.set.members.into_iter().filter_map(|m| {
-                                    repos.contains(&m.repo).then_some(m.error).flatten()
-                                }))
-                                .collect(),
-                            Err(e) => vec![e.to_string()],
-                        };
-                        if !errors.is_empty() {
-                            cx.update(|cx| {
-                                for e in errors {
-                                    kernel::activity::say(e, true, cx);
-                                }
-                            });
-                        }
-                    }
-                })
-                .detach();
-            }
-            _ => {}
-        }
-        cx.notify();
-    }
-
-    fn clear(
-        &mut self,
-        chats: Vec<(&'static Provider, String, String)>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.scope.is_connected() || self.clearing || chats.is_empty() {
-            return;
-        }
-        self.clearing = true;
-        self.confirm_clear = false;
-        let scope = self.scope.clone();
-        crate::spawn_entity_in(window, cx, async move |this, cx| {
-            for (provider, repo, id) in chats {
-                let task = this.update(cx, |_, cx| {
-                    if scope.id().is_local() {
-                        kernel::session::delete(
-                            Spec::new(provider, &repo, Kind::Chat),
-                            id.clone(),
-                            cx,
-                        )
-                    } else {
-                        scope.edit_chat_history(
-                            cx,
-                            kernel::calls::HistoryEdit {
-                                provider: provider.id.into(),
-                                repo: repo.clone(),
-                                id: id.clone(),
-                                archived: None,
-                            },
-                        )
-                    }
+    fn show(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = tab;
+        if tab == Tab::Usage && self.usage.is_none() {
+            let machines = self.machines();
+            let usage = cx.new(|cx| UsageView::new(machines, window, cx));
+            let picked =
+                cx.subscribe_in(&usage, window, |this, _, picked, window, cx| match picked {
+                    Picked::Chat(scope, row) => this.read_spent(scope, row, cx),
+                    Picked::Mission(scope, id) => this.find(scope, id, window, cx),
                 });
-                let Ok(task) = task else { break };
-                let result = task.await;
-                _ = this.update_in(cx, |_, window, cx| match result {
-                    Ok(())
-                        if scope.id().is_local()
-                            && Workspace::get(cx).scope().id() == scope.id() =>
-                    {
-                        crate::chat::forget(&id, cx);
-                        dock::close_docs(
-                            |doc| {
-                                matches!(doc, Doc::PastChat { provider: p, id: i, .. }
-                            if p == provider.id && i == &id)
-                            },
-                            window,
-                            cx,
-                        );
-                    }
-                    Ok(()) => {}
-                    Err(e) => kernel::activity::say(e.to_string(), true, cx),
-                });
-            }
-            _ = this.update(cx, |s, cx| {
-                s.clearing = false;
-                cx.notify();
-            });
-        })
-        .detach();
+            self.usage = Some((usage, picked));
+        }
         cx.notify();
+    }
+
+    /// Reads the chat of a row of Usage.
+    fn read_spent(&mut self, scope: &Scope, row: &SessionRow, cx: &mut Context<Self>) {
+        if !PROVIDERS.iter().any(|p| p.id == row.provider) {
+            return kernel::activity::say(format!("Unknown agent {}", row.provider), true, cx);
+        }
+        let chat = Earlier {
+            provider: row.provider.clone(),
+            repo: row.cwd.clone().unwrap_or_default(),
+            id: row.id.clone(),
+            title: row.title.clone(),
+        };
+        self.tab = Tab::Missions;
+        self.read_chat(scope.clone(), chat, Some(row.last_at_ms / 1000), cx);
+    }
+
+    /// Opens the mission `id` of a machine wherever it stands.
+    fn find(&mut self, scope: &Scope, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let entry = self
+            .entries(cx)
+            .into_iter()
+            .find(|e| e.scope.machine == scope.id().machine && e.line.id == id);
+        if let Some(entry) = entry {
+            self.tab = Tab::Missions;
+            self.pick(entry, window, cx);
+        }
     }
 }
 
-fn summary(set: &Workset, rows: &InspectWorktrees) -> (String, usize) {
-    let kept: Vec<_> = rows.iter().filter_map(|(_, p)| p.as_ref().ok()).collect();
-    if rows.iter().any(|(member, status)| {
-        status.is_err()
-            && set
-                .members
-                .iter()
-                .any(|m| m.repo == member.repo && m.state != MemberState::Missing)
-    }) {
-        return (
-            format!("Could not inspect every worktree · {} found", kept.len()),
-            kept.len(),
-        );
-    }
-    let label = match kept.as_slice() {
-        [] => "No worktrees · chats and branches kept".into(),
-        [one] => format!("1 worktree kept · {}", super::provision::cleanup_text(one)),
-        many if many.iter().all(|p| p.clean()) => {
-            let ignored: usize = many.iter().map(|p| p.ignored.len()).sum();
-            if ignored > 0 {
-                format!(
-                    "{} worktrees kept · clean · {}",
-                    many.len(),
-                    ignored_label(ignored)
-                )
-            } else {
-                format!("{} worktrees kept · clean", many.len())
-            }
-        }
-        many => {
-            let changed = many.iter().map(|p| p.changes + p.untracked).sum::<usize>();
-            let ignored = many.iter().map(|p| p.ignored.len()).sum::<usize>();
-            format!(
-                "{} worktrees kept · {changed} changed files · {}",
-                many.len(),
-                ignored_label(ignored)
-            )
-        }
+fn machines(cx: &App) -> Vec<Machine> {
+    let own = Workspace::get(cx).local_id().workspace.clone();
+    let own = Machine {
+        name: crate::remote::pair::this_device_label().into(),
+        scope: Scope::local(own),
     };
-    (label, kept.len())
-}
-
-fn ignored_label(n: usize) -> String {
-    format!("{n} ignored {}", if n == 1 { "path" } else { "paths" })
-}
-
-fn clean_worktree_count(plans: &[WorktreePlan]) -> usize {
-    plans
-        .iter()
-        .flat_map(|p| p.rows.iter())
-        .filter(|(_, r)| r.as_ref().is_ok_and(Cleanup::clean))
-        .count()
-}
-
-fn worktree_lines(rows: &InspectWorktrees) -> Vec<String> {
-    rows.iter()
-        .map(|(m, result)| {
-            let repo = crate::util::folder_name(&m.repo);
-            let status = match result {
-                Ok(c) if c.clean() => {
-                    if c.ignored.is_empty() {
-                        "worktree removed".into()
-                    } else {
-                        format!("worktree removed ({})", ignored_label(c.ignored.len()))
-                    }
-                }
-                Ok(c) => format!("worktree kept ({})", super::provision::cleanup_text(c)),
-                Err(e) => format!("worktree kept ({e})"),
-            };
-            format!("{repo}: {status}")
-        })
-        .collect()
-}
-
-fn plan_lines(plan: &Plan) -> Vec<String> {
-    let mut lines: Vec<_> = plan
-        .rows
-        .iter()
-        .map(|r| {
-            let repo = crate::util::folder_name(&r.repo);
-            let tree = match &r.tree {
-                Tree::Gone => "no worktree".into(),
-                Tree::Clean if r.ignored > 0 => {
-                    format!("worktree removed ({})", ignored_label(r.ignored))
-                }
-                Tree::Clean => "worktree removed".into(),
-                Tree::Kept(why) => format!("worktree kept ({why})"),
-            };
-            let branch = match &r.branch {
-                Some(b) if r.merged && !matches!(r.tree, Tree::Kept(_)) => {
-                    format!(" · branch {b} deleted")
-                }
-                Some(b) if r.merged => format!(" · branch {b} kept (worktree stays)"),
-                Some(b) => format!(" · branch {b} kept (not merged)"),
-                None => String::new(),
-            };
-            format!("{repo}: {tree}{branch}")
-        })
-        .collect();
-    lines.push(if plan.keeps_record() {
-        "Chats and record kept: a worktree stays".into()
-    } else {
-        "Chats and record deleted".into()
+    let hosts = crate::remote::hosts(cx).into_iter().map(|h| Machine {
+        name: h.name.into(),
+        scope: h.remote.read(cx).scope().clone(),
     });
-    lines
+    std::iter::once(own).chain(hosts).collect()
 }
 
-fn chat_rows(chats: &[&Past], index: &mut usize, cx: &App) -> impl IntoElement {
-    let mut rows = div().flex().flex_col();
-    for past in chats {
-        let Some(repo) = &past.cwd else { continue };
-        let provider = crate::chat::provider(&past.provider);
-        let doc = Doc::PastChat {
-            repo: repo.clone(),
-            provider: past.provider.clone(),
-            id: past.id.clone(),
-            title: past.title.clone(),
-        };
-        let meta = format!("{} · {}", crate::chat::label(repo, cx), provider.name);
-        let meta_tip = meta.clone();
-        rows = rows.child(
-            ui::row(("archive.pastChat", *index), false, cx)
-                .test_support()
-                .role(gpui_kit::Role::Button)
-                .tab_index(0)
-                .aria_label(past.title.clone())
-                .gap(GAP)
-                .p(GAP)
-                .when(past.owned, |row| {
-                    let edit = kernel::calls::HistoryEdit {
-                        provider: past.provider.clone(),
-                        repo: repo.clone(),
-                        id: past.id.clone(),
-                        archived: Some(!past.archived()),
-                    };
-                    row.on_context_menu(move |cx| {
-                        crate::chat::history_menu(edit.clone(), None, true, cx)
-                    })
-                })
-                .on_hint_click(move |_, window, cx| dock::show(doc.clone(), window, cx))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(past.title.clone()),
-                )
-                .child(
-                    div()
-                        .id(("archive.pastChat.meta", *index))
-                        .test_support()
-                        .flex_initial()
-                        .min_w_0()
-                        .max_w(ui::theme::control::workspace_max())
-                        .truncate()
-                        .text_size(text::small())
-                        .text_color(theme(cx).muted)
-                        .tooltip(ui::tooltip::for_text(meta_tip))
-                        .child(meta),
-                ),
-        );
-        *index += 1;
+/// The scope of a workspace on a machine; none for a host's that nothing has opened.
+fn reach(id: &ScopeId, cx: &App) -> Option<Scope> {
+    if let Some(scope) = Workspace::get(cx).scope_in(id) {
+        return Some(scope.clone());
     }
-    rows
+    if id.is_local() {
+        return Some(Scope::local(id.workspace.clone()));
+    }
+    Remote::get(id, cx).map(|remote| remote.read(cx).scope().clone())
+}
+
+/// Opens History, on Usage when `usage`.
+pub(super) fn open(usage: bool, window: &mut Window, cx: &mut App) {
+    with(window, cx, |this, window, cx| {
+        this.show(if usage { Tab::Usage } else { Tab::Missions }, window, cx);
+        if !usage {
+            this.open = None;
+            this.words.update(cx, |words, cx| words.focus(window, cx));
+        }
+    });
+}
+
+pub(super) fn open_session(id: &str, window: &mut Window, cx: &mut App) {
+    let scope = Workspace::get(cx).scope().clone();
+    with(window, cx, |this, _, cx| {
+        this.tab = Tab::Missions;
+        this.read_mission(scope, id, cx);
+    });
+}
+
+fn with(
+    window: &mut Window,
+    cx: &mut App,
+    f: impl FnOnce(&mut Archive, &mut Window, &mut Context<Archive>),
+) {
+    crate::window::close_overlay(window, cx);
+    pages::open(pages::HISTORY, window, cx);
+    if let Some(view) = pages::view(window, cx)
+        && let Ok(view) = view.downcast::<Archive>()
+    {
+        view.update(cx, |this, cx| f(this, window, cx));
+    }
 }
 
 impl Render for Archive {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
-        let query = self.filter.read(cx).value().trim().to_lowercase();
-        let sets = Workspace::get(cx).sessions_in(self.scope.id());
-        let sections::ArchiveGroups {
-            matching_sets,
-            mut groups,
-            errors,
-        } = self.collect_groups(&query, sets, cx);
-
-        let mut index = 0;
-        let mut page = div()
-            .id("sessions.archive.page")
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = column()
+            .id("history.page")
             .test_support()
-            .aria_label("Workspace archive")
-            .flex()
-            .flex_col()
-            .gap(GAP)
-            .p(GAP * 2.)
+            .aria_label("History")
             .size_full()
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .text_size(text::title())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Workspace archive"),
-            )
-            .child(
-                div()
-                    .id("archive.search")
-                    .test_support()
-                    .child(ui::input(&self.filter, cx)),
-            );
-
-        let shown: Vec<_> = self
-            .archived
-            .iter()
-            .enumerate()
-            .filter_map(|(i, set)| {
-                let chats = groups.remove(&Some(set.id.as_str())).unwrap_or_default();
-                (matching_sets.contains(set.id.as_str()) || !chats.is_empty()).then_some(
-                    sections::ShownSession {
-                        index: i,
-                        set,
-                        chats,
-                    },
-                )
-            })
-            .collect();
-        let showed_session = !shown.is_empty();
-        if showed_session {
-            page = page.child(self.archived_sessions_header(&shown, cx));
+            .min_h_0()
+            .gap(space::MD)
+            .pt(space::XL)
+            .children(self.sheet(cx));
+        if self.tab == Tab::Missions && self.open.is_some() {
+            return page.child(middle(self.reader(cx)).flex_1().min_h_0().pb(space::XL));
         }
-        for item in shown {
-            let expanded = self.expanded.contains(&item.set.id) == query.is_empty();
-            page = page.child(self.archived_session_row(item.index, item.set, expanded, cx));
-            if expanded {
-                page = page.child(chat_rows(&item.chats, &mut index, cx));
-                if item.chats.is_empty() && !self.past.iter().any(|(_, r)| r.read(cx).loading()) {
-                    page = page.child(
-                        div()
-                            .text_color(t.muted)
-                            .child("No archived conversations."),
-                    );
-                }
-            }
-        }
-
-        let active = sets
-            .iter()
-            .filter(|s| s.archived.is_none())
-            .map(|s| (s.id.as_str(), s.name.as_str()));
-        for (id, name) in std::iter::once((MAIN, "Main checkouts")).chain(active) {
-            let chats = groups.remove(&Some(id)).unwrap_or_default();
-            if !chats.is_empty() {
-                page = page
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(name.to_owned()),
-                    )
-                    .child(chat_rows(&chats, &mut index, cx));
-            }
-        }
-
-        let legacy = groups.remove(&None).unwrap_or_default();
-        let (before, no_tabs) = self.before_sessions_elements(&query, &legacy, &mut index, cx);
-        page = page.children(before);
-        let has_content = index > 0 || !no_tabs || showed_session;
-        page.children(self.status_footer(errors, has_content, &query, cx))
-    }
-}
-
-struct Transcript {
-    title: String,
-    repo: String,
-    provider: &'static Provider,
-    id: String,
-    scope: Scope,
-    result: Option<Result<Vec<Item>, String>>,
-}
-
-impl Transcript {
-    fn new(
-        repo: String,
-        provider: &'static Provider,
-        id: String,
-        title: String,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let mut view = Self {
-            title,
-            repo,
-            provider,
-            id,
-            scope: Workspace::get(cx).scope().clone(),
-            result: None,
+        let this = cx.weak_entity();
+        let picked = TABS.iter().position(|(tab, ..)| *tab == self.tab);
+        let head = column().gap(space::MD).child(title("History")).child(
+            tabs("history.tabs", TABS.map(|(_, id, name)| tab(id, name)))
+                .picked(picked.unwrap_or(0))
+                .on_pick(move |n, window, cx| {
+                    _ = this.update(cx, |this, cx| this.show(TABS[n].0, window, cx));
+                }),
+        );
+        let body = match (self.tab, &self.usage) {
+            (Tab::Usage, Some((usage, _))) => usage.clone().into_any_element(),
+            _ => middle(self.missions(window, cx))
+                .size_full()
+                .pb(space::XL)
+                .into_any_element(),
         };
-        view.load(cx);
-        view
+        page.child(middle(head).flex_none())
+            .child(div().flex_1().min_h_0().child(body))
     }
-
-    fn load(&mut self, cx: &mut Context<Self>) {
-        self.result = None;
-        let repo = self.repo.clone();
-        let id = self.id.clone();
-        let read = if self.scope.id().is_local() {
-            kernel::session::transcript(self.provider, repo, id, kernel::session::messages, cx)
-        } else {
-            let read = self
-                .scope
-                .chat_transcript(cx, self.provider.id.into(), repo, id);
-            cx.spawn(async move |_, _| read.await.map(kernel::session::messages))
-        };
-        kernel::spawn_entity(cx, async move |this, cx| {
-            let result = read.await.map_err(|e| e.to_string());
-            _ = this.update(cx, |view, cx| {
-                view.result = Some(result);
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-}
-
-impl Render for Transcript {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
-        let page = div()
-            .id("archive.transcript")
-            .test_support()
-            .aria_label("Read-only transcript")
-            .flex()
-            .flex_col()
-            .gap(GAP)
-            .p(GAP * 2.)
-            .size_full()
-            .overflow_y_scroll()
-            .child(
-                ui::quiet_button("archive.transcript.back", "Back to archive", cx)
-                    .test_support()
-                    .role(gpui_kit::Role::Button)
-                    .aria_label("Back to archive")
-                    .tab_index(0)
-                    .on_hint_click(|_, _, cx| {
-                        Workspace::global(cx).update(cx, |w, cx| w.show(Doc::SessionArchive, cx));
-                    }),
-            )
-            .child(
-                div()
-                    .text_size(text::title())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.title.clone()),
-            );
-        match &self.result {
-            None => page.child(
-                ui::page::labeled("archive.transcript.loading", "Loading transcript…")
-                    .role(gpui_kit::Role::Status)
-                    .text_color(t.muted),
-            ),
-            Some(Err(e)) => page
-                .child(
-                    ui::page::labeled("archive.transcript.error", e.clone())
-                        .role(gpui_kit::Role::Alert)
-                        .text_color(t.error),
-                )
-                .child(
-                    ui::button("archive.transcript.retry", "Retry reading transcript", cx)
-                        .test_support()
-                        .role(gpui_kit::Role::Button)
-                        .aria_label("Retry reading transcript")
-                        .tab_index(0)
-                        .on_hint_click(cx.listener(|this, _, _, cx| this.load(cx))),
-                ),
-            Some(Ok(messages)) if messages.is_empty() => page.child(
-                ui::page::labeled("archive.transcript.empty", "No saved messages")
-                    .role(gpui_kit::Role::Status)
-                    .text_color(t.muted),
-            ),
-            Some(Ok(messages)) => {
-                page.children(messages.iter().enumerate().filter_map(|(i, item)| {
-                    let (label, body) = match item {
-                        Item::User(text) => ("You".to_owned(), text.clone()),
-                        Item::Text(text) => ("Assistant".to_owned(), text.clone()),
-                        Item::Attached(chips) => {
-                            let names: Vec<_> = chips.iter().map(|c| c.name.as_str()).collect();
-                            ("Attached".to_owned(), names.join(", "))
-                        }
-                        Item::Tool(tool) => {
-                            let label = crate::chat::tool_title_in(tool, Some(&self.repo), None)
-                                .or_else(|| tool.kind.clone())
-                                .unwrap_or_else(|| "Tool".into());
-                            (
-                                label,
-                                [
-                                    tool.input.as_ref().map(|v| {
-                                        v.as_str().map_or_else(|| v.to_string(), String::from)
-                                    }),
-                                    Some(tool.output_text()),
-                                ]
-                                .into_iter()
-                                .flatten()
-                                .filter(|s| !s.is_empty())
-                                .collect::<Vec<_>>()
-                                .join("\n"),
-                            )
-                        }
-                        _ => return None,
-                    };
-                    Some(
-                        div()
-                            .id(("archive.message", i))
-                            .test_support()
-                            .aria_label(if body.is_empty() {
-                                label.clone()
-                            } else {
-                                body.clone()
-                            })
-                            .flex()
-                            .flex_col()
-                            .gap(GAP / 2.)
-                            .p(GAP)
-                            .rounded(ui::radius::WIDGET)
-                            .bg(if matches!(item, Item::User(_)) {
-                                t.user_bg
-                            } else {
-                                t.panel_bg
-                            })
-                            .child(
-                                div()
-                                    .text_size(ui::text::label())
-                                    .text_color(t.muted)
-                                    .child(label),
-                            )
-                            .when(!body.is_empty(), |d| d.child(body)),
-                    )
-                }))
-            }
-        }
-    }
-}
-
-struct ArchiveScreenState {
-    scope: Scope,
-    folders: Vec<String>,
-    archived: Vec<Workset>,
-    past: Vec<(&'static str, Interest<ArchiveHistory>)>,
-    _subs: [Subscription; 2],
-}
-
-impl ArchiveScreenState {
-    fn new(cx: &mut Context<Self>) -> Self {
-        let _subs = [
-            Workspace::observe(cx, Self::sync),
-            cx.observe(&Settings::global(cx), |this, _, cx| this.sync(cx)),
-        ];
-        let mut this = Self {
-            scope: Workspace::get(cx).scope().clone(),
-            folders: Vec::new(),
-            archived: Vec::new(),
-            past: Vec::new(),
-            _subs,
-        };
-        this.sync(cx);
-        this
-    }
-
-    fn sync(&mut self, cx: &mut Context<Self>) {
-        let w = Workspace::get(cx);
-        let scope_changed = self.scope.id() != w.scope().id();
-        if scope_changed {
-            self.scope = w.scope().clone();
-            self.folders.clear();
-            self.past.clear();
-        }
-        let mut archived: Vec<_> = w
-            .sessions()
-            .iter()
-            .filter(|s| s.archived.is_some())
-            .cloned()
-            .collect();
-        archived.sort_by_key(|s| (std::cmp::Reverse(s.archived), s.name.clone()));
-        let changed = self.archived != archived;
-        self.archived = archived;
-        if !self.scope.id().workspace.is_empty() {
-            let folders = Settings::in_scope(cx, self.scope.id())
-                .into_iter()
-                .flat_map(|s| &s.workspaces)
-                .find(|ws| ws.id == self.scope.id().workspace)
-                .into_iter()
-                .flat_map(|ws| ws.folders.iter());
-            let places: BTreeSet<_> = w
-                .repos()
-                .iter()
-                .map(|r| &r.path)
-                .chain(folders)
-                .chain(
-                    w.sessions()
-                        .iter()
-                        .flat_map(|s| s.members.iter().map(|m| &m.path)),
-                )
-                .cloned()
-                .collect();
-            let folders: Vec<_> = places.into_iter().collect();
-            if scope_changed || changed || self.folders != folders || self.past.is_empty() {
-                let archived_map: BTreeMap<_, Vec<_>> = self
-                    .archived
-                    .iter()
-                    .map(|s| {
-                        (
-                            s.id.clone(),
-                            s.members.iter().map(|m| m.path.clone()).collect(),
-                        )
-                    })
-                    .collect();
-                self.past = PROVIDERS
-                    .iter()
-                    .map(|provider| {
-                        let folders = folders.clone();
-                        let archived = archived_map.clone();
-                        let past = kernel::resource::named_for_view(
-                            cx,
-                            self.scope.clone(),
-                            format!("chat.archive:{}:{folders:?}:{archived:?}", provider.id),
-                            kernel::session::history_policy(),
-                            vec![kernel::resource::On::ChatHistory],
-                            move |scope, cx| {
-                                scope.chat_archive(
-                                    cx,
-                                    provider.id.into(),
-                                    folders.clone(),
-                                    archived.clone(),
-                                )
-                            },
-                        );
-                        (provider.id, Interest::view(past, cx))
-                    })
-                    .collect();
-                self.folders = folders;
-            }
-        }
-        cx.notify();
-    }
-
-    fn session_rows(&self) -> Vec<Row> {
-        self.archived
-            .iter()
-            .map(|set| {
-                let resume_set = set.clone();
-                let count = set.members.len();
-                let detail = format!("{count} {}", if count == 1 { "repo" } else { "repos" });
-                Row::new(set.name.clone())
-                    .id(format!("session\0{}", set.id))
-                    .detail(detail)
-                    .meta("Session")
-                    .open(move |window, cx| {
-                        ui::overlay::close(window, cx);
-                        super::provision::resume(resume_set.clone(), window, cx);
-                    })
-            })
-            .collect()
-    }
-
-    fn tab_rows(&self, cx: &App) -> Vec<Row> {
-        dock::archived_tabs(cx)
-            .into_iter()
-            .enumerate()
-            .filter_map(|(i, doc)| {
-                let kind = dock::doc_kind(doc.kind(), cx)?;
-                let title = kind.title(&doc, None, cx);
-                let category = kind.category(&doc);
-                let open_doc = doc.clone();
-                Some(
-                    Row::new(title)
-                        .id(format!("tab\0{i}"))
-                        .detail(category)
-                        .meta("Tab")
-                        .open(move |window, cx| {
-                            ui::overlay::close(window, cx);
-                            dock::open_archived(open_doc.clone(), window, cx);
-                        }),
-                )
-            })
-            .collect()
-    }
-
-    fn past_chats(&self, cx: &App) -> Vec<Past> {
-        let mut all = Vec::new();
-        for (_, interest) in &self.past {
-            if let Some(history) = &interest.read(cx).value {
-                all.extend(history.history.chats.iter().cloned());
-            }
-        }
-        all.sort_by_key(|p| (std::cmp::Reverse(p.modified), p.id.clone()));
-        all
-    }
-
-    fn chat_rows(&self, cx: &App) -> Vec<Row> {
-        self.past_chats(cx)
-            .into_iter()
-            .filter_map(|past| {
-                let repo = past.cwd.clone()?;
-                let provider = crate::chat::provider(&past.provider);
-                let detail = format!("{} · {}", crate::chat::label(&repo, cx), provider.name);
-                let doc = Doc::PastChat {
-                    repo,
-                    provider: past.provider.clone(),
-                    id: past.id.clone(),
-                    title: past.title.clone(),
-                };
-                Some(
-                    Row::new(past.title.clone())
-                        .id(format!("chat\0{}\0{}", past.provider, past.id))
-                        .detail(detail)
-                        .meta("Chat")
-                        .open(move |window, cx| {
-                            ui::overlay::close(window, cx);
-                            dock::open_archived(doc.clone(), window, cx);
-                        }),
-                )
-            })
-            .collect()
-    }
-
-    fn detail(&self, row_id: &str, cx: &App) -> gpui_kit::AnyElement {
-        let t = theme(cx);
-        if let Some(id) = row_id.strip_prefix("session\0")
-            && let Some(set) = self.archived.iter().find(|s| s.id == id)
-        {
-            return div()
-                .flex()
-                .flex_col()
-                .gap(space::MD)
-                .child(
-                    div()
-                        .text_size(text::heading())
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.fg)
-                        .child(set.name.clone()),
-                )
-                .child(
-                    div()
-                        .text_size(text::small())
-                        .text_color(t.muted)
-                        .child("Archived session · Enter resumes it."),
-                )
-                .children(set.members.iter().map(|m| {
-                    div()
-                        .font_family(ui::theme::mono(cx))
-                        .text_size(text::small())
-                        .text_color(t.fg)
-                        .child(format!(
-                            "{} ({})",
-                            m.path,
-                            m.branch.as_deref().unwrap_or("detached")
-                        ))
-                }))
-                .into_any_element();
-        }
-        if let Some(rest) = row_id.strip_prefix("chat\0")
-            && let Some((prov, id)) = rest.split_once('\0')
-            && let Some(past) = self
-                .past_chats(cx)
-                .into_iter()
-                .find(|p| p.provider == prov && p.id == id)
-        {
-            let provider = crate::chat::provider(&past.provider);
-            return div()
-                .flex()
-                .flex_col()
-                .gap(space::MD)
-                .child(
-                    div()
-                        .text_size(text::heading())
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.fg)
-                        .child(past.title),
-                )
-                .child(
-                    div()
-                        .text_size(text::small())
-                        .text_color(t.muted)
-                        .child(provider.name),
-                )
-                .when_some(past.cwd, |d, cwd| {
-                    d.child(
-                        div()
-                            .font_family(ui::theme::mono(cx))
-                            .text_size(text::small())
-                            .text_color(t.muted)
-                            .child(cwd),
-                    )
-                })
-                .into_any_element();
-        }
-        if let Some(idx) = row_id
-            .strip_prefix("tab\0")
-            .and_then(|s| s.parse::<usize>().ok())
-            && let Some(doc) = dock::archived_tabs(cx).into_iter().nth(idx)
-            && let Some(kind) = dock::doc_kind(doc.kind(), cx)
-        {
-            return div()
-                .flex()
-                .flex_col()
-                .gap(space::MD)
-                .child(
-                    div()
-                        .text_size(text::heading())
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.fg)
-                        .child(kind.title(&doc, None, cx)),
-                )
-                .child(
-                    div()
-                        .text_size(text::small())
-                        .text_color(t.muted)
-                        .child(format!(
-                            "Archived {} tab · Enter opens read-only.",
-                            kind.category(&doc)
-                        )),
-                )
-                .into_any_element();
-        }
-        ui::placeholder("Select an archived item.", cx).into_any_element()
-    }
-}
-
-pub(super) fn toggle_screen(window: &mut Window, cx: &mut App) {
-    screen::toggle_with(
-        SCREEN_ID,
-        |cx| {
-            let state = cx.new(ArchiveScreenState::new);
-            let all = state.clone();
-            let sessions = state.clone();
-            let tabs = state.clone();
-            let chats = state.clone();
-            let detail = state.clone();
-            Screen::new(SCREEN_ID, "Session Archive")
-                .action("session.archive")
-                .empty("Nothing archived yet.")
-                .open_label("Open")
-                .section("All", move |cx| {
-                    let s = all.read(cx);
-                    let mut rows = s.session_rows();
-                    rows.extend(s.tab_rows(cx));
-                    rows.extend(s.chat_rows(cx));
-                    rows
-                })
-                .section("Sessions", move |cx| sessions.read(cx).session_rows())
-                .section("Tabs", move |cx| tabs.read(cx).tab_rows(cx))
-                .section("Chats", move |cx| chats.read(cx).chat_rows(cx))
-                .detail(move |row, _, cx| detail.read(cx).detail(&row.id, cx))
-                .open_tab("Open as tab", |window, cx| {
-                    ui::overlay::close(window, cx);
-                    super::open_archive(window, cx);
-                })
-                .watch(&state)
-        },
-        window,
-        cx,
-    );
 }

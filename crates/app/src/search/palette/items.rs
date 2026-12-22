@@ -444,13 +444,15 @@ impl Palette {
             Item::DockApp { name, .. } => dock::open(name, window, cx),
             Item::Session(id, _) => crate::sessions::resume(&id, window, cx),
             Item::Archived(id, _) => {
-                if let Some(set) = Workspace::get(cx)
+                let w = Workspace::get(cx);
+                if let Some(set) = w
                     .sessions()
                     .iter()
                     .find(|s| s.id == id && s.archived.is_some())
                     .cloned()
                 {
-                    crate::sessions::provision::resume(set, window, cx);
+                    let scope = w.scope().clone();
+                    crate::sessions::provision::resume(scope, set, window, cx);
                 }
             }
             Item::Tab(_, id) => dock::select_tab(id, window, cx),

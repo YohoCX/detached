@@ -151,7 +151,7 @@ bundle's `LSHandlerRank`) make Detached their default app.
   - Item actions act on that item's repo; global single-repo actions act on the focused view's repo (or prompt via `search::choose_checkout` on Overview / "All repos" with 2+ repos); bulk sync acts on `Workspace::session_repos()`.
   - Title-bar Branch and MR follow `session_current()` (prefixed with repo name at 2+ repos); the CI badge aggregates `session_repos()`; agent GraphQL `workspace.current` is the agent's own repo (`spec.repo`, or null in multi-repo chats).
 - Live sessions own their pane tree, focus and tabs. Switching sessions preserves running work.
-  The Archive page filters archived tabs by category and opens them read-only in the live center.
+  History reads the chats of archived missions; tabs closed before missions open read-only in the live center.
 - Keys: built-in ids live in `actions.rs`. Plugins register namespaced ids at runtime without
   default chords. Default chords in `keymap.rs` match docs/KEYMAP.md. Text fields and the editor
   keep their keys through binding contexts.

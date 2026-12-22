@@ -378,11 +378,8 @@ fn workspace_finish_keeps_the_other_workspace_running_and_preserves_its_own_repo
     );
     app.click(link);
     wait_until(&mut app, |app| {
-        (0..2usize).any(|i| {
-            app.find(("sessions.archive.expand", i)).is_some_and(|row| {
-                row.label() == Some(busy.name.as_str()) && row.expanded() == Some(true)
-            })
-        })
+        label(app, "history.reader").as_deref() == Some(busy.name.as_str())
+            && app.find("history.bringBack").is_some()
     });
     assert_eq!(report(), Some(before_restart));
 

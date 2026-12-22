@@ -84,6 +84,7 @@ impl Shell {
         columns: [Option<Pixels>; 3],
         waiting_count: usize,
         creating: bool,
+        window: &Window,
         cx: &App,
     ) -> Option<impl IntoElement + use<>> {
         let [list, files, _] = columns;
@@ -100,6 +101,7 @@ impl Shell {
                 .mr(space::MD)
                 .child(rails::slim_left(
                     self.view,
+                    pages::is_open(pages::HISTORY, window, cx),
                     waiting_count,
                     ready_count,
                     !creating

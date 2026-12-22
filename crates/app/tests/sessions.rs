@@ -1,3 +1,4 @@
+use crate::archive;
 use crate::common::*;
 use detached_app::actions;
 use detached_core::sessions;
@@ -8,15 +9,15 @@ use kernel::ui_state;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
-fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
+pub fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
     cx.find(id).and_then(|e| e.label().map(String::from))
 }
 
-fn workspace(sb: &Sandbox) -> String {
+pub fn workspace(sb: &Sandbox) -> String {
     sb.state.get_settings().workspaces[0].id.clone()
 }
 
-fn checkout(sb: &Sandbox, name: &str) -> PathBuf {
+pub fn checkout(sb: &Sandbox, name: &str) -> PathBuf {
     let main = repo(sb, name);
     let linked = sb.path(&format!("{name}-topic"));
     sb.git(
@@ -42,13 +43,13 @@ fn checkout(sb: &Sandbox, name: &str) -> PathBuf {
     linked
 }
 
-fn in_list(cx: &mut VisualTestContext, id: &str) -> bool {
+pub fn in_list(cx: &mut VisualTestContext, id: &str) -> bool {
     cx.find(SharedString::from(format!("sessions.row.{id}")))
         .or_else(|| cx.find(SharedString::from(format!("rail.session.{id}"))))
         .is_some_and(|e| e.selected() == Some(true))
 }
 
-fn session_menu(cx: &mut VisualTestContext, label: &str) {
+pub fn session_menu(cx: &mut VisualTestContext, label: &str) {
     cx.click("session.more");
     let row = (0usize..)
         .map_while(|i| cx.find(("menu.item", i)))
@@ -57,7 +58,7 @@ fn session_menu(cx: &mut VisualTestContext, label: &str) {
     cx.click(("menu.item", row));
 }
 
-fn open_archive_menu(cx: &mut VisualTestContext) {
+pub fn open_archive_menu(cx: &mut VisualTestContext) {
     session_menu(cx, "Archive session…");
 }
 
@@ -812,366 +813,6 @@ fn the_base_picker_keeps_the_remote_ref_when_a_tag_has_the_same_name(cx: &mut Te
     assert_eq!(member.base_sha, release);
 }
 
-fn rollout(sb: &Sandbox, n: u64, path: &std::path::Path, title: &str) -> String {
-    let id = format!("00000000-0000-0000-0000-{n:012}");
-    let dir = sb.path("codex/archived_sessions");
-    let file = format!("rollout-2026-11-23T12-00-00-{id}.jsonl");
-    let meta = json!({"type": "session_meta", "payload": {"cwd": path}});
-    let turn = json!({"type": "event_msg", "payload": {"type": "user_message", "message": title}});
-    write(&dir, [(file.clone(), format!("{meta}\n{turn}\n"))]);
-    std::fs::File::options()
-        .write(true)
-        .open(dir.join(file))
-        .unwrap()
-        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(n))
-        .unwrap();
-    id
-}
-
-#[gpui_kit::test]
-fn archive_shows_both_repos_despite_a_bad_rollout_and_hides_deleted_chats(cx: &mut TestAppContext) {
-    let cx = &mut open_app_with(cx, |sb| {
-        let home = sb.path("codex");
-        sb.state
-            .env
-            .write()
-            .unwrap()
-            .vars
-            .push(("CODEX_HOME".into(), home.display().to_string()));
-        let api = repo(sb, "api");
-        let web = repo(sb, "web");
-        let archived = home.join("archived_sessions");
-        let id = |n| format!("00000000-0000-0000-0000-{n:012}");
-        rollout(sb, 1, &api, "API history");
-        rollout(sb, 2, &web, "Web history");
-        rollout(sb, 3, &web, "Deleted");
-        write(
-            &archived,
-            [(
-                format!("rollout-2026-11-23T12-00-00-{}.jsonl.zst", id(4)),
-                "broken frame",
-            )],
-        );
-        detached_core::chat_index::created(&sb.state, &id(3), "codex").unwrap();
-        detached_core::chat_index::deleted(&sb.state, &id(3), "codex").unwrap();
-    });
-    cx.click("sessions.archive");
-    wait_until(cx, |cx| {
-        label(cx, ("archive.pastChat", 0usize)).as_deref() == Some("Web history")
-            && label(cx, ("archive.pastChat", 1usize)).as_deref() == Some("API history")
-            && label(cx, ("archive.error", 0usize)).is_some_and(|s| s.contains("000000000004"))
-    });
-    assert!(cx.find(("archive.pastChat", 2usize)).is_none());
-    assert!(cx.find(("archive.error", 1usize)).is_none());
-}
-
-#[gpui_kit::test]
-fn archive_reads_session_history_and_clears_only_legacy_chats(cx: &mut TestAppContext) {
-    use detached_core::chat_index;
-    let mut saved = String::new();
-    let mut ids = vec![];
-    let app = &mut open_app_with(cx, |sb| {
-        sb.state
-            .env
-            .write()
-            .unwrap()
-            .vars
-            .push(("CODEX_HOME".into(), sb.path("codex").display().to_string()));
-        let member = checkout(sb, "api");
-        let ws = workspace(sb);
-        let set =
-            sessions::adopt(&sb.state, &ws, "Release", &[member.display().to_string()]).unwrap();
-        saved = set.id.clone();
-        let (_, active) = sessions::new_mission(&sb.state, Some(&ws)).unwrap();
-        let scratch = |id| {
-            sessions::chat_root(&sb.state, &ws, id)
-                .unwrap()
-                .join("first")
-        };
-        let old = scratch(&saved);
-        let live = scratch(&active.id);
-        std::fs::create_dir_all(&old).unwrap();
-        std::fs::create_dir_all(&live).unwrap();
-        for (i, (path, title, archive)) in [
-            (member, "Member history", false),
-            (old, "Scratch history", false),
-            (live, "Active mission history", true),
-            (sb.path("repos/api"), "Legacy history", true),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let id = rollout(sb, i as u64 + 1, &path, title);
-            chat_index::created_in(&sb.state, &id, "codex", path.to_str()).unwrap();
-            chat_index::archive(&sb.state, &id, archive).unwrap();
-            ids.push(id);
-        }
-        let checkout = sb.path("repos/api");
-        for (n, owner_workspace, session, title) in [
-            (5, ws.clone(), saved.clone(), "Release from shared checkout"),
-            (6, ws.clone(), sessions::MAIN.into(), "Main history"),
-            (
-                7,
-                sb.state.save_workspace("Other".into(), None).unwrap(),
-                sessions::MAIN.into(),
-                "Other history",
-            ),
-        ] {
-            let id = rollout(sb, n, &checkout, title);
-            let cwd = checkout.to_str().unwrap();
-            chat_index::created_in(&sb.state, &id, "codex", Some(cwd)).unwrap();
-            chat_index::archive(&sb.state, &id, true).unwrap();
-            chat_index::place(
-                &sb.state,
-                &id,
-                cwd,
-                chat_index::Home {
-                    workspace: owner_workspace,
-                    session,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-            ids.push(id);
-        }
-        sessions::archive(&sb.state, &ws, &saved).unwrap();
-    });
-    app.click("sessions.archive");
-    let row = |cx: &mut VisualTestContext, i: usize| label(cx, ("archive.pastChat", i));
-    wait_until(app, |cx| {
-        row(cx, 0).as_deref() == Some("Main history")
-            && row(cx, 1).as_deref() == Some("Active mission history")
-    });
-    app.click(("sessions.archive.expand", 0usize));
-    assert_eq!(row(app, 0).as_deref(), Some("Release from shared checkout"));
-    assert_eq!(row(app, 1).as_deref(), Some("Scratch history"));
-    assert_eq!(row(app, 2).as_deref(), Some("Member history"));
-    assert_eq!(row(app, 5).as_deref(), Some("Legacy history"));
-    assert!(row(app, 6).is_none());
-    app.click("sessions.archive.clear");
-    app.click("sessions.archive.clear.confirm");
-    wait_until(app, |cx| {
-        cx.find("sessions.archive.clear").is_none() && row(cx, 5).is_none()
-    });
-    let index = chat_index::index(&app.sb.state);
-    assert!(
-        ids[..3]
-            .iter()
-            .chain(&ids[4..])
-            .all(|id| index[id].owner.is_some())
-    );
-    assert!(index[&ids[3]].owner.is_none());
-    app.update(|w, cx| w.within("archive.search").click("input-state", cx));
-    app.input("ScRaTcH");
-    wait_until(app, |cx| {
-        row(cx, 0).as_deref() == Some("Scratch history") && row(cx, 1).is_none()
-    });
-    app.click(("archive.pastChat", 0usize));
-    wait_until(app, |cx| {
-        label(cx, ("archive.message", 0usize)).as_deref() == Some("Scratch history")
-    });
-    assert!(app.find("chat.send").is_none());
-    assert!(
-        sessions::get(&app.sb.state, &workspace(&app.sb), &saved)
-            .unwrap()
-            .archived
-            .is_some()
-    );
-}
-
-#[gpui_kit::test]
-fn archive_keeps_legacy_tabs_and_opens_the_transcript_read_only(cx: &mut TestAppContext) {
-    let cx = &mut open_app_with(cx, |sb| {
-        let repo = repo(sb, "api");
-        sb.commit_files(&repo, "notes", [("notes.txt", "A note\n")]);
-        let root = claude(sb, &detached_core::testutil::claude::fake());
-        sb.state
-            .env
-            .write()
-            .unwrap()
-            .vars
-            .push(("CODEX_HOME".into(), sb.path("codex").display().to_string()));
-        let real = detached_core::os::canonical(&repo).unwrap();
-        let project: String = real
-            .display()
-            .to_string()
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect();
-        let id = "38d60b10-15d8-4def-a954-2ffb285421d1";
-        write(
-            &root.join("projects").join(project),
-            [(
-                format!("{id}.jsonl"),
-                format!(
-                    "{}\n{}\n{}\n{}\n",
-                    json!({"type": "user", "uuid": "u", "parentUuid": null, "sessionId": id,
-               "message": {"role": "user", "content": "What did we ship?"}}),
-                    json!({"type": "assistant", "uuid": "a", "parentUuid": "u", "sessionId": id,
-                    "message": {"role": "assistant", "content": [
-                         {"type": "text", "text": "The API."},
-                         {"type":"tool_use", "id":"tool", "name":"Read", "input":{"file_path":"notes.txt"}}
-                    ]}}),
-                    json!({"type": "user", "uuid":"r", "parentUuid":"a", "sessionId":id,
-                        "message":{"role":"user", "content":[{"type":"tool_result", "tool_use_id":"tool",
-                        "content":"Recorded release notes"}]}}),
-                    json!({"type": "custom-title", "customTitle": "Release history", "sessionId": id}),
-                ),
-            )],
-        );
-        let file = Doc::File(Location {
-            repo: repo.display().to_string(),
-            rev: None,
-            path: "README.md".into(),
-            line: None,
-            doc: None,
-        });
-        let mut layout: serde_json::Value =
-            serde_json::from_str(include_str!("fixtures/dock-0.5.0.json")).unwrap();
-        layout["center"]["children"][0]["children"] = json!([
-            {"panel_name": "doc", "children": [], "info": {"panel": {"doc": file, "keep": true}}}
-        ]);
-        layout["center"]["children"][0]["info"]["tabs"]["active_index"] = json!(0);
-        let ui = json!({"dock.layout": layout, "future.key": {"keep": true}});
-        write(&sb.state.config_dir, [("ui.json", ui.to_string())]);
-        sb.state.set_block("future", json!({"option": 7})).unwrap();
-    });
-    assert!(cx.find("doc.file.README.md").is_none());
-    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "session.switch"));
-    cx.input("Release history");
-    assert!(
-        !(0..8usize).any(|i| label(cx, ("palette.row", i)).as_deref() == Some("Release history"))
-    );
-    cx.press("escape");
-    cx.click("sessions.archive");
-    wait_until(cx, |cx| cx.find("sessions.archive.page").is_some());
-    assert_eq!(
-        label(cx, "sessions.archive.page").as_deref(),
-        Some("Workspace archive")
-    );
-    assert_eq!(
-        label(cx, ("archive.savedTab", 0usize)).as_deref(),
-        Some("README.md")
-    );
-    cx.click("archive.filter.chats");
-    assert!(cx.find(("archive.savedTab", 0usize)).is_none());
-    cx.click("archive.filter.docs");
-    assert!(cx.find(("archive.savedTab", 0usize)).is_some());
-    cx.click(("archive.savedTab", 0usize));
-    wait_until(cx, |cx| cx.find("markdown").is_some());
-    cx.update(|w, cx| {
-        w.render_frame(cx);
-        let center = w.within("shell.center");
-        assert_eq!(center.find("doc.file.README.md").checked(), Some(true));
-        assert!(center.find("markdown").visible());
-    });
-    cx.update(|w, cx| w.within("viewer.md").click(0usize, cx));
-    let source = |cx: &mut VisualTestContext| {
-        cx.update(|w, cx| {
-            w.render_frame(cx);
-            let editor = w.within("viewer.code").find("input-state");
-            editor.value().map(String::from)
-        })
-    };
-    let before = source(cx).unwrap();
-    cx.input("do not save");
-    assert_eq!(source(cx).as_deref(), Some(before.as_str()));
-    cx.click("sessions.archive");
-    wait_until(cx, |cx| {
-        label(cx, ("archive.pastChat", 0usize)).as_deref() == Some("Release history")
-    });
-    cx.click(("archive.pastChat", 0usize));
-    wait_until(cx, |cx| {
-        label(cx, ("archive.message", 1usize)).as_deref() == Some("The API.")
-    });
-    assert!(cx.find("archive.transcript").is_some());
-    assert!(cx.find("chat.send").is_none());
-    assert_eq!(
-        label(cx, ("archive.message", 2usize)).as_deref(),
-        Some("{\"file_path\":\"notes.txt\"}\nRecorded release notes")
-    );
-    let loc = Location {
-        repo: cx.workspace(|w, _| w.repos()[0].path.clone()),
-        rev: None,
-        path: "notes.txt".into(),
-        line: None,
-        doc: None,
-    };
-    cx.update(|_, cx| detached_app::files::open(cx, loc));
-    wait_until(cx, |cx| cx.find("doc.file.notes.txt").is_some());
-    cx.update(|w, cx| w.within("doc.file.notes.txt").click("tab.close", cx));
-    wait_until(cx, |cx| cx.find("doc.file.notes.txt").is_none());
-    let future: Option<serde_json::Value> = cx.update(|_, cx| ui_state::get("future.key", cx));
-    assert_eq!(future, Some(json!({"keep": true})));
-    assert_eq!(
-        cx.settings(|s| s.block::<serde_json::Value>("future")),
-        Some(json!({"option": 7}))
-    );
-}
-
-#[gpui_kit::test]
-fn an_archived_council_task_opens_a_read_only_round_and_history_errors_are_visible(
-    cx: &mut TestAppContext,
-) {
-    let cx = &mut open_app_with(cx, |sb| {
-        let repo = repo(sb, "api");
-        let codex = sb.path("codex");
-        std::fs::write(&codex, "").unwrap();
-        sb.state
-            .env
-            .write()
-            .unwrap()
-            .vars
-            .push(("CODEX_HOME".into(), codex.display().to_string()));
-        let record = detached_core::council::record::Record::create(
-            &repo.join(".git/detached/panels/topic/round"),
-        )
-        .unwrap();
-        record
-            .append(
-                0,
-                &detached_core::council::record::Event::Kept {
-                    participant: "finder".into(),
-                    branch: "kept".into(),
-                    dirty: false,
-                },
-            )
-            .unwrap();
-        let doc = Doc::CouncilTask {
-            repo: repo.display().to_string(),
-            task: "topic".into(),
-        };
-        let mut layout: serde_json::Value =
-            serde_json::from_str(include_str!("fixtures/dock-0.5.0.json")).unwrap();
-        layout["center"]["children"][0]["children"] = json!([
-            {"panel_name": "doc", "children": [], "info": {"panel": {"doc": doc, "keep": true}}}
-        ]);
-        layout["center"]["children"][0]["info"]["tabs"]["active_index"] = json!(0);
-        write(
-            &sb.state.config_dir,
-            [("ui.json", json!({"dock.layout": layout}).to_string())],
-        );
-    });
-    cx.click("sessions.archive");
-    wait_until(cx, |cx| {
-        label(cx, ("archive.error", 0usize)).is_some_and(|s| s.contains("Codex"))
-    });
-    cx.click(("archive.savedTab", 0usize));
-    wait_until(cx, |cx| cx.find("council.task.open.round").is_some());
-    assert!(cx.find("council.task.next").is_none());
-    cx.click("council.task.open.round");
-    wait_until(cx, |cx| {
-        label(cx, ("council.kept", 0usize)).as_deref() == Some("finder kept kept")
-    });
-    assert!(cx.find(("council.discard", 0usize)).is_none());
-    assert!(cx.find(("council.merge", 0usize)).is_none());
-    assert!(
-        cx.sb
-            .path("repos/api/.git/detached/council/topic/round/events.jsonl")
-            .is_file()
-    );
-}
-
 fn code_open(cx: &mut VisualTestContext) -> bool {
     cx.update(|window, cx| {
         window.render_frame(cx);
@@ -1293,10 +934,7 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
     wait_until(&mut app, |cx| cx.find("sessions.archive.confirm").is_some());
     app.click("sessions.archive.confirm");
     wait_until(&mut app, |cx| {
-        cx.find("sessions.provision").is_none()
-            && cx
-                .find(("sessions.archive.resume", 0usize))
-                .is_some_and(|e| e.visible())
+        cx.find("sessions.provision").is_none() && archive::row(cx, "Banner copy").is_some()
     });
     assert_eq!(app.find("sessions.archive").unwrap().selected(), Some(true));
     assert!(!in_list(&mut app, &set.id));
@@ -1343,12 +981,9 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
     });
     app.click("sessions.archive.confirm");
     wait_until(&mut app, |cx| {
-        cx.find("sessions.provision").is_none()
-            && cx
-                .find(("sessions.archive.remove", 0usize))
-                .is_some_and(|e| e.visible())
+        cx.find("sessions.provision").is_none() && archive::row(cx, "Banner copy").is_some()
     });
-    app.click(("sessions.archive.remove", 0usize));
+    archive::act(&mut app, "Banner copy", "history.removeTrees");
     wait_until(&mut app, |cx| {
         cx.find("sessions.remove.clean")
             .is_some_and(|e| e.disabled().is_none())
@@ -1373,7 +1008,7 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
                 .any(|s| s.id == set.id && !s.members[1].state.usable())
         })
     });
-    app.click(("sessions.archive.resume", 0usize));
+    archive::act(&mut app, "Banner copy", "history.bringBack");
     wait_until(&mut app, |cx| cx.find("sessions.resume.confirm").is_some());
     app.click("sessions.resume.confirm");
     wait_until(&mut app, |cx| in_list(cx, &set.id) && code_open(cx));
@@ -1860,9 +1495,8 @@ fn archiving_refuses_a_live_chat_process_and_terminal_on_its_member(cx: &mut Tes
             label(app, "sessions.provision.error").is_some_and(|s| s.contains(reason)),
             "{reason}"
         );
-        assert!(app.workspace(
-            |w, _| w.session_name() == "Active" && w.shown() != Some(&Doc::SessionArchive)
-        ));
+        assert!(app.workspace(|w, _| w.session_name() == "Active"));
+        assert!(app.find("history.page").is_none());
         app.click("sessions.provision.cancel");
     };
 
@@ -2319,7 +1953,7 @@ fn a_remote_workset_is_created_selected_renamed_and_archived_on_the_host(cx: &mu
         .unwrap()
         .join("first");
     std::fs::create_dir_all(&folder).unwrap();
-    let past = rollout(&sb, 1, &folder, "Host scratch chat");
+    let past = archive::rollout(&sb, 1, &folder, "Host scratch chat");
     detached_core::chat_index::created_in(&sb.state, &past, "codex", folder.to_str()).unwrap();
     detached_core::chat_index::archive(&sb.state, &past, true).unwrap();
     let Sandbox { dir: _host, state } = sb;
@@ -2379,22 +2013,17 @@ fn a_remote_workset_is_created_selected_renamed_and_archived_on_the_host(cx: &mu
     open_archive_menu(app);
     wait_until(app, |app| app.find("sessions.archive.confirm").is_some());
     app.click("sessions.archive.confirm");
-    wait_until(app, |app| {
-        app.find(("sessions.archive.resume", 0usize)).is_some()
-    });
+    let name = "Remote fix renamed";
+    wait_until(app, |app| archive::row(app, name).is_some());
+    assert!(app.find("history.machine").is_some());
     assert!(sessions::get(&core, &home, &id).unwrap().archived.is_some());
     assert!(tree.is_dir());
 
+    archive::act(app, name, "history.read");
     wait_until(app, |cx| {
-        label(cx, ("archive.pastChat", 0usize)).as_deref() == Some("Host scratch chat")
+        label(cx, ("archive.message", 0usize)).as_deref() == Some("Host scratch chat")
     });
-    assert!(app.find("sessions.archive.clear").is_none());
-
-    wait_until(app, |app| {
-        app.find(("sessions.archive.remove", 0usize))
-            .is_some_and(|button| button.visible())
-    });
-    app.click(("sessions.archive.remove", 0usize));
+    app.click("history.removeTrees");
     wait_until(app, |app| {
         app.find("sessions.remove.clean")
             .is_some_and(|e| e.disabled().is_none())
@@ -2413,7 +2042,7 @@ fn a_remote_workset_is_created_selected_renamed_and_archived_on_the_host(cx: &mu
                 .any(|s| s.id == id && s.members.first().is_some_and(|m| !m.state.usable()))
         })
     });
-    app.click(("sessions.archive.resume", 0usize));
+    app.click("history.bringBack");
     wait_until(app, |app| app.find("sessions.resume.confirm").is_some());
     app.click("sessions.resume.confirm");
     wait_until(app, |app| app.workspace(|w, _| w.session_id() == id));
@@ -2484,178 +2113,6 @@ fn creating_a_session_is_unavailable_without_a_workspace(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
-fn archive_previews_then_deletes_a_session_keeping_a_dirty_one(cx: &mut TestAppContext) {
-    let mut ids = vec![];
-    let mut trees = vec![];
-    let app = &mut open_app_with(cx, |sb| {
-        let ws = workspace(sb);
-        // The list shows the newest first, and equal seconds by name: api is first either way.
-        for name in ["web", "api"] {
-            let tree = checkout(sb, name);
-            let set = sessions::adopt(&sb.state, &ws, name, &[tree.display().to_string()]).unwrap();
-            sessions::archive(&sb.state, &ws, &set.id).unwrap();
-            ids.push(set.id);
-            trees.push(tree);
-        }
-        std::fs::write(trees[0].join("draft"), "keep").unwrap();
-    });
-    let ws = workspace(&app.sb);
-    app.click("sessions.archive");
-    wait_until(app, |cx| {
-        cx.find(("sessions.archive.delete", 1usize)).is_some()
-    });
-    app.click(("sessions.archive.delete", 0usize));
-    wait_until(app, |cx| {
-        cx.find("sessions.archive.delete.confirm").is_some()
-    });
-    assert!(
-        trees[0].exists() && trees[1].exists(),
-        "the preview removes nothing"
-    );
-    app.click("sessions.archive.delete.confirm");
-    wait_until(app, |cx| {
-        cx.find(("sessions.archive.delete", 1usize)).is_none()
-    });
-    assert!(sessions::get(&app.sb.state, &ws, &ids[1]).is_err());
-    assert!(!trees[1].exists());
-    assert!(sessions::get(&app.sb.state, &ws, &ids[0]).is_ok());
-}
-
-#[gpui_kit::test]
-fn archive_delete_all_removes_shown_sessions_including_ignored_only_worktrees(
-    cx: &mut TestAppContext,
-) {
-    let mut ids = vec![];
-    let mut trees = vec![];
-    let app = &mut open_app_with(cx, |sb| {
-        let ws = workspace(sb);
-        for name in ["alpha", "beta", "gamma"] {
-            let tree = checkout(sb, name);
-            if name == "alpha" {
-                sb.commit(&tree, ".gitignore", "node_modules/\ndist/\n", "ignore");
-                std::fs::create_dir_all(tree.join("node_modules/pkg")).unwrap();
-                std::fs::write(tree.join("node_modules/pkg/index.js"), "").unwrap();
-                std::fs::create_dir_all(tree.join("dist")).unwrap();
-                std::fs::write(tree.join("dist/app.js"), "").unwrap();
-            }
-            let set = sessions::adopt(&sb.state, &ws, name, &[tree.display().to_string()]).unwrap();
-            sessions::archive(&sb.state, &ws, &set.id).unwrap();
-            ids.push(set.id);
-            trees.push(tree);
-        }
-    });
-    let ws = workspace(&app.sb);
-    app.click("sessions.archive");
-    wait_until(app, |cx| {
-        cx.find("sessions.archive.deleteAll").is_some()
-            && cx.find(("sessions.archive.delete", 2usize)).is_some()
-    });
-
-    // Filtering narrows Delete all to the shown archived sessions.
-    app.update(|w, cx| w.within("archive.search").click("input-state", cx));
-    app.input("alpha");
-    settle(app);
-    app.click("sessions.archive.deleteAll");
-    wait_until(app, |cx| {
-        cx.find("sessions.archive.delete.confirm").is_some()
-    });
-    let lines: Vec<_> = (0usize..)
-        .map_while(|i| label(app, ("archive.sheet.line", i)))
-        .collect();
-    assert!(
-        lines.iter().any(|l| l.contains("2 ignored paths")),
-        "expected ignored count in confirmation: {lines:?}"
-    );
-    app.click("sessions.archive.delete.confirm");
-    wait_until(app, |cx| cx.find("sessions.archive.deleteAll").is_none());
-    assert!(sessions::get(&app.sb.state, &ws, &ids[0]).is_err());
-    assert!(!trees[0].exists());
-    assert!(sessions::get(&app.sb.state, &ws, &ids[1]).is_ok());
-    assert!(sessions::get(&app.sb.state, &ws, &ids[2]).is_ok());
-
-    // Clearing the filter lets Delete all remove every remaining archived session.
-    app.update(|w, cx| w.within("archive.search").click("input-state", cx));
-    app.press("escape");
-    wait_until(app, |cx| cx.find("sessions.archive.deleteAll").is_some());
-    app.click("sessions.archive.deleteAll");
-    wait_until(app, |cx| {
-        cx.find("sessions.archive.delete.confirm").is_some()
-    });
-    app.click("sessions.archive.delete.confirm");
-    wait_until(app, |cx| cx.find("sessions.archive.head").is_none());
-    assert!(sessions::get(&app.sb.state, &ws, &ids[1]).is_err());
-    assert!(sessions::get(&app.sb.state, &ws, &ids[2]).is_err());
-    assert!(!trees[1].exists() && !trees[2].exists());
-}
-
-#[gpui_kit::test]
-fn archive_remove_all_worktrees_removes_clean_and_ignored_trees_and_keeps_sessions(
-    cx: &mut TestAppContext,
-) {
-    let mut ids = vec![];
-    let mut trees = vec![];
-    let app = &mut open_app_with(cx, |sb| {
-        let ws = workspace(sb);
-        for name in ["web", "api"] {
-            let tree = checkout(sb, name);
-            if name == "web" {
-                sb.commit(&tree, ".gitignore", "node_modules/\n", "ignore");
-                std::fs::create_dir_all(tree.join("node_modules/pkg")).unwrap();
-                std::fs::write(tree.join("node_modules/pkg/index.js"), "").unwrap();
-            } else {
-                std::fs::write(tree.join("draft.txt"), "keep").unwrap();
-            }
-            let set = sessions::adopt(&sb.state, &ws, name, &[tree.display().to_string()]).unwrap();
-            sessions::archive(&sb.state, &ws, &set.id).unwrap();
-            ids.push(set.id);
-            trees.push(tree);
-        }
-    });
-    let ws = workspace(&app.sb);
-    app.click("sessions.archive");
-    wait_until(app, |cx| cx.find("sessions.archive.removeAll").is_some());
-    app.click("sessions.archive.removeAll");
-    wait_until(app, |cx| {
-        cx.find("sessions.archive.removeAll.confirm").is_some()
-    });
-    let lines: Vec<_> = (0usize..)
-        .map_while(|i| label(app, ("archive.sheet.line", i)))
-        .collect();
-    assert!(
-        lines.iter().any(|l| l.contains("1 ignored path")),
-        "expected ignored count in confirmation: {lines:?}"
-    );
-    assert!(
-        lines.iter().any(|l| l.contains("worktree kept")),
-        "expected dirty worktree kept in confirmation: {lines:?}"
-    );
-    app.click("sessions.archive.removeAll.confirm");
-    wait_until(app, |_| !trees[0].exists());
-    assert!(trees[1].join("draft.txt").exists());
-    assert!(sessions::get(&app.sb.state, &ws, &ids[0]).is_ok());
-    assert!(sessions::get(&app.sb.state, &ws, &ids[1]).is_ok());
-
-    // A per-member removal failure after preview still surfaces through Activity.
-    std::fs::remove_file(trees[1].join("draft.txt")).unwrap();
-    app.click("sessions.archive.removeAll");
-    wait_until(app, |cx| {
-        cx.find("sessions.archive.removeAll.confirm").is_some()
-    });
-    std::fs::write(trees[1].join("draft.txt"), "dirty again").unwrap();
-    app.click("sessions.archive.removeAll.confirm");
-    wait_until(app, |cx| {
-        cx.read(|cx| {
-            kernel::activity::Activity::global(cx)
-                .read(cx)
-                .message
-                .as_ref()
-                .is_some_and(|m| m.error && m.text.contains("has changes"))
-        })
-    });
-    assert!(trees[1].exists());
-}
-
-#[gpui_kit::test]
 fn checkouts_archive_and_provision_stay_bounded_with_long_names(cx: &mut TestAppContext) {
     use gpui_kit::{px, size};
     use ui::theme::control;
@@ -2674,7 +2131,7 @@ fn checkouts_archive_and_provision_stay_bounded_with_long_names(cx: &mut TestApp
             .push(("CODEX_HOME".into(), codex_home.display().to_string()));
         let ws = workspace(sb);
         let main = repo(sb, long_repo);
-        rollout(
+        archive::rollout(
             sb,
             1,
             &main,
@@ -2739,68 +2196,21 @@ fn checkouts_archive_and_provision_stay_bounded_with_long_names(cx: &mut TestApp
     );
 
     app.click("sessions.archive");
-    wait_until(app, |cx| {
-        cx.find(("sessions.archive.remove", 0usize)).is_some()
-            && cx.find(("archive.pastChat.meta", 0usize)).is_some()
-    });
-    let page = app.find("sessions.archive.page").unwrap().bounds();
-    let past_row = app.find(("archive.pastChat", 0usize)).unwrap().bounds();
-    let past_meta = app
-        .find(("archive.pastChat.meta", 0usize))
-        .unwrap()
-        .bounds();
-    assert!(
-        past_meta.right() <= past_row.right() + px(1.)
-            && past_meta.size.width <= control::workspace_max() + px(1.),
-        "archive pastChat meta stays capped inside row: meta={past_meta:?} row={past_row:?}"
-    );
-    let expand = app
-        .find(("sessions.archive.expand", 0usize))
-        .unwrap()
-        .bounds();
-    let resume = app
-        .find(("sessions.archive.resume", 0usize))
-        .unwrap()
-        .bounds();
-    let delete = app
-        .find(("sessions.archive.delete", 0usize))
-        .unwrap()
-        .bounds();
-    let remove = app
-        .find(("sessions.archive.remove", 0usize))
-        .unwrap()
-        .bounds();
-    assert!(
-        expand.right() <= resume.left() + px(1.)
-            && delete.right() <= page.right() + px(1.)
-            && remove.right() <= page.right() + px(1.),
-        "archive row stays inside page: expand={expand:?} resume={resume:?} delete={delete:?} remove={remove:?} page={page:?}"
-    );
-    assert!(
-        (resume.top() - delete.top()).abs() <= px(2.) && remove.top() >= resume.bottom(),
-        "Remove worktrees sits under Resume/Delete without shifting them horizontally: resume={resume:?} delete={delete:?} remove={remove:?}"
-    );
-    let cleanup_before = app.find("sessions.archive.cleanup").unwrap().bounds();
-    app.click("archive.days");
-    app.press("secondary-a");
-    let huge_days = "9".repeat(65);
-    app.input(&huge_days);
-    settle(app);
-    let cleanup = app.find("sessions.archive.cleanup").unwrap().bounds();
-    assert!(
-        cleanup.size.width <= cleanup_before.size.width + px(1.)
-            && cleanup.right() <= page.right() + px(1.),
-        "cleanup button stays bounded for huge days input: before={cleanup_before:?} after={cleanup:?} page={page:?}"
-    );
-    app.simulate_resize(size(px(420.), px(640.)));
-    settle(app);
-    let narrow_page = app.find("sessions.archive.page").unwrap().bounds();
-    let head = app.find("sessions.archive.head").unwrap().bounds();
-    let narrow_cleanup = app.find("sessions.archive.cleanup").unwrap().bounds();
-    assert!(
-        head.size.width >= px(60.) && narrow_cleanup.right() <= narrow_page.right() + px(1.),
-        "archive header wraps cleanly when narrow: head={head:?} cleanup={narrow_cleanup:?} page={narrow_page:?}"
-    );
+    wait_until(app, |cx| archive::row(cx, "Extremely Long").is_some());
+    for (width, room) in [(860., 100.), (420., 30.)] {
+        app.simulate_resize(size(px(width), px(640.)));
+        settle(app);
+        let page = app.find("history.page").unwrap().bounds();
+        let n = archive::row(app, "Extremely Long").unwrap();
+        let name = app.find(("history.mission", n)).unwrap().bounds();
+        let more = app.find(("history.more", n)).unwrap().bounds();
+        assert!(
+            name.size.width >= px(room) && more.right() <= page.right() + px(1.),
+            "the row stays in the page: name={name:?} more={more:?} page={page:?}"
+        );
+        let more = app.find("history.more").unwrap().bounds();
+        assert!(more.right() <= page.right() + px(1.), "{more:?} {page:?}");
+    }
     app.simulate_resize(size(px(860.), px(640.)));
     settle(app);
 
@@ -2886,15 +2296,11 @@ fn session_modals_and_archive_delete_sheet_pin_footers_at_720x480_with_large_tex
 
     // 3. Archive bulk delete overlay sheet pins Cancel / Delete above scrolling plans.
     app.click("sessions.archive");
-    wait_until(app, |cx| cx.find("sessions.archive.cleanup").is_some());
-    app.click("archive.days");
-    app.press("secondary-a");
-    app.input("0");
-    app.click("sessions.archive.cleanup");
-    wait_until(app, |cx| {
-        cx.find("sessions.archive.delete.confirm").is_some()
-    });
-    assert!(app.find("overlay.panel").is_some());
-    assert_reachable(app, "sessions.archive.delete.cancel");
-    assert_reachable(app, "sessions.archive.delete.confirm");
+    wait_until(app, |cx| archive::row(cx, "Archived 0").is_some());
+    app.click("history.more");
+    app.click("history.deleteOld");
+    app.click("history.deleteAll");
+    wait_until(app, |cx| cx.find("history.sheet.delete").is_some());
+    assert_reachable(app, "history.sheet.cancel");
+    assert_reachable(app, "history.sheet.delete");
 }

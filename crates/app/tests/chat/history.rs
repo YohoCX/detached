@@ -1,6 +1,7 @@
 //! Chat sidebar, past conversations, replay, notifications, and chats list tests.
 
 use super::*;
+use crate::archive::{bulk, history};
 
 #[gpui_kit::test]
 fn a_clipped_tab_title_shows_whole_in_its_tooltip(cx: &mut TestAppContext) {
@@ -699,7 +700,8 @@ fn earlier_chats_archive_and_return_to_search_without_a_saved_tab(cx: &mut TestA
     assert_eq!(app.find("palette.query").unwrap().focused(), Some(true));
 
     app.press("escape");
-    app.click("sessions.archive");
+    history(app);
+    bulk(app, None, "history.chats");
     let archived = ("archive.pastChat", 0usize);
     wait_until(app, |cx| {
         label(cx, archived).as_deref() == Some(first.as_str())
