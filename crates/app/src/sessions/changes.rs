@@ -397,10 +397,15 @@ impl Render for Changes {
             .size_full()
             .gap_0()
             .px(space::WORDS - space::XS / 2.)
-            .on_prepaint(move |bounds, window, cx| {
-                if view.read(cx).width != bounds.size.width {
-                    view.update(cx, |this, _| this.width = bounds.size.width);
-                    window.refresh();
+            .on_prepaint(move |bounds, _, cx| {
+                let (view, width) = (view.clone(), bounds.size.width);
+                if view.read(cx).width != width {
+                    cx.defer(move |cx| {
+                        view.update(cx, |this, cx| {
+                            this.width = width;
+                            cx.notify();
+                        })
+                    });
                 }
             })
             .on_key_down(cx.listener(|this, e: &gpui_kit::KeyDownEvent, window, cx| {

@@ -1,6 +1,7 @@
 //! The Team tool: who works for the mission, and its Councils with what they found.
 
 mod councils;
+mod messages;
 
 use std::collections::{HashMap, HashSet};
 
@@ -40,7 +41,7 @@ pub(super) fn register(cx: &mut App) {
         title: "Team",
         icon: Icon::Agent,
         shelf: Shelf::Add(20),
-        action: Some("room.council"),
+        action: Some("chat.workers"),
         badge: Some(badge),
         view: |_, cx| cx.new(Team::new).into(),
         shown: None,
@@ -307,7 +308,7 @@ fn fixers(group: &'static str, cx: &App) -> Vec<ListRow> {
 }
 
 struct Team {
-    members: Entity<Members>,
+    _members: Entity<Members>,
     councils: Councils,
     _subscriptions: [Subscription; 2],
 }
@@ -326,7 +327,7 @@ impl Team {
                 }),
             ],
             councils,
-            members,
+            _members: members,
         }
     }
 }
@@ -346,7 +347,9 @@ impl Render for Team {
         }
         workers.extend(fixers("team.fix", cx));
         let found = self.councils.findings(cx);
-        let bare = workers.is_empty() && councils.is_empty() && found.is_empty();
+        let messages = messages::rows(cx);
+        let bare =
+            workers.is_empty() && councils.is_empty() && found.is_empty() && messages.is_empty();
         let ask = || {
             button("team.council", "Ask a Council").on_click(|_, w, cx| {
                 panel::open_tool("council", w, cx);
@@ -368,6 +371,9 @@ impl Render for Team {
                     .pb(space::MD)
                     .when(!workers.is_empty(), |d| {
                         d.child(section("team.workers", "Workers").rows(workers))
+                    })
+                    .when(!messages.is_empty(), |d| {
+                        d.child(section("team.messages", "Messages").rows(messages))
                     })
                     .child(
                         section("team.councils", "Councils")

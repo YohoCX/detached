@@ -5,6 +5,7 @@
 //! macOS and Linux, on the main thread macOS's platform needs.
 
 mod common;
+mod mission_shots;
 mod shots;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

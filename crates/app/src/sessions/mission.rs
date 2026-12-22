@@ -9,12 +9,13 @@ mod next;
 mod sheets;
 mod tasks;
 
-use detached_core::sessions::{MemberState, Overlap, Workset};
+use detached_core::sessions::{MAIN, MemberState, Overlap, Workset};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    Styled, Subscription, Window, prelude::FluentBuilder,
+    AnyView, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, Styled, Subscription, Window, prelude::FluentBuilder,
 };
+use kernel::doc::Doc;
 use kernel::resource::Interest;
 use kernel::workset;
 use kernel::workspace::Workspace;
@@ -25,27 +26,40 @@ use kit::patterns::{Section, banner, empty, list_row, section};
 use kit::tokens::space;
 
 use super::{checks, provision, team};
-use crate::panel::{self, Shelf, ToolSpec};
+use crate::dock::{self, DocKind};
 use acts::How;
 use facts::{Facts, set};
 use sheets::Open;
 
-pub(super) const NAME: &str = "mission";
+/// The panel's first tab.
+pub(super) struct Docs;
 
 pub(super) fn register(cx: &mut App) {
-    let tool = ToolSpec {
-        name: NAME,
-        id: "tab.mission",
-        title: "Mission",
-        icon: Icon::Mr,
-        shelf: Shelf::Pinned(10),
-        action: None,
-        badge: None,
-        view: |_, cx| cx.new(Mission::new).into(),
-        shown: None,
-        repo: None,
-    };
-    panel::register_tool(cx, tool);
+    dock::register_doc(cx, "session-overview", Docs);
+    dock::register_opener(cx, "mission", |w, cx| {
+        dock::open_doc(Doc::SessionOverview, true, w, cx);
+    });
+}
+
+impl DocKind for Docs {
+    fn view(&self, _: &mut Doc, _: bool, _: &mut Window, cx: &mut App) -> AnyView {
+        cx.new(Mission::new).into()
+    }
+
+    fn id(&self, _: &Doc) -> SharedString {
+        "doc.session-overview".into()
+    }
+
+    fn category(&self, _: &Doc) -> &'static str {
+        "code"
+    }
+
+    fn title(&self, _: &Doc, _: Option<&AnyView>, cx: &App) -> SharedString {
+        match Workspace::get(cx).session_id() {
+            MAIN => "Checkouts".into(),
+            _ => "Mission".into(),
+        }
+    }
 }
 
 pub(crate) struct Mission {

@@ -20,6 +20,11 @@ struct Base {
     sha: String,
 }
 
+const DEFAULT: Base = Base {
+    reference: None,
+    sha: String::new(),
+};
+
 #[derive(Default)]
 pub(super) struct Changed {
     base: Option<Base>,
@@ -46,10 +51,7 @@ fn base(repo: &str, cx: &App) -> Option<Base> {
     }
     let w = Workspace::get(cx);
     let Some(set) = w.sessions().iter().find(|set| set.id == w.session_id()) else {
-        return Some(Base {
-            reference: None,
-            sha: String::new(),
-        });
+        return Some(DEFAULT);
     };
     match set.members.iter().find(|m| m.path == repo)?.base_ref() {
         ComparisonBase::Selected {
@@ -59,7 +61,7 @@ fn base(repo: &str, cx: &App) -> Option<Base> {
             reference: Some(reference),
             sha,
         }),
-        _ => None,
+        _ => Some(DEFAULT),
     }
 }
 

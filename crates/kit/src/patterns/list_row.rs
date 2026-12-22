@@ -188,11 +188,14 @@ impl RenderOnce for ListRow {
             false => title,
         };
         // The folder gives way first.
-        let title = div()
-            .flex()
-            .min_w_0()
-            .children(self.folder.map(|f| small(f).faint().keeps_end()))
-            .child(div().flex_none().max_w_full().child(title));
+        let title = match self.folder {
+            Some(folder) => div()
+                .flex()
+                .min_w_0()
+                .child(small(folder).faint().keeps_end())
+                .child(div().flex_none().max_w_full().child(title)),
+            None => div().w_full().min_w_0().child(title),
+        };
         let words = column()
             .flex_1()
             .gap_0()

@@ -9,7 +9,6 @@ pub use detached_core::types::CheckoutTarget;
 
 pub use super::picker::{RepoScope, apply_repo_scope, repo_picker};
 pub(crate) use super::places::LOCAL_NAME;
-pub(crate) use super::sync::pull as pull_repo;
 
 use super::{GlobalState, State, add_folders, places};
 use kernel::activity::{Activity, Level, Notice};

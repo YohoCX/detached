@@ -59,10 +59,7 @@ pub struct DiffView {
     scope: Scope,
     side_by_side: Option<bool>,
     hide_header: bool,
-    review_narrow: Option<bool>,
-    review_split: Option<bool>,
     annotations: Vec<Annotation>,
-    review_annotations: Vec<(Annotation, String)>,
     on_add: Option<OnAdd>,
     commentable: Option<Rc<dyn Fn(DiffSide, u32) -> bool>>,
     state: Entity<DiffState>,
@@ -144,10 +141,7 @@ impl DiffView {
             scope,
             side_by_side: options.side_by_side,
             hide_header: options.hide_header,
-            review_narrow: None,
-            review_split: None,
             annotations: options.annotations,
-            review_annotations: vec![],
             on_add: options.on_add,
             commentable: options.commentable,
             state,
@@ -175,23 +169,6 @@ impl DiffView {
     pub fn set_annotations(&mut self, annotations: Vec<Annotation>, cx: &mut Context<Self>) {
         self.annotations = annotations;
         cx.notify();
-    }
-
-    pub(crate) fn set_review_annotations(
-        &mut self,
-        annotations: Vec<(Annotation, String)>,
-        cx: &mut Context<Self>,
-    ) {
-        self.review_annotations = annotations;
-        cx.notify();
-    }
-
-    pub(crate) fn note_line(&self, side: DiffSide, line: u32) -> Option<&str> {
-        let side = match side {
-            DiffSide::Original => PatchSide::Old,
-            DiffSide::Modified => PatchSide::New,
-        };
-        self.last.as_ref()?.as_ref().ok()?.line(side, line)
     }
 
     /// A fresh show: loads `doc` and puts the cursor on its first change.
@@ -388,32 +365,6 @@ impl DiffView {
         }
     }
 
-    pub(crate) fn review_narrow(&self) -> Option<bool> {
-        self.review_narrow
-    }
-
-    pub(crate) fn review_split(&self) -> Option<bool> {
-        self.review_split
-    }
-
-    pub(crate) fn set_review_split(&mut self, split: Option<bool>, cx: &mut Context<Self>) {
-        self.review_split = split;
-        if let Some(split) = split {
-            self.state.update(cx, |s, cx| s.set_mode(mode(split), cx));
-        }
-    }
-
-    pub(crate) fn resize_review(&mut self, narrow: bool, cx: &mut Context<Self>) {
-        self.review_narrow = Some(narrow);
-        let split = self
-            .review_split
-            .unwrap_or_else(|| !narrow && ui_state::get("viewer.sideBySide", cx).unwrap_or(true));
-        if self.split(cx) != split {
-            self.state.update(cx, |s, cx| s.set_mode(mode(split), cx));
-        }
-        cx.notify();
-    }
-
     fn split(&self, cx: &App) -> bool {
         self.state.read(cx).mode() == DiffMode::Split
     }
@@ -452,12 +403,8 @@ impl DiffView {
                 self.split(cx),
                 move |on, _, cx| {
                     weak.update(cx, |v, cx| {
-                        if v.review_narrow.is_some() {
-                            v.set_review_split(Some(on), cx);
-                        } else {
-                            ui_state::set("viewer.sideBySide", on, cx);
-                            v.state.update(cx, |s, cx| s.set_mode(mode(on), cx));
-                        }
+                        ui_state::set("viewer.sideBySide", on, cx);
+                        v.state.update(cx, |s, cx| s.set_mode(mode(on), cx));
                         cx.notify();
                     })
                     .ok();
@@ -593,12 +540,7 @@ impl DiffView {
     fn diff(&self, cx: &mut Context<Self>) -> Diff {
         let t = theme(cx);
         let path = self.path(cx).unwrap_or_default();
-        let annotations = self.annotations.iter().chain(
-            self.review_annotations
-                .iter()
-                .filter(|(a, source)| self.note_line(a.side, a.line) == Some(source.as_str()))
-                .map(|(a, _)| a),
-        );
+        let annotations = self.annotations.iter();
         let notes = annotations.clone().map(|a| {
             let at = DiffLinePosition::new(path.clone(), a.side, a.line as usize);
             DiffAnnotation::line(ElementId::View(a.view.entity_id()), at)

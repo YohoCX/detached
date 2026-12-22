@@ -6,7 +6,6 @@ mod changes;
 mod checks;
 pub(crate) mod finish;
 mod mission;
-mod overview;
 pub(crate) mod provision;
 mod sheet;
 mod team;
@@ -20,6 +19,8 @@ use gpui_kit::{App, Window};
 use crate::actions::{self, Group, Registration};
 use crate::dock;
 use crate::pages::{self, PageSpec, Place};
+use crate::panel;
+use crate::tour::{self, Chord, Guide, Step};
 use crate::window;
 use kernel::workspace::Workspace;
 
@@ -38,9 +39,45 @@ fn register_dock(cx: &mut App) {
     );
     window::overlay(cx, sheet::overlay);
     window::overlay(cx, provision::overlay);
-    dock::register_doc(cx, "session-overview", overview::OverviewDoc);
     dock::register_doc(cx, "past-chat", archive::PastChats);
     dock::register_center_page(cx, provision::page);
+}
+
+fn guides() -> [Guide; 3] {
+    let guide = |id, since, order, title, step| Guide {
+        id,
+        since,
+        welcome: true,
+        order,
+        title,
+        steps: vec![step],
+    };
+    let new = Step {
+        target: "menu.new",
+        title: "New mission",
+        body: "Say what to do and where: an agent works on it in worktrees of its own.",
+        chord: Some(Chord::Action("mission.new")),
+        prepare: Some(tour::prepare_overview),
+    };
+    let panel = Step {
+        target: "mission.panel.hide",
+        title: "The mission's panel",
+        body: "Its next step, changes, checks, tasks and files stand beside the chat; more tools are behind +.",
+        chord: Some(Chord::Action("panel.rightRail")),
+        prepare: Some(tour::prepare_session),
+    };
+    let end = Step {
+        target: "mission.more",
+        title: "Finish a mission",
+        body: "Finish says what is left and what happens to it. The mission stays in History.",
+        chord: None,
+        prepare: Some(tour::prepare_session),
+    };
+    [
+        guide("missions", "0.9.0", 30, "New mission", new),
+        guide("screens", "0.11.0", 40, "The mission's panel", panel),
+        guide("finish-session", "0.11.0", 70, "Finish a mission", end),
+    ]
 }
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
@@ -51,90 +88,9 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     changes::register(cx);
     checks::register(cx);
     team::register(cx);
-    crate::tour::register_guide(
-        cx,
-        crate::tour::Guide {
-            id: "sessions",
-            since: "0.9.0",
-            welcome: true,
-            order: 20,
-            title: "Sessions & Main checkouts",
-            steps: vec![crate::tour::Step {
-                target: "sessions.row.main",
-                title: "Sessions & Main checkouts",
-                body: "Main checkouts holds your repos as-is. Add sessions to isolate work in their own worktrees and tabs.",
-                chord: Some(crate::tour::Chord::Action("panel.sessions")),
-                prepare: Some(crate::tour::prepare_overview),
-            }],
-        },
-    );
-    crate::tour::register_guide(
-        cx,
-        crate::tour::Guide {
-            id: "missions",
-            since: "0.9.0",
-            welcome: true,
-            order: 30,
-            title: "New mission",
-            steps: vec![crate::tour::Step {
-                target: "title.newMission",
-                title: "New mission",
-                body: "Start a mission to pair a task with isolated worktrees and an AI agent.",
-                chord: Some(crate::tour::Chord::Action("mission.new")),
-                prepare: Some(crate::tour::prepare_overview),
-            }],
-        },
-    );
-    crate::tour::register_guide(
-        cx,
-        crate::tour::Guide {
-            id: "screens",
-            since: "0.9.0",
-            welcome: true,
-            order: 90,
-            title: "Screens",
-            steps: vec![crate::tour::Step {
-                target: "rail.review",
-                title: "Screens",
-                body: "Open files, sessions, changes, preview, checks, processes, workers, events, and git log from the number row.",
-                chord: Some(crate::tour::Chord::Keys("Mod+1..9")),
-                prepare: Some(crate::tour::prepare_overview),
-            }],
-        },
-    );
-    crate::tour::register_guide(
-        cx,
-        crate::tour::Guide {
-            id: "finish-session",
-            since: "0.9.3",
-            welcome: false,
-            order: 70,
-            title: "Finish session",
-            steps: vec![
-                crate::tour::Step {
-                    target: "overview.finish",
-                    title: "Finish a session",
-                    body: "Finish a session from its menu, from Finish work here, or by asking your agent to finish it—the finish_session act asks for your approval first.",
-                    chord: None,
-                    prepare: Some(crate::tour::prepare_overview),
-                },
-                crate::tour::Step {
-                    target: "sessions.archive",
-                    title: "What Finish cleans up",
-                    body: "Finishing removes the session's managed worktrees (flagging any uncommitted files), closes its chats, and archives the session, which stays in History.",
-                    chord: Some(crate::tour::Chord::Action("session.archive")),
-                    prepare: Some(crate::tour::prepare_overview),
-                },
-                crate::tour::Step {
-                    target: "overview.history",
-                    title: "Work history",
-                    body: "Review saved finish summaries—goal, result, checks, and remaining work—anytime from Work history.",
-                    chord: None,
-                    prepare: Some(crate::tour::prepare_overview),
-                },
-            ],
-        },
-    );
+    for guide in guides() {
+        crate::tour::register_guide(cx, guide);
+    }
     let has_session = |cx: &App| {
         let workspace = Workspace::get(cx);
         workspace
@@ -180,13 +136,9 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             provision::dismiss_new(cx);
             open_usage(w, cx);
         }),
-        ("room.preview", "Preview", overview::toggle_preview),
-        (
-            "room.processes",
-            "Processes & Files",
-            overview::toggle_processes,
-        ),
-        ("chat.workers", "Team", overview::focus_workers),
+        ("room.processes", "Processes", |w, cx| {
+            panel::open_tool("processes", w, cx)
+        }),
         ("session.next", "Next Mission", |w, cx| step(1, w, cx)),
         ("session.prev", "Previous Mission", |w, cx| step(-1, w, cx)),
     ]

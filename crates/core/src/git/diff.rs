@@ -72,7 +72,26 @@ pub(crate) fn line_counts(env: &Env, repo: &Path, base: &str) -> Result<WorkingL
             added.parse().ok().zip(removed.parse().ok()),
         );
     }
+    let new = ["ls-files", "--others", "--exclude-standard", "-z"];
+    let new = out(env, repo, &new, Kind::Read)?;
+    for path in new.split_terminator('\0').take(COUNTED) {
+        counts.insert(path.to_owned(), lines(&repo.join(path)));
+    }
     Ok(counts)
+}
+
+/// How many files git does not know are read for their lines, and how large they may be.
+const COUNTED: usize = 500;
+const COUNTED_BYTES: u64 = 1 << 20;
+
+/// The lines of a new text file, as added.
+fn lines(path: &Path) -> Option<(usize, usize)> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > COUNTED_BYTES {
+        return None;
+    }
+    let text = std::fs::read(path).ok()?;
+    (!text.contains(&0)).then(|| (text.split_inclusive(|b| *b == b'\n').count(), 0))
 }
 
 pub(crate) fn default_base(env: &Env, repo: &Path) -> Result<String> {
@@ -615,7 +634,8 @@ mod tests {
         std::fs::write(repo.join("tracked.txt"), "first\nsecond\n").unwrap();
         std::fs::write(repo.join("untracked"), "new\n").unwrap();
         let counts = working_line_counts(&sb.state.env(), &repo).unwrap();
-        assert_eq!(counts.len(), 3);
+        assert_eq!(counts.len(), 4);
+        assert_eq!(counts["untracked"], Some((1, 0)));
         assert_eq!(counts["renamed file"], Some((0, 0)));
         assert_eq!(counts["image.bin"], None);
         assert_eq!(counts["tracked.txt"], Some((2, 0)));

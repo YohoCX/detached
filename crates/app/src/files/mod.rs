@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use detached_core::error::Result as CoreResult;
-use gpui_kit::{App, AppContext, Global, Task, WeakFocusHandle, Window};
+use gpui_kit::{App, Global, Task, WeakFocusHandle, Window};
 use kernel::activity::{Level, Notice};
 use kernel::blocking;
 use kernel::doc::Doc;
