@@ -4,6 +4,7 @@ use std::sync::mpsc::Receiver;
 #[cfg(unix)]
 use std::time::Instant;
 
+use super::asks::{always_rule, canonical};
 use super::*;
 use crate::adapters::testutil::Fixture;
 use crate::adapters::{CLAUDE, CliRule};
