@@ -120,11 +120,13 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
                     prepare: Some(crate::tour::prepare_overview),
                 },
                 crate::tour::Step {
-                    target: "sessions.archive",
+                    target: "history.head",
                     title: "What Finish cleans up",
                     body: "Finishing removes the session's managed worktrees (flagging any uncommitted files), closes its chats, and archives the session, which stays in History.",
                     chord: Some(crate::tour::Chord::Action("session.archive")),
-                    prepare: Some(crate::tour::prepare_overview),
+                    prepare: Some(|w, cx| {
+                        crate::tour::prepare_screen("history.head", "session.archive", w, cx)
+                    }),
                 },
                 crate::tour::Step {
                     target: "overview.history",

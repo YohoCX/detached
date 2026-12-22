@@ -936,7 +936,7 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
     wait_until(&mut app, |cx| {
         cx.find("sessions.provision").is_none() && archive::row(cx, "Banner copy").is_some()
     });
-    assert_eq!(app.find("sessions.archive").unwrap().selected(), Some(true));
+    assert_eq!(app.find("page.history").unwrap().selected(), Some(true));
     assert!(!in_list(&mut app, &set.id));
     app.update(|w, cx| detached_app::actions::dispatch(w, cx, "session.switch"));
     app.input("Banner copy");
@@ -965,10 +965,7 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
         })
         .expect("the hidden tab is in the menu");
     app.click(("menu.item", file as usize));
-    assert_eq!(
-        app.find("sessions.archive").unwrap().selected(),
-        Some(false)
-    );
+    assert_eq!(app.find("page.history").unwrap().selected(), Some(false));
     assert_eq!(
         std::fs::read_to_string(PathBuf::from(api).join("draft.txt")).unwrap(),
         "keep me"
@@ -2198,7 +2195,7 @@ fn checkouts_archive_and_provision_stay_bounded_with_long_names(cx: &mut TestApp
         "checkouts stay inside overview: repo={repo_b:?} branch={branch_b:?} overview={overview:?}"
     );
 
-    app.click("sessions.archive");
+    app.click("page.history");
     wait_until(app, |cx| archive::row(cx, "Extremely Long").is_some());
     for (width, room) in [(860., 100.), (420., 30.)] {
         app.simulate_resize(size(px(width), px(640.)));
@@ -2298,7 +2295,7 @@ fn session_modals_and_archive_delete_sheet_pin_footers_at_720x480_with_large_tex
     wait_until(app, |cx| cx.find("sessions.provision").is_none());
 
     // 3. Archive bulk delete overlay sheet pins Cancel / Delete above scrolling plans.
-    app.click("sessions.archive");
+    app.click("page.history");
     wait_until(app, |cx| archive::row(cx, "Archived 0").is_some());
     app.click("history.more");
     app.click("history.deleteOld");

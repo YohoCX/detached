@@ -89,7 +89,7 @@ fn quota_line_opens_usage_screen_filters_periods_and_exports_csv(cx: &mut TestAp
             .unwrap();
         let window = Limit {
             name: "Week".into(),
-            used: 42.,
+            used: 72.,
             resets: None,
             read_at: detached_core::os::now_ms(),
         };

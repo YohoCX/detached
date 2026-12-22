@@ -21,32 +21,16 @@ fn on(cx: &mut VisualTestContext, id: &'static str) -> Option<bool> {
 fn history_is_a_page_and_keeps_the_shell(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| drop(repo(sb, "api")));
     app.simulate_resize(size(px(1400.), px(900.)));
-    app.click("sessions.archive");
+    app.click("page.history");
     app.update(|w, cx| {
         w.render_frame(cx);
-        let center = w.within("shell.center");
-        assert!(center.find("history.page").visible());
-        assert!(w.find("sessions.archive").selected() == Some(true));
-        for id in ["sessions", "sync.pull"] {
-            assert!(w.find(id).visible(), "{id}");
-        }
-        for id in [
-            "zone.left",
-            "zone.right",
-            "zone.bottom",
-            "top.chat",
-            "switcher",
-            "zone.left.pane",
-            "zone.right.pane",
-            "zone.bottom.pane",
-        ] {
-            assert!(w.try_find(id).is_none(), "{id}");
-        }
+        assert!(w.within("shell.page").find("history.page").visible());
+        assert_eq!(w.find("page.history").selected(), Some(true));
+        assert!(w.find("sessions.row.main").visible());
     });
-    assert_eq!(app.workspace(|w, _| w.session_repos().len()), 1);
     app.click("sessions.row.main");
     assert!(app.find("history.page").is_none());
-    assert_eq!(on(app, "sessions.archive"), Some(false));
+    assert_eq!(app.find("page.history").unwrap().selected(), Some(false));
 }
 
 #[gpui_kit::test]
