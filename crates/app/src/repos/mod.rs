@@ -335,16 +335,6 @@ fn select_workspace(scope: &Scope, workspace: String, cx: &mut App) {
     places::switch_only(target, cx);
 }
 
-/// Goes to a workspace of any machine, and there to `session` if given.
-pub(crate) fn open_place(
-    target: ScopeId,
-    session: Option<String>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    places::open(target, session, window, cx);
-}
-
 fn feedback_name<'a>(workspace: &'a Workspace, scope: &ScopeId, repo: &'a str) -> &'a str {
     let name = workspace.name_of_in(scope, repo);
     if name == repo {

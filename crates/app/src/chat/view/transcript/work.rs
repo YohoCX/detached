@@ -72,7 +72,6 @@ fn doing(tool: &Tool) -> String {
     let word = match tool.tool_kind() {
         Some(ToolKind::Execute) => "Running",
         Some(ToolKind::Read) => "Reading",
-        Some(ToolKind::Edit | ToolKind::NotebookEdit) => "Editing",
         Some(ToolKind::Write) => "Writing",
         Some(ToolKind::Delete) => "Deleting",
         Some(ToolKind::Move) => "Moving",
@@ -80,7 +79,8 @@ fn doing(tool: &Tool) -> String {
         Some(ToolKind::Fetch) => "Fetching",
         Some(ToolKind::Plan) => "Planning",
         Some(ToolKind::Think) => return "Thinking".into(),
-        Some(ToolKind::Other) | None => "Using",
+        Some(kind) if kind.edits() => "Editing",
+        _ => "Using",
     };
     let what = title(tool);
     match what.lines().next().unwrap_or_default() {

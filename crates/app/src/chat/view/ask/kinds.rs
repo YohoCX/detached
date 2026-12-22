@@ -243,7 +243,7 @@ fn tool_question(tool: &Tool) -> String {
             None => "Run this command?".into(),
         },
         Some(ToolKind::Read) => on("Read"),
-        Some(ToolKind::Edit | ToolKind::NotebookEdit) => on("Edit"),
+        Some(kind) if kind.edits() => on("Edit"),
         Some(ToolKind::Write) => on("Write"),
         Some(ToolKind::Delete) => on("Delete"),
         Some(ToolKind::Move) => on("Move"),

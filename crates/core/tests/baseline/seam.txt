@@ -1,0 +1,1 @@
+tool crates/app/src/chat/view/ask/kinds.rs 2

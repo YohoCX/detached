@@ -38,6 +38,11 @@ impl ToolKind {
         }
     }
 
+    /// Changes a file that is there.
+    pub const fn edits(self) -> bool {
+        matches!(self, Self::Edit | Self::NotebookEdit)
+    }
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::Execute => "Run",

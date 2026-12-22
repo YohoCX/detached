@@ -304,3 +304,13 @@ mod tests {
         );
     }
 }
+
+/// Goes to a workspace of any machine, and there to `session` if given.
+pub(crate) fn open_place(
+    target: ScopeId,
+    session: Option<String>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    places::open(target, session, window, cx);
+}
