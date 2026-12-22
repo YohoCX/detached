@@ -25,6 +25,7 @@ use kit::tokens::{ICON_SMALL, space};
 
 use super::changed::{Changed, ChangedFile};
 use super::mission;
+use crate::pages::Badge;
 use crate::panel::{self, Shelf, ToolSpec};
 use crate::{chat, files};
 use pane::Pane;
@@ -44,7 +45,10 @@ pub(super) fn register(cx: &mut App) {
         icon: Icon::Changes,
         shelf: Shelf::Pinned(20),
         action: Some("panel.changes"),
-        badge: None,
+        badge: Some(|cx| {
+            let n = super::mission::facts::changed(cx);
+            (n > 0).then_some(Badge::Count(n))
+        }),
         view: |window, cx| cx.new(|cx| Changes::new(window, cx)).into(),
         shown: None,
         repo: Some(|view, cx| {

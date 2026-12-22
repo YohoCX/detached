@@ -3,13 +3,15 @@
 use std::collections::BTreeMap;
 
 use detached_core::sessions::acceptance::{Merge, Row};
+use detached_core::sessions::tasks::Goes;
 use detached_core::sessions::{MAIN, Workset};
 use detached_core::types::{Job, MergeRequest, MrState, Pipeline, PipelineStatus, Stage};
-use gpui_kit::{App, AppContext, Context, Entity, Subscription};
+use gpui_kit::{App, AppContext, Context, Entity, Global, Subscription, WeakEntity};
 use kernel::calls::{MrDetail, PipelineHosts, ScopeId};
 use kernel::forge as kforge;
 use kernel::repo::Repo;
 use kernel::resource::{Interest, Resource};
+use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::workset::acceptance;
 use kernel::workspace::Workspace;
@@ -116,6 +118,8 @@ impl Facts {
                 _workspace: Workspace::observe(cx, |this: &mut Self, cx| this.follow(cx)),
             };
             this.follow(cx);
+            let shown = cx.weak_entity();
+            cx.set_global(Shown(shown));
             this
         })
     }
@@ -188,6 +192,23 @@ pub(in crate::sessions) fn set(cx: &App) -> Option<&Workset> {
     let w = Workspace::get(cx);
     let id = w.session_id();
     (w.sessions().iter()).find(|set| id != MAIN && set.id == id)
+}
+
+/// Whether the work of `repo` joins its main branch without a merge request.
+fn goes_to_main(repo: &str, cx: &App) -> bool {
+    let settings = Settings::in_scope(cx, Workspace::get(cx).scope().id());
+    settings.is_some_and(|s| Goes::of(s, repo) == Goes::Main)
+}
+
+struct Shown(WeakEntity<Facts>);
+
+impl Global for Shown {}
+
+/// How many files the mission on screen changed.
+pub(in crate::sessions) fn changed(cx: &App) -> usize {
+    let facts = cx.try_global::<Shown>().and_then(|s| s.0.upgrade());
+    let files = |r: &RepoFacts| r.files(cx).map_or(0, |files| files.len());
+    facts.map_or(0, |facts| facts.read(cx).repos.iter().map(files).sum())
 }
 
 fn seen_key(cx: &App) -> String {
@@ -369,7 +390,7 @@ impl RepoFacts {
             0 => At::Unchanged,
             files => At::Changed {
                 files,
-                hosted: self.hosted(cx),
+                hosted: self.hosted(cx) && !row.is_some_and(|row| goes_to_main(&row.repo, cx)),
             },
         }
     }

@@ -190,12 +190,6 @@ pub(crate) fn key(entry: &Entry) -> String {
     }
 }
 
-pub(crate) fn here(entry: &Entry, cx: &App) -> bool {
-    let w = Workspace::get(cx);
-    w.id()
-        .is_some_and(|ws| in_session(entry, ws, w.session_id(), cx))
-}
-
 pub(crate) fn in_session(entry: &Entry, workspace: &str, session_id: &str, cx: &App) -> bool {
     let w = Workspace::get(cx);
     if let Some(scope) = &entry.scope {

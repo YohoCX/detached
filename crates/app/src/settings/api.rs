@@ -5,9 +5,7 @@ use std::rc::Rc;
 use gpui_kit::{AnyView, App, AppContext, Context, EntityId, Subscription, Window};
 use kernel::workspace::Workspace;
 
-use super::{
-    Close, GlobalOpener, GlobalPinnedRepo, Open, OpenTarget, OpenWindows, Page, Pages, RepoTarget,
-};
+use super::{Close, GlobalOpener, GlobalPinnedRepo, Open, OpenTarget, Page, Pages, RepoTarget};
 
 pub use super::remote::open_network_check as open_remote_network_check;
 
@@ -259,9 +257,4 @@ pub(crate) fn open_sharing_check(repo: String, cx: &mut App) {
         o.0.clone()
             .update(cx, |_, cx| cx.emit(Open("sharing", window, Some(target))));
     }
-}
-
-pub(crate) fn is_open(window: &Window, cx: &App) -> bool {
-    cx.try_global::<OpenWindows>()
-        .is_some_and(|w| w.0.contains(&window.window_handle().window_id()))
 }

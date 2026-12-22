@@ -39,6 +39,7 @@ fn register_dock(cx: &mut App) {
     );
     window::overlay(cx, sheet::overlay);
     window::overlay(cx, provision::overlay);
+    window::overlay(cx, finish::overlay);
     dock::register_doc(cx, "past-chat", archive::PastChats);
     dock::register_center_page(cx, provision::page);
 }
@@ -109,9 +110,15 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     );
     let session_actions = [
         (
+            "work.finish",
+            "Finish the Mission…",
+            (|w, cx| open_finish(&Workspace::get(cx).session_id().to_owned(), w, cx))
+                as fn(&mut Window, &mut App),
+        ),
+        (
             "session.addRepo",
             "Add a Repository to the Mission…",
-            provision::add as fn(&mut Window, &mut App),
+            provision::add,
         ),
         (
             "session.archiveCurrent",
@@ -136,6 +143,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             provision::dismiss_new(cx);
             open_usage(w, cx);
         }),
+        ("work.history", "Finished Work", finish::history),
         ("room.processes", "Processes", |w, cx| {
             panel::open_tool("processes", w, cx)
         }),

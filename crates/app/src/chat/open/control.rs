@@ -1,12 +1,10 @@
-use detached_core::error::{Error, Result};
-use gpui_kit::{App, Entity, PromptLevel, Task, Window};
-use kernel::calls::{AskAnswer, ChatAction, OpenChat, Scope, ScopeId, WriteOutcome};
-use kernel::chat::{self as model, Chat};
+use gpui_kit::{App, Entity, PromptLevel, Window};
+use kernel::calls::{AskAnswer, ChatAction, Scope, ScopeId, WriteOutcome};
+use kernel::chat::Chat;
 use kernel::doc::Doc;
-use kernel::session::{PromptState, Session};
+use kernel::session::Session;
 use kernel::workspace::Workspace;
 
-use super::projected;
 use crate::chat::tabs::find;
 
 pub(in crate::chat) fn active_stoppable(cx: &App) -> Option<Entity<Chat>> {
@@ -16,83 +14,6 @@ pub(in crate::chat) fn active_stoppable(cx: &App) -> Option<Entity<Chat>> {
     let chat = find(repo, *n, cx)?;
     let c = chat.read(cx);
     (c.can_stop(cx) && connected(c, cx)).then_some(chat)
-}
-
-pub(crate) fn send_to_host_session(
-    scope: Scope,
-    workset: String,
-    chat: Option<Entity<Chat>>,
-    receipt: String,
-    text: String,
-    cx: &App,
-) -> Task<Result<(Entity<Chat>, PromptState)>> {
-    let prompt = text.into();
-    let start = if let Some(chat) = chat {
-        let id = chat.read(cx).id().to_owned();
-        let done = scope.chat_action(
-            cx,
-            id.clone(),
-            ChatAction::Prompt {
-                receipt: receipt.clone(),
-                prompt,
-                waits: false,
-            },
-        );
-        cx.spawn(async move |_| match done.await {
-            WriteOutcome::Confirmed(()) => Ok(id),
-            WriteOutcome::Refused(e) => Err(e),
-            WriteOutcome::Unknown => {
-                Err(Error::Other("The host did not confirm the prompt".into()))
-            }
-        })
-    } else {
-        let done = scope.open_chat(
-            cx,
-            OpenChat::New {
-                workset,
-                repo: None,
-                prompt: Some((receipt.clone(), prompt)),
-            },
-        );
-        cx.spawn(async move |_| done.await.map(|opened| opened.id))
-    };
-    kernel::spawn_or(
-        cx,
-        || Err(kernel::app_closed()),
-        async move |cx| {
-            let id = start.await?;
-            let wait = cx.update(|cx| projected(scope.id().clone(), id, cx));
-            let chat = wait
-                .await
-                .ok_or_else(|| Error::Other("Waiting for the host chat".into()))?;
-            let (read, _watch) = cx.update(|cx| {
-                let (tx, rx) = futures::channel::oneshot::channel();
-                let state = move |chat: &Chat, cx: &App| {
-                    if model::by_id(chat.scope(), chat.id(), cx).is_none() {
-                        return Some(PromptState::Returned);
-                    }
-                    chat.prompt_state(&receipt, cx)
-                        .filter(|state| *state != PromptState::Queued)
-                };
-                if let Some(state) = state(chat.read(cx), cx) {
-                    let _ = tx.send(state);
-                    return (rx, None);
-                }
-                let mut tx = Some(tx);
-                let watch = cx.observe(&chat, move |chat, cx| {
-                    if let Some(state) = state(chat.read(cx), cx)
-                        && let Some(tx) = tx.take()
-                    {
-                        let _ = tx.send(state);
-                    }
-                });
-                (rx, Some(watch))
-            });
-            read.await
-                .map(|state| (chat, state))
-                .map_err(|_| Error::Other("Waiting for the host prompt".into()))
-        },
-    )
 }
 
 pub(crate) fn route(id: &ScopeId, cx: &App) -> Option<Scope> {

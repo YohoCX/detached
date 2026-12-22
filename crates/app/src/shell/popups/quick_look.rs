@@ -22,7 +22,7 @@ use kernel::workspace::Workspace;
 use crate::dock;
 use crate::files::{DiffOptions, DiffView, Links, image_format, markdown_options_in};
 use crate::util::Status;
-use kit::markdown::{Markdown, Options, data_image, is_markdown};
+use kit::markdown::{Markdown, data_image, is_markdown};
 use render::{CodeView, language_for};
 use ui::key_hints::HintClick;
 use ui::overlay::{Kind, Layer};
@@ -30,17 +30,6 @@ use ui::theme::{mono, segment};
 use ui::{self, radius, space, text, theme};
 
 pub(crate) const ID: &str = "popup.quickLook";
-
-type NoteOpener = Rc<dyn Fn(&mut Window, &mut App)>;
-
-#[derive(Clone)]
-pub(crate) struct NoteOpen(pub(crate) NoteOpener);
-
-impl std::fmt::Debug for NoteOpen {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("NoteOpen")
-    }
-}
 
 #[derive(Clone, Debug)]
 pub(crate) enum QuickLookItem {
@@ -64,13 +53,6 @@ pub(crate) enum QuickLookItem {
     },
     /// A file outside the repos, under `name`.
     Loose { name: String, path: String },
-    /// A worker report or last-turn preview shown as markdown.
-    Note {
-        title: String,
-        subtitle: String,
-        body: String,
-        open: Option<NoteOpen>,
-    },
 }
 
 impl QuickLookItem {
@@ -87,19 +69,14 @@ impl QuickLookItem {
                 ..
             } => format!("{repo_name} · {} — {subject}", ui::fmt::short_sha(sha, 7)),
             Self::Loose { name, .. } => name.clone(),
-            Self::Note { title, .. } => title.clone(),
         }
     }
 
     fn status(&self) -> Option<Status> {
         match self {
             Self::File { status, .. } | Self::Diff { status, .. } => *status,
-            Self::Commit { .. } | Self::Loose { .. } | Self::Note { .. } => None,
+            Self::Commit { .. } | Self::Loose { .. } => None,
         }
-    }
-
-    fn can_open(&self) -> bool {
-        !matches!(self, Self::Note { open: None, .. })
     }
 
     fn doc(&self) -> Option<Doc> {
@@ -116,7 +93,6 @@ impl QuickLookItem {
             Self::Diff { doc, .. } => Some(Doc::Diff(doc.clone())),
             Self::Commit { repo, .. } => Some(Doc::Log { repo: repo.clone() }),
             Self::Loose { path, .. } => Some(Doc::Loose(path.clone())),
-            Self::Note { .. } => None,
         }
     }
 }
@@ -208,17 +184,11 @@ impl QuickLook {
             return;
         }
         let Some(item) = self.current() else { return };
-        if !item.can_open() {
-            return;
-        }
         crate::shell::close_overlay(window, cx);
         match item {
             QuickLookItem::Commit { repo, sha, .. } => {
                 crate::history::open_commit(repo, sha, window, cx);
             }
-            QuickLookItem::Note {
-                open: Some(open), ..
-            } => (open.0)(window, cx),
             _ => {
                 if let Some(doc) = item.doc() {
                     dock::open_doc(doc, true, window, cx);
@@ -306,19 +276,6 @@ impl QuickLook {
                 self._load = Task::ready(());
                 return;
             }
-            QuickLookItem::Note { body, .. } => {
-                let bytes = body.len();
-                let opts = Options {
-                    page: true,
-                    breaks: true,
-                    escape_html: true,
-                    ..Options::default()
-                };
-                let view = cx.new(|cx| Markdown::new(body, opts, cx));
-                self.loaded = Loaded::Markdown { bytes, view };
-                self._load = Task::ready(());
-                return;
-            }
             QuickLookItem::Diff { doc, .. } => {
                 let rev = match &doc.right {
                     Side::Worktree | Side::Index => None,
@@ -401,9 +358,6 @@ impl QuickLook {
     }
 
     fn meta(&self) -> String {
-        if let Some(QuickLookItem::Note { subtitle, .. }) = self.current() {
-            return subtitle.clone();
-        }
         match &self.loaded {
             Loaded::Loading => "Loading…".into(),
             Loaded::Diff(_) => "Diff".into(),

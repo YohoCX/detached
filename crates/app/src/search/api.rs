@@ -5,14 +5,6 @@ use kernel::workspace::Workspace;
 
 use super::{Mode, Search};
 
-pub(crate) fn session_chats(id: &str, cx: &mut App) {
-    let scope = Workspace::get(cx).scope().id().clone();
-    let s = cx.global_mut::<Search>();
-    s.mode = Some(Mode::Session);
-    s.chat_session = Some((scope, id.into()));
-    s.checkout = None;
-}
-
 pub(crate) fn choose_checkout(
     title: &'static str,
     run: impl FnOnce(String, &mut Window, &mut App) + 'static,

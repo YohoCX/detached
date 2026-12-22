@@ -128,7 +128,7 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
                 changed += s.changes.len();
                 problems |= set.is_some() && s.in_progress.is_some();
             }
-            CheckoutStatus::Failed(_) => failed = true,
+            CheckoutStatus::Failed => failed = true,
             _ => {}
         }
     }

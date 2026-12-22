@@ -281,7 +281,7 @@ impl QuickLook {
                             )
                         },
                     )
-                    .when(self.current().is_some_and(QuickLookItem::can_open), |bar| {
+                    .when(self.current().is_some(), |bar| {
                         bar.child(
                             ui::primary_button("ql.openTab", "Open in tab", cx)
                                 .test_support()
