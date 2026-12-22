@@ -3,8 +3,8 @@
 use std::{rc::Rc, sync::Arc};
 
 use gpui_kit::{
-    AnyElement, App, Edges, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, Styled, Window,
+    AnyElement, App, Context, Edges, Entity, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, RenderOnce, SharedString, Styled, Window,
     accesskit::Role,
     base::{
         TestSupportExt,
@@ -78,6 +78,7 @@ impl RenderOnce for Code {
             ..Default::default()
         };
         let editor = Editor::new(&self.state);
+        let typed = self.state.clone();
         let id = ("code", self.state.entity_id());
         div()
             .id(id)
@@ -88,8 +89,34 @@ impl RenderOnce for Code {
             .font_family(theme(cx).mono.clone())
             .text_size(text::code())
             .line_height(height::line())
+            .capture_key_down(move |event, window, cx| {
+                if typed.update(cx, |state, cx| wrap(state, event, window, cx)) {
+                    cx.stop_propagation();
+                }
+            })
             .child(caret::around(&self.state, editor, style, caret::GLIDE, window, cx).size_full())
     }
+}
+
+/// Puts a typed bracket or quote around the selection, which the editor would replace with it.
+fn wrap(
+    state: &mut EditorState,
+    event: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut Context<EditorState>,
+) -> bool {
+    let range = state.selected_range();
+    let open = event.keystroke.key_char.as_deref().unwrap_or_default();
+    let close = highlight::closing(&state.language_name(), open);
+    let Some(close) = close.filter(|_| state.is_editable() && !range.is_empty()) else {
+        return false;
+    };
+    let text = format!("{open}{}{close}", state.selected_text());
+    // Of several selections this leaves the last one.
+    state.set_selected_range(range.clone(), cx);
+    state.replace(text, window, cx);
+    state.set_selected_range(range.start + open.len()..range.end + open.len(), cx);
+    true
 }
 
 #[cfg(test)]

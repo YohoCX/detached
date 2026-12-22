@@ -2065,6 +2065,8 @@ dependencies = [
  "gpui-kit",
  "markdown",
  "mermaid-rs-renderer",
+ "regex",
+ "ropey",
  "similar",
  "tree-sitter",
  "tree-sitter-bash",

@@ -7,6 +7,7 @@ use gpui_kit::{
 };
 
 use super::code;
+use crate::highlight::{Language, Syntax};
 use crate::stage::dress;
 use crate::theme::colors;
 
@@ -37,14 +38,18 @@ struct Stand {
 }
 
 impl Stand {
-    /// Draws a text once, before anything ran in the background.
     fn new(text: String, editable: bool, cx: &mut TestAppContext) -> Self {
+        Self::of("rust", text, editable, cx)
+    }
+
+    /// Draws a text once, before anything ran in the background.
+    fn of(tag: &'static str, text: String, editable: bool, cx: &mut TestAppContext) -> Self {
         cx.update(dress);
         let folds = Rc::default();
         let window = cx.update(|cx| {
             cx.open_window(WindowOptions::default(), |window, cx| {
                 let state = cx.new(|cx| {
-                    let state = EditorState::new(window, cx).language("rust");
+                    let state = EditorState::new(window, cx).language(tag);
                     state.default_value(text)
                 });
                 let folds = Rc::clone(&folds);
@@ -122,4 +127,35 @@ fn a_long_file_is_drawn_before_it_is_parsed(cx: &mut TestAppContext) {
     stand.cx.run_until_parked();
     stand.draw();
     assert!(stand.folds.get() > 1);
+}
+
+#[gpui_kit::test]
+fn brackets_and_indent_follow_the_language(cx: &mut TestAppContext) {
+    let mut typed = |tag, text: &str, keys: &[&str]| {
+        // Compiles the grammar, without which strings are not told from code.
+        Syntax::of(Language::of_tag(tag).unwrap(), "");
+        let mut stand = Stand::of(tag, text.into(), true, cx);
+        let end = text.len();
+        let state = stand.state.clone();
+        stand.cx.update(|_, cx| {
+            state.update(cx, |state, cx| state.set_selected_range(end..end, cx));
+        });
+        for key in keys {
+            press(key, &mut stand);
+        }
+        stand.text()
+    };
+    assert_eq!(typed("rust", "f", &["(", "1", ")", ";"]), "f(1);");
+    assert_eq!(
+        typed("rust", "  f", &["{", "enter", "a"]),
+        "  f{\n    a\n  }"
+    );
+    assert_eq!(typed("rust", "// f", &["("]), "// f(");
+    assert_eq!(
+        typed("rust", "ab", &["shift-left", "shift-left", "\""]),
+        "\"ab\""
+    );
+    assert_eq!(typed("json", "", &["("]), "(");
+    assert_eq!(typed("python", "if a:", &["enter", "b"]), "if a:\n  b");
+    assert_eq!(typed("rust", "if a:", &["enter", "b"]), "if a:\nb");
 }

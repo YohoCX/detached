@@ -5,6 +5,7 @@ mod editor;
 mod grammar;
 mod injections;
 mod language;
+mod pairs;
 mod syntax;
 #[cfg(test)]
 mod tests;
@@ -13,5 +14,6 @@ pub(crate) use colors::Colors;
 pub use colors::{Styles, flatten};
 pub use editor::factory;
 pub use language::Language;
+pub(crate) use pairs::{closing, init};
 pub(crate) use syntax::Capture;
 pub use syntax::Syntax;
