@@ -39,7 +39,7 @@ const FILTERS: [(MrFilter, &str); 5] = [
 fn open_mr(repo: String, number: u64, window: &mut Window, cx: &mut App) {
     let loc = location(repo, number);
     nav::visit(cx, &loc);
-    crate::dock::open_companion(loc.into(), true, window, cx);
+    crate::dock::open_beside(loc.into(), true, window, cx);
 }
 
 fn pipeline_explanation(status: Option<&PipelineStatus>) -> &'static str {

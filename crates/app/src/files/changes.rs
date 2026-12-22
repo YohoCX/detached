@@ -465,7 +465,7 @@ impl Changes {
                         doc: None,
                     };
                     kernel::nav::visit(cx, &loc);
-                    crate::dock::open_companion(loc.into(), false, w, cx);
+                    crate::dock::open_beside(loc.into(), false, w, cx);
                 }
             }
             "down" | "up" if !files.is_empty() => {

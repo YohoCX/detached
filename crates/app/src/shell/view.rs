@@ -21,7 +21,7 @@ use super::{
     Shell, ShellView, Side, data, mission_beside, popups, rails, remote_state, right_rail_allowed,
 };
 use crate::actions;
-use crate::{chat, dock, keymap, pages, sessions};
+use crate::{chat, keymap, pages, sessions};
 use ui::key_hints;
 use ui::theme::rail;
 use ui::{self, space, text, theme};
@@ -501,7 +501,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_page(window, cx);
         let creating = sessions::provision::page(cx).is_some();
-        let columns = self.columns(window, cx, dock::minimum_width(cx));
+        let columns = self.columns(window, cx, super::controls::PANEL_MINIMUM);
         let [_, files, right_col] = columns;
         let right_open = right_col.is_some();
         let (link_banner, blocking, turns) = self.prepare_render(columns, cx);

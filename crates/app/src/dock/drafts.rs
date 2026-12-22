@@ -9,11 +9,11 @@ use futures::channel::oneshot;
 use futures::future::Shared;
 use gpui_kit::{App, Entity, Global, Task, Window};
 
-use super::{DocTab, areas, docs, panes};
+use super::{DocTab, all_tabs, panes};
 
 pub(super) fn unsaved_tabs(cx: &App) -> Vec<Entity<DocTab>> {
-    let tabs = areas(cx).into_iter().flat_map(|a| docs(a.read(cx)));
-    tabs.map(|(_, t)| t)
+    all_tabs(cx)
+        .into_iter()
         .filter(|t| t.read(cx).unsaved(cx))
         .collect()
 }

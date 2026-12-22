@@ -422,7 +422,7 @@ impl WorkingChanges {
             .on_hint_click(move |e, w, cx| {
                 ui::overlay::close(w, cx);
                 if e.modifiers().alt {
-                    dock::open_beside(Doc::Diff(open_doc.clone()), true, true, w, cx);
+                    dock::open_beside(Doc::Diff(open_doc.clone()), true, w, cx);
                 } else {
                     show_diff(cx, open_doc.clone(), true);
                 }

@@ -9,9 +9,9 @@ use gpui_kit::{
 };
 use kernel::workspace::Workspace;
 
-use super::super::{Shell, ShellView, Side, close_overlay, data, overview, popups, rails};
+use super::super::{Shell, ShellView, Side, close_overlay, data, mission, overview, popups, rails};
 use super::ShellInput;
-use crate::{dock, keymap, pages};
+use crate::{keymap, pages};
 use ui::theme::rail;
 use ui::{self, space};
 
@@ -201,15 +201,7 @@ impl Shell {
                     .children(chat_view)
                     .into_any_element()
             }
-            ShellView::Session => {
-                let dock = dock::area(window, cx);
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .child(dock)
-                    .into_any_element()
-            }
+            ShellView::Session => mission::body(window, cx),
         }
     }
 

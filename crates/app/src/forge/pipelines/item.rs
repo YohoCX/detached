@@ -301,7 +301,7 @@ impl Pipelines {
                     .on_hint_click(move |_, w, cx| {
                         if Workspace::get(cx).scope().id() == &scope {
                             nav::visit(cx, &loc);
-                            crate::dock::open_companion(loc.clone().into(), true, w, cx);
+                            crate::dock::open_beside(loc.clone().into(), true, w, cx);
                         }
                     })
                     .child(status(&j.status, cx))

@@ -252,7 +252,7 @@ impl ChatView {
                             if Workspace::get(cx).scope().id() == &scope
                                 && Workspace::get(cx).session_id() == workset
                             {
-                                crate::dock::open_beside(doc.clone(), false, false, w, cx);
+                                crate::dock::open_beside(doc.clone(), false, w, cx);
                                 if Workspace::get(cx).shown() == Some(&doc) {
                                     let (tabs, active) = crate::dock::focused_tabs(cx);
                                     if let Some((tab, _)) = tabs.get(active) {

@@ -9,9 +9,9 @@ use kernel::workspace::Workspace;
 
 use super::{Shell, ShellView, Side, data, review};
 use crate::{chat, dock, keymap, pages, sessions};
+use ui;
 use ui::grip::{Pane, Size};
 use ui::theme::rail;
-use ui::{self, space};
 
 impl Side {
     fn size_key(self) -> &'static str {
@@ -84,6 +84,8 @@ impl Side {
         }
     }
 }
+
+pub(super) const PANEL_MINIMUM: Pixels = px(320.);
 
 pub(super) const SIDES: [Side; 3] = [Side::Sessions, Side::Explorer, Side::Right];
 
@@ -298,10 +300,6 @@ fn window_columns(window: &Window, cx: &App, minimum: Pixels) -> [Option<Pixels>
     })
 }
 
-pub(crate) fn explorer_fold_gain(window: &Window, cx: &App, minimum: Pixels) -> Option<Pixels> {
-    window_columns(window, cx, minimum)[Side::Explorer as usize].map(|w| w + space::MD)
-}
-
 pub(super) fn right_rail_allowed(view: ShellView, cx: &App) -> bool {
     !matches!(view, ShellView::ChatOnly | ShellView::Review)
         && sessions::provision::page(cx).is_none()
@@ -318,7 +316,7 @@ pub(super) fn mission_beside(view: ShellView, cx: &App) -> bool {
 }
 
 pub(crate) fn side_open(side: Side, window: &Window, cx: &App) -> bool {
-    window_columns(window, cx, dock::minimum_width(cx))[side as usize].is_some()
+    window_columns(window, cx, PANEL_MINIMUM)[side as usize].is_some()
 }
 
 pub(crate) fn set_side(side: Side, open: bool, window: &mut Window, cx: &mut App) {

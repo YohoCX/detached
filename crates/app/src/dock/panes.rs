@@ -7,8 +7,8 @@ use gpui_kit::base::dock::{
     DockArea, DockPlacement, InsertTarget, NodeId, PaneNode, PaneRef, PanelId, PanelView,
 };
 use gpui_kit::{
-    AnyView, App, AppContext, Axis, Bounds, Context, Entity, Global, IntoElement, ParentElement,
-    Pixels, Point, PromptLevel, Render, SharedString, Styled, Window, div, px,
+    AnyView, App, AppContext, Bounds, Context, Entity, Global, IntoElement, ParentElement, Pixels,
+    Point, PromptLevel, Render, SharedString, Styled, Window, div, px,
 };
 use kernel::{doc::Doc, workspace::Workspace};
 use ui::{self, DrawnMenu, theme};
@@ -18,14 +18,13 @@ use crate::actions::{self, Group, Registration};
 
 mod split;
 
-use split::split;
-pub(super) use split::{open_beside, show_terminal_below, terminal_below};
+pub(super) use split::{adjust_split, open_beside, stack};
+use split::{other_half, split};
 
 #[derive(Default)]
 struct Panes {
     focus: HashMap<String, NodeId>,
     bounds: HashMap<NodeId, Bounds<Pixels>>,
-    constraints_pending: bool,
     asking: bool,
     history: HashMap<String, Vec<(Doc, NodeId)>>,
 }
@@ -86,6 +85,7 @@ pub(super) fn focus_index(area: &DockArea, cx: &App) -> usize {
 }
 
 fn mark(node: NodeId, cx: &mut Context<DockArea>) {
+    super::chats::leave(cx);
     let key = super::layout_key(cx);
     if cx.default_global::<Panes>().focus.insert(key, node) != Some(node) {
         cx.emit(gpui_kit::base::dock::DockEvent::LayoutChanged);
@@ -105,21 +105,13 @@ pub(super) fn changed(area: &gpui_kit::Entity<DockArea>, cx: &mut App) {
     if super::current_area(cx).as_ref() != Some(area) {
         return;
     }
-    if let Some((_, tabs, ix)) = groups(area.read(cx))
-        .into_iter()
-        .find(|g| is_focused(area.read(cx), g.0, cx))
-    {
-        let tab = tabs
-            .get(ix)
-            .and_then(|id| area.read(cx).panel(*id))
-            .and_then(|p| p.view().downcast::<DocTab>().ok());
-        let doc = tab.as_ref().map(|t| t.read(cx).doc.clone());
-        if doc.as_ref() != Workspace::get(cx).shown() {
-            if let Some(tab) = tab {
-                tab.update(cx, super::visit);
-            }
-            Workspace::global(cx).update(cx, |w, cx| w.set_shown(doc, cx));
+    let tab = super::focused_tab(cx);
+    let doc = tab.as_ref().map(|t| t.read(cx).doc.clone());
+    if doc.as_ref() != Workspace::get(cx).shown() {
+        if let Some(tab) = tab {
+            tab.update(cx, super::visit);
         }
+        Workspace::global(cx).update(cx, |w, cx| w.set_shown(doc, cx));
     }
     super::sync_chat_visibility(cx);
 }
@@ -183,34 +175,42 @@ pub(super) fn click(node: NodeId, w: &mut Window, cx: &mut App) {
     w.refresh();
 }
 
-pub(super) fn measure(node: NodeId, bounds: Bounds<Pixels>, w: &mut Window, cx: &mut App) {
-    let p = cx.default_global::<Panes>();
-    let previous = p.bounds.insert(node, bounds);
-    if !p.constraints_pending
-        && previous != Some(bounds)
-        && (bounds.size.width < px(320.) || bounds.size.height < px(160.))
-    {
-        p.constraints_pending = true;
-        w.defer(cx, |w, cx| {
-            cx.default_global::<Panes>().constraints_pending = false;
-            constrain(w, cx);
-        });
-    }
+pub(super) fn measure(node: NodeId, bounds: Bounds<Pixels>, cx: &mut App) {
+    cx.default_global::<Panes>().bounds.insert(node, bounds);
 }
 
 fn bounds(node: NodeId, cx: &App) -> Option<Bounds<Pixels>> {
     cx.try_global::<Panes>()?.bounds.get(&node).copied()
 }
 
-pub(super) fn initialize(a: &mut DockArea, w: &mut Window, cx: &mut Context<DockArea>) {
-    if let Some(kind) = super::doc_kind("session-overview", cx) {
-        a.add_panel(
-            DocTab::new(Doc::SessionOverview, kind, Open::Keep, cx),
-            DockPlacement::Center,
-            None,
-            w,
-            cx,
-        );
+/// Puts the tools every mission's panel has first in its strip; the tab in front stays.
+pub(super) fn add_pinned(
+    a: &mut DockArea,
+    pinned: Vec<Doc>,
+    w: &mut Window,
+    cx: &mut Context<DockArea>,
+) {
+    let shown = groups(a).first().and_then(|g| g.1.get(g.2).copied());
+    for (ix, doc) in pinned.into_iter().enumerate() {
+        let held = super::docs(a).iter().any(|(_, t)| t.read(cx).doc == doc);
+        let Some(kind) = super::doc_kind(doc.kind(), cx).filter(|_| !held) else {
+            continue;
+        };
+        let tab = DocTab::new(doc, kind, Open::Keep, cx);
+        let id = tab.panel_id(cx);
+        a.add_panel(tab, DockPlacement::Center, None, w, cx);
+        if let Some((node, ..)) = groups(a).into_iter().next() {
+            let target = InsertTarget::Tabs {
+                node,
+                ix: Some(ix),
+                activate: false,
+            };
+            a.move_panel(id, target, w, cx);
+        }
+    }
+    let first = groups(a).first().and_then(|g| g.1.first().copied());
+    if let Some(id) = shown.or(first) {
+        a.select_panel(id, w, cx);
     }
 }
 
@@ -335,72 +335,13 @@ pub(super) fn open_history(a: &mut DockArea, doc: Doc, w: &mut Window, cx: &mut 
     show_doc(a, doc, kind, Open::Preview, at, w, cx);
 }
 
-fn room(
-    a: &mut DockArea,
-    node: NodeId,
-    side: Placement,
-    w: &mut Window,
-    cx: &mut Context<DockArea>,
-) -> bool {
-    let (Some(b), Some(root)) = (bounds(node, cx), tree(a)) else {
-        return true;
-    };
-    let horizontal = side.axis() == Axis::Horizontal;
-    if horizontal {
-        let width = b.size.width;
-        let code = groups(a)
-            .into_iter()
-            .find(|g| g.0 == node)
-            .and_then(|g| a.panel(*g.1.get(g.2)?))
-            .and_then(|p| p.view().downcast::<DocTab>().ok())
-            .is_some_and(|t| matches!(t.read(cx).doc, Doc::File(_) | Doc::Diff(_)));
-        let whole = size_of(root, Axis::Horizontal, cx).unwrap_or(width);
-        let split_minimum = minimum_with_split(root, Axis::Horizontal, Some(node));
-        if width < px(if code { 900. } else { 641. })
-            && hooks::explorer_fold_gain(w, cx, minimum_width(a))
-                .is_some_and(|extra| whole + extra >= split_minimum)
-        {
-            hooks::fold_explorer(w, cx);
-            return true;
-        }
-        if whole >= split_minimum {
-            return true;
-        }
-    } else if size_of(root, Axis::Vertical, cx).unwrap_or(b.size.height)
-        >= minimum_with_split(root, Axis::Vertical, Some(node))
-    {
-        return true;
+/// Whether half of `node` is still a tool one can use; says so when it is not.
+fn room(node: NodeId, cx: &mut App) -> bool {
+    let fits = bounds(node, cx).is_none_or(|b| b.size.height >= px(321.));
+    if !fits {
+        kernel::activity::say("The window is too low for a second tool", false, cx);
     }
-    kernel::activity::say(
-        "No room to split: fold the explorer or close a pane",
-        false,
-        cx,
-    );
-    false
-}
-
-fn adjacent(a: &DockArea, source: Option<NodeId>, cx: &App) -> Option<NodeId> {
-    let current = bounds(source?, cx)?;
-    groups(a)
-        .into_iter()
-        .filter(|g| Some(g.0) != source)
-        .filter_map(|g| {
-            let b = bounds(g.0, cx)?;
-            let overlap = if (current.left() - b.right()).abs() <= px(8.)
-                || (b.left() - current.right()).abs() <= px(8.)
-            {
-                current.bottom().min(b.bottom()) - current.top().max(b.top())
-            } else if (current.top() - b.bottom()).abs() <= px(8.)
-                || (b.top() - current.bottom()).abs() <= px(8.)
-            {
-                current.right().min(b.right()) - current.left().max(b.left())
-            } else {
-                px(0.)
-            };
-            Some((g.0, overlap))
-        })
-        .max_by_key(|(_, gap)| *gap)
-        .map(|(id, _)| id)
+    fits
 }
 
 pub(super) fn step_tab(by: isize, w: &mut Window, cx: &mut App) {
@@ -414,53 +355,35 @@ pub(super) fn step_tab(by: isize, w: &mut Window, cx: &mut App) {
     });
 }
 
+/// The chat, the panel and its lower half, in turn.
 fn next(by: isize, w: &mut Window, cx: &mut App) {
+    let Some(area) = super::current_area(cx) else {
+        return;
+    };
+    let a = area.read(cx);
+    let halves = groups(a);
+    let chat = usize::from(super::chat(cx).is_some());
+    let at = if super::chat_focused(cx) {
+        0
+    } else {
+        chat + focus_index(a, cx)
+    };
+    let to = (at as isize + by).rem_euclid((chat + halves.len()).max(1) as isize) as usize;
+    if to < chat {
+        super::focus_chat(w, cx);
+    } else {
+        focus_half(to - chat, w, cx);
+    }
+}
+
+fn focus_half(at: usize, w: &mut Window, cx: &mut App) {
     super::with(cx, |a, cx| {
-        let groups = groups(a);
-        if let Some(ix) = groups.iter().position(|g| is_focused(a, g.0, cx)) {
-            let (node, tabs, active) =
-                &groups[(ix as isize + by).rem_euclid(groups.len() as isize) as usize];
-            if let Some(id) = tabs.get(*active) {
-                focus(a, *node, *id, w, cx);
-            }
+        if let Some((node, tabs, ix)) = groups(a).get(at)
+            && let Some(id) = tabs.get(*ix)
+        {
+            focus(a, *node, *id, w, cx);
         }
     });
-}
-
-fn facing(
-    current: Bounds<Pixels>,
-    target: Bounds<Pixels>,
-    side: Placement,
-) -> Option<(Pixels, Pixels)> {
-    let (gap, overlap) = match side {
-        Placement::Left => (
-            current.left() - target.right(),
-            current.bottom().min(target.bottom()) - current.top().max(target.top()),
-        ),
-        Placement::Right => (
-            target.left() - current.right(),
-            current.bottom().min(target.bottom()) - current.top().max(target.top()),
-        ),
-        Placement::Top => (
-            current.top() - target.bottom(),
-            current.right().min(target.right()) - current.left().max(target.left()),
-        ),
-        Placement::Bottom => (
-            target.top() - current.bottom(),
-            current.right().min(target.right()) - current.left().max(target.left()),
-        ),
-    };
-    (gap >= px(-2.) && overlap > px(0.)).then_some((gap, -overlap))
-}
-
-fn neighbor(a: &DockArea, node: NodeId, side: Placement, cx: &App) -> Option<NodeId> {
-    let current = bounds(node, cx)?;
-    groups(a)
-        .into_iter()
-        .filter(|g| g.0 != node)
-        .filter_map(|g| Some((g.0, facing(current, bounds(g.0, cx)?, side)?)))
-        .min_by_key(|g| g.1)
-        .map(|g| g.0)
 }
 
 pub(super) fn focused_tabs(a: &DockArea, cx: &App) -> (Vec<(PanelId, String)>, usize) {
@@ -485,36 +408,20 @@ pub(super) fn focused_tabs(a: &DockArea, cx: &App) -> (Vec<(PanelId, String)>, u
     (tabs, active)
 }
 
-fn direction(side: Placement, move_tab: bool, w: &mut Window, cx: &mut App) {
+/// Moves the tab in front one place along its strip.
+fn shift_tab(by: isize, w: &mut Window, cx: &mut App) {
     super::with(cx, |a, cx| {
         let Some((node, tabs, ix)) = groups(a).into_iter().find(|g| is_focused(a, g.0, cx)) else {
             return;
         };
-        let Some(id) = tabs.get(ix).copied() else {
-            return;
-        };
-        let other = neighbor(a, node, side, cx);
-        if move_tab {
-            let target = match other {
-                Some(node) => InsertTarget::Tabs {
-                    node,
-                    ix: None,
-                    activate: true,
-                },
-                None if tabs.len() > 1 && room(a, node, side, w, cx) => InsertTarget::Split {
-                    node,
-                    placement: side,
-                    size: None,
-                },
-                None => return,
+        let to = ix.checked_add_signed(by).filter(|to| *to < tabs.len());
+        if let (Some(id), Some(ix)) = (tabs.get(ix), to) {
+            let target = InsertTarget::Tabs {
+                node,
+                ix: Some(ix),
+                activate: true,
             };
-            keep(a, id, cx);
-            a.move_panel(id, target, w, cx);
-            finish_move(a, id, w, cx);
-        } else if let Some((node, tabs, ix)) = groups(a).into_iter().find(|g| Some(g.0) == other)
-            && let Some(id) = tabs.get(ix)
-        {
-            focus(a, node, *id, w, cx);
+            a.move_panel(*id, target, w, cx);
         }
     });
 }
@@ -527,11 +434,7 @@ pub(super) struct Drag {
 
 pub(super) fn zone(b: Bounds<Pixels>, at: Point<Pixels>) -> Option<Placement> {
     let p = at - b.origin;
-    if p.x < b.size.width * 0.35 {
-        Some(Placement::Left)
-    } else if p.x > b.size.width * 0.65 {
-        Some(Placement::Right)
-    } else if p.y < b.size.height * 0.35 {
+    if p.y < b.size.height * 0.35 {
         Some(Placement::Top)
     } else if p.y > b.size.height * 0.65 {
         Some(Placement::Bottom)
@@ -558,8 +461,8 @@ pub(super) fn drop_tab(
         {
             return;
         }
-        let target = if let Some(side) = side {
-            if !room(a, node, side, w, cx) {
+        let target = if let Some(side) = side.filter(|_| groups(a).len() < 2) {
+            if !room(node, cx) {
                 return;
             }
             InsertTarget::Split {
@@ -602,265 +505,10 @@ fn finish_move(a: &mut DockArea, id: PanelId, w: &mut Window, cx: &mut Context<D
     }
 }
 
-fn size_of(n: &PaneNode, axis: Axis, cx: &App) -> Option<Pixels> {
-    match n.kind() {
-        PaneRef::Tabs { .. } => Some(match axis {
-            Axis::Horizontal => bounds(n.id(), cx)?.size.width,
-            Axis::Vertical => bounds(n.id(), cx)?.size.height,
-        }),
-        PaneRef::Split {
-            axis: split,
-            children,
-            ..
-        } => {
-            if axis == split {
-                children
-                    .iter()
-                    .try_fold(px(0.), |total, n| Some(total + size_of(n, axis, cx)?))
-            } else {
-                size_of(children.first()?, axis, cx)
-            }
-        }
-    }
-}
-
-fn minimum(n: &PaneNode, axis: Axis) -> Pixels {
-    minimum_with_split(n, axis, None)
-}
-
-fn minimum_with_split(n: &PaneNode, axis: Axis, split_leaf: Option<NodeId>) -> Pixels {
-    match n.kind() {
-        PaneRef::Tabs { .. } => {
-            let min = if axis == Axis::Horizontal {
-                px(320.)
-            } else {
-                px(160.)
-            };
-            if split_leaf == Some(n.id()) {
-                min * 2. + px(1.)
-            } else {
-                min
-            }
-        }
-        PaneRef::Split {
-            axis: split,
-            children,
-            ..
-        } => {
-            let mins = children
-                .iter()
-                .map(|n| minimum_with_split(n, axis, split_leaf));
-            if axis == split {
-                mins.fold(px(0.), |a, b| a + b + px(1.)) - px(1.)
-            } else {
-                mins.max().unwrap_or(px(0.))
-            }
-        }
-    }
-}
-
-pub(super) fn minimum_width(a: &DockArea) -> Pixels {
-    tree(a).map_or(px(0.), |r| minimum(r, Axis::Horizontal))
-}
-
-fn constrain(w: &mut Window, cx: &mut App) {
-    super::with(cx, |a, cx| {
-        let (false, Some(root)) = (a.is_zoomed(), tree(a)) else {
-            return;
-        };
-        for axis in [Axis::Horizontal, Axis::Vertical] {
-            if size_of(root, axis, cx).is_some_and(|extent| extent + px(1.) < minimum(root, axis)) {
-                if groups(a).len() > 1
-                    && let Some(node) = focused(a, cx)
-                {
-                    a.set_zoomed_in(node, w, cx);
-                }
-                return;
-            }
-        }
-        let mut updates = Vec::new();
-        root.walk(&mut |node| {
-            let PaneRef::Split { axis, children, .. } = node.kind() else {
-                return;
-            };
-            let mins: Vec<_> = children.iter().map(|n| minimum(n, axis)).collect();
-            let Some(mut sizes) = children
-                .iter()
-                .map(|n| size_of(n, axis, cx))
-                .collect::<Option<Vec<_>>>()
-            else {
-                return;
-            };
-            let mut excess = px(0.);
-            for (size, min) in sizes.iter_mut().zip(&mins) {
-                if *size < *min {
-                    excess += *min - *size;
-                    *size = *min;
-                }
-            }
-            if excess == px(0.) {
-                return;
-            }
-            for (size, min) in sizes.iter_mut().zip(&mins) {
-                let take = (*size - *min).min(excess);
-                excess -= take;
-                *size -= take;
-            }
-            if excess <= px(1.) {
-                updates.push((node.id(), sizes));
-            }
-        });
-        for (node, sizes) in updates {
-            a.set_split_sizes(node, sizes, w, cx);
-        }
-    });
-}
-
-fn node_bounds(n: &PaneNode, cx: &App) -> Option<Bounds<Pixels>> {
-    match n.kind() {
-        PaneRef::Tabs { .. } => bounds(n.id(), cx),
-        PaneRef::Split { children, .. } => children
-            .iter()
-            .filter_map(|n| node_bounds(n, cx))
-            .reduce(|a, b| a.union(&b)),
-    }
-}
-
-pub(super) fn adjust_split(
-    axis: Axis,
-    at: Point<Pixels>,
-    delta: Option<Pixels>,
-    w: &mut Window,
-    cx: &mut App,
-) -> bool {
-    let mut handled = false;
-    super::with(cx, |a, cx| {
-        let Some(root) = tree(a) else {
-            return;
-        };
-        let mut chosen = None;
-        root.walk(&mut |n| {
-            let PaneRef::Split {
-                axis: s, children, ..
-            } = n.kind()
-            else {
-                return;
-            };
-            if s != axis {
-                return;
-            }
-            for (i, pair) in children.windows(2).enumerate() {
-                let Some(first) = node_bounds(&pair[0], cx) else {
-                    continue;
-                };
-                let distance = if axis == Axis::Horizontal {
-                    if at.y < first.top() || at.y > first.bottom() {
-                        continue;
-                    }
-                    (first.right() - at.x).abs()
-                } else {
-                    if at.x < first.left() || at.x > first.right() {
-                        continue;
-                    }
-                    (first.bottom() - at.y).abs()
-                };
-                if distance > px(5.) {
-                    continue;
-                }
-                let Some(mut sizes) = children
-                    .iter()
-                    .map(|n| size_of(n, axis, cx))
-                    .collect::<Option<Vec<_>>>()
-                else {
-                    continue;
-                };
-                let sum = sizes[i] + sizes[i + 1];
-                let min = minimum(&pair[0], axis);
-                let max = sum - minimum(&pair[1], axis);
-                if min > max {
-                    continue;
-                }
-                let requested = delta.map_or(sum / 2., |step| sizes[i] + step);
-                sizes[i] = requested.clamp(min, max);
-                sizes[i + 1] = sum - sizes[i];
-                chosen = Some((n.id(), sizes));
-                break;
-            }
-        });
-        if let Some((node, sizes)) = chosen {
-            a.set_split_sizes(node, sizes, w, cx);
-            handled = true;
-        }
-    });
-    handled
-}
-
-fn resize_target(
-    n: &PaneNode,
-    at: NodeId,
-    side: Placement,
-    cx: &App,
-) -> Option<(NodeId, Vec<Pixels>)> {
-    let PaneRef::Split { axis, children, .. } = n.kind() else {
-        return None;
-    };
-    let ix = children.iter().position(|child| {
-        let mut found = false;
-        child.walk(&mut |desc| found |= desc.id() == at);
-        found
-    })?;
-    if let Some(deeper) = resize_target(&children[ix], at, side, cx) {
-        return Some(deeper);
-    }
-    if axis != side.axis() {
-        return None;
-    }
-    let (left, delta) = match side {
-        Placement::Left | Placement::Top => (ix.checked_sub(1)?, px(-40.)),
-        Placement::Right | Placement::Bottom => (ix, px(40.)),
-    };
-    let right = children.get(left + 1)?;
-    let mut sizes: Vec<_> = children
-        .iter()
-        .map(|child| size_of(child, axis, cx))
-        .collect::<Option<_>>()?;
-    let low = minimum(&children[left], axis) - sizes[left];
-    let high = sizes[left + 1] - minimum(right, axis);
-    if low > high {
-        return None;
-    }
-    let delta = delta.clamp(low, high);
-    sizes[left] += delta;
-    sizes[left + 1] -= delta;
-    Some((n.id(), sizes))
-}
-
-fn resize(side: Placement, w: &mut Window, cx: &mut App) {
-    super::with(cx, |a, cx| {
-        if let (Some(root), Some(node)) = (tree(a), focused(a, cx))
-            && let Some((split, sizes)) = resize_target(root, node, side, cx)
-        {
-            a.set_split_sizes(split, sizes, w, cx);
-        }
-    });
-}
-
 fn keep(a: &DockArea, id: PanelId, cx: &mut App) {
     if let Some(tab) = a.panel(id).and_then(|p| p.view().downcast::<DocTab>().ok()) {
         tab.update(cx, |tab, cx| tab.keep(cx));
     }
-}
-
-fn maximize(w: &mut Window, cx: &mut App) {
-    super::with(cx, |a, cx| {
-        if a.is_zoomed() {
-            a.set_zoomed_out(w, cx);
-        } else if groups(a).len() > 1
-            && let Some(node) = focused(a, cx)
-        {
-            a.set_zoomed_in(node, w, cx);
-        }
-    });
 }
 
 pub(super) fn confirm_close(
@@ -870,40 +518,37 @@ pub(super) fn confirm_close(
     w: &mut Window,
     cx: &mut App,
 ) {
-    let tabs: Vec<_> = ids
-        .iter()
-        .filter_map(|id| area.read(cx).panel(*id)?.view().downcast::<DocTab>().ok())
+    let tabs: Vec<_> = super::all_tabs(cx)
+        .into_iter()
+        .filter(|tab| ids.contains(&tab.panel_id(cx)))
         .collect();
+    let chats = tabs.clone();
     let busy: Vec<_> = tabs.iter().filter_map(|t| t.read(cx).running(cx)).collect();
     let changed: Vec<_> = tabs
         .into_iter()
         .filter(|t| t.read(cx).unsaved(cx))
         .collect();
     let close = move |w: &mut Window, cx: &mut App| {
+        for tab in chats {
+            super::chats::remove(&tab, w, cx);
+        }
         area.update(cx, |a, cx| {
             if let Some(pane) = pane {
                 let all = groups(a);
-                let Some(other) = all.iter().find(|g| g.0 != pane) else {
+                let Some((other, ..)) = other_half(a, pane) else {
                     return;
                 };
-                let overview = all.iter().find(|g| g.0 == pane).and_then(|g| {
-                    g.1.iter().find(|id| {
-                        a.panel(**id)
-                            .and_then(|p| p.view().downcast::<DocTab>().ok())
-                            .is_some_and(|t| t.read(cx).doc == Doc::SessionOverview)
-                    })
-                });
-                if let Some(id) = overview {
-                    a.move_panel(
-                        *id,
-                        InsertTarget::Tabs {
-                            node: other.0,
-                            ix: None,
-                            activate: false,
-                        },
-                        w,
-                        cx,
-                    );
+                let tabs = all.into_iter().filter(|g| g.0 == pane).flat_map(|g| g.1);
+                let pinned: Vec<_> = tabs
+                    .filter(|id| a.panel(*id).is_some_and(|p| !p.closable(cx)))
+                    .collect();
+                for id in pinned {
+                    let target = InsertTarget::Tabs {
+                        node: other,
+                        ix: None,
+                        activate: false,
+                    };
+                    a.move_panel(id, target, w, cx);
                 }
             }
             for id in ids {
@@ -1115,32 +760,28 @@ pub(super) fn close_panels(ids: Vec<PanelId>, w: &mut Window, cx: &mut App) {
     }
 }
 
-fn close(pane: bool, w: &mut Window, cx: &mut App) {
-    let Some(a) = super::current_area(cx) else {
-        return;
-    };
-    let area = a.read(cx);
-    let all = groups(area);
-    if pane && all.len() <= 1 {
-        return;
+fn close(w: &mut Window, cx: &mut App) {
+    if let Some(tab) = super::focused_tab(cx) {
+        super::close_doc(tab, w, cx);
     }
-    let Some((node, ids, ix)) = all.iter().find(|g| is_focused(area, g.0, cx)) else {
+}
+
+/// Closes the panel's lower half; the panel itself when it has one.
+fn close_half(w: &mut Window, cx: &mut App) {
+    let Some(area) = super::current_area(cx) else {
         return;
     };
-    let ids = if pane {
-        ids.clone()
-    } else {
-        ids.get(*ix).copied().into_iter().collect()
-    };
-    confirm_close(a, ids, pane.then_some(*node), w, cx);
+    match groups(area.read(cx)).as_slice() {
+        [_, (node, tabs, _)] => confirm_close(area, tabs.clone(), Some(*node), w, cx),
+        _ => super::hide_panel(w, cx),
+    }
 }
 
 pub(super) fn menu_items(menu: DrawnMenu, node: NodeId, cx: &App) -> DrawnMenu {
     [
-        ("Split right", "pane.splitRight"),
-        ("Split down", "pane.splitDown"),
-        ("Maximize or restore", "pane.maximize"),
-        ("Close pane", "pane.close"),
+        ("Second tool under this one", "pane.splitDown"),
+        ("Over the whole window", "pane.maximize"),
+        ("Close", "pane.close"),
     ]
     .into_iter()
     .fold(menu, |menu, (title, id)| {
@@ -1254,58 +895,62 @@ pub(super) fn new_menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoE
     menu.button(("pane.new", node.as_u64() as usize), trigger, w, cx)
 }
 
-pub(super) const ACTIONS: &[(&str, &str)] = &[
-    ("pane.splitRight", "Split Right"),
-    ("pane.splitDown", "Split Down"),
-    ("pane.next", "Focus Next Pane"),
-    ("pane.prev", "Focus Previous Pane"),
-    ("pane.focusLeft", "Focus Pane Left"),
-    ("pane.focusRight", "Focus Pane Right"),
-    ("pane.focusUp", "Focus Pane Up"),
-    ("pane.focusDown", "Focus Pane Down"),
-    ("tab.moveLeft", "Move Tab Left"),
-    ("tab.moveRight", "Move Tab Right"),
-    ("tab.moveUp", "Move Tab Up"),
-    ("tab.moveDown", "Move Tab Down"),
-    ("pane.maximize", "Maximize or Restore Pane"),
-    ("pane.close", "Close Pane"),
-    ("tab.close", "Close Tab"),
-    ("pane.resizeLeft", "Resize Pane Left"),
-    ("pane.resizeRight", "Resize Pane Right"),
-    ("pane.resizeUp", "Resize Pane Up"),
-    ("pane.resizeDown", "Resize Pane Down"),
+type Run = fn(&mut Window, &mut App);
+
+const ACTIONS: [(&str, &str, Run); 16] = [
+    ("pane.splitDown", "Second Tool Under This One", |w, cx| {
+        split(w, cx)
+    }),
+    ("pane.next", "Next Part of the Page", |w, cx| next(1, w, cx)),
+    ("pane.prev", "Previous Part of the Page", |w, cx| {
+        next(-1, w, cx)
+    }),
+    ("pane.focusLeft", "Focus the Chat", |w, cx| {
+        super::focus_chat(w, cx);
+    }),
+    ("pane.focusRight", "Focus the Panel", |w, cx| {
+        focus_half(0, w, cx)
+    }),
+    ("pane.focusUp", "Focus the Panel's Upper Half", |w, cx| {
+        focus_half(0, w, cx)
+    }),
+    ("pane.focusDown", "Focus the Panel's Lower Half", |w, cx| {
+        focus_half(1, w, cx)
+    }),
+    ("tab.moveLeft", "Move Tab Left", |w, cx| {
+        shift_tab(-1, w, cx)
+    }),
+    ("tab.moveRight", "Move Tab Right", |w, cx| {
+        shift_tab(1, w, cx)
+    }),
+    ("pane.maximize", "Panel Over the Whole Window", |w, cx| {
+        super::toggle_fill(super::Fill::Window, w, cx)
+    }),
+    (
+        "pane.close",
+        "Close the Lower Half or the Panel",
+        close_half,
+    ),
+    ("tab.close", "Close Tab", close),
+    ("pane.resizeLeft", "Wider Panel", |w, cx| {
+        super::widen(1., w, cx)
+    }),
+    ("pane.resizeRight", "Narrower Panel", |w, cx| {
+        super::widen(-1., w, cx)
+    }),
+    ("pane.resizeUp", "Higher Lower Half", |w, cx| {
+        adjust_split(Some(-40.), w, cx);
+    }),
+    ("pane.resizeDown", "Lower Lower Half", |w, cx| {
+        adjust_split(Some(40.), w, cx);
+    }),
 ];
 
 pub(super) fn register(cx: &mut App) -> Vec<Registration> {
     super::register_doc(cx, "new-tab", EmptyDoc);
     hooks::register_new_tab(cx, "dock.repo-docs", 50, repo_doc_items);
-    ACTIONS
-        .iter()
-        .map(|&(id, title)| {
-            actions::register(cx, id, title, Group::View, move |w, cx| match id {
-                "pane.splitRight" => split(Placement::Right, None, true, w, cx),
-                "pane.splitDown" => split(Placement::Bottom, None, true, w, cx),
-                "pane.next" => next(1, w, cx),
-                "pane.prev" => next(-1, w, cx),
-                "pane.focusLeft" => direction(Placement::Left, false, w, cx),
-                "pane.focusRight" => direction(Placement::Right, false, w, cx),
-                "pane.focusUp" => direction(Placement::Top, false, w, cx),
-                "pane.focusDown" => direction(Placement::Bottom, false, w, cx),
-                "tab.moveLeft" => direction(Placement::Left, true, w, cx),
-                "tab.moveRight" => direction(Placement::Right, true, w, cx),
-                "tab.moveUp" => direction(Placement::Top, true, w, cx),
-                "tab.moveDown" => direction(Placement::Bottom, true, w, cx),
-                "pane.maximize" => maximize(w, cx),
-                "pane.close" => close(true, w, cx),
-                "tab.close" => close(false, w, cx),
-                "pane.resizeLeft" => resize(Placement::Left, w, cx),
-                "pane.resizeRight" => resize(Placement::Right, w, cx),
-                "pane.resizeUp" => resize(Placement::Top, w, cx),
-                "pane.resizeDown" => resize(Placement::Bottom, w, cx),
-                _ => {}
-            })
-        })
-        .collect()
+    let register = |(id, title, run)| actions::register(cx, id, title, Group::View, run);
+    ACTIONS.into_iter().map(register).collect()
 }
 
 struct EmptyDoc;
