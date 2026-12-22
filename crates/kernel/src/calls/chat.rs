@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use detached_core::adapters::{PROVIDERS, Provider};
 use detached_core::backend::{History, Kind, Part, Past, Prompt, Setting, Spec, Update, random};
 use detached_core::error::{Error, Result};
-use detached_core::sessions::{self, MAIN};
+use detached_core::sessions::{self, Beginning, MAIN};
 use detached_core::state::AppState;
 use gpui::{App, Entity, Task};
 use serde::{Deserialize, Serialize};
@@ -74,9 +74,22 @@ pub struct Earlier {
     pub title: String,
 }
 
+/// Work given to a new mission. Without repositories its agent picks them.
+#[derive(Serialize, Deserialize)]
+pub struct Start {
+    pub begin: Beginning,
+    pub provider: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub receipt: String,
+    pub prompt: Prompt,
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum OpenChat {
     Mission,
+    /// A new mission with its repositories and first message.
+    Start(Box<Start>),
     /// A new mission that knows a past conversation.
     GoOn(Earlier),
     Worker {
@@ -130,6 +143,8 @@ pub enum ChatAction {
         change: String,
         action: RestoreAction,
     },
+    /// Tries again to make the worktrees of a mission.
+    Prepare,
     End,
 }
 
@@ -561,13 +576,14 @@ fn apply(chat: &mut Chat, action: ChatAction, cx: &mut gpui::Context<Chat>) -> R
             }
             chat.set_provider(p, cx);
         }
+        ChatAction::Prepare => chat.prepare(cx),
         _ => return Err(error("The chat has changed")),
     }
     Ok(())
 }
 
-fn send(chat: &mut Chat, submission: Submission, cx: &mut gpui::Context<Chat>) -> Result<()> {
-    let prompt = &submission.prompt;
+/// Whether the chat's agent can take `prompt`.
+fn check(chat: &Chat, prompt: &Prompt, cx: &App) -> Result<()> {
     if prompt.text.trim().is_empty() && prompt.parts.is_empty() {
         return Err(error("Write a prompt or attach a file"));
     }
@@ -584,6 +600,11 @@ fn send(chat: &mut Chat, submission: Submission, cx: &mut gpui::Context<Chat>) -
     {
         return Err(error("This agent takes no images"));
     }
+    Ok(())
+}
+
+fn send(chat: &mut Chat, submission: Submission, cx: &mut gpui::Context<Chat>) -> Result<()> {
+    check(chat, &submission.prompt, cx)?;
     chat.submit(submission, cx)
         .then_some(())
         .ok_or_else(|| error("The chat cannot accept a prompt"))

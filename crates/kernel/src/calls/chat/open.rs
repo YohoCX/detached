@@ -19,6 +19,7 @@ pub(in crate::calls) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> T
     match open {
         OpenChat::Worker { entry } => return Task::ready(worker(&entry, &scope, cx)),
         OpenChat::Mission => return mission(scope, None, cx),
+        OpenChat::Start(start) => return begin(scope, *start, cx),
         OpenChat::GoOn(earlier) => return mission(scope, Some(earlier), cx),
         _ => {}
     }
@@ -115,6 +116,41 @@ fn mission(scope: ScopeId, earlier: Option<Earlier>, cx: &mut App) -> Task<Resul
     )
 }
 
+fn begin(scope: ScopeId, start: Start, cx: &mut App) -> Task<Result<Reply>> {
+    let agent = match provider(&start.provider) {
+        Ok(p) if chat::provider_config(cx).shows(p) => p,
+        _ => return Task::ready(Err(error("This agent is not available"))),
+    };
+    let opened = mission(scope, None, cx);
+    crate::spawn_or(
+        cx,
+        || Err(crate::app_closed()),
+        async move |cx| {
+            let Reply::ChatOpened(at) = opened.await? else {
+                return Err(invalid());
+            };
+            cx.update(|cx| {
+                let scope = ScopeId::local(at.workspace.clone());
+                let chat = chat::by_id(&scope, &at.id, cx).ok_or_else(invalid)?;
+                chat.update(cx, |chat, cx| {
+                    chat.set_provider(agent, cx);
+                    if let Some(model) = start.model {
+                        chat.set(Setting::Model(model), cx)?;
+                    }
+                    if let Some(effort) = start.effort {
+                        chat.set(Setting::Effort(effort), cx)?;
+                    }
+                    let first = Submission::new(start.prompt, Some(start.receipt));
+                    check(chat, &first.prompt, cx)?;
+                    chat.begin(start.begin, first, cx);
+                    Ok::<_, Error>(())
+                })?;
+                Ok(Reply::ChatOpened(at))
+            })
+        },
+    )
+}
+
 impl Earlier {
     /// The conversation as Markdown: a new conversation cannot take over another folder's, nor
     /// another agent's.
@@ -171,7 +207,9 @@ fn find(core: &AppState, ws: &str, open: OpenChat) -> Result<Option<Place>> {
                 .map_or(workset, |(_, id)| id.to_owned());
             Ok(Some((workset, Some(repo), Some((provider, id)), None)))
         }
-        OpenChat::Mission | OpenChat::GoOn(_) | OpenChat::Worker { .. } => unreachable!(),
+        OpenChat::Mission | OpenChat::Start(_) | OpenChat::GoOn(_) | OpenChat::Worker { .. } => {
+            unreachable!()
+        }
     }
 }
 

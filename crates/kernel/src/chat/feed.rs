@@ -25,6 +25,13 @@ pub(super) struct Summary {
 
 impl Chat {
     pub fn prompt_state(&self, receipt: &str, cx: &App) -> Option<PromptState> {
+        let held = self.start.iter().flat_map(|s| &s.held);
+        if held
+            .into_iter()
+            .any(|s| s.receipt.as_deref() == Some(receipt))
+        {
+            return Some(PromptState::Queued);
+        }
         self.sessions
             .iter()
             .rev()
@@ -148,6 +155,12 @@ impl Chat {
 
     /// Where the chat stands, for its icon in the lists.
     pub fn state(&self, cx: &App) -> State {
+        if let Some(preparing) = &self.preparing {
+            return match preparing.error {
+                Some(_) => State::Failed,
+                None => State::Working,
+            };
+        }
         let Some(s) = self.current() else {
             return State::Idle;
         };

@@ -24,6 +24,7 @@ use crate::workspace::Workspace;
 
 mod feed;
 mod index;
+mod prepare;
 mod registry;
 mod renew;
 mod settings;
@@ -31,6 +32,8 @@ mod snapshot;
 
 pub use feed::done;
 use feed::has_messages;
+
+pub use prepare::{Held, Preparing};
 
 pub(crate) use index::init;
 pub use index::{
@@ -107,6 +110,8 @@ pub struct Chat {
     was_busy: bool,
     /// The conversation and home last written to the index.
     home: Option<(String, Home)>,
+    preparing: Option<Preparing>,
+    start: Option<prepare::Start>,
     archived_redirect: Option<ArchivedChat>,
     redirected: bool,
     gone_notified: bool,
@@ -169,6 +174,8 @@ impl Chat {
             terminal: false,
             was_busy: false,
             home: None,
+            preparing: None,
+            start: None,
             archived_redirect: None,
             redirected: false,
             gone_notified: false,
@@ -457,6 +464,13 @@ impl Chat {
         if self.redirect_gone(cx) {
             return false;
         }
+        submission = match self.hold(submission) {
+            Some(submission) => submission,
+            None => {
+                cx.notify();
+                return true;
+            }
+        };
         let prompt = &submission.prompt;
         if self.is_new(cx) {
             if !can_start(cx) {

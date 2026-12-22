@@ -1,0 +1,182 @@
+//! The worktrees of a mission that starts with its repositories chosen.
+
+use super::*;
+use crate::git::runner::{Kind, out};
+use crate::host::{AssembleAct, AssembleRepo};
+use crate::state::Cancel;
+
+const BRANCH_WORDS: usize = 6;
+
+/// What a mission starts with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Beginning {
+    pub repos: Vec<String>,
+    /// None names a new branch after `name`.
+    pub branch: Option<String>,
+    pub name: String,
+}
+
+/// Makes the worktrees, or goes on with those the last try left unready.
+pub fn begin_worktrees(
+    core: &AppState,
+    ws: &str,
+    id: &str,
+    start: &Beginning,
+    cancel: &Cancel,
+    progress: &(dyn Fn(&str) + Sync),
+) -> Result<Workset> {
+    let mut set = get(core, ws, id)?;
+    let has = |set: &Workset, repo: &String| set.members.iter().any(|m| m.repo == *repo);
+    let new: Vec<_> = start.repos.iter().filter(|r| !has(&set, r)).collect();
+    if new.is_empty() {
+        for repo in &start.repos {
+            if set
+                .members
+                .iter()
+                .any(|m| m.repo == *repo && m.stage != Stage::Ready)
+            {
+                let job = Job {
+                    ws,
+                    id,
+                    repo,
+                    cancel,
+                    progress,
+                };
+                set = provision(core, job, None)?;
+            }
+        }
+    } else {
+        let branch = match start.branch.clone().or_else(|| set.branch.clone()) {
+            Some(branch) => branch,
+            None => free_branch(core, &start.repos, &start.name)?,
+        };
+        let repos = new.into_iter().map(|repo| AssembleRepo {
+            repo: repo.clone(),
+            branch: None,
+            base: None,
+        });
+        let act = AssembleAct {
+            branch: Some(branch),
+            repos: repos.collect(),
+            scope: None,
+        };
+        let plan = preview_assembly(core, ws, id, &act)?;
+        set = assemble(core, ws, id, &act, &plan, cancel, progress)?;
+    }
+    let failed = set.members.iter().find_map(|m| {
+        let error = m.error.as_deref()?;
+        let name = m.repo.rsplit(['/', '\\']).next().unwrap_or(&m.repo);
+        Some(Error::Other(format!("{name}: {error}")))
+    });
+    failed.map_or(Ok(set), Err)
+}
+
+/// A branch named after `name` that none of `repos` has yet.
+fn free_branch(core: &AppState, repos: &[String], name: &str) -> Result<String> {
+    let name = branch_for(name);
+    let name = if name.is_empty() {
+        "feature/mission"
+    } else {
+        &name
+    };
+    let env = core.env();
+    let taken = |branch: &str| -> Result<bool> {
+        for repo in repos {
+            let refs = [
+                "for-each-ref",
+                &format!("refs/heads/{branch}"),
+                &format!("refs/remotes/origin/{branch}"),
+            ];
+            if !out(&env, Path::new(repo), &refs, Kind::Read)?.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    let mut branch = name.to_owned();
+    let mut n = 2;
+    while taken(&branch)? {
+        branch = format!("{name}-{n}");
+        n += 1;
+    }
+    Ok(branch)
+}
+
+/// `feature/` and the first words of a title.
+fn branch_for(title: &str) -> String {
+    let lower = title.to_lowercase();
+    let words: Vec<_> = lower
+        .split(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_' | '.'))
+        .map(|part| part.trim_matches(['-', '.']))
+        .filter(|part| !part.is_empty())
+        .take(BRANCH_WORDS)
+        .collect();
+    let slug = words.join("-");
+    let slug: Vec<_> = slug.split('.').filter(|part| !part.is_empty()).collect();
+    let slug = slug.join(".");
+    match slug.strip_suffix(".lock") {
+        _ if slug.is_empty() => slug,
+        Some(base) => format!("feature/{base}-lock"),
+        None => format!("feature/{slug}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::testutil::Sandbox;
+
+    #[test]
+    fn a_title_makes_a_short_branch() {
+        for (title, branch) in [
+            ("", ""),
+            (" ? ... ", ""),
+            ("Speed up search", "feature/speed-up-search"),
+            (
+                "APP-123: Показать статус?",
+                "feature/app-123-показать-статус",
+            ),
+            ("Release 0.6.1", "feature/release-0.6.1"),
+            ("..Ship..0.6.lock...", "feature/ship.0.6-lock"),
+            (
+                "Find out why the search is slow on big projects",
+                "feature/find-out-why-the-search-is",
+            ),
+        ] {
+            assert_eq!(branch_for(title), branch, "{title}");
+        }
+    }
+
+    #[test]
+    fn worktrees_get_a_free_branch_and_a_failed_try_goes_on() {
+        let sb = Sandbox::new();
+        let (api, web) = (sb.clone_pair("api"), sb.clone_pair("web"));
+        let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+        for repo in [&api, &web] {
+            let folder = repo.display().to_string();
+            sb.state.add_folder(Some(ws.clone()), folder).unwrap();
+        }
+        sb.git(&api, &["branch", "feature/faster-search"]);
+        let (_, set) = new_mission(&sb.state, Some(&ws)).unwrap();
+        let repos = assembly_repositories(&sb.state, &ws).unwrap();
+        let start = Beginning {
+            repos: repos.into_iter().map(|r| r.path).collect(),
+            branch: None,
+            name: "Faster search".into(),
+        };
+        let begin =
+            || begin_worktrees(&sb.state, &ws, &set.id, &start, &Cancel::default(), &|_| {});
+        let blocked = web.join(".git/worktrees");
+        fs::write(&blocked, "").unwrap();
+        let error = begin().unwrap_err().to_string();
+        assert!(error.starts_with("web: "), "{error}");
+        fs::remove_file(&blocked).unwrap();
+        let set = begin().unwrap();
+        assert_eq!(set.members.len(), 2);
+        for m in &set.members {
+            assert_eq!(m.branch.as_deref(), Some("feature/faster-search-2"));
+            assert_eq!((m.stage, m.error.as_deref()), (Stage::Ready, None));
+            assert!(Path::new(&m.path).is_dir());
+        }
+    }
+}
