@@ -170,7 +170,7 @@ crates/kernel/src/session/open.rs start 124
 crates/kernel/src/session/plan_loop.rs start 121
 crates/kernel/src/session/plan_loop/run.rs execute 202
 crates/kernel/src/session/plan_loop/worker.rs worker 183
-crates/kernel/src/session/tools.rs host_tools 449
+crates/kernel/src/session/tools.rs host_tools 436
 crates/kernel/src/session/work.rs start 232
 crates/kernel/src/workset/acceptance.rs start 128
 crates/ui/src/grip.rs render 181
