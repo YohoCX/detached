@@ -641,6 +641,15 @@ fn stands_after(cx: &mut VisualTestContext, bytes: &str) -> bool {
 fn the_bar_glides_after_a_key_and_jumps_when_a_program_moves_it(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     cx.update(|_, cx| cx.set_reduce_motion(false));
+    // A program that takes keys in silence, as an echo would move the cursor too.
+    run(
+        cx,
+        os(
+            "stty -echo; echo answer-$((6*7)); cat > /dev/null",
+            "echo \"answer-$(6*7)\"; while ($true) { $null = [Console]::ReadKey($true) }",
+        ),
+    );
+    wait_for_line(cx, "answer-42");
     wait_until(cx, |cx| caret(cx).is_some());
     cx.executor().advance_clock(Duration::from_secs(1));
     assert!(stands_after(cx, "\x1b[2J\x1b[3;1Hab"));

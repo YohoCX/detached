@@ -13,6 +13,7 @@ Bugs and shortcuts found after milestone 1, newest first. Features go to [BACKLO
 | Native Linux packages never started on a desktop | `release.yml`, `scripts/package.sh`, `core::update::Install` | Checked from CI's files only: the deb installs on a bare Ubuntu 22.04 and its binary runs, the AppImage bundles its libraries. Unchecked: the window on X11 and Wayland, the AppImage outside Ubuntu, the update from an AppImage (`Install::apply`), which needs two releases to try. |
 | Token pull not checked against GitHub or from the Finder-started bundle | accounts, `make build` | Same code path as the GitLab check; run once with a GitHub PAT. |
 | A Codex start crash may not return its prompt on Linux | `tests/chat.rs` `a_codex_start_that_crashes_returns_its_message`, `Chat::changed` `returned` | Failed once on Check's Ubuntu job (main 975e40c): the composer did not get `hello` back within 30 s; macOS, Windows and the owner's `make check` pass. Not reproduced yet. |
+| Review can open on the second set | `crates/app` `shell/review.rs` `sync_selection` | It picks the first set there is; when another one, sorted before it, loads later, the pick stays: `Queue · 2 of 2`. Follow the first until the user picks; Review is rewritten in 0.11.0. |
 
 ## Windows (resumed 2026-12-16)
 

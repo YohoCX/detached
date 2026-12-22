@@ -1238,6 +1238,8 @@ fn review_hides_single_session_queue_and_compacts_multi_session_rows_with_toolti
             && app.find(("review.availability", 0usize)).is_some()
             && app.find(("review.overlap", 0usize)).is_some()
     });
+    // Whichever loaded first is picked at the start.
+    app.click(("review.session", 0usize));
     assert!(app.find("review.hint.review.next").is_some());
     assert!(app.find("review.hint.review.skip").is_some());
     assert_eq!(
