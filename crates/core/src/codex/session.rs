@@ -29,6 +29,7 @@ pub(super) struct Settings {
     pub mode: Mode,
     pub model: String,
     pub effort: Option<String>,
+    pub guarded: bool,
 }
 
 impl Settings {
@@ -113,7 +114,7 @@ impl Settings {
             p["model"] = json!(self.model);
         }
         if kind != Kind::Untrusted {
-            let (_, mut sandbox, approval, reviewer) = policy(self.mode, kind);
+            let (_, mut sandbox, approval, reviewer) = policy(self.mode, kind, self.guarded);
             if sandbox["type"] == "workspaceWrite" && !extra_dirs.is_empty() {
                 sandbox["writableRoots"] = json!(extra_dirs);
             }
@@ -787,18 +788,16 @@ impl Live {
         let Some(ask) = wire::ask(method, params, tool) else {
             return self.rpc.unknown(id);
         };
-        let active = self.turn.as_ref().is_some_and(|t| {
-            t.cancel_by.is_none() && t.id.as_deref().is_none_or(|id| params["turnId"] == id)
-        });
-        if self.kind != Kind::Chat || params["threadId"] != self.id || !active {
+        let own = params["threadId"] == self.id;
+        let turn = self.turn.as_ref().filter(|t| t.cancel_by.is_none());
+        let of = |t: &Run| !own || t.id.as_deref().is_none_or(|id| params["turnId"] == id);
+        if self.kind != Kind::Chat || !turn.is_some_and(of) || !(own || self.settings.guarded) {
             let result = wire::answer(method, params, Answer::Cancel);
             return self.rpc.write(json!({"id": id, "result": result}));
         }
-        let key = id.to_string();
-        if let Entry::Vacant(slot) = self.asks.entry(key) {
+        if let Entry::Vacant(slot) = self.asks.entry(id.to_string()) {
             slot.insert((id.clone(), method.into(), params.clone()));
-            let send = self.rpc.send.clone();
-            let id = id.clone();
+            let (send, id) = (self.rpc.send.clone(), id.clone());
             let reply = Reply::new(move |answer| _ = send.send(Input::Answer(id, answer)));
             (self.events)(Event::Ask(Box::new(ask), reply));
         }
@@ -807,8 +806,8 @@ impl Live {
 
     fn answer(&mut self, key: &str, answer: Answer) -> Result<()> {
         if let Some((id, method, params)) = self.asks.remove(key) {
-            let result = wire::answer(&method, &params, answer);
-            self.rpc.write(json!({"id": id, "result": result}))?;
+            self.rpc
+                .write(json!({"id": id, "result": wire::answer(&method, &params, answer)}))?;
         }
         Ok(())
     }

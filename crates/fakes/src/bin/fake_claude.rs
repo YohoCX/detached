@@ -117,6 +117,7 @@ struct Shared {
     turned: bool,
     turns: usize,
     hooks: bool,
+    guard: bool,
     mcp: bool,
     hold: bool,
     /// The transcript's last line.
@@ -311,6 +312,7 @@ fn main() {
                     "initialize" => {
                         log("initialize");
                         s.hooks = r["hooks"]["ConfigChange"].is_array();
+                        s.guard = r["hooks"]["PreToolUse"].is_array();
                         s.mcp = r["sdkMcpServers"].is_array();
                         Some(initialize(&s))
                     }
@@ -776,6 +778,26 @@ impl Turn<'_> {
         self.answers.recv().map_err(err)
     }
 
+    /// What the host's hook says of a tool call: its decision and the reason.
+    fn guarded(&self, id: &str, tool: &str, input: &Value) -> Result<Option<(bool, String)>, Stop> {
+        if !self.shared.lock().unwrap().guard {
+            return Ok(None);
+        }
+        let cwd = std::env::current_dir().map_err(err)?;
+        let r = self.ask(
+            json!({"subtype": "hook_callback", "callback_id": "guard", "input": {
+            "hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": input,
+            "tool_use_id": id, "cwd": cwd}}),
+        )?;
+        let said = &r["response"]["hookSpecificOutput"];
+        Ok(said["permissionDecision"].as_str().map(|d| {
+            let why = said["permissionDecisionReason"]
+                .as_str()
+                .unwrap_or_default();
+            (d == "allow", why.into())
+        }))
+    }
+
     /// Calls a host tool: its text, after `error: ` when it failed.
     fn host(&self, name: &str, arguments: Value) -> Result<String, Stop> {
         let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -912,6 +934,14 @@ impl Turn<'_> {
                 let id = format!("t-ask-{n}");
                 let call = json!({"type": "tool_use", "id": id, "name": tool, "input": input});
                 self.message("assistant", json!([call]));
+                if let Some((allowed, why)) = self.guarded(&id, tool, &input)? {
+                    let result = json!({"type": "tool_result", "tool_use_id": id,
+                        "is_error": !allowed, "content": why});
+                    self.message("user", json!([result]));
+                    let word = if allowed { "allow" } else { "deny" };
+                    self.say(&format!("picked {word}: {why}"));
+                    return Ok(());
+                }
                 let rules = json!([{"type": "addRules", "behavior": "allow",
                     "rules": [{"toolName": tool}], "destination": "localSettings"}]);
                 let r = self.ask(json!({"subtype": "can_use_tool", "tool_name": tool,
@@ -936,7 +966,22 @@ impl Turn<'_> {
             "bash" => {
                 let mode = self.shared.lock().unwrap().mode.clone();
                 match mode.as_str() {
-                    "auto" | "bypassPermissions" => self.say(&format!("ran {rest} ")),
+                    "auto" | "bypassPermissions" => {
+                        let id = format!("t-bash-{}", self.shared.lock().unwrap().lines);
+                        let input = json!({"command": rest});
+                        let call =
+                            json!({"type": "tool_use", "id": id, "name": "Bash", "input": input});
+                        self.message("assistant", json!([call]));
+                        let said = self.guarded(&id, "Bash", &input)?;
+                        let refused = said.filter(|(allowed, _)| !allowed).map(|(_, why)| why);
+                        let result = json!({"type": "tool_result", "tool_use_id": id,
+                            "is_error": refused.is_some(), "content": ""});
+                        self.message("user", json!([result]));
+                        match refused {
+                            Some(why) => self.say(&format!("refused {rest}: {why} ")),
+                            None => self.say(&format!("ran {rest} ")),
+                        }
+                    }
                     _ => return self.step(&format!("ask Bash {}", json!({"command": rest}))),
                 }
             }

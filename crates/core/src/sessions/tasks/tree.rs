@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use super::super::acceptance::ancestor;
 use super::super::plan_loop::StepReport;
 use super::{Goes, List, Run, Task, list};
+use crate::asks::Record;
 use crate::council::run::copy_local;
 use crate::council::tree::check_prefix;
 use crate::docs::Docs;
@@ -69,6 +70,7 @@ pub fn open(
         run.base = base.trim().into();
     }
     run.branch = branch;
+    Record::of(core, workspace, session)?.checkout(core, &home, &run.branch, &run.tree)?;
     let steps = Steps {
         cancel,
         progress: &|_| {},

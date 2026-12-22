@@ -2,7 +2,7 @@
 
 use super::data::compose;
 use super::git::{Git, Moved};
-use super::process::{own, probe, stopped};
+use super::process::{probe, stopped};
 use super::shell::{self, Cmd};
 use super::{Danger, Kind, Record, Row};
 use crate::state::AppState;
@@ -279,7 +279,7 @@ impl Scene<'_> {
         }
         let pid = (stopped(&self.core.env(), cmd).into_iter()).find(|pid| {
             let running = !crate::os::ProcessSnapshot::read().tree(*pid).is_empty();
-            running && !own(*pid, self.mark, self.agent)
+            running && !self.owns(*pid)
         })?;
         Some(danger(format!("This mission did not start process {pid}")))
     }

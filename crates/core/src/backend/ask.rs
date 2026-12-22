@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::{Question, Tool};
+use crate::asks::{Allowed, Danger};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ask {
@@ -14,6 +15,31 @@ pub struct Ask {
     pub options: Vec<String>,
     /// Questions for the user, answered by `Answer::Answers`.
     pub questions: Vec<Question>,
+    /// Why only the owner may answer.
+    pub danger: Option<Danger>,
+}
+
+impl Ask {
+    /// An ask that Detached raises for an act through its own tools.
+    pub fn action(tool: Tool, always: Option<String>) -> Ask {
+        Ask {
+            tool,
+            key: None,
+            always,
+            options: vec![],
+            questions: vec![],
+            danger: None,
+        }
+    }
+
+    /// The owner's ask about an act on the list.
+    pub fn of(tool: Tool, danger: Danger) -> Ask {
+        let always = danger.always.as_ref().map(Allowed::text);
+        Ask {
+            danger: Some(danger),
+            ..Ask::action(tool, always)
+        }
+    }
 }
 
 /// The host's answer: "Always" stays a host rule, so the agent hears `Allow`.

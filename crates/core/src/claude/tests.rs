@@ -1012,6 +1012,47 @@ fn a_config_change_the_cli_reports_is_blocked_and_asks_for_a_trust_recheck() {
     assert_eq!(events.iter().filter(recheck).count(), 1);
 }
 
+#[test]
+fn an_act_on_the_list_waits_for_the_owner_in_every_mode() {
+    let run = boot();
+    let state = &run.sb.state;
+    let core = AppState::new(
+        state.config_dir.clone(),
+        Default::default(),
+        state.env(),
+        state.tokens.clone(),
+    );
+    let guard = Guard::new(Arc::new(core), Default::default(), "mission".into());
+    let guard = Arc::new(guard);
+    let mut spec = chat(&run);
+    spec.guard = Some(guard.clone());
+    (spec.mode, spec.trusted) = ("full".into(), true);
+    let s = open(&run, &spec).unwrap();
+    let (said, events) = turn(&s, "bash cargo test");
+    assert_eq!(said, "ran cargo test ");
+    assert!(!events.iter().any(|e| matches!(e, Event::Ask(..))));
+
+    let answered = |answer: backend::Answer| {
+        s.0.prompt(&"bash make deploy".into()).unwrap();
+        let mut said = String::new();
+        loop {
+            match s.1.recv_timeout(WAIT).unwrap() {
+                Event::Ask(ask, reply) => {
+                    assert_eq!(ask.danger.unwrap().what, "make deploy");
+                    assert_eq!(ask.always.unwrap(), "deploy");
+                    reply.send(answer.clone());
+                }
+                Event::Update(Update::Text(t)) => said.push_str(&t),
+                Event::Ended(..) => return said,
+                _ => {}
+            }
+        }
+    };
+    assert_eq!(answered(backend::Answer::Allow), "ran make deploy ");
+    let why = backend::Answer::Refuse("Not today.".into());
+    assert_eq!(answered(why), "refused make deploy: Not today. ");
+}
+
 /// The value after `flag` in `args`.
 fn after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     let i = args.iter().position(|a| a == flag)?;

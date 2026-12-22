@@ -19,7 +19,7 @@ pub use edit::{Edit, Item, edit, edit_as_lead, log};
 pub use goes::Goes;
 
 use super::plan_loop::StepReport;
-use super::{provision::path, require_workspace, root, segment};
+use super::{beside, require_workspace, root, segment};
 use crate::backend::AgentChoice;
 use crate::error::{Error, Result};
 use crate::paths::directories;
@@ -248,7 +248,7 @@ fn read(path: &Path) -> Result<List> {
 }
 
 fn file(core: &AppState, workspace: &str, session: &str) -> Result<PathBuf> {
-    Ok(path(core, workspace, session)?.with_file_name(FILE))
+    beside(core, workspace, session, FILE)
 }
 
 pub fn list(core: &AppState, workspace: &str, session: &str) -> Result<List> {
