@@ -122,10 +122,12 @@ impl Mission {
             return menu_button(more, make).into_any_element();
         };
         let step = next.clone();
+        let waits = matches!(next.act, Act::Open | Act::Join | Act::Push)
+            && !self.facts.read(cx).looked(cx);
         let main = button(id, name)
             .main()
             .icon(icon)
-            .disabled(self.busy || self.joins(cx))
+            .disabled(waits || self.busy || self.joins(cx))
             .on_click(cx.listener(move |this, _, w, cx| this.go(&step, w, cx)));
         split_button(main, "What else can be done", make).into_any_element()
     }

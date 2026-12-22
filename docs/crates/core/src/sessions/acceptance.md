@@ -76,5 +76,5 @@ session branches and opens their MRs. It also drafts a commit message from stage
 - `crates/kernel/src/workset/acceptance.rs`: `cancelling_a_draft_cancels_only_its_operation`,
   `host_review_keeps_partial_results_and_refuses_a_concurrent_batch`,
   `the_preview_reloads_on_base_head_and_check_events_and_never_polls`.
-- `crates/app/tests/review.rs`: readiness, confirmation, host fast-forward and rebase, publish on
-  the forge fake, drafts locally and from a host, queue keys. Run with `make check`.
+- `crates/app/tests/mission.rs`: the next step, merges here and on a host with a rebase, merge
+  requests on the forge fake, a message for the staged files. Run with `make check`.

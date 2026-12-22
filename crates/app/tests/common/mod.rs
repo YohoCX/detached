@@ -1123,9 +1123,10 @@ impl Drive for VisualTestContext {
 
 /// Shows a mission with its room in the panel.
 pub fn enter_room(cx: &mut VisualTestContext, session: &str) {
-    cx.click(gpui_kit::SharedString::from(format!(
-        "sessions.row.{session}"
-    )));
-    cx.workspace(|w, cx| w.show(Doc::SessionOverview, cx));
+    cx.update(|_, cx| {
+        Workspace::global(cx).update(cx, |w, cx| w.switch_session(session, cx));
+    });
+    settle(cx);
+    cx.click(format!("sessions.row.{session}"));
     settle(cx);
 }

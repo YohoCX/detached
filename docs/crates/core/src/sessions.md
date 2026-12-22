@@ -96,4 +96,4 @@ provisions, archives, resumes and removes members.
 - Kernel: `an_empty_mission_is_selectable_and_survives_a_rescan` (`workspace.rs`),
   `multi_repo_provisioning_progress_uses_names_and_branches` (`calls/worksets.rs`),
   `a_held_session_base_counts_new_work_against_the_saved_commit` (`workset.rs`).
-- UI: `crates/app/tests/session_status.rs`. Run with `make check`.
+- UI: `crates/app/tests/mission.rs`. Run with `make check`.

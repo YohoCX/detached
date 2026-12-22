@@ -88,8 +88,8 @@ hands a local Claude or Codex conversation to a terminal tab.
 
 - `crates/app/tests/chat.rs`: Restart, hibernation, terminal handoff, worker cards and estimates,
   mirrored replies and file links, reconnect sends, quota widths, the first-repo assembly.
-- `crates/app/tests/session_chats.rs`, `session_room.rs`, `sessions.rs`, `shell_overview.rs`,
-  `dock.rs`: restored tabs, room chats, archive and Resume, mission navigation, closing a working pane.
+- `crates/app/tests/session_chats.rs`, `sessions.rs`, `shell_overview.rs`,
+  `dock.rs`: restored tabs, archive and Resume, mission navigation, closing a working pane.
 - `crates/kernel/src/session/tests.rs` and `tests/resilience.rs`: idle timer, handoff order,
   host vs. mirror feeds, stale restores, bounded restarts. `crates/core/src/chat_index.rs` unit tests.
 - Run: `make ui-test t=chat`, `cargo test -p detached-kernel session`.

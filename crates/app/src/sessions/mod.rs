@@ -127,6 +127,9 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         ),
         ("session.archive", "History", open_archive),
         ("panel.usage", "Usage", open_usage),
+        ("work.finishAll", "Finish Every Mission…", |w, cx| {
+            finish::open(None, w, cx)
+        }),
         ("work.history", "Finished Work", finish::history),
         ("room.processes", "Processes", |w, cx| {
             panel::open_tool("processes", w, cx)

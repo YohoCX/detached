@@ -164,6 +164,13 @@ impl Facts {
         rows.iter().find(|r| r.checkout == repo)
     }
 
+    /// Whether it is known how the repositories could join here.
+    pub fn looked(&self, cx: &App) -> bool {
+        self.rows
+            .as_ref()
+            .is_some_and(|(_, rows)| rows.loaded(cx).is_some())
+    }
+
     pub fn stands(&self, cx: &App) -> Vec<Stand> {
         let stand = |repo: &RepoFacts| Stand {
             name: repo.name.clone(),

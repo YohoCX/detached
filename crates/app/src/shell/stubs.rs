@@ -68,3 +68,8 @@ pub(super) fn register(cx: &mut App) {
         );
     }
 }
+
+fn unread(cx: &App) -> Option<pages::Badge> {
+    let unread = kernel::activity::Activity::global(cx).read(cx).unread;
+    (unread > 0).then_some(pages::Badge::Count(unread))
+}

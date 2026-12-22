@@ -51,5 +51,4 @@ Working now.
   `stat_parses_names_and_reads_only_the_process_counters`.
 - `crates/kernel/src/session/tests.rs`: `resources_follow_the_working_process_tree`; a mirrored
   worker's reading in `a_worker_uses_its_worktree_and_group_and_keeps_its_final_report`.
-- `crates/app/tests/session_room.rs`: `agent_resources_show_in_the_room_and_working_now`.
 - Run: `make check`, or `cargo test -p detached-kernel resources`.

@@ -46,7 +46,10 @@ impl Shell {
         let shown = pages::menu(cx).into_iter().map(place);
         let rest = unfolded.then(|| more.iter().cloned().map(place));
         let word = if unfolded { "Less" } else { "More" };
-        let hidden_news = !unfolded && more.iter().any(|page| page.badge.is_some_and(|badge| badge(cx).is_some()));
+        let hidden_news = !unfolded
+            && more
+                .iter()
+                .any(|page| page.badge.is_some_and(|badge| badge(cx).is_some()));
         let fold = list_row("menu.more", word)
             .leading(Icon::More)
             .on(On::Ground);

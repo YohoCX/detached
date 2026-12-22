@@ -218,34 +218,21 @@ fn workspace_finish_keeps_the_other_workspace_running_and_preserves_its_own_repo
     });
     assert_eq!(fs::read_to_string(&edited).unwrap(), DIRTY_TEXT);
 
-    app.click("page.today");
-    app.click("overview.finish");
-    wait_until(&mut app, |app| app.find("work.finish.wait").is_some());
-    assert_eq!(
-        label(&mut app, "work.finish.title").as_deref(),
-        Some("Finish Workspace Default")
-    );
-    let jobs: Vec<_> = (0..16usize)
-        .map_while(|i| label(&mut app, ("work.finish.job", i)))
+    act(&mut app, "work.finishAll");
+    wait_until(&mut app, |app| app.find("work.finish.start").is_some());
+    let left: Vec<_> = (0..16usize)
+        .map_while(|i| label(&mut app, ("work.finish.left", i)))
         .collect();
-    assert_eq!(jobs.len(), 8, "{jobs:?}");
     for expected in [
-        "Unsaved file · notes.txt",
-        "Active agent ·",
-        "Process finish-scope-probe",
-        "Archive session Busy session",
-        &format!("Archive session {}", empty.name),
+        "notes.txt is not saved",
+        " works",
+        "finish-scope-probe runs",
+        "Busy session",
+        &empty.name,
     ] {
-        assert!(jobs.iter().any(|job| job.starts_with(expected)), "{jobs:?}");
+        assert!(left.iter().any(|row| row.contains(expected)), "{left:?}");
     }
-    assert!(jobs.iter().all(|job| !job.contains(neighbor_path)));
-    wait_until(&mut app, |app| {
-        (0..4usize).any(|i| {
-            label(app, ("work.finish.checkout", i)).is_some_and(|line| {
-                line.contains(checkout_path) && line.ends_with("1 changed file(s)")
-            })
-        })
-    });
+    assert!(left.iter().all(|row| !row.contains("neighbor")), "{left:?}");
     app.click("work.finish.back");
     assert!(app.find("work.finish.sheet").is_none());
     assert!(finish::list(&app.sb.state, &ws).unwrap().is_empty());
@@ -253,8 +240,9 @@ fn workspace_finish_keeps_the_other_workspace_running_and_preserves_its_own_repo
     assert!(running(&mut app, &scope, checkout_path));
     assert!(running(&mut app, &neighbor_scope, neighbor_path));
 
-    app.click("overview.finish");
-    wait_until(&mut app, |app| app.find("work.finish.wait").is_some());
+    act(&mut app, "work.finishAll");
+    wait_until(&mut app, |app| app.find("work.finish.words").is_some());
+    app.click("work.finish.words");
     app.click(("work.finish.summary", 0usize));
     app.input("Finish this workspace");
     app.click("work.finish.start");
@@ -309,7 +297,7 @@ fn workspace_finish_keeps_the_other_workspace_running_and_preserves_its_own_repo
     });
     assert!(
         tabs.iter()
-            .all(|doc| matches!(doc, Doc::SessionOverview | Doc::NewTab)),
+            .all(|doc| matches!(doc, Doc::SessionOverview | Doc::NewTab | Doc::Tool { .. })),
         "work tabs remained open: {tabs:?}"
     );
     wait_until(&mut app, |app| !running(app, &scope, checkout_path));
@@ -326,8 +314,6 @@ fn workspace_finish_keeps_the_other_workspace_running_and_preserves_its_own_repo
     let draft_key = scope.draft_key(edited.clone());
     assert_eq!(draft_key.load(&core.data_dir).unwrap().text, DRAFT_TEXT);
 
-    app.click("overlay.close");
-    assert!(app.find("work.finish.sheet").is_none());
     switch_workspace(&mut app, "Neighbor", &other);
     app.click("sessions.row.main");
     assert!(app.find("doc.file.neighbor.txt").is_some());
@@ -362,9 +348,16 @@ fn workspace_finish_keeps_the_other_workspace_running_and_preserves_its_own_repo
     drop(window);
     let mut next = cx.new_app();
     let mut app = boot_app(&mut next, &sb);
-    app.click("page.today");
-    app.click("overview.history");
-    let link = format!("work.history.archive.{}", busy.id);
+    act(&mut app, "work.history");
+    let link = format!(
+        "work.history.job.{}.{}",
+        record.id,
+        record
+            .jobs
+            .iter()
+            .position(|job| matches!(job, Job::Archive { session, .. } if *session == busy.id))
+            .unwrap()
+    );
     wait_until(&mut app, |app| app.find(link.clone()).is_some());
     let worker_index = record
         .jobs
@@ -372,10 +365,7 @@ fn workspace_finish_keeps_the_other_workspace_running_and_preserves_its_own_repo
         .position(|job| matches!(job, Job::Agent { entry: id, .. } if id == &entry))
         .unwrap();
     let worker_job = format!("work.history.job.{}.{worker_index}", record.id);
-    assert!(
-        label(&mut app, worker_job).is_some_and(|row| row.starts_with("Active agent ·")
-            && row.ends_with(finish::AGENT_STOPPED_BY_OWNER))
-    );
+    assert!(label(&mut app, worker_job).is_some_and(|row| row.ends_with(" works")));
     app.click(link);
     wait_until(&mut app, |app| {
         label(app, "history.reader").as_deref() == Some(busy.name.as_str())
@@ -387,6 +377,10 @@ fn workspace_finish_keeps_the_other_workspace_running_and_preserves_its_own_repo
     wait_until(&mut app, |app| {
         editor_text(app).as_deref() == Some(DRAFT_TEXT)
     });
+}
+
+fn act(app: &mut VisualTestContext, id: &'static str) {
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, id));
 }
 
 fn summary_fields(app: &mut VisualTestContext) -> Vec<String> {
@@ -550,11 +544,10 @@ fn finish_sheet_scrolls_long_history_and_pins_actions_in_short_viewport(cx: &mut
         }
     });
     app.simulate_resize(size(px(900.), px(460.)));
-    app.click("page.today");
-    app.click("overview.finish");
+    act(&mut app, "work.finishAll");
     wait_until(&mut app, |app| app.find("work.finish.start").is_some());
 
-    let panel = app.find("overlay.panel").unwrap().bounds();
+    let panel = app.find("work.finish.sheet").unwrap().bounds();
     let back = app.find("work.finish.back").unwrap().bounds();
     let start = app.find("work.finish.start").unwrap().bounds();
     assert!(
@@ -573,24 +566,17 @@ fn finish_sheet_scrolls_long_history_and_pins_actions_in_short_viewport(cx: &mut
     app.click("work.finish.back");
     assert!(app.find("work.finish.sheet").is_none());
 
-    app.click("overview.history");
+    act(&mut app, "work.history");
     wait_until(&mut app, |app| app.find("work.finish.sheet").is_some());
-    let panel = app.find("overlay.panel").unwrap().bounds();
-    let sheet = app.find("work.finish.sheet").unwrap().bounds();
+    let panel = app.find("work.finish.sheet").unwrap().bounds();
     assert!(
         panel.size.height <= px(460.),
         "history sheet clamped to viewport: {panel:?}"
     );
-    assert!(
-        sheet.bottom() <= panel.bottom() + px(1.),
-        "history body scrolls within panel: sheet={sheet:?} panel={panel:?}"
-    );
 }
 
 #[gpui_kit::test]
-fn session_with_deleted_worktree_shows_plain_state_and_archive_session_archives_it(
-    cx: &mut TestAppContext,
-) {
+fn a_mission_whose_worktree_is_gone_says_so_and_is_archived_or_finished(cx: &mut TestAppContext) {
     let mut fixture = None;
     let mut app = open_app_with(cx, |sb| {
         let ws = sb.state.get_settings().workspaces[0].id.clone();
@@ -614,98 +600,34 @@ fn session_with_deleted_worktree_shows_plain_state_and_archive_session_archives_
     app.simulate_resize(size(px(1440.), px(900.)));
     let (ws, set, wt, set2, wt2) = fixture.unwrap();
 
-    app.click(gpui_kit::SharedString::from(format!(
-        "sessions.row.{}",
-        set.id
-    )));
-    std::fs::remove_dir_all(&wt).unwrap();
-    app.update(|_, cx| kernel::invalidate::rescan(cx));
+    let removed = |app: &mut TestApp, id: &str, tree: &std::path::Path| {
+        app.workspace(|w, cx| w.switch_session(id, cx));
+        std::fs::remove_dir_all(tree).unwrap();
+        app.update(|w, cx| {
+            detached_app::panel::open_tool("mission", w, cx);
+            kernel::invalidate::rescan(cx);
+        });
+        wait_until(app, |app| app.find("mission.trees").is_some());
+        assert!(app.find("mission.drop").is_some());
+        assert!(app.find("mission.recover").is_some());
+    };
+    let core = app.update(|_, cx| kernel::core(cx).clone());
+    let archived = |id: &str| {
+        let set = sessions::get(&core, &ws, id).unwrap();
+        set.archived.is_some()
+    };
+    removed(&mut app, &set.id, &wt);
+    app.click("mission.archive");
     wait_until(&mut app, |app| {
-        label(app, "tree.session.state").as_deref() == Some("Worktree removed")
+        archived(&set.id) && app.workspace(|w, _| w.session_id() == sessions::MAIN)
     });
-    assert_eq!(
-        label(&mut app, "title.session").as_deref(),
-        Some("Review MR 169 Worktree removed")
-    );
-    assert!(app.find("tree.session.archive").is_some());
-    assert!(app.find("tree.session.drop").is_some());
-    assert_eq!(
-        label(&mut app, "overview.worktreeState").as_deref(),
-        Some("Worktree removed")
-    );
-    assert!(app.find("overview.archiveSession").is_some());
-    assert!(app.find("overview.dropMember").is_some());
 
-    app.update(|w, cx| {
-        w.right_click(
-            gpui_kit::SharedString::from(format!("sessions.row.{}", set.id)),
-            cx,
-        );
-        assert!(ui::menu::pick("Remove worktrees…", w, cx));
-    });
+    removed(&mut app, &set2.id, &wt2);
+    act(&mut app, "work.finish");
     wait_until(&mut app, |app| {
-        app.find(("sessions.cleanup.gone", 0usize)).is_some()
+        assert!(app.find("work.finish.sheet").is_none());
+        archived(&set2.id)
     });
-    assert_eq!(
-        label(&mut app, ("sessions.cleanup.gone", 0usize)).as_deref(),
-        Some("Worktree removed")
-    );
-    assert!(app.find(("sessions.cleanup.error", 0usize)).is_none());
-    app.click("sessions.provision.cancel");
-    wait_until(&mut app, |app| app.find("sessions.provision").is_none());
-
-    app.click("tree.session.archive");
-    wait_until(&mut app, |app| {
-        app.update(|_, cx| {
-            kernel::workspace::Workspace::get(cx)
-                .sessions()
-                .iter()
-                .any(|s| s.id == set.id && s.archived.is_some())
-        })
-    });
-    assert!(
-        sessions::get(&app.sb.state, &ws, &set.id)
-            .unwrap()
-            .archived
-            .is_some()
-    );
-    assert_eq!(
-        app.workspace(|w, _| w.session_id().to_owned()),
-        sessions::MAIN
-    );
-
-    app.click(gpui_kit::SharedString::from(format!(
-        "sessions.row.{}",
-        set2.id
-    )));
-    std::fs::remove_dir_all(&wt2).unwrap();
-    app.update(|_, cx| kernel::invalidate::rescan(cx));
-    wait_until(&mut app, |app| {
-        label(app, "tree.session.state").as_deref() == Some("Worktree removed")
-    });
-    app.click("session.more");
-    let finish_row = (0usize..)
-        .map_while(|i| app.find(("menu.item", i)))
-        .position(|item| item.label() == Some("Finish Review MR 170…"))
-        .expect("finish menu item");
-    app.click(("menu.item", finish_row));
-    wait_until(&mut app, |app| app.find("work.finish.start").is_some());
-    app.click("work.finish.start");
-    wait_until(&mut app, |app| {
-        assert_eq!(label(app, "work.finish.error"), None);
-        app.update(|_, cx| {
-            kernel::workspace::Workspace::get(cx)
-                .sessions()
-                .iter()
-                .any(|s| s.id == set2.id && s.archived.is_some())
-        })
-    });
-    assert!(
-        sessions::get(&app.sb.state, &ws, &set2.id)
-            .unwrap()
-            .archived
-            .is_some()
-    );
 }
 
 #[gpui_kit::test]

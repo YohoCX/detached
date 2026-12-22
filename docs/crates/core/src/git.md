@@ -26,7 +26,7 @@ prune, branches, turn snapshots and restores, plan-loop backups). Callers: `core
 op runs in `s.op(op_id, …)` for its `Cancel`), sessions, Council, forge and the plan loop; the
 kernel reaches them only through `kernel::blocking`. Managed worktrees: [git/worktree.md](git/worktree.md);
 auto-fetch: [autofetch.md](../../kernel/src/autofetch.md); `patch::file_patch`:
-[notes.md](../../app/src/sessions/overview/changes/notes.md). Refs and files under the git dir:
+[notes.md](../../app/src/sessions/changes/notes.md). Refs and files under the git dir:
 [write-git-dir-store](../../../decisions/2026-11-12-write-git-dir-store.md).
 
 ## Public API

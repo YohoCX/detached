@@ -76,6 +76,5 @@ messages through `detached_read`'s `inbox` or `inboxPage`; the wake prompt `WAKE
 - `crates/kernel/src/host/tests.rs`: `inbox_pages_mark_only_returned_text_and_keep_the_cursor_across_arrivals`,
   `oversized_inbox_report_reassembles_across_retries_and_reload`.
 - `crates/app/tests/chat.rs` (`message_group_and_wake_survive_closing_and_reopening_a_chat`,
-  `chats_in_one_group_message_each_other_and_a_message_wakes_the_one_with_wake_on`) and
-  `crates/app/tests/session_room.rs`.
+  `chats_in_one_group_message_each_other_and_a_message_wakes_the_one_with_wake_on`).
 - Run: `cargo test -p detached-kernel inbox::`.

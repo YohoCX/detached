@@ -194,8 +194,7 @@ fn check_lost_finish_reply(cx: &mut TestAppContext, final_reply: bool) {
                 .any(|s| s.id == session)
         })
     });
-    app.click("page.today");
-    app.click("overview.finish");
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "work.finishAll"));
     wait_until(&mut app, |app| app.find("work.finish.start").is_some());
     interrupt.set(true);
     app.click("work.finish.start");
@@ -207,7 +206,7 @@ fn check_lost_finish_reply(cx: &mut TestAppContext, final_reply: bool) {
         assert_eq!(total, before.jobs.len());
         assert_eq!(
             label(&mut app, "work.finish.start").as_deref(),
-            Some("Resume finish")
+            Some("Go on")
         );
         app.click("work.finish.start");
         wait_until(&mut app, |app| app.find("work.finish.start").is_none());
@@ -253,14 +252,13 @@ fn check_lost_finish_reply(cx: &mut TestAppContext, final_reply: bool) {
         app.update(|_, cx| online.read(cx).state() == &LinkState::Online)
     });
     app.update(|_, cx| remote::switch_to_host(online.clone(), cx));
-    app.click("page.today");
-    app.click("overview.history");
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "work.history"));
     let resume = format!("work.history.resume.{}", before.id);
     wait_until(&mut app, |app| app.find(resume.clone()).is_some());
     app.click(resume);
     assert_eq!(
         label(&mut app, "work.finish.start").as_deref(),
-        Some("Resume finish")
+        Some("Go on")
     );
     app.click("work.finish.start");
     wait_until(&mut app, |_| {
