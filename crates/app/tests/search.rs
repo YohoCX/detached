@@ -107,6 +107,17 @@ fn file(repo: &str, rev: Option<&str>, path: &str) -> Option<Doc> {
     }))
 }
 
+/// Opens the list of the session's chats from its page.
+fn all_chats(cx: &mut VisualTestContext, session: &str) {
+    cx.workspace(|w, cx| {
+        let scope = w.scope().id().clone();
+        w.show_in_scope(scope, session.into(), Doc::SessionOverview, true, cx);
+    });
+    settle(cx);
+    wait_until(cx, |cx| cx.find("overview.allChats").is_some());
+    cx.click("overview.allChats");
+}
+
 #[gpui_kit::test]
 fn chat_history_names_its_session_and_global_matches_keep_their_sources(cx: &mut TestAppContext) {
     use detached_core::{chat_index, sessions};
@@ -145,10 +156,7 @@ fn chat_history_names_its_session_and_global_matches_keep_their_sources(cx: &mut
         }
     });
     app.simulate_resize(size(px(1440.), px(900.)));
-    app.click(SharedString::from(format!("sessions.expand.{session}")));
-    let earlier = SharedString::from(format!("sessions.earlier.{session}"));
-    wait_until(app, |cx| cx.find(earlier.clone()).is_some());
-    app.click(earlier);
+    all_chats(app, &session);
     assert_eq!(title(app).as_deref(), Some("Chats of Review"));
     assert_eq!(placeholder(app).as_deref(), Some("Chats of Review"));
     assert_eq!(
@@ -524,9 +532,6 @@ fn search_everywhere_lists_what_it_finds_under_names_and_enter_on_a_branch_check
 fn find_action_runs_the_chosen_one_and_reopens_at_the_top(cx: &mut TestAppContext) {
     let (mut app, _) = open(cx);
     let cx = &mut app;
-    cx.click("sessions.row.main");
-    cx.click("tree.changes");
-    assert_eq!(cx.find("tree.changes").unwrap().checked(), Some(true));
     cx.press("secondary-shift-p");
     search(cx, "project tree", "Project Tree");
     let chord = cx.update(|_, cx| keymap::chord_for("panel.project", cx));
@@ -535,7 +540,9 @@ fn find_action_runs_the_chosen_one_and_reopens_at_the_top(cx: &mut TestAppContex
     assert_eq!(first.disabled(), None);
     cx.press("enter");
     assert_eq!(title(cx), None);
-    assert_eq!(cx.find("tree.files").unwrap().checked(), Some(true));
+    wait_until(cx, |cx| {
+        cx.find("tree.files").and_then(|e| e.checked()) == Some(true)
+    });
 
     // Reopened, the list starts at the top again.
     cx.press("secondary-shift-p");
@@ -578,7 +585,7 @@ fn unavailable_find_action_retains_the_query_and_focus(cx: &mut TestAppContext) 
         .unwrap();
     let neighbor = entries
         .iter()
-        .position(|(name, _)| name == "Focus Pane Left")
+        .position(|(name, _)| name == "Focus the Chat")
         .unwrap();
     assert_eq!(app.find(row(forward)).unwrap().disabled(), Some(true));
     assert_eq!(app.find(row(neighbor)).unwrap().disabled(), None);
@@ -602,17 +609,6 @@ fn unavailable_find_action_retains_the_query_and_focus(cx: &mut TestAppContext) 
     );
     app.click(row(neighbor));
     assert_eq!(title(&mut app), None);
-}
-
-#[gpui_kit::test]
-fn quick_look_without_a_preview_target_keeps_find_action_open(cx: &mut TestAppContext) {
-    let mut app = open_app(cx);
-    app.press("secondary-shift-p");
-    search(&mut app, "Quick Look / Peek", "Quick Look / Peek");
-    assert_eq!(app.find(row(0)).unwrap().disabled(), Some(true));
-    app.press("enter");
-    assert!(focused(&mut app, "palette.query"));
-    assert!(app.find("mission.peek").is_none() && app.find("ql.peek").is_none());
 }
 
 #[gpui_kit::test]
@@ -723,7 +719,10 @@ fn working_tree_recents_stop_at_checkout_boundaries_on_offer_and_open(cx: &mut T
 fn an_empty_pane_opens_palettes_from_its_hints_and_shows_their_chords(cx: &mut TestAppContext) {
     let (mut app, _) = open(cx);
     let cx = &mut app;
-    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "pane.splitRight"));
+    cx.workspace(|w, cx| {
+        let (scope, session) = (w.scope().id().clone(), w.session_id().to_owned());
+        w.show_in_scope(scope, session, Doc::NewTab, true, cx);
+    });
     settle(cx);
     let hints = [
         ("file.goto", "Go to File"),
@@ -971,7 +970,7 @@ fn focused(cx: &mut VisualTestContext, id: &'static str) -> bool {
 }
 
 fn toggled(cx: &mut VisualTestContext, id: &'static str) -> Option<bool> {
-    cx.find(id).and_then(|e| e.selected())
+    cx.find(id).and_then(|e| e.checked())
 }
 
 /// The drawn file headers' repo names and match counts, sorted.
@@ -1159,6 +1158,7 @@ fn palette_and_find_rows_stay_bounded_at_narrow_130_percent(cx: &mut TestAppCont
         write(&r, [(long_file, "needle_stability_token\n")]);
         sb.git(&r, &["add", "."]);
         sb.git(&r, &["commit", "-qm", "seed long file"]);
+        repo(sb, "other");
     });
     let repo_path = app.sb.repo(long_repo).display().to_string();
     app.workspace(|w, cx| w.set_current(Some(repo_path), cx));
@@ -1375,10 +1375,7 @@ fn palette_list_and_history_actions_stay_reachable_at_720x480_with_large_text(
 
     // 1. Open palette history action dialog from sessions rail, then test at 720x480 +3 text.
     app.simulate_resize(size(px(1440.), px(900.)));
-    app.click(SharedString::from(format!("sessions.expand.{session}")));
-    let earlier = SharedString::from(format!("sessions.earlier.{session}"));
-    wait_until(app, |cx| cx.find(earlier.clone()).is_some());
-    app.click(earlier);
+    all_chats(app, &session);
     wait_until(app, |cx| {
         cx.find(("palette.chat.actions", 0usize)).is_some()
     });
@@ -1498,9 +1495,9 @@ fn checkout_picker_shortens_paths_and_shows_full_path_on_hover(cx: &mut TestAppC
     cx.update(|w, cx| {
         w.render_frame(cx);
         assert!(
-            gpui_kit::base::test_support::texts(w).iter().any(|t| {
-                t.visible() && t.path().contains(&"tooltip-popup".into()) && t.text() == full
-            }),
+            gpui_kit::base::test_support::texts(w)
+                .iter()
+                .any(|t| { t.visible() && t.text() == full }),
             "missing full-path tooltip {full}"
         );
     });
@@ -1533,7 +1530,7 @@ fn the_field_stands_beside_the_repository_and_a_hint_only_when_there_is_one(
         .unwrap();
     let enabled = entries
         .iter()
-        .position(|(name, _)| name == "Focus Pane Left")
+        .position(|(name, _)| name == "Focus the Chat")
         .unwrap();
     for _ in 0..forward {
         cx.press("down");

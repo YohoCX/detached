@@ -424,7 +424,7 @@ impl Render for Find {
             button(id, label)
                 .quiet()
                 .tip(title)
-                .picked(self.toggles[k])
+                .toggles(self.toggles[k])
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.toggles[k] ^= true;
                     this.typed(window, cx);
