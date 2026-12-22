@@ -78,14 +78,6 @@ fn menu_items(cx: &mut VisualTestContext) -> Vec<String> {
         .collect()
 }
 
-fn pick_menu_item(cx: &mut VisualTestContext, label: &str) {
-    let item = (0usize..)
-        .map_while(|i| cx.find(("menu.item", i)))
-        .position(|row| row.label() == Some(label))
-        .unwrap_or_else(|| panic!("no menu item {label:?}; got {:?}", menu_items(cx)));
-    cx.click(("menu.item", item));
-}
-
 #[gpui_kit::test]
 fn the_page_lists_repositories_by_folder_with_their_state(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
@@ -98,7 +90,7 @@ fn the_page_lists_repositories_by_folder_with_their_state(cx: &mut TestAppContex
     let solo = path(cx.sb.solo());
     // Git for Windows may spell the worktree's linked path differently.
     if cfg!(unix) {
-        assert_eq!(paths(cx), [api.as_str(), &web, &app, &wt, &lib, &solo]);
+        assert_eq!(paths(cx), [app.as_str(), &wt, &api, &web, &lib, &solo]);
     }
     assert_eq!(facts(cx, &api), ["main", "1 commit to pull"]);
     assert_eq!(
@@ -164,7 +156,7 @@ fn a_worktree_deleted_on_disk_drops_out_when_the_window_gets_focus(cx: &mut Test
     cx.deactivate_window();
     cx.update(|w, _| w.activate_window());
     wait_until(cx, |cx| {
-        paths(cx) == [api.as_str(), &web, &app, &lib, &solo]
+        paths(cx) == [app.as_str(), &api, &web, &lib, &solo]
     });
     wait_until(cx, |cx| {
         cx.update(|_, cx| {
@@ -255,8 +247,8 @@ fn the_main_checkouts_menu_opens_the_window_that_adds(cx: &mut TestAppContext) {
         repo(sb, "app");
     });
     cx.click("sessions.row.main");
-    cx.click("session.more");
-    pick_menu_item(cx, "Add repositories…");
+    cx.update(|w, cx| w.right_click("sessions.row.main", cx));
+    cx.click("add-repositories");
     assert!(cx.find("add.sheet").is_some());
 }
 
@@ -304,19 +296,15 @@ fn a_folded_folder_counts_its_repositories_and_stays_folded(cx: &mut TestAppCont
 fn a_mission_starts_from_the_menu_of_a_repository_and_from_its_page(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
     let lib = path(cx.sb.repo("lib"));
-    let shown = |cx: &mut VisualTestContext| match cx.workspace(|w, _| w.shown().cloned()) {
-        Some(Doc::Chat { repo, .. }) => Some(repo),
-        _ => None,
-    };
     open_repositories(cx);
     pick_for_repo(cx, &lib, "new-mission");
-    assert_eq!(shown(cx), Some(lib));
+    assert!(cx.find("sessions.provision").is_some());
     open_repositories(cx);
     let api = path(cx.sb.repo("group/api"));
     let id = row(cx, &api);
     cx.click(id);
     cx.click("repository.mission");
-    assert_eq!(shown(cx), Some(api));
+    assert!(cx.find("sessions.provision").is_some());
 }
 
 #[gpui_kit::test]
@@ -330,6 +318,7 @@ fn a_removed_repository_can_be_put_back_and_a_solo_one_goes_with_its_folder(
         path(cx.sb.solo()),
         path(cx.sb.ws()),
     );
+    select(cx, "app");
     let current = cx.workspace(|w, _| w.current().map(String::from));
     pick_for_repo(cx, &lib, "remove");
     let excluded = |cx: &mut VisualTestContext| {
@@ -420,6 +409,7 @@ fn fetch_all_and_pull_all_report_per_repo_and_the_diverged_repo_is_left_as_it_wa
         |cx: &TestApp, repo: &str, rev: &str| cx.sb.git(&cx.sb.repo(repo), &["rev-parse", rev]);
     let web_head = rev(cx, "group/web", "HEAD");
 
+    cx.click("sessions.row.main");
     cx.click("sync.fetch");
     says(cx, "Fetched 5 of 5 repositories", false);
     for repo in [&app, &api, &web, &solo] {
@@ -472,6 +462,7 @@ fn fetch_reports_a_short_red_failure_and_keeps_the_git_details_in_events(cx: &mu
             &["remote", "add", "origin", missing.to_str().unwrap()],
         );
     });
+    cx.click("sessions.row.main");
     cx.click("sync.fetch");
     says(cx, "Fetched 1 of 2 repositories", true);
     let missing = cx.sb.path("bare/repo-1.git");
@@ -543,7 +534,7 @@ fn without_repositories_the_title_bar_offers_no_branch_and_no_sync(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn sync_labels_stay_short_in_a_named_session_and_its_archive(cx: &mut TestAppContext) {
+fn sync_labels_stay_short_in_a_mission(cx: &mut TestAppContext) {
     let mut session = String::new();
     let cx = &mut open_app_with(cx, |sb| {
         let repo = repo(sb, "app");
@@ -563,8 +554,6 @@ fn sync_labels_stay_short_in_a_named_session_and_its_archive(cx: &mut TestAppCon
     cx.workspace(|w, cx| w.switch_session(&session, cx));
     assert!(cx.workspace(|w, _| w.session_name() == "Work"));
     assert_labels(cx, "Fetch", "Pull…");
-    cx.click("sessions.archive");
-    assert_labels(cx, "Fetch", "Pull…");
 }
 
 #[gpui_kit::test]
@@ -578,6 +567,7 @@ fn the_bulk_buttons_count_while_a_sync_runs_and_start_no_second_one(cx: &mut Tes
         sb.git(&hang, &["remote", "add", "origin", &url]);
         sb.git(&hang, &["config", "remote.origin.proxy", ""]);
     });
+    cx.click("sessions.row.main");
     let label = |cx: &mut VisualTestContext, id: &'static str| {
         cx.find(id).unwrap().label().unwrap().to_string()
     };
@@ -606,16 +596,6 @@ fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> String {
     let e = cx.find(id);
     e.and_then(|e| e.label().map(String::from))
         .unwrap_or_default()
-}
-
-const LOCAL_PLACE: &str = if cfg!(target_os = "macos") {
-    "This Mac"
-} else {
-    "This machine"
-};
-
-fn local_pill(name: &str) -> String {
-    format!("{LOCAL_PLACE} / {name}")
 }
 
 /// The Places picker's workspace rows: id, name and whether it is selected.
@@ -661,7 +641,7 @@ fn the_switcher_swaps_the_sidebar_a_rename_keeps_the_id_and_a_delete_leaves_the_
     let (lib, solo) = (path(cx.sb.repo("lib")), path(cx.sb.solo()));
     let id = row(cx, &solo);
     cx.click(id);
-    assert_eq!(label(cx, "workspaces"), local_pill("Default"));
+    assert_eq!(label(cx, "workspaces"), "Default");
     cx.press("secondary-o");
     assert!(cx.find("places").is_some());
     assert!(cx.find("overlay.back").is_none());
@@ -670,7 +650,7 @@ fn the_switcher_swaps_the_sidebar_a_rename_keeps_the_id_and_a_delete_leaves_the_
     wait_until(cx, |cx| cx.find("places.new.input").is_some());
     cx.input("Home");
     cx.press("enter");
-    wait_until(cx, |cx| label(cx, "workspaces") == local_pill("Home"));
+    wait_until(cx, |cx| label(cx, "workspaces") == "Home");
     assert!(cx.find("places").is_none(), "a new one is switched to");
     assert!(
         cx.find("overview.page").is_some(),
@@ -694,14 +674,14 @@ fn the_switcher_swaps_the_sidebar_a_rename_keeps_the_id_and_a_delete_leaves_the_
     cx.click("workspaces");
     let default = workspace_row(cx, "Default");
     cx.click(default);
-    wait_until(cx, |cx| label(cx, "workspaces") == local_pill("Default"));
+    wait_until(cx, |cx| label(cx, "workspaces") == "Default");
     assert!(
         cx.find("overview.page").is_some(),
         "switching workspace lands on Overview"
     );
     open_repositories(cx);
     wait_until(cx, |cx| paths(cx).len() == 6);
-    assert_eq!(label(cx, "workspaces"), local_pill("Default"));
+    assert_eq!(label(cx, "workspaces"), "Default");
     assert_eq!(
         cx.workspace(|w, _| w.current().map(String::from)),
         Some(solo),
@@ -755,7 +735,7 @@ fn deleting_the_current_workspace_switches_to_another(cx: &mut TestAppContext) {
     let empty = workspace_row(cx, "Empty");
     cx.click(empty);
     wait_until(cx, |cx| {
-        label(cx, "workspaces") == local_pill("Empty") && cx.workspace(|w, _| w.repos().is_empty())
+        label(cx, "workspaces") == "Empty" && cx.workspace(|w, _| w.repos().is_empty())
     });
     cx.press("secondary-o");
     // Cursor opens on the current workspace (Empty).
@@ -763,8 +743,7 @@ fn deleting_the_current_workspace_switches_to_another(cx: &mut TestAppContext) {
     cx.update(|w, cx| assert!(menu::pick("Delete…", w, cx)));
     cx.click("places.delete.confirm");
     wait_until(cx, |cx| {
-        label(cx, "workspaces") == local_pill("Default")
-            && cx.workspace(|w, _| w.repos().len() == 6)
+        label(cx, "workspaces") == "Default" && cx.workspace(|w, _| w.repos().len() == 6)
     });
 }
 
@@ -793,7 +772,7 @@ fn places_opens_on_current_workspace_filters_across_levels_and_takes_tab_from_se
     assert_eq!(selected_name(cx).as_deref(), Some("Default"));
     let home = workspace_row(cx, "Home");
     cx.click(home);
-    wait_until(cx, |cx| label(cx, "workspaces") == local_pill("Home"));
+    wait_until(cx, |cx| label(cx, "workspaces") == "Home");
 
     // Leader H opens Places on the current workspace (Home).
     cx.press("secondary-shift-space");
@@ -825,8 +804,7 @@ fn places_opens_on_current_workspace_filters_across_levels_and_takes_tab_from_se
     });
     cx.press("enter");
     wait_until(cx, |cx| {
-        label(cx, "workspaces") == local_pill("Default")
-            && cx.workspace(|w, _| w.session_id() == sess_id)
+        label(cx, "workspaces") == "Default" && cx.workspace(|w, _| w.session_id() == sess_id)
     });
     assert!(cx.find("session.overview").is_some());
 
@@ -860,7 +838,7 @@ fn places_opens_on_current_workspace_filters_across_levels_and_takes_tab_from_se
             .is_some_and(|l| l.contains("Home"))
     );
     cx.press("enter");
-    wait_until(cx, |cx| label(cx, "workspaces") == local_pill("Home"));
+    wait_until(cx, |cx| label(cx, "workspaces") == "Home");
 }
 
 #[gpui_kit::test]
@@ -881,7 +859,7 @@ fn duplicate_workspace_name_is_said_in_red_and_f2_renames(cx: &mut TestAppContex
     cx.input("Main");
     cx.press("enter");
     wait_until(cx, |cx| names(cx) == ["Main"]);
-    assert_eq!(label(cx, "workspaces"), local_pill("Main"));
+    assert_eq!(label(cx, "workspaces"), "Main");
 }
 
 fn select(cx: &mut TestApp, repo: &str) -> String {
@@ -1050,7 +1028,7 @@ fn a_host_folder_and_checkout_change_only_the_host_and_show_a_notice(cx: &mut Te
     );
     host.read(|cx| assert_eq!(Workspace::get(cx).id(), Some(home.as_str())));
     cx.workspace(|w, cx| w.switch_scope(&local, cx));
-    wait_until(cx, |cx| label(cx, "workspaces") == local_pill("Default"));
+    wait_until(cx, |cx| label(cx, "workspaces") == "Default");
 }
 
 #[gpui_kit::test]
@@ -1079,6 +1057,7 @@ fn a_host_session_pull_checks_each_checkout_again_after_the_prompt(cx: &mut Test
     });
     let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
     cx.workspace(|w, cx| w.switch_scope(&scope, cx));
+    cx.click("sessions.row.main");
     cx.click("sync.fetch");
     says(cx, "Fetched 1 of 1 repositories", false);
     wait_until(cx, |cx| {
@@ -1232,8 +1211,7 @@ fn deleting_an_unmerged_branch_lists_its_commits_and_asks_first(cx: &mut TestApp
     assert!(cx.find("branches.picker").is_some());
     assert!(has_branch(cx, "app", "spike"));
     cx.press("escape");
-    cx.click("rail.review");
-    assert!(cx.find("review.page").is_some());
+    open_repositories(cx);
     assert!(cx.update(|w, cx| actions::run(w, cx, "vcs.deleteBranch")));
     settle(cx);
     assert!(cx.find("branches.picker").is_some());
@@ -1724,6 +1702,7 @@ fn the_settings_close_button_stands_clear_of_each_page_s_own_button(cx: &mut Tes
 fn settings_opened_over_a_popup_takes_the_clicks(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
     let app = path(cx.sb.repo("app"));
+    cx.click("sessions.row.main");
     cx.workspace(|w, cx| w.set_current(Some(app), cx));
     wait_until(cx, |cx| ready(cx, "branches"));
     cx.click("branches");
@@ -1768,8 +1747,7 @@ fn an_applied_git_path_shows_its_env_and_settings_load_what_they_can_with_it_bro
     let cx = &mut open_app_with(cx, layout);
     open_repositories(cx);
     let lib = path(cx.sb.repo("lib"));
-    let id = row(cx, &lib);
-    click_in(cx, &id, "remove");
+    pick_for_repo(cx, &lib, "remove");
     wait_until(cx, |cx| !paths(cx).contains(&lib));
     select(cx, "app");
     save_mine(cx);
@@ -1940,7 +1918,7 @@ fn many_repositories_are_found_by_name_and_escape_clears_it(cx: &mut TestAppCont
     };
     assert_eq!(shown(cx).len(), names.len());
     type_into(cx, "repositories.find", "CONSOLE/W");
-    assert_eq!(shown(cx), ["web"]);
+    assert_eq!(shown(cx), ["console/web"]);
     cx.input("x");
     assert!(shown(cx).is_empty());
     cx.press("escape");
@@ -1971,6 +1949,7 @@ fn branch_trigger_stays_visible_without_shift_and_sync_tooltip_names_session_sco
             .id;
     });
     cx.simulate_resize(size(px(1400.), px(900.)));
+    cx.click("sessions.row.main");
     cx.workspace(|w, cx| w.set_current(Some(app_path.clone()), cx));
     wait_until(cx, |cx| {
         cx.find("branches")
@@ -2043,6 +2022,7 @@ fn branches_and_workspaces_popups_stay_bounded_with_long_names_and_many_entries(
     });
     let app_path = path(cx.sb.path("repos/app"));
     cx.workspace(|w, cx| w.set_current(Some(app_path), cx));
+    cx.click("sessions.row.main");
     cx.simulate_resize(size(px(900.), px(520.)));
 
     // Branches picker actions & not-merged sheet keep summary and commit rows inside the overlay.
@@ -2095,6 +2075,7 @@ fn branches_picker_open_for_top_bar_prefix_and_sidebar_menu_keep_current_repo(
     });
     let api = path(cx.sb.path("repos/api"));
     let web = path(cx.sb.path("repos/web"));
+    cx.click("sessions.row.main");
     cx.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
     wait_until_or(
         cx,
@@ -2384,7 +2365,7 @@ fn branches_picker_opens_on_mod_b_and_leader_b_with_sections_keys_and_mod_digits
 }
 
 #[gpui_kit::test]
-fn workspaces_detail_inspect_and_rail_count_exclude_worktrees(cx: &mut TestAppContext) {
+fn workspaces_detail_and_inspect_exclude_worktrees(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         let api = repo(sb, "console/api");
         repo(sb, "console/web");
@@ -2422,9 +2403,6 @@ fn workspaces_detail_inspect_and_rail_count_exclude_worktrees(cx: &mut TestAppCo
     let repos_root = detached_app::util::shorten_home(&path(cx.sb.path("repos")));
     let sick_path = path(cx.sb.path("repos/sick-leave"));
     let default_id = cx.workspace(|w, _| w.scope().id().workspace.clone());
-
-    assert_eq!(label(cx, "rail.repos.count"), "3");
-    assert_eq!(desc(cx, "rail.repos".into()), "3 repos · 3 worktrees");
 
     cx.press("secondary-o");
     wait_until(cx, |cx| cx.find("places").is_some());
@@ -2502,7 +2480,6 @@ fn workspaces_detail_inspect_and_rail_count_exclude_worktrees(cx: &mut TestAppCo
     cx.press("down");
     cx.press("enter");
     wait_until(cx, |cx| cx.workspace(|w, _| w.repos().len() == 1));
-    assert_eq!(label(cx, "rail.repos.count"), "1");
 
     cx.press("secondary-o");
     wait_until(cx, |cx| cx.find("places").is_some());

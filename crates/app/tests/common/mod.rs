@@ -696,6 +696,9 @@ pub fn listed_repos(cx: &mut VisualTestContext) -> Vec<(String, String, ElementI
 /// Opens the menu of the repository at `path` on the page and picks `item`.
 pub fn pick_for_repo(cx: &mut VisualTestContext, path: &str, item: &'static str) {
     repo_menu(cx, path);
+    if ["branches", "prune"].contains(&item) {
+        cx.click("branch");
+    }
     cx.click(item);
     settle(cx);
 }

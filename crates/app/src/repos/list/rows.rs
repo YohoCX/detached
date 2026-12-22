@@ -60,7 +60,7 @@ impl Row {
     }
 }
 
-const READ_ONLY: &str = "read-only";
+const READ_ONLY: &str = "read-only-repos";
 const REMOVED: &str = "removed";
 
 /// The groups of a workspace; `find` keeps the rows with it in the group's name or the path.

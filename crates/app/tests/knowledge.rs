@@ -58,7 +58,7 @@ fn ui_marks_repo_read_only_hides_write_actions_excludes_from_sessions_and_passes
     ] {
         assert!(cx.find(id).is_none(), "{id}");
     }
-    for id in ["fetch", "pull", "read-only", "copy-path"] {
+    for id in ["fetch", "pull", "read-only", "compare", "open-in"] {
         assert!(cx.find(id).is_some(), "{id}");
     }
     cx.press("escape");
