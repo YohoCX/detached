@@ -19,6 +19,9 @@ laid out; built on `feat/quiet-ui`, the base of
 - **Settings are a tree** of General, Agents & chat, Git & accounts, Devices & tools, Workspace &
   projects. Groups fold and stay folded; left and right fold and open the current one. The search also
   finds a page by a setting on it and shows which one.
+- **Enter while the agent works** puts the message in the queue; Mod+Enter gives it to the agent at once.
+- **A mission opens** at the first line not read yet, else at the end.
+- **Notes on lines in Changes** gather and go to the agent as one message.
 
 Rejected: the room as a mission's first screen (it says little before the first prompt); copy buttons
 only on hover (they were not found).
