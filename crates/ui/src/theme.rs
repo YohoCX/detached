@@ -412,13 +412,21 @@ pub fn is_dark(cx: &App) -> bool {
 
 /// The tokens for the appearance the kit's theme last synced to.
 pub fn theme(cx: &App) -> Arc<Theme> {
+    shade(over_ground(cx), cx)
+}
+
+fn over_ground(cx: &App) -> bool {
+    cx.try_global::<Active>().is_some_and(|a| a.over_ground)
+}
+
+fn shade(over_ground: bool, cx: &App) -> Arc<Theme> {
     let dark = is_dark(cx);
     let Some(a) = cx.try_global::<Active>() else {
         return Arc::clone(if dark { &FALLBACK.1 } else { &FALLBACK.0 });
     };
     let (light, night) = a.preview.as_ref().unwrap_or(&a.shades);
     let shade = if dark { night } else { light };
-    Arc::clone(if a.over_ground {
+    Arc::clone(if over_ground {
         &shade.over
     } else {
         &shade.solid
@@ -544,5 +552,5 @@ fn sync_kit(cx: &mut App) {
         syn.punctuation_delimiter = token(t.muted);
         k.highlight_theme = Arc::new(code);
     });
-    kit::share(&t, cx);
+    kit::share(&shade(false, cx), over_ground(cx), cx);
 }
