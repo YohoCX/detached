@@ -69,6 +69,7 @@ impl ui::Host for UiHost {
 pub fn register(cx: &mut App) {
     ui::set_host(UiHost, cx);
     ui::set_key_tips(keymap::Tips, cx);
+    council::register(cx);
     let kept = [
         shell::register(cx),
         keymap::register(cx),
@@ -85,7 +86,6 @@ pub fn register(cx: &mut App) {
         search::register(cx),
         terminal::register(cx),
         events::register(cx),
-        council::register(cx),
         docs::register(cx),
         processes::register(cx),
         plugins::register(cx),

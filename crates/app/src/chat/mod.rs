@@ -17,6 +17,7 @@ pub use api::*;
 use gpui_kit::{App, AppContext, Window};
 use kernel::chat::{self as model, Chats};
 use kernel::doc::Doc;
+use kernel::workspace::Workspace;
 
 use crate::actions::{self, Registration};
 use crate::dock;
@@ -174,17 +175,22 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     .detach();
     cx.on_system_notification_response(notification_response);
     vec![
-        actions::register(
+        // A mission has one chat; a second one only stands among the main checkouts.
+        actions::register_when(
             cx,
             "agent.chat",
-            "New chat",
+            "New Chat in Main Checkouts",
             actions::Group::View,
+            |cx| {
+                Workspace::get(cx).session_id() == detached_core::sessions::MAIN
+                    || dock::chat(cx).is_none()
+            },
             |_, cx| new_session_chat(cx),
         ),
         actions::register(
             cx,
             "agent.chatInRepo",
-            "New chat in a repo…",
+            "New Mission Here…",
             actions::Group::View,
             choose_repo_chat,
         ),

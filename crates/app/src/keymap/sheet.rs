@@ -14,17 +14,10 @@ enum Family {
     Screens,
     Panes,
     Actions,
-    Review,
 }
 
 impl Family {
-    const ALL: [Self; 5] = [
-        Self::Pickers,
-        Self::Screens,
-        Self::Panes,
-        Self::Actions,
-        Self::Review,
-    ];
+    const ALL: [Self; 4] = [Self::Pickers, Self::Screens, Self::Panes, Self::Actions];
 
     fn title(self) -> &'static str {
         match self {
@@ -32,7 +25,6 @@ impl Family {
             Self::Screens => "Screens",
             Self::Panes => "Panes & Tabs",
             Self::Actions => "Actions",
-            Self::Review => "Review",
         }
     }
 
@@ -41,9 +33,8 @@ impl Family {
             "search.everywhere" | "file.goto" | "find.inFiles" | "action.find" | "file.recent"
             | "session.switch" | "workspace.switch" | "tabs.switcher" | "tabs.switcherBack"
             | "vcs.checkout" | "vcs.popup" | "waiting.show" | "editor.gotoLine" | "hints.open"
-            | "keymap.sheet" | "peek.toggle" => Self::Pickers,
+            | "keymap.sheet" => Self::Pickers,
             "session.archive" | "session.chatOnly" => Self::Screens,
-            _ if id.starts_with("review.") => Self::Review,
             _ if id.starts_with("pane.")
                 || id.starts_with("tab.")
                 || id.starts_with("tabs.")

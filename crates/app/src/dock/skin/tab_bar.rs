@@ -474,14 +474,7 @@ fn tab_context_menu(
             move |w, cx| panes::close_panels(all.clone(), w, cx)
         })
         .separator()
-        .item("Split Right", {
-            let select = select.clone();
-            move |w, cx| {
-                select(w, cx);
-                actions::dispatch(w, cx, "pane.splitRight");
-            }
-        })
-        .item("Split Down", {
+        .item("Second tool under this one", {
             let select = select.clone();
             move |w, cx| {
                 select(w, cx);

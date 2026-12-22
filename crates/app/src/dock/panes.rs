@@ -941,7 +941,7 @@ const ACTIONS: [(&str, &str, Run); 16] = [
     ("pane.resizeUp", "Higher Lower Half", |w, cx| {
         adjust_split(Some(-40.), w, cx);
     }),
-    ("pane.resizeDown", "Lower Lower Half", |w, cx| {
+    ("pane.resizeDown", "Shorter Lower Half", |w, cx| {
         adjust_split(Some(40.), w, cx);
     }),
 ];

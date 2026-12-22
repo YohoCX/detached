@@ -5,7 +5,7 @@ use gpui_kit::{App, Entity, Window};
 use kernel::ui_state;
 
 use super::{Shell, ShellView};
-use crate::{dock, keymap, pages, sessions};
+use crate::{dock, keymap, pages};
 
 const MENU_HIDDEN: &str = "menu.hidden";
 
@@ -32,21 +32,8 @@ pub(crate) fn label_key(key: &gpui_kit::Keystroke, w: &mut Window, cx: &mut App)
     }
 }
 
-/// Opens the page `id` in the place of the mission.
-pub(crate) fn show_page(id: &str, window: &mut Window, cx: &mut App) {
-    sessions::provision::dismiss_new(cx);
-    pages::open(id, window, cx);
-    if let Some(shell) = shell(window, cx) {
-        shell.update(cx, |shell, cx| {
-            shell.menu_over = false;
-            window.focus(&shell.focus, cx);
-            cx.notify();
-        });
-    }
-}
-
 pub(crate) fn show_overview(window: &mut Window, cx: &mut App) {
-    show_page(pages::TODAY, window, cx);
+    pages::open(pages::TODAY, window, cx);
 }
 
 pub(crate) fn enter_session(window: &mut Window, cx: &mut App) {

@@ -193,9 +193,7 @@ pub(super) fn disjoint_scopes(a: &str, b: &str) -> bool {
         return true;
     }
     let scope = |id: &str| {
-        if id.starts_with("review.") {
-            "review"
-        } else if id.starts_with("jira.board.") {
+        if id.starts_with("jira.board.") {
             "jira.board"
         } else {
             ""

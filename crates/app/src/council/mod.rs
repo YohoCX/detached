@@ -33,7 +33,7 @@ use ui::screen::{Row, Screen};
 use ui::theme::{GAP, mono, space, text};
 use ui::{self, Signal, theme};
 
-pub fn register(cx: &mut App) -> Vec<Registration> {
+pub fn register(cx: &mut App) {
     panel::register_tool(
         cx,
         ToolSpec {
@@ -42,7 +42,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             title: "Council",
             icon: kit::basis::Icon::Conductor,
             shelf: Shelf::Add(40),
-            action: Some("panel.council"),
+            action: None,
             badge: None,
             view: |_, cx| cx.new(List::new).into(),
             shown: None,
@@ -58,13 +58,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         },
         cx,
     );
-    vec![actions::register(
-        cx,
-        "panel.council",
-        "Council",
-        Group::View,
-        toggle_screen,
-    )]
 }
 
 struct CouncilScreenState {

@@ -2,11 +2,11 @@
 
 **Mod** is Cmd on macOS and Ctrl on Linux and Windows. On Linux, `Super` names the Super key (`Meta` is also accepted in `keymap.json`).
 
-- **Mod+letter does the usual thing:** N new, T terminal, W close, S save, F find, D diff, B branches, J needs-you, E recent files, L line, `,` settings, `.` stop.
-- **The pickers:** Mod+P files, Mod+Shift+P commands, Mod+K sessions and tabs, Mod+O places, Ctrl+Tab recent, Shift Shift everything.
-- **Mod+1…9 open screens:** 1 files, 2 sessions, 3 changes, 4 preview, 5 council, 6 processes, 7 workers, 8 events, 9 log. The same chord closes the screen.
-- **Mod+Shift+Space is the leader.** A letter for every screen and app follows it, and which-key lists them.
-- **Arrows:** Alt+↑/↓ switch sessions; panes and tabs move with the platform's own keys.
+- **Mod+letter does the usual thing:** N new, T terminal, W close, S save, F find, D diff, B branches, J today, E recent files, L line, `,` settings, `.` stop.
+- **The pickers:** Mod+P files, Mod+Shift+P commands, Mod+K missions and tabs, Mod+O workspaces, Ctrl+Tab recent, Shift Shift everything.
+- **Mod+digit opens a part of the window:** 1 files, 2 menu, 3 changes, 5 team, 6 processes, 8 events, 9 log.
+- **Mod+Shift+Space is the leader.** A letter for every page and tool follows it, and which-key lists them.
+- **Arrows:** Alt+↑/↓ switch missions; the parts of the page and tabs move with the platform's own keys.
 - **In a terminal on Linux and Windows, add Shift** (as you do for copy and paste).
 
 Record chords in Settings → Keymap. To edit by action id, open `keymap.json` in the config directory
@@ -26,13 +26,15 @@ Plugin tabs use `plugin.<id>.<tab>`. A tab's commands use `plugin.<id>.<tab>.<ac
 tab is active. Bind either form in `keymap.json` and reload. Installed plugins supply no default
 chords.
 
-Press Cmd+Shift+Space (Ctrl+Shift+Space on Linux and Windows) to see the which-key hint. Follow it with O for
-Overview, R for Review, S for Switch Session or Tab, T for Terminal, F for navigation labels, H for
-Places, J for Needs you, N for New chat, C for Changes, V for Preview, K for Council Findings, I for CI, X for
-Processes & Files, W for Workers, E for Events, B for Branches, M for Merge Requests, G for Pipelines, U for
-Council, D for Docs, A for History, P for Ports, L for Jira, Q for Usage, Space for Find Action, Z to
-maximize the pane, ? for Keyboard Shortcuts, or Right / Down to split. Esc dismisses the hint.
-An override can be a sequence of chords separated by spaces, such as `"panel.review": "Ctrl+G R"`.
+Press Cmd+Shift+Space (Ctrl+Shift+Space on Linux and Windows) to see the which-key hint. Follow it with:
+- Go to: O Today, S Switch Mission, H Workspaces, R Repositories, Y Machines, A History, E Events, Space Find Action.
+- Mission: N New Mission, C Changes, I Checks, K Team, X Processes, B Branches, P Ports, Down for a second
+  tool, Z for the panel over the whole window.
+- Tools: T Terminal, M Merge Requests, G Pipelines, L Issues, D Docs, Q Usage.
+- Window: F navigation labels, ? Keyboard Shortcuts.
+
+Esc dismisses the hint.
+An override can be a sequence of chords separated by spaces, such as `"panel.events": "Ctrl+G E"`.
 Each override replaces all default chords for its action. The leader works everywhere, terminals and
 text fields included; a custom sequence starting with Cmd (Ctrl on Linux) works in text fields and
 in terminals when its first stroke passes the terminal rule, while one starting with a plain key
@@ -53,18 +55,18 @@ scrolling or a focus change dismisses the labels.
 | `file.save` | Save the open file | Cmd+S | 0.7.2 | F |
 | `file.reveal` | Reveal focused file or chat row in Finder / Show in Folder | Cmd+Shift+R | 0.9.0 | F |
 | `nav.back` / `nav.forward` | Back / forward | Cmd+[ / Cmd+] (Alt+Left / Alt+Right on Linux) | M1 | F |
-| `panel.project` | Session files | Cmd+1 | M1 | F |
-| `panel.events` | Events | Cmd+8, Cmd+Shift+Space E | 0.7.1 | F |
-| `panel.repositories` | Repositories app | — | 0.7.1 | V1 |
-| `mission.new` | New mission | Cmd+N | 0.8.0 | M1 |
+| `panel.project` | The files of the mission, in its panel | Cmd+1 | M1 | F |
+| `panel.events` | The Events page | Cmd+8, Cmd+Shift+Space E | 0.7.1 | F |
+| `panel.repositories` | The Repositories page | Cmd+Shift+Space R | 0.7.1 | V1 |
+| `panel.machines` | The Machines page | Cmd+Shift+Space Y | 0.11.0 | F |
+| `mission.new` | New mission | Cmd+N, Cmd+Shift+Space N | 0.8.0 | M1 |
 | `session.new` | New Session… | — | Sessions | F |
 | `session.adopt` | Adopt Worktrees… | — | Sessions | F |
-| `session.addRepo` | Add Repository… | — | Sessions | F |
-| `session.archiveCurrent` | Archive Session… | — | Sessions | F |
-| `session.rename` | Rename Session… | — | Sessions | F |
-| `session.archive` | History | Cmd+Shift+Space A | Sessions | F |
+| `session.addRepo` | Add a repository to the mission | — | Sessions | F |
+| `session.archiveCurrent` | Archive the mission | — | Sessions | F |
+| `session.rename` | Rename the mission in its head | — | Sessions | F |
+| `session.archive` | The History page | Cmd+Shift+Space A | Sessions | F |
 | `panel.log` | Log for the focused repository | Cmd+9 | M2 | F |
-| `panel.council` | Council app | Cmd+Shift+Space U | P1 | P1 |
 | `panel.docs` | Docs app | Cmd+Shift+Space D | H7 | H7 |
 | `panel.processes` | Processes app | — | H9 | H9 |
 | `vcs.update` | Update project (pull) | — | M1 | V1 |
@@ -85,59 +87,48 @@ scrolling or a focus change dismisses the labels.
 | `mr.create` | Create a merge request from the current branch | — | M2 | V5 |
 | `pipeline.run` | Run a pipeline for a branch | — | M2 | V5 |
 | `markdown.preview` | Toggle the preview of an open markdown file | — | M2 | V2 |
-| `panel.terminal` | Open a new host terminal in a host workspace. Open or focus the bottom terminal in a local workspace | Cmd+T, Cmd+Shift+Space T | M2 | V7, RM35 |
-| `panel.terminalLocal` | Open a new local terminal in the current tab strip | Cmd+Shift+T | 0.8.0 | RM35 |
-| `agent.chat` | Open a session chat (in the workspace root or current repo in Main checkouts) | Cmd+Shift+N, Cmd+Shift+Space N | M2 | H11 |
-| `agent.chatInRepo` | Choose a repository checkout for a new chat | — | 0.9.3 | H11 |
+| `panel.terminal` | A terminal in the mission's panel; on its host in a host workspace | Cmd+T, Cmd+Shift+Space T | M2 | V7, RM35 |
+| `panel.terminalLocal` | A terminal on this machine, in the panel | Cmd+Shift+T | 0.8.0 | RM35 |
+| `agent.chat` | Another chat among the main checkouts; a mission has one | — | M2 | H11 |
+| `agent.chatInRepo` | A new mission in a repository one chooses | — | 0.9.3 | H11 |
 | `chat.stop` | Stop the running agent in the active chat | Cmd+. | 0.9.0 | H11 |
 | `tabs.next` / `tabs.prev` | Next / previous tab in the focused pane | Cmd+Shift+] / Cmd+Shift+[ (Ctrl+PgDn / Ctrl+PgUp on Linux) | W4 | F |
-| `panel.sessions` | Show or Hide Sessions | Cmd+2 | Sessions | F |
+| `panel.sessions` | Show or hide the menu | Cmd+2 | Sessions | F |
 | `panel.changes` | Changes screen | Cmd+3, Cmd+Shift+Space C | Sessions | F |
-| `room.preview` | Preview screen | Cmd+4, Cmd+Shift+Space V | Sessions | F |
-| `room.council` | Council Findings screen | Cmd+5, Cmd+Shift+Space K | Sessions | F |
-| `room.ci` | CI screen | Cmd+I, Cmd+Shift+Space I | Sessions | F |
+| `room.preview` | Preview screen | — | Sessions | F |
+| `room.council` | Council Findings screen | — | Sessions | F |
+| `room.ci` | Checks | Cmd+I, Cmd+Shift+Space I | Sessions | F |
 | `room.processes` | Processes & Files screen | Cmd+6, Cmd+Shift+Space X | Sessions | F |
-| `chat.workers` | Workers board in the session room | Cmd+7, Cmd+Shift+Space W | Sessions | F |
+| `chat.workers` | Team | Cmd+5, Cmd+Shift+Space K | Sessions | F |
 | `text.increase` | Increase Text Size | Cmd+= / Cmd+Shift+= / Cmd++ | 0.8.0 | F1 |
 | `text.decrease` | Decrease Text Size | Cmd+- | 0.8.0 | F1 |
 | `text.reset` | Reset Text Size | Cmd+0 | 0.8.0 | F1 |
-| `panel.overview` | Overview | Cmd+Shift+Space O | 0.8.0 | F |
-| `panel.review` | Review | Cmd+Shift+Space R | 0.8.0 | F |
-| `review.merge` | Accept and merge in Review | A | 0.8.0 | F |
-| `review.confirm` | Confirm an acceptance operation in Review | Enter | 0.8.0 | F |
-| `review.next` / `review.prev` | Next / previous session in Review | J / K | 0.8.0 | F |
-| `review.rework` | Rework the Review session via Diff Notes | C | 0.8.0 | F |
-| `review.skip` | Skip to the next session in Review | S | 0.8.0 | F |
-| `panel.rightRail` | Show or Hide Right Rail | Cmd+Alt+B (unbound on Windows) | 0.8.0 | F |
-| `session.chatOnly` | Chat Only | Cmd+Shift+M | 0.8.0 | F |
-| `peek.toggle` | Quick Look / Peek (contextual Space) | — | 0.8.0 | F |
-| `session.switch` | Switch Session or Tab | Cmd+K, Cmd+Shift+Space S | Sessions | F |
+| `panel.rightRail` | Show or hide the panel | Cmd+Alt+B (unbound on Windows) | 0.8.0 | F |
+| `session.chatOnly` | Hide the menu and the panel, and bring them back | Cmd+Shift+M | 0.8.0 | F |
+| `session.switch` | Switch mission or tab | Cmd+K, Cmd+Shift+Space S | Sessions | F |
 | `hints.open` | Show Navigation Labels | F, Cmd+Shift+Space F | 0.8.0 | X4 |
 | `keymap.sheet` | Keyboard shortcuts sheet | Cmd+/, ?, Cmd+Shift+Space ? | 0.9.0 | F |
-| `waiting.show` | Needs you across sessions and connected hosts | Cmd+J, Cmd+Shift+Space J | 0.8.0 | F |
-| `session.next` | Next Session | Alt+Down | Sessions | F |
-| `session.prev` | Previous Session | Alt+Up | Sessions | F |
-| `pane.splitRight` | Split Right | Cmd+\ (unbound on Linux), Cmd+Shift+Space Right | Sessions | F |
-| `pane.splitDown` | Split Down | Cmd+Shift+\ (unbound on Linux), Cmd+Shift+Space Down | Sessions | F |
-| `pane.next` | Focus Next Pane | Alt+Tab / F6 on Linux | Sessions | F |
-| `pane.prev` | Focus Previous Pane | Alt+Shift+Tab / Shift+F6 on Linux | Sessions | F |
-| `pane.maximize` | Maximize or Restore Pane | Cmd+Shift+Enter, Cmd+Shift+Space Z | Sessions | F |
-| `pane.close` | Close Pane | Cmd+Shift+W | Sessions | F |
-| `tab.close` | Close Tab | Cmd+W | Sessions | F |
+| `waiting.show` | The Today page: what waits for one | Cmd+J, Cmd+Shift+Space O | 0.8.0 | F |
+| `session.next` | Next mission | Alt+Down | Sessions | F |
+| `session.prev` | Previous mission | Alt+Up | Sessions | F |
+| `pane.splitDown` | A second tool under the first | Cmd+\ (unbound on Linux), Cmd+Shift+Space Down | Sessions | F |
+| `pane.next` | The next of the chat, the panel and its lower half | Alt+Tab / F6 on Linux | Sessions | F |
+| `pane.prev` | The previous of them | Alt+Shift+Tab / Shift+F6 on Linux | Sessions | F |
+| `pane.maximize` | The panel over the whole window, and back | Cmd+Shift+Enter, Cmd+Shift+Space Z | Sessions | F |
+| `pane.close` | Close the panel's lower half, then the panel | Cmd+Shift+W | Sessions | F |
+| `tab.close` | Close the tab in focus, never the window | Cmd+W | Sessions | F |
 | `tabs.switcher` | Switch Tab | Ctrl+Tab | Sessions | F |
 | `tabs.switcherBack` | Switch Tab Backward | Ctrl+Shift+Tab | Sessions | F |
-| `pane.focusLeft` | Focus Pane Left | Cmd+Alt+Left / Ctrl+Shift+Left on Linux | Sessions | F |
-| `pane.resizeLeft` | Resize Pane Left | Ctrl+Cmd+Left / Alt+Shift+Left on Linux | Sessions | F |
+| `pane.focusLeft` | Focus the chat | Cmd+Alt+Left / Ctrl+Shift+Left on Linux | Sessions | F |
+| `pane.resizeLeft` | Wider panel | Ctrl+Cmd+Left / Alt+Shift+Left on Linux | Sessions | F |
 | `tab.moveLeft` | Move Tab Left | Cmd+Alt+Shift+Left / Ctrl+Shift+PgUp on Linux | Sessions | F |
-| `pane.focusRight` | Focus Pane Right | Cmd+Alt+Right / Ctrl+Shift+Right on Linux | Sessions | F |
-| `pane.resizeRight` | Resize Pane Right | Ctrl+Cmd+Right / Alt+Shift+Right on Linux | Sessions | F |
+| `pane.focusRight` | Focus the panel | Cmd+Alt+Right / Ctrl+Shift+Right on Linux | Sessions | F |
+| `pane.resizeRight` | Narrower panel | Ctrl+Cmd+Right / Alt+Shift+Right on Linux | Sessions | F |
 | `tab.moveRight` | Move Tab Right | Cmd+Alt+Shift+Right / Ctrl+Shift+PgDn on Linux | Sessions | F |
-| `pane.focusUp` | Focus Pane Up | Cmd+Alt+Up / Ctrl+Shift+Up on Linux | Sessions | F |
-| `pane.resizeUp` | Resize Pane Up | Ctrl+Cmd+Up / Alt+Shift+Up on Linux | Sessions | F |
-| `tab.moveUp` | Move Tab Up | Cmd+Alt+Shift+Up (unbound on Linux) | Sessions | F |
-| `pane.focusDown` | Focus Pane Down | Cmd+Alt+Down / Ctrl+Shift+Down on Linux | Sessions | F |
-| `pane.resizeDown` | Resize Pane Down | Ctrl+Cmd+Down / Alt+Shift+Down on Linux | Sessions | F |
-| `tab.moveDown` | Move Tab Down | Cmd+Alt+Shift+Down (unbound on Linux) | Sessions | F |
+| `pane.focusUp` | Focus the panel's upper half | Cmd+Alt+Up / Ctrl+Shift+Up on Linux | Sessions | F |
+| `pane.resizeUp` | Higher lower half | Ctrl+Cmd+Up / Alt+Shift+Up on Linux | Sessions | F |
+| `pane.focusDown` | Focus the panel's lower half | Cmd+Alt+Down / Ctrl+Shift+Down on Linux | Sessions | F |
+| `pane.resizeDown` | Shorter lower half | Ctrl+Cmd+Down / Alt+Shift+Down on Linux | Sessions | F |
 | `workspace.switch` | Places (machine, workspace, session) | Cmd+O, Cmd+Shift+Space H | 0.8.0 | RM31 |
 | `remote.connect` | Connect to a host… | — | 0.8.0 | RM31 |
 | `ports.open` | Ports screen | Cmd+Shift+Space P | 0.9.0 | RM31 |
@@ -148,8 +139,8 @@ scrolling or a focus change dismisses the labels.
 | `jira.board.left` / `jira.board.right` | Previous / next column on Jira board | Left / Right | 0.9.4 | Jira |
 | `jira.board.open` | Open selected Jira card detail pane | Enter | 0.9.4 | Jira |
 | `jira.board.moveLeft` / `jira.board.moveRight` | Move selected Jira card left / right one column | Shift+Left / Shift+Right | 0.9.4 | Jira |
-| `settings.project` | Project Settings… | — | 0.9.4 | Settings |
-| `panel.usage` | Usage | Cmd+Shift+Space Q | 0.9.4 | Usage |
+| `settings.project` | Settings of the repository | — | 0.9.4 | Settings |
+| `panel.usage` | Usage report | Cmd+Shift+Space Q | 0.9.4 | Usage |
 | `extDoc.attach` | Attach external document to chat | — | 0.9.4 | plugins |
 | `terminal.selectAll` | Select all in the focused terminal | — | 0.10.0 | V7 |
 | `terminal.fontIncrease` | Increase font size in the focused terminal | — | 0.10.0 | V7 |
@@ -163,7 +154,7 @@ scrolling or a focus change dismisses the labels.
 Chords are bound in the window's context, so a focused text field or editor keeps its own binding of
 a chord: Cmd+[ and Cmd+] (outdent, indent) in an editable multi-line field, and on macOS Cmd+Shift+F
 (replace) in an editor. The viewer's read-only editor is the exception: there the app's chords win,
-while Cmd+F (its search) and Cmd+C stay its own. The `review.*` single keys work only in Review, the `jira.board.*` keys work only on the Jira board, and
+while Cmd+F (its search) and Cmd+C stay its own. The `jira.board.*` keys work only on the Jira board, and
 N / P for `diff.next` / `diff.prev` work only in a diff, outside text fields.
 
 On macOS, a focused terminal passes every app-bound Cmd chord (except Cmd+C and Cmd+V; unbound Cmd+A
@@ -182,9 +173,9 @@ session level.
 
 ## Popup screens
 
-Popup screens (such as Events on Mod+8 and Keyboard Shortcuts on Mod+/) and pickers share one fixed
+Popup screens (such as Keyboard Shortcuts on Mod+/) and pickers share one fixed
 key contract. These keys are not rebindable. Esc always closes the whole overlay layer; leaving a
-screen's filter is Backspace, not Esc. Single-key `review.*` bindings keep working only in Review.
+screen's filter is Backspace, not Esc. 
 
 | Key | Screen, list mode | Picker, or a screen while filtering |
 | --- | --- | --- |

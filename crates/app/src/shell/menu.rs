@@ -227,8 +227,7 @@ fn place(page: PageSpec, open: &pages::Page, cx: &App) -> AnyElement {
     };
     let id = page.id.clone();
     pressed(page.title.to_string(), row, move |w, cx| {
-        sessions::provision::dismiss_new(cx);
-        pages::open(&id, w, cx);
+        pages::open(&id, w, cx)
     })
     .into_any_element()
 }
