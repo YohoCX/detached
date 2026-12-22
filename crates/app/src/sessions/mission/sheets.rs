@@ -20,6 +20,7 @@ use super::super::tell::tell;
 use super::Mission;
 use super::acts::accept;
 use super::facts::{RepoFacts, set};
+use super::next::plural;
 use crate::forge;
 
 const COMMIT: &str =
@@ -43,10 +44,6 @@ pub(super) enum Open {
 fn uncommitted(repo: &RepoFacts, cx: &App) -> usize {
     let status = kernel::repo::Repo::get(cx, &repo.path).and_then(kernel::repo::Repo::status);
     status.map_or(0, |s| s.changes.len())
-}
-
-fn files(n: usize) -> String {
-    format!("{n} file{}", if n == 1 { "" } else { "s" })
 }
 
 impl Mission {
@@ -170,7 +167,7 @@ impl Mission {
                 }));
             let not = match dirty {
                 0 => unready(row),
-                n => Some(format!("{} not committed", files(n))),
+                n => Some(format!("{} not committed", plural(n, "file"))),
             };
             rows.push(line(tick, way(row), not));
         }

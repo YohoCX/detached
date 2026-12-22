@@ -22,6 +22,11 @@ use kernel::workspace::Workspace;
 
 use crate::pages::{self, Work};
 
+/// Moves the branch of `repo` forward to what its server has, and says how it went.
+pub(crate) fn pull(repo: String, cx: &mut App) {
+    super::sync::sync_one(super::sync::Kind::Pull, repo, cx);
+}
+
 /// Today, with `repo` picked for the new mission.
 pub(super) fn start_mission(repo: String, window: &mut Window, cx: &mut App) {
     let work = Work {

@@ -2,10 +2,11 @@
 
 pub(super) mod acts;
 mod card;
+mod checkouts;
 pub(super) mod facts;
 pub(super) mod files;
 mod group;
-mod next;
+pub(super) mod next;
 mod sheets;
 mod tasks;
 mod trouble;
@@ -150,7 +151,12 @@ impl Render for Mission {
         let next = self.facts.read(cx).next(cx);
         let card = next.map(|next| self.card(&next, cx).into_any_element());
         let trouble = trouble::banners(cx);
-        let changed = files::changed(self.facts.read(cx), cx);
+        let plain = Workspace::get(cx).session_id() == MAIN;
+        let checkouts = plain.then(|| checkouts::group(cx)).flatten();
+        let changed = match plain {
+            true => checkouts.into_iter().collect(),
+            false => files::changed(self.facts.read(cx), cx),
+        };
         let checks = checks::group(&self.facts, cx);
         let elsewhere = self.elsewhere(cx);
         let tasks = self.tasks.group(cx);
@@ -164,10 +170,10 @@ impl Render for Mission {
             && services.is_none();
         let nothing = (bare && card.is_none() && trouble.is_empty()).then(|| {
             let add = cx.listener(|this, _, window, cx| this.tasks.add(window, cx));
-            let empty = empty("What the agent changes, checks and runs shows here.");
-            match set(cx) {
-                Some(_) => empty.button(button("mission.task", "Add a task").on_click(add)),
-                None => empty,
+            let task = button("mission.task", "Add a task").on_click(add);
+            match plain {
+                true => empty("No repositories here yet."),
+                false => empty("What the agent changes, checks and runs shows here.").button(task),
             }
         });
         let groups = column()

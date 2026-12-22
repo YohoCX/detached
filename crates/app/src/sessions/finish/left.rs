@@ -12,6 +12,7 @@ use kernel::workspace::Workspace;
 use kernel::{forge as kforge, workset::acceptance};
 use kit::basis::Icon;
 
+use super::super::mission::next::plural;
 use super::{Sheet, plan};
 use crate::forge;
 
@@ -124,10 +125,6 @@ impl Stock {
         paths.dedup();
         paths.len()
     }
-}
-
-fn plural(n: usize, one: &str) -> String {
-    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
 
 fn not_pushed(status: &RepoStatus, row: Option<&Row>) -> Option<String> {

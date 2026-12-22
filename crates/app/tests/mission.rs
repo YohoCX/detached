@@ -375,7 +375,7 @@ fn changes_keep_what_was_seen_and_send_notes_to_the_agent(cx: &mut TestAppContex
     wait_until(app, |app| shown(app, "Send 1 note"));
 
     app.update(|w, cx| w.hover(file("0.0"), cx));
-    app.click("seen");
+    app.update(|w, cx| w.within(file("0.0")).click("seen", cx));
     app.click("changes.edit");
     wait_until(app, |app| {
         app.workspace(|w, _| matches!(w.shown(), Some(Doc::File(at)) if at.path == "src/retry.rs"))
@@ -438,4 +438,44 @@ fn finishing_says_what_is_left_and_keeps_it(cx: &mut TestAppContext) {
     assert!(record.completed.is_some());
     settle(app);
     assert!(topic.trees[0].join("notes.md").exists());
+}
+
+#[gpui_kit::test]
+fn the_main_checkouts_say_what_comes_next_in_each_repository(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        let fork = |name: &str| {
+            let at = repo(sb, name);
+            sb.git(&at, &["branch", "-M", "main"]);
+            let bare = sb.path(&format!("{name}.git"));
+            let ends = [at.to_str().unwrap(), bare.to_str().unwrap()];
+            sb.git(&sb.root(), &["clone", "-q", "--bare", ends[0], ends[1]]);
+            sb.git(&at, &["remote", "add", "origin", ends[1]]);
+            sb.git(&at, &["push", "-qu", "origin", "main"]);
+            at
+        };
+        let api = fork("api");
+        fs::write(api.join("new.txt"), "one\n").unwrap();
+        fs::write(fork("docs").join("page.txt"), "one\n").unwrap();
+        let web = fork("web");
+        sb.git(&web, &["commit", "-q", "--allow-empty", "-m", "later"]);
+        sb.git(&web, &["push", "-q", "origin", "main"]);
+        sb.git(&web, &["reset", "-q", "--hard", "HEAD~1"]);
+    });
+    open(app, sessions::MAIN, "mission");
+    let next = |at: usize| ("mission.checkout.next", at);
+    wait_until(app, |app| label(app, next(2)).as_deref() == Some("Pull"));
+    assert_eq!(label(app, next(0)).as_deref(), Some("Commit"));
+    assert!(shown(app, "main, 1 file not committed"));
+    app.click(next(2));
+    wait_until(app, |app| app.find(next(2)).is_none());
+    let web = app.sb.path("repos/web");
+    let log = app.sb.git(&web, &["log", "-1", "--format=%s"]);
+    assert_eq!(log, "later");
+
+    app.click(("mission.checkout", 1usize));
+    let file = |at: usize| SharedString::from(format!("changes.file.{at}.0"));
+    wait_until(app, |app| app.find(file(1)).is_some());
+    assert!(app.find(file(0)).is_none(), "one repository's changes");
+    app.click("changes.all");
+    wait_until(app, |app| app.find(file(0)).is_some());
 }
