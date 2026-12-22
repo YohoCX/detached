@@ -1118,11 +1118,11 @@ fn picker_state(cx: &mut VisualTestContext) -> String {
         cx.find("branches.picker").is_some(),
         cx.find("branches.repo")
             .and_then(|e| e.label().map(str::to_owned)),
-        labels(cx, "branches.picker.section"),
+        labels(cx, "branches.picker.group"),
         labels(cx, "branches.picker.row"),
         picked(cx),
         current_branch(cx),
-        cx.find("branches.name").map(|e| e.focused()),
+        text_in(cx, "branches.name").map(|e| e.focused()),
         menu_items(cx),
     )
 }
@@ -1131,15 +1131,9 @@ fn picker_state(cx: &mut VisualTestContext) -> String {
 fn search(cx: &mut VisualTestContext, query: &str, branch: &str) {
     wait_until_or(
         cx,
-        |cx| cx.find("branches.picker.filter").is_some(),
+        |cx| text_in(cx, "chooser.find").and_then(|f| f.focused()) == Some(true),
         picker_state,
     );
-    if cx
-        .find("branches.picker.filter")
-        .is_some_and(|f| f.focused() != Some(true))
-    {
-        cx.press("/");
-    }
     cx.input(query);
     wait_until_or(cx, |cx| picked(cx).as_deref() == Some(branch), picker_state);
 }
@@ -1196,7 +1190,7 @@ fn deleting_an_unmerged_branch_lists_its_commits_and_asks_first(cx: &mut TestApp
     search(cx, "spike", "spike");
     cx.press("enter");
     wait_until(cx, |cx| {
-        label(cx, "overlay.panel") == "spike is not fully merged"
+        label(cx, "branches.notMerged") == "spike is not fully merged"
     });
     let commits = labels(cx, "branches.commit");
     assert!(
@@ -1204,9 +1198,10 @@ fn deleting_an_unmerged_branch_lists_its_commits_and_asks_first(cx: &mut TestApp
         "{commits:?}"
     );
     assert!(has_branch(cx, "app", "spike"));
-    assert_eq!(cx.find("branches.cancel").unwrap().focused(), Some(true));
-    assert_ne!(cx.find("branches.force").unwrap().focused(), Some(true));
+    // Enter deletes nothing by itself.
     cx.press("enter");
+    assert!(has_branch(cx, "app", "spike"));
+    cx.click("branches.cancel");
     assert!(cx.find("branches.picker").is_some());
     assert!(has_branch(cx, "app", "spike"));
     cx.press("escape");
@@ -1217,15 +1212,14 @@ fn deleting_an_unmerged_branch_lists_its_commits_and_asks_first(cx: &mut TestApp
     search(cx, "spike", "spike");
     cx.press("enter");
     wait_until(cx, |cx| {
-        label(cx, "overlay.panel") == "spike is not fully merged"
+        label(cx, "branches.notMerged") == "spike is not fully merged"
     });
-    assert_eq!(cx.find("branches.cancel").unwrap().focused(), Some(true));
-    cx.press("enter");
-    assert!(cx.find("branches.picker").is_some());
+    cx.click("branches.cancel");
     assert!(has_branch(cx, "app", "spike"));
+    search(cx, "spike", "spike");
     cx.press("enter");
     wait_until(cx, |cx| {
-        label(cx, "overlay.panel") == "spike is not fully merged"
+        label(cx, "branches.notMerged") == "spike is not fully merged"
     });
     cx.click("branches.force");
     says(cx, "Deleted branch spike", false);
@@ -1239,14 +1233,14 @@ fn a_new_branch_named_dash_d_is_refused_and_its_start_branch_survives(cx: &mut T
     switch_branch(cx);
     search(cx, "other", "other");
     cx.press("right");
-    let items = labels(cx, "branches.actions.row");
+    let items = labels(cx, "branches.picker.row");
     let i = items.iter().position(|l| l == "New branch from here…");
     cx.click((
-        "branches.actions.row",
+        "branches.picker.row",
         i.unwrap_or_else(|| panic!("{items:?}")),
     ));
     assert_eq!(
-        cx.find("branches.name").unwrap().placeholder(),
+        text_in(cx, "branches.name").unwrap().placeholder(),
         Some("Branch name")
     );
     cx.input("-D");
@@ -1283,35 +1277,32 @@ fn the_current_branch_opens_its_menu_whose_keys_clamp_run_and_go_back(cx: &mut T
     select(cx, "lib");
     switch_branch(cx);
     wait_until(cx, |cx| picked(cx).is_some());
-    cx.press("/");
     cx.input("zzz");
-    assert!(picked(cx).is_none());
+    assert_eq!(labels(cx, "branches.picker.row"), ["New branch “zzz”…"]);
     for _ in 0..3 {
         cx.press("backspace");
     }
     search(cx, "feature", "feature");
     cx.press("enter");
-    assert_eq!(label(cx, "branches.actions"), "feature");
+    assert_eq!(label(cx, "branches.picker"), "feature");
     let items = ["New branch from here…", "Set Tracking Branch…"];
-    assert_eq!(labels(cx, "branches.actions.row"), items);
+    assert_eq!(labels(cx, "branches.picker.row"), items);
     cx.press("left");
     assert_eq!(
-        cx.find("branches.picker.filter").unwrap().value(),
+        text_in(cx, "chooser.find").unwrap().value(),
         Some("feature")
     );
     cx.press("right");
-    for _ in 0..3 {
-        cx.press("down");
-    }
-    let selected = listed(cx, "branches.actions.row")
+    cx.press("down");
+    let selected = listed(cx, "branches.picker.row")
         .into_iter()
         .position(|i| i.1);
     assert_eq!(selected, Some(1));
 
     cx.press("enter");
-    assert_eq!(label(cx, "branches.track"), "Tracking branch for feature");
+    assert_eq!(label(cx, "branches.picker"), "Tracking branch for feature");
     cx.input("main");
-    assert_eq!(labels(cx, "branches.track.row"), ["origin/main"]);
+    assert_eq!(labels(cx, "branches.picker.row"), ["origin/main"]);
     cx.press("enter");
     let tracks = |cx: &mut VisualTestContext| {
         let row = cx.find(("branches.picker.row", 0usize));
@@ -1321,10 +1312,10 @@ fn the_current_branch_opens_its_menu_whose_keys_clamp_run_and_go_back(cx: &mut T
     assert_eq!(upstream(cx, "lib", "feature"), "origin/main");
     assert_eq!(picked(cx).as_deref(), Some("feature"));
     cx.press("right");
-    let items = labels(cx, "branches.actions.row");
+    let items = labels(cx, "branches.picker.row");
     let unset = items.iter().position(|l| l == "Unset Tracking Branch");
     cx.click((
-        "branches.actions.row",
+        "branches.picker.row",
         unset.unwrap_or_else(|| panic!("{items:?}")),
     ));
     wait_until(cx, |cx| picked(cx).is_some() && tracks(cx).is_none());
@@ -1340,8 +1331,8 @@ fn new_branch_opens_the_form_and_an_unticked_checkout_leaves_head(cx: &mut TestA
     select(cx, "lib");
     assert!(cx.update(|w, cx| actions::run(w, cx, "vcs.newBranch")));
     settle(cx);
-    assert_eq!(label(cx, "overlay.panel"), "New branch from feature");
-    assert_eq!(cx.find("branches.name").unwrap().focused(), Some(true));
+    assert_eq!(label(cx, "branches.new"), "New branch from feature");
+    assert_eq!(text_in(cx, "branches.name").unwrap().focused(), Some(true));
     assert_eq!(cx.find("branches.checkout").unwrap().checked(), Some(true));
     cx.click("branches.checkout");
     assert_eq!(cx.find("branches.checkout").unwrap().checked(), Some(false));
@@ -1381,18 +1372,19 @@ fn recent_lists_the_branch_left_and_a_remote_branch_checks_out_tracking_it(
     switch_branch(cx);
     wait_until_or(cx, |cx| picked(cx).is_some(), picker_state);
     assert_eq!(
-        labels(cx, "branches.picker.section"),
-        ["Recent", "Local", "Remote"]
+        labels(cx, "branches.picker.group"),
+        ["Recent", "Local", "Remote", "More"]
     );
-    assert_eq!(labels(cx, "branches.picker.row"), ["feature"]);
-    cx.press("tab");
-    assert_eq!(labels(cx, "branches.picker.row"), ["feature", "main"]);
-    cx.press("tab");
-    assert_eq!(
-        labels(cx, "branches.picker.row"),
-        ["origin/main", "origin/topic"]
-    );
-    cx.press("p");
+    let rows = labels(cx, "branches.picker.row");
+    let named = ["feature", "feature", "main", "origin/main", "origin/topic"];
+    assert_eq!(rows[..5], named);
+    assert_eq!(rows[5..], ["New branch…", "Prune Remote Branches"]);
+    for first in ["feature", "origin/main", "New branch…"] {
+        cx.press("tab");
+        assert_eq!(picked(cx).as_deref(), Some(first));
+    }
+    cx.press("down");
+    cx.press("enter");
     assert!(cx.find("branches.picker").is_none());
     says(cx, "lib: pruned stale remote branches", false);
 
@@ -1423,17 +1415,19 @@ fn deleting_a_remote_branch_asks_first_then_runs_as_an_op(cx: &mut TestAppContex
     search(cx, "topic", "origin/topic");
     cx.press("right");
     let items = ["Checkout", "New branch from here…", "Delete on Remote…"];
-    assert_eq!(labels(cx, "branches.actions.row"), items);
-    cx.click(("branches.actions.row", 2usize));
-    assert_eq!(label(cx, "overlay.panel"), "Delete topic on origin?");
-    assert_eq!(cx.find("branches.cancel").unwrap().focused(), Some(true));
-    assert_ne!(cx.find("branches.confirm").unwrap().focused(), Some(true));
+    assert_eq!(labels(cx, "branches.picker.row"), items);
+    cx.click(("branches.picker.row", 2usize));
+    assert_eq!(
+        label(cx, "branches.deleteRemote"),
+        "Delete topic on origin?"
+    );
     cx.press("enter");
-    assert_eq!(label(cx, "branches.actions"), "origin/topic");
-    cx.click(("branches.actions.row", 2usize));
-    cx.press("tab");
-    assert_eq!(cx.find("branches.confirm").unwrap().focused(), Some(true));
-    cx.press("enter");
+    cx.click("branches.cancel");
+    assert_eq!(label(cx, "branches.picker"), "Branches");
+    search(cx, "topic", "origin/topic");
+    cx.press("right");
+    cx.click(("branches.picker.row", 2usize));
+    cx.click("branches.confirm");
     assert!(cx.find("branches.picker").is_none());
     says(cx, "Deleted origin/topic on the remote", false);
     let origin = cx.sb.root().join("origin.git");
@@ -1964,24 +1958,20 @@ fn branches_and_workspaces_popups_stay_bounded_with_long_names_and_many_entries(
     wait_until(cx, |cx| cx.find("branches.picker").is_some());
     search(cx, "very-long", long_branch);
     cx.press("right");
-    wait_until(cx, |cx| cx.find("branches.summary").is_some());
-    let panel = cx.find("overlay.panel").unwrap().bounds();
-    let summary = cx.find("branches.summary").unwrap().bounds();
+    let commit = ("branches.picker.group", 0usize);
+    wait_until(cx, |cx| label(cx, commit).contains("Implement a very long"));
+    let panel = cx.find("branches.picker").unwrap().bounds();
+    let summary = cx.find(commit).unwrap().bounds();
     assert!(summary.size.width > px(40.));
     assert!(summary.right() <= panel.right() + px(1.));
 
-    let items = labels(cx, "branches.actions.row");
+    let items = labels(cx, "branches.picker.row");
     let del = items.iter().position(|l| l == "Delete").unwrap();
-    cx.click(("branches.actions.row", del));
+    cx.click(("branches.picker.row", del));
     wait_until(cx, |cx| cx.find(("branches.commit", 0usize)).is_some());
-    let panel = cx.find("overlay.panel").unwrap().bounds();
+    let panel = cx.find("branches.notMerged").unwrap().bounds();
     let commit = cx.find(("branches.commit", 0usize)).unwrap().bounds();
-    let subject = cx.find(("branches.subject", 0usize)).unwrap().bounds();
-    let author = cx.find(("branches.author", 0usize)).unwrap().bounds();
     assert!(commit.right() <= panel.right() + px(1.));
-    assert!(subject.size.width > px(40.));
-    assert!(author.size.width <= ui::theme::repos::author_max() + px(1.));
-    assert!(author.right() <= commit.right() + px(1.));
     cx.press("escape");
     wait_until(cx, |cx| cx.find("branches.picker").is_none());
 
@@ -2037,14 +2027,10 @@ fn branches_picker_open_for_top_bar_prefix_and_sidebar_menu_keep_current_repo(
     );
     assert_eq!(cx.find("branches.repo").unwrap().label(), Some("api"));
     cx.click("branches.repo");
-    wait_until_or(
-        cx,
-        |cx| cx.find(("menu.item", 0usize)).is_some(),
-        picker_state,
-    );
+    wait_until_or(cx, |cx| cx.find(("repo", 1usize)).is_some(), picker_state);
     cx.press("escape");
     settle(cx);
-    assert!(cx.find(("menu.item", 0usize)).is_none());
+    assert!(cx.find(("repo", 1usize)).is_none());
     assert!(cx.find("branches.picker").is_some());
     cx.press("escape");
     settle(cx);
@@ -2058,11 +2044,7 @@ fn branches_picker_open_for_top_bar_prefix_and_sidebar_menu_keep_current_repo(
         picker_state,
     );
     cx.click("branches.repo");
-    wait_until_or(
-        cx,
-        |cx| cx.find(("menu.item", 0usize)).is_some(),
-        picker_state,
-    );
+    wait_until_or(cx, |cx| cx.find(("repo", 1usize)).is_some(), picker_state);
     cx.press("down");
     cx.press("down");
     cx.press("enter");
@@ -2175,7 +2157,7 @@ fn host_folders_and_branches_not_merged_pin_actions_at_720x480_with_large_text(
     search(cx, "many-commits", "many-commits");
     cx.press("enter");
     wait_until(cx, |cx| {
-        label(cx, "overlay.panel") == "many-commits is not fully merged"
+        label(cx, "branches.notMerged") == "many-commits is not fully merged"
     });
     assert_reachable(cx, "branches.cancel");
     assert_reachable(cx, "branches.force");
@@ -2223,8 +2205,14 @@ fn branches_picker_opens_on_mod_b_and_leader_b_with_sections_keys_and_mod_digits
     // Mod+B opens and toggles closed; Leader B opens again.
     cx.press("secondary-b");
     wait_until_or(cx, |cx| picked(cx).is_some(), picker_state);
-    assert_eq!(labels(cx, "branches.picker.section"), ["Local", "Remote"]);
-    assert_eq!(labels(cx, "branches.picker.row"), ["alpha", "beta", "main"]);
+    assert_eq!(
+        labels(cx, "branches.picker.group"),
+        ["Local", "Remote", "More"]
+    );
+    assert_eq!(
+        labels(cx, "branches.picker.row")[..3],
+        ["alpha", "beta", "main"]
+    );
     cx.press("secondary-b");
     assert!(cx.find("branches.picker").is_none());
 
@@ -2232,30 +2220,28 @@ fn branches_picker_opens_on_mod_b_and_leader_b_with_sections_keys_and_mod_digits
     cx.press("b");
     wait_until_or(cx, |cx| picked(cx).is_some(), picker_state);
 
-    // j/k and Ctrl+N/P move selection; → drills into actions and ← returns.
+    // The arrows and Ctrl+N/P move selection; → drills into actions and ← returns.
     assert_eq!(picked(cx).as_deref(), Some("alpha"));
-    cx.press("j");
+    cx.press("down");
     assert_eq!(picked(cx).as_deref(), Some("beta"));
     cx.press("ctrl-p");
     assert_eq!(picked(cx).as_deref(), Some("alpha"));
     cx.press("ctrl-n");
     assert_eq!(picked(cx).as_deref(), Some("beta"));
     cx.press("right");
-    assert_eq!(label(cx, "branches.actions"), "beta");
+    assert_eq!(label(cx, "branches.picker"), "beta");
     cx.press("left");
-    assert!(cx.find("branches.picker").is_some());
+    assert_eq!(label(cx, "branches.picker"), "Branches");
 
-    // `n` creates a new branch; `d` deletes the selected branch; Mod+3 picks row 3.
-    cx.press("n");
+    // A name nothing has makes a new branch.
+    search(cx, "gamma", "New branch “gamma”…");
+    cx.press("enter");
     wait_until_or(
         cx,
-        |cx| {
-            cx.find("branches.name")
-                .is_some_and(|e| e.focused() == Some(true))
-        },
+        |cx| text_in(cx, "branches.name").is_some_and(|e| e.focused() == Some(true)),
         picker_state,
     );
-    cx.input("gamma");
+    assert_eq!(text_in(cx, "branches.name").unwrap().value(), Some("gamma"));
     cx.press("enter");
     wait_until_or(
         cx,
@@ -2267,17 +2253,20 @@ fn branches_picker_opens_on_mod_b_and_leader_b_with_sections_keys_and_mod_digits
     wait_until_or(cx, |cx| picked(cx).is_some(), picker_state);
     // Recent has `main`; Tab switches to Local: ["alpha", "beta", "gamma", "main"].
     assert_eq!(
-        labels(cx, "branches.picker.section"),
-        ["Recent", "Local", "Remote"]
+        labels(cx, "branches.picker.group"),
+        ["Recent", "Local", "Remote", "More"]
     );
     assert_eq!(picked(cx).as_deref(), Some("main"));
     cx.press("tab");
     assert_eq!(picked(cx).as_deref(), Some("alpha"));
-    cx.press("d");
+    cx.press("right");
+    let acts = labels(cx, "branches.picker.row");
+    let delete = acts.iter().position(|l| l == "Delete").unwrap();
+    cx.press(&format!("secondary-{}", delete + 1));
     says(cx, "Deleted branch alpha", false);
     wait_until_or(
         cx,
-        |cx| labels(cx, "branches.picker.row") == ["beta", "gamma", "main"],
+        |cx| labels(cx, "branches.picker.row")[..4] == ["main", "beta", "gamma", "main"],
         picker_state,
     );
     assert!(
@@ -2468,7 +2457,10 @@ fn branches_picker_hides_empty_recent_and_moves_current_to_signal_tooltip(cx: &m
 
     cx.press("secondary-b");
     wait_until_or(cx, |cx| picked(cx).is_some(), picker_state);
-    assert_eq!(labels(cx, "branches.picker.section"), ["Local", "Remote"]);
+    assert_eq!(
+        labels(cx, "branches.picker.group"),
+        ["Local", "Remote", "More"]
+    );
     let rows = labels(cx, "branches.picker.row");
     let main_ix = rows.iter().position(|r| r == "main").unwrap();
     let main_row = ElementId::from(("branches.picker.row", main_ix));
@@ -2482,7 +2474,7 @@ fn branches_picker_hides_empty_recent_and_moves_current_to_signal_tooltip(cx: &m
             "current branch row must not repeat 'current' text beside ready dot"
         );
         w.within(main_row.clone())
-            .find("signal")
+            .find("Current branch")
             .label()
             .map(String::from)
     });
@@ -2508,9 +2500,9 @@ fn branches_picker_hides_empty_recent_and_moves_current_to_signal_tooltip(cx: &m
     });
 
     cx.click(main_row);
-    assert_eq!(label(cx, "branches.actions"), "main");
+    assert_eq!(label(cx, "branches.picker"), "main");
     assert_eq!(
-        labels(cx, "branches.actions.row")
+        labels(cx, "branches.picker.row")
             .first()
             .map(String::as_str),
         Some("New branch from here…")

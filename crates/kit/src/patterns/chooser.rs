@@ -55,7 +55,7 @@ pub fn walk(count: usize, at: usize, back: bool, can: impl Fn(usize) -> bool) ->
 
 type Act = Rc<dyn Fn(&mut Window, &mut App)>;
 type Inside = Rc<dyn Fn(&mut App) -> Level>;
-type Drawn = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+type Drawn = Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>;
 type OnMenu = Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
 
 #[derive(Clone)]
@@ -77,6 +77,7 @@ pub struct Line {
     tip: Option<SharedString>,
     off: Option<SharedString>,
     here: bool,
+    stays: bool,
     act: Option<Act>,
     inside: Option<Inside>,
     menu: Option<OnMenu>,
@@ -94,6 +95,7 @@ pub fn line(label: impl Into<SharedString>) -> Line {
         tip: None,
         off: None,
         here: false,
+        stays: false,
         act: None,
         inside: None,
         menu: None,
@@ -133,8 +135,11 @@ impl Line {
         self
     }
 
-    /// After its words, with keys of its own.
-    pub fn end(mut self, end: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> Self {
+    /// After its words; it gets the row's place among the rows, for an id.
+    pub fn end(
+        mut self,
+        end: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
         self.end = Some(Rc::new(end));
         self
     }
@@ -158,6 +163,12 @@ impl Line {
     /// Enter and a click.
     pub fn on_pick(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.act = Some(Rc::new(f));
+        self
+    }
+
+    /// Its act leaves the list open, at its first level.
+    pub fn stays(mut self) -> Self {
+        self.stays = true;
         self
     }
 
@@ -325,7 +336,10 @@ impl Chooser {
         let Some(line) = line else { return };
         match (line.act, line.inside) {
             (Some(act), _) => {
-                (self.close.clone())(window, cx);
+                match line.stays {
+                    true => while self.back(window, cx) {},
+                    false => (self.close.clone())(window, cx),
+                }
                 // What it opens may be this chooser again.
                 window.defer(cx, move |window, cx| act(window, cx));
             }
@@ -405,7 +419,7 @@ impl Chooser {
             return found_group(id("group"), line.label.clone(), aside).into_any_element();
         }
         let menu = line.menu.clone();
-        let end = line.end.as_ref().map(|end| end(window, cx));
+        let end = line.end.as_ref().map(|end| end(rank, window, cx));
         found(id("row"), line.label.clone(), &line.typed)
             .lit(lit)
             .off(line.off.clone())

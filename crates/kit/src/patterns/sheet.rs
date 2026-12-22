@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gpui_kit::base::{Dialog, TestSupportExt};
 use gpui_kit::{
     AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Pixels, RenderOnce, SharedString, Styled, Window, div,
+    Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
 };
 
 use crate::basis::Icon;
@@ -94,6 +94,8 @@ impl RenderOnce for Sheet {
                 div()
                     .id(self.id)
                     .test_support()
+                    .role(Role::Dialog)
+                    .aria_label(self.face.name.clone())
                     .flex()
                     .flex_col()
                     .max_w_full()

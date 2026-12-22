@@ -361,7 +361,7 @@ fn checkout_hover_actions_are_reachable_by_keyboard_without_hover(cx: &mut TestA
     }
 
     choose(app, "overview.switch", "Switch branch");
-    wait_until(app, |app| app.find("branches.picker.filter").is_some());
+    wait_until(app, |app| app.find("chooser.find").is_some());
     assert_eq!(
         app.find("branches.repo").unwrap().label(),
         Some(name.as_str())
