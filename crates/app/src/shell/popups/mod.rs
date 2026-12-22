@@ -15,10 +15,6 @@ pub(crate) use quick_look::{NoteOpen, OnSelect, QuickLookItem};
 use ui::theme::mono;
 use ui::{self, radius, space, text, theme};
 
-pub(crate) fn open_ask_sheet_for_session(session_id: &str, window: &mut Window, cx: &mut App) {
-    ask_sheet::open_for_session(session_id, window, cx);
-}
-
 pub(crate) fn open_quick_look(
     items: Vec<QuickLookItem>,
     index: usize,

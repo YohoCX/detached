@@ -216,7 +216,8 @@ fn mission(
     let about = tasks
         .map(|(done, total)| format!("{done} of {total} tasks done"))
         .into_iter()
-        .chain([meta.repository_detail])
+        .chain(meta.work)
+        .chain([meta.repositories])
         .collect::<Vec<_>>()
         .join("\n");
     let open = id.to_string();

@@ -1,12 +1,11 @@
-//! Read-only data feeds for the Stillness shell (left rail, right rail, Overview, title bar).
+//! What the menu, Today and Events read.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use detached_core::backend::{Question, Tool};
-use detached_core::council::record::{End, Gate, Of, Started};
+use detached_core::council::record::{Of, Started};
 use detached_core::council::track::Fate;
-use detached_core::run_record::Metrics;
 use detached_core::sessions::{MAIN, MemberState, Workset};
 use detached_core::types::{Pipeline, PipelineStatus};
 use gpui_kit::{App, Entity, Global, Window};
@@ -580,23 +579,6 @@ fn run_summary(cx: &App, session_id: &str) -> Option<String> {
     ))
 }
 
-fn turn_stat(metrics: &Metrics) -> String {
-    let mut parts = vec![format_duration(Duration::from_millis(metrics.duration_ms))];
-    if let Some(model) = &metrics.model {
-        parts.push(model.clone());
-    }
-    if metrics.tokens.is_some() {
-        parts.push(format!("{} tokens", metrics.total_tokens()));
-    }
-    parts.extend(
-        metrics
-            .limit_share
-            .iter()
-            .map(|share| format!("{:.1}% of {}", share.percent, share.window)),
-    );
-    parts.join(" · ")
-}
-
 #[derive(Clone)]
 pub struct MissionCard {
     pub session_id: String,
@@ -754,12 +736,9 @@ pub(crate) fn mission_cards(cx: &App) -> (Vec<MissionCard>, Vec<MissionCard>) {
 
 pub struct SessionRowMeta {
     pub signal: Signal,
-    pub sub_left: String,
-    pub sub_right: String,
-    pub sub_right_signal: Option<Signal>,
-    pub repository_detail: String,
-    pub changed: usize,
-    pub active: bool,
+    /// What its agents are at.
+    pub work: Option<String>,
+    pub repositories: String,
 }
 
 pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta {
@@ -800,72 +779,50 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
         n => format!("{n} repos"),
     };
     let gone = set.is_some_and(Workset::worktrees_gone);
-    let mut sub_left = if let Some(branch) =
-        set.and_then(|s| sessions::shared_branch(s).filter(|b| *b != s.name))
-    {
-        format!("{branch} · {repo_label}")
-    } else {
-        repo_label
+    let place = match set.and_then(|s| sessions::shared_branch(s).filter(|b| *b != s.name)) {
+        Some(branch) => format!("{branch} · {repo_label}"),
+        None => repo_label,
     };
-    let work = if gone {
-        Some((Signal::Wait, "Worktree removed".into()))
+    let (state, repo_signal) = if gone {
+        ("Worktree removed".into(), Signal::Wait)
     } else if problems {
-        Some((Signal::Fail, "problem".into()))
-    } else {
-        work
-    };
-    let location = sub_left.clone();
-    let partial = (checked > 0 && checked < total).then(|| format!("{checked}/{total} checked"));
-    let (sub_right, sub_right_signal, repo_active) = if let Some(partial) = &partial {
-        let (state, signal) = if failed {
-            ("Unavailable", Signal::Fail)
-        } else {
-            ("Loading…", Signal::Neutral)
-        };
-        sub_left = if changed > 0 {
-            format!("●{changed} · {state}")
-        } else {
-            state.into()
-        };
-        (partial.clone(), Some(signal), true)
+        ("Checkout problem".into(), Signal::Fail)
     } else if total == 0 {
-        (String::new(), None, listing.is_some())
+        (String::new(), Signal::Neutral)
+    } else if checked > 0 && checked < total {
+        match failed {
+            true => (
+                format!("{checked}/{total} checked · Unavailable"),
+                Signal::Fail,
+            ),
+            false => (format!("{checked}/{total} checked"), Signal::Neutral),
+        }
     } else if !w.scope().is_connected() {
-        ("Host offline".into(), None, true)
+        ("Host offline".into(), Signal::Neutral)
     } else if failed {
-        ("Status unavailable".into(), Some(Signal::Fail), true)
+        ("Status unavailable".into(), Signal::Fail)
     } else if checked < total {
-        ("Loading status…".into(), None, true)
+        ("Loading status…".into(), Signal::Neutral)
     } else if changed > 0 {
-        (format!("●{changed}"), None, false)
+        (format!("{changed} changed"), Signal::Neutral)
     } else if set.is_some_and(|s| has_commits_ahead(s, cx)) {
-        ("Ready for review".into(), Some(Signal::Ready), false)
+        ("Ready for review".into(), Signal::Ready)
     } else {
-        ("clean".into(), None, false)
+        ("clean".into(), Signal::Neutral)
     };
-    let repository_detail = if gone {
-        format!("{location} · Worktree removed")
-    } else if problems {
-        format!("{location} · Checkout problem")
-    } else if sub_right.is_empty() {
-        sub_left.clone()
-    } else {
-        format!("{sub_left} · {sub_right}")
-    };
-    let active = work.is_some() || repo_active;
-    let (sub_left, sub_right, sub_right_signal) = if let Some((signal, label)) = work {
-        (partial.unwrap_or(location), label, Some(signal))
-    } else {
-        (sub_left, sub_right, sub_right_signal)
-    };
+    let (work_signal, work) = work.unzip();
     SessionRowMeta {
-        signal: sub_right_signal.unwrap_or(Signal::Neutral),
-        sub_left,
-        sub_right,
-        sub_right_signal,
-        repository_detail,
-        changed,
-        active,
+        // A broken checkout is said over what its agents are at.
+        signal: match gone || problems {
+            true => repo_signal,
+            false => work_signal.unwrap_or(repo_signal),
+        },
+        work,
+        repositories: [place, state]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · "),
     }
 }
 
@@ -1089,46 +1046,6 @@ fn council_subject(started: Option<&Started>, repo_name: &str, task: &str) -> St
         },
         None if task.is_empty() => repo_name.to_owned(),
         None => format!("{repo_name} ({task})"),
-    }
-}
-
-/// A checkout's latest Council gate, or its open findings.
-pub(crate) fn council_status(cx: &App, path: &str) -> (String, Signal) {
-    let Some(rd) = rounds(cx, path) else {
-        return ("No run".into(), Signal::Neutral);
-    };
-    let w = Workspace::get(cx);
-    let key = w.path_key(path);
-    let session = Some(
-        w.sessions()
-            .iter()
-            .find(|s| s.visible() && s.members.iter().any(|m| w.path_key(&m.path) == key))
-            .map_or(MAIN, |s| s.id.as_str()),
-    );
-    let mut has_run = false;
-    let gate = rd
-        .records
-        .iter()
-        .filter_map(|((task, round), state)| {
-            if !rd.belongs_to(task, round, path, session, cx) {
-                return None;
-            }
-            has_run = true;
-            match &state.ended {
-                Some(End::Done { gate: Some(gate) }) => Some((state.last, *gate)),
-                _ => None,
-            }
-        })
-        .max_by_key(|(at, _)| *at)
-        .map(|(_, gate)| gate);
-    let open = rd.open_finding_count(path, session, true, cx);
-    match (gate, open) {
-        (Some(Gate::Block), _) => ("Gate blocked".into(), Signal::Fail),
-        (_, n) if n > 0 => (format!("{n} open"), Signal::Wait),
-        (Some(Gate::Ship), _) => ("Gate passed".into(), Signal::Ready),
-        (Some(Gate::Incomplete), _) => ("Gate incomplete".into(), Signal::Wait),
-        (None, _) if !has_run => ("No run".into(), Signal::Neutral),
-        (None, _) => ("No open findings".into(), Signal::Neutral),
     }
 }
 
@@ -1485,29 +1402,25 @@ mod tests {
                     w.project_status(scope.id(), path, result, cx);
                 })
             };
-            let row = |cx: &App, left: &str, right: &str, active: bool| {
-                let meta = session_signal(cx, None);
-                assert_eq!(
-                    (meta.sub_left.as_str(), meta.sub_right.as_str(), meta.active),
-                    (left, right, active)
-                );
+            let row = |cx: &App, says: &str| {
+                assert_eq!(session_signal(cx, None).repositories, says);
             };
             ws.update(cx, |w, cx| w.open_scope(scope.clone(), cx));
-            row(cx, "Loading repositories…", "", true);
+            row(cx, "Loading repositories…");
             listing(vec![], cx);
-            row(cx, "No repos", "", false);
+            row(cx, "No repos");
             listing(repos, cx);
-            row(cx, "2 repos", "Loading status…", true);
+            row(cx, "2 repos · Loading status…");
             status(&a, Ok(dirty), cx);
-            row(cx, "●1 · Loading…", "1/2 checked", true);
+            row(cx, "2 repos · 1/2 checked");
             status(&b, Err("Cannot read index".into()), cx);
-            row(cx, "●1 · Unavailable", "1/2 checked", true);
+            row(cx, "2 repos · 1/2 checked · Unavailable");
             status(&a, Err("Cannot read index".into()), cx);
-            row(cx, "2 repos", "Status unavailable", true);
+            row(cx, "2 repos · Status unavailable");
             status(&a, Ok(clean.clone()), cx);
-            row(cx, "Unavailable", "1/2 checked", true);
+            row(cx, "2 repos · 1/2 checked · Unavailable");
             status(&b, Ok(clean), cx);
-            row(cx, "2 repos", "clean", false);
+            row(cx, "2 repos · clean");
         });
     }
 

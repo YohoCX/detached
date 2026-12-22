@@ -164,7 +164,7 @@ fn hide_button() -> impl IntoElement {
 }
 
 fn top(cx: &App) -> impl IntoElement + use<> {
-    let name = Workspace::get(cx).name(cx).unwrap_or("Workspaces".into());
+    let name = Workspace::get(cx).name(cx).unwrap_or("Workspaces");
     let letter: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
     let c = kit::colors(cx);
     let logo = row()

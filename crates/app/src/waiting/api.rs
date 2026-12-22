@@ -28,13 +28,6 @@ pub(crate) const LOCAL_FILTER: &str = if cfg!(target_os = "macos") {
     "This machine"
 };
 
-pub(crate) struct MachineFilter {
-    pub machine: Option<Machine>,
-    pub label: String,
-    pub signal: Option<Signal>,
-    pub count: usize,
-}
-
 pub(crate) fn has_remote(cx: &App) -> bool {
     !crate::remote::hosts(cx).is_empty()
 }
@@ -106,32 +99,6 @@ pub(crate) fn machine_pill(id: impl Into<ElementId>, entry: &Entry, cx: &App) ->
         .when_some(signal, |d, sig| d.child(ui::signal_dot(sig, cx)))
         .child(div().min_w_0().truncate().child(name))
         .into_any_element()
-}
-
-pub(crate) fn machine_filters(entries: &[Entry], cx: &App) -> Vec<MachineFilter> {
-    let row = |machine: Option<Machine>, label, signal| {
-        let count = entries
-            .iter()
-            .filter(|e| matches_machine(e, machine.as_ref()))
-            .count();
-        MachineFilter {
-            machine,
-            label,
-            signal,
-            count,
-        }
-    };
-    let mut rows = vec![row(None, "All machines".into(), None)];
-    rows.extend(crate::remote::hosts(cx).into_iter().map(|host| {
-        let signal = host.signal();
-        row(Some(Machine::Host(host.id)), host.name, Some(signal))
-    }));
-    rows.push(row(
-        Some(Machine::Local),
-        LOCAL_FILTER.into(),
-        Some(Signal::Neutral),
-    ));
-    rows
 }
 
 pub(crate) fn checkout_name(entry: &Entry, cx: &App) -> String {

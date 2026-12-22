@@ -1086,24 +1086,3 @@ pub(crate) fn open(key: Option<String>, window: &mut Window, cx: &mut App) {
     .on_key(move |e, w, cx| key_view.update(cx, |v, cx| v.handle_key(e, w, cx)));
     crate::shell::open_overlay(layer, window, cx);
 }
-
-pub(crate) fn toggle(window: &mut Window, cx: &mut App) {
-    if crate::shell::overlay_active(window, cx).as_deref() == Some(ID) {
-        crate::shell::close_overlay(window, cx);
-        return;
-    }
-    if Waiting::get(cx).entries().next().is_none() && attention::pending(cx).is_empty() {
-        kernel::activity::say("Nothing waiting for you", false, cx);
-        return;
-    }
-    open(None, window, cx);
-}
-
-pub(crate) fn open_for_session(session_id: &str, window: &mut Window, cx: &mut App) {
-    let key = data::session_asks(Workspace::get(cx).id(), session_id, cx)
-        .next()
-        .map(waiting::key);
-    if let Some(key) = key {
-        open(Some(key), window, cx);
-    }
-}

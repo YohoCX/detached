@@ -24,7 +24,6 @@ use kernel::doc::{DiffDoc, Doc};
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
 
-use crate::actions::{self, Group, Registration};
 use crate::dock::{self, DocKind};
 use crate::files::{DiffOptions, DiffView, Side};
 use crate::panel::{self, Shelf, ToolSpec};

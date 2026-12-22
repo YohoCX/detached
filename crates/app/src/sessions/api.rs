@@ -51,16 +51,6 @@ pub(crate) fn select(id: &str, window: &mut Window, cx: &mut App) {
     Workspace::global(cx).update(cx, |w, cx| w.switch_session(id, cx));
 }
 
-pub(crate) fn select_from_rail(id: &str, window: &mut Window, cx: &mut App) {
-    if Workspace::get(cx).session_id() == id
-        && crate::window::current_view(window, cx) == Some(crate::window::ShellView::Session)
-    {
-        open_room(id, window, cx);
-    } else {
-        resume(id, window, cx);
-    }
-}
-
 pub(crate) fn open_finish(id: &str, window: &mut Window, cx: &mut App) {
     super::finish::open(Some(id.into()), window, cx);
 }
