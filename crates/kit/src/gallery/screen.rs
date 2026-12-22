@@ -114,6 +114,7 @@ fn answer(id: &'static str, text: &'static str, window: &mut Window, cx: &mut Ap
 /// A message of mine.
 fn said(words: &'static str, cx: &App) -> impl IntoElement + use<> {
     let bubble = div()
+        .min_w_0()
         .max_w(width::bubble())
         .px(space::CARD)
         .py(space::ROW)
@@ -133,6 +134,7 @@ fn chat(window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
         .child(
             div()
                 .flex_1()
+                .min_w_0()
                 .child(small("billing-api, web-client").faint()),
         )
         .child(icon_button("s.more", Icon::More, "More"))
@@ -173,7 +175,7 @@ fn chat(window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
         .gap_0()
         .child(head)
         .child(
-            div()
+            column()
                 .flex_1()
                 .min_h_0()
                 .child(scroll("s.talk", middle(talk.into_any_element()))),
