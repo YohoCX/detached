@@ -18,6 +18,7 @@ pub struct Text {
     tone: Option<Tone>,
     mono: bool,
     wraps: bool,
+    keeps_end: bool,
 }
 
 fn text(text: impl Into<SharedString>, size: Pixels, leading: Pixels) -> Text {
@@ -29,6 +30,7 @@ fn text(text: impl Into<SharedString>, size: Pixels, leading: Pixels) -> Text {
         tone: None,
         mono: false,
         wraps: false,
+        keeps_end: false,
     }
 }
 
@@ -96,6 +98,12 @@ impl Text {
         self.wraps = true;
         self
     }
+
+    /// Loses its beginning, not its end, where it has no room.
+    pub(crate) fn keeps_end(mut self) -> Self {
+        self.keeps_end = true;
+        self
+    }
 }
 
 impl RenderOnce for Text {
@@ -108,6 +116,7 @@ impl RenderOnce for Text {
             .when_some(self.tone, |d, t| d.text_color(t.word(cx)))
             .when(self.mono, |d| d.font_family(theme(cx).mono.clone()))
             .when(!self.wraps, |d| d.truncate())
+            .when(self.keeps_end, |d| d.text_ellipsis_start().text_right())
             .child(self.text.clone().test_text(self.text))
     }
 }

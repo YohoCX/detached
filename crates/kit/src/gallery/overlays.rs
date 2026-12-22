@@ -1,8 +1,8 @@
 use gpui_kit::{IntoElement, ParentElement, Styled};
 
 use super::{Cell, Section};
-use crate::basis::{body, column, list, row, scroll, small};
-use crate::controls::button;
+use crate::basis::{body, column, heading, list, row, scroll, small};
+use crate::controls::{button, popover};
 use crate::patterns::{ask, choice, sheet};
 use crate::tokens::{TIP, height, sheet as width};
 
@@ -87,6 +87,22 @@ pub const SECTIONS: &[Section] = &[
                 },
             },
         ],
+    },
+    Section {
+        name: "Popover",
+        cells: &[Cell {
+            state: "At a button",
+            draw: |_, _| {
+                popover(button("po", "Review").opens(), |_, _| {
+                    column()
+                        .w(TIP)
+                        .child(heading("Send three notes"))
+                        .child(small("They go to the agent in one message.").wraps().dim())
+                        .child(row().justify_end().child(button("po.send", "Send").main()))
+                })
+                .into_any_element()
+            },
+        }],
     },
     Section {
         name: "Sheet",

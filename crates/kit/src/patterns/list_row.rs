@@ -184,7 +184,7 @@ impl RenderOnce for ListRow {
         let title = div()
             .flex()
             .min_w_0()
-            .children(self.folder.map(|f| small(f).faint()))
+            .children(self.folder.map(|f| small(f).faint().keeps_end()))
             .child(div().flex_none().max_w_full().child(title));
         let words = column()
             .flex_1()

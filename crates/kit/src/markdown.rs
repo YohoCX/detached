@@ -458,6 +458,7 @@ fn style(page: bool, cx: &App) -> TextViewStyle {
     let mono = StyleRefinement::default()
         .font_family(theme(cx).mono.clone())
         .text_size(text::code());
+    let bare = StyleRefinement::default().border_color(transparent_black());
     let sizes = match page {
         true => [prose::h1(), prose::h2()],
         false => [prose::h3(); 2],
@@ -467,7 +468,7 @@ fn style(page: bool, cx: &App) -> TextViewStyle {
         .with_muted_foreground(c.t2)
         .with_link(c.run_word)
         .with_selection(c.selection())
-        .with_code_background(c.code)
+        .with_code_background(transparent_black())
         .with_border(c.line)
         .with_dark(c.dark())
         .with_heading(move |level| {
@@ -483,6 +484,7 @@ fn style(page: bool, cx: &App) -> TextViewStyle {
         .with_inline_code_style(mono.clone().rounded(space::XS).px(space::XS))
         .with_code_block(
             mono.bg(c.code)
+                .border_0()
                 .line_height(height::line())
                 .rounded(radius::CARD)
                 .px(space::CARD)
@@ -490,7 +492,9 @@ fn style(page: bool, cx: &App) -> TextViewStyle {
                 // The language and Copy have a line of their own.
                 .pt(height::code_head()),
         )
-        .with_table(StyleRefinement::default().bg(transparent_black()))
+        // Lines between the rows and no others.
+        .with_table(bare.clone())
+        .with_table_cell(bare)
         .with_blockquote_style(
             StyleRefinement::default()
                 .border_l(prose::QUOTE)
