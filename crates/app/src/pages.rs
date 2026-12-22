@@ -238,6 +238,11 @@ pub fn reset(window: &mut Window, cx: &mut App) {
     opened(window, cx).views.clear();
 }
 
+/// Lets go of what a page has built and loaded.
+pub fn forget(id: &str, window: &mut Window, cx: &mut App) {
+    opened(window, cx).views.retain(|page, _| page.id != id);
+}
+
 fn opened<'a>(window: &Window, cx: &'a mut App) -> &'a mut Open {
     cx.default_global::<Pages>()
         .windows

@@ -4,23 +4,20 @@ use std::collections::HashSet;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, InteractiveElement,
-    IntoElement, ParentElement, Render, StyleRefinement, Styled, WeakEntity, Window, div,
+    AnyElement, AnyView, AppContext, Context, Entity, EntityId, InteractiveElement, IntoElement,
+    ParentElement, Render, StyleRefinement, Styled, WeakEntity, Window, div,
     prelude::FluentBuilder,
 };
 use kernel::council::{self as kernel_council, fixes, live};
-use kernel::repo::Repo;
 use kernel::resource::Interest;
+use kernel::session;
 use kernel::workspace::Workspace;
-use kernel::{forge as kernel_forge, session};
 use kit::basis::column;
 use kit::frame::{frame, grab};
 use kit::theme::within;
 use kit::tokens::{height, space, window as size};
 
-use super::{
-    Shell, close_overlay, current_view, data, events, ground, menu, mission, popups, remote_state,
-};
+use super::{Shell, current_view, data, ground, menu, mission, remote_state};
 use crate::{actions, chat, dock, keymap, pages, window};
 use ui::key_hints;
 
@@ -57,6 +54,10 @@ impl Shell {
         if self.page == page {
             return;
         }
+        if self.page.id == pages::EVENTS {
+            // It loads pipelines as long as it is there.
+            pages::forget(pages::EVENTS, window, cx);
+        }
         self.page = page;
         self.synced = None;
         self.menu_over = false;
@@ -73,7 +74,7 @@ impl Shell {
         self.path.update(cx, |_, cx| cx.notify());
     }
 
-    fn sync_watchers(&mut self, events: bool, cx: &mut Context<Self>) {
+    fn sync_watchers(&mut self, cx: &mut Context<Self>) {
         let scope = Workspace::get(cx).scope().clone();
         let places = chat::history_places(scope.id(), cx);
         if self.chat_history.is_empty() || &self.plugins.0 != scope.id() {
@@ -141,37 +142,6 @@ impl Shell {
         self.remote_rounds.retain(|(id, path), _| {
             id == scope.id() && repos.iter().any(|(repo, ..)| repo == path)
         });
-        if events {
-            let with_upstream: HashSet<&str> = repos
-                .iter()
-                .map(|(path, ..)| path.as_str())
-                .filter(|path| {
-                    Repo::get(cx, path)
-                        .and_then(Repo::status)
-                        .is_some_and(|st| st.upstream.is_some())
-                })
-                .collect();
-            self.pipelines
-                .retain(|(id, path), _| id == scope.id() && with_upstream.contains(path.as_str()));
-            for (path, ..) in &repos {
-                if with_upstream.contains(path.as_str()) {
-                    self.pipelines
-                        .entry((scope.id().clone(), path.clone()))
-                        .or_insert_with(|| {
-                            Interest::observe_view(
-                                kernel_forge::pipelines(cx, scope.clone(), path, None, false),
-                                false,
-                                |this, _| this.cached_events = None,
-                                cx,
-                            )
-                        });
-                } else if let Some(res) = kernel_forge::loaded_pipelines(cx, path) {
-                    self.watch_on(&res, &mut seen, |this| this.cached_events = None, cx);
-                }
-            }
-        } else {
-            self.pipelines.clear();
-        }
         if !scope.id().is_local() {
             for (path, ..) in &repos {
                 self.remote_rounds
@@ -180,7 +150,7 @@ impl Shell {
                         Interest::observe_view(
                             kernel_council::rounds(cx, path),
                             true,
-                            |this, _| this.cached_events = None,
+                            |_, _| {},
                             cx,
                         )
                     });
@@ -243,44 +213,9 @@ impl Shell {
         });
     }
 
-    fn sync_caches(&mut self, events: bool, cx: &App) {
-        if !events {
-            self.cached_events = None;
-        } else if self
-            .cached_events
-            .as_ref()
-            .is_none_or(|(key, _)| !data::event_key_matches(key, cx))
-        {
-            self.cached_events = Some((data::event_key(cx), data::right_rail_events(cx)));
-        }
-    }
-
-    fn events(&self, window: &mut Window, cx: &mut App) -> AnyElement {
-        let none = data::RailEvents {
-            recent: vec![],
-            older: vec![],
-        };
-        let shown = self.cached_events.as_ref().map_or(&none, |(_, e)| e);
-        let state = self.events_state.read(cx);
-        let (anchored, all) = (state.anchored.clone(), state.all);
-        let popover = self.overlay_layer.read(cx).active() == Some(popups::event_popover::ID);
-        let gone = |id: &str| !shown.contains_id(id, all);
-        if popover && anchored.as_deref().is_some_and(gone) {
-            window.defer(cx, close_overlay);
-        }
-        let turns = data::live_turns(cx);
-        events::page(&turns, shown, all, anchored.as_deref(), window, cx)
-    }
-
     /// The open page, when it is not the mission.
     fn page(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let body = match self.page.id.as_ref() {
-            pages::EVENTS => self.events(window, cx),
-            _ => div()
-                .size_full()
-                .children(pages::view(window, cx))
-                .into_any_element(),
-        };
+        let body = div().size_full().children(pages::view(window, cx));
         column()
             .id("shell.page")
             .test_support()
@@ -348,12 +283,10 @@ impl Shell {
 
     fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.follow_page(window, cx);
-        let on_events = self.page.id == pages::EVENTS;
         if self.synced.is_none() {
             self.synced = Some(());
-            self.sync_watchers(on_events, cx);
+            self.sync_watchers(cx);
         }
-        self.sync_caches(on_events, cx);
         if std::mem::take(&mut self.labels_after_palette) {
             // Wait for the underlying controls to paint after the palette closes.
             window.on_next_frame(|window, cx| actions::dispatch(window, cx, "hints.open"));

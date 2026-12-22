@@ -30,7 +30,7 @@ fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String>
 }
 
 fn event(cx: &mut VisualTestContext, text: &str) -> Option<usize> {
-    (0..8usize).find(|&i| label(cx, ("right.event", i)).is_some_and(|s| s.contains(text)))
+    (0..8usize).find(|&i| label(cx, ("news.row", i)).is_some_and(|s| s.contains(text)))
 }
 
 #[gpui_kit::test]
@@ -129,18 +129,16 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
         act(app, "panel.events");
         wait_until(app, |cx| event(cx, "CI failed").is_some());
         let ci = event(app, "CI failed").unwrap();
-        app.click(("right.event", ci));
+        app.click(("news.row", ci));
         wait_until(app, |cx| {
-            label(cx, "event.popover.ciCompressed")
-                .is_some_and(|s| s.contains("FAILED home::check"))
+            label(cx, ("news.detail", ci)).is_some_and(|s| s.contains("FAILED home::check"))
         });
-        assert!(app.find("event.popover.ciSend").is_some());
-        app.click("event.popover.ciBrowser");
+        assert!(app.find("news.send").is_some());
+        app.click("news.browser");
         assert_eq!(
             app.opened_url(),
             Some(format!("{}/group/app/-/jobs/4813", forge.gitlab()))
         );
-        app.press("escape");
     }
 
     client.update(|_, cx| settings::open(cx, "files"));

@@ -8,9 +8,9 @@ use std::collections::BTreeMap;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, ClipboardItem, Context, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder,
+    AnyElement, AnyView, App, AppContext, Context, ElementId, InteractiveElement, IntoElement,
+    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Window, div, prelude::FluentBuilder,
 };
 use kernel::activity::{Activity, Level, Logged};
 use kernel::workspace::Workspace;
@@ -19,26 +19,11 @@ use kit::controls::{button, copy, dot};
 use kit::patterns::{ListRow, empty, list_row, page, section};
 use kit::tokens::{radius, space, width};
 use kit::{Tone, colors};
-use ui::{Menu, Row, Signal};
 
 use crate::actions::{self, Group, Registration};
-use crate::panel::{self, Shelf, ToolSpec};
-use crate::{dock, pages};
+use crate::pages;
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
-    let events = ToolSpec {
-        name: "events",
-        id: "bottom.Events",
-        title: "Events",
-        icon: kit::basis::Icon::Bell,
-        shelf: Shelf::Hidden,
-        action: None,
-        badge: None,
-        view: |_, cx| view(cx),
-        shown: None,
-        repo: None,
-    };
-    panel::register_tool(cx, events);
     vec![actions::register(
         cx,
         "panel.events",
@@ -56,83 +41,11 @@ fn level_tone(level: Level) -> (Option<Tone>, &'static str) {
     }
 }
 
-fn level_signal(level: Level) -> Signal {
-    match level {
-        Level::Error => Signal::Fail,
-        Level::Warn => Signal::Wait,
-        Level::Info => Signal::Neutral,
-    }
-}
-
-fn copy_event(text: String, cx: &mut App) {
-    cx.write_to_clipboard(ClipboardItem::new_string(text));
-    kernel::activity::say("Copied event", false, cx);
-}
-
-fn row_id(filter: Option<Level>, id: u64) -> String {
-    let prefix = match filter {
-        None => "all",
-        Some(Level::Error) => "error",
-        Some(Level::Warn) => "warn",
-        Some(Level::Info) => "info",
-    };
-    format!("{prefix}:{id}")
-}
-
-fn parse_row_id(raw: &str) -> (Option<Level>, Option<u64>) {
-    let (prefix, id) = raw.split_once(':').unwrap_or(("all", raw));
-    let filter = match prefix {
-        "error" => Some(Level::Error),
-        "warn" => Some(Level::Warn),
-        "info" => Some(Level::Info),
-        _ => None,
-    };
-    (filter, id.parse().ok())
-}
-
 fn first_line(text: &str) -> &str {
     text.lines()
         .map(str::trim)
         .find(|line| !line.is_empty())
         .unwrap_or_else(|| text.trim())
-}
-
-fn screen_rows(filter: Option<Level>, cx: &App) -> Vec<Row> {
-    let s = Activity::global(cx).read(cx);
-    let now = crate::util::now();
-    s.log
-        .iter()
-        .rev()
-        .filter(|e| e.matches(filter))
-        .map(|e| {
-            let (_, level_name) = level_tone(e.level);
-            let first = first_line(&e.text).to_owned();
-            let full = e.text.clone();
-            let open_text = full.clone();
-            let menu_text = full.clone();
-            let last_id = s.log.last().map_or(e.id, |last| last.id);
-            Row::new(first)
-                .id(row_id(filter, e.id))
-                .meta(crate::util::age(now - e.at))
-                .search(format!("{level_name} {full}"))
-                .signal(level_signal(e.level))
-                .open(move |_, cx| copy_event(open_text.clone(), cx))
-                .menu(move |_| {
-                    let copy = menu_text.clone();
-                    Menu::default()
-                        .item("Copy message", move |_, cx| copy_event(copy.clone(), cx))
-                        .item("Open Events tab", |window, cx| {
-                            ui::overlay::close(window, cx);
-                            dock::open("events", window, cx);
-                        })
-                        .separator()
-                        .item("Clear events", move |_, cx| {
-                            Activity::global(cx)
-                                .update(cx, |a, cx| a.clear_log_through(filter, last_id, cx));
-                        })
-                })
-        })
-        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -231,17 +144,35 @@ fn split_subject<'a>(first: &'a str, names: &'a [String]) -> (&'a str, Option<&'
     (first, None)
 }
 
-fn detail(row_ix: usize, text: String, cx: &App) -> AnyElement {
+/// The whole of a row's text under it; `foot` is what can be done with it.
+pub(crate) fn opened(
+    name: &'static str,
+    row_ix: usize,
+    text: String,
+    foot: Option<AnyElement>,
+    cx: &App,
+) -> AnyElement {
     let c = colors(cx);
-    let copied = text.clone();
-    row()
-        .id(("events.detail", row_ix))
-        .test_support()
-        .role(Role::Group)
-        .aria_label(text.clone())
+    let id = |part: &str| (SharedString::from(format!("{name}.{part}")), row_ix);
+    let body = row()
         .w_full()
         .items_start()
         .gap(space::SM)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .child(code(text.clone()).wraps()),
+        )
+        .child(copy(id("copy"), "Copy", text.clone()));
+    column()
+        .id(id("detail"))
+        .test_support()
+        .role(Role::Group)
+        .aria_label(text)
+        .w_full()
+        .gap(space::MD)
         .my(space::XS)
         .pl(space::CARD)
         .pr(space::SM)
@@ -249,19 +180,34 @@ fn detail(row_ix: usize, text: String, cx: &App) -> AnyElement {
         .rounded(radius::CARD)
         .bg(c.code)
         .text_color(c.t1)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .child(code(text).wraps()),
-        )
-        .child(copy(("events.copy", row_ix), "Copy", copied))
+        .child(body)
+        .children(foot)
         .into_any_element()
 }
 
-fn view(cx: &mut App) -> AnyView {
+/// The rows under a name, with `opened` after the row it belongs to.
+pub(crate) fn rows_with(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    mut rows: Vec<ListRow>,
+    opened: Option<(usize, AnyElement)>,
+) -> AnyElement {
+    let Some((at, opened)) = opened else {
+        return section(id, name).rows(rows).into_any_element();
+    };
+    let after = rows.split_off(at + 1);
+    column()
+        .w_full()
+        .gap_0()
+        .child(section(id, name).rows(rows))
+        .child(opened)
+        .children(after)
+        .into_any_element()
+}
+
+fn view(above: Above, cx: &mut App) -> AnyView {
     cx.new(|cx| Events {
+        above,
         open: None,
         _activity: cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
         _workspace: Workspace::observe(cx, |_, cx| cx.notify()),
@@ -270,6 +216,7 @@ fn view(cx: &mut App) -> AnyView {
 }
 
 struct Events {
+    above: Above,
     /// The `Logged::first` id of the open row, if any.
     open: Option<u64>,
     _activity: Subscription,
@@ -347,25 +294,16 @@ impl Events {
         let open_at = self
             .open
             .and_then(|key| entries.iter().position(|e| e.first == key));
-        let mut rows: Vec<ListRow> = entries
+        let rows = entries
             .iter()
             .enumerate()
             .map(|(offset, entry)| self.event_row(start + offset, entry, subjects, cx))
             .collect();
-        let Some(at) = open_at else {
-            return section(("events.day", day_ix), heading)
-                .rows(rows)
-                .into_any_element();
-        };
-        let after = rows.split_off(at + 1);
-        let opened = detail(start + at, entries[at].text.clone(), cx);
-        column()
-            .w_full()
-            .gap_0()
-            .child(section(("events.day", day_ix), heading).rows(rows))
-            .child(opened)
-            .children(after)
-            .into_any_element()
+        let opened = open_at.map(|at| {
+            let text = entries[at].text.clone();
+            (at, opened("events", start + at, text, None, cx))
+        });
+        rows_with(("events.day", day_ix), heading, rows, opened)
     }
 }
 
@@ -375,8 +313,7 @@ impl Render for Events {
         let (entries, last, unread_last) = {
             let s = activity.read(cx);
             let last = s.log.last().map(|e| e.id);
-            let shown = pages::is_open(pages::EVENTS, window, cx) || dock::is_shown("events", cx);
-            let unread_last = (s.unread > 0 && shown)
+            let unread_last = (s.unread > 0 && pages::is_open(pages::EVENTS, window, cx))
                 .then(|| s.log.iter().rfind(|e| e.unread).map(|e| e.id))
                 .flatten();
             (s.log.clone(), last, unread_last)
@@ -387,6 +324,7 @@ impl Render for Events {
             cx.defer(move |cx| activity.update(cx, |a, cx| a.read_log_through(None, last, cx)));
         }
         let this = cx.weak_entity();
+        let anchor = div().relative().w_full().child(ui::anchor("events"));
         let mut view = page("events", "Events");
         if let Some(last) = last {
             view = view.action(button("events.clear", "Clear").quiet().on_click(
@@ -400,15 +338,12 @@ impl Render for Events {
                 },
             ));
         }
+        let quiet = !(self.above.any)(cx);
+        view = view.child(anchor.child(self.above.view.clone()));
         if entries.is_empty() {
-            return view.child(
-                div()
-                    .id("events.empty")
-                    .test_support()
-                    .aria_label("Nothing has gone wrong.")
-                    .w_full()
-                    .child(empty("Nothing has gone wrong.")),
-            );
+            let nothing = "Nothing has gone wrong.";
+            let line = div().id("events.empty").test_support().aria_label(nothing);
+            return view.children(quiet.then(|| line.w_full().child(empty(nothing))));
         }
         let today = local_day(crate::util::now());
         let mut by_day: BTreeMap<std::cmp::Reverse<Day>, Vec<Logged>> = BTreeMap::new();

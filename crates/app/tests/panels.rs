@@ -330,7 +330,7 @@ fn events_show_a_ci_failure_of_a_repo_that_is_not_current(cx: &mut TestAppContex
     act(&mut app, "panel.events");
     wait_until(&mut app, |cx| {
         (0..8usize).any(|i| {
-            cx.find(("right.event", i))
+            cx.find(("news.row", i))
                 .and_then(|e| e.label().map(String::from))
                 .is_some_and(|l| l.contains("CI failed"))
         })

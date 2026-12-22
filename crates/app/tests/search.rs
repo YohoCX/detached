@@ -123,7 +123,7 @@ fn all_chats(cx: &mut VisualTestContext, session: &str) {
 #[gpui_kit::test]
 fn chat_history_names_its_session_and_global_matches_keep_their_sources(cx: &mut TestAppContext) {
     use detached_core::{chat_index, sessions};
-    use gpui_kit::{SharedString, size};
+    use gpui_kit::size;
 
     let prefix = "Итоги проверки навигации в истории ".repeat(8);
     let [first, second] = ["черника", "янтарь"].map(|end| format!("{prefix}{end}"));
@@ -1347,7 +1347,7 @@ fn palette_list_and_history_actions_stay_reachable_at_720x480_with_large_text(
     cx: &mut TestAppContext,
 ) {
     use detached_core::chat_index::{self, Home};
-    use gpui_kit::{SharedString, size};
+    use gpui_kit::size;
 
     let mut session = String::new();
     let app = &mut open_app_with(cx, |sb| {

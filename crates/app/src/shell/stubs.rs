@@ -1,6 +1,6 @@
 //! Pages that still show an older screen, until each gets its own.
 
-use gpui_kit::{AnyView, App, AppContext, Window};
+use gpui_kit::{AnyView, App, Window};
 use kit::basis::Icon;
 
 use crate::pages::{self, Page, PageSpec, Place};
@@ -36,7 +36,7 @@ pub(super) fn register(cx: &mut App) {
             "Events",
             Icon::Bell,
             Place::More(50),
-            |_, _, cx| cx.new(|_| gpui_kit::Empty).into(),
+            super::news::page,
         ),
         (
             pages::DOCS,

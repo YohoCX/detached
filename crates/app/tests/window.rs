@@ -111,10 +111,8 @@ fn pages_behind_more_unfold_and_tell_of_unread_events(cx: &mut TestAppContext) {
         app.find("page.events").is_some(),
         "the open page is in the menu"
     );
-    let first = app.find(("right.event", 0usize)).unwrap();
+    let first = app.find(("events.row", 0usize)).unwrap();
     assert!(first.label().unwrap().contains("low on space"));
-    app.click("right.events.log");
-    assert!(app.find("events.screen").is_some());
 }
 
 #[gpui_kit::test]
