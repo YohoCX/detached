@@ -253,6 +253,11 @@ pub mod width {
         grown(400.)
     }
 
+    /// A card that tells what happened.
+    pub fn notice() -> Pixels {
+        grown(340.)
+    }
+
     pub fn meter() -> Pixels {
         grown(120.)
     }
@@ -332,6 +337,8 @@ pub mod sheet {
     use gpui_kit::{Pixels, px};
 
     pub const USUAL: Pixels = px(480.);
+    /// The palette.
+    pub const FIND: Pixels = px(640.);
     pub const WIDE: Pixels = px(760.);
 }
 

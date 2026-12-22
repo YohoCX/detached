@@ -8,8 +8,8 @@ use gpui_kit::base::input::{
     Paste, Redo, SelectAll, Undo,
 };
 use gpui_kit::{
-    Action, AnyElement, App, ElementId, Entity, Focusable, Hsla, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, RenderOnce, Role, SharedString, Styled, Window, div,
+    Action, AnyElement, App, ElementId, Entity, FocusHandle, Focusable, Hsla, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, RenderOnce, Role, SharedString, Styled, Window, div,
     prelude::FluentBuilder,
 };
 
@@ -100,6 +100,10 @@ impl<M: InputModeKind> Field<M> {
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
+    }
+
+    pub(crate) fn focus(&self, cx: &App) -> FocusHandle {
+        self.state.focus_handle(cx)
     }
 
     /// How long the caret takes to its next place; the gallery compares.

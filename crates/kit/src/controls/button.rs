@@ -11,7 +11,7 @@ use gpui_kit::{
 use super::tip;
 use crate::basis::{Icon, edged, focus_of, ring, row, small, spinner, unfocused};
 use crate::theme::{Colors, colors};
-use crate::tokens::{CHEVRON, HAIR, ICON, ICON_SMALL, height, radius, space};
+use crate::tokens::{CHEVRON, HAIR, ICON, ICON_SMALL, height, radius, space, width};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Look {
@@ -49,6 +49,7 @@ pub struct Button {
     icon: Option<Icon>,
     opens: bool,
     bare: bool,
+    shrinks: bool,
     look: Look,
     joint: Option<Joint>,
     tip: Option<SharedString>,
@@ -67,6 +68,7 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Butto
         icon: None,
         opens: false,
         bare: false,
+        shrinks: false,
         look: Look::Plain,
         joint: None,
         tip: None,
@@ -123,6 +125,12 @@ impl Button {
     /// It opens a menu, and a chevron says so.
     pub fn opens(mut self) -> Self {
         self.opens = true;
+        self
+    }
+
+    /// Its words are cut where they have no room, for a name someone gave.
+    pub fn shrinks(mut self) -> Self {
+        self.shrinks = true;
         self
     }
 
@@ -228,7 +236,10 @@ impl RenderOnce for Button {
             .tab_stop(self.tab_stop)
             .track_focus(&focus)
             .when_some(self.expanded, |b, open| b.aria_expanded(open))
-            .flex_none()
+            .map(|b| match self.shrinks {
+                true => b.min_w_0().max_w(width::tag()),
+                false => b.flex_none(),
+            })
             .h(size)
             .rounded_full()
             .map(|b| match self.joint {

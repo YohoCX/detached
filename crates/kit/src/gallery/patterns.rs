@@ -1,14 +1,17 @@
-use gpui_kit::{AnyElement, App, Entity, IntoElement, ParentElement, Styled, Window, div};
+use gpui_kit::{
+    AnyElement, App, Entity, IntoElement, ParentElement, Styled, UniformListScrollHandle, Window,
+    div,
+};
 
 use super::{Cell, Section};
 use crate::Tone;
 use crate::basis::{Icon, On, body, code, column, small, surface, tiny};
 use crate::controls::{
-    Dot, FieldState, State, button, counts, dot, icon_button, item, mark, menu, segmented, tag,
-    toggle,
+    Dot, FieldState, State, button, counts, dot, field, icon_button, mark, segmented, tag, toggle,
 };
 use crate::patterns::*;
-use crate::tokens::{TIP, height, sheet as width, space};
+use crate::theme::{theme, within};
+use crate::tokens::{TIP, height, sheet as width, space, width as size};
 
 fn usual(inner: impl IntoElement) -> AnyElement {
     column().w(TIP).child(inner).into_any_element()
@@ -459,47 +462,72 @@ pub(super) const SECTIONS: &[Section] = &[
         ],
     },
     Section {
+        name: "Notice",
+        cells: &[Cell {
+            state: "What was done, a failure",
+            draw: |_, cx| {
+                let done = notice(
+                    "nt.done",
+                    Tone::Good,
+                    "Fetched 6 repositories",
+                    "4s",
+                    |_, _| {},
+                );
+                let failed = notice(
+                    "nt.bad",
+                    Tone::Bad,
+                    "CI failed in billing-api",
+                    "",
+                    |_, _| {},
+                )
+                .act(Some(button("nt.look", "Look at it")))
+                .child(small("2 tests failed").dim());
+                let cards = column().w(size::notice()).child(done).child(failed);
+                within(theme(cx).colors.panel(), cards).into_any_element()
+            },
+        }],
+    },
+    Section {
         name: "Palette",
         cells: &[
             Cell {
                 state: "Found",
                 draw: |window, cx| {
-                    let rows = menu()
-                        .group("Do")
-                        .item(
-                            item("pl.fetch", "Fetch everything")
-                                .icon(Icon::Fetch)
-                                .keys("secondary-r"),
-                        )
-                        .item(
-                            item("pl.new", "New mission")
-                                .icon(Icon::Plus)
-                                .keys("secondary-n"),
-                        )
-                        .group("Open")
-                        .item(
-                            item("pl.a", "Old invoices")
-                                .icon(Icon::Chat)
-                                .place("billing"),
-                        )
-                        .item(
-                            item("pl.b", "invoice.rs")
-                                .icon(Icon::File)
-                                .place("billing/src"),
-                        );
-                    let field = find("pl.found", "", window, cx);
-                    palette("pl.found.face", &field, rows, |_, _| {})
-                        .face(window, cx)
-                        .into_any_element()
+                    let state = find("pl.found", "inv", window, cx);
+                    let rows = |n: usize, _: &mut Window, _: &mut App| match n {
+                        0 => found_group("pl.do", "Actions", None).into_any_element(),
+                        1 => found("pl.new", "New invoice", &[4, 5, 6])
+                            .lead(Icon::Plus)
+                            .keys("⌘N")
+                            .lit(true)
+                            .into_any_element(),
+                        2 => found("pl.void", "Void an invoice", &[8, 9, 10])
+                            .off(Some("Open an invoice first"))
+                            .into_any_element(),
+                        3 => found_group("pl.open", "Files", None).into_any_element(),
+                        _ => found("pl.b", "invoice.rs", &[0, 1, 2])
+                            .lead(Icon::File)
+                            .place("crates/billing/src", &[])
+                            .aside("billing-api")
+                            .into_any_element(),
+                    };
+                    let typed = field("pl.found.field", &state, "Find");
+                    let face = palette("pl.found.face", "Find", typed, |_, _| {})
+                        .rows("pl.rows", 5, &UniformListScrollHandle::new(), rows)
+                        .hint(Some("Enter to open"))
+                        .face(cx);
+                    within(theme(cx).colors.panel(), face).into_any_element()
                 },
             },
             Cell {
                 state: "Nothing found",
                 draw: |window, cx| {
-                    let field = find("pl.none", "zebra", window, cx);
-                    palette("pl.none.face", &field, menu(), |_, _| {})
-                        .face(window, cx)
-                        .into_any_element()
+                    let state = find("pl.none", "zebra", window, cx);
+                    let typed = field("pl.none.field", &state, "Find");
+                    let face = palette("pl.none.face", "Find", typed, |_, _| {})
+                        .none("pl.none.words", "Nothing found")
+                        .face(cx);
+                    within(theme(cx).colors.panel(), face).into_any_element()
                 },
             },
         ],
