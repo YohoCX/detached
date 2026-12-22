@@ -9,6 +9,8 @@ pub const TODAY: &str = "today";
 pub const REPOSITORIES: &str = "repositories";
 /// One repository; `Page::of` is its path.
 pub const REPOSITORY: &str = "repository";
+/// A file opened from outside.
+pub const FILE: &str = "file";
 pub const MACHINES: &str = "machines";
 pub const HISTORY: &str = "history";
 pub const AGENTS: &str = "agents";

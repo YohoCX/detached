@@ -663,7 +663,7 @@ impl Render for DiffView {
             .size_full()
             .when(!self.hide_header, |d| d.child(self.header(cx)))
             .when(matches!(self.body, Body::Conflict), |d| {
-                d.child(viewer::conflict_bar(cx))
+                d.child(super::head::conflicts())
             })
             .child(
                 div()

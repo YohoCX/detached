@@ -343,7 +343,6 @@ impl Shell {
                     if w.read(cx).scope().id() != scope || w.read(cx).session_id() != session {
                         return;
                     }
-                    pages::open(pages::MISSION, window, cx);
                     let (scope, session, doc, keep) =
                         (scope.clone(), session.clone(), doc.as_ref().clone(), *keep);
                     window.defer(cx, move |window, cx| {
@@ -353,7 +352,11 @@ impl Shell {
                         }
                     });
                 } else if matches!(e, Event::SessionChanged) {
-                    pages::open(pages::MISSION, window, cx);
+                    let main = w.read(cx).session_id() == detached_core::sessions::MAIN;
+                    // A repository's page is one of the main checkouts.
+                    if !main || !pages::is_open(pages::REPOSITORY, window, cx) {
+                        pages::open(pages::MISSION, window, cx);
+                    }
                     this.renaming = None;
                     this.invalidate_all();
                     window.defer(cx, dock::restore);

@@ -1,13 +1,14 @@
 //! Go to Line's field, over a file or a diff.
 
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::input::{Escape, InputEvent, InputState};
+use gpui_kit::base::input::Escape;
 use gpui_kit::{
     AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
-    Render, Role, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    Render, Styled, Subscription, Window, div,
 };
-
-use ui::{radius, theme};
+use kit::basis::raised;
+use kit::controls::{FieldEvent, FieldState, field};
+use kit::tokens::{space, width};
 
 #[derive(Clone, Copy)]
 pub(super) enum Goto {
@@ -20,7 +21,7 @@ pub(super) enum Goto {
 }
 
 pub(super) struct GotoLine {
-    input: Entity<InputState>,
+    input: Entity<FieldState>,
     invalid: bool,
     _input: Subscription,
 }
@@ -29,12 +30,12 @@ impl EventEmitter<Goto> for GotoLine {}
 
 impl GotoLine {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Line[:column]"));
+        let input = cx.new(|cx| FieldState::new(window, cx).placeholder("Line[:column]"));
         input.update(cx, |i, cx| i.focus(window, cx));
         let events = cx.subscribe(
             &input,
-            |this: &mut Self, input, e: &InputEvent, cx| match e {
-                InputEvent::PressEnter { .. } => {
+            |this: &mut Self, input, e: &FieldEvent, cx| match e {
+                FieldEvent::PressEnter { .. } => {
                     let value = input.read(cx).value();
                     match parse(&value) {
                         Some((line, col)) => cx.emit(Goto::To(line, col)),
@@ -45,8 +46,8 @@ impl GotoLine {
                         }
                     }
                 }
-                InputEvent::Blur => cx.emit(Goto::Closed),
-                InputEvent::Change if this.invalid => {
+                FieldEvent::Blur => cx.emit(Goto::Closed),
+                FieldEvent::Change if this.invalid => {
                     this.invalid = false;
                     cx.notify();
                 }
@@ -63,34 +64,25 @@ impl GotoLine {
 
 impl Render for GotoLine {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
+        let fault = "Use a line or line:column, such as 12:3.";
         div()
             .absolute()
-            .top(px(10.))
+            .top(space::SM)
             .left_0()
             .right_0()
             .flex()
             .justify_center()
             .child(
-                div()
-                    .w(px(220.))
-                    .rounded(radius::ITEM)
-                    .shadow(t.shadow.clone())
+                raised(cx)
+                    .id("viewer.goto")
+                    .test_support()
+                    .w(width::letters(30))
+                    .p(space::XS)
                     .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(Goto::Back)))
-                    .child(ui::input(&self.input, cx).bg(t.popover_bg))
-                    .children(self.invalid.then(|| {
-                        let hint = "Use a line or line:column, such as 12:3.";
-                        div()
-                            .id("viewer.goto.invalid")
-                            .test_support()
-                            .role(Role::Alert)
-                            .aria_label(hint)
-                            .p(ui::space::SM)
-                            .bg(t.popover_bg)
-                            .text_color(t.error)
-                            .text_size(ui::text::small())
-                            .child(hint)
-                    })),
+                    .child(
+                        field("viewer.goto.line", &self.input, "Line and column")
+                            .fault(self.invalid.then_some(fault)),
+                    ),
             )
     }
 }

@@ -25,6 +25,7 @@ use crate::window;
 use kernel::workspace::Workspace;
 
 fn register_dock(cx: &mut App) {
+    crate::files::register_tell(cx, tell::tell);
     pages::register(
         cx,
         PageSpec {

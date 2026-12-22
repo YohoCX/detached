@@ -16,6 +16,9 @@ use crate::theme::colors;
 use crate::tokens::{CHEVRON, height, radius, space};
 
 type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type Acts = Rc<dyn Fn(&mut App) -> Menu>;
+/// Gives the row what can be dragged off it.
+pub(super) type Take = Box<dyn FnOnce(Base) -> Base>;
 
 /// How a row takes the keyboard.
 pub(super) enum Hold {
@@ -51,10 +54,11 @@ pub struct ListRow {
     on: On,
     branch: Option<Branch>,
     hold: Hold,
-    menu: Option<Rc<dyn Fn(&mut App) -> Menu>>,
+    menu: Option<Acts>,
     more: bool,
     on_click: Option<Click>,
     beside_text: bool,
+    take: Option<Take>,
 }
 
 pub fn list_row(id: impl Into<ElementId>, title: impl Into<SharedString>) -> ListRow {
@@ -79,6 +83,7 @@ pub fn list_row(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Lis
         more: false,
         on_click: None,
         beside_text: false,
+        take: None,
     }
 }
 
@@ -173,6 +178,11 @@ impl ListRow {
     /// The menu without an action that opens it.
     pub(super) fn right_click(mut self, make: impl Fn(&mut App) -> Menu + 'static) -> Self {
         self.menu = Some(Rc::new(make));
+        self
+    }
+
+    pub(super) fn take(mut self, take: Option<Take>) -> Self {
+        self.take = take;
         self
     }
 
@@ -347,5 +357,6 @@ impl ListRow {
             .child(end)
             .when(self.beside_text, unfocused)
             .when_some(self.on_click, |b, f| b.on_click(f))
+            .when_some(self.take, |b, take| take(b))
     }
 }

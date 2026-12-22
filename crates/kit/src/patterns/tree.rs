@@ -3,19 +3,20 @@
 
 use std::rc::Rc;
 
-use gpui_kit::base::TestSupportExt;
 use gpui_kit::base::actions::{SelectLeft, SelectRight};
+use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role,
-    SharedString, StatefulInteractiveElement, Styled, Window, prelude::FluentBuilder,
+    AnyElement, App, AppContext, ClickEvent, ElementId, FocusHandle, InteractiveElement,
+    IntoElement, KeyDownEvent, Keystroke, ParentElement, Render, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 
 use super::lines::Lines;
 use super::list_row;
-use super::list_row::Hold;
+use super::list_row::{Hold, Take};
 use crate::Tone;
 use crate::basis::{Icon, column, list};
-use crate::controls::Menu;
+use crate::controls::{Menu, Shared};
 
 /// One line of a tree.
 pub struct Node {
@@ -25,6 +26,8 @@ pub struct Node {
     tone: Tone,
     open: Option<bool>,
     trailing: Option<AnyElement>,
+    tip: Option<SharedString>,
+    take: Option<Take>,
 }
 
 pub fn node(name: impl Into<SharedString>) -> Node {
@@ -35,6 +38,8 @@ pub fn node(name: impl Into<SharedString>) -> Node {
         tone: Tone::Ink,
         open: None,
         trailing: None,
+        tip: None,
+        take: None,
     }
 }
 
@@ -65,6 +70,20 @@ impl Node {
         self.trailing = Some(end.into_any_element());
         self
     }
+
+    pub fn tip(mut self, tip: impl Into<SharedString>) -> Self {
+        self.tip = Some(tip.into());
+        self
+    }
+
+    /// It can be dragged; `what` is drawn at the pointer and is what the place it is dropped on
+    /// gets.
+    pub fn drag<D: Clone + Render>(mut self, what: D) -> Self {
+        self.take = Some(Box::new(|row| {
+            row.on_drag(what, |what, _, _, cx| cx.new(|_| what.clone()))
+        }));
+        self
+    }
 }
 
 type Draw = Rc<dyn Fn(usize, &mut App) -> Node>;
@@ -80,8 +99,10 @@ pub struct Tree {
     node: Draw,
     picked: Option<usize>,
     on_pick: Pick,
+    on_open: Option<Pick>,
     on_fold: Fold,
     menu: Option<Acts>,
+    focus: Option<FocusHandle>,
 }
 
 /// The label is read out. Its lines are `("line", n)`.
@@ -98,8 +119,10 @@ pub fn tree(
         node: Rc::new(node),
         picked: None,
         on_pick: Rc::new(|_, _, _| {}),
+        on_open: None,
         on_fold: Rc::new(|_, _, _, _| {}),
         menu: None,
+        focus: None,
     }
 }
 
@@ -115,9 +138,21 @@ impl Tree {
         self
     }
 
+    /// For Enter and a second click, when they do more than a click.
+    pub fn on_open(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_open = Some(Rc::new(f));
+        self
+    }
+
     /// Gets the line and whether it should be open.
     pub fn on_fold(mut self, f: impl Fn(usize, bool, &mut Window, &mut App) + 'static) -> Self {
         self.on_fold = Rc::new(f);
+        self
+    }
+
+    /// Has the keyboard when the tree does.
+    pub fn focus(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
         self
     }
 
@@ -131,37 +166,50 @@ impl Tree {
 impl RenderOnce for Tree {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (count, node, fold) = (self.count, self.node, self.on_fold);
-        let lines = Lines::of(self.id.clone(), count, self.picked, window, cx);
+        let lines = Lines::of(self.id.clone(), count, self.picked, self.focus, window, cx);
         let act = {
             let (node, fold, pick) = (node.clone(), fold.clone(), self.on_pick);
-            Rc::new(
-                move |ix, window: &mut Window, cx: &mut App| match node(ix, cx).open {
+            let open = self.on_open.unwrap_or_else(|| pick.clone());
+            Rc::new(move |ix, again: bool, window: &mut Window, cx: &mut App| {
+                match node(ix, cx).open {
                     Some(open) => fold(ix, !open, window, cx),
+                    None if again => open(ix, window, cx),
                     None => pick(ix, window, cx),
-                },
-            )
+                }
+            })
         };
+        let keys_menu = self.menu.clone().map(|make| {
+            let at = lines.read(cx).at();
+            let make: Rc<dyn Fn(&mut App) -> Menu> = Rc::new(move |cx| make(at, cx));
+            Shared::of((self.id.clone(), "menu").into(), make, window, cx)
+        });
         let rows = {
             let (lines, node, act) = (lines.clone(), node.clone(), act.clone());
             let menu = self.menu;
             move |ix, window: &mut Window, cx: &mut App| {
                 let line = node(ix, cx);
                 let ringed = lines.read(cx).ringed(window) == Some(ix);
+                let under = (lines.read(cx).at() == ix).then(|| lines.read(cx).under.clone());
                 let (lines, act) = (lines.clone(), act.clone());
-                list_row(("line", ix), line.name)
+                let row = list_row(("line", ix), line.name)
                     .branch(line.depth, line.open)
                     .tone(line.tone)
                     .picked(self.picked == Some(ix))
                     .hold(Hold::Ringed(ringed))
                     .when_some(line.icon, |r, icon| r.leading(icon))
                     .when_some(line.trailing, |r, end| r.trailing(end))
+                    .when_some(line.tip, |r, tip| r.tip(tip))
+                    .take(line.take)
                     .when_some(menu.clone(), |r, menu| {
                         r.right_click(move |cx| menu(ix, cx))
                     })
-                    .on_click(move |_, window, cx| {
+                    .on_click(move |e: &ClickEvent, window, cx| {
                         Lines::go(&lines, ix, cx);
-                        act(ix, window, cx);
-                    })
+                        act(ix, e.click_count() > 1, window, cx);
+                    });
+                div().w_full().child(row).when_some(under, |d, under| {
+                    d.on_prepaint(move |bounds, _, _| under.set(bounds.bottom_left()))
+                })
             }
         };
         let rows = list("lines", count, rows).track(&lines.read(cx).scroll);
@@ -174,7 +222,18 @@ impl RenderOnce for Tree {
             .min_h_0()
             .child(rows);
         let at = lines.read(cx).at();
-        let body = Lines::keyed(&lines, body, move |ix, w, cx| act(ix, w, cx), cx);
+        let body = Lines::keyed(&lines, body, move |ix, w, cx| act(ix, true, w, cx), cx);
+        let body = body.when_some(keys_menu.filter(|_| count > 0), |d, menu| {
+            let (under, show) = (lines.read(cx).under.clone(), menu.clone());
+            d.on_key_down(move |e: &KeyDownEvent, window, cx| {
+                let Keystroke { key, modifiers, .. } = &e.keystroke;
+                if key == "menu" || (key == "f10" && modifiers.shift) {
+                    cx.stop_propagation();
+                    show.at(under.get(), window, cx);
+                }
+            })
+            .children(menu.drawn(window, cx))
+        });
         let (out, folds, out_of) = (node.clone(), fold.clone(), lines.clone());
         body.when(count > 0, |d| {
             // Left closes or goes to the line this one is under, Right opens or goes into it.
@@ -200,7 +259,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{TestAppContext, div, px};
+    use gpui_kit::{TestAppContext, px};
 
     use super::*;
     use crate::controls::{item, menu};
@@ -239,6 +298,22 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_click_picks_and_enter_or_a_second_click_opens(cx: &mut TestAppContext) {
+        let did = Rc::new(RefCell::new(Vec::new()));
+        let log = did.clone();
+        let mut cx = stage(cx, move |_, _| {
+            let (picked, opened) = (log.clone(), log.clone());
+            tree("files", "Files", 2, |ix, _| node(format!("{ix}.rs")))
+                .on_pick(move |ix, _, _| picked.borrow_mut().push(("pick", ix)))
+                .on_open(move |ix, _, _| opened.borrow_mut().push(("open", ix)))
+        });
+        cx.update(|w, cx| w.click(("line", 1_usize), cx));
+        cx.update(|w, cx| w.focus_next(cx));
+        press(&mut cx, &["enter"]);
+        assert_eq!(*did.borrow(), [("pick", 1), ("open", 1)]);
+    }
+
+    #[gpui_kit::test]
     fn a_long_one_draws_what_is_in_view_and_follows_the_keyboard(cx: &mut TestAppContext) {
         let mut cx = stage(cx, |_, _| {
             let files = tree("files", "Files", 10_000, |ix, _| node(format!("{ix}.rs")));
@@ -255,7 +330,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_right_click_on_a_line_opens_the_menu_of_that_line(cx: &mut TestAppContext) {
+    fn a_right_click_and_the_menu_key_open_the_menu_of_their_line(cx: &mut TestAppContext) {
         let ran = Rc::new(RefCell::new(Vec::new()));
         let log = ran.clone();
         let mut cx = stage(cx, move |_, _| {
@@ -269,6 +344,9 @@ mod tests {
         cx.update(|w, cx| w.right_click(("line", 1_usize), cx));
         settle(&mut cx);
         cx.update(|w, cx| w.click("copy", cx));
-        assert_eq!(*ran.borrow(), [1]);
+        cx.update(|w, cx| w.focus_next(cx));
+        press(&mut cx, &["end", "shift-f10"]);
+        cx.update(|w, cx| w.click("copy", cx));
+        assert_eq!(*ran.borrow(), [1, 2]);
     }
 }

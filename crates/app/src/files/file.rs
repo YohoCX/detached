@@ -5,11 +5,9 @@ use std::sync::Arc;
 
 use detached_core::drafts::Draft;
 use detached_core::types::Content;
-use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, AppContext, Context, Entity, EntityId, InteractiveElement, IntoElement, ParentElement,
-    Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-    Window, div, prelude::FluentBuilder,
+    App, AppContext, Context, Entity, EntityId, IntoElement, ParentElement, Render, RenderImage,
+    SharedString, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
 };
 
 use super::api::{Links, markdown_options_in};
@@ -17,16 +15,19 @@ use super::code::Code;
 use super::content::{self, Loaded, TabContent};
 use super::diff::describe;
 use super::goto::{Goto, GotoLine};
-use super::viewer;
+use super::{head, viewer};
 use crate::actions::{self, Group, Registration};
 use kernel::calls::{FileSource, Scope};
 use kernel::doc::Location;
 use kernel::resource::Interest;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
+use kit::Tone;
+use kit::basis::column;
+use kit::controls::button;
 use kit::markdown::{Markdown, is_markdown};
-use ui;
-use ui::key_hints::HintClick;
+use kit::patterns::banner;
+use kit::tokens::space;
 
 enum Body {
     Loading,
@@ -390,113 +391,73 @@ impl FileView {
     }
 }
 
+impl FileView {
+    fn head(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (l, scope) = (&self.loc, self.scope.id());
+        let name = Workspace::get(cx).name_of_in(scope, &l.repo);
+        let place = match &l.rev {
+            Some(rev) => Some(format!("{name} @ {rev}")),
+            None => (!viewer::is_single_repo(scope, &l.repo, cx)).then(|| name.to_string()),
+        };
+        let editable = self.editable(cx);
+        let load = self._load.as_ref().filter(|_| editable);
+        let save =
+            load.and_then(|(load, _)| Code::save_button(&self.code, load.resource(), window, cx));
+        let read_only = self.repo_read_only(cx);
+        let head = head::head(&l.path, place.as_deref(), read_only).children(save);
+        if !self.is_markdown() {
+            return head;
+        }
+        let this = cx.weak_entity();
+        let reading = head::reading(self.preview.is_some(), move |on, window, cx| {
+            this.update(cx, |v, cx| v.toggle(on, window, cx)).ok();
+        });
+        let (scope, repo, path) = (self.scope.clone(), l.repo.clone(), l.path.clone());
+        let council = button("viewer.council", "Council")
+            .quiet()
+            .tip("Start a council on this plan")
+            .on_click(move |_, window, cx| {
+                super::api::open_plan_council(
+                    scope.clone(),
+                    repo.clone(),
+                    path.clone(),
+                    window,
+                    cx,
+                );
+            });
+        head.when(editable, |h| h.child(council)).child(reading)
+    }
+}
+
 impl Render for FileView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let l = &self.loc;
         let resource = self._load.as_ref().map(|(load, _)| load.resource());
-        let name = Workspace::get(cx)
-            .name_of_in(self.scope.id(), &l.repo)
-            .to_string();
-        let show_repo = l.rev.is_some() || !viewer::is_single_repo(self.scope.id(), &l.repo, cx);
-        let repo = match &l.rev {
-            Some(rev) => format!("{name} @ {rev}"),
-            None => name,
-        };
         let body = match (&self.body, &self.preview) {
-            (Body::Loading, _) => ui::loading(cx).id("file.loading").into_any_element(),
+            (Body::Loading, _) => head::loading(),
             (Body::Text { .. }, Some(preview)) => preview.clone().into_any_element(),
             (Body::Text { .. }, None) => self.code.clone().into_any_element(),
-            (Body::Image(image), _) => content::image(image, &l.path, cx).into_any_element(),
-            (Body::Placeholder(msg), _) => ui::placeholder(msg.clone(), cx)
-                .id("file.placeholder")
-                .test_support()
-                .aria_label(msg.clone())
-                .into_any_element(),
+            (Body::Image(image), _) => content::image(image, &self.loc.path, cx).into_any_element(),
+            (Body::Placeholder(words), _) => head::instead(words.clone()),
         };
-        let read_only_note = self.repo_read_only(cx).then(|| {
-            ui::badge("Read only", ui::theme(cx).muted, cx)
-                .id("viewer.readOnly")
-                .test_support()
-                .aria_label("Read only")
-                .into_any_element()
+        let failed = self.load_error.as_ref().zip(resource);
+        let failed = failed.map(|(error, resource)| {
+            let resource = resource.clone();
+            let again = button("file.retry", "Read it again")
+                .on_click(move |_, _, cx| resource.update(cx, |r, cx| r.refresh(cx)));
+            banner("file.failed", error.clone())
+                .tone(Tone::Bad)
+                .button(again)
         });
-        let editable = self.editable(cx);
-        div()
-            .flex()
-            .flex_col()
+        let changed = resource.and_then(|r| Code::conflict_bar(&self.code, r, window, cx));
+        let conflicted = matches!(self.body, Body::Text { conflicted: true });
+        column()
             .size_full()
-            .child(
-                viewer::header(&l.path, repo, show_repo, read_only_note, cx)
-                    .children(
-                        editable
-                            .then(|| {
-                                resource.and_then(|r| Code::save_button(&self.code, r, window, cx))
-                            })
-                            .flatten(),
-                    )
-                    .when(self.is_markdown(), |h| {
-                        let this = cx.weak_entity();
-                        h.when(editable, |h| {
-                            let (scope, repo, path) =
-                                (self.scope.clone(), l.repo.clone(), l.path.clone());
-                            h.child(
-                                ui::titled(
-                                    ui::button("viewer.council", "Council", cx),
-                                    "Start Council on this plan",
-                                )
-                                .test_support()
-                                .on_hint_click(
-                                    move |_, window, cx| {
-                                        super::api::open_plan_council(
-                                            scope.clone(),
-                                            repo.clone(),
-                                            path.clone(),
-                                            window,
-                                            cx,
-                                        );
-                                    },
-                                ),
-                            )
-                        })
-                        .child(viewer::markdown_toggle(
-                            self.preview.is_some(),
-                            move |on, window, cx| {
-                                this.update(cx, |v, cx| v.toggle(on, window, cx)).ok();
-                            },
-                            cx,
-                        ))
-                    }),
-            )
-            .when(matches!(self.body, Body::Text { conflicted: true }), |d| {
-                d.child(viewer::conflict_bar(cx))
-            })
-            .children(resource.and_then(|r| Code::conflict_bar(&self.code, r, window, cx)))
-            .when_some(
-                self.load_error.as_ref().zip(resource),
-                |d, (error, resource)| {
-                    let resource = resource.clone();
-                    d.child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(ui::space::SM)
-                            .p(ui::space::SM)
-                            .text_size(ui::text::small())
-                            .text_color(ui::theme(cx).error)
-                            .child(error.clone())
-                            .child(
-                                ui::button("file.retry", "Retry reading file", cx)
-                                    .test_support()
-                                    .role(gpui_kit::Role::Button)
-                                    .tab_index(0)
-                                    .on_hint_click(move |_, _, cx| {
-                                        resource.update(cx, |r, cx| r.refresh(cx))
-                                    }),
-                            ),
-                    )
-                },
-            )
+            .min_h_0()
+            .gap(space::SM)
+            .child(self.head(window, cx))
+            .children(conflicted.then(head::conflicts))
+            .children(changed)
+            .children(failed)
             .child(
                 div()
                     .relative()

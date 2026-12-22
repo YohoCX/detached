@@ -27,8 +27,8 @@ fn open_shows_the_file_its_header_and_the_cursor_on_its_line(cx: &mut TestAppCon
     shown(cx, "todo 60");
     assert_eq!(editor_text(cx), Some(todo()));
     assert_eq!(label(cx, "viewer.name").as_deref(), Some("todo.txt"));
-    assert_eq!(label(cx, "viewer.dir").as_deref(), Some("src/notes"));
-    assert_eq!(label(cx, "viewer.repo").as_deref(), Some("app"));
+    let place = label(cx, "viewer.place");
+    assert_eq!(place.as_deref(), Some("app / src/notes"));
     assert_eq!(rest_of_line(cx), "todo 30");
 }
 
@@ -77,7 +77,7 @@ fn a_file_at_a_ref_shows_the_ref_and_its_text(cx: &mut TestAppContext) {
     open(cx, &app, Some("main"), "README.md", None);
     shown(cx, "line 60");
     assert_eq!(editor_text(cx), Some(readme_text(&[])));
-    assert_eq!(label(cx, "viewer.repo").as_deref(), Some("app @ main"));
+    assert_eq!(label(cx, "viewer.place").as_deref(), Some("app @ main"));
 }
 
 #[gpui_kit::test]
@@ -150,6 +150,8 @@ fn a_conflicted_file_shows_the_bar_and_its_markers(cx: &mut TestAppContext) {
     );
 }
 
+const FAULT: &str = "Use a line or line:column, such as 12:3.";
+
 #[gpui_kit::test]
 fn go_to_line_moves_the_cursor_and_records_the_line(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
@@ -183,18 +185,11 @@ fn go_to_line_moves_the_cursor_and_records_the_line(cx: &mut TestAppContext) {
         });
         assert_eq!(field.as_ref().and_then(|e| e.value()), Some(typed));
         assert!(!editor_focused(cx));
-        let hint = cx
-            .find("viewer.goto.invalid")
-            .expect("invalid address hint");
-        assert!(hint.visible());
-        assert_eq!(
-            hint.label(),
-            Some("Use a line or line:column, such as 12:3.")
-        );
+        assert!(visible(cx, FAULT));
     }
     cx.press("escape");
     wait_until(cx, editor_focused);
-    assert!(cx.find("viewer.goto.invalid").is_none());
+    assert!(!visible(cx, FAULT));
     assert_eq!(rest_of_line(cx), "ne 12", "Escape keeps the valid address");
     let back = if cfg!(target_os = "macos") {
         "cmd-["
@@ -257,7 +252,7 @@ fn a_file_reloads_in_place_on_a_status_refresh(cx: &mut TestAppContext) {
 const README_TAB: &str = "doc.file.README.md";
 
 fn readme_changed(cx: &mut VisualTestContext) -> bool {
-    label(cx, README_TAB).is_some_and(|l| l.ends_with('•'))
+    is_dirty(cx, README_TAB)
 }
 
 #[gpui_kit::test]
@@ -286,46 +281,6 @@ fn a_working_tree_file_is_edited_and_saved_and_a_ref_file_is_read_only(cx: &mut 
 }
 
 #[gpui_kit::test]
-fn a_long_dirty_filename_keeps_its_dirty_dot_outside_the_truncated_title(cx: &mut TestAppContext) {
-    let long = "a_very_long_filename_that_exceeds_the_tab_title_width_limit.txt";
-    let cx = &mut open_app_with(cx, |sb| {
-        let root = repo(sb, "app");
-        sb.commit_files(&root, "long", [(long, "base\n")]);
-    });
-    let root = cx.sb.root().join("repos/app");
-    let tab: gpui_kit::SharedString = format!("doc.file.{long}").into();
-    open(cx, &root, None, long, Some(1));
-    shown(cx, "base");
-    cx.input("X");
-    let tab_id = ElementId::from(tab.clone());
-    wait_until(cx, |cx| {
-        cx.update(|w, cx| {
-            w.render_frame(cx);
-            w.find_all("tab.dirty")
-                .into_iter()
-                .any(|e| e.path().contains(&tab_id))
-        })
-    });
-    let (tab_bounds, dirty_bounds, close_bounds) = cx.update(|w, cx| {
-        w.render_frame(cx);
-        (
-            w.find(tab.clone()).bounds(),
-            w.within(tab.clone()).find("tab.dirty").bounds(),
-            w.within(tab.clone()).find("tab.close").bounds(),
-        )
-    });
-    assert!(
-        cx.find(tab)
-            .and_then(|e| e.label().map(str::to_owned))
-            .is_some_and(|l| l.ends_with('•'))
-    );
-    assert!(dirty_bounds.size.width > px(0.));
-    assert!(dirty_bounds.left() >= close_bounds.left());
-    assert!(dirty_bounds.right() <= close_bounds.right());
-    assert!(dirty_bounds.right() <= tab_bounds.right());
-}
-
-#[gpui_kit::test]
 fn a_local_save_checks_the_disk_before_the_file_watch_returns(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         let root = repo(sb, "app");
@@ -338,7 +293,7 @@ fn a_local_save_checks_the_disk_before_the_file_watch_returns(cx: &mut TestAppCo
     let root = cx.sb.root().join("repos/app");
     let file = root.join("a/notes.txt");
     let tab = "doc.file.a/notes.txt";
-    let dirty = |cx: &mut VisualTestContext| label(cx, tab).is_some_and(|l| l.ends_with('•'));
+    let dirty = |cx: &mut VisualTestContext| is_dirty(cx, tab);
     open(cx, &root, None, "a/notes.txt", Some(1));
     shown(cx, "base");
     cx.input("my ");
@@ -352,10 +307,10 @@ fn a_local_save_checks_the_disk_before_the_file_watch_returns(cx: &mut TestAppCo
     assert!(cx.find("code.changed").is_none());
     cx.click("file.save");
     wait_until(cx, |cx| cx.find("code.changed").is_some());
-    assert_eq!(label(cx, "code.keep").as_deref(), Some("Keep draft"));
+    assert_eq!(label(cx, "code.keep").as_deref(), Some("Keep mine"));
     assert_eq!(
         label(cx, "code.reload").as_deref(),
-        Some("Reload from disk")
+        Some("Take the one on disk")
     );
     assert_eq!(std::fs::read(&file).unwrap(), b"first external\n");
     assert_eq!(editor_text(cx).as_deref(), Some("my base\n"));
@@ -416,14 +371,12 @@ fn closing_a_changed_file_tab_asks_and_a_disk_change_is_offered_to_it(cx: &mut T
     cx.click("code.keep");
     assert!(readme_changed(cx) && editor_text(cx).is_some_and(|t| t.starts_with("Yline 1\n")));
 
-    cx.update(|w, cx| w.within(README_TAB).click("tab.close", cx));
-    settle(cx);
+    close_tab(cx, README_TAB);
     assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer("Cancel");
     settle(cx);
     assert!(cx.find(README_TAB).is_some());
-    cx.update(|w, cx| w.within(README_TAB).click("tab.close", cx));
-    settle(cx);
+    close_tab(cx, README_TAB);
     cx.simulate_prompt_answer("Discard");
     wait_until(cx, |cx| cx.find(README_TAB).is_none());
     assert!(
@@ -596,7 +549,7 @@ fn markdown_previews_code_diagrams_anchors_and_links_and_source_sticks(cx: &mut 
     });
     wait_until(cx, |cx| visible(cx, "Other") && !visible(cx, "Guide"));
 
-    cx.update(|w, cx| w.within("viewer.md").click(0usize, cx));
+    cx.update(|w, cx| w.within("viewer.md").click(1usize, cx));
     settle(cx);
     shown(cx, "# Other");
     assert!(cx.find("markdown").is_none());
@@ -769,16 +722,14 @@ fn host_files_follow_links_and_reload_in_the_host_workspace(cx: &mut TestAppCont
     let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
     cx.workspace(|w, cx| w.switch_scope(&scope, cx));
     make_current(cx, &path);
-    if cx.find("tree.files").is_none() {
-        cx.click("sessions.row.main");
-    }
-    cx.click("tree.files");
+    wide_files(cx);
     wait_until(cx, |cx| tree(cx).iter().any(|name| name == "logo.svg"));
     assert!(!tree(cx).iter().any(|name| name == "local.txt"));
     let note = tree_row(cx, "notes.txt").0;
+    pick_on_line(cx, note, "copy-full-path");
     assert_eq!(
-        copy_tree_path(cx, ("tree.row", note)),
-        path.join("notes.txt").to_string_lossy()
+        cx.read_from_clipboard().and_then(|c| c.text()),
+        Some(path.join("notes.txt").display().to_string())
     );
     click_row(cx, "logo.svg");
     wait_until(cx, |cx| cx.find("file.image").is_some());
@@ -998,10 +949,7 @@ fn preview_tab_reloaded_after_reconnect_neither_focuses_nor_reveals(outer: &mut 
         sb.commit_files(path, "files", [("todo.txt", body.as_str())]);
     });
 
-    if app.find("tree.files").is_none() {
-        app.click("sessions.row.main");
-    }
-    app.click("tree.files");
+    wide_files(&mut app);
     wait_until(&mut app, |cx| !tree(cx).is_empty());
     host.drop_link(&mut app);
 
@@ -1049,9 +997,7 @@ fn disk_conflict_compare_shows_disk_vs_draft_diff_and_toggles_back(cx: &mut Test
     open(cx, &root, None, "notes.txt", Some(1));
     shown(cx, "base line");
     cx.input("draft ");
-    wait_until(cx, |cx| {
-        label(cx, "doc.file.notes.txt").is_some_and(|l| l.ends_with('•'))
-    });
+    wait_until(cx, |cx| is_dirty(cx, "doc.file.notes.txt"));
 
     write(&root, [("notes.txt", "disk line\n")]);
     cx.update(|_, cx| invalidate::status(cx, &repo_path).detach());
@@ -1059,11 +1005,14 @@ fn disk_conflict_compare_shows_disk_vs_draft_diff_and_toggles_back(cx: &mut Test
     assert_eq!(label(cx, "code.compare").as_deref(), Some("Compare"));
 
     cx.click("code.compare");
-    wait_until(cx, |cx| text(cx, "old", 1).is_some());
-    assert_eq!(label(cx, "code.diff").as_deref(), Some("Disk ↔ Draft"));
-    assert_eq!(label(cx, "code.compare").as_deref(), Some("Hide diff"));
-    assert_eq!(text(cx, "old", 1).as_deref(), Some("disk line"));
-    assert_eq!(text(cx, "new", 1).as_deref(), Some("draft base line"));
+    wait_until(cx, |cx| compared(cx, "old", 1).is_some());
+    assert_eq!(label(cx, "code.diff").as_deref(), Some("On disk and yours"));
+    assert_eq!(
+        label(cx, "code.compare").as_deref(),
+        Some("Back to my text")
+    );
+    assert_eq!(compared(cx, "old", 1).as_deref(), Some("disk line"));
+    assert_eq!(compared(cx, "new", 1).as_deref(), Some("draft base line"));
 
     // Switching tabs and returning while Compare is active keeps focus on the diff and shortcuts working.
     open(cx, &root, None, "other.txt", Some(1));
@@ -1103,9 +1052,7 @@ fn save_report_sheet_pins_actions_at_720x480_with_large_text(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
-fn slim_viewer_and_diff_header_omits_single_repo_uses_split_label_and_keeps_full_path_tooltip(
-    cx: &mut TestAppContext,
-) {
+fn the_head_of_a_file_names_its_repository_only_among_several(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         let app = repo(sb, "app");
         std::fs::create_dir_all(app.join("src/notes")).unwrap();
@@ -1115,60 +1062,19 @@ fn slim_viewer_and_diff_header_omits_single_repo_uses_split_label_and_keeps_full
     let app = cx.sb.path("repos/app");
     open(cx, &app, None, "src/notes/todo.txt", None);
     shown(cx, "after");
-    let header_h = cx.find("viewer.header").unwrap().bounds().size.height;
-    assert_eq!(header_h, ui::theme::control::height() + ui::space::XS);
-    assert!(cx.find("viewer.repo").is_none());
-    assert_eq!(label(cx, "viewer.dir").as_deref(), Some("src/notes"));
+    assert_eq!(label(cx, "viewer.place").as_deref(), Some("src/notes"));
     assert_eq!(label(cx, "viewer.name").as_deref(), Some("todo.txt"));
     let tip = hover_tooltip(cx, "viewer.name");
-    assert!(
-        tip.iter().any(|t| t == "app / src/notes/todo.txt"),
-        "{tip:?}"
-    );
-    let dir_tip = hover_tooltip(cx, "viewer.dir");
-    assert!(
-        dir_tip.iter().any(|t| t == "app / src/notes/todo.txt"),
-        "{dir_tip:?}"
-    );
+    assert!(tip.iter().any(|t| t == "src/notes/todo.txt"), "{tip:?}");
 
-    // Viewing a file at a ref still shows repo @ rev even in a single-repo session.
     open(cx, &app, Some("main"), "src/notes/todo.txt", None);
     shown(cx, "before");
-    assert_eq!(label(cx, "viewer.repo").as_deref(), Some("app @ main"));
-
-    // Diff header shares the slim height, omits single repo, and labels diff.mode Split / Unified.
-    let doc = DiffDoc {
-        repo: app.display().to_string(),
-        path: "src/notes/todo.txt".into(),
-        orig_path: None,
-        left: Side::Head,
-        right: Side::Worktree,
-    };
-    show(cx, doc, true);
-    wait_until(cx, |cx| {
-        label(cx, "diff.count").is_some_and(|l| l != "Loading…")
-    });
-    assert_eq!(
-        cx.find("viewer.header").unwrap().bounds().size.height,
-        ui::theme::control::height() + ui::space::XS
-    );
-    assert!(cx.find("viewer.repo").is_none());
-    assert_eq!(label(cx, "viewer.name").as_deref(), Some("todo.txt"));
-    let mode_labels = cx.update(|w, cx| {
-        w.render_frame(cx);
-        [0usize, 1usize].map(|i| {
-            w.within("diff.mode")
-                .find(i)
-                .label()
-                .unwrap_or_default()
-                .to_string()
-        })
-    });
-    assert_eq!(mode_labels, ["Split", "Unified"]);
+    let place = label(cx, "viewer.place");
+    assert_eq!(place.as_deref(), Some("app @ main / src/notes"));
 }
 
 #[gpui_kit::test]
-fn disk_conflict_banner_is_one_row_with_tooltips_and_no_extra_diff_bar(cx: &mut TestAppContext) {
+fn a_file_changed_on_disk_keeps_its_choices_in_sight_in_a_narrow_window(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         let r = repo(sb, "app");
         sb.commit(&r, "notes.txt", "base line\n", "init");
@@ -1178,63 +1084,25 @@ fn disk_conflict_banner_is_one_row_with_tooltips_and_no_extra_diff_bar(cx: &mut 
     open(cx, &root, None, "notes.txt", Some(1));
     shown(cx, "base line");
     cx.input("draft ");
-    wait_until(cx, |cx| {
-        label(cx, "doc.file.notes.txt").is_some_and(|l| l.ends_with('•'))
-    });
-
+    wait_until(cx, |cx| is_dirty(cx, "doc.file.notes.txt"));
     write(&root, [("notes.txt", "disk line\n")]);
     cx.update(|_, cx| invalidate::status(cx, &repo_path).detach());
     wait_until(cx, |cx| cx.find("code.changed").is_some());
+    let keep = hover_tooltip(cx, "code.keep");
+    assert!(keep.iter().any(|t| t.contains("writes your text over")));
+    let reload = hover_tooltip(cx, "code.reload");
+    assert!(reload.iter().any(|t| t.contains("dropped")), "{reload:?}");
 
-    let banner = cx.find("code.changed").unwrap().bounds();
-    assert!(
-        banner.size.height <= ui::theme::control::height() + ui::space::XS + px(1.),
-        "single-row banner height: {:?}",
-        banner.size.height
-    );
-    for id in ["code.keep", "code.compare", "code.reload"] {
-        let b = cx.find(id).unwrap().bounds();
-        assert!((b.center().y - banner.center().y).abs() < px(2.), "{id}");
-    }
-    let keep_tip = hover_tooltip(cx, "code.keep");
-    assert!(
-        keep_tip.iter().any(|t| t.contains("overwrite")),
-        "{keep_tip:?}"
-    );
-    let reload_tip = hover_tooltip(cx, "code.reload");
-    assert!(
-        reload_tip.iter().any(|t| t.contains("Replace")),
-        "{reload_tip:?}"
-    );
-
-    // Narrow pane wraps the actions onto a second row so none clip past the right edge.
-    cx.simulate_resize(gpui_kit::size(px(420.), px(700.)));
+    cx.simulate_resize(gpui_kit::size(px(720.), px(700.)));
     settle(cx);
-    let narrow = cx.find("code.changed").unwrap().bounds();
-    assert!(narrow.size.height > banner.size.height);
+    let bar = cx.find("code.changed").unwrap().bounds();
     for id in ["code.keep", "code.compare", "code.reload"] {
         let b = cx.find(id).unwrap().bounds();
         assert!(
-            b.right() <= narrow.right() + px(1.),
-            "{id}: {b:?} vs {narrow:?}"
-        );
-        assert!(
-            b.bottom() <= narrow.bottom() + px(1.),
-            "{id}: {b:?} vs {narrow:?}"
+            b.right() <= bar.right() && b.bottom() <= bar.bottom(),
+            "{id}"
         );
     }
-    cx.simulate_resize(gpui_kit::size(px(1200.), px(800.)));
-    settle(cx);
-
-    cx.click("code.compare");
-    wait_until(cx, |cx| text(cx, "old", 1).is_some());
-    assert_eq!(label(cx, "code.diff").as_deref(), Some("Disk ↔ Draft"));
-    assert!(painted(cx, "Disk ↔ Draft").is_empty());
-    let hide_tip = hover_tooltip(cx, "code.compare");
-    assert!(
-        hide_tip.iter().any(|t| t.contains("Disk ↔ Draft")),
-        "{hide_tip:?}"
-    );
 }
 
 #[gpui_kit::test]

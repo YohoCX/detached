@@ -12,7 +12,7 @@ use detached_core::types::{AccountInput, Provider};
 use detached_forge_fake::{Forge, Seed};
 use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{ElementId, ScrollDelta, TestAppContext, VisualTestContext, point, px, size};
+use gpui_kit::{ElementId, TestAppContext, VisualTestContext, point, px, size};
 use kernel::activity::{Activity, Level, Message, Notice};
 use kernel::remote::{LinkState, Remote};
 use kernel::repo::Repo;
@@ -805,7 +805,7 @@ fn places_opens_on_current_workspace_filters_across_levels_and_takes_tab_from_se
     wait_until(cx, |cx| {
         label(cx, "workspaces") == "Default" && cx.workspace(|w, _| w.session_id() == sess_id)
     });
-    assert!(cx.find("session.overview").is_some());
+    assert!(cx.update(|w, cx| detached_app::pages::is_open(detached_app::pages::MISSION, w, cx)));
 
     // Tab in Mod+K session switcher hands over to Places; Esc returns focus to the trigger.
     let before = cx.update(|w, cx| w.focused(cx));
@@ -868,57 +868,15 @@ fn select(cx: &mut TestApp, repo: &str) -> String {
     repo
 }
 
+/// Opens the list of branches from the page of the current repository.
 fn switch_branch(cx: &mut VisualTestContext) {
-    if cx.find("session.overview").is_none() {
-        cx.click("sessions.row.main");
-    }
-    let index = cx.workspace(|w, _| {
-        w.session_repos()
-            .iter()
-            .position(|r| Some(r.path.as_str()) == w.current())
-            .expect("current repository is a member")
+    let repo = cx.workspace(|w, _| w.current().map(String::from)).unwrap();
+    cx.update(|w, cx| detached_app::repos::open(&repo, w, cx));
+    wait_until(cx, |cx| {
+        cx.find("repository.branch")
+            .is_some_and(|b| b.disabled() != Some(true))
     });
-    if cx.find(("overview.repository", index)).is_none() {
-        cx.click("overview.clean");
-    }
-    let repo = ("overview.repository", index);
-    let switch = ("overview.switch", index);
-    wait_until_or(
-        cx,
-        |cx| cx.find(repo).is_some() && cx.find(switch).is_some(),
-        |cx| {
-            format!(
-                "repo={}, switch={}",
-                cx.find(repo).is_some(),
-                cx.find(switch).is_some()
-            )
-        },
-    );
-    let row = cx.find(repo).unwrap().bounds();
-    let viewport = cx.find("session.overview").unwrap().bounds();
-    if row.bottom() > viewport.bottom() || row.top() < viewport.top() {
-        let dy = viewport.center().y - row.center().y;
-        cx.update(|w, cx| {
-            w.scroll(
-                "session.overview",
-                ScrollDelta::Pixels(point(px(0.), dy)),
-                cx,
-            );
-        });
-        settle(cx);
-    }
-    cx.update(|w, cx| w.hover(repo, cx));
-    wait_until_or(
-        cx,
-        |cx| cx.find(switch).is_some_and(|button| button.visible()),
-        |cx| {
-            format!(
-                "switch={:?}",
-                cx.find(switch).map(|b| (b.visible(), b.bounds()))
-            )
-        },
-    );
-    cx.click(switch);
+    cx.click("repository.branch");
     wait_until_or(cx, |cx| cx.find("branches.picker").is_some(), picker_state);
 }
 
@@ -1976,6 +1934,7 @@ fn branches_and_workspaces_popups_stay_bounded_with_long_names_and_many_entries(
     wait_until(cx, |cx| cx.find("branches.picker").is_none());
 
     // Places popover caps height at 70% of viewport and pins its footer inside the viewport.
+    cx.simulate_resize(size(px(1400.), px(520.)));
     cx.click("workspaces");
     wait_until(cx, |cx| cx.find("places").is_some());
     let ws_popup = cx.find("places").unwrap().bounds();

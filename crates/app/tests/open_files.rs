@@ -120,7 +120,7 @@ fn loose_markdown_previews_edits_and_reloads_from_disk(cx: &mut TestAppContext) 
         cx.find("markdown").is_some() && heading(cx, "Original")
     });
 
-    cx.update(|w, cx| w.within("viewer.md").click(0usize, cx));
+    cx.update(|w, cx| w.within("viewer.md").click(1usize, cx));
     wait_until(cx, |cx| editor_text(cx).as_deref() == Some("# Original"));
     cx.press("secondary-a");
     cx.input("# Draft");
@@ -207,7 +207,7 @@ fn loose_id(file: &Path) -> SharedString {
 
 fn changed(cx: &mut VisualTestContext, file: &Path) -> bool {
     let tab = cx.find(loose_id(file));
-    tab.and_then(|t| t.label().map(|l| l.ends_with('•'))) == Some(true)
+    tab.and_then(|t| t.label().map(|l| l.ends_with(", not saved"))) == Some(true)
 }
 
 /// A loose file with `text`, opened and loaded.
@@ -220,9 +220,7 @@ fn opened(cx: &mut VisualTestContext, name: &str, text: &str) -> PathBuf {
 }
 
 fn close_tab(cx: &mut VisualTestContext, file: &Path) {
-    let id = loose_id(file);
-    cx.update(|w, cx| w.within(id).click("tab.close", cx));
-    settle(cx);
+    crate::common::close_tab(cx, loose_id(file));
 }
 
 #[gpui_kit::test]
@@ -400,7 +398,7 @@ fn closing_two_config_files_identifies_both_repositories_and_keeps_the_failed_dr
             w.render_frame(cx);
             w.find_all("doc.file.settings/config.json")
                 .into_iter()
-                .filter(|t| t.label().is_some_and(|l| l.ends_with('•')))
+                .filter(|t| t.label().is_some_and(|l| l.ends_with(", not saved")))
                 .count()
         })
     };
@@ -518,7 +516,7 @@ fn an_unprompted_quit_keeps_drafts_across_restarts_and_save_or_discard_clears_th
     let repo_file = sb.path("repos").join("api").join("a.txt");
     let repo_dirty = |cx: &mut VisualTestContext| {
         cx.find("doc.file.a.txt")
-            .and_then(|t| t.label().map(|l| l.ends_with('•')))
+            .and_then(|t| t.label().map(|l| l.ends_with(", not saved")))
             == Some(true)
     };
     open(&mut cx, &repo_file);

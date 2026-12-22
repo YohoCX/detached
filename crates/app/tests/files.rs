@@ -67,6 +67,22 @@ fn text(cx: &mut VisualTestContext, side: &'static str, n: usize) -> Option<Stri
     })
 }
 
+/// The text of line `n` on `side` of the draft compared with the disk.
+fn compared(cx: &mut VisualTestContext, side: &'static str, n: usize) -> Option<String> {
+    let line = ElementId::from((ElementId::from(("text", n)), side));
+    cx.find(line).and_then(|e| e.label().map(Into::into))
+}
+
+/// Whether the tab `id` says that its file is not saved.
+fn is_dirty(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> bool {
+    let id = id.into();
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        let tab = w.try_find(id);
+        tab.is_some_and(|tab| tab.label().is_some_and(|l| l.ends_with(", not saved")))
+    })
+}
+
 fn hover(cx: &mut VisualTestContext, side: &'static str, n: usize) {
     cx.update(|w, cx| w.within((side, n - 1)).hover("source", cx));
     settle(cx);
@@ -162,50 +178,67 @@ fn double_click(cx: &mut VisualTestContext, id: impl Into<ElementId>) {
     settle(cx);
 }
 
-fn tree_rows(cx: &mut VisualTestContext) -> Vec<ElementSnapshot> {
+/// The lines of the files in the tree; those of the repositories over them have a path as tip.
+fn tree_lines(cx: &mut VisualTestContext) -> Vec<(usize, ElementSnapshot)> {
+    let is_file = |e: &ElementSnapshot| {
+        e.description()
+            .is_none_or(|d| !d.starts_with(['/', '\\']) && !d.contains(":\\"))
+    };
     cx.update(|w, cx| {
         w.render_frame(cx);
-        (0usize..)
-            .map_while(|i| w.try_find(("tree.row", i)))
-            .collect()
+        let lines =
+            (0usize..200).filter_map(|i| Some((i, w.within("tree.files").try_find(("line", i))?)));
+        lines.filter(|(_, e)| is_file(e)).collect()
     })
 }
 
-/// The project tree's rows as drawn, by name.
+fn tree_rows(cx: &mut VisualTestContext) -> Vec<ElementSnapshot> {
+    tree_lines(cx).into_iter().map(|(_, row)| row).collect()
+}
+
+/// The files as drawn, by name.
 fn tree(cx: &mut VisualTestContext) -> Vec<String> {
     let rows = tree_rows(cx).into_iter();
     rows.map(|e| e.label().unwrap_or_default().into()).collect()
 }
 
-/// The index and snapshot of the row named `name`.
+/// The line named `name` and its number.
 fn tree_row(cx: &mut VisualTestContext, name: &str) -> (usize, ElementSnapshot) {
-    let mut rows = tree_rows(cx).into_iter().enumerate();
+    let mut rows = tree_lines(cx).into_iter();
     let row = rows.find(|(_, e)| e.label() == Some(name));
     row.unwrap_or_else(|| panic!("no row {name}"))
 }
 
 fn click_row(cx: &mut VisualTestContext, name: &str) {
     let i = tree_row(cx, name).0;
-    cx.click(("tree.row", i));
+    cx.update(|w, cx| w.within("tree.files").click(("line", i), cx));
+    settle(cx);
 }
 
-fn copy_tree_path(cx: &mut VisualTestContext, row: (&'static str, usize)) -> String {
-    cx.update(|w, cx| {
-        w.right_click(row, cx);
-        assert!(ui::menu::pick("Copy Absolute Path", w, cx));
-        cx.read_from_clipboard().unwrap().text().unwrap()
-    })
+/// Picks `item` in the menu of line `i`.
+fn pick_on_line(cx: &mut VisualTestContext, i: usize, item: &'static str) {
+    cx.update(|w, cx| w.within("tree.files").right_click(("line", i), cx));
+    settle(cx);
+    cx.click(item);
+    settle(cx);
 }
 
-/// Makes `repo` current and shows its Files in the session explorer.
+/// Makes `repo` current and shows the files with their tree over the whole window.
 fn open_tree(cx: &mut TestApp, repo: &str) {
     let repo = cx.sb.repo(repo);
     make_current(cx, &repo);
-    if cx.find("tree.files").is_none() {
-        cx.click("sessions.row.main");
-    }
-    cx.click("tree.files");
+    wide_files(cx);
     wait_until(cx, |cx| !tree(cx).is_empty());
+}
+
+/// Shows Files over the whole window, where the tree has a place beside the code.
+fn wide_files(cx: &mut VisualTestContext) {
+    cx.update(|w, cx| actions::dispatch(w, cx, "panel.project"));
+    settle(cx);
+    if cx.find("files.split").is_none() {
+        cx.update(|w, cx| actions::dispatch(w, cx, "pane.maximize"));
+        settle(cx);
+    }
 }
 
 fn shown_file(cx: &mut VisualTestContext) -> Option<Location> {
@@ -608,38 +641,6 @@ fn viewer_diff_explorer_and_changes_stay_single_line_at_narrow_130_percent(
         .sb
         .path("repos/very-long-repository-name-for-header-test");
     cx.simulate_resize(gpui_kit::size(px(800.), px(700.)));
-
-    // Explorer header stays single-line with 99+ cap and stable height across Files <-> Changes.
-    if cx.find("sessions.row.main").is_some() {
-        cx.click("sessions.row.main");
-    } else {
-        cx.click("sessions.row.main");
-    }
-    if cx.find("tree.header").is_none() {
-        cx.click("explorer.fold");
-    }
-    wait_until(cx, |cx| {
-        cx.find("tree.changes")
-            .is_some_and(|e| e.description() == Some("99+"))
-    });
-    let header_files = cx.find("tree.header").unwrap().bounds();
-    let files_y = cx.find("tree.files").unwrap().bounds().center().y;
-    for id in [
-        "tree.files",
-        "tree.changes",
-        "tree.find",
-        "tree.browse",
-        "explorer.fold",
-    ] {
-        let b = cx.find(id).unwrap().bounds();
-        assert!((b.center().y - files_y).abs() < px(2.), "{id}");
-        assert!(b.right() <= header_files.right() + px(1.), "{id}");
-    }
-    cx.click("tree.changes");
-    settle(cx);
-    let header_changes = cx.find("tree.header").unwrap().bounds();
-    assert_eq!(header_changes.size.height, header_files.size.height);
-    assert!(cx.find("tree.browse").is_some());
 
     // Viewer header keeps Save and Source|Preview inside the band with long file/dir/repo.
     md_source(cx);

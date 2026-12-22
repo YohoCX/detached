@@ -5,19 +5,17 @@ use std::sync::Arc;
 
 use detached_core::drafts::Draft;
 use detached_core::types::Content;
-use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-    Window, div, prelude::FluentBuilder,
+    AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, RenderImage,
+    SharedString, Styled, Subscription, Task, Window, div,
 };
 
 use super::api::{Links, markdown_options_in};
 use super::code::Code;
 use super::content::{self, Loaded, TabContent};
 use super::diff::describe;
+use super::head;
 use super::open::{OpenFrom, open_in};
-use super::viewer;
 use crate::actions::{self, Group, Registration};
 use crate::dock::DocKind;
 use crate::util::folder_name;
@@ -26,9 +24,10 @@ use kernel::doc::Doc;
 use kernel::resource::Interest;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
+use kit::basis::column;
+use kit::controls::button;
 use kit::markdown::{Markdown, is_markdown};
-use ui;
-use ui::key_hints::HintClick;
+use kit::tokens::space;
 
 enum Body {
     Loading,
@@ -214,60 +213,49 @@ impl Loose {
 impl Render for Loose {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match (&self.body, &self.preview) {
-            (Body::Loading, _) => ui::loading(cx).id("file.loading").into_any_element(),
+            (Body::Loading, _) => head::loading(),
             (Body::Text, Some(preview)) => preview.clone().into_any_element(),
             (Body::Text, None) => self.code.clone().into_any_element(),
             (Body::Image(image), _) => content::image(image, &self.path, cx).into_any_element(),
-            (Body::Placeholder(msg), _) => ui::placeholder(msg.clone(), cx)
-                .id("file.placeholder")
-                .test_support()
-                .aria_label(msg.clone())
-                .into_any_element(),
+            (Body::Placeholder(words), _) => head::instead(words.clone()),
         };
         let add = self.repo.as_ref().map(|root| {
-            let name = folder_name(&root.to_string_lossy()).to_string();
             let root = root.to_string_lossy().into_owned();
             let path = PathBuf::from(&self.path);
             let scope = self.scope.clone();
-            ui::titled(
-                ui::button("loose.add", "Add repo", cx),
-                format!("Add {name} to the workspace"),
-            )
-            .test_support()
-            .on_hint_click(move |_, _, cx| {
-                let (path, target, repo) = (path.clone(), scope.clone(), root.clone());
-                crate::repos::workspace_then(
-                    &scope,
-                    WorkspaceEdit::AddFolder(root.clone()),
-                    cx,
-                    move |id, cx| {
-                        let id = id.filter(|_| target.id().is_local());
-                        let scope = id.map_or(target, Scope::local);
-                        open_in(cx, vec![path], OpenFrom::AddedRepo(scope, repo));
-                    },
-                )
-                .detach();
+            button("loose.add", format!("Add {}", folder_name(&root)))
+                .tip("Adds the repository it is in to the workspace")
+                .on_click(move |_, _, cx| {
+                    let (path, target, repo) = (path.clone(), scope.clone(), root.clone());
+                    crate::repos::workspace_then(
+                        &scope,
+                        WorkspaceEdit::AddFolder(root.clone()),
+                        cx,
+                        move |id, cx| {
+                            let id = id.filter(|_| target.id().is_local());
+                            let scope = id.map_or(target, Scope::local);
+                            open_in(cx, vec![path], OpenFrom::AddedRepo(scope, repo));
+                        },
+                    )
+                    .detach();
+                })
+        });
+        let reading = self.is_markdown().then(|| {
+            let this = cx.weak_entity();
+            head::reading(self.preview.is_some(), move |on, window, cx| {
+                this.update(cx, |v, cx| v.toggle(on, window, cx)).ok();
             })
         });
         let shown = self.path.replace('\\', "/");
         let resource = self._load.0.resource();
-        div()
-            .flex()
-            .flex_col()
+        column()
             .size_full()
+            .min_h_0()
+            .gap(space::SM)
             .child(
-                viewer::header(&shown, "Outside the workspace", true, None, cx)
+                head::head(&shown, None, false)
                     .children(Code::save_button(&self.code, resource, window, cx))
-                    .when(self.is_markdown(), |h| {
-                        let this = cx.weak_entity();
-                        h.child(viewer::markdown_toggle(
-                            self.preview.is_some(),
-                            move |on, w, cx| {
-                                this.update(cx, |v, cx| v.toggle(on, w, cx)).ok();
-                            },
-                            cx,
-                        ))
-                    })
+                    .children(reading)
                     .children(add),
             )
             .children(Code::conflict_bar(&self.code, resource, window, cx))

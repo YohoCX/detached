@@ -69,7 +69,6 @@ pub(super) struct Row {
     /// Files nest under it.
     pub(super) kids: bool,
     /// The file it nests under.
-    pub(super) parent: Option<String>,
     /// Why its folder's listing failed; the row stands in for the folder's children.
     pub(super) error: Option<SharedString>,
 }
@@ -202,7 +201,6 @@ fn walk(
         status,
         open: expanded.contains(path),
         kids: false,
-        parent: parent.map(String::from),
         error: None,
     };
     for sub in d.dirs.iter().filter(|d| !hidden(&d.path)) {
