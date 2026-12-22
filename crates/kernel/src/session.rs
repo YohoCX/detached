@@ -58,6 +58,7 @@ mod renew;
 pub mod resources;
 mod snapshot;
 pub(crate) use snapshot::Snapshot;
+mod tool_time;
 mod tools;
 #[cfg(test)]
 use tools::host_tools;
@@ -368,6 +369,7 @@ pub struct Session {
     /// Items before this are whole: the last `Break` came after them.
     whole: usize,
     tools: HashMap<String, usize>,
+    tool_times: tool_time::ToolTimes,
     /// The running turn reported `done`.
     done: bool,
     /// Woken turns run, one after another: the owner's mode comes back after the last.

@@ -239,6 +239,11 @@ impl Session {
             | Update::Break
             | Update::PastTurn(_)
             | Update::Tool(_) => {
+                if let Update::Tool(tool) = &u
+                    && self.turn.is_some()
+                {
+                    self.tool_times.heard(&tool.id, council_record::now());
+                }
                 let change = record(&mut self.items, &mut self.whole, &mut self.tools, u);
                 self.note_change(change);
             }
