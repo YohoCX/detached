@@ -10,7 +10,7 @@ use gpui_kit::{
 use super::bar::{grab, ours, top};
 use super::split::split;
 use crate::basis::{column, hold, row, scroll};
-use crate::theme::{colors, theme, within};
+use crate::theme::{Colors, colors, theme, within};
 use crate::tokens::{HAIR, height, radius, space, text, window as width};
 
 /// The menu on the left: its top and foot stay, the middle scrolls.
@@ -90,19 +90,17 @@ struct Side {
     resize: Resize,
 }
 
-/// What is behind the window, the page and the panel instead of plain colors.
-struct Ground {
-    all: AnyElement,
-    page: AnyElement,
-    panel: AnyElement,
-}
-
 #[derive(IntoElement)]
 pub struct Frame {
     page: AnyElement,
     rail: Option<(Rail, Hide)>,
     panel: Option<Side>,
-    ground: Option<Ground>,
+    /// Behind the whole window.
+    ground: Option<AnyElement>,
+    /// On it, under the page and under the panel.
+    dims: Option<(AnyElement, AnyElement)>,
+    /// The page and the panel on it are solid, in these colors.
+    solid: Option<Colors>,
 }
 
 pub fn frame(page: impl IntoElement) -> Frame {
@@ -111,6 +109,8 @@ pub fn frame(page: impl IntoElement) -> Frame {
         rail: None,
         panel: None,
         ground: None,
+        dims: None,
+        solid: None,
     }
 }
 
@@ -150,21 +150,25 @@ impl Frame {
         page: impl IntoElement,
         panel: impl IntoElement,
     ) -> Self {
-        self.ground = Some(Ground {
-            all: all.into_any_element(),
-            page: page.into_any_element(),
-            panel: panel.into_any_element(),
-        });
+        self.ground = Some(all.into_any_element());
+        self.dims = Some((page.into_any_element(), panel.into_any_element()));
+        self
+    }
+
+    /// `all` behind the whole window, while the page and the panel stay as `plain` has them.
+    pub fn ground_beside(mut self, all: impl IntoElement, plain: Colors) -> Self {
+        self.ground = Some(all.into_any_element());
+        self.solid = Some(plain);
         self
     }
 }
 
 /// `view` over `under`, or over the plain color of a page. `place` has its corners.
-fn pane(place: Div, under: Option<AnyElement>, view: AnyElement, cx: &App) -> Div {
+fn pane(place: Div, under: Option<AnyElement>, view: AnyElement, c: Colors) -> Div {
     let place = place.relative().size_full();
     let place = match under {
         Some(under) => place.child(div().absolute().inset_0().child(under)),
-        None => place.bg(colors(cx).pane),
+        None => place.bg(c.pane),
     };
     place.child(column().relative().size_full().gap_0().child(view))
 }
@@ -178,21 +182,20 @@ impl RenderOnce for Frame {
             above => (None, above),
         };
         let lights = cfg!(target_os = "macos") && ours(window) && beside.is_none();
-        let (behind, under_page, under_panel) = match self.ground {
-            Some(g) => (Some(g.all), Some(g.page), Some(g.panel)),
-            None => (None, None, None),
-        };
+        let on_page = self.solid.unwrap_or(c);
+        let (under_page, under_panel) = self.dims.unzip();
+        let view = within(on_page, self.page).into_any_element();
         let corner = radius::PANE - HAIR;
         let panes = match self.panel {
             Some(side) => {
-                let page = pane(div().rounded_l(corner), under_page, self.page, cx);
-                let view = within(c.panel(), side.view).into_any_element();
-                let panel = pane(div().rounded_r(corner), under_panel, view, cx);
+                let page = pane(div().rounded_l(corner), under_page, view, on_page);
+                let tools = within(on_page.panel(), side.view).into_any_element();
+                let panel = pane(div().rounded_r(corner), under_panel, tools, on_page);
                 split("frame", side.size, page, panel, side.resize)
                     .least(width::page_least(), width::panel_least())
                     .into_any_element()
             }
-            None => pane(div().rounded(corner), under_page, self.page, cx).into_any_element(),
+            None => pane(div().rounded(corner), under_page, view, on_page).into_any_element(),
         };
         // Its edge is on the ground, not on the panes.
         let panes = div()
@@ -244,7 +247,7 @@ impl RenderOnce for Frame {
             .text_size(text::small())
             .line_height(height::words())
             .font_family(theme(cx).font.clone())
-            .children(behind.map(|g| div().absolute().inset_0().child(g)))
+            .children(self.ground.map(|g| div().absolute().inset_0().child(g)))
             .children(top(window, cx))
             .child(
                 row()
