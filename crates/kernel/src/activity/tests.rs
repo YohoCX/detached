@@ -326,7 +326,19 @@ fn unread_counts_and_clears(cx: &mut TestAppContext) {
         (0, 3)
     );
     record(1, &activity, cx);
+    let repeated = activity.read_with(cx, |a, _| (a.unread, a.log.len(), a.log[2].count));
+    assert_eq!(
+        repeated,
+        (0, 3, 2),
+        "a repeat of a read event is one read row"
+    );
+    activity.update(cx, |a, cx| a.say("failed again", true, cx));
     assert_eq!(activity.read_with(cx, |a, _| a.unread), 1);
+    cx.update(|cx| super::background("no one waits", cx));
+    activity.read_with(cx, |a, _| {
+        assert_eq!((a.unread, a.log.len()), (1, 5));
+        assert_eq!(a.message.as_ref().unwrap().text, "failed again");
+    });
     activity.update(cx, |a, cx| a.clear_log(cx));
     assert_eq!(
         activity.read_with(cx, |a, _| (a.unread, a.log.len())),

@@ -24,6 +24,7 @@ projection to clients: [kernel::remote](remote.md).
   `action` (a label and a `ToastAction`), `duration_ms`.
 - `say(text, error)`, `clear_message()`, `message`: the single status message.
 - `record(level, text)`, `log`, `unread`, `read_log()`, `clear_log()`.
+- `background(text)`: a failure nobody waits for, a read warning without a message.
 - `config_problem(problem, cx)`: a warning toast for a JSON file moved aside or unreadable.
 
 ## Flow
@@ -36,9 +37,10 @@ projection to clients: [kernel::remote](remote.md).
    on separate lines, details dropped when equal to the body.
 5. Auto-dismiss: Info defaults to 6 s, Warn to none, `duration_ms` overrides; Error or a `Fail`
    signal never dismisses. A 250 ms tick counts down and skips paused ids (`activity.rs:253`).
-6. `say` sets the message; a timer clears it after 10 s if it is still the same text and kind.
+6. `say` sets the message; a timer clears it after 5 s, an error after 10, if it is still the same text and kind.
    `say(_, true)` logs an error.
-7. The log keeps 500 entries, dropping the oldest; each `record` bumps `unread` until `read_log`.
+7. The log keeps 500 entries, dropping the oldest; an error or a warning is unread until `read_log`.
+   A repeat of a kept row moves it to the end, raises its `count` and leaves it read if it was.
 
 ## Gotchas
 - `run_op` always uses the local scope; a call for another scope goes through `run_op_in` or

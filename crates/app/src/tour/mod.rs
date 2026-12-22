@@ -91,7 +91,7 @@ pub fn guides(cx: &App) -> Vec<Guide> {
 pub fn register(cx: &mut App) -> Vec<Registration> {
     overlay::init(cx);
     shell::overlay(cx, overlay::layer);
-    settings::register_page(cx, "help", "Help", settings::Group::App, page::page);
+    settings::register_page(cx, "help", "Help", settings::Group::General, page::page);
     vec![
         actions::register(
             cx,

@@ -839,7 +839,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(FILE);
         let original = serde_json::json!({
-            "council": {"cap": "6", "future": true},
+            "council": {"stall": "6", "future": true},
             "fileNesting": false,
             "workspaces": [{"name": "Keep", "later": 42}],
         });
@@ -857,11 +857,11 @@ mod tests {
         assert_eq!(read()["council"], original["council"]);
         assert_eq!(read()["fileNesting"], original["fileNesting"]);
         assert_eq!(read()["workspaces"][0]["later"], 42);
-        crate::council::marks::change(&state, |p| p.cap = 6).unwrap();
+        crate::council::marks::change(&state, |p| p.stall = 6).unwrap();
         state
             .set_file_nesting(".js".into(), Some(vec![".js.map".into()]))
             .unwrap();
-        assert_eq!(read()["council"]["cap"], 6);
+        assert_eq!(read()["council"]["stall"], 6);
         assert_eq!(read()["fileNesting"][".js"], serde_json::json!([".js.map"]));
         assert!(state.get_settings().invalid_blocks().is_empty());
     }

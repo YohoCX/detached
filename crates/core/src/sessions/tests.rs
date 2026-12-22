@@ -165,6 +165,26 @@ fn a_mission_is_named_once_and_never_over_the_owner() {
 }
 
 #[test]
+fn a_first_prompt_names_a_mission_until_the_agent_or_the_owner_does() {
+    let sb = Sandbox::new();
+    let (ws, set) = new_mission(&sb.state, None).unwrap();
+    let by_prompt = |id: &str, text: &str| name_by_prompt(&sb.state, &ws, id, text);
+    assert!(by_prompt(&set.id, "\n ").is_err());
+    let long = format!("\n Fix\tthe search {}\nand more", "x".repeat(80));
+    let named = by_prompt(&set.id, &long).unwrap();
+    assert!(named.starts_with("Fix the search x") && named.ends_with('…'));
+    assert_eq!(named.chars().count(), 61);
+    assert!(by_prompt(&set.id, "Second prompt").is_err());
+    let agent = |label| name_mission(&sb.state, &ws, &set.id, label);
+    assert_eq!(agent("Faster search").unwrap(), "Faster search");
+    assert!(agent("Again").is_err());
+    let (_, other) = new_mission(&sb.state, Some(&ws)).unwrap();
+    by_prompt(&other.id, "Try it").unwrap();
+    rename(&sb.state, &ws, &other.id, "Owner's").unwrap();
+    assert!(name_mission(&sb.state, &ws, &other.id, "Agent's").is_err());
+}
+
+#[test]
 fn assembly_previews_without_writes_and_keeps_ready_worktrees_on_cancel() {
     use crate::host::{AssembleAct, AssembleRepo};
     use crate::state::Cancel;

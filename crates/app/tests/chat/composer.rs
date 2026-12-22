@@ -184,8 +184,8 @@ fn the_pickers_are_titled_and_send_stays_in_the_card_at_any_width(cx: &mut TestA
     });
     cx.simulate_resize(size(px(1400.), px(900.)));
     for (id, title, value) in [
-        ("chat.model", "Model", "Default"),
-        ("chat.effort", "Effort", "Default"),
+        ("chat.model", "Model", "Default model"),
+        ("chat.effort", "Effort", "Default effort"),
         ("chat.mode", "Permissions", "Auto"),
     ] {
         assert_eq!(label(cx, id).as_deref(), Some(title));
@@ -223,9 +223,11 @@ fn the_composer_stays_with_its_content_in_empty_and_active_chats(cx: &mut TestAp
     });
     let pane = cx.find("chat").unwrap().bounds();
     let new_input = cx.find("chat.composer").unwrap().bounds();
+    let title = cx.find("chat.welcome").unwrap().bounds();
     let hint = cx.find("chat.empty").unwrap().bounds();
-    assert!(pane.bottom() - new_input.bottom() < px(20.));
-    assert!(hint.bottom() <= new_input.top() && new_input.top() - hint.bottom() < px(64.));
+    assert!(title.bottom() <= new_input.top() && new_input.bottom() <= hint.top());
+    let above = new_input.top() - pane.top();
+    assert!(above > pane.size.height * 0.25 && above < pane.size.height * 0.5);
     assert_eq!(label(cx, "chat.checkout").as_deref(), Some("solo"));
     let prose = "The checkout is ready to review. ".repeat(8);
     let prose = prose.trim_end();
@@ -275,13 +277,16 @@ fn the_composer_stays_with_its_content_in_empty_and_active_chats(cx: &mut TestAp
     );
     assert_eq!(composer.size.width, CONVERSATION);
     assert_eq!(new_input.size.width, CONVERSATION);
-    assert_eq!(composer.bottom(), new_input.bottom());
     let last_ix = items(cx).len() - 1;
     let last = cx.find(("chat.item", last_ix)).unwrap().bounds();
-    assert!(last.bottom() <= composer.top() && composer.top() - last.bottom() < px(96.));
+    assert!(last.bottom() <= composer.top());
     assert!(pane.bottom() - composer.bottom() < px(20.));
     let outgoing = cx.find(("chat.item", 0usize)).unwrap().bounds();
     assert_eq!(outgoing.right(), composer.right());
+    assert!(
+        outgoing.top() - pane.top() < px(40.),
+        "a conversation starts at the top: {outgoing:?} in {pane:?}"
+    );
     check_widths(cx);
 
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "pane.splitRight"));
@@ -572,7 +577,10 @@ fn a_new_chat_falls_back_silently_when_the_preset_is_unavailable(cx: &mut TestAp
             .iter()
             .all(|i| !i.contains("not-offered") && !i.contains("not-supported"))
     );
-    assert_eq!(description(cx, "chat.effort").as_deref(), Some("Default"));
+    assert_eq!(
+        description(cx, "chat.effort").as_deref(),
+        Some("Default effort")
+    );
 }
 
 #[gpui_kit::test]
@@ -1352,16 +1360,6 @@ fn active_turn_typing_waiting_and_latest_pill_do_not_shift_composer_or_transcrip
         send_idle.size.width
     );
 
-    let working_left = cx.update(|w, cx| {
-        w.render_frame(cx);
-        let id = gpui_kit::ElementId::from("chat.working");
-        texts(w)
-            .into_iter()
-            .find(|t| t.path().contains(&id))
-            .unwrap()
-            .bounds()
-            .left()
-    });
     cx.click("chat.stop");
     idle(cx);
     assert_eq!(
@@ -1369,31 +1367,16 @@ fn active_turn_typing_waiting_and_latest_pill_do_not_shift_composer_or_transcrip
         items_idle.bottom()
     );
 
-    // Waiting for permission swaps spinner -> Question inside the fixed icon slot.
+    // An ask says itself that it waits: no status line under it.
     cx.click("chat.composer");
     cx.press("secondary-a");
     cx.press("backspace");
     say(cx, ASK);
-    wait_until(cx, |cx| {
-        label(cx, "chat.working").as_deref() == Some("Waiting for your response")
-    });
+    wait_until(cx, |cx| items(cx).iter().any(|i| i.ends_with("waiting")));
+    assert!(cx.find("chat.working").is_none());
     assert_eq!(
         cx.find("chat.items").unwrap().bounds().bottom(),
         items_idle.bottom()
-    );
-    let waiting_left = cx.update(|w, cx| {
-        w.render_frame(cx);
-        let id = gpui_kit::ElementId::from("chat.working");
-        texts(w)
-            .into_iter()
-            .find(|t| t.path().contains(&id))
-            .unwrap()
-            .bounds()
-            .left()
-    });
-    assert_eq!(
-        waiting_left, working_left,
-        "status text stays aligned when spinner swaps to question icon"
     );
     cx.click("chat.stop");
     idle(cx);
@@ -1504,7 +1487,9 @@ fn more_menu_usage_and_stale_quota_stay_inside_menu_at_130_text(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn idle_chat_omits_footer_gap_and_floats_working_inside_transcript(cx: &mut TestAppContext) {
+fn idle_chat_omits_footer_gap_and_the_working_line_follows_the_last_message(
+    cx: &mut TestAppContext,
+) {
     let cx = &mut open(cx);
     cx.simulate_resize(size(px(1400.), px(900.)));
     send_script(cx, &format!("say {}last", "line\n".repeat(60)));
@@ -1541,14 +1526,14 @@ fn idle_chat_omits_footer_gap_and_floats_working_inside_transcript(cx: &mut Test
     assert_eq!(composer_busy.top(), composer_bounds.top());
     assert!(
         working_bounds.top() >= items_busy.top() && working_bounds.bottom() <= items_busy.bottom(),
-        "working overlay floats inside chat.items: {working_bounds:?} vs {items_busy:?}"
+        "the working line sits inside chat.items: {working_bounds:?} vs {items_busy:?}"
     );
     assert!(
         last_bounds.bottom() <= working_bounds.top(),
-        "last transcript row clears floating working pill: {last_bounds:?} vs {working_bounds:?}"
+        "the working line sits under the last message: {last_bounds:?} vs {working_bounds:?}"
     );
 
-    // Removed-queue toast stacks below chat.working without colliding.
+    // The removed-queue toast leaves the working line readable.
     say(cx, "steer");
     wait_until(cx, |cx| cx.find("chat.queue.steering").is_some());
     say(cx, "queued");
@@ -1559,24 +1544,7 @@ fn idle_chat_omits_footer_gap_and_floats_working_inside_transcript(cx: &mut Test
     let toast_bounds = cx.find("chat.queue.removed").unwrap().bounds();
     assert!(
         working_with_toast.bottom() <= toast_bounds.top(),
-        "working pill clears removed-queue toast: {working_with_toast:?} vs {toast_bounds:?}"
-    );
-
-    // At narrow pane width, chat.working and chat.latest stay disjoint.
-    cx.simulate_resize(size(px(460.), px(900.)));
-    cx.update(|w, cx| {
-        w.scroll(
-            "chat.items",
-            ScrollDelta::Pixels(point(px(0.), px(4000.))),
-            cx,
-        );
-    });
-    wait_until(cx, |cx| cx.find("chat.latest").is_some());
-    let working_narrow = cx.find("chat.working").unwrap().bounds();
-    let latest_narrow = cx.find("chat.latest").unwrap().bounds();
-    assert!(
-        working_narrow.right() <= latest_narrow.left(),
-        "working pill does not overlap latest pill on narrow pane: {working_narrow:?} vs {latest_narrow:?}"
+        "the working line clears the removed-queue toast: {working_with_toast:?} vs {toast_bounds:?}"
     );
 
     cx.click("chat.stop");

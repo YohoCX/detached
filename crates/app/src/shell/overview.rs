@@ -512,7 +512,7 @@ fn mission_card(
         .gap(space::XS)
         .px(space::LG)
         .py(space::MD)
-        .when(focused, |d| d.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
+        .when(focused, |d| d.bg(t.active_bg))
         .on_hint_click(move |_, w, cx| super::popups::open_mission_peek(id.clone(), w, cx))
         .child(
             div()

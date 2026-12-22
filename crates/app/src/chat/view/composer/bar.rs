@@ -175,7 +175,7 @@ impl ChatView {
         let current = opened.map_or(chat.model.as_deref(), |s| s.option("model"));
         let model = current
             .filter(|m| *m != "default")
-            .map_or("Default".into(), |m| model_label(m, models));
+            .map_or("Default model".into(), |m| model_label(m, models));
         let efforts = if let Some(s) = opened {
             s.config
                 .iter()
@@ -366,7 +366,9 @@ impl ChatView {
                 menu,
             });
             if !data.efforts.is_empty() {
-                let label = data.effort.map_or_else(|| "Default".into(), effort_label);
+                let label = data
+                    .effort
+                    .map_or_else(|| "Default effort".into(), effort_label);
                 let menu = Some(add_efforts(DrawnMenu::default()));
                 pickers.push(PickerSpec {
                     id: "chat.effort",
@@ -545,8 +547,11 @@ impl ChatView {
             Some(SendMode::Queue) => "Queue",
             _ => "Send",
         };
-        let send = ui::primary_button("chat.send", send_label, cx)
-            .when(empty, |b| b.opacity(0.5))
+        let send = match empty {
+            true => ui::button("chat.send", send_label, cx).text_color(theme(cx).muted),
+            false => ui::primary_button("chat.send", send_label, cx),
+        };
+        let send = send
             .flex_none()
             .min_w(size::send_min())
             .justify_center()

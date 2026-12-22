@@ -3,7 +3,7 @@
 2026-12-20, taken by default until the owner says otherwise.
 
 - The `dialectic` mode seats up to three different providers (Claude, Codex, Antigravity, whichever
-  are enabled), not two runs of one model.
+  are enabled and have a CLI), not two runs of one model.
 - Each side drafts blind, then up to `MAX_REBUT_ROUNDS` (2) rebuttal rounds that stop early when no
   new objection appears or all agree. A side changes position only by citing the argument or
   evidence (a test, a command's output) that changed it.

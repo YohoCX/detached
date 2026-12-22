@@ -349,11 +349,8 @@ async fn run_matches(
         if let Err(e) = logged {
             let plugin_id = plugin.manifest.id.clone();
             cx.update(|cx| {
-                crate::activity::say(
-                    format!("Could not write {plugin_id} hook log: {e}"),
-                    true,
-                    cx,
-                );
+                let text = format!("Could not write {plugin_id} hook log: {e}");
+                crate::activity::background(text, cx);
             });
         }
         cx.update(|cx| match &plugin.scope {

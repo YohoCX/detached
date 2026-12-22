@@ -1,11 +1,13 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use detached_core::sessions::NEW_MISSION;
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
-    AnyElement, Context, Div, ExternalPaths, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, Pixels, Role, Stateful, StatefulInteractiveElement, Styled, Window,
-    canvas, div, list, prelude::FluentBuilder, px, relative,
+    Context, Div, ExternalPaths, FollowMode, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement, Pixels, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, canvas, div, list, prelude::FluentBuilder, px,
+    relative,
 };
 use kernel::doc::Location;
 use ui::key_hints::HintClick;
@@ -17,6 +19,58 @@ use super::transcript::Transcript;
 use crate::files::{self, DragFile};
 
 impl ChatView {
+    /// A chat without messages: the composer in the middle, past conversations under it.
+    pub(super) fn welcome(&self, composer: Div, inset: Pixels, cx: &mut Context<Self>) -> Div {
+        let place = crate::chat::chat_place(self.session.read(cx), cx);
+        let title = SharedString::from(match place.as_str() {
+            "" | NEW_MISSION => "What should we work on?".to_owned(),
+            place => format!("What should we work on in {place}?"),
+        });
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(div().flex_1().min_h_0())
+            .child(
+                div()
+                    .id("chat.welcome")
+                    .test_support()
+                    .aria_label(title.clone())
+                    .flex_none()
+                    .w_full()
+                    .px(inset)
+                    .pb(space::MD)
+                    .text_center()
+                    .text_size(theme::doc::h2())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .child(composer)
+            .child(
+                div()
+                    .id("chat.welcome.more")
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .flex_grow(1.6)
+                    .flex_basis(Pixels::ZERO)
+                    .min_h_0()
+                    .px(inset)
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(size::CONVERSATION)
+                            .child(self.empty(cx)),
+                    ),
+            )
+    }
+
+    pub(super) fn follow_end(&mut self) {
+        self.stick = true;
+        self.list.set_follow_mode(FollowMode::Tail);
+    }
+
     pub(super) fn transcript_pane(
         &self,
         transcript: Rc<Transcript>,
@@ -24,48 +78,44 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> ObservedElement<Stateful<Div>> {
         let row_count = transcript.rows.len();
-        let empty = (row_count == 0).then(|| self.empty(cx));
-        let working = self.working_overlay(cx);
-        let working_clearance = working.is_some();
-        let clearance = if working_clearance {
-            size::status() + space::MD
-        } else {
-            Pixels::ZERO
-        };
         let list_h = self.list.viewport_bounds().size.height;
+        let end_room = match self.queue_removed.is_empty() {
+            true => space::LG,
+            false => size::status() * 2. + space::LG,
+        };
         let ask_pane_h = if list_h > Pixels::ZERO {
-            (list_h - clearance).max(Pixels::ZERO)
-        } else if self.transcript_height > Pixels::ZERO {
-            (self.transcript_height - size::PAD - size::GAP - clearance).max(Pixels::ZERO)
+            list_h - end_room
         } else {
-            Pixels::ZERO
+            (self.transcript_height - size::PAD - size::GAP - end_room).max(Pixels::ZERO)
         };
         let me = self.me.clone();
         let rows = list(self.list.clone(), move |ix, window, cx| {
             let row = transcript.rows.get(ix).cloned();
-            let el = row.zip(me.upgrade()).map(|(row, me)| {
+            let last = ix + 1 == row_count;
+            let drawn = row.zip(me.upgrade()).map(|(row, me)| {
                 me.update(cx, |v, cx| {
-                    v.transcript_row(row, &transcript.items, ask_pane_h, window, cx)
+                    let el = v.transcript_row(row, &transcript.items, ask_pane_h, window, cx);
+                    (el, last.then(|| v.working_line(cx)).flatten())
                 })
             });
+            let (el, working) = drawn.unzip();
             div()
                 .w_full()
                 .flex()
                 .justify_center()
                 .px(inset)
-                .when(working_clearance && ix + 1 == row_count, |d| {
-                    d.pb(size::status() + space::MD)
-                })
+                .when(last, |d| d.pb(end_room))
                 .child(
                     div()
                         .w_full()
                         .max_w(size::CONVERSATION)
                         .min_w_0()
-                        .children(el),
+                        .children(el)
+                        .children(working.flatten()),
                 )
                 .into_any_element()
         });
-        let overlays = self.transcript_overlays(working, empty.is_none(), inset, cx);
+        let overlays = self.transcript_overlays(inset, cx);
         let me_transcript = self.me.clone();
         let measure_transcript = canvas(
             move |bounds, _, cx| {
@@ -95,72 +145,14 @@ impl ChatView {
             .pt(size::PAD)
             .pb(size::GAP)
             .child(measure_transcript)
-            .map(|d| match empty {
-                Some(empty) => d.px(inset).overflow_y_scroll().child(div().flex_1()).child(
-                    div()
-                        .flex_none()
-                        .w_full()
-                        .max_w(size::CONVERSATION)
-                        .min_w_0()
-                        .when(working_clearance, |d| d.pb(size::status() + space::MD))
-                        .child(empty),
-                ),
-                None => d.child(rows.size_full()),
-            })
+            .child(rows.size_full())
             .children(overlays)
     }
 
-    fn transcript_overlays(
-        &self,
-        working: Option<AnyElement>,
-        has_rows: bool,
-        inset: Pixels,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        let latest = (!self.stick && has_rows).then(|| self.latest_pill(cx));
+    fn transcript_overlays(&self, inset: Pixels, cx: &mut Context<Self>) -> Option<Div> {
+        let latest = (!self.stick).then(|| self.latest_pill(cx));
         let removed = self.queue_removed_toasts(cx);
-        let bottom_row = match (working, latest) {
-            (Some(working), Some(latest)) => Some(
-                div()
-                    .w_full()
-                    .max_w(size::CONVERSATION)
-                    .min_w_0()
-                    .flex()
-                    .items_end()
-                    .gap(space::SM)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .child(working),
-                    )
-                    .child(latest.flex_none())
-                    .child(div().flex_1().min_w_0()),
-            ),
-            (Some(working), None) => Some(
-                div()
-                    .w_full()
-                    .max_w(size::CONVERSATION)
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .child(working),
-            ),
-            (None, Some(latest)) => Some(
-                div()
-                    .w_full()
-                    .max_w(size::CONVERSATION)
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(latest),
-            ),
-            (None, None) => None,
-        };
-        (bottom_row.is_some() || removed.is_some()).then(|| {
+        (latest.is_some() || removed.is_some()).then(|| {
             div()
                 .absolute()
                 .bottom(space::MD)
@@ -171,17 +163,18 @@ impl ChatView {
                 .flex_col()
                 .items_center()
                 .gap(space::XS)
-                .children(bottom_row)
+                .children(latest)
                 .children(removed)
         })
     }
 
     fn latest_pill(&self, cx: &mut Context<Self>) -> ObservedElement<Stateful<Div>> {
         let t = theme(cx);
-        let label = if self.session.read(cx).busy(cx) {
-            "↓ Streaming…"
-        } else {
-            "↓ Latest"
+        let chat = self.session.read(cx);
+        let label = match chat.state(cx) {
+            crate::chat::State::Waiting => "↓ Needs you",
+            _ if chat.busy(cx) => "↓ Streaming…",
+            _ => "↓ Latest",
         };
         ui::pill("chat.latest", label)
             .test_support()
@@ -195,8 +188,7 @@ impl ChatView {
             .shadow(t.shadow.clone())
             .hover(|s| s.bg(t.popover_bg.blend(t.hover)))
             .on_hint_click(cx.listener(|this, _, _, cx| {
-                this.stick = true;
-                this.list.scroll_to_end();
+                this.follow_end();
                 cx.notify();
             }))
     }
@@ -343,10 +335,10 @@ impl ChatView {
                 }),
             )
             .bg(t.header_bg)
-            .rounded(radius::FIELD)
+            .rounded(radius::COMPOSER)
             .border_1()
             .border_color(match self.composer_focus.contains_focused(window, cx) {
-                true => t.selected_ring,
+                true => t.panel_edge.blend(t.selected_ring.opacity(0.3)),
                 false => t.line,
             })
             .drag_over::<ExternalPaths>({

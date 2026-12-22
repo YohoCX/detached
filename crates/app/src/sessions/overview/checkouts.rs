@@ -392,7 +392,7 @@ impl Overview {
                 div()
                     .flex()
                     .flex_none()
-                    .w(theme::control::ICON)
+                    .size(theme::control::ICON)
                     .text_color(t.muted)
                     .when(!changes.is_empty(), |d| {
                         d.child(disclosure(open).size(theme::control::ICON))

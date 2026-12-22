@@ -1622,8 +1622,9 @@ impl Client {
 
     fn ask(self: &Arc<Self>, rid: Value, r: &Value) {
         let (name, input) = (text(&r["tool_name"]), r["input"].clone());
-        let id = r["tool_use_id"].as_str().map(String::from);
-        let id = id.unwrap_or_else(|| text(&rid));
+        let id = r["tool_use_id"]
+            .as_str()
+            .map_or_else(|| text(&rid), String::from);
         let questions = match name.as_str() {
             "AskUserQuestion" => list(&input["questions"], question),
             _ => vec![],
@@ -1647,10 +1648,9 @@ impl Client {
                     json!({"behavior": "allow", "updatedInput": input})
                 }
                 Answer::Reject => deny("The user declined this."),
+                Answer::Refuse(why) => deny(&why),
                 Answer::Cancel => {
-                    let mut d = deny("The turn was stopped.");
-                    d["interrupt"] = json!(true);
-                    d
+                    json!({"behavior": "deny", "message": "The turn was stopped.", "interrupt": true})
                 }
             };
             if let Some(c) = me.upgrade() {

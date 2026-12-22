@@ -6,8 +6,7 @@ crates/app/src/chat/view/changes.rs changes 300
 crates/app/src/chat/view/composer.rs chips 171
 crates/app/src/chat/view/composer/provider.rs provider 185
 crates/app/src/chat/view/queue.rs queue_rows 140
-crates/app/src/chat/view/transcript/status.rs empty 126
-crates/app/src/chat/view/transcript/status.rs end 155
+crates/app/src/chat/view/transcript/status.rs end 144
 crates/app/src/council/fix.rs form 163
 crates/app/src/council/fix.rs render 296
 crates/app/src/council/flow.rs cards 161
@@ -83,8 +82,8 @@ crates/app/src/sessions/finish.rs render 228
 crates/app/src/sessions/mod.rs register 185
 crates/app/src/sessions/overview/activity.rs rows 202
 crates/app/src/sessions/overview/board/lanes.rs board_view 165
-crates/app/src/sessions/overview/board/lanes.rs render_card 146
-crates/app/src/sessions/overview/board/summary.rs conductor_summary 201
+crates/app/src/sessions/overview/board/lanes.rs render_card 144
+crates/app/src/sessions/overview/board/summary.rs conductor_summary 199
 crates/app/src/sessions/overview/changes.rs body 258
 crates/app/src/sessions/overview/changes/notes.rs review_footer 269
 crates/app/src/sessions/overview/chats.rs row 136
@@ -105,9 +104,7 @@ crates/app/src/sessions/provision/view.rs repository 174
 crates/app/src/sessions/sheet.rs render 193
 crates/app/src/settings/agents.rs provider 263
 crates/app/src/settings/env.rs render 232
-crates/app/src/settings/mod.rs nav 172
-crates/app/src/settings/mod.rs register 132
-crates/app/src/settings/mod.rs render 129
+crates/app/src/settings/mod.rs register 121
 crates/app/src/settings/project.rs render 171
 crates/app/src/settings/remote.rs run_danger 131
 crates/app/src/settings/remote/add_server.rs render 128
@@ -133,7 +130,7 @@ crates/app/src/shell/remote_state.rs down_view 136
 crates/app/src/shell/remote_state.rs link_banner 127
 crates/app/src/shell/review.rs confirmation 124
 crates/app/src/shell/view.rs sync_watchers 188
-crates/app/src/status_bar.rs render 259
+crates/app/src/status_bar.rs render 190
 crates/app/src/terminal/view.rs render 171
 crates/app/src/tour/overlay.rs render 290
 crates/app/src/usage/settings.rs render 238
@@ -149,7 +146,7 @@ crates/core/src/forge/github.rs act 151
 crates/core/src/forge/gitlab.rs act 135
 crates/core/src/git/log.rs stream 173
 crates/core/src/git/runner.rs run 199
-crates/core/src/host/schema.rs tools 425
+crates/core/src/host/schema.rs tools 419
 crates/core/src/inbox.rs report 123
 crates/core/src/plugins/check.rs check 126
 crates/core/src/plugins/mcp.rs ensure_server 155
@@ -165,7 +162,7 @@ crates/kernel/src/calls/serve.rs serve_request 177
 crates/kernel/src/council.rs history 126
 crates/kernel/src/council/fixes.rs action 159
 crates/kernel/src/council/launch.rs start 182
-crates/kernel/src/council/live/participant.rs act 128
+crates/kernel/src/council/live/participant.rs act 127
 crates/kernel/src/council/live/participant.rs watch 123
 crates/kernel/src/finish.rs finish_session 149
 crates/kernel/src/host.rs snapshot 180
@@ -176,13 +173,13 @@ crates/kernel/src/pty.rs spawn 161
 crates/kernel/src/remote/client.rs follow 190
 crates/kernel/src/remote/devices.rs command_on_host 128
 crates/kernel/src/remote/host.rs subscribe 177
-crates/kernel/src/session/open.rs start 125
+crates/kernel/src/session/open.rs start 124
 crates/kernel/src/session/plan_loop.rs start 123
 crates/kernel/src/session/plan_loop/run.rs execute 202
 crates/kernel/src/session/plan_loop/worker.rs worker 183
-crates/kernel/src/session/tools.rs host_tools 459
-crates/kernel/src/session/work.rs start 245
+crates/kernel/src/session/tools.rs host_tools 453
+crates/kernel/src/session/work.rs start 242
 crates/kernel/src/workset/acceptance.rs start 128
 crates/ui/src/grip.rs render 181
 crates/ui/src/overlay.rs render 272
-crates/ui/src/popup.rs button 230
+crates/ui/src/popup.rs button 218

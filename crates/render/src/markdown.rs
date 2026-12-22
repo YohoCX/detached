@@ -1,5 +1,6 @@
 //! Markdown rendering on the kit's TextView, with Mermaid blocks and callback-driven links/images.
 
+mod blocks;
 mod images;
 mod prepare;
 
@@ -13,14 +14,12 @@ use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui_kit::base::{ElementExt, TestSupportExt, TextView, TextViewState, TextViewStyle};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    App, AppContext, BoxShadow, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
-    FontWeight, HighlightStyle, Image, ImageSource, InteractiveElement, IntoElement, ListOffset,
-    Overflow, ParentElement, Pixels, Point, Render, SharedString, SharedUri, StyleRefinement,
-    Styled, Task, WeakEntity, Window, div, px, relative,
+    App, AppContext, BoxShadow, ClickEvent, Context, Entity, FocusHandle, FontWeight,
+    HighlightStyle, Image, ImageSource, InteractiveElement, IntoElement, ListOffset, Overflow,
+    ParentElement, Pixels, Point, Render, SharedString, SharedUri, StyleRefinement, Styled, Task,
+    WeakEntity, Window, div, px, relative,
 };
-use ui::key_hints::HintClick;
-use ui::theme::{self, control, doc, radius, space, text, theme};
-use ui::{self, Icon};
+use ui::theme::{self, doc, radius, space, text, theme};
 
 use self::images::web_image;
 pub use self::images::{ImageFetch, data_image, percent_decode};
@@ -380,7 +379,8 @@ impl Render for Markdown {
         let view = TextView::new(&self.state)
             .style(style(self.mode, self.chat_width, cx))
             .image_source(self.image_source())
-            .code_block_actions(|block, _, cx| copy_button(block.code(), cx))
+            .code_block_actions(|block, _, cx| blocks::code_actions(block.lang(), block.code(), cx))
+            .table_actions(|table, _, cx| blocks::table_actions(&table.markdown, cx))
             .on_link_click(move |url, event, window, cx| {
                 click
                     .update(cx, |m, cx| m.click(url, event, window, cx))
@@ -438,18 +438,6 @@ impl Render for Markdown {
             )
             .into_any_element()
     }
-}
-
-fn copy_button(code: SharedString, cx: &App) -> impl IntoElement + use<> {
-    let id = SharedString::from(format!("md.copy.{}", code.len()));
-    ui::titled(
-        ui::icon_button(id, Icon::Copy.size(control::SMALL_ICON), cx),
-        "Copy",
-    )
-    .text_color(theme(cx).muted)
-    .on_hint_click(move |_, _, cx| {
-        cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()))
-    })
 }
 
 fn style(mode: MarkdownMode, chat_width: Pixels, cx: &App) -> TextViewStyle {

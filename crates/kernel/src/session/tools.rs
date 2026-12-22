@@ -15,7 +15,7 @@ use detached_core::state::{AppState, Cancel};
 use futures::channel::mpsc;
 use gpui::{App, Task, WeakEntity};
 
-use super::{Job, Session, State, mission, plan_loop, retitle, work};
+use super::{Job, Session, State, mission, plan_loop, retitle, work, worker_asks};
 use crate::activity::{Level, Notice, ToastSignal};
 use crate::blocking;
 use crate::calls::ScopeId;
@@ -304,16 +304,8 @@ fn notify_plugin_error(plugin: &Plugin, error: String, tx: &mpsc::UnboundedSende
     let _ = tx.unbounded_send(job);
 }
 
-/// The host's tools as `who`: each call is answered on the main thread.
-pub(super) fn host_tools(
-    who: Identity,
-    me: WeakEntity<Session>,
-    tx: mpsc::UnboundedSender<Job>,
-    core: Option<Arc<AppState>>,
-    plugin_host: Option<Arc<dyn tools::PluginHost>>,
-) -> backend::Tools {
-    let step = who.can.contains(&"report_step");
-    let role = if step {
+fn role(who: &Identity) -> tools::Role {
+    if who.can.contains(&"report_step") {
         tools::Role::Step
     } else if who.subject.is_some() || who.council.is_some() {
         tools::Role::Participant
@@ -325,7 +317,18 @@ pub(super) fn host_tools(
         tools::Role::Session
     } else {
         tools::Role::Chat
-    };
+    }
+}
+
+/// The host's tools as `who`: each call is answered on the main thread.
+pub(super) fn host_tools(
+    who: Identity,
+    me: WeakEntity<Session>,
+    tx: mpsc::UnboundedSender<Job>,
+    core: Option<Arc<AppState>>,
+    plugin_host: Option<Arc<dyn tools::PluginHost>>,
+) -> backend::Tools {
+    let role = role(&who);
     let answer = move |call| {
         let (said, answer) = std::sync::mpsc::channel();
         let (mut who, me) = (who.clone(), me.clone());
@@ -372,7 +375,7 @@ pub(super) fn host_tools(
                         let s = session.read(cx);
                         (s.workspace.clone(), s.repos(cx), s.step_active())
                     };
-                    if step && !active {
+                    if role == tools::Role::Step && !active {
                         _ = said.send(Err("The plan step is no longer running.".into()));
                         return;
                     }
@@ -524,6 +527,13 @@ pub(super) fn host_tools(
                     };
                     let done = work::start(cx, me, act);
                     cx.spawn(async move |_| _ = said.send(done.await)).detach();
+                })
+            }
+            Call::Act(Act::Answer(act)) => {
+                who.may(&Act::Answer(act.clone()))?;
+                Box::new(move |cx| {
+                    let me = me.upgrade().ok_or("The session is gone.".to_string());
+                    _ = said.send(me.and_then(|me| worker_asks::answer(cx, &me, act)));
                 })
             }
             Call::Act(Act::Loop(plan)) => {

@@ -1,5 +1,6 @@
 //! Window, view, review and side-rail controls for the shell.
 
+use detached_core::sessions::MAIN;
 use gpui_kit::base::Root;
 use gpui_kit::{App, AppContext, Context, Entity, Pixels, Styled, Window, px};
 use kernel::doc::Doc;
@@ -303,6 +304,16 @@ pub(crate) fn explorer_fold_gain(window: &Window, cx: &App, minimum: Pixels) -> 
 pub(super) fn right_rail_allowed(view: ShellView, cx: &App) -> bool {
     !matches!(view, ShellView::ChatOnly | ShellView::Review)
         && sessions::provision::page(cx).is_none()
+}
+
+/// Whether the right side can show the mission: its chat or a file is in the center, not its room.
+pub(super) fn mission_beside(view: ShellView, cx: &App) -> bool {
+    let w = Workspace::get(cx);
+    view == ShellView::Session
+        && w.session_id() != MAIN
+        && !w.session_tab_only()
+        && !matches!(w.shown(), Some(Doc::SessionOverview))
+        && right_rail_allowed(view, cx)
 }
 
 pub(crate) fn side_open(side: Side, window: &Window, cx: &App) -> bool {

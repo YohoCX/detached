@@ -2,10 +2,10 @@ use std::path::Path;
 
 use detached_core::backend::{Model, Past, Piece, TurnConfig, effort_label};
 use detached_core::run_record::TurnRecord;
-use gpui_kit::base::{ObservedElement, TestSupportExt, TestTextExt};
+use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, Div, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    AnyElement, App, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder, px, relative,
 };
 use kernel::calls::ChatAction;
@@ -14,7 +14,7 @@ use ui::key_hints::HintClick;
 use ui::theme::{chat as size, control};
 use ui::{self, Icon, radius, space, text, theme};
 
-use super::super::format::{kind, model_label, seconds, tool_summary_in, turn_labels};
+use super::super::format::{kind, model_label, seconds, turn_labels};
 use super::super::{At, ChatView};
 use super::{RowCtx, ToolState};
 use crate::util::{age, now};
@@ -199,6 +199,20 @@ impl ChatView {
         div()
             .flex()
             .justify_end()
+            .group(ui::HOVER)
+            .items_center()
+            .gap(space::XS)
+            .child(
+                div()
+                    .flex_none()
+                    .invisible()
+                    .group_hover(ui::HOVER, |s| s.visible())
+                    .child(ui::copy_button(
+                        ("chat.copyPrompt", i),
+                        "Copy the message",
+                        text.clone(),
+                    )),
+            )
             .child(self.user_bubble(i, format!("You: {text}"), cx).child(text))
             .into_any_element()
     }
@@ -308,8 +322,8 @@ impl ChatView {
             .map(|r| r.metrics.total_tokens())
             .filter(|&n| n > 0)
         {
-            let count = ui::fmt::tokens(total);
-            full.push(format!("{count} tokens"));
+            let count = format!("{} tokens", ui::fmt::tokens(total));
+            full.push(count.clone());
             compact.push(count);
         }
         let tip = SharedString::from(full.join(" · "));
@@ -319,18 +333,7 @@ impl ChatView {
             SharedString::from(compact.join(" · "))
         };
         let copy = (!answer.is_empty()).then(|| {
-            ui::titled(
-                ui::icon_button(("chat.copy", i), Icon::Copy.size(control::SMALL_ICON), cx)
-                    .h(size::status())
-                    .min_w(size::status()),
-                "Copy the answer",
-            )
-            .test_support()
-            .invisible()
-            .group_hover(ui::HOVER, |s| s.visible())
-            .on_hint_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(answer.clone()))
-            })
+            ui::copy_button(("chat.copy", i), "Copy the answer", answer).word("Copy answer")
         });
         let label_tip = tip.clone();
         div()
@@ -361,7 +364,7 @@ impl ChatView {
             .into_any_element()
     }
 
-    /// Shortcuts and recent conversations above the composer in an empty chat.
+    /// Shortcuts and recent conversations under the composer of an empty chat.
     pub(in crate::chat::view) fn empty(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
         let s = self.session.read(cx);
@@ -441,14 +444,6 @@ impl ChatView {
                     )
             })
             .collect();
-        let hint = |key: &'static str, what: &'static str| {
-            div()
-                .flex()
-                .items_center()
-                .gap(space::XS)
-                .child(ui::kbd(key, cx))
-                .child(what)
-        };
         let recent = (!rows.is_empty()).then(|| {
             div()
                 .flex()
@@ -473,19 +468,20 @@ impl ChatView {
             .flex_col()
             .gap(space::MD)
             .w_full()
-            .children(recent)
             .child(
                 div()
                     .flex()
                     .flex_wrap()
+                    .justify_center()
                     .gap(space::LG)
                     .text_size(text::small())
                     .text_color(t.muted)
-                    .child(hint("/", "commands"))
-                    .child(hint("@", "files"))
-                    .child(hint("Enter", "sends"))
-                    .child(hint("Shift Enter", "new line")),
+                    .child(hint("/", "commands", cx))
+                    .child(hint("@", "files", cx))
+                    .child(hint("Enter", "sends", cx))
+                    .child(hint("Shift Enter", "new line", cx)),
             )
+            .children(recent)
             .into_any_element()
     }
 
@@ -552,66 +548,41 @@ impl ChatView {
         )
     }
 
-    pub(in crate::chat::view) fn working_overlay(&self, cx: &App) -> Option<AnyElement> {
+    /// What the turn is doing, under the last message; an ask says itself that it waits.
+    pub(in crate::chat::view) fn working_line(&self, cx: &App) -> Option<AnyElement> {
         let t = theme(cx);
-        let chat = self.session.read(cx);
-        let s = chat.current().map(|s| s.read(cx))?;
-        if !s.busy() {
+        let s = self.session.read(cx).current().map(|s| s.read(cx))?;
+        if !s.busy() || s.is_waiting() {
             return None;
         }
-        let status = if s.is_waiting() {
-            "Waiting for your response".into()
-        } else if s.state == State::Starting {
-            "Starting agent".into()
-        } else {
-            s.items
-                .iter()
-                .skip(s.history)
-                .rev()
-                .take_while(|item| !matches!(item, Item::End { .. }))
-                .find_map(|item| match item {
-                    Item::Tool(tool)
-                        if matches!(tool.status.as_deref(), Some("pending" | "in_progress")) =>
-                    {
-                        let summary = tool_summary_in(tool, Some(&s.spec.repo), Some(96));
-                        (!summary.is_empty()).then_some(summary)
-                    }
-                    _ => None,
-                })
-                .unwrap_or_else(|| "Working".into())
+        let status = match s.state {
+            State::Starting => "Starting agent…",
+            _ => "Working…",
         };
-        let icon = if s.is_waiting() {
-            Icon::Question.size(control::SMALL_ICON).into_any_element()
-        } else {
-            ui::spinner(t.accent).into_any_element()
-        };
-        let status = SharedString::from(status);
-        let pill = div()
-            .id("chat.working")
-            .test_support()
-            .aria_label(status.clone())
-            .flex()
-            .items_center()
-            .min_w_0()
-            .max_w_full()
-            .overflow_hidden()
-            .gap(space::SM)
-            .h(size::status())
-            .px(space::MD)
-            .rounded(radius::PILL)
-            .bg(t.popover_bg)
-            .border_1()
-            .border_color(t.panel_edge)
-            .shadow(t.shadow.clone())
-            .text_size(text::small())
-            .text_color(t.muted)
-            .child(ui::icon_slot(icon))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(status.clone().test_text(status)),
-            );
-        Some(pill.into_any_element())
+        Some(
+            div()
+                .id("chat.working")
+                .test_support()
+                .aria_label(status)
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .h(size::status())
+                .mt(space::SM)
+                .text_size(text::small())
+                .text_color(t.muted)
+                .child(ui::icon_slot(ui::spinner(t.muted)))
+                .child(status)
+                .into_any_element(),
+        )
     }
+}
+
+fn hint(key: &'static str, what: &'static str, cx: &App) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(space::XS)
+        .child(ui::kbd(key, cx))
+        .child(what)
 }

@@ -860,10 +860,9 @@ impl Sheet {
                 let count = set.members.iter().filter(|m| m.state.usable()).count();
                 let enabled = !self.busy && *open && count > 0;
                 let (id, scope) = (set.id.clone(), scope.clone());
-                let title = format!("Open {}", set.name);
                 let open_btn = button_capped(
                     "sessions.openCreated",
-                    title,
+                    format!("Open {}", set.name),
                     Kind::Primary,
                     ui::theme::control::action_button_max(),
                     enabled,
@@ -872,6 +871,7 @@ impl Sheet {
                         move |window, cx| {
                             select(&scope, &id, cx);
                             _ = handle.update(cx, |s, cx| s.close(cx));
+                            crate::sessions::api::open_bare(&id, window, cx);
                             crate::files::choose_explorer(
                                 crate::files::ExplorerMode::Files,
                                 window,

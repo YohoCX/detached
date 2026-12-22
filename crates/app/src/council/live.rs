@@ -99,44 +99,14 @@ fn rail(p: &Council) -> String {
         .join(" · ")
 }
 
-fn status_summary(p: &Council, cx: &App) -> String {
-    let mut stage = p.state.stage.map_or("preparing".into(), |s| {
-        let name = format!("{s:?}").to_lowercase();
-        let (done, total) = stage_counts(p, s);
-        match total {
-            0 => name,
-            _ => format!("{name} {done}/{total}"),
-        }
-    });
-    if p.offline.is_some() {
-        stage.push_str(" · offline");
-    } else if let Some(reason) = &p.state.paused {
-        stage.push_str(&format!(" · paused: {reason}"));
-    }
-    if remote_stale(p, cx) {
-        stage.push_str(" · stale");
-    }
-    let w = Workspace::get(cx);
-    if w.session_repos().len() >= 2 || w.repos().len() >= 2 {
-        format!("{} · {}: {stage}", w.name_of(&p.repo), p.title())
-    } else {
-        format!("{}: {stage}", p.title())
-    }
-}
-
-/// "Review `feature/x`: verify 3/7, 2.1M".
-pub fn line(p: &Council, cx: &App) -> String {
-    format!(
-        "{}, {}",
-        status_summary(p, cx),
-        ui::fmt::tokens(p.tokens(cx))
-    )
-}
-
 /// A live run's stage rail with Cancel, its limits, and Resume or how it ended.
 pub(super) fn header(council: &Entity<Council>, cx: &App) -> AnyElement {
     let t = theme(cx);
     let p = council.read(cx);
+    let mut stages = rail(p);
+    if remote_stale(p, cx) {
+        stages.push_str(" · stale");
+    }
     let mut head = div()
         .id("council.live")
         .test_support()
@@ -152,12 +122,12 @@ pub(super) fn header(council: &Entity<Council>, cx: &App) -> AnyElement {
                     div()
                         .id("council.rail")
                         .test_support()
-                        .aria_label(rail(p))
+                        .aria_label(stages.clone())
                         .flex_1()
                         .min_w_0()
                         .truncate()
                         .text_color(t.muted)
-                        .child(rail(p)),
+                        .child(stages),
                 )
                 .when(p.phase == Phase::Running, |d| {
                     let council = council.clone();
@@ -468,73 +438,6 @@ pub(super) fn record_actions<V: 'static>(
         );
     }
     Some(out.into_any_element())
-}
-
-/// One line per live run in the status bar, with Cancel; a click opens the run.
-pub fn status(cx: &App) -> Vec<AnyElement> {
-    let t = theme(cx);
-    let runs = live::all(cx)
-        .into_iter()
-        .filter(|p| matches!(p.read(cx).phase, Phase::Preparing | Phase::Running));
-    runs.enumerate()
-        .map(|(i, council)| {
-            let p = council.read(cx);
-            let doc = Doc::Council {
-                repo: p.repo.clone(),
-                task: p.task.clone(),
-                round: p.run.clone(),
-            };
-            let summary = status_summary(p, cx);
-            let warn = p.offline.is_some() || p.state.paused.is_some() || remote_stale(p, cx);
-            let count = ui::fmt::tokens(p.tokens(cx));
-            let label = SharedString::from(format!("{summary}, {count}"));
-            let tip = label.clone();
-            let cancel = council.clone();
-            div()
-                .id(("status.council", i))
-                .test_support()
-                .aria_label(label)
-                .tooltip(ui::tooltip::for_text(tip))
-                .flex()
-                .min_w_0()
-                .overflow_hidden()
-                .items_center()
-                .gap(space::XS)
-                .max_w(theme::council::status_max())
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(if warn { t.warning } else { t.fg })
-                        .child(summary),
-                )
-                .child(
-                    ui::metric(count, theme::council::tokens_min(), cx)
-                        .id(("status.council.tokens", i))
-                        .test_support()
-                        .text_right()
-                        .text_color(t.muted),
-                )
-                .child(
-                    ui::titled(
-                        ui::icon_button(
-                            ("status.council.cancel", i),
-                            ui::Icon::Close.size(theme::control::SMALL_ICON),
-                            cx,
-                        )
-                        .h(theme::council::status_button())
-                        .min_w(theme::council::status_button()),
-                        "Cancel run",
-                    )
-                    .test_support()
-                    .on_hint_click(move |_, _, cx| act(&cancel, CouncilAction::Stop, cx)),
-                )
-                .on_hint_click(move |_, _, cx| {
-                    Workspace::global(cx).update(cx, |w, cx| w.show(doc.clone(), cx))
-                })
-                .into_any_element()
-        })
-        .collect()
 }
 
 /// Keeps a view drawn while runs are active, notifying once more when the last one ends.

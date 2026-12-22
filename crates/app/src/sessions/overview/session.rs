@@ -1,11 +1,11 @@
 use std::collections::{HashMap, HashSet};
 
 use detached_core::types::{PipelineStatus, RepoInfo};
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::component::input::InputState;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, EntityId, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Role, StatefulInteractiveElement, Styled, Window, div,
+    AnyElement, App, Context, Div, Entity, EntityId, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Role, Stateful, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder,
 };
 use kernel::{
@@ -14,7 +14,7 @@ use kernel::{
 
 use super::{
     NamedOverview, Overview, PendingBoardFocus, activity, board, chats, overlaps, room, screens,
-    section_label, start_actions, status, worktree_problems,
+    section_label, status, worktree_problems,
 };
 use crate::chat;
 use crate::repos::status::CheckoutStatus;
@@ -42,7 +42,7 @@ pub(super) struct RoomCounts {
     pub ci_passed: bool,
 }
 
-pub(super) struct LeftColumn<'a> {
+pub(super) struct MissionColumn<'a> {
     pub session_name: &'a str,
     pub scope_id: &'a ScopeId,
     pub repos: &'a [RepoInfo],
@@ -55,19 +55,38 @@ pub(super) struct LeftColumn<'a> {
     pub extra_running: Vec<AnyElement>,
     pub commits_count: usize,
     pub commits_el: Option<AnyElement>,
-    pub start: bool,
 }
 
 impl Overview {
+    /// Points the board at the conductor another view asked for.
+    pub(super) fn take_pending_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let named = self
+            .named
+            .get_or_insert_with(|| NamedOverview::new(window, cx));
+        if !cx
+            .try_global::<PendingBoardFocus>()
+            .is_some_and(|p| p.scope == named.scope && p.session == named.session)
+        {
+            return;
+        }
+        let pending = cx.remove_global::<PendingBoardFocus>();
+        let (scope, session) = (named.scope.clone(), named.session.clone());
+        let chats = chat::chats_of(&scope, &session, cx);
+        named
+            .board
+            .focus_from_action(pending.conductor, &scope, &session, &chats, cx);
+        let focus = self.focus.clone();
+        window.defer(cx, move |window, cx| window.focus(&focus, cx));
+    }
+
     pub(super) fn sync_session(
         &mut self,
         repos: &[RepoInfo],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<SessionData> {
-        if self.named.is_none() {
-            self.named = Some(NamedOverview::new(window, cx));
-        }
+        self.named
+            .get_or_insert_with(|| NamedOverview::new(window, cx));
         let has_repos = !repos.is_empty();
 
         let (scope_id, session_id) = {
@@ -88,24 +107,6 @@ impl Overview {
         };
 
         let chats = chat::chats_of(&scope_id, &session_id, cx);
-        let pending = cx
-            .try_global::<PendingBoardFocus>()
-            .is_some_and(|p| p.scope == scope_id && p.session == session_id)
-            .then(|| cx.remove_global::<PendingBoardFocus>());
-        if let Some(pending) = pending {
-            if let Some(named) = self.named.as_mut() {
-                named.board.focus_from_action(
-                    pending.conductor,
-                    &scope_id,
-                    &session_id,
-                    &chats,
-                    cx,
-                );
-            }
-            let focus = self.focus.clone();
-            window.defer(cx, move |window, cx| window.focus(&focus, cx));
-        }
-
         let (snap, mut waiting, extra_running) = {
             let named = self.named.as_mut()?;
             let snap = board::Snapshot::build(&scope_id, &session_id, &chats, &named.board, cx);
@@ -154,14 +155,12 @@ impl Overview {
     }
 }
 
-pub(super) fn left_column(
+pub(super) fn mission_column(
     named: &NamedOverview,
-    col: LeftColumn<'_>,
+    col: MissionColumn<'_>,
     cx: &Context<Overview>,
-) -> AnyElement {
-    let t = theme(cx);
+) -> ObservedElement<Stateful<Div>> {
     let mission = named.mission.loaded(cx).and_then(|r| r.value.as_ref());
-    let narrow = named.narrow;
     let has_group = !col.group.messages.is_empty()
         || !col.group.watches.is_empty()
         || !col.group.plans.is_empty();
@@ -202,13 +201,12 @@ pub(super) fn left_column(
         cx,
     );
 
-    let left_body = div()
+    div()
         .id("room.left")
         .test_support()
         .flex()
         .flex_col()
         .min_w_0()
-        .when(!narrow, |d| d.flex_1().min_h_0().overflow_y_scroll())
         .p(space::MD)
         .gap(space::SM)
         .child(mission_el)
@@ -229,8 +227,15 @@ pub(super) fn left_column(
         .when(has_group, |d| d.child(room::group_section(col.group, cx)))
         .children(repos_el)
         .child(details_el)
-        .when(col.start, |d| d.child(start_actions(cx)));
+}
 
+pub(super) fn left_column(
+    named: &NamedOverview,
+    column: ObservedElement<Stateful<Div>>,
+    cx: &Context<Overview>,
+) -> AnyElement {
+    let t = theme(cx);
+    let narrow = named.narrow;
     let prompt_bar = prompt_bar(&named.prompt, cx);
 
     div()
@@ -250,7 +255,7 @@ pub(super) fn left_column(
         .when(narrow, |d| {
             d.flex_none().w_full().border_b_1().border_color(t.line)
         })
-        .child(left_body)
+        .child(column.when(!narrow, |d| d.flex_1().min_h_0().overflow_y_scroll()))
         .child(prompt_bar)
         .into_any_element()
 }
@@ -348,7 +353,7 @@ pub(super) fn room_counts(
     counts
 }
 
-fn room_chips(counts: &RoomCounts, cx: &App) -> AnyElement {
+pub(super) fn room_chips(counts: &RoomCounts, cx: &App) -> AnyElement {
     let changes_label = if counts.changed > 0 {
         format!("{} changed", counts.changed)
     } else {

@@ -461,7 +461,6 @@ impl Council {
 
     fn emit(&mut self, e: Event, cx: &mut Context<Self>) {
         let said = match &e {
-            Event::RunStarted(_) => Some(format!("{} started", self.title())),
             Event::Paused { reason } => Some(format!("{} paused: {reason}", self.title())),
             Event::RunEnded(end) => Some(format!("{} ended: {}", self.title(), ended(end))),
             _ => None,
@@ -469,6 +468,7 @@ impl Council {
         if let Some(text) = said {
             let level = match &e {
                 Event::RunEnded(End::Failed { .. }) => crate::activity::Level::Error,
+                Event::Paused { .. } => crate::activity::Level::Warn,
                 _ => crate::activity::Level::Info,
             };
             crate::activity::Activity::global(cx).update(cx, |a, cx| a.record(level, text, cx));
@@ -666,10 +666,12 @@ pub fn limits(cx: &App) -> marks::Council {
         .unwrap_or_default()
 }
 
-/// Room under the cap: live participants of every council, `mine` of the one asking, and running
+/// Room under the cap, if one is set: live participants of every council, `mine` of the one asking, and running
 /// chat and Fix turns count.
 fn room(cx: &App, me: gpui::EntityId, mine: usize) -> usize {
-    let cap = limits(cx).cap;
+    let Some(cap) = limits(cx).cap else {
+        return usize::MAX;
+    };
     let others = owners(cx).iter().filter(|p| p.entity_id() != me);
     let councils: usize = mine
         + others
@@ -707,11 +709,8 @@ pub(super) fn write_pointer(file: PathBuf, name: String, text: String, cx: &App)
     crate::spawn(cx, async move |cx| {
         if let Err(e) = write.await {
             cx.update(|cx| {
-                crate::activity::say(
-                    format!("Could not save {name}'s transcript pointer: {e}"),
-                    true,
-                    cx,
-                );
+                let text = format!("Could not save {name}'s transcript pointer: {e}");
+                crate::activity::background(text, cx);
             });
         }
     })

@@ -441,14 +441,16 @@ impl Render for SyncButtons {
         let w = Workspace::get(cx);
         let bulk = state.read(cx).sync.get(w.scope().id()).copied();
         let count = w.session_repos().len();
+        if count == 0 {
+            return div().into_any_element();
+        }
         let target = w.session_name().to_owned();
-        let idle = bulk.is_none() && count > 0;
+        let idle = bulk.is_none();
         let t = theme(cx);
         let button = |kind, id: &'static str, icon: Icon, verb: &str| {
             let progress = bulk.filter(|b| b.kind == kind);
             let title = match progress {
                 Some(b) => format!("{verb}: {} of {} repositories", b.done, b.total),
-                None if count == 0 => format!("No repositories in {target}"),
                 None => {
                     let noun = if count == 1 {
                         "repository"
@@ -486,6 +488,7 @@ impl Render for SyncButtons {
             .gap(control::GAP)
             .child(button(Kind::Fetch, "sync.fetch", Icon::Fetch, "Fetch"))
             .child(button(Kind::Pull, "sync.pull", Icon::Pull, "Pull"))
+            .into_any_element()
     }
 }
 

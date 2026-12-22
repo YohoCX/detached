@@ -1280,7 +1280,7 @@ pub(crate) fn mark_event_read(event: &RailEvent, cx: &mut App) {
 pub(crate) fn dismiss_event(event: &RailEvent, cx: &mut App) {
     match &event.kind {
         RailEventKind::Log(log) => {
-            cx.default_global::<DismissedRailLogs>().0.insert(log.id);
+            cx.default_global::<DismissedRailLogs>().0.insert(log.first);
             mark_log_read(log.id, cx);
         }
         RailEventKind::CiFailure(_) | RailEventKind::CouncilRun(_) => {
@@ -1570,7 +1570,7 @@ pub(crate) fn right_rail_events(cx: &App) -> RailEvents {
         .log
         .iter()
         .rev()
-        .filter(|e| !dismissed_logs.is_some_and(|set| set.contains(&e.id)))
+        .filter(|e| !dismissed_logs.is_some_and(|set| set.contains(&e.first)))
         .take(12)
     {
         let (signal, signal_tip, action_tip) = match e.level {

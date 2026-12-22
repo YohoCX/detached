@@ -381,15 +381,13 @@ impl Council {
                     let (finding, unverified) = check.await;
                     this.update(cx, |p, cx| {
                         p.checking -= 1;
-                        p.emit(
-                            Event::Finding {
-                                participant: name,
-                                id,
-                                finding,
-                                unverified,
-                            },
-                            cx,
-                        );
+                        let e = Event::Finding {
+                            participant: name,
+                            id,
+                            finding,
+                            unverified,
+                        };
+                        p.emit(e, cx);
                         p.schedule(cx);
                     })
                     .ok();
@@ -459,6 +457,7 @@ impl Council {
             | Act::FinishSession(_)
             | Act::Assemble(_)
             | Act::Work(_)
+            | Act::Answer(_)
             | Act::Loop(_)
             | Act::ResumeLoop(_)
             | Act::StopLoop(_)

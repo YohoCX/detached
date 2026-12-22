@@ -1605,10 +1605,11 @@ fn paged_question_card_keeps_tabs_buttons_and_hint_stable_at_narrow_130(cx: &mut
         "answered capped tab stays inside max width: {tab0_after:?}"
     );
     let next_after_hint = cx.find(("chat.next", i)).unwrap().bounds();
+    let card_after = cx.find(("chat.item", i)).unwrap().bounds();
     assert_eq!(
-        next_before.top(),
-        next_after_hint.top(),
-        "hint text appears beside buttons without jumping them"
+        card.bottom() - next_before.bottom(),
+        card_after.bottom() - next_after_hint.bottom(),
+        "hint text appears beside buttons without a line of its own"
     );
 
     let tab1_before = cx.find(tab1_id.clone()).unwrap().bounds();

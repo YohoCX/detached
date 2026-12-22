@@ -47,7 +47,6 @@ settings repos 3
 settings sessions 1
 settings shell 5
 settings terminal 2
-status_bar council 2
 status_bar sessions 1
 status_bar shell 1
 terminal remote 4

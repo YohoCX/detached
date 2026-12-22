@@ -222,15 +222,22 @@ pub(super) fn configure_mode(
     if s.codex {
         mode.verifiers.insert(0, CODEX.id.into());
     }
+    let (debate, env) = (mode.debate(), core.env());
+    let no_cli = |p: &Provider| {
+        let setting = cfg.cli.get(p.id).map(String::as_str);
+        debate && p.id != CLAUDE.id && adapters::find_cli(p, setting, &env).is_none()
+    };
+    let reason =
+        |p: &Provider| block_reason(pv, p).or_else(|| no_cli(p).then_some("no CLI was found"));
     let mut safe_cfg = cfg.clone();
     for p in PROVIDERS {
-        if block_reason(pv, p).is_some() {
+        if reason(p).is_some() {
             safe_cfg.set_enabled(p, false);
         }
     }
     let blocked_used: Vec<(&'static Provider, &str)> = used_providers(mode)
         .into_iter()
-        .filter_map(|p| Some((p, block_reason(pv, p)?)))
+        .filter_map(|p| Some((p, reason(p)?)))
         .collect();
     if !blocked_used.is_empty() {
         let is_blocked = |id: &str| blocked_used.iter().any(|(p, _)| p.id == id);

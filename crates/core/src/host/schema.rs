@@ -2,6 +2,27 @@ use serde_json::{Value, json};
 
 use super::{ACT, READ, Role};
 
+const CONDUCTOR_ACTIONS: &str = " `work` launches a worker in a trusted worktree of this session under the Council \
+     launch policy (Settings › Agents). Include the brief's `scope` to show Detached's \
+     estimate from comparable runs. The action returns the worker's conversation id and \
+     any estimate on dispatch. Read its final report through `detached_read`'s `inbox`. \
+     `agent` picks the provider, model and effort of a worker or of every plan step; what \
+     it leaves out comes from this chat, and another provider starts on its defaults. \
+     `plugins` limits a worker or plan step to the listed plugin ids; omit it to inherit \
+     this session's selection. \
+     `answer` allows, once, or refuses what a worker of this chat asks permission for: \
+     in Auto or Full mode the ask arrives in this chat's inbox first. \
+     `loop` starts a sequential plan in a stage worktree and returns its plan id. Its \
+     progress and any pause arrive as inbox reports. Use `resume_loop` to retry a paused \
+     step with the same worker conversation, or with `commit` to accept a step that is \
+     already done. `stop_loop` stops a plan of this session and frees its checkout. \
+     `finish_session` removes this session's managed worktrees through Detached and \
+     archives the session; never remove managed worktrees with git or shell commands. It \
+     refuses if any worktree has uncommitted, untracked or ignored files unless `force: true` \
+     is passed. The user confirms `work`, `loop`, `resume_loop`, `stop_loop` and clean \
+     `finish_session` unless this chat is in Auto or Full mode; `finish_session` with \
+     `force: true` and resuming after a trust checkpoint always wait for the user.";
+
 pub(super) fn tools(role: Role) -> Value {
     let s = |d: &str| json!({"type": "string", "description": d});
     let one_of = |v: &[&str]| json!({"type": "string", "enum": v});
@@ -300,7 +321,14 @@ pub(super) fn tools(role: Role) -> Value {
          except `approve` and `merge` which wait for the user in every mode.",
     );
     if matches!(role, Role::Session | Role::Mission) {
-        actions.extend(["work", "loop", "resume_loop", "stop_loop", "finish_session"]);
+        actions.extend([
+            "work",
+            "answer",
+            "loop",
+            "resume_loop",
+            "stop_loop",
+            "finish_session",
+        ]);
         let agent = object(
             json!({"provider": one_of(&crate::adapters::PROVIDERS.map(|p| p.id)),
                 "model": s("A model id of that provider"),
@@ -326,6 +354,12 @@ pub(super) fn tools(role: Role) -> Value {
                 &["brief"],
             ),
             object(
+                json!({"ask": s("The ask's id, from the worker's message"),
+                    "allow": {"type": "boolean"},
+                    "reason": s("Why not, and what to do instead; the worker reads it")}),
+                &["ask", "allow"],
+            ),
+            object(
                 json!({"repo": s("The stage worktree's absolute path"), "branch": s("Its stage branch"),
                     "steps": {"type": "array", "items": step, "minItems": 1},
                     "requestId": request,
@@ -346,26 +380,7 @@ pub(super) fn tools(role: Role) -> Value {
                 &[],
             ),
         ]);
-        act_description.push_str(
-            " `work` launches a worker in a trusted worktree of this session under the Council \
-             launch policy (Settings › Agents). Include the brief's `scope` to show Detached's \
-             estimate from comparable runs. The action returns the worker's conversation id and \
-             any estimate on dispatch. Read its final report through `detached_read`'s `inbox`. \
-             `agent` picks the provider, model and effort of a worker or of every plan step; what \
-             it leaves out comes from this chat, and another provider starts on its defaults. \
-             `plugins` limits a worker or plan step to the listed plugin ids; omit it to inherit \
-             this session's selection. \
-             `loop` starts a sequential plan in a stage worktree and returns its plan id. Its \
-             progress and any pause arrive as inbox reports. Use `resume_loop` to retry a paused \
-             step with the same worker conversation, or with `commit` to accept a step that is \
-             already done. `stop_loop` stops a plan of this session and frees its checkout. \
-             `finish_session` removes this session's managed worktrees through Detached and \
-             archives the session; never remove managed worktrees with git or shell commands. It \
-             refuses if any worktree has uncommitted, untracked or ignored files unless `force: true` \
-             is passed. The user confirms `work`, `loop`, `resume_loop`, `stop_loop` and clean \
-             `finish_session` unless this chat is in Auto or Full mode; `finish_session` with \
-             `force: true` and resuming after a trust checkpoint always wait for the user.",
-        );
+        act_description.push_str(CONDUCTOR_ACTIONS);
     }
     if role == Role::Mission {
         actions.extend(["track", "name", "mission", "finish"]);
@@ -404,7 +419,7 @@ pub(super) fn tools(role: Role) -> Value {
              The owner approves the mission scope once, in every mode: record the brief and the exact `work` and `loop` arguments with `mission` and request the approval. After it, launch what it covers at once instead of proposing it and waiting; a launch that differs from it is refused. Repeating the same launch returns its original id. Use a new `requestId` only for a distinct intended launch within that scope. `track` keeps this \
              session's task checklist: add items, tick them done, name who does one (`by`: a \
              worker id or `loop:<plan id>`), remove; returns the list. Keep it current as work \
-             moves. `name` names this mission once, while it is still \"New mission\"; the \
+             moves. `name` names this mission once, in place of its first prompt; the \
              owner's name stays. `finish` proposes ending this session: it opens the owner's Finish \
              work form filled with `goal`, `result`, `checks` and `remaining` and waits for the owner \
              in every mode. It answers `finished` once the owner confirms, or says that the owner declined or cancelled. Without a desktop to show the form it errors at once: report your summary instead.",

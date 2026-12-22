@@ -116,7 +116,9 @@ pub(super) fn respond(spec: &FormSpec, answer: Answer) -> CreateElicitationRespo
                 ElicitationAcceptAction::new().content(content),
             ))
         }
-        Answer::Reject => CreateElicitationResponse::new(ElicitationAction::Decline),
+        Answer::Reject | Answer::Refuse(_) => {
+            CreateElicitationResponse::new(ElicitationAction::Decline)
+        }
         Answer::Cancel | Answer::Allow => CreateElicitationResponse::new(ElicitationAction::Cancel),
     }
 }

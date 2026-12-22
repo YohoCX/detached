@@ -33,6 +33,7 @@ pub enum Act {
     Council(Box<CouncilAct>),
     Assemble(AssembleAct),
     Work(WorkAct),
+    Answer(AnswerAct),
     Loop(Plan),
     ResumeLoop(ResumeLoop),
     StopLoop(StopLoop),
@@ -67,6 +68,7 @@ impl Act {
             Act::Council(_) => "council",
             Act::Assemble(_) => "assemble",
             Act::Work(_) => "work",
+            Act::Answer(_) => "answer",
             Act::Loop(_) => "loop",
             Act::ResumeLoop(_) => "resume_loop",
             Act::StopLoop(_) => "stop_loop",
@@ -384,6 +386,15 @@ pub struct ForgeAct {
     pub workflow: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variables: Option<BTreeMap<String, String>>,
+}
+
+/// A chat's answer to a permission ask of a worker it started.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnswerAct {
+    pub ask: String,
+    pub allow: bool,
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

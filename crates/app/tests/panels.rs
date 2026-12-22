@@ -62,10 +62,7 @@ fn the_live_center_card_has_a_gap_on_all_sides(cx: &mut TestAppContext) {
         assert_eq!(center.right(), viewport.width - space::MD);
         assert_eq!(center.bottom(), viewport.height - space::MD);
         assert!(w.find("session.more").bounds().top() < center.top() + px(16.));
-        let status = w.find("status.bar").bounds();
-        assert!(status.bottom() < center.bottom());
-        assert!(status.right() < center.right());
-        assert!(status.left() > center.left());
+        assert!(w.find("status.bar").bounds().bottom() < center.top());
         let scale = w.scale_factor();
         for mode in [theme::Mode::Light, theme::Mode::Dark] {
             theme::set_mode(mode, w, cx);
@@ -136,7 +133,9 @@ fn the_sidebar_grips_resize_independently_and_restore_their_widths(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn the_sessions_grip_sits_in_the_gap_and_drags_past_the_old_limit(cx: &mut TestAppContext) {
+fn the_side_grips_sit_in_the_gaps_and_the_sessions_one_drags_past_the_old_limit(
+    cx: &mut TestAppContext,
+) {
     let app = &mut open_wide(cx);
     app.click("sessions.row.main");
     app.click("sessions.fold");
@@ -147,6 +146,14 @@ fn the_sessions_grip_sits_in_the_gap_and_drags_past_the_old_limit(cx: &mut TestA
         app.find("session.explorer").unwrap().bounds().left(),
         sessions.right() + space::MD
     );
+    app.click("title.rightRail");
+    let explorer = app.find("session.explorer").unwrap().bounds();
+    let grip = app.find("grip.session.explorer").unwrap().bounds();
+    assert_eq!(grip.center().x, explorer.right() + space::MD / 2.);
+    let center = app.find("shell.center").unwrap().bounds();
+    let grip = app.find("grip.shell.right").unwrap().bounds();
+    assert_eq!(grip.center().x, center.right() + space::MD / 2.);
+    app.click("title.rightRail");
 
     drag(app, "grip.session.list", 260.);
     assert_eq!(width(app, "sessions"), px(480.));
@@ -351,7 +358,7 @@ fn a_new_split_can_use_the_explorer_width_when_sessions_is_folded(cx: &mut TestA
 
 #[gpui_kit::test]
 fn the_explorer_header_fits_one_row_at_its_default_width(cx: &mut TestAppContext) {
-    let app = &mut open_app(cx);
+    let app = &mut open_app_with(cx, |sb| drop(repo(sb, "app")));
     app.click("sessions.row.main");
     let row = |app: &mut VisualTestContext, id| app.find(id).unwrap().bounds().center().y;
     let modes = row(app, "tree.files");

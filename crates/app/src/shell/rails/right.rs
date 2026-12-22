@@ -56,6 +56,37 @@ fn stop_activate_key(e: &gpui_kit::KeyDownEvent, _: &mut Window, cx: &mut App) {
     }
 }
 
+const ACTIVITY: &str = "shell.right.activity";
+
+/// Whether the right side shows Activity where it could show the mission.
+pub(in crate::shell) fn shows_activity(cx: &App) -> bool {
+    kernel::ui_state::get(ACTIVITY, cx).unwrap_or(false)
+}
+
+pub(in crate::shell) fn right_tabs(activity: bool, live: usize, cx: &App) -> AnyElement {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(space::SM)
+        .p(space::MD)
+        .child(
+            ui::segmented(
+                "right.tabs",
+                &[(false, "Mission"), (true, "Activity")],
+                activity,
+                |activity, w, cx| {
+                    kernel::ui_state::set(ACTIVITY, activity, cx);
+                    w.refresh();
+                },
+                cx,
+            )
+            .test_support(),
+        )
+        .when(live > 0, |d| d.child(ui::signal_dot(Signal::Pulse, cx)))
+        .into_any_element()
+}
+
 pub(in crate::shell) fn right_rail(
     turns: &[LiveTurn],
     events_data: &RailEvents,
@@ -265,8 +296,8 @@ pub(in crate::shell) fn right_rail(
             .children(rows)
     });
 
-    ui::panel(div(), cx)
-        .id("shell.right")
+    div()
+        .id("right.activity")
         .test_support()
         .on_mouse_down(MouseButton::Left, |_, w, cx| {
             if shell::overlay_active(w, cx).as_deref() == Some(popups::event_popover::ID) {
@@ -373,7 +404,7 @@ fn event_row(
         .h(rail::row())
         .pr(space::XS)
         .rounded(radius::ITEM)
-        .when(active, |r| r.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
+        .when(active, |r| r.bg(t.active_bg))
         .when(!active, |r| r.hover(|s| s.bg(t.hover)))
         .when(e.read && !active, |r| r.opacity(0.72))
         .child(

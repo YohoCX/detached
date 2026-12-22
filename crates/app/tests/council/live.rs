@@ -632,28 +632,9 @@ fn council_live_participants_status_bar_and_stats_toggle_keep_stable_bounds(
     });
     wait_until(&mut app, |cx| {
         cx.find(("council.participant.live", 0usize)).is_some()
-            && cx.find(("status.council.cancel", 0usize)).is_some()
     });
+    assert!(app.find("status.bar").is_none(), "a run stays on its page");
     let card_plain = bounds_of(&mut app, ("council.participant.live", 0usize));
-    let cancel_start = bounds_of(&mut app, ("status.council.cancel", 0usize));
-    let status_start = app.find(("status.council", 0usize)).unwrap().bounds();
-
-    for tick in [950u64, 12_400, 999_900, 2_100_000] {
-        app.update(|w, cx| {
-            council.update(cx, |c, cx| {
-                c.state.participants[0].tokens = tick;
-                cx.notify();
-            });
-            w.render_frame(cx);
-        });
-        let cancel_now = bounds_of(&mut app, ("status.council.cancel", 0usize));
-        let status_now = app.find(("status.council", 0usize)).unwrap().bounds();
-        assert_eq!(cancel_now.origin.x, cancel_start.origin.x, "tick {tick}");
-        assert_eq!(
-            status_now.size.width, status_start.size.width,
-            "tick {tick}"
-        );
-    }
 
     app.update(|w, cx| {
         council.update(cx, |c, cx| {
@@ -711,7 +692,7 @@ fn council_live_participants_status_bar_and_stats_toggle_keep_stable_bounds(
 
 #[gpui_kit::test]
 fn council_repo_picker_switches_rounds_stats_form_and_status_prefix(cx: &mut TestAppContext) {
-    use kernel::council::live::{self, Phase};
+    use kernel::council::live;
 
     let mut app = open_app_with(cx, |sb| {
         claude(sb, &detached_core::testutil::claude::fake());
@@ -791,19 +772,6 @@ fn council_repo_picker_switches_rounds_stats_form_and_status_prefix(cx: &mut Tes
     );
     let council = app.update(|_, cx| live::all(cx).into_iter().next().unwrap());
     assert_eq!(app.update(|_, cx| council.read(cx).repo.clone()), web);
-    app.update(|w, cx| {
-        council.update(cx, |c, cx| {
-            c.phase = Phase::Running;
-            cx.notify();
-        });
-        w.render_frame(cx);
-    });
-    wait_until(&mut app, |cx| cx.find(("status.council", 0usize)).is_some());
-    assert!(
-        label(&mut app, ("status.council", 0usize)).is_some_and(|s| s.starts_with("web · ")),
-        "expected repo prefix in status bar: {:?}",
-        label(&mut app, ("status.council", 0usize))
-    );
 }
 
 #[gpui_kit::test]
@@ -972,7 +940,13 @@ fn status_pill_clears_when_the_last_run_ends_between_ticks(cx: &mut TestAppConte
     });
     app.click("council.form.start");
     open_tab(&mut app, "tab.repos");
-    wait_until(&mut app, |cx| cx.find(("status.council", 0usize)).is_some());
+    wait_until(&mut app, |cx| {
+        cx.update(|_, cx| {
+            let runs = live::all(cx);
+            let mut runs = runs.iter().map(|p| &p.read(cx).phase);
+            runs.any(|p| matches!(p, Phase::Preparing | Phase::Running))
+        })
+    });
 
     let active_notifies = Rc::new(Cell::new(0usize));
     let inactive_notifies = Rc::new(Cell::new(0usize));
@@ -1003,7 +977,6 @@ fn status_pill_clears_when_the_last_run_ends_between_ticks(cx: &mut TestAppConte
     fs::write(app.sb.path("claude/go"), "").unwrap();
     wait_until(&mut app, |cx| {
         cx.update(|_, cx| council.read(cx).phase == Phase::Ended)
-            && cx.find(("status.council", 0usize)).is_none()
     });
 
     // A view relying only on ticking still receives one final notify after the last run ends.
@@ -1040,7 +1013,7 @@ fn status_pill_shows_full_verifier_total_paused_and_offline_states(cx: &mut Test
                 BLOCK,
                 Limits {
                     repos: vec![mark],
-                    cap: 3,
+                    cap: Some(3),
                     ..Limits::default()
                 },
             )
@@ -1080,11 +1053,9 @@ fn status_pill_shows_full_verifier_total_paused_and_offline_states(cx: &mut Test
                 && c.live
                     .iter()
                     .any(|l| l.stage == Stage::Verify && l.status == Status::Queued)
-        }) && cx.find(("status.council", 0usize)).is_some()
+        })
     });
 
-    let pill = label(&mut app, ("status.council", 0usize)).unwrap();
-    assert!(pill.contains("verify 0/4"), "expected 0/4 in pill: {pill}");
     let rail = label(&mut app, "council.rail").unwrap();
     assert!(rail.contains("verify 0/4"), "expected 0/4 in rail: {rail}");
     let board_step = |app: &mut TestApp| {
@@ -1105,11 +1076,9 @@ fn status_pill_shows_full_verifier_total_paused_and_offline_states(cx: &mut Test
         });
         w.render_frame(cx);
     });
-    let paused = label(&mut app, ("status.council", 0usize)).unwrap();
-    assert!(
-        paused.contains("verify 0/4") && paused.contains("paused: The budget of 50 tokens"),
-        "{paused}"
-    );
+    let paused = label(&mut app, "council.paused").unwrap();
+    assert!(paused.contains("The budget of 50 tokens"), "{paused}");
+    assert!(app.find("council.resume").is_some());
 
     app.update(|w, cx| {
         council.update(cx, |c, cx| {
@@ -1118,11 +1087,7 @@ fn status_pill_shows_full_verifier_total_paused_and_offline_states(cx: &mut Test
         });
         w.render_frame(cx);
     });
-    let offline = label(&mut app, ("status.council", 0usize)).unwrap();
-    assert!(
-        offline.contains("verify 0/4") && offline.contains("offline"),
-        "{offline}"
-    );
+    assert!(app.find("council.resume").is_none());
 
     // A stage with 0 participants omits the 0/0 fraction.
     app.update(|w, cx| {
@@ -1134,18 +1099,14 @@ fn status_pill_shows_full_verifier_total_paused_and_offline_states(cx: &mut Test
         });
         w.render_frame(cx);
     });
-    let empty_stage = label(&mut app, ("status.council", 0usize)).unwrap();
-    assert!(
-        empty_stage.contains(": merge,") && !empty_stage.contains("0/0"),
-        "{empty_stage}"
-    );
+    let empty_stage = label(&mut app, "council.rail").unwrap();
+    assert!(!empty_stage.contains("0/0"), "{empty_stage}");
     assert_eq!(board_step(&mut app).as_deref(), Some("Merge"));
 
     fs::write(app.sb.path("claude/go"), "").unwrap();
     app.update(|_, cx| council.update(cx, |c, cx| c.cancel(cx)));
     wait_until(&mut app, |cx| {
         cx.update(|_, cx| council.read(cx).phase == Phase::Ended)
-            && cx.find(("status.council", 0usize)).is_none()
     });
 }
 
@@ -1255,10 +1216,17 @@ fn remote_status_pill_marks_stale_on_disconnect_and_clears_when_mirrored_run_end
         cx.update(|_, cx| {
             live::find_in(scope.id(), cx, &id.repo, &id.task, &id.run)
                 .is_some_and(|p| p.read(cx).phase == Phase::Running)
-        }) && cx.find(("status.council", 0usize)).is_some()
+        })
     });
-    let live_pill = label(&mut app, ("status.council", 0usize)).unwrap();
-    assert!(!live_pill.contains("stale"), "{live_pill}");
+    let doc = Doc::Council {
+        repo: id.repo.clone(),
+        task: id.task.clone(),
+        round: id.run.clone(),
+    };
+    app.workspace(|w, cx| w.show(doc, cx));
+    wait_until(&mut app, |cx| {
+        label(cx, "council.rail").is_some_and(|l| !l.contains("stale"))
+    });
 
     online.set(false);
     feeds.borrow_mut().clear();
@@ -1266,14 +1234,14 @@ fn remote_status_pill_marks_stale_on_disconnect_and_clears_when_mirrored_run_end
         cx.update(|_, cx| remote.read(cx).state() == &LinkState::Reconnecting)
     });
     wait_until(&mut app, |cx| {
-        label(cx, ("status.council", 0usize)).is_some_and(|l| l.contains("· stale"))
+        label(cx, "council.rail").is_some_and(|l| l.contains("· stale"))
     });
 
     online.set(true);
     app.update(|_, cx| remote.read(cx).retry());
     wait_until(&mut app, |cx| {
         cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
-            && label(cx, ("status.council", 0usize)).is_some_and(|l| !l.contains("stale"))
+            && label(cx, "council.rail").is_some_and(|l| !l.contains("stale"))
     });
 
     let observed = Rc::new(Cell::new(0usize));
@@ -1291,7 +1259,7 @@ fn remote_status_pill_marks_stale_on_disconnect_and_clears_when_mirrored_run_end
         cx.update(|_, cx| {
             live::find_in(scope.id(), cx, &id.repo, &id.task, &id.run)
                 .is_some_and(|p| p.read(cx).phase == Phase::Ended)
-        }) && cx.find(("status.council", 0usize)).is_none()
+        })
     });
     assert!(
         observed.get() >= 1,

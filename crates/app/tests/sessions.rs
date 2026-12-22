@@ -87,7 +87,7 @@ fn overview_warns_about_overlapping_commits_in_clean_worktrees(cx: &mut TestAppC
         }
     });
     let id = active.unwrap();
-    app.click(SharedString::from(format!("sessions.row.{id}")));
+    enter_room(app, &id);
     wait_until(app, |app| {
         label(app, "overview.overlaps").as_deref()
             == Some("Merge conflicts · 2 conflicts with 2 sessions")
@@ -356,6 +356,8 @@ fn overview_previews_live_changes_from_the_sessions_exact_worktrees(cx: &mut Tes
                 .is_some_and(|tab| tab.bounds().left() > a.right())
         })
     });
+    let room = app.find("doc.session-overview").unwrap();
+    assert_eq!(room.checked(), Some(true), "the left side keeps its tab");
 }
 
 #[gpui_kit::test]
@@ -481,6 +483,11 @@ fn the_list_switches_the_tree_go_to_file_and_find_to_the_session_members(cx: &mu
         in_list(cx, &id) && root(cx, 0).as_deref() == Some("api")
     });
     assert!(root(cx, 1).is_none());
+    let Some(Doc::Chat { repo, n }) = cx.workspace(|w, _| w.shown().cloned()) else {
+        panic!("the mission opens on its chat")
+    };
+    let chat = SharedString::from(format!("sessions.chat.{id}.{repo}.{n}"));
+    assert!(cx.find(chat).is_none(), "a mission's only chat has no row");
     assert_eq!(
         cx.update(|_, cx| ui_state::get::<String>(&format!("session.current.{ws}"), cx))
             .as_deref(),
@@ -1992,7 +1999,7 @@ fn session_rails_restore_each_sessions_active_tab(cx: &mut TestAppContext) {
     let row = SharedString::from(format!("sessions.row.{named}"));
     app.click(row.clone());
     wait_until(app, |app| {
-        app.workspace(|w, _| w.session_id() == named && w.shown() == Some(&Doc::SessionOverview))
+        app.workspace(|w, _| w.session_id() == named && matches!(w.shown(), Some(Doc::Chat { .. })))
     });
     let topic = show_file(app, "api-topic", "api-topic.txt");
     assert_active(app, &named, &topic, "doc.file.api-topic.txt");
@@ -2075,7 +2082,7 @@ fn a_clean_overview_starts_a_session_chat(cx: &mut TestAppContext) {
         set = Some(sessions::adopt(&sb.state, &workspace(sb), "Feature", &paths).unwrap());
     });
     let set = set.unwrap();
-    app.click(SharedString::from(format!("sessions.row.{}", set.id)));
+    enter_room(app, &set.id);
     wait_until(app, |cx| cx.find("overview.start").is_some());
     assert!(app.find("overview.needsYou").is_none());
     assert!(app.find("overview.running").is_none());
@@ -2144,7 +2151,7 @@ fn the_switcher_finds_a_session_by_mr_and_prefills_an_unmatched_name(cx: &mut Te
         app.press("enter");
         wait_until(app, |app| {
             app.workspace(|w, _| w.session_id() == set.id)
-                && app.find("session.overview").is_some_and(|e| e.visible())
+                && app.find("chat.welcome").is_some_and(|e| e.visible())
         });
     }
     app.update(|w, cx| detached_app::actions::dispatch(w, cx, "session.switch"));
@@ -2182,9 +2189,7 @@ fn a_waiting_chat_appears_in_its_overview_and_the_global_queue(cx: &mut TestAppC
         unreachable!()
     };
     let repo = api.members[0].path.clone();
-    let api_tab = SharedString::from(format!("sessions.row.{}", api.id));
-    let web_tab = SharedString::from(format!("sessions.row.{}", web.id));
-    app.click(api_tab);
+    enter_room(app, &api.id);
     app.click("sessions.fold");
     wait_until(app, |app| in_list(app, &api.id));
     app.update(|_, cx| {
@@ -2212,7 +2217,7 @@ fn a_waiting_chat_appears_in_its_overview_and_the_global_queue(cx: &mut TestAppC
             .is_some_and(|s| s.starts_with("Permission requested"))
     });
     assert!(app.find("overview.running").is_none());
-    app.click(web_tab);
+    enter_room(app, &web.id);
     wait_until(app, |app| {
         in_list(app, &web.id) && app.find("overview.start").is_some()
     });
@@ -2791,7 +2796,7 @@ fn checkouts_archive_and_provision_stay_bounded_with_long_names(cx: &mut TestApp
     app.simulate_resize(size(px(860.), px(640.)));
     settle(app);
 
-    app.click(SharedString::from(format!("rail.session.{active_id}")));
+    enter_room(app, &active_id);
     wait_until(app, |cx| cx.find("room.leftCol").is_some());
     app.simulate_resize(size(px(1200.), px(640.)));
     settle(app);
@@ -2862,7 +2867,7 @@ fn session_modals_and_archive_delete_sheet_pin_footers_at_720x480_with_large_tex
             .id
             .clone()
     });
-    app.click(SharedString::from(format!("rail.session.{active_id}")));
+    enter_room(app, &active_id);
     wait_until(app, |cx| cx.find("room.leftCol").is_some());
     session_menu(app, "Add repository…");
     wait_until(app, |cx| cx.find(("sessions.repository", 0usize)).is_some());

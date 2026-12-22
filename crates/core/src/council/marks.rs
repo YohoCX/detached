@@ -29,8 +29,9 @@ pub struct Council {
     pub branches: Vec<Branch>,
     /// The owner's emails besides each repo's `user.email`.
     pub identities: Vec<String>,
-    /// Live participants at most, chat turns counted first.
-    pub cap: usize,
+    /// Live participants at most, chat turns counted first; None is no limit.
+    #[serde(rename = "max_live", skip_serializing_if = "Option::is_none")]
+    pub cap: Option<usize>,
     /// Seconds without an update that make a participant stalled, and a tool call's own limit.
     pub stall: u64,
     pub tool: u64,
@@ -45,7 +46,7 @@ impl Default for Council {
             repos: vec![],
             branches: vec![],
             identities: vec![],
-            cap: 4,
+            cap: None,
             stall: 120,
             tool: 1200,
             other: BTreeMap::new(),
@@ -120,23 +121,28 @@ fn migrate_list(workspaces: &[Workspace], marks: &mut Vec<Mark>) -> bool {
     changed
 }
 
-/// Rewrites legacy workspace-name trust marks to workspace IDs once.
-pub fn migrate_workspaces(core: &AppState) -> Result<bool> {
+/// Brings an older block up to date: marks by workspace name go by id, and `cap` becomes `max_live`.
+fn upgrade(workspaces: &[Workspace], council: &mut Council) -> bool {
+    let old = council.other.remove("cap");
+    // 4 was the default and got saved along with any other edit.
+    if let Some(cap) = old.as_ref().and_then(Value::as_u64).filter(|cap| *cap != 4) {
+        council.cap.get_or_insert(cap as usize);
+    }
+    migrate_list(workspaces, &mut council.workspaces) || old.is_some()
+}
+
+pub fn migrate(core: &AppState) -> Result<bool> {
     let settings = core.get_settings();
-    let Some(council) = settings.block::<Council>(BLOCK) else {
-        return Ok(false);
-    };
-    if !council
-        .workspaces
-        .iter()
-        .any(|m| migrate_key(&settings.workspaces, &m.name).is_some())
+    if !settings
+        .block::<Council>(BLOCK)
+        .is_some_and(|mut council| upgrade(&settings.workspaces, &mut council))
     {
         return Ok(false);
     }
     let mut changed = false;
     core.update(|s| {
         if let Some(mut council) = s.block::<Council>(BLOCK)
-            && migrate_list(&s.workspaces, &mut council.workspaces)
+            && upgrade(&s.workspaces, &mut council)
         {
             s.other.insert(BLOCK.into(), serde_json::to_value(council)?);
             changed = true;
@@ -147,7 +153,7 @@ pub fn migrate_workspaces(core: &AppState) -> Result<bool> {
 }
 
 pub fn load(core: &AppState) -> Council {
-    let _ = migrate_workspaces(core);
+    let _ = migrate(core);
     core.get_settings().block(BLOCK).unwrap_or_default()
 }
 
@@ -155,7 +161,7 @@ pub fn load(core: &AppState) -> Council {
 pub fn change(core: &AppState, f: impl FnOnce(&mut Council)) -> Result<()> {
     core.update(|s| {
         let mut block: Council = s.block(BLOCK).unwrap_or_default();
-        migrate_list(&s.workspaces, &mut block.workspaces);
+        upgrade(&s.workspaces, &mut block);
         f(&mut block);
         s.other.insert(BLOCK.into(), serde_json::to_value(block)?);
         Ok(())
@@ -750,7 +756,7 @@ mod tests {
         ]});
         core.set_block(BLOCK, raw).unwrap();
 
-        assert!(migrate_workspaces(core).unwrap());
+        assert!(migrate(core).unwrap());
         let migrated = load(core);
         assert_eq!(migrated.workspaces.len(), 2);
         assert_eq!(migrated.workspaces[0].name, id);
@@ -760,7 +766,7 @@ mod tests {
         assert_eq!(migrated.workspaces[1].name, "Gone");
 
         let rev = core.revision();
-        assert!(!migrate_workspaces(core).unwrap());
+        assert!(!migrate(core).unwrap());
         assert_eq!(core.revision(), rev);
 
         core.save_workspace("Client".into(), Some(id.clone()))

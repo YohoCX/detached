@@ -292,7 +292,7 @@ pub(super) fn answer(method: &str, p: &Value, answer: Answer) -> Value {
         _ => {
             let choice = match answer {
                 Answer::Allow if decision(p, "accept") => "accept",
-                Answer::Reject if decision(p, "decline") => "decline",
+                Answer::Reject | Answer::Refuse(_) if decision(p, "decline") => "decline",
                 _ => "cancel",
             };
             json!({"decision": choice})

@@ -28,7 +28,7 @@ pub(crate) fn run_reporting(core: &AppState) -> Result<bool> {
             Ok(())
         })?;
     }
-    super::marks::migrate_workspaces(core)?;
+    super::marks::migrate(core)?;
     let mut keymap_changed = false;
     if let Ok(keymap) = core.read_keymap()
         && let Some(chord) = keymap.overrides.get("panel.panels").cloned()
@@ -79,11 +79,25 @@ mod tests {
 
         let s = sb.state.get_settings();
         assert!(!s.other.contains_key("panels"));
-        assert_eq!(marks::load(&sb.state).cap, 2);
+        assert_eq!(marks::load(&sb.state).cap, Some(2));
         let keys = sb.state.keymap_overrides();
         assert_eq!(keys.get("panel.council").map(String::as_str), Some("Cmd+7"));
         assert_eq!(keys.get("panel.log").map(String::as_str), Some("Cmd+9"));
         assert!(!keys.contains_key("panel.panels"));
+    }
+
+    #[test]
+    fn the_old_default_limit_goes_and_one_set_later_stays() {
+        let sb = Sandbox::new();
+        sb.state
+            .set_block("council", json!({"cap": 4, "stall": 90}))
+            .unwrap();
+        run(&sb.state).unwrap();
+        let council = marks::load(&sb.state);
+        assert_eq!((council.cap, council.stall), (None, 90));
+        marks::change(&sb.state, |c| c.cap = Some(4)).unwrap();
+        run(&sb.state).unwrap();
+        assert_eq!(marks::load(&sb.state).cap, Some(4));
     }
 
     #[test]
@@ -99,7 +113,7 @@ mod tests {
         .unwrap();
         run(&sb.state).unwrap();
         assert!(!sb.state.get_settings().other.contains_key("panels"));
-        assert_eq!(marks::load(&sb.state).cap, 6);
+        assert_eq!(marks::load(&sb.state).cap, Some(6));
         assert_eq!(sb.state.keymap_overrides()["panel.council"], "Cmd+8");
 
         let unrelated = r#"{"panel.log": "Cmd+9"}"#;

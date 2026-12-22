@@ -124,10 +124,7 @@ fn a_host_chat_shows_the_full_permission_card_and_opens_host_files(cx: &mut Test
 
     wait_for_item(app, "waiting");
     let i = index_of(app, "waiting");
-    assert_eq!(
-        label(app, "chat.working").as_deref(),
-        Some("Waiting for your response")
-    );
+    assert!(app.find("chat.working").is_none());
     assert_eq!(
         label(app, ("chat.ask.input", i)),
         Some(format!("{command}\ndescription: Run on the host"))
@@ -1261,9 +1258,7 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
         "background chat replies: {replies:?}"
     );
     cx.click(row);
-    cx.click(SharedString::from(format!(
-        "sessions.chat.{session}.{cwd}.{n}"
-    )));
+    settle(cx);
     assert_eq!(
         cx.workspace(|w, _| w.shown().cloned()),
         Some(Doc::Chat {
@@ -1579,7 +1574,10 @@ fn the_composer_offers_cached_efforts_until_live_configuration_arrives(cx: &mut 
             )
             .unwrap();
     });
-    assert_eq!(description(cx, "chat.effort").as_deref(), Some("Default"));
+    assert_eq!(
+        description(cx, "chat.effort").as_deref(),
+        Some("Default effort")
+    );
     cx.click("chat.effort");
     assert!(menu_item(cx, "High").is_some());
     assert!(menu_item(cx, "Medium").is_none());

@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 use gpui_kit::{BoxShadow, Hsla, px, rgba};
 use serde_json::{Map, Value};
 
+use super::DEFAULT;
+use super::bundled::current;
 use crate::util::Status;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -123,8 +125,7 @@ fn syntax(m: &Map<String, Value>) -> Result<Syntax, String> {
 
 /// A theme file's light and dark tokens over those of the theme it extends.
 pub(super) fn pair(v: &Value, bases: &BTreeMap<String, Value>) -> Result<(Theme, Theme), String> {
-    // Existing custom themes keep Fleet as their base.
-    let base = v["extends"].as_str().unwrap_or("Fleet");
+    let base = v["extends"].as_str().map_or(DEFAULT, current);
     let base = bases
         .get(base)
         .ok_or(format!("extends {base}, which is not a bundled theme"))?;
@@ -173,9 +174,9 @@ impl Theme {
             self.segment_bg = self.popover_bg;
         }
         let (edge, user, code) = if dark {
-            (0.25, 0.15, 0.65)
+            (0.06, 0.15, 0.65)
         } else {
-            (0.37, 0.09, 0.68)
+            (0.04, 0.09, 0.68)
         };
         self.panel_edge = mix(self.panel_bg.blend(self.panel_line), f, edge);
         self.active_bg = p.blend(self.selected);

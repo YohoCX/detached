@@ -816,7 +816,6 @@ impl Tool {
     }
 }
 
-/// A permission request.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ask {
     pub tool: Tool,
@@ -824,7 +823,6 @@ pub struct Ask {
     pub key: Option<String>,
     /// What an "Always" answer would allow, for the card; None when `key` is None.
     pub always: Option<String>,
-    /// The options' names.
     pub options: Vec<String>,
     /// Questions for the user, answered by `Answer::Answers`.
     pub questions: Vec<Question>,
@@ -835,6 +833,8 @@ pub struct Ask {
 pub enum Answer {
     Allow,
     Reject,
+    /// A refusal that tells the agent why, where its protocol can.
+    Refuse(String),
     Cancel,
     /// Each question's picked labels.
     Answers(BTreeMap<String, String>),

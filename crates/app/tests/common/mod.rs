@@ -839,8 +839,7 @@ pub fn reveal_setting(cx: &mut VisualTestContext, id: &'static str) {
     );
     let bounds = cx.find(id).unwrap().bounds();
     let body = cx.find("settings.body").unwrap().bounds();
-    // GPUI clicks the center. A clipped button can already have a visible edge.
-    if !body.contains(&bounds.center()) {
+    if bounds.top() < body.top() || bounds.bottom() > body.bottom() {
         let scroll = body.center().y - bounds.center().y;
         cx.update(|w, cx| {
             w.scroll(
@@ -1029,4 +1028,26 @@ impl Drive for VisualTestContext {
     fn settings<R>(&mut self, f: impl FnOnce(&Settings) -> R) -> R {
         self.update(|_, cx| f(kernel::settings::Settings::get(cx)))
     }
+}
+
+/// Shows a mission's room; its row alone would open the mission's chat.
+pub fn enter_room(cx: &mut VisualTestContext, session: &str) {
+    let list = format!("sessions.row.{session}");
+    let slim = format!("rail.session.{session}");
+    let main = match cx.find("sessions.row.main") {
+        Some(_) => "sessions.row.main",
+        None => "rail.session.main",
+    };
+    cx.click(main);
+    cx.update(|_, cx| {
+        Workspace::global(cx).update(cx, |w, cx| w.switch_session(session, cx));
+    });
+    settle(cx);
+    let row = if cx.find(list.clone()).is_some() {
+        list
+    } else {
+        slim
+    };
+    cx.click(row);
+    settle(cx);
 }

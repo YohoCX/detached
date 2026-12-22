@@ -99,14 +99,12 @@ impl Render for Widget {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let w = Workspace::get(cx);
-        let current = w.session_current();
-        let read_only = current.is_some_and(|p| w.is_read_only(p));
-        let st = current
-            .and_then(|p| Repo::get(cx, p))
-            .and_then(Repo::status);
-        let repo_name = (w.session_repos().len() > 1)
-            .then(|| current.map(|p| w.name_of(p).to_owned()))
-            .flatten();
+        let Some(current) = w.session_current() else {
+            return div().into_any_element();
+        };
+        let read_only = w.is_read_only(current);
+        let st = Repo::get(cx, current).and_then(Repo::status);
+        let repo_name = (w.session_repos().len() > 1).then(|| w.name_of(current).to_owned());
         let label = st.map_or("—".to_string(), |st| {
             let head = st.head.as_deref().map_or("?", |h| ui::fmt::short_sha(h, 8));
             st.branch.clone().unwrap_or(format!("{head} (detached)"))
@@ -127,12 +125,11 @@ impl Render for Widget {
         } else {
             format!("{display} {}", counts.join(" "))
         };
-        let enabled = current.is_some() && !read_only;
         let pill = widget("branches", "Branches", aria, is_open(window, cx), cx)
             .max_w(theme::control::branch_max())
-            .map(|b| match enabled {
-                false => b.opacity(if read_only { 0.85 } else { 0.5 }),
-                true => b.on_hint_click(|_, window, cx| toggle(window, cx)),
+            .map(|b| match read_only {
+                true => b.opacity(0.85),
+                false => b.on_hint_click(|_, window, cx| toggle(window, cx)),
             })
             .child(
                 div()
@@ -166,7 +163,9 @@ impl Render for Widget {
                     .child(c)
             }))
             .when(!read_only, |b| b.child(caret(cx)));
-        ui::disabled(pill, !enabled).test_support()
+        ui::disabled(pill, read_only)
+            .test_support()
+            .into_any_element()
     }
 }
 

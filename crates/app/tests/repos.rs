@@ -589,6 +589,16 @@ fn fetch_update_and_prune_run_on_the_current_repo_and_say_how_it_went(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn without_repositories_the_title_bar_offers_no_branch_and_no_sync(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |_| {});
+    cx.click("sessions.row.main");
+    for id in ["branches", "sync.fetch", "sync.pull"] {
+        assert!(cx.find(id).is_none(), "{id}");
+    }
+    assert!(cx.find("workspaces").is_some());
+}
+
+#[gpui_kit::test]
 fn sync_labels_stay_short_in_a_named_session_and_its_archive(cx: &mut TestAppContext) {
     let mut session = String::new();
     let cx = &mut open_app_with(cx, |sb| {
@@ -1564,7 +1574,7 @@ fn open_accounts(cx: &mut TestAppContext) -> (TestApp, Forge) {
         projects: vec![],
     };
     let mut app = open_app_with(cx, |sb| fake = Some(forge(sb, seed())));
-    app.press("secondary-,");
+    app.update(|_, cx| settings::open(cx, "accounts"));
     wait_until(&mut app, |cx| labels(cx, "accounts.row").len() == 2);
     (app, fake.unwrap())
 }
@@ -1754,6 +1764,27 @@ fn an_edit_without_a_token_keeps_it_remove_asks_first_and_the_provider_fixes_the
 }
 
 #[gpui_kit::test]
+fn the_settings_close_button_stands_clear_of_each_page_s_own_button(cx: &mut TestAppContext) {
+    let cx = &mut open_app(cx);
+    for (page, button) in [
+        ("accounts", "accounts.add"),
+        ("chat", "chat.defaults.save"),
+        ("remote", "settings.remote.setup"),
+        ("env", "env.new"),
+        ("plugins", "plugins.catalog.browse"),
+    ] {
+        cx.update(|_, cx| settings::open(cx, page));
+        wait_until(cx, |cx| cx.find(button).is_some());
+        let button = cx.find(button).unwrap().bounds();
+        let close = cx.find("settings.close").unwrap().bounds();
+        assert!(
+            button.right() < close.left(),
+            "{page}: {button:?} {close:?}"
+        );
+    }
+}
+
+#[gpui_kit::test]
 fn settings_opened_over_a_popup_takes_the_clicks(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
     let app = path(cx.sb.repo("app"));
@@ -1786,7 +1817,7 @@ fn focus_coming_into_accounts_reloads_them(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
     // Focus events need an active window.
     cx.update(|w, _| w.activate_window());
-    cx.press("secondary-,");
+    cx.update(|_, cx| settings::open(cx, "accounts"));
     wait_until(cx, |cx| cx.find("accounts.empty").is_some());
     save_mine(cx);
     cx.click("accounts.add");
@@ -1856,7 +1887,7 @@ fn git_settings_turn_auto_fetch_off(cx: &mut TestAppContext) {
 fn an_unreadable_accounts_file_is_said_in_accounts_and_in_the_status_bar(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
     std::fs::write(cx.sb.state.config_dir.join("accounts.json"), "{").unwrap();
-    cx.press("secondary-,");
+    cx.update(|_, cx| settings::open(cx, "accounts"));
     wait_until(cx, |cx| cx.find("accounts.error").is_some());
     let said = said(cx).unwrap();
     assert!(said.error);
@@ -1924,12 +1955,15 @@ fn the_settings_nav_shows_one_page_and_keymap_lists_each_action_with_its_chord(
     let cx = &mut open_app(cx);
     cx.press("secondary-,");
     let on = |cx: &mut VisualTestContext, id: &'static str| cx.find(id).unwrap().selected();
-    assert_eq!(on(cx, "settings.nav.accounts"), Some(true));
-    assert!(cx.find("settings.accounts").is_some());
+    assert_eq!(on(cx, "settings.nav.appearance"), Some(true));
+    assert!(cx.find("settings.appearance").is_some());
     cx.click("settings.nav.keymap");
     assert_eq!(on(cx, "settings.nav.keymap"), Some(true));
-    assert_eq!(on(cx, "settings.nav.accounts"), Some(false));
-    assert!(cx.find("settings.accounts").is_none(), "one page at a time");
+    assert_eq!(on(cx, "settings.nav.appearance"), Some(false));
+    assert!(
+        cx.find("settings.appearance").is_none(),
+        "one page at a time"
+    );
     let row = cx.find("keymap.app.settings").unwrap();
     let chord = if cfg!(target_os = "macos") {
         "⌘,"

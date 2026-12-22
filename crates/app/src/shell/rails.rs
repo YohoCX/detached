@@ -12,6 +12,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use kernel::doc::Doc;
+use kernel::update::Update;
 use kernel::workspace::Workspace;
 
 use super::data;
@@ -22,7 +23,7 @@ use ui::theme::{control, mono, rail};
 use ui::{self, Icon, Signal, radius, space, text, theme};
 
 pub(super) use left::{LeftData, SessionFocus, full_left};
-pub(super) use right::right_rail;
+pub(super) use right::{right_rail, right_tabs, shows_activity};
 
 fn initials(names: &[&str], at: usize, seen: &mut std::collections::HashSet<String>) -> String {
     let name = names[at];
@@ -154,11 +155,7 @@ pub(super) fn slim_left(
         .test_support()
         .aria_selected(active)
         .tab_index(0)
-        .when(active, |b| {
-            b.bg(t.active_bg)
-                .text_color(t.fg)
-                .shadow(vec![ui::marker(cx)])
-        })
+        .when(active, |b| b.bg(t.active_bg).text_color(t.fg))
         .when_some(signal, |b, sig| b.child(pip(sig, cx)))
         .when(set.is_none(), |b| b.child(ui::anchor("sessions.row.main")))
         .on_hint_click(move |_, w, cx| sessions::select_from_rail(&id, w, cx))
@@ -180,7 +177,7 @@ pub(super) fn slim_left(
         .aria_selected(archived)
         .aria_toggled(archived.into())
         .tooltip(ui::tooltip::for_text(format!("Archive ({archive_count})")))
-        .when(archived, |d| d.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
+        .when(archived, |d| d.bg(t.active_bg))
         .relative()
         .child(ui::anchor("sessions.archive"))
         .on_hint_click(|_, w, cx| {
@@ -195,6 +192,10 @@ pub(super) fn slim_left(
         "app.settings",
     )
     .test_support()
+    .relative()
+    .when(Update::global(cx).read(cx).release.is_some(), |b| {
+        b.child(pip(Signal::Neutral, cx))
+    })
     .child(ui::anchor("rail.settings"))
     .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "app.settings"));
 
@@ -273,7 +274,7 @@ fn nav_item(
             FontWeight::MEDIUM
         })
         .text_color(if active { t.fg } else { t.muted })
-        .when(active, |d| d.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
+        .when(active, |d| d.bg(t.active_bg))
         .when(!active, |d| d.hover(|s| s.bg(t.hover).text_color(t.fg)))
         .on_hint_click(on_click)
         .child(ui::anchor(id))
@@ -314,11 +315,7 @@ fn slim_button(
     let base = ui::icon_button(id, icon.size(rail::ICON), cx)
         .relative()
         .size(rail::SLIM_ICON)
-        .when(active, |b| {
-            b.bg(t.active_bg)
-                .text_color(t.fg)
-                .shadow(vec![ui::marker(cx)])
-        })
+        .when(active, |b| b.bg(t.active_bg).text_color(t.fg))
         .when_some(pip, |b, sig| b.child(self::pip(sig, cx)))
         .child(ui::anchor(id));
     let b = match action {

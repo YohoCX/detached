@@ -149,8 +149,10 @@ fn repo_terminal_item(menu: ui::DrawnMenu, target: dock::PaneTarget, cx: &App) -
     if api::remote_host(cx).is_some() {
         return menu;
     }
-    let has_repos = !Workspace::get(cx).session_repos().is_empty();
-    menu.item_if(has_repos, "Terminal", move |w, cx| {
+    if Workspace::get(cx).session_repos().is_empty() {
+        return menu;
+    }
+    menu.item("Terminal", move |w, cx| {
         target.choose_checkout("Choose checkout for terminal", false, open_tab, w, cx);
     })
 }

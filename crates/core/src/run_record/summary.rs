@@ -1,7 +1,5 @@
-use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -59,14 +57,6 @@ impl Mirror {
         };
         store::atomic(&path, &serde_json::to_vec(&summary)?)
     }
-
-    pub(super) fn delete_session(
-        &self,
-        session: &str,
-        removed_ids: &mut BTreeSet<String>,
-    ) -> Result<()> {
-        delete_summaries_in(&self.dir, session, Some(&self.repo_path), removed_ids)
-    }
 }
 
 fn match_workspace_repo(core: &AppState, main: &Path) -> Option<(String, String)> {
@@ -82,63 +72,4 @@ fn match_workspace_repo(core: &AppState, main: &Path) -> Option<(String, String)
 
 pub(crate) fn dir(core: &AppState) -> Result<PathBuf> {
     Ok(store::real_root(&core.data_dir)?.join("runs").join("usage"))
-}
-
-pub(super) fn delete_session_summaries(
-    core: &AppState,
-    session: &str,
-    removed_ids: &mut BTreeSet<String>,
-) -> Result<()> {
-    delete_summaries_in(&dir(core)?, session, None, removed_ids)
-}
-
-fn delete_summaries_in(
-    dir: &Path,
-    session: &str,
-    repo_path: Option<&str>,
-    removed_ids: &mut BTreeSet<String>,
-) -> Result<()> {
-    #[derive(Deserialize)]
-    struct SummaryMeta {
-        #[serde(default)]
-        repo_path: String,
-        turn: TurnMeta,
-    }
-    #[derive(Deserialize)]
-    struct TurnMeta {
-        id: String,
-        session: String,
-    }
-    store::no_links(dir)?;
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e.into()),
-    };
-    for entry in entries {
-        let entry = entry?;
-        let path = entry.path();
-        if path.extension().is_none_or(|ext| ext != "json") || !entry.file_type()?.is_file() {
-            continue;
-        }
-        let Ok(bytes) = fs::read(&path) else {
-            continue;
-        };
-        let Ok(meta) = serde_json::from_slice::<SummaryMeta>(&bytes) else {
-            continue;
-        };
-        let matches = meta.turn.session == session
-            && repo_path
-                .is_none_or(|rp| meta.repo_path == rp || removed_ids.contains(&meta.turn.id));
-        if matches {
-            match fs::remove_file(&path) {
-                Ok(()) => {
-                    removed_ids.insert(meta.turn.id);
-                }
-                Err(e) if e.kind() == ErrorKind::NotFound => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
-    }
-    Ok(())
 }

@@ -24,7 +24,7 @@ pub use layout::*;
 pub use metrics::*;
 pub use parse::{Syntax, Theme};
 
-use bundled::{BUNDLED, FALLBACK, bundled, bundled_names, load_bundled, load_fonts};
+use bundled::{BUNDLED, FALLBACK, bundled, bundled_names, current, load_bundled, load_fonts};
 use parse::pair;
 #[cfg(test)]
 use parse::{hex, parse};
@@ -86,7 +86,9 @@ type Found = Result<Loaded, String>;
 fn find(sources: &[ThemeSource], name: &str, last: Option<&Path>) -> (Vec<String>, Found) {
     let bases = bundled();
     let mut names = bundled_names().to_vec();
-    let mut found = bases.get(name).map(|v| (name.to_string(), v.clone(), None));
+    let mut found = bases
+        .get(current(name))
+        .map(|v| (name.to_string(), v.clone(), None));
     let mut broken = None;
     for source in sources {
         let path = &source.path;
@@ -249,6 +251,10 @@ pub fn scan(
     let files: Vec<_> = now.themes.iter().map(|(_, path)| path.clone()).collect();
     let sources = read(&now.stamp, &files);
     let (names, found) = find(&sources, &now.name, last);
+    let name = match names.contains(&name) {
+        true => name,
+        false => current(&name).into(),
+    };
     Some(Scanned {
         name,
         seen: now,

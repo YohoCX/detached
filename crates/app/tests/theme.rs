@@ -31,15 +31,15 @@ fn an_edited_theme_shows_and_a_broken_one_keeps_the_last(cx: &mut TestAppContext
         std::fs::write(config.join("ui.json"), r#"{"theme.name": "Mine"}"#).unwrap();
     });
     assert_eq!(accent(cx), red(), "only the accent is its own");
-    let fleet = detached_app::appearance::previews(&cx.sb.state)
+    let default = detached_app::appearance::previews(&cx.sb.state)
         .into_iter()
-        .find(|(name, _, _)| name == "Fleet")
+        .find(|(name, _, _)| name == theme::DEFAULT)
         .unwrap();
     cx.update(|_, cx| {
         let base = if theme::is_dark(cx) {
-            &fleet.2
+            &default.2
         } else {
-            &fleet.1
+            &default.1
         };
         assert_eq!(theme::theme(cx).muted, base.muted);
     });
@@ -76,17 +76,7 @@ fn an_edited_theme_shows_and_a_broken_one_keeps_the_last(cx: &mut TestAppContext
 fn another_theme_is_chosen_and_kept_across_a_restart(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
     let (names, chosen) = cx.update(|_, cx| theme::names(cx));
-    assert_eq!(
-        names,
-        [
-            "Stillness",
-            "Indigo",
-            "Slate",
-            "Fleet",
-            "Classic",
-            "Catppuccin"
-        ]
-    );
+    assert_eq!(names, ["Stillness", "Catppuccin"]);
     assert_eq!(chosen, "Stillness");
     let default = accent(cx);
     let fonts = |cx: &mut VisualTestContext| {
@@ -96,12 +86,11 @@ fn another_theme_is_chosen_and_kept_across_a_restart(cx: &mut TestAppContext) {
         })
     };
     assert_eq!(fonts(cx), ("Inter".into(), "JetBrains Mono".into()));
-    cx.update(|_, cx| theme::choose("Classic", cx));
+    cx.update(|_, cx| theme::choose("Catppuccin", cx));
     wait_until(cx, |cx| accent(cx) != default);
-    assert_ne!(fonts(cx).0, "Inter", "Classic keeps the system's");
     cx.update(|_, cx| kernel::ui_state::flush(cx));
     let ui = std::fs::read_to_string(cx.sb.state.config_dir.join("ui.json")).unwrap();
-    assert!(ui.contains(r#""theme.name": "Classic""#), "{ui}");
+    assert!(ui.contains(r#""theme.name": "Catppuccin""#), "{ui}");
 }
 
 #[gpui_kit::test]

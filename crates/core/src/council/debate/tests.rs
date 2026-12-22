@@ -1,6 +1,8 @@
 use super::*;
+use crate::council::marks::Trust;
 use crate::council::mode::{Seat, parse_mode};
 use crate::council::record::{Event, Started, Subject};
+use crate::git::testutil::Sandbox;
 use crate::host::{Class, Finding, Severity, Synthesis};
 
 fn builtin_dialectic() -> Mode {
@@ -187,12 +189,8 @@ fn mind_changes_and_rebuttals_exclude_agree_and_degraded_entries() {
     assert_eq!(rebut_by, ["thesis", "challenger"]);
 }
 
-#[test]
-fn configure_mode_enforces_per_provider_trust_and_safe_debate_seating_and_scout() {
-    use crate::council::marks::Trust;
-    use crate::git::testutil::Sandbox;
-
-    let preview_with = |accepted: bool, refused_providers: BTreeMap<String, String>| Preview {
+fn preview_with(accepted: bool, refused_providers: BTreeMap<String, String>) -> Preview {
+    Preview {
         subject: Subject {
             repo: String::new(),
             branch: "main".into(),
@@ -212,10 +210,15 @@ fn configure_mode_enforces_per_provider_trust_and_safe_debate_seating_and_scout(
         fingerprint: String::new(),
         refused: refused_providers.get(CODEX.id).cloned(),
         refused_providers,
-    };
+    }
+}
 
+#[test]
+fn configure_mode_enforces_per_provider_trust_and_safe_debate_seating_and_scout() {
     // Unaccepted tree with Claude disabled: scout must be haiku, debate seats opus + sonnet.
     let sb = Sandbox::new();
+    let exe = sb.dir.path().join("cli");
+    std::fs::write(&exe, "").unwrap();
     sb.state
         .set_block(
             adapters::BLOCK,
@@ -251,6 +254,9 @@ fn configure_mode_enforces_per_provider_trust_and_safe_debate_seating_and_scout(
         .set_block(
             adapters::BLOCK,
             AdapterConfig {
+                cli: [CODEX.id, ANTIGRAVITY.id]
+                    .map(|id| (id.into(), exe.display().to_string()))
+                    .into(),
                 claude: true,
                 codex: true,
                 antigravity: true,
@@ -307,6 +313,36 @@ fn configure_mode_enforces_per_provider_trust_and_safe_debate_seating_and_scout(
     assert_eq!(limits.len(), 1);
     assert!(
         limits[0].contains("Antigravity does not run") && !limits[0].contains("Codex"),
+        "{limits:?}"
+    );
+}
+
+#[test]
+fn an_enabled_provider_without_its_cli_leaves_the_debate_to_claude() {
+    let sb = Sandbox::new();
+    sb.state
+        .set_block(
+            adapters::BLOCK,
+            AdapterConfig {
+                cli: [(CODEX.id.into(), "/nowhere/codex".into())].into(),
+                codex: true,
+                ..AdapterConfig::default()
+            },
+        )
+        .unwrap();
+    let mut mode = builtin_dialectic();
+    let mut limits = vec![];
+    configure_mode(
+        &sb.state,
+        &mut mode,
+        &Start::default(),
+        &preview_with(true, BTreeMap::new()),
+        &mut limits,
+    );
+    let seated: Vec<String> = mode.roster.iter().map(Seat::model).collect();
+    assert_eq!(seated, ["opus", "sonnet"]);
+    assert!(
+        limits[0].contains("no CLI was found, so Codex does not run"),
         "{limits:?}"
     );
 }
@@ -545,7 +581,6 @@ fn compare_debates_matches_single_self_check_on_same_subject() {
 #[test]
 fn start_of_accepts_dialectic_and_self_check_on_same_question_task() {
     use crate::council::run::{start_of, task_of};
-    use crate::git::testutil::Sandbox;
     use crate::host::{CouncilAct, CouncilOver};
 
     let sb = Sandbox::new();

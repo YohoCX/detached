@@ -162,6 +162,11 @@ fn pick_pane_item(cx: &mut VisualTestContext, name: &str) {
         .map(|n| ("menu.item", n))
         .find(|&id| label(cx, id).as_deref() == Some(name))
         .expect("tool in New tab");
+    // In a low window the menu scrolls.
+    let bottom = cx.find("menu").unwrap().bounds().bottom();
+    while cx.find(item).unwrap().bounds().bottom() > bottom {
+        cx.press("down");
+    }
     cx.click(item);
 }
 

@@ -40,6 +40,42 @@ fn a_plan_launch_fails_if_its_first_checkpoint_cannot_be_saved(cx: &mut TestAppC
 
 #[cfg(unix)]
 #[gpui::test]
+fn a_plan_step_s_ask_goes_to_the_chat_that_started_the_plan(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (owner, checkout) = plan_room(&f, "true", cx);
+    let mut spec = Spec::new(f.provider, &checkout, Kind::Chat);
+    spec.mode = Mode::Auto.as_str().into();
+    let chat = cx.update(|cx| Session::open_in_workset(spec, None, vec![], owner, cx));
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    let launch = json!({"action": "loop", "args": {
+        "repo": checkout, "branch": "loop-tree",
+        "steps": [{"item": "fake: ask", "check": "true"}],
+    }});
+    approve_chat_assignments(&chat, std::slice::from_ref(&launch), cx);
+    chat.update(cx, |s, cx| s.prompt(act_prompt(&launch), cx));
+    let step = |cx: &App| {
+        all(cx).find(|s| {
+            let s = s.read(cx);
+            matches!(s.worker, Some(Worker::Step(_))) && !s.replies.is_empty()
+        })
+    };
+    wait_until(cx, |cx| step(cx).is_some());
+    let worker = cx.read(step).unwrap();
+    let ask = worker.read_with(cx, |s, _| s.replies.keys().next().unwrap().clone());
+    let conductor = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    wait_until(cx, |cx| {
+        let sent = inbox::Messages::get(cx).inbox(&conductor).iter();
+        sent.filter(|m| m.id == format!("ask:{ask}")).count() == 1
+            && chat.read(cx).state == State::Idle
+    });
+    let answer = json!({"action": "answer", "args": {"ask": ask, "allow": true}});
+    let said = turn(&chat, &act_prompt(&answer), cx);
+    assert!(said.contains("answered"), "{said}");
+    assert!(worker.read_with(cx, |s, _| s.replies.is_empty()));
+}
+
+#[cfg(unix)]
+#[gpui::test]
 fn a_plan_retries_a_failed_gate_in_place_then_dispatches_a_fresh_worker(cx: &mut TestAppContext) {
     use detached_core::run_record::GateResult;
 

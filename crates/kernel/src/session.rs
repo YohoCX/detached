@@ -63,6 +63,7 @@ pub(crate) use transcript::{ChatDeltas, Transcripts};
 use transcript::{ItemChange, Transcript};
 mod turns;
 pub mod work;
+mod worker_asks;
 
 /// The mode that `set` takes back after a model without it.
 pub const AUTO: &str = Mode::Auto.as_str();

@@ -7,7 +7,7 @@ use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 use ui::{self, Icon};
 
-pub(crate) use super::overview::{open_review, open_workers_for_chat};
+pub(crate) use super::overview::{MissionPanel, open_review, open_workers_for_chat};
 use super::{finish, provision};
 use crate::{actions, dock};
 
@@ -60,21 +60,40 @@ pub(crate) fn select_from_rail(id: &str, window: &mut Window, cx: &mut App) {
     }
 }
 
+/// Opens a session on the tabs it had; a mission without any opens on its chat.
 pub(crate) fn resume(id: &str, window: &mut Window, cx: &mut App) {
     select(id, window, cx);
-    let w = Workspace::get(cx);
-    if w.session_id() == id && w.session_tab_only() {
-        let scope = w.scope().id().clone();
-        let id = id.to_owned();
-        window.defer(cx, move |window, cx| {
-            let w = Workspace::get(cx);
-            if *w.scope().id() == scope && w.session_id() == id && w.session_tab_only() {
-                let area = dock::area(window, cx);
-                if dock::docs(area.read(cx)).is_empty() {
-                    open_room(&id, window, cx);
-                }
-            }
-        });
+    open_bare(id, window, cx);
+}
+
+/// Opens the chat of the mission `id` if it is the current one and shows nothing but its room.
+pub(super) fn open_bare(id: &str, window: &mut Window, cx: &mut App) {
+    if id == MAIN {
+        return;
+    }
+    let scope = Workspace::get(cx).scope().id().clone();
+    let id = id.to_owned();
+    window.defer(cx, move |window, cx| {
+        let w = Workspace::get(cx);
+        if *w.scope().id() != scope || w.session_id() != id {
+            return;
+        }
+        let area = dock::area(window, cx);
+        let bare = dock::docs(area.read(cx))
+            .iter()
+            .all(|(_, tab)| tab.read(cx).doc == Doc::SessionOverview);
+        if bare {
+            open_chat(&id, cx);
+        }
+    });
+}
+
+fn open_chat(id: &str, cx: &mut App) {
+    let scope = Workspace::get(cx).scope().id().clone();
+    let chats = crate::chat::chats_of(&scope, id, cx);
+    match chats.into_iter().find(|c| c.conductor) {
+        Some(chat) => chat.open(cx),
+        None => crate::chat::new_session_chat(cx),
     }
 }
 
@@ -89,13 +108,8 @@ pub(crate) fn open_room(id: &str, window: &mut Window, cx: &mut App) {
         Workspace::global(cx).update(cx, |w, cx| {
             w.show_in_scope(scope, id.into(), Doc::SessionOverview, true, cx)
         });
-    } else if let Some(chat) = crate::chat::chats_of(w.scope().id(), id, cx)
-        .into_iter()
-        .find(|c| c.conductor)
-    {
-        chat.open(cx);
     } else {
-        crate::chat::new_session_chat(cx);
+        open_chat(id, cx);
     }
 }
 

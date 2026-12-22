@@ -5,6 +5,7 @@ mod agent_resources;
 pub mod anchors;
 mod chat_title;
 pub mod chip;
+mod copy;
 pub mod disabled;
 pub mod fmt;
 pub mod graph;
@@ -20,6 +21,7 @@ mod quota_meter;
 pub mod repo_picker;
 pub mod screen;
 pub mod segmented;
+mod signal;
 pub mod step;
 pub mod suggest;
 pub mod theme;
@@ -31,7 +33,6 @@ use std::time::Duration;
 
 use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     Animation, AnimationElement, AnimationExt, AnyElement, App, BoxShadow, Div, ElementId, Entity,
     FontWeight, HighlightStyle, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -43,6 +44,7 @@ pub use agent_resources::format_usage;
 pub use anchors::anchor;
 pub use chat_title::chat_title;
 pub use chip::chip;
+pub use copy::copy_button;
 pub use disabled::disabled;
 pub use grip::{Edge, pane};
 pub use host::{
@@ -56,6 +58,7 @@ pub use quota_meter::{QuotaLayout, QuotaWindow, quota_meter, quota_summary};
 pub use repo_picker::{RepoOption, RepoPickerOptions, repo_chip, repo_picker};
 pub use screen::{Row, Screen};
 pub use segmented::{segmented, segmented_fill, segmented_tips};
+pub use signal::{Signal, signal_dot, signal_pill};
 pub use step::step;
 pub use suggest::Suggest;
 pub use theme::{GAP, TAB_TITLE, radius, space, text, theme};
@@ -132,72 +135,7 @@ pub fn card_inset<E: Styled>(e: E, cx: &App) -> E {
     e.bg(theme(cx).card_inset).rounded(radius::ITEM)
 }
 
-/// State signal: amber waits, green ready, red failed, or monochrome neutral/working.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Signal {
-    Wait,
-    Ready,
-    Fail,
-    Neutral,
-    Pulse,
-}
-
-/// A 6px signal dot; `Pulse` adds a subtle monochrome halo for active work.
-pub fn signal_dot(signal: Signal, cx: &App) -> Div {
-    let t = theme(cx);
-    let color = match signal {
-        Signal::Wait => t.wait_dot,
-        Signal::Ready => t.ready_dot,
-        Signal::Fail => t.fail_dot,
-        Signal::Neutral => t.muted,
-        Signal::Pulse => t.fg,
-    };
-    dot(color).when(signal == Signal::Pulse, |d| {
-        d.shadow(vec![
-            BoxShadow::new(px(0.), px(0.), t.selected).spread_radius(px(3.)),
-        ])
-    })
-}
-
-/// A compact pill with a leading signal dot and label.
-pub fn signal_pill(
-    id: impl Into<ElementId>,
-    signal: Signal,
-    label: impl Into<SharedString>,
-    cx: &App,
-) -> Stateful<Div> {
-    let t = theme(cx);
-    let label = label.into();
-    let tip = label.clone();
-    let (bg, fg) = match signal {
-        Signal::Wait => (t.wait_bg, t.wait),
-        Signal::Ready => (t.ready_bg, t.ready),
-        Signal::Fail => (t.fail_bg, t.fail),
-        Signal::Neutral | Signal::Pulse => (t.hover, t.muted),
-    };
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .min_w_0()
-        .max_w(control::signal_pill_max())
-        .overflow_hidden()
-        .items_center()
-        .gap(space::XS)
-        .h(theme::scale(px(20.)))
-        .px(space::MD)
-        .rounded(radius::PILL)
-        .bg(bg)
-        .text_color(fg)
-        .text_size(text::label())
-        .font_weight(FontWeight::SEMIBOLD)
-        .whitespace_nowrap()
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .child(signal_dot(signal, cx))
-        .child(div().min_w_0().truncate().child(label))
-}
-
-/// A selected row's thin ring all round, painted inside so it takes no width.
+/// The thin ring of a focused control or a picked option, painted inside so it takes no width.
 pub fn marker(cx: &App) -> BoxShadow {
     BoxShadow::new(px(0.), px(0.), theme(cx).selected_ring)
         .spread_radius(px(1.5))
@@ -340,12 +278,13 @@ pub fn icon_button(id: impl Into<ElementId>, icon: impl IntoElement, cx: &App) -
 
 fn button_style(b: Stateful<Div>, cx: &App) -> Stateful<Div> {
     let t = theme(cx);
-    b.border_color(transparent_black())
-        .hover(|s| s.bg(t.hover))
+    b.border_color(t.panel_edge)
+        .bg(t.card)
+        .hover(|s| s.bg(t.card_hover))
         .focus_visible(|s| s.shadow(vec![marker(cx)]))
 }
 
-/// A ghost pill: a secondary action, filled only when hovered.
+/// A secondary action: a thin outline and a faint fill.
 pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
     button_style(pill(id, label), cx)
 }
@@ -363,7 +302,7 @@ pub fn button_capped(
 fn primary_style(b: Stateful<Div>, cx: &App) -> Stateful<Div> {
     let t = theme(cx);
     b.bg(t.primary)
-        .border_color(t.primary)
+        .border_color(transparent_black())
         .text_color(t.primary_fg)
         .hover(|s| s.bg(t.primary.opacity(0.88)))
         .focus_visible(|s| s.shadow(vec![marker(cx)]))
@@ -509,9 +448,9 @@ fn pill_box(p: Stateful<Div>) -> Stateful<Div> {
         .h(control::height())
         .px(control::TEXT_PAD)
         .border_1()
-        .rounded(radius::PILL)
+        .rounded(radius::ITEM)
         .text_size(text::small())
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
         .active(|s| s.opacity(0.75))
 }
@@ -687,7 +626,7 @@ pub fn row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> 
         .px(space::MD)
         .rounded(radius::ITEM)
         .map(|r| match selected {
-            true => r.bg(t.active_bg).shadow(vec![marker(cx)]),
+            true => r.bg(t.active_bg),
             false => r
                 .hover(|s| s.bg(t.hover))
                 .active(|s| s.bg(t.selected_inactive)),

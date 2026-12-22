@@ -13,6 +13,17 @@ impl Session {
     /// Answers the permission request `id`; `Always` also allows its key from now on,
     /// without the agent hearing more than an allow.
     pub fn answer(&mut self, id: &str, answer: Answer, cx: &mut Context<Self>) -> Result<()> {
+        self.answer_because(id, answer, None, cx)
+    }
+
+    /// As `answer`; a refusal tells the agent `why`.
+    pub(super) fn answer_because(
+        &mut self,
+        id: &str,
+        answer: Answer,
+        why: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
         if matches!(answer, Answer::Waiting | Answer::Auto) {
             return Err(Error::Other("An ask cannot be answered that way.".into()));
         }
@@ -41,7 +52,7 @@ impl Session {
         }
         reply.send(match answer {
             Answer::Once | Answer::Always => backend::Answer::Allow,
-            Answer::Rejected => backend::Answer::Reject,
+            Answer::Rejected => why.map_or(backend::Answer::Reject, backend::Answer::Refuse),
             Answer::Waiting | Answer::Gone | Answer::Auto => backend::Answer::Cancel,
         });
         waiting::asks_removed(cx, [id]);

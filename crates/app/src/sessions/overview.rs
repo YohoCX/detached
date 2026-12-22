@@ -4,12 +4,14 @@ mod changes;
 mod chats;
 mod checkouts;
 mod overlaps;
+mod panel;
 mod room;
 mod screens;
 mod session;
 mod status;
 mod tasks;
 
+pub(crate) use panel::MissionPanel;
 pub(super) use screens::{
     toggle_changes, toggle_ci, toggle_council, toggle_preview, toggle_processes,
 };
@@ -18,11 +20,11 @@ use std::collections::HashSet;
 
 use detached_core::sessions::{MAIN, MemberState, Overlap, Workset};
 use detached_core::types::{FileChange, RepoStatus};
-use gpui_kit::base::{ElementExt, TestSupportExt};
+use gpui_kit::base::{ElementExt, ObservedElement, TestSupportExt};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, FocusHandle, FontWeight,
-    Global, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
+    AnyElement, AnyView, App, AppContext, Context, Div, Entity, EntityId, FocusHandle, FontWeight,
+    Global, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
 };
 use kernel::{
@@ -112,27 +114,7 @@ pub(crate) fn open_review(session: &str, window: &mut Window, cx: &mut App) {
 
 impl DocKind for OverviewDoc {
     fn view(&self, _: &mut Doc, _: bool, _: &mut Window, cx: &mut App) -> AnyView {
-        cx.new(|cx| Overview {
-            focus: cx.focus_handle(),
-            toggled: HashSet::new(),
-            clean_expanded: false,
-            checkout_compact: false,
-            named: None,
-            _workspace: Workspace::observe(cx, |this: &mut Overview, cx| {
-                let ws = Workspace::get(cx);
-                if this
-                    .named
-                    .as_ref()
-                    .is_some_and(|n| ws.session_id() != n.session || ws.scope().id() != &n.scope)
-                {
-                    this.named = None;
-                }
-                cx.notify();
-            }),
-            _activity: cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
-            _waiting: cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify()),
-        })
-        .into()
+        cx.new(Overview::new).into()
     }
 
     fn activated(&self, view: &AnyView, window: &mut Window, cx: &mut App) {
@@ -171,6 +153,14 @@ struct Overview {
     _workspace: Subscription,
     _activity: Subscription,
     _waiting: Subscription,
+}
+
+struct Room {
+    column: ObservedElement<Stateful<Div>>,
+    counts: session::RoomCounts,
+    selected: Option<(usize, usize)>,
+    snap: board::Snapshot,
+    start: bool,
 }
 
 struct NamedOverview {
@@ -259,6 +249,29 @@ impl Render for Overview {
 }
 
 impl Overview {
+    fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            focus: cx.focus_handle(),
+            toggled: HashSet::new(),
+            clean_expanded: false,
+            checkout_compact: false,
+            named: None,
+            _workspace: Workspace::observe(cx, |this: &mut Overview, cx| {
+                let ws = Workspace::get(cx);
+                if this
+                    .named
+                    .as_ref()
+                    .is_some_and(|n| ws.session_id() != n.session || ws.scope().id() != &n.scope)
+                {
+                    this.named = None;
+                }
+                cx.notify();
+            }),
+            _activity: cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
+            _waiting: cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify()),
+        }
+    }
+
     pub(super) fn toggle_turn_files(
         &mut self,
         key: (EntityId, (usize, usize)),
@@ -348,21 +361,17 @@ impl Overview {
         }
     }
 
-    fn session(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The mission's column and what the room draws beside it.
+    fn room(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Room> {
         let repos = Workspace::get(cx).session_repos().to_vec();
-        let Some(data) = self.sync_session(&repos, window, cx) else {
-            return div().into_any_element();
-        };
-
+        let data = self.sync_session(&repos, window, cx)?;
         let session_name = Workspace::get(cx).session_name().to_owned();
         let turns = room::session_turns(cx);
         let group = room::session_group(cx);
-        let Some(named) = self.named.as_ref() else {
-            return div().into_any_element();
-        };
+        let named = self.named.as_ref()?;
         let selected = data.snap.resolve(&named.board, cx);
         let commits = room::session_commits(&repos, named.activity.monitors(), cx);
-        let findings_count = room::session_council_finding_count(
+        let findings = room::session_council_finding_count(
             &repos,
             &data.session_id,
             named.activity.monitors(),
@@ -371,22 +380,11 @@ impl Overview {
         let commits_el = named
             .details_open
             .then(|| room::commits_section(&commits, repos.len() > 1, window, cx));
-
-        let counts = session::room_counts(
-            &repos,
-            &data.scope_id,
-            named.activity.monitors(),
-            findings_count,
-            cx,
-        );
-        let room_head = session::room_header(data.snap.total_cards, &counts, cx);
-        let narrow = named.narrow;
-        let stacked = narrow || named.board_narrow;
-        let done_expanded = named.board.done_expanded;
-
-        let left_col = session::left_column(
+        let monitors = named.activity.monitors();
+        let counts = session::room_counts(&repos, &data.scope_id, monitors, findings, cx);
+        let column = session::mission_column(
             named,
-            session::LeftColumn {
+            session::MissionColumn {
                 session_name: &session_name,
                 scope_id: &data.scope_id,
                 repos: &repos,
@@ -399,11 +397,35 @@ impl Overview {
                 extra_running: data.extra_running,
                 commits_count: commits.len(),
                 commits_el,
-                start: data.start,
             },
             cx,
         );
-        let board_col = board::board_view(&data.snap, selected, narrow, stacked, done_expanded, cx);
+        Some(Room {
+            column,
+            counts,
+            selected,
+            snap: data.snap,
+            start: data.start,
+        })
+    }
+
+    fn session(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.take_pending_focus(window, cx);
+        let Some((room, named)) = self.room(window, cx).zip(self.named.as_ref()) else {
+            return div().into_any_element();
+        };
+        let Room { snap, selected, .. } = room;
+        let room_head = session::room_header(snap.total_cards, &room.counts, cx);
+        let narrow = named.narrow;
+        let stacked = narrow || named.board_narrow;
+        let done_expanded = named.board.done_expanded;
+        let left_col = session::left_column(
+            named,
+            room.column
+                .when(room.start, |column| column.child(start_actions(cx))),
+            cx,
+        );
+        let board_col = board::board_view(&snap, selected, narrow, stacked, done_expanded, cx);
 
         let body = if narrow {
             div()

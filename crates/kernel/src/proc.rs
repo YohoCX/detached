@@ -889,7 +889,7 @@ pub(crate) fn act_in(
             done.await?;
             let event = said.clone();
             cx.update(|cx| {
-                Activity::global(cx).update(cx, |a, cx| a.record(Level::Warn, event, cx))
+                Activity::global(cx).update(cx, |a, cx| a.record(Level::Info, event, cx))
             });
             Ok(said)
         },

@@ -50,6 +50,26 @@ fn a_theme_extends_a_single_syntax_token() {
     assert_eq!(dark.syntax.string, base_d.syntax.string);
 }
 
+#[test]
+fn a_theme_no_longer_bundled_falls_back_to_the_default() {
+    let default = pair(&bundled()[DEFAULT], bundled()).unwrap().0.accent;
+    let (_, found) = find(&[], "Classic", None);
+    assert_eq!(found.ok().unwrap().light.accent, default);
+    for v in [
+        serde_json::json!({"extends": "Fleet"}),
+        serde_json::json!({}),
+    ] {
+        assert_eq!(pair(&v, bundled()).unwrap().0.accent, default);
+    }
+    let own = ThemeSource {
+        path: "themes/classic.json".into(),
+        own: true,
+        text: Ok(r##"{"name": "Classic", "light": {"accent": "#ff0000"}}"##.into()),
+    };
+    let (_, found) = find(&[own], "Classic", None);
+    assert_eq!(found.ok().unwrap().light.accent, hex("#ff0000").unwrap());
+}
+
 /// WCAG's contrast ratio of two opaque colors.
 fn contrast(a: Hsla, b: Hsla) -> f32 {
     let lum = |c: Hsla| {
@@ -72,7 +92,7 @@ fn hex_of(c: Hsla) -> String {
 
 #[test]
 fn the_surfaces_step_apart_from_the_authored_colors() {
-    let (light, dark) = pair(&bundled()["Indigo"], bundled()).unwrap();
+    let (light, dark) = pair(&bundled()["Catppuccin"], bundled()).unwrap();
     let surfaces = |t: &Theme| {
         [
             t.window_bg,
@@ -90,15 +110,15 @@ fn the_surfaces_step_apart_from_the_authored_colors() {
     assert_eq!(
         surfaces(&light),
         [
-            "#dddee6", "#ffffff", "#e7e8ed", "#ffffff", "#e4e3f8", "#80828d", "#e4e3f8", "#eeedfa",
-            "#e8e9ee",
+            "#d8dce4", "#eff1f5", "#dfe2e9", "#f7f8fa", "#ebe3f9", "#999dad", "#e4ddf4", "#e5dff4",
+            "#dfe2ea",
         ]
     );
     assert_eq!(
         surfaces(&dark),
         [
-            "#0a0a0d", "#18181f", "#2e2e35", "#33333b", "#323340", "#62626f", "#202752", "#2b2c40",
-            "#0f0f13",
+            "#030305", "#1e1e2e", "#2f3042", "#323344", "#3c3b51", "#4d5063", "#3d3752", "#38324c",
+            "#0d0d14",
         ]
     );
     let (sl, sd) = pair(&bundled()[DEFAULT], bundled()).unwrap();

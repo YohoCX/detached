@@ -50,8 +50,7 @@ impl ChatView {
         self.attached.clear();
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
         self.composer_changed(cx);
-        self.stick = true;
-        self.list.scroll_to_end();
+        self.follow_end();
     }
 
     pub(super) fn composer_empty(&self, cx: &App) -> bool {

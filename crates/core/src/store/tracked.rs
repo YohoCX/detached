@@ -149,7 +149,9 @@ mod tests {
     #[test]
     fn non_repo_folder_still_skips_gitignored_files() {
         let dir = tempfile::tempdir().unwrap();
-        let src = dir.path().join("plain-plugin");
+        let src = crate::os::canonical(dir.path())
+            .unwrap()
+            .join("plain-plugin");
         put(
             &src.join("plugin.toml"),
             "detached = 2\nid = \"p\"\nname = \"P\"\n",

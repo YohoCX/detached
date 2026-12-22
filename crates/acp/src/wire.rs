@@ -361,7 +361,7 @@ pub(super) fn output(u: &SessionUpdate) -> Option<(String, String)> {
 pub(super) fn outcome(options: &[PermissionOption], answer: Answer) -> RequestPermissionOutcome {
     let kind = match answer {
         Answer::Allow | Answer::Answers(_) => PermissionOptionKind::AllowOnce,
-        Answer::Reject => PermissionOptionKind::RejectOnce,
+        Answer::Reject | Answer::Refuse(_) => PermissionOptionKind::RejectOnce,
         Answer::Cancel => return RequestPermissionOutcome::Cancelled,
     };
     match options.iter().find(|o| o.kind == kind) {

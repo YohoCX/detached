@@ -77,7 +77,7 @@ fn the_room_shares_a_checkout_label_and_opens_chats_by_their_full_names(cx: &mut
         session = sessions::adopt(&sb.state, ws, "Review", &paths).unwrap().id;
     });
     app.simulate_resize(size(px(1440.), px(900.)));
-    app.click(SharedString::from(format!("sessions.row.{session}")));
+    enter_room(app, &session);
     let add = |app: &mut VisualTestContext, repo: &str, n, title: &str| {
         app.update(|_, cx| {
             let w = kernel::workspace::Workspace::get(cx);
@@ -144,7 +144,7 @@ fn the_room_sends_its_first_prompt_in_a_session_chat(cx: &mut TestAppContext) {
             .id;
     });
     app.simulate_resize(size(px(1400.), px(900.)));
-    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    enter_room(app, &session_id);
     app.click("room.prompt.input");
     app.input("say dispatched");
     app.click("room.prompt.send");
@@ -169,6 +169,36 @@ fn the_room_sends_its_first_prompt_in_a_session_chat(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui_kit::test]
+fn the_mission_stands_beside_its_chat_and_gives_way_to_its_room(cx: &mut TestAppContext) {
+    let mut session = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let api = worktree(sb, "api", "topic");
+        claude(sb, &detached_core::testutil::claude::fake());
+        session = sessions::adopt(&sb.state, &ws, "Dispatch", &[api.display().to_string()])
+            .unwrap()
+            .id;
+    });
+    app.simulate_resize(size(px(1600.), px(900.)));
+    app.click(SharedString::from(format!("sessions.row.{session}")));
+    wait_until(app, |app| app.find("mission.panel").is_some());
+    assert!(app.find("chat.welcome").is_some());
+    assert!(app.find("session.room").is_none());
+    let chat = app.find("chat").unwrap().bounds();
+    let mission = app.find("room.mission").unwrap().bounds();
+    assert!(mission.left() > chat.right());
+
+    app.update(|w, cx| w.within("right.tabs").click(1usize, cx));
+    assert!(app.find("mission.panel").is_none());
+    assert!(app.find("right.activity").is_some());
+    app.update(|w, cx| w.within("right.tabs").click(0usize, cx));
+
+    app.click("mission.board");
+    wait_until(app, |app| app.find("session.room").is_some());
+    assert!(app.find("mission.panel").is_none());
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[gpui_kit::test]
 fn agent_resources_show_in_the_room_and_working_now(cx: &mut TestAppContext) {
@@ -183,7 +213,7 @@ fn agent_resources_show_in_the_room_and_working_now(cx: &mut TestAppContext) {
     });
     app.simulate_resize(size(px(1400.), px(900.)));
     let room = SharedString::from(format!("sessions.row.{session_id}"));
-    app.click(room.clone());
+    enter_room(app, &session_id);
     app.click("room.prompt.input");
     app.input("wait never");
     app.click("room.prompt.send");
@@ -287,7 +317,7 @@ fn session_room_shows_slim_rail_turns_snapshots_restore_group_and_commits(cx: &m
     });
     app.simulate_resize(size(px(1400.), px(900.)));
 
-    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    enter_room(app, &session_id);
     assert!(app.find("session.room").is_some_and(|e| e.visible()));
     assert!(app.find("sessions").is_none());
     assert_eq!(
@@ -473,7 +503,7 @@ fn the_room_nests_turns_in_chats_and_shortens_group_ids(cx: &mut TestAppContext)
             .id;
     });
     app.simulate_resize(size(px(1400.), px(900.)));
-    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    enter_room(app, &session_id);
     for n in 0..2 {
         app.update(|_, cx| chat::ask(api_path.clone(), "pong".into(), cx));
         wait_until(app, |cx| {
@@ -560,7 +590,7 @@ fn chat_only_centers_conversation_hides_rails_keeps_file_tree_toggle_and_returns
     });
     app.simulate_resize(size(px(1400.), px(900.)));
 
-    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    enter_room(app, &session_id);
     assert!(app.find("title.chatOnly").is_some_and(|e| e.visible()));
     assert!(app.find("room.chatOnly").is_none());
 
@@ -758,8 +788,7 @@ fn the_workers_panel_and_paused_plan_open_their_own_conversations(cx: &mut TestA
         .unwrap();
     });
     app.simulate_resize(size(px(1400.), px(900.)));
-    let room = SharedString::from(format!("sessions.row.{session}"));
-    app.click(room.clone());
+    enter_room(app, &session);
     let plan = serde_json::json!({"action":"loop","args":{"repo":checkout,"branch":"topic","budget":50,
         "steps":[{"item":"fake: wait tree-worker; fail fixture","check":"check result"}]}});
     let planned_work =
@@ -842,6 +871,7 @@ fn the_workers_panel_and_paused_plan_open_their_own_conversations(cx: &mut TestA
         )))
         .is_none()
     );
+    app.click("title.rightRail");
     assert_eq!(
         label(app, "chat.workers.open").as_deref(),
         Some("Workers 5")
@@ -864,7 +894,7 @@ fn the_workers_panel_and_paused_plan_open_their_own_conversations(cx: &mut TestA
         app.workspace(|w, _| w.shown().cloned()) != conductor
             && app.workspace(|w, _| w.shown().cloned()) != Some(Doc::SessionOverview)
     });
-    app.click(room.clone());
+    enter_room(app, &session);
     let row = scope.ui_key("room.plan", &[&p.step.plan]);
     std::fs::write(app.sb.path("claude/tree-worker"), "").unwrap();
     wait_until(app, |app| {
@@ -1042,7 +1072,7 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
     });
 
     app.simulate_resize(size(px(1400.), px(820.)));
-    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    enter_room(app, &session_id);
     wait_until_or(
         app,
         |cx| cx.find("room.leftCol").is_some(),
@@ -1409,7 +1439,7 @@ fn failed_chat_row_truncates_long_title_and_keeps_actions_inside_narrow_room(
             .id;
     });
     app.simulate_resize(size(px(1400.), px(820.)));
-    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    enter_room(app, &session_id);
     wait_until(app, |cx| cx.find("room.leftCol").is_some());
     app.simulate_resize(size(px(640.), px(820.)));
     settle(app);

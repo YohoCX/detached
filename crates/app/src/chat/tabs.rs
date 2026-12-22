@@ -547,19 +547,18 @@ impl DocKind for ChatDocs {
         let Doc::Chat { repo, n } = doc else {
             unreachable!()
         };
-        let active = find(repo, *n, cx)
+        let state = find(repo, *n, cx)
             .map(|c| c.read(cx).state(cx))
-            .filter(|s| matches!(s, State::Working | State::Waiting));
-        Some(match active {
-            Some(state) => div()
+            .filter(|s| matches!(s, State::Working | State::Waiting))?;
+        Some(
+            div()
                 .id(SharedString::from(format!("{}.state", self.id(doc))))
                 .test_support()
                 .flex_none()
                 .aria_label(SharedString::from(format!("{state:?}")))
                 .child(state_icon(state, cx))
                 .into_any_element(),
-            None => ui::icon_slot(div()).into_any_element(),
-        })
+        )
     }
 
     /// Only a chat with nothing in it closes with its tab; the others go on under their owner.

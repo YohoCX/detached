@@ -7,6 +7,7 @@ use detached_core::git::runner::{Kind as Git, out};
 
 use super::*;
 use crate::chat::{self, Chat, State as ChatState};
+use crate::waiting::Waiting;
 
 fn chat_in(f: &Fixture, mode: Mode, cx: &mut TestAppContext) -> Entity<Chat> {
     let chat = cx.update(|cx| {
@@ -714,15 +715,102 @@ fn an_authentication_or_invalid_request_failure_is_not_retried(cx: &mut TestAppC
     }
 }
 
+/// A worker of `conductor` on `brief` that waits for permission, and its ask's id.
+fn asking_worker(
+    conductor: &Entity<Session>,
+    checkout: &str,
+    brief: &str,
+    cx: &mut TestAppContext,
+) -> (Entity<Session>, String) {
+    let act = work(checkout, brief);
+    approve_chat_assignments(conductor, std::slice::from_ref(&act), cx);
+    let result = turn_json(conductor, &act_prompt(&act), cx);
+    let id = result["worker"].as_str().unwrap().to_owned();
+    let find = |cx: &App| {
+        all(cx).find(|s| {
+            let s = s.read(cx);
+            s.id.as_deref() == Some(&*id) && !s.replies.is_empty()
+        })
+    };
+    wait_until(cx, |cx| find(cx).is_some());
+    let worker = cx.read(find).unwrap();
+    let ask = worker.read_with(cx, |s, _| s.replies.keys().next().unwrap().clone());
+    (worker, ask)
+}
+
+fn asked(conductor: &Entity<Session>, cx: &App) -> bool {
+    report(conductor, cx).is_some_and(|text| text.contains("Your worker waits for permission"))
+}
+
+fn answer_act(ask: &str, allow: bool, reason: Option<&str>) -> String {
+    act_prompt(&json!({"action": "answer", "args": {"ask": ask, "allow": allow, "reason": reason}}))
+}
+
 #[gpui::test]
-fn a_seventh_live_worker_is_refused_until_one_finishes(cx: &mut TestAppContext) {
+fn a_conductor_in_auto_answers_its_worker_and_the_owner_is_not_asked(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (conductor, checkout) = conductor(&f, cx);
+    for (brief, allow, reason, picked) in [
+        ("fake: ask", true, None, "picked allow"),
+        (
+            "fake: ask Bash {}",
+            false,
+            Some("Use the tests folder"),
+            "picked deny",
+        ),
+    ] {
+        let (_, ask) = asking_worker(&conductor, &checkout, brief, cx);
+        wait_until(cx, |cx| {
+            asked(&conductor, cx) && conductor.read(cx).state == State::Idle
+        });
+        assert!(cx.read(|cx| Waiting::get(cx).ask(&ask).is_none()));
+        let said = turn(&conductor, &answer_act(&ask, allow, reason), cx);
+        assert!(said.contains("answered"), "{said}");
+        wait_until(cx, |cx| {
+            report(&conductor, cx).is_some_and(|text| text.contains(picked))
+        });
+        let again = turn(&conductor, &answer_act(&ask, allow, reason), cx);
+        assert!(again.contains("waits for that answer"), "{again}");
+    }
+}
+
+#[gpui::test]
+fn a_worker_s_ask_goes_to_the_owner_when_the_conductor_is_silent_or_not_in_auto(
+    cx: &mut TestAppContext,
+) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (conductor, checkout) = conductor(&f, cx);
+    let (worker, ask) = asking_worker(&conductor, &checkout, "fake: ask", cx);
+    wait_until(cx, |cx| {
+        asked(&conductor, cx) && conductor.read(cx).state == State::Idle
+    });
+    assert!(cx.read(|cx| Waiting::get(cx).ask(&ask).is_none()));
+    cx.executor().advance_clock(Duration::from_secs(121));
+    wait_until(cx, |cx| Waiting::get(cx).ask(&ask).is_some());
+
+    conductor
+        .update(cx, |s, _| s.set(Setting::Mode(Mode::Ask.as_str().into())))
+        .unwrap();
+    wait_until(cx, |cx| conductor.read(cx).option("mode") == Some("ask"));
+    let refused = turn(&conductor, &answer_act(&ask, true, None), cx);
+    assert!(refused.contains("Only a chat in Auto"), "{refused}");
+    worker
+        .update(cx, |s, cx| s.answer(&ask, Answer::Once, cx))
+        .unwrap();
+    wait_until(cx, |cx| {
+        report(&conductor, cx).is_some_and(|text| text.contains("picked allow"))
+    });
+}
+
+#[gpui::test]
+fn workers_run_at_once_without_a_limit(cx: &mut TestAppContext) {
     let f = boot_fake(cx, Fake::Claude);
     let (conductor, checkout) = conductor(&f, cx);
     let acts: Vec<Value> = (1..=7)
-        .map(|i| work(&checkout, &format!("fake: wait release-{i}; say done {i}")))
+        .map(|i| work(&checkout, &format!("fake: wait release; say done {i}")))
         .collect();
     approve_chat_assignments(&conductor, &acts, cx);
-    for act in &acts[..6] {
+    for act in &acts {
         let out = turn(&conductor, &act_prompt(act), cx);
         let result: Value = serde_json::from_str(&out).unwrap();
         assert!(result["worker"].is_string(), "{out}");
@@ -735,33 +823,9 @@ fn a_seventh_live_worker_is_refused_until_one_finishes(cx: &mut TestAppContext) 
             })
             .count()
     };
-    assert_eq!(cx.read(live), 6);
+    assert_eq!(cx.read(live), 7);
 
-    let refused = turn(&conductor, &act_prompt(&acts[6]), cx);
-    assert!(refused.starts_with("error: "), "{refused}");
-    assert!(
-        refused.contains("6") && refused.contains("Wait for a worker report"),
-        "{refused}"
-    );
-    assert_eq!(cx.read(live), 6);
-
-    let config = f.dir.path().join("claude-config");
-    std::fs::write(config.join("release-1"), "").unwrap();
-    wait_until(cx, |cx| {
-        report(&conductor, cx).is_some()
-            && live(cx) == 5
-            && conductor.read(cx).state == State::Idle
-            && conductor.read(cx).quiet()
-    });
-
-    let out = turn(&conductor, &act_prompt(&acts[6]), cx);
-    let result: Value = serde_json::from_str(&out).unwrap();
-    assert!(result["worker"].is_string(), "{out}");
-    assert_eq!(cx.read(live), 6);
-
-    for i in 2..=7 {
-        std::fs::write(config.join(format!("release-{i}")), "").unwrap();
-    }
+    std::fs::write(f.dir.path().join("claude-config/release"), "").unwrap();
     wait_until(cx, |cx| {
         live(cx) == 0 && conductor.read(cx).state == State::Idle
     });

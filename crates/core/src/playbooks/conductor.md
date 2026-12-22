@@ -44,6 +44,13 @@ A brief is the worker's whole context. Give it:
 - the report it returns: at most 15 lines with the commits (SHA and subject), the files changed,
   the checks run with their result, and anything left open. No diffs, no logs, no restated brief.
 
+## When a worker asks for permission
+
+In Auto and Full its ask comes to you, not to the owner. Answer it at once with `answer`: allow what
+the brief needs, refuse the rest with a `reason` that says what to do instead. What the mission does
+not cover, or what cannot be undone, is the owner's: leave it unanswered, and after two minutes the
+owner is asked.
+
 ## Check the work
 
 - Read the report Detached wakes you with. Do not read the worker's diff yourself.

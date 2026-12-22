@@ -1,7 +1,8 @@
 ---
-checked: 2026-12-07
+checked: 2026-12-22
 covers:
   - crates/kernel/src/session/work.rs
+  - crates/kernel/src/session/worker_asks.rs
 ---
 # kernel::session::work
 
@@ -16,6 +17,8 @@ worker plumbing (`Live`, `policy`, `spec`, `report`) the plan loop reuses.
 - `work` host action: `repo` (absolute checkout), nonempty `brief`, optional `scope` and optional
   `agent` (`provider`, `model`, `effort`). Returns
   `worker` (conversation id), `repo` and, with a scope, the historical `estimate`.
+- `answer` host action: `ask`, `allow` and an optional `reason`: a chat in Auto or Full answers a
+  permission ask of its worker or plan step, once.
 - The report reaches the conductor through `detached_read` as an inbox message with `report: true`.
 
 ## Flow
@@ -34,7 +37,10 @@ worker plumbing (`Live`, `policy`, `spec`, `report`) the plan loop reuses.
 5. The brief's turn carries the scope into its run record. When the worker settles,
    `inbox::save_report` saves `report` (final reply, error or why it stopped) and clears the
    dispatch in one write; then the worker ends.
-6. On startup a dispatch with no report yields one interrupted report under the original worker id.
+6. An ask of the worker's CLI (`worker_asks::raise_ask`) goes to the conductor's inbox as
+   `ask:<id>` and wakes it. It joins the owner's list after two minutes, or at once when the
+   conductor is in another mode or cannot be woken. Questions and `ask_user` cards skip this.
+7. On startup a dispatch with no report yields one interrupted report under the original worker id.
 
 ## Gotchas
 
@@ -57,6 +63,10 @@ worker plumbing (`Live`, `policy`, `spec`, `report`) the plan loop reuses.
 - `crates/kernel/src/session/tests.rs`: `a_worker_takes_the_conductor_s_mode_and_the_asked_provider_model_and_effort`,
   `a_worker_uses_its_worktree_and_group_and_keeps_its_final_report`,
   `auto_mode_starts_a_worker_from_any_session_chat_and_ask_mode_waits`.
+- `crates/kernel/src/session/tests/resilience.rs`: `workers_run_at_once_without_a_limit`,
+  `a_conductor_in_auto_answers_its_worker_and_the_owner_is_not_asked`,
+  `a_worker_s_ask_goes_to_the_owner_when_the_conductor_is_silent_or_not_in_auto`; for a plan step
+  `a_plan_step_s_ask_goes_to_the_chat_that_started_the_plan` in `plans.rs`.
 - `crates/kernel/src/inbox/tests.rs`: `a_worker_report_survives_a_failed_write_and_wakes_off_the_cap`,
   `startup_reports_an_interrupted_worker_once`.
 - `crates/app/tests/chat.rs`: `a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox`.

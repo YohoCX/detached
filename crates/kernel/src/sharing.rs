@@ -37,7 +37,7 @@ pub enum SharingEdit {
     AddIdentity(String),
     RemoveIdentity(String),
     Limits {
-        cap: usize,
+        cap: Option<usize>,
         stall: u64,
         tool: u64,
     },

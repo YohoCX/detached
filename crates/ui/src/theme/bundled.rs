@@ -9,12 +9,8 @@ use serde_json::Value;
 
 use super::{DEFAULT, Loaded, Theme, pair};
 
-pub(super) const BUNDLED: [&str; 6] = [
+pub(super) const BUNDLED: [&str; 2] = [
     include_str!("../../../app/themes/stillness.json"),
-    include_str!("../../../app/themes/indigo.json"),
-    include_str!("../../../app/themes/slate.json"),
-    include_str!("../../../app/themes/fleet.json"),
-    include_str!("../../../app/themes/classic.json"),
     include_str!("../../../app/themes/catppuccin.json"),
 ];
 const FONTS: [&[u8]; 7] = [
@@ -74,13 +70,21 @@ pub(super) fn bundled() -> &'static BTreeMap<String, Value> {
     &bundled_cache().1
 }
 
+/// `name`, or the default for a theme that is no longer bundled.
+pub(super) fn current(name: &str) -> &str {
+    match name {
+        "Indigo" | "Slate" | "Fleet" | "Classic" => DEFAULT,
+        name => name,
+    }
+}
+
 pub(super) fn bundled_names() -> &'static [String] {
     &bundled_cache().0
 }
 
 pub(super) fn load_bundled(name: &str) -> Option<Loaded> {
     let bases = bundled();
-    let v = bases.get(name)?;
+    let v = bases.get(current(name))?;
     let (light, dark) = pair(v, bases).ok()?;
     let font = |k: &str| v[k].as_str().map(|f| SharedString::from(f.to_string()));
     Some(Loaded {

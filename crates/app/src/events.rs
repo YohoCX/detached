@@ -397,6 +397,16 @@ impl Events {
                     .text_size(text::small())
                     .child(text),
             )
+            .children((e.count > 1).then(|| {
+                div()
+                    .id(("events.count", i))
+                    .test_support()
+                    .aria_label(format!("{} times", e.count))
+                    .flex_none()
+                    .text_size(text::small())
+                    .text_color(t.muted)
+                    .child(format!("×{}", e.count))
+            }))
             .child(
                 ui::hover_button(
                     ("events.copy", i),

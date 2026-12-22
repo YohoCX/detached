@@ -27,13 +27,14 @@ use kernel::calls::ScopeId;
 use kernel::council::{Rounds, fixes, live};
 use kernel::doc::Doc;
 use kernel::resource::Interest;
+use kernel::update::Update;
 use kernel::waiting::Waiting;
 use kernel::workspace::{Event, Workspace};
 use kernel::{invalidate, proc, session};
 
 use crate::actions::{self, Group, Registration};
 use crate::notices::Notices;
-use crate::status_bar::StatusBar;
+use crate::status_bar::{PathBar, StatusBar};
 use crate::{chat, dock, keymap, window};
 use ui::grip::Size;
 use ui::key_hints::Labels;
@@ -43,7 +44,7 @@ pub(crate) use crate::window::{
     Side, active_view, close_overlay, main_active, open_overlay, overlay_active, popover_anchor,
     replace_overlay, reposition_overlay,
 };
-use controls::{SIDES, open_review, review_action, right_rail_allowed, shell};
+use controls::{SIDES, mission_beside, open_review, review_action, right_rail_allowed, shell};
 pub(crate) use controls::{
     active_chat_only, anchored_event, clear_side_previews, current_view, enter_session,
     explorer_fold_gain, focused_card, is_chat_only, label_key, mission_peek_snapshot, preview_side,
@@ -225,7 +226,7 @@ pub fn window_options(cx: &App) -> WindowOptions {
             title: Some("Detached".into()),
             appears_transparent: true,
             // AppKit adds its 9 pt button inset to the top edge.
-            traffic_light_position: Some(point(px(16.), px(14.))),
+            traffic_light_position: Some(point(px(16.), px(12.))),
         }),
         // The title bar moves the window itself, as the kit's does.
         app_owns_titlebar_drag: true,
@@ -282,6 +283,7 @@ pub struct Shell {
     pipelines: HashMap<(ScopeId, String), Interest<Vec<Pipeline>>>,
     remote_rounds: HashMap<(ScopeId, String), Interest<Rounds>>,
     status: Entity<StatusBar>,
+    path: Entity<PathBar>,
     notices: Entity<Notices>,
     focus: FocusHandle,
     review_focus: FocusHandle,
@@ -289,6 +291,7 @@ pub struct Shell {
     synced_right_open: Option<bool>,
     cached_cards: Option<(bool, Vec<data::MissionCard>, Vec<data::MissionCard>, usize)>,
     cached_events: Option<(data::EventKey, data::RailEvents)>,
+    mission: Option<Entity<crate::sessions::MissionPanel>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -305,7 +308,7 @@ impl Shell {
         }
         self.view = view;
         window::set_active_view(view, cx);
-        self.status.update(cx, |_, cx| cx.notify());
+        self.path.update(cx, |_, cx| cx.notify());
     }
 
     fn default_focus(&self) -> &FocusHandle {
@@ -375,6 +378,7 @@ impl Shell {
                 this.cached_events = None;
                 cx.notify();
             }),
+            cx.observe(&Update::global(cx), |_, _, cx| cx.notify()),
             cx.observe(&Waiting::global(cx), |this, _, cx| {
                 this.cached_cards = None;
                 this.cached_events = None;
@@ -490,11 +494,9 @@ impl Shell {
                 dock::set_visible(v.is_visible(), cx);
             }),
         ];
-        subscriptions.extend(
-            side_sizes
-                .iter()
-                .map(|size| cx.observe(size, |_, _, cx| cx.notify())),
-        );
+        for size in &side_sizes {
+            subscriptions.push(cx.observe(size, |_, _, cx| cx.notify()));
+        }
         window::set_active_view(ShellView::Overview, cx);
         let window::Slots {
             mut top_bar,
@@ -505,7 +507,6 @@ impl Shell {
             let views = top_bar.iter().filter(|(s, ..)| *s == slot);
             views.map(|(.., view)| view(window, cx)).collect()
         };
-        let (center, right) = (bar(TopBar::Center), bar(TopBar::Right));
         Shell {
             labels: Labels::default(),
             labels_after_palette: false,
@@ -514,11 +515,11 @@ impl Shell {
             chat_only: None,
             workspaces: bar(TopBar::Workspace),
             branches: bar(TopBar::Branch),
+            center: bar(TopBar::Center),
+            right: bar(TopBar::Right),
             explorer: crate::files::explorer(window, cx),
             side_sizes,
             side_overrides: [None; 3],
-            center,
-            right,
             overlays: overlays.iter().map(|view| view(window, cx)).collect(),
             overlay_layer,
             overview_state,
@@ -536,6 +537,7 @@ impl Shell {
             pipelines: HashMap::new(),
             remote_rounds: HashMap::new(),
             status: cx.new(StatusBar::new),
+            path: cx.new(PathBar::new),
             notices: cx.new(Notices::new),
             focus,
             review_focus,
@@ -543,6 +545,7 @@ impl Shell {
             synced_right_open: None,
             cached_cards: None,
             cached_events: None,
+            mission: None,
             _subscriptions: subscriptions,
         }
     }

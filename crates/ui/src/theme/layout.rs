@@ -377,6 +377,7 @@ pub mod settings {
     use gpui_kit::{Pixels, px};
 
     pub const CONTENT_MAX: Pixels = px(760.);
+    pub const CLOSE_INSET: Pixels = px(14.);
     pub const ROW_MIN_H: Pixels = px(36.);
 
     pub fn git_binary_input() -> Pixels {
@@ -416,8 +417,8 @@ pub mod chat {
     use gpui_kit::{Pixels, px};
 
     pub const INSET: Pixels = px(20.);
-    pub const CONVERSATION: Pixels = px(820.);
-    pub const PROSE: Pixels = px(760.);
+    pub const CONVERSATION: Pixels = px(736.);
+    pub const PROSE: Pixels = px(736.);
     pub fn inline() -> Pixels {
         super::scale(px(420.))
     }
@@ -447,6 +448,11 @@ pub mod chat {
 
     pub fn model_max() -> Pixels {
         super::scale(px(200.))
+    }
+
+    /// The room a box keeps for its Copy button.
+    pub fn copy_room() -> Pixels {
+        super::scale(px(84.))
     }
 
     pub fn end_item() -> Pixels {

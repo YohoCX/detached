@@ -32,7 +32,7 @@ fn conductor_board_keys_mod7_planned_done_cap_and_narrow_stacking(cx: &mut TestA
         detached_core::council::marks::mark_repo(&sb.state, web_repo.to_str().unwrap()).unwrap();
     });
     app.simulate_resize(size(px(1400.), px(900.)));
-    app.click(SharedString::from(format!("sessions.row.{session}")));
+    enter_room(app, &session);
     let scope = app.workspace(|w, _| w.scope().id().clone());
 
     let planned =
@@ -301,7 +301,7 @@ fn conductor_board_multiple_conductors_chips_and_filtering(cx: &mut TestAppConte
         claude(sb, &detached_core::testutil::claude::fake());
     });
     app.simulate_resize(size(px(1400.), px(900.)));
-    app.click(SharedString::from(format!("sessions.row.{session}")));
+    enter_room(app, &session);
 
     // Create two chats in the session and attach one worker report to each so both are conductors.
     for n in 0..2u32 {
@@ -528,7 +528,7 @@ fn archived_session_council_findings_do_not_leak_into_live_session_or_right_rail
         live_wt = cur_wt;
     });
 
-    app.click(SharedString::from(format!("sessions.row.{live_id}")));
+    enter_room(app, &live_id);
     wait_until(app, |cx| cx.find("room.chip.council").is_some());
     let live_path = live_wt.display().to_string();
     app.update(|_, cx| kernel::council::refresh(cx, &live_path));
@@ -615,7 +615,7 @@ fn board_card_shows_checkout_relative_file_for_worker_in_worktree(cx: &mut TestA
         detached_core::council::marks::mark_repo(&sb.state, api_repo.to_str().unwrap()).unwrap();
     });
     app.simulate_resize(size(px(1400.), px(900.)));
-    app.click(SharedString::from(format!("sessions.row.{session}")));
+    enter_room(app, &session);
     let scope = app.workspace(|w, _| w.scope().id().clone());
 
     let working = serde_json::json!({
@@ -796,7 +796,7 @@ fn session_rail_separates_workers_from_conductor_shows_task_name_tooltip_and_fol
     let (ws, session) = owner;
     let scope = app.workspace(|w, _| w.scope().id().clone());
     app.simulate_resize(size(px(1400.), px(900.)));
-    app.click(SharedString::from(format!("sessions.row.{session}")));
+    enter_room(app, &session);
     wait_until(app, |app| app.find("room.leftCol").is_some());
 
     // Watches/Inbox line is hidden when both counts are 0, and Add a task input is hidden at rest.
@@ -1057,7 +1057,7 @@ fn session_rail_replaces_repo_cards_with_compact_line_and_conflict_warning(
     });
     let (ws, session) = owner;
     app.simulate_resize(size(px(1400.), px(900.)));
-    app.click(SharedString::from(format!("sessions.row.{session}")));
+    enter_room(app, &session);
     wait_until(app, |app| {
         label(app, "overview.repositories").as_deref() == Some("2 repos · topic")
     });
@@ -1167,7 +1167,7 @@ fn board_empty_lanes_collapse_cards_are_two_lines_and_tooltip_carries_repo(
         detached_core::council::marks::mark_repo(&sb.state, api_repo.to_str().unwrap()).unwrap();
     });
     app.simulate_resize(size(px(1400.), px(900.)));
-    app.click(SharedString::from(format!("sessions.row.{session}")));
+    enter_room(app, &session);
     let scope = app.workspace(|w, _| w.scope().id().clone());
 
     let working = serde_json::json!({"action":"work","args":{"repo":api,"brief":"fake: wait compact-work; say Done"}});

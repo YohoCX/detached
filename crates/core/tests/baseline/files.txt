@@ -1,7 +1,7 @@
 crates/app/src/chat/list.rs src 1227
 crates/app/src/council/round.rs src 1002
 crates/app/src/dock/mod.rs src 1308
-crates/app/src/dock/panes.rs src 1446
+crates/app/src/dock/panes.rs src 1344
 crates/app/src/files/changes.rs src 973
 crates/app/src/files/diff.rs src 994
 crates/app/src/files/markdown.rs src 1212
@@ -16,7 +16,7 @@ crates/app/src/plugins/tab.rs src 856
 crates/app/src/processes.rs src 1185
 crates/app/src/remote.rs src 983
 crates/app/src/remote/ports.rs src 1540
-crates/app/src/repos/branches.rs src 1289
+crates/app/src/repos/branches.rs src 1288
 crates/app/src/repos/pages.rs src 1506
 crates/app/src/repos/sidebar.rs src 1169
 crates/app/src/sessions/archive.rs src 1453
@@ -24,8 +24,7 @@ crates/app/src/sessions/finish.rs src 880
 crates/app/src/sessions/overview/room.rs src 1074
 crates/app/src/sessions/provision.rs src 1080
 crates/app/src/sessions/provision/view.rs src 1322
-crates/app/src/settings/mod.rs src 1027
-crates/app/src/settings/sharing.rs src 972
+crates/app/src/settings/sharing.rs src 971
 crates/app/src/shell/data.rs src 1778
 crates/app/src/shell/popups/ask_sheet.rs src 1110
 crates/app/src/shell/review.rs src 1023
@@ -47,7 +46,7 @@ crates/core/src/plugins/mcp.rs src 1251
 crates/core/src/proc.rs src 844
 crates/core/src/processes.rs src 1013
 crates/core/src/sessions/acceptance.rs src 1033
-crates/core/src/sessions/provision.rs src 890
+crates/core/src/sessions/provision.rs src 879
 crates/core/src/settings.rs src 1059
 crates/core/src/skills.rs src 1060
 crates/core/src/store.rs src 1329
@@ -68,6 +67,6 @@ crates/kernel/src/pty.rs src 1465
 crates/kernel/src/remote/devices.rs src 892
 crates/kernel/src/resource.rs src 843
 crates/kernel/src/workset.rs src 915
-crates/render/src/markdown.rs src 960
-crates/ui/src/lib.rs src 1363
+crates/render/src/markdown.rs src 948
+crates/ui/src/lib.rs src 1302
 crates/ui/src/overlay.rs src 1473

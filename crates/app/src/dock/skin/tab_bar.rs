@@ -6,9 +6,9 @@ use crate::actions;
 use gpui_kit::base::dock::{NodeId, PanelId, TabGroupContext};
 use gpui_kit::base::{ElementExt, ObservedElement, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, AppContext, BoxShadow, Div, Entity, FocusHandle, FontWeight,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Div, Entity, FocusHandle, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use ui::key_hints::HintClick;
 use ui::menu::ContextMenu;
@@ -151,7 +151,13 @@ impl Group {
             .clone()
             .filter(|d| super::rename::is_terminal_tab(d, cx));
         let ring = t.selected_ring;
-        let icon = l.doc.as_ref().and_then(|tab| doc_icon(&tab.read(cx).doc));
+        // A busy chat's state stands in its icon's place.
+        let icon = l
+            .doc
+            .as_ref()
+            .map(|tab| &tab.read(cx).doc)
+            .filter(|doc| badge.is_none() || !matches!(doc, kernel::doc::Doc::Chat { .. }))
+            .and_then(doc_icon);
 
         tab_shell(l, strip, on, inline_close, preview, cx)
             .track_focus(&tab_focus)
@@ -194,7 +200,9 @@ impl Group {
                 panes::drop_tab(drag, node, Some(ix), None, w, cx)
             })
             .children(badge)
-            .when_some(icon, |d, icon| d.child(icon.size(theme::control::ICON)))
+            .when_some(icon, |d, icon| {
+                d.child(ui::icon_slot(icon.size(theme::control::ICON)))
+            })
             .child(match renaming {
                 Some(input) => super::rename::render_input(input, cx),
                 None => div()
@@ -298,12 +306,7 @@ fn tab_shell(
         .relative()
         .font_weight(FontWeight::MEDIUM)
         .map(|d| match (on, strip.focused) {
-            (true, true) => d
-                .bg(t.segment_bg)
-                .shadow(vec![
-                    BoxShadow::new(px(0.), px(1.), t.scrim).blur_radius(space::XXS),
-                ])
-                .text_color(t.fg),
+            (true, true) => d.bg(t.active_bg).text_color(t.fg),
             (true, false) => d
                 .bg(t.tab_unfocused)
                 .text_color(t.muted)

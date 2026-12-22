@@ -61,7 +61,7 @@ log, and external-doc tabs and run global actions.
 
 - TUIs get the supplied environment only, not the owner socket's display env.
 - One binding can follow different installs across workspace switches; an unavailable action
-  reports its id in the status bar.
+  reports its id in the title bar.
 - A changed install needs review before its next command; a running TUI lives until the plugin
   is disabled, replaced by a reviewed update or removed.
 - Archived plugin tabs are inert. Open folder exists only for local installs.

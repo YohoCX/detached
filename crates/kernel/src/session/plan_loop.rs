@@ -14,7 +14,7 @@ use detached_core::run_record::{GateResult, Metrics, PlanStep, Store};
 use detached_core::sessions::plan_loop::{Guard, Plan, StepReport};
 use futures::channel::oneshot;
 use futures::future::{FutureExt, Shared};
-use gpui::{App, Context, Entity, Task, WeakEntity};
+use gpui::{App, Context, Entity, EntityId, Task, WeakEntity};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -110,6 +110,13 @@ pub(super) fn holder(cx: &App, repo: &str) -> Option<String> {
          resume_loop or stop it with stop_loop.",
         c.view.step.index, c.view.total,
     ))
+}
+
+/// The chat that started the plan whose step `worker` does.
+pub(super) fn conductor_of(cx: &App, worker: EntityId) -> Option<String> {
+    let mut loops = cx.global::<Sessions>().loops.values();
+    let at_work = |c: &&Control| c.worker.as_ref().is_some_and(|w| w.entity_id() == worker);
+    Some(loops.find(at_work)?.view.conductor.clone())
 }
 
 pub(crate) fn stop(cx: &mut App, group: &[String]) -> Vec<Entity<Session>> {

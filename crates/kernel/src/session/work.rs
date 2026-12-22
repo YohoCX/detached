@@ -21,7 +21,6 @@ use crate::settings::Settings;
 use crate::{blocking, inbox, invalidate};
 
 pub const KIND: &str = "work";
-const MAX_WORKERS: usize = 6;
 const CANCELLED: &str = "The turn ended or was stopped before the worker started.";
 
 pub(super) fn policy(cx: &App) -> Result<CouncilStart, String> {
@@ -251,7 +250,6 @@ pub(super) fn start(
                 super::mission::Launch::Started(result) => return Ok(result),
                 super::mission::Launch::Start { revision, receipt } => (revision, receipt),
             };
-            cx.update(|cx| check_worker_cap(cx))?;
             let checkout = cx.update(|cx| {
                 let core = crate::core(cx).clone();
                 let (ws, id) = owner.clone();
@@ -274,7 +272,7 @@ pub(super) fn start(
             let (checkout, estimate) = checkout.await.map_err(|e| e.to_string())?;
             let estimate = estimate.unwrap_or_else(|e| {
                 let msg = format!("Could not read the worker estimate: {e}");
-                cx.update(|cx| crate::activity::say(msg, true, cx));
+                cx.update(|cx| crate::activity::background(msg, cx));
                 None
             });
             let answer = cx.update(|cx| {
@@ -322,8 +320,7 @@ pub(super) fn start(
             let workspace = owner.0.clone();
             cx.update(|cx| {
                 policy(&me, cx)?;
-                check_plan(cx, &repo)?;
-                check_worker_cap(cx)
+                check_plan(cx, &repo)
             })?;
             let changed = "The mission scope changed before the worker opened.";
             super::mission::confirm(&me, Act::Work(act.clone()), mission_revision, changed, cx)
@@ -331,7 +328,6 @@ pub(super) fn start(
             let mut worker = cx.update(|cx| {
                 policy(&me, cx)?;
                 check_plan(cx, &repo)?;
-                check_worker_cap(cx)?;
                 let spec = spec(me.read(cx), &repo, &act.agent, cx)?;
                 let plugins = me.read(cx).worker_plugins(act.plugins.as_deref());
                 Ok::<_, String>(Live::open(
@@ -435,22 +431,6 @@ pub(super) fn start(
 
 fn check_plan(cx: &App, repo: &str) -> Result<(), String> {
     super::plan_loop::holder(cx, repo).map_or(Ok(()), Err)
-}
-
-fn check_worker_cap(cx: &App) -> Result<(), String> {
-    let live = super::all(cx)
-        .filter(|s| {
-            let s = s.read(cx);
-            s.worker.is_some() && (!matches!(s.state, State::Ended(_)) || s.busy())
-        })
-        .count();
-    if live >= MAX_WORKERS {
-        return Err(format!(
-            "At most {MAX_WORKERS} workers can run at once ({live} live). \
-             Wait for a worker report and retry."
-        ));
-    }
-    Ok(())
 }
 
 fn last_action(session: &Session) -> Option<String> {

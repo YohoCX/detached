@@ -417,7 +417,7 @@ fn a_done_row_opens_its_chat_when_main_has_the_same_tab_number(cx: &mut TestAppC
         assert!(chat.update(cx, |c, cx| c.send("say mission complete", cx)));
     });
     wait_until(app, |app| {
-        label(app, ("overview.completed.open", 0usize)).is_some_and(|s| s == "New mission")
+        label(app, ("overview.completed.open", 0usize)).is_some_and(|s| s == "say mission complete")
     });
     app.click(("overview.completed.open", 0usize));
     wait_until(app, |app| {
@@ -452,7 +452,7 @@ fn a_failed_chat_can_restart_from_its_missions_attention_card(cx: &mut TestAppCo
             .and_then(|row| row.description().map(String::from))
             .unwrap_or_default()
     };
-    app.click(session_row.clone());
+    enter_room(app, &session);
     app.click("sessions.fold");
     wait_until(app, |app| {
         status(app)
@@ -704,14 +704,7 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
         unreachable!()
     };
     let child = SharedString::from(format!("sessions.chat.{id}.{repo}.{n}"));
-    let conductor_icon = SharedString::from(format!("{child}.conductor"));
-    assert!(app.find(child.clone()).is_none());
-    app.click(SharedString::from(format!("sessions.expand.{id}")));
-    let chat_el = app.find(child).unwrap();
-    assert!(chat_el.visible());
-    assert!(!chat_el.label().unwrap().starts_with("Conductor · "));
-    assert!(chat_el.description().unwrap().starts_with("Conductor · "));
-    assert!(app.find(conductor_icon).is_some_and(|e| e.visible()));
+    assert!(app.find(child).is_none(), "its only chat has no row");
     app.click("title.chatOnly");
     assert!(app.find("chat.only").is_some());
     app.click("title.chatTab");

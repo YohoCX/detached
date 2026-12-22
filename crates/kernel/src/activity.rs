@@ -88,8 +88,12 @@ pub struct Notice {
 /// An entry in the in-memory Events log.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Logged {
-    /// Increases across clears for the lifetime of the log.
+    /// Increases across clears for the lifetime of the log; a repeat takes a new one.
     pub id: u64,
+    /// The id it first had.
+    pub first: u64,
+    /// How many times it was said.
+    pub count: u32,
     /// Unix seconds.
     pub at: i64,
     pub level: Level,
@@ -160,6 +164,20 @@ pub fn say(text: impl Into<String>, error: bool, cx: &mut App) {
     Activity::global(cx).update(cx, |a, cx| a.say(text, error, cx));
 }
 
+/// Keeps a failure of work nobody waits for: a read row in Events, with no message.
+pub fn background(text: impl Into<String>, cx: &mut App) {
+    let text = text.into();
+    Activity::global(cx).update(cx, |a, cx| a.keep(Level::Warn, text, false, cx));
+}
+
+/// Whether a failure with `text` is in Events, already read and with no message.
+#[cfg(test)]
+pub(crate) fn quiet(cx: &App, text: &str) -> bool {
+    let a = Activity::global(cx).read(cx);
+    let mut log = a.log.iter();
+    a.message.is_none() && log.any(|e| e.level == Level::Warn && !e.unread && e.text.contains(text))
+}
+
 /// Posts a notice toast on the global `Activity`.
 pub fn notify(notice: Notice, cx: &mut App) -> u64 {
     Activity::global(cx).update(cx, |a, cx| a.notify(notice, cx))
@@ -203,8 +221,8 @@ impl Activity {
             .chain(self.host_ops(scope).into_iter().flat_map(|(_, ops)| ops))
     }
 
-    /// The single status message slot, for 10 s or until replaced or clicked away; an error stays
-    /// in the log.
+    /// The single status message slot, for 5 s, an error for 10, or until replaced or clicked away;
+    /// an error stays in the log.
     pub fn say(&mut self, text: impl Into<String>, error: bool, cx: &mut Context<Self>) {
         let text = text.into();
         if error {
@@ -219,7 +237,7 @@ impl Activity {
         let version = self.message_version;
         crate::spawn_entity(cx, async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_secs(10))
+                .timer(Duration::from_secs(if error { 10 } else { 5 }))
                 .await;
             this.update(cx, |a, cx| {
                 a.clear_message_if_current(version, cx);
@@ -230,20 +248,29 @@ impl Activity {
         cx.notify();
     }
 
-    /// Keeps an error or warning for the Events app.
+    /// Keeps an event for the Events app; an error or a warning is unread there.
     pub fn record(&mut self, level: Level, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.keep(level, text.into(), level != Level::Info, cx);
+    }
+
+    /// A repeat moves its row to the end and stays read if the row was.
+    fn keep(&mut self, level: Level, text: String, unread: bool, cx: &mut Context<Self>) {
+        let same = |e: &Logged| e.level == level && e.text == text;
+        let before = self.log.iter().position(same).map(|i| self.log.remove(i));
         self.last_event += 1;
         self.log.push(Logged {
             id: self.last_event,
+            first: before.as_ref().map_or(self.last_event, |e| e.first),
+            count: before.as_ref().map_or(1, |e| e.count + 1),
             at: detached_core::os::now(),
             level,
-            text: text.into(),
-            unread: true,
+            unread: before.as_ref().map_or(unread, |e| e.unread),
+            text,
         });
         if self.log.len() > LOG {
-            self.unread -= usize::from(self.log.remove(0).unread);
+            self.log.remove(0);
         }
-        self.unread += 1;
+        self.unread = self.log.iter().filter(|e| e.unread).count();
         cx.notify();
     }
 

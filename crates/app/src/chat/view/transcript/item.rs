@@ -362,7 +362,7 @@ impl ChatView {
         let local = self.session.read(cx).scope().is_local();
         let (name, raw_detail, output) = (kind(tool), title(tool), output(tool));
         let file = self.file_of(tool, cx);
-        let line_detail = first_line(raw_detail);
+        let line_detail = first_line(raw_detail.clone());
         let checkout = file
             .as_ref()
             .map(|loc| loc.repo.as_str())
@@ -414,6 +414,9 @@ impl ChatView {
             )
             .group(ui::HOVER)
             .children(stats)
+            .when(tool.lines.is_some() && output.is_empty(), |d| {
+                d.child(ui::icon_slot(div()))
+            })
             .when_some(row_focus, |d, focus| {
                 d.relative()
                     .track_focus(&focus)
@@ -449,12 +452,16 @@ impl ChatView {
         if let Some(loc) = file {
             head = head.on_context_menu(move |_| file_context_menu(&loc, local));
         }
-        let out = (shown && !output.is_empty()).then(|| tool_output(pos.i, output, cx));
+        let open = shown && !output.is_empty();
+        let command = (open && tool.is_command())
+            .then(|| copyable_box(("chat.command", pos.i), "Copy the command", raw_detail, cx));
+        let out = open.then(|| copyable_box(("chat.output", pos.i), "Copy the output", output, cx));
         div()
             .flex()
             .flex_col()
             .gap(space::XS)
             .child(head)
+            .children(command)
             .children(out)
             .into_any_element()
     }
@@ -537,26 +544,47 @@ fn tool_open_button(
         })
 }
 
-fn tool_output(i: usize, output: String, cx: &App) -> ObservedElement<Stateful<Div>> {
+/// A command or an output in a box of its own, with a Copy button over its corner.
+fn copyable_box(
+    id: (&'static str, usize),
+    tip: &'static str,
+    source: String,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let t = theme(cx);
+    let source = SharedString::from(source);
     div()
-        .id(("chat.output", i))
-        .test_support()
-        .aria_label(SharedString::from(output.clone()))
-        .max_h(px(240.))
-        .overflow_y_scroll()
+        .relative()
         .ml(space::XXL)
-        .px(space::LG)
-        .py(space::MD)
         .rounded(radius::ITEM)
         .border_1()
         .border_color(t.line)
         .bg(t.code_block_bg)
-        .text_size(theme::doc::code())
-        .line_height(theme::scale(px(20.)))
-        .font_family(theme::mono(cx))
-        .whitespace_normal()
-        .child(output)
+        .child(
+            div()
+                .id(id)
+                .test_support()
+                .aria_label(source.clone())
+                .max_h(px(240.))
+                .overflow_y_scroll()
+                .pl(space::LG)
+                .pr(size::copy_room())
+                .py(space::MD)
+                .text_size(theme::doc::code())
+                .line_height(theme::scale(px(20.)))
+                .font_family(theme::mono(cx))
+                .whitespace_normal()
+                .child(source.clone()),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(space::XS)
+                .right(space::XS)
+                .rounded(radius::ICON_BUTTON)
+                .bg(t.code_block_bg)
+                .child(ui::copy_button(tip, tip, source).word("Copy")),
+        )
 }
 
 fn attachment_link(

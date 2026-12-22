@@ -16,7 +16,7 @@ puts `my-theme.json` there, an editable copy of Stillness that extends it.
 }
 ```
 
-- `extends` names a bundled theme; omitted tokens come from it. Without `extends`, Fleet.
+- `extends` names a bundled theme; omitted tokens come from it. Without `extends`, Stillness.
 - `font`, `mono_font`: family names. Inter and JetBrains Mono come with the app; leaving them out
   uses the system's.
 - `light`, `dark`: the tokens for each appearance, the system's or the one Settings › Appearance ›
@@ -25,11 +25,10 @@ puts `my-theme.json` there, an editable copy of Stillness that extends it.
 | Theme | Light | Dark |
 | --- | --- | --- |
 | [Stillness](../crates/app/themes/stillness.json) (default) | monochrome, color only for signals | the same at night |
-| [Indigo](../crates/app/themes/indigo.json) | white cards, indigo accent | near-black with an indigo tint |
-| [Slate](../crates/app/themes/slate.json) | cool blue-grays, azure accent | the same at night |
-| [Fleet](../crates/app/themes/fleet.json) | neutral grays, blue accent | the same at night |
-| [Classic](../crates/app/themes/classic.json) | translucent glass panes, indigo accent | the same at night |
 | [Catppuccin](../crates/app/themes/catppuccin.json) | Latte, mauve accent | Mocha, mauve accent |
+
+Indigo, Slate, Fleet and Classic went after 0.10.1: a setting or an `extends` that names one gets
+Stillness.
 
 Catppuccin uses the MIT-licensed [Catppuccin palette](https://github.com/catppuccin/palette) with
 darker Latte status colors. A unit test in `crates/ui/src/theme.rs` checks at least 4.5:1 contrast for text

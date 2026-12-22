@@ -7,6 +7,7 @@ use crate::accounts::store::MemoryStore;
 use crate::env::{self, Env};
 use crate::git::runner::{Kind, Opts, run};
 use crate::state::AppState;
+use crate::testutil::eventually;
 
 static GIT: LazyLock<PathBuf> =
     LazyLock::new(|| env::find_git(&std::env::var("PATH").unwrap()).unwrap());
@@ -142,7 +143,8 @@ impl Sandbox {
             .open(root.join(format!("{key}.lock")))
             .unwrap();
         loop {
-            lock.lock_shared().unwrap();
+            // Polls: a blocking `flock` on macOS can miss its wakeup and hang the test.
+            eventually("the template lock", || lock.try_lock_shared().is_ok());
             if dir.join(".ready").is_file() {
                 return Template {
                     path: dir,
@@ -150,7 +152,7 @@ impl Sandbox {
                 };
             }
             lock.unlock().unwrap();
-            lock.lock().unwrap();
+            eventually("the template lock to build", || lock.try_lock().is_ok());
             if !dir.join(".ready").is_file() {
                 _ = std::fs::remove_dir_all(&dir);
                 let built = {

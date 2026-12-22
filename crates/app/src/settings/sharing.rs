@@ -84,7 +84,8 @@ fn council(cx: &App, scope: &ScopeId) -> Council {
 }
 
 fn limits(p: &Council) -> [String; 3] {
-    [p.cap.to_string(), p.stall.to_string(), p.tool.to_string()]
+    let cap = p.cap.map_or_else(String::new, |n| n.to_string());
+    [cap, p.stall.to_string(), p.tool.to_string()]
 }
 
 impl Page {
@@ -627,11 +628,9 @@ impl Page {
                 cx,
                 |this, _, cx| {
                     let [cap, stall, tool] = this.limits.each_ref().map(|i| i.read(cx).value());
-                    match (
-                        cap.trim().parse::<usize>(),
-                        stall.trim().parse::<u64>(),
-                        tool.trim().parse::<u64>(),
-                    ) {
+                    let cap = cap.trim();
+                    let cap = (!cap.is_empty()).then(|| cap.parse::<usize>()).transpose();
+                    match (cap, stall.trim().parse::<u64>(), tool.trim().parse::<u64>()) {
                         (Ok(cap), Ok(stall), Ok(tool)) => {
                             this.write("limits", cx, SharingEdit::Limits { cap, stall, tool });
                         }
@@ -643,10 +642,10 @@ impl Page {
                     }
                 },
             ));
-        let rows = [row.into_any_element()]
-            .into_iter()
-            .chain(self.error("limits", cx));
-        card(Some("Council limits"), None, rows, cx)
+        let error = self.error("limits", cx);
+        let rows = std::iter::once(row.into_any_element()).chain(error);
+        let hint = "Leave Concurrent empty for no limit.";
+        card(Some("Council limits"), Some(hint.into()), rows, cx)
     }
 
     fn accepted(&self, cx: &Context<Self>) -> Option<Div> {

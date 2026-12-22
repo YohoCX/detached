@@ -189,7 +189,7 @@ impl Repo {
                         cx.notify();
                     }
                     Err(Error::Cancelled) => {}
-                    Err(e) => crate::activity::say(e.to_string(), true, cx),
+                    Err(e) => crate::activity::background(e.to_string(), cx),
                 }
             })
             .ok();

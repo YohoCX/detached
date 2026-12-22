@@ -137,6 +137,14 @@ fn waiting(s: &Entity<Session>, cx: &App) -> Option<String> {
     })
 }
 
+/// Waits for the turn's ask and allows it once.
+fn allow(s: &Entity<Session>, cx: &mut TestAppContext) {
+    wait_for(cx, START, |cx| waiting(s, cx).is_some());
+    let id = cx.read(|cx| waiting(s, cx)).unwrap();
+    s.update(cx, |s, cx| s.answer(&id, Answer::Once, cx))
+        .unwrap();
+}
+
 /// Runs a turn to its end, allowing once whatever it asks.
 fn run(s: &Entity<Session>, prompt: &str, cx: &mut TestAppContext) {
     s.update(cx, |s, cx| s.prompt(prompt.into(), cx));
@@ -211,10 +219,7 @@ fn mid_command(name: &str, cx: &mut TestAppContext) -> (Fixture, Api, String, En
     let (f, api) = boot(cx, json!([[bash(&command)], text("stopped")]));
     let s = open(&f, Kind::Chat, cx);
     s.update(cx, |s, cx| s.prompt("go".into(), cx));
-    wait_for(cx, START, |cx| waiting(&s, cx).is_some());
-    let id = cx.read(|cx| waiting(&s, cx)).unwrap();
-    s.update(cx, |s, cx| s.answer(&id, Answer::Once, cx))
-        .unwrap();
+    allow(&s, cx);
     wait_for(cx, START, |_| running(&marker));
     (f, api, marker, s)
 }
@@ -272,19 +277,20 @@ fn a_message_typed_mid_command_reaches_the_next_request_of_the_same_turn(cx: &mu
     let (f, api) = boot(
         cx,
         json!([
-            [bash("while [ ! -e go ]; do sleep 0.1; done")],
+            // Every claude asks for perl; only newer ones ask for a shell loop.
+            [bash("perl -e 'sleep 1 until -e \"go\"'")],
             text("done")
         ]),
     );
     let s = open(&f, Kind::Chat, cx);
     s.update(cx, |s, cx| s.prompt("go".into(), cx));
-    wait_for(cx, START, |cx| tool(&s, "toolu_0_0", cx).is_some());
+    allow(&s, cx);
     s.update(cx, |s, cx| {
         s.submit(
             Submission::new("steered in".into(), Some("steer".into())),
             cx,
         );
-        assert!(s.is_steering());
+        assert!(s.is_steering(), "{:?}", s.items);
     });
     std::fs::write(Path::new(&f.repo).join("go"), "").unwrap();
     wait_for(cx, START, |cx| s.read(cx).state == State::Idle);
@@ -409,10 +415,7 @@ fn a_three_minute_command_reports_in_progress_before_it_ends(cx: &mut TestAppCon
     let (f, _api) = boot(cx, json!([[bash("perl -e 'sleep 180'")], text("slept")]));
     let s = open(&f, Kind::Chat, cx);
     s.update(cx, |s, cx| s.prompt("go".into(), cx));
-    wait_for(cx, START, |cx| waiting(&s, cx).is_some());
-    let id = cx.read(|cx| waiting(&s, cx)).unwrap();
-    s.update(cx, |s, cx| s.answer(&id, Answer::Once, cx))
-        .unwrap();
+    allow(&s, cx);
     let began = std::time::Instant::now();
     let in_progress = |cx: &App| {
         let t = tool(&s, "toolu_0_0", cx);
@@ -681,10 +684,7 @@ fn a_real_claude_reads_a_repo_s_status_through_the_host_tools(cx: &mut TestAppCo
     let from = api.requests().len();
     let s = open(&f, Kind::Chat, cx);
     s.update(cx, |s, cx| s.prompt("go".into(), cx));
-    wait_for(cx, START, |cx| waiting(&s, cx).is_some());
-    let id = cx.read(|cx| waiting(&s, cx)).unwrap();
-    s.update(cx, |s, cx| s.answer(&id, Answer::Once, cx))
-        .unwrap();
+    allow(&s, cx);
     wait_for(cx, START, |cx| s.read(cx).state != State::Running);
     assert!(asked(&s, cx));
     answered(from);

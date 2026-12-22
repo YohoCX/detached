@@ -147,11 +147,8 @@ impl Session {
                 crate::spawn(cx, async move |cx| {
                     if let Err(e) = saved.await {
                         cx.update(|cx| {
-                            crate::activity::say(
-                                format!("Could not cache {id} capabilities: {e}"),
-                                true,
-                                cx,
-                            );
+                            let text = format!("Could not cache {id} capabilities: {e}");
+                            crate::activity::background(text, cx);
                         });
                     }
                 })
@@ -181,7 +178,7 @@ impl Session {
                     Answer::Always
                 } else {
                     self.replies.insert(id.clone(), (reply, key));
-                    self.index_ask(&id, &tool, !questions.is_empty(), cx);
+                    self.raise_ask(&id, &tool, !questions.is_empty(), cx);
                     Answer::Waiting
                 };
                 self.push_item(Item::Ask {

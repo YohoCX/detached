@@ -459,14 +459,19 @@ impl Chat {
         let s = self
             .live(cx)
             .unwrap_or_else(|| self.open(self.conversation(cx).map(String::from), cx));
-        self.topic
-            .get_or_insert_with(|| match prompt.text.is_empty() {
+        if self.topic.is_none() {
+            let topic = match prompt.text.is_empty() {
                 true => prompt
                     .chips()
                     .first()
                     .map_or_else(String::new, |c| c.name.clone()),
                 false => prompt.text.clone(),
-            });
+            };
+            if let Some((ws, set)) = self.owner().filter(|(_, set)| *set != MAIN) {
+                name_mission(ws, set, &topic, cx);
+            }
+            self.topic = Some(topic);
+        }
         self.keep_attachments(&mut submission.prompt, cx);
         s.update(cx, |s, cx| s.submit(submission, cx));
         cx.notify();
@@ -672,6 +677,22 @@ impl Chat {
 pub struct Returned(pub Prompt);
 
 impl EventEmitter<Returned> for Chat {}
+
+/// Gives a mission nobody named its first prompt's first line.
+fn name_mission(ws: &str, id: &str, prompt: &str, cx: &mut App) {
+    let scope = ScopeId::local(ws.to_owned());
+    let (core, ws) = (crate::core(cx).clone(), ws.to_owned());
+    let (id, prompt) = (id.to_owned(), prompt.to_owned());
+    let named = crate::blocking::run(cx, move || {
+        detached_core::sessions::name_by_prompt(&core, &ws, &id, &prompt)
+    });
+    crate::spawn(cx, async move |cx| {
+        if named.await.is_ok() {
+            cx.update(|cx| crate::workset::publish(&scope, None, cx));
+        }
+    })
+    .detach();
+}
 
 #[cfg(test)]
 mod tests;

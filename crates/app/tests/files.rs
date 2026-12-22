@@ -464,35 +464,30 @@ fn the_status_path_goes_when_the_new_session_page_opens(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-fn the_status_path_and_bar_collapse_outside_session_view(cx: &mut TestAppContext) {
+fn the_status_path_goes_outside_session_view(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
     let doc = readme(cx);
     show(cx, doc.clone(), false);
     wait_until(cx, |cx| cx.find("status.path").is_some());
-    assert!(cx.find("status.bar").is_some());
 
     cx.click("rail.overview");
     assert!(cx.find("overview.page").is_some());
     assert!(cx.find("status.path").is_none());
-    assert!(cx.find("status.bar").is_none());
 
     show(cx, doc.clone(), false);
     assert!(cx.find("status.path").is_some());
-    assert!(cx.find("status.bar").is_some());
 
     cx.click("title.chatOnly");
     assert!(cx.find("chat.only").is_some());
     assert!(cx.find("status.path").is_none());
-    assert!(cx.find("status.bar").is_none());
 
     show(cx, doc, false);
     assert!(cx.find("chat.only").is_none());
     assert!(cx.find("status.path").is_some());
-    assert!(cx.find("status.bar").is_some());
 }
 
 #[gpui_kit::test]
-fn the_status_path_stays_visible_beside_a_status_message(cx: &mut TestAppContext) {
+fn a_status_message_covers_neither_the_path_nor_the_center(cx: &mut TestAppContext) {
     let long = "a/deeply/nested/directory/structure/with/a_very_long_status_path_filename_for_layout_testing.txt";
     let cx = &mut open_app_with(cx, |sb| {
         let root = repo(sb, "app");
@@ -502,13 +497,13 @@ fn the_status_path_stays_visible_beside_a_status_message(cx: &mut TestAppContext
     open(cx, &root, None, long, Some(1));
     wait_until(cx, |cx| cx.find("status.path").is_some());
     cx.activity(|s, cx| s.say("Fetched", false, cx));
-    let bar = cx.find("status.bar").unwrap().bounds();
+    let center = cx.find("shell.center").unwrap().bounds();
     let path = cx.find("status.path").unwrap();
     let msg = cx.find("status.message").unwrap();
     assert!(path.visible());
     assert!(msg.visible());
-    assert!(path.bounds().size.width <= bar.size.width * 0.5);
-    assert!(path.bounds().right() < msg.bounds().left());
+    assert!(path.bounds().bottom() <= center.bottom());
+    assert!(msg.bounds().bottom() <= center.top());
     assert!(msg.bounds().size.width > px(0.));
 }
 

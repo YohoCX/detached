@@ -125,7 +125,7 @@ impl Shell {
             Side::Explorer
                 .pane(&self.side_sizes[1], files)
                 .when(files.is_some(), |pane| {
-                    pane.mr(space::MD).child(
+                    pane.mr(space::MD).in_gap(space::MD).child(
                         div()
                             .id("session.explorer")
                             .test_support()
@@ -241,19 +241,38 @@ impl Shell {
         {
             window.defer(cx, close_overlay);
         }
+        let mission = self.mission.clone();
+        let activity = mission.is_none() || rails::shows_activity(cx);
         Some(
             Side::Right
                 .pane(&self.side_sizes[2], right_col)
                 .when_some(right_col, |pane, w| {
-                    pane.ml(space::MD).child(rails::right_rail(
-                        turns,
-                        events,
-                        show_all_events,
-                        anchored.as_deref(),
-                        w,
-                        window,
-                        cx,
-                    ))
+                    let tabs = mission
+                        .is_some()
+                        .then(|| rails::right_tabs(activity, turns.len(), cx));
+                    let body = match mission.filter(|_| !activity) {
+                        Some(mission) => mission.into_any_element(),
+                        None => rails::right_rail(
+                            turns,
+                            events,
+                            show_all_events,
+                            anchored.as_deref(),
+                            w,
+                            window,
+                            cx,
+                        ),
+                    };
+                    pane.ml(space::MD).in_gap(space::MD).child(
+                        ui::panel(div(), cx)
+                            .id("shell.right")
+                            .test_support()
+                            .flex()
+                            .flex_col()
+                            .size_full()
+                            .min_h_0()
+                            .children(tabs)
+                            .child(div().flex_1().min_h_0().child(body)),
+                    )
                 }),
         )
     }

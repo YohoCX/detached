@@ -54,7 +54,7 @@ px_literal crates/app/src/sessions/finish.rs 1
 px_literal crates/app/src/sessions/provision/view.rs 4
 px_literal crates/app/src/sessions/sheet.rs 1
 px_literal crates/app/src/settings/env.rs 1
-px_literal crates/app/src/settings/mod.rs 3
+px_literal crates/app/src/settings/mod.rs 1
 px_literal crates/app/src/settings/remote/add_server.rs 1
 px_literal crates/app/src/settings/remote/danger.rs 1
 px_literal crates/app/src/settings/remote/net_check.rs 1

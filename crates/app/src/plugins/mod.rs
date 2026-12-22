@@ -28,7 +28,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         cx,
         "plugins",
         "Plugins",
-        crate::settings::Group::App,
+        crate::settings::Group::Tools,
         settings::page,
     );
     crate::tour::register_guide(

@@ -3,13 +3,11 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
-use serde::Deserialize;
-
 use crate::error::Result;
 use crate::state::AppState;
 use crate::store::{self, RepoStore};
 
-use super::Store;
+use super::{Store, TurnRecord};
 
 impl Store {
     /// Records a `refs/detached/loop/` backup prefix owned by plan `id`.
@@ -34,65 +32,54 @@ impl Store {
         Ok(())
     }
 
-    /// Deletes every turn record belonging to `session`.
-    pub fn delete_session_turns(&self, session: &str) -> Result<usize> {
-        let mut removed = BTreeSet::new();
-        self.delete_session_turn_ids(session, &mut removed)?;
-        if let Some(usage) = &self.usage {
-            usage.delete_session(session, &mut removed)?;
-        }
-        Ok(removed.len())
-    }
-
-    fn delete_session_turn_ids(&self, session: &str, removed: &mut BTreeSet<String>) -> Result<()> {
-        #[derive(Deserialize)]
-        struct TurnMeta {
-            id: String,
-            session: String,
-        }
+    /// Deletes the records of `session`; what each turn spent stays in the usage summaries.
+    fn delete_session_turns(&self, session: &str) -> Result<usize> {
         let dir = self.runs.join("turns");
         store::no_links(&dir)?;
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(0),
             Err(e) => return Err(e.into()),
         };
+        let mut removed = 0;
         for entry in entries {
             let entry = entry?;
             let path = entry.path();
             if path.extension().is_none_or(|ext| ext != "json") || !entry.file_type()?.is_file() {
                 continue;
             }
-            let Ok(bytes) = fs::read(&path) else {
+            let Some(turn) = fs::read(&path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<TurnRecord>(&bytes).ok())
+                .filter(|turn| turn.session == session)
+            else {
                 continue;
             };
-            let Ok(rec) = serde_json::from_slice::<TurnMeta>(&bytes) else {
-                continue;
-            };
-            if rec.session == session {
-                match fs::remove_file(&path) {
-                    Ok(()) => {
-                        removed.insert(rec.id);
-                    }
-                    Err(e) if e.kind() == ErrorKind::NotFound => {}
-                    Err(e) => return Err(e.into()),
-                }
+            if let Some(usage) = &self.usage {
+                usage.save(&turn)?;
+            }
+            match fs::remove_file(&path) {
+                Ok(()) => removed += 1,
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
             }
         }
-        Ok(())
+        Ok(removed)
     }
 }
 
-/// Deletes every turn record for `session` across `repos` and the global store.
+/// Deletes the turn records of `session` in `repos`, or in every known repo when one of them is gone.
+/// Its spending stays in Usage, and so do the global store's records, which hold nothing else.
 pub fn delete_chat_turns(core: &AppState, session: &str, repos: &[&Path]) -> Result<usize> {
     let mut seen = BTreeSet::new();
-    let mut removed = BTreeSet::new();
+    let mut removed = 0;
     let mut first_err = None;
     let mut sweep = |store: Store| {
-        if seen.insert(store.runs.clone())
-            && let Err(e) = store.delete_session_turn_ids(session, &mut removed)
-        {
-            first_err.get_or_insert(e);
+        if seen.insert(store.runs.clone()) {
+            match store.delete_session_turns(session) {
+                Ok(n) => removed += n,
+                Err(e) => _ = first_err.get_or_insert(e),
+            }
         }
     };
     let mut unresolved = false;
@@ -114,16 +101,7 @@ pub fn delete_chat_turns(core: &AppState, session: &str, repos: &[&Path]) -> Res
             }
         }
     }
-    if let Ok(global) = Store::open_global(core) {
-        sweep(global);
-    }
-    if let Err(e) = super::summary::delete_session_summaries(core, session, &mut removed) {
-        first_err.get_or_insert(e);
-    }
-    if let Some(err) = first_err {
-        return Err(err);
-    }
-    Ok(removed.len())
+    first_err.map_or(Ok(removed), Err)
 }
 
 #[cfg(test)]
@@ -161,7 +139,7 @@ mod tests {
         global_store.save_turn(&chat_turn("g2", "chat-b")).unwrap();
 
         let removed = delete_chat_turns(&sb.state, "chat-a", &[repo.as_path()]).unwrap();
-        assert_eq!(removed, 2);
+        assert_eq!(removed, 1);
         assert_eq!(
             repo_store
                 .turns()
@@ -178,7 +156,7 @@ mod tests {
                 .iter()
                 .map(|t| t.id.as_str())
                 .collect::<Vec<_>>(),
-            ["g2"]
+            ["g1", "g2"]
         );
     }
 
@@ -216,25 +194,24 @@ mod tests {
     }
 
     #[test]
-    fn delete_session_turns_removes_mirrored_usage_summaries_for_that_repo() {
+    fn a_deleted_chat_keeps_its_spending_also_from_before_the_summaries() {
         let sb = Sandbox::new();
-        let repo_a = sb.clone_pair("repo-a");
-        let repo_b = sb.clone_pair("repo-b");
-        let store_a = Store::open(&sb.state, &repo_a).unwrap();
-        let store_b = Store::open(&sb.state, &repo_b).unwrap();
+        let repo = sb.clone_pair("repo");
+        let store = Store::open(&sb.state, &repo).unwrap();
+        for id in ["old", "new"] {
+            let mut turn = chat_turn(id, "chat-a");
+            turn.metrics.tokens = Some((10, 5));
+            store.save_turn(&turn).unwrap();
+        }
+        let summaries = super::super::summary::dir(&sb.state).unwrap();
+        fs::remove_file(summaries.join("run-old.json")).unwrap();
 
-        let mut a1 = chat_turn("a1", "chat-a");
-        a1.metrics.model = Some("model-a".into());
-        let mut b1 = chat_turn("b1", "chat-a");
-        b1.metrics.model = Some("model-b".into());
-        store_a.save_turn(&a1).unwrap();
-        store_b.save_turn(&b1).unwrap();
-
-        assert_eq!(store_a.delete_session_turns("chat-a").unwrap(), 1);
-        assert!(store_a.turns().unwrap().is_empty());
-        assert_eq!(store_b.turns().unwrap().len(), 1);
+        assert_eq!(
+            delete_chat_turns(&sb.state, "chat-a", &[repo.as_path()]).unwrap(),
+            2
+        );
+        assert!(store.turns().unwrap().is_empty());
         let report = crate::usage::report_at(&sb.state, crate::usage::Period::All, 1000).unwrap();
-        assert_eq!(report.totals.turns, 1);
-        assert_eq!(crate::usage::seen_models(&sb.state).unwrap(), ["model-b"]);
+        assert_eq!((report.totals.turns, report.totals.input_tokens), (2, 20));
     }
 }

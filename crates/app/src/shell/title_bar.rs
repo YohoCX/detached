@@ -75,6 +75,7 @@ impl Shell {
                     .children(self.branches.iter().cloned())
                     .children(crumb),
             )
+            .child(self.status.clone())
             .when(!self.center.is_empty(), |d| {
                 d.child(
                     div()
@@ -183,6 +184,7 @@ impl Shell {
                         d.children(self.workspaces.iter().cloned())
                     }),
             )
+            .child(self.status.clone())
             .child(
                 div()
                     .flex()
@@ -287,9 +289,7 @@ fn files_toggle_button(files_open: bool, window: &Window, cx: &App) -> impl Into
         .text_size(text::small())
         .font_weight(FontWeight::MEDIUM)
         .text_color(if files_open { t.fg } else { t.muted })
-        .when(files_open, |b| {
-            b.bg(t.active_bg).shadow(vec![ui::marker(cx)])
-        })
+        .when(files_open, |b| b.bg(t.active_bg))
         .when(!files_open, |b| b.hover(|s| s.bg(t.hover).text_color(t.fg)))
         .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "panel.project"))
         .child("Files")
@@ -332,11 +332,7 @@ fn right_rail_button(right_open: bool, live_turns: usize, cx: &App) -> impl Into
     .test_support()
     .relative()
     .aria_toggled(right_open.into())
-    .when(right_open, |b| {
-        b.bg(t.active_bg)
-            .text_color(t.fg)
-            .shadow(vec![ui::marker(cx)])
-    })
+    .when(right_open, |b| b.bg(t.active_bg).text_color(t.fg))
     .when_some(dot, |b, signal| {
         b.child(
             div()

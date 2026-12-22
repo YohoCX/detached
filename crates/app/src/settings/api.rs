@@ -14,18 +14,23 @@ pub use super::remote::open_network_check as open_remote_network_check;
 /// Where a page is listed, in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Group {
-    App,
+    General,
+    Agents,
+    Git,
+    Tools,
     Workspace,
-    Modules,
+    /// Sections of a project's page.
     Repo,
 }
 
 impl Group {
     pub(super) fn title(self) -> &'static str {
         match self {
-            Group::App => "App",
-            Group::Workspace => "Workspace",
-            Group::Modules => "Modules",
+            Group::General => "General",
+            Group::Agents => "Agents & chat",
+            Group::Git => "Git & accounts",
+            Group::Tools => "Devices & tools",
+            Group::Workspace => "Workspace & projects",
             Group::Repo => "Projects",
         }
     }
@@ -61,7 +66,9 @@ pub fn register_page_after(
     let (at, group) = pages
         .iter()
         .position(|p| p.id == after)
-        .map_or((pages.len(), Group::App), |at| (at + 1, pages[at].group));
+        .map_or((pages.len(), Group::General), |at| {
+            (at + 1, pages[at].group)
+        });
     pages.insert(
         at,
         Page {

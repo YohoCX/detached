@@ -197,31 +197,33 @@ fn host_update_and_restart_each_require_confirmation(cx: &mut TestAppContext) {
 fn the_pages_list_by_group_and_a_registered_one_shows_in_its_own(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
     cx.update(|_, cx| {
-        settings::register_page(cx, "stub", "Stub", Group::Modules, |_, cx| {
+        settings::register_page(cx, "stub", "Stub", Group::Tools, |_, cx| {
             cx.new(|_| Stub).into()
         })
     });
     cx.press("secondary-,");
     let groups = [
-        "App",
-        "Accounts",
-        "Git",
+        "General",
         "Appearance",
         "Keymap",
         "Updates",
+        "Files",
+        "Help",
+        "Agents & chat",
         "Agents",
         "Chat",
+        "Usage",
+        "Git & accounts",
+        "Accounts",
+        "Git",
+        "Devices & tools",
         "Remote",
         "Command line",
         "Env profiles",
-        "Files",
         "Plugins",
-        "Help",
-        "Usage",
-        "Workspace",
-        "Workspace settings",
-        "Modules",
         "Stub",
+        "Workspace & projects",
+        "Workspace settings",
     ];
     assert_eq!(nav(cx), groups);
     assert!(cx.find("stub").is_none());
@@ -1079,26 +1081,28 @@ fn settings_nav_moves_with_j_k_filters_pages_and_traps_focus(cx: &mut TestAppCon
     let outside = cx.update(|w, cx| w.focused(cx));
     cx.press("secondary-,");
     wait_until(cx, |cx| cx.find("settings").is_some());
-    assert_eq!(
-        cx.find("settings.nav.accounts").unwrap().selected(),
-        Some(true)
-    );
+    let on = |cx: &mut TestApp, page: &str| {
+        let row = format!("settings.nav.{page}");
+        cx.find(row).unwrap().selected() == Some(true)
+    };
+    assert!(on(cx, "appearance"));
 
     // j/k and Ctrl+N/P step through nav pages.
     cx.press("j");
-    assert_eq!(cx.find("settings.nav.git").unwrap().selected(), Some(true));
+    assert!(on(cx, "keymap"));
     cx.press("ctrl-n");
-    assert_eq!(
-        cx.find("settings.nav.appearance").unwrap().selected(),
-        Some(true)
-    );
+    assert!(on(cx, "updates"));
     cx.press("k");
-    assert_eq!(cx.find("settings.nav.git").unwrap().selected(), Some(true));
+    assert!(on(cx, "keymap"));
     cx.press("ctrl-p");
-    assert_eq!(
-        cx.find("settings.nav.accounts").unwrap().selected(),
-        Some(true)
-    );
+    assert!(on(cx, "appearance"));
+
+    // Left folds the group of the open page, right opens it again.
+    cx.press("left");
+    assert!(cx.find("settings.nav.appearance").is_none());
+    assert!(cx.find("settings.nav.accounts").is_some());
+    cx.press("right");
+    assert!(on(cx, "appearance"));
 
     // `/` focuses the page filter; typing narrows page titles and switches to the first match.
     cx.press("/");
@@ -1113,6 +1117,12 @@ fn settings_nav_moves_with_j_k_filters_pages_and_traps_focus(cx: &mut TestAppCon
         cx.find("settings.nav.keymap").unwrap().selected(),
         Some(true)
     );
+
+    // A page is found by a setting it holds, too.
+    cx.press("secondary-a");
+    cx.input("knowledge");
+    assert!(on(cx, "workspace"));
+    assert!(cx.find("settings.nav.keymap").is_none());
 
     // Clearing the filter and pressing Backspace returns to nav; Tab stays trapped in Settings.
     cx.press("secondary-a");
@@ -1143,7 +1153,7 @@ fn project_list_filters_in_settings_nav(cx: &mut TestAppContext) {
     cx.press("secondary-,");
     wait_until(cx, |cx| cx.find("settings").is_some());
     let items = nav(cx);
-    assert!(items.contains(&"Projects".to_string()));
+    assert!(items.contains(&"Workspace & projects".to_string()));
     assert!(items.contains(&"api".to_string()));
     assert!(items.contains(&"web".to_string()));
     assert!(items.contains(&"docs".to_string()));
@@ -1155,7 +1165,7 @@ fn project_list_filters_in_settings_nav(cx: &mut TestAppContext) {
             .is_some_and(|e| e.label() == Some("Project · web"))
     });
     let filtered = nav(cx);
-    assert!(filtered.contains(&"Projects".to_string()));
+    assert!(filtered.contains(&"Workspace & projects".to_string()));
     assert!(filtered.contains(&"web".to_string()));
     assert!(!filtered.contains(&"api".to_string()));
     assert!(!filtered.contains(&"docs".to_string()));

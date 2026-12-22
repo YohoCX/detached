@@ -156,16 +156,16 @@ fn new_tab_tools_choose_a_checkout_by_keyboard_and_open_in_the_triggering_pane(
             "Terminal",
             "Log",
             "Processes",
-            "Find in session",
             "Council",
-            "Merge requests",
-            "Pipelines",
             "Compare changes",
+            "Merge requests",
+            "Create merge request…",
+            "Pipelines",
+            "Find in session",
             "Project",
             "Docs",
             "Repositories",
             "Events",
-            "Create merge request…",
         ]
     );
     let assert_in_bottom = |cx: &mut VisualTestContext| {

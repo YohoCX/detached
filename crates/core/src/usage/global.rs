@@ -222,8 +222,8 @@ mod tests {
         assert_eq!(seen_models(&sb.state).unwrap(), ["claude-sonnet-5-5"]);
 
         let deleted = delete_chat_turns(&sb.state, "sess-dep", &[repo.as_path()]).unwrap();
-        assert_eq!(deleted, 1);
+        assert_eq!(deleted, 0);
         let after_delete = report_at(&sb.state, Period::All, at).unwrap();
-        assert_eq!(after_delete.totals.turns, 0);
+        assert_eq!(after_delete.totals, after_removed.totals);
     }
 }

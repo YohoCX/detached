@@ -99,7 +99,7 @@ pub(super) struct FocusSpec {
 fn row_gap(prev: Option<&Item>, curr: Option<&Item>) -> Pixels {
     match (prev, curr) {
         (None, _) => Pixels::ZERO,
-        (_, Some(Item::User(_)) | None) => space::LG,
+        (_, Some(Item::User(_)) | None) | (Some(Item::User(_)), _) => space::LG,
         (Some(Item::Tool(_) | Item::Thought(_)), Some(Item::Tool(_) | Item::Thought(_)))
         | (_, Some(Item::End { .. } | Item::PastTurn(_) | Item::Changes { .. })) => space::XS,
         _ => space::MD,

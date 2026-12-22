@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use detached_core::adapters::QUOTA_PROVIDERS;
 use detached_core::limits::Snapshot;
 use detached_core::plugins::{Plugin, State as PluginState};
+use detached_core::update::Install;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
@@ -12,6 +13,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
 };
 use kernel::doc::Doc;
+use kernel::update::{State, Update};
 use kernel::waiting::Entry;
 use kernel::workspace::Workspace;
 
@@ -272,7 +274,6 @@ fn sessions_section(
                     .py(space::SM)
                     .rounded(radius::ITEM)
                     .bg(t.active_bg)
-                    .shadow(vec![ui::marker(cx)])
                     .text_size(text::body())
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(div().flex_1().min_w_0().truncate().child(name.to_owned())),
@@ -367,7 +368,7 @@ fn machine_filter_section(d: &LeftData<'_>, cx: &App) -> AnyElement {
                         .rounded(radius::ITEM)
                         .text_size(text::small())
                         .hover(|s| s.bg(t.hover))
-                        .when(active, |s| s.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
+                        .when(active, |s| s.bg(t.active_bg))
                         .children(row.signal.map(|s| ui::signal_dot(s, cx)))
                         .child(div().flex_1().min_w_0().truncate().child(row.label))
                         .child(div().text_color(t.muted).child(count.to_string()))
@@ -441,7 +442,7 @@ fn footer_bar(archived: bool, narrow: bool, has_divider: bool, cx: &App) -> AnyE
         .text_size(text::small())
         .font_weight(FontWeight::MEDIUM)
         .text_color(if archived { t.fg } else { t.muted })
-        .when(archived, |b| b.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
+        .when(archived, |b| b.bg(t.active_bg))
         .when(!archived, |b| b.hover(|s| s.bg(t.hover).text_color(t.fg)))
         .on_hint_click(|_, w, cx| {
             shell::enter_session(w, cx);
@@ -486,6 +487,52 @@ fn footer_bar(archived: bool, narrow: bool, has_divider: bool, cx: &App) -> AnyE
         .child(archive_btn)
         .child(settings_btn)
         .into_any_element()
+}
+
+/// An offered release, with the download's percent; a click opens the Updates page.
+fn update(cx: &App) -> Option<impl IntoElement + use<>> {
+    let u = Update::global(cx).read(cx);
+    let v = &u.release.as_ref()?.version;
+    let t = theme(cx);
+    let percent = match (&u.install, &u.state) {
+        (Some(Install::Deb), _) | (_, State::Ready) => None,
+        (_, s) => s.percent(),
+    };
+    let label = match (&u.install, &u.state) {
+        (Some(Install::Deb), _) => format!("Detached {v} is out"),
+        (_, State::Ready) => format!("Update to {v} ready"),
+        _ => percent.map_or_else(|| format!("Update to {v}"), |p| format!("Updating {p}%")),
+    };
+    let busy = matches!(
+        u.state,
+        State::Downloading { .. } | State::Verifying | State::Installing
+    );
+    Some(
+        ui::pressable("update")
+            .test_support()
+            .h(segment::height())
+            .px(space::MD)
+            .gap(space::XS)
+            .rounded(radius::ITEM)
+            .text_size(text::small())
+            .hover(|s| s.bg(t.hover))
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .aria_description("Open updates")
+            .tooltip(ui::tooltip::for_text("Open updates"))
+            .tab_index(0)
+            .text_color(t.accent)
+            .font_weight(FontWeight::SEMIBOLD)
+            .whitespace_nowrap()
+            .when(busy, |d| d.child(ui::spinner(t.accent)))
+            .map(|d| match percent {
+                Some(p) => d.child("Updating").child(
+                    ui::metric(format!("{p}%"), theme::status::percent_min(), cx).text_right(),
+                ),
+                None => d.child(label),
+            })
+            .on_hint_click(|_, _, cx| settings::open(cx, "updates")),
+    )
 }
 
 fn bottom_section(
@@ -535,6 +582,7 @@ fn bottom_section(
         .border_color(t.line)
         .children(keyboard_summary)
         .children(quota)
+        .children(update(cx))
         .child(footer)
         .child(ui::anchor("rail.quota"))
         .into_any_element()

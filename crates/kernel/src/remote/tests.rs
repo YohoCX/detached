@@ -1113,7 +1113,7 @@ fn vanished_worktree_branch_reload_raises_no_remote_activity_error(cx: &mut Test
             .read(cx)
             .log
             .iter()
-            .filter(|e| e.level == crate::activity::Level::Error)
+            .filter(|e| e.level != crate::activity::Level::Info)
             .map(|e| e.text.clone())
             .collect();
         assert!(
@@ -1126,11 +1126,5 @@ fn vanished_worktree_branch_reload_raises_no_remote_activity_error(cx: &mut Test
     std::fs::remove_dir_all(Path::new(&b_str).join(".git")).unwrap();
     assert!(Path::new(&b_str).is_dir());
     host.update(|cx| crate::invalidate::refs(cx, &host_scope, &b_str));
-    crate::wait_until(cx, |cx| {
-        Activity::global(cx)
-            .read(cx)
-            .log
-            .iter()
-            .any(|e| e.level == crate::activity::Level::Error)
-    });
+    crate::wait_until(cx, |cx| crate::activity::quiet(cx, ""));
 }

@@ -70,7 +70,7 @@ fn feed(cx: &mut VisualTestContext, server: &Server, key: &str) -> TempDir {
 }
 
 #[gpui_kit::test]
-fn an_offered_update_shows_in_the_status_bar(cx: &mut TestAppContext) {
+fn an_offered_update_shows_in_the_left_rail(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
     assert!(cx.find("update").is_none(), "nothing is offered by default");
     assert_eq!(
@@ -379,7 +379,7 @@ fn downloading_update_percent_keeps_stable_width_at_130_percent(cx: &mut TestApp
     let cx = &mut open_app_with(cx, |sb| {
         sb.state.change_text_size(|_| 130).unwrap();
     });
-    cx.simulate_resize(size(px(900.), px(700.)));
+    cx.simulate_resize(size(px(1300.), px(700.)));
     offer(cx, Install::Windows);
 
     set(cx, |u| {
@@ -388,7 +388,7 @@ fn downloading_update_percent_keeps_stable_width_at_130_percent(cx: &mut TestApp
             total: Some(100),
         }
     });
-    let bar = cx.find("status.bar").unwrap().bounds();
+    let bar = cx.find("rail.quota").unwrap().bounds();
     let at_1 = cx.find("update").unwrap().bounds();
     assert!(at_1.right() <= bar.right() + px(1.));
 

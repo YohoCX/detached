@@ -167,9 +167,7 @@ pub(in super::super) fn conductor_summary(
                 .h(room_size::row())
                 .gap(space::SM)
                 .px(space::SM)
-                .when(is_selected || is_filtered, |d| {
-                    d.bg(t.selected).shadow(vec![ui::marker(cx)])
-                })
+                .when(is_selected || is_filtered, |d| d.bg(t.selected))
                 .tooltip(move |w, cx| render_agent_tooltip(&tip, w, cx))
                 .on_hint_click(cx.listener(move |this, _, window, cx| {
                     if let Some(named) = this.named.as_mut() {

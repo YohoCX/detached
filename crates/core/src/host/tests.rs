@@ -121,6 +121,7 @@ fn work_is_advertised_to_session_chats_and_requires_a_checkout_and_brief() {
             .as_array()
             .unwrap();
         assert_eq!(actions.contains(&json!("work")), work);
+        assert_eq!(actions.contains(&json!("answer")), work);
         assert_eq!(actions.contains(&json!("resume_loop")), work);
         assert_eq!(actions.contains(&json!("stop_loop")), work);
         let description = tool["description"].as_str().unwrap();
@@ -133,6 +134,9 @@ fn work_is_advertised_to_session_chats_and_requires_a_checkout_and_brief() {
     let stop = |args| serde_json::from_value::<Act>(json!({"action": "stop_loop", "args": args}));
     assert!(stop(json!({"plan": "p1"})).is_ok());
     assert!(stop(json!({"plan": "p1", "hint": "x"})).is_err());
+    let answer = |args| serde_json::from_value::<Act>(json!({"action": "answer", "args": args}));
+    assert!(answer(json!({"ask": "a1", "allow": false, "reason": "Not in the brief"})).is_ok());
+    assert!(answer(json!({"ask": "a1"})).is_err());
     let accept =
         json!({"action": "resume_loop", "args": {"plan": "p1", "commit": "ab", "hint": "h"}});
     assert!(

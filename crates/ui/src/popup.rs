@@ -6,10 +6,10 @@ use std::rc::Rc;
 use gpui_kit::base::{POPUP_PRIORITY, Popup, TestSupportExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, App, BorrowAppContext, ClickEvent, ElementId, FocusHandle, FontWeight, Global,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowId, anchored,
-    deferred, div, point, prelude::FluentBuilder, px,
+    AnyElement, App, BorrowAppContext, ClickEvent, ElementId, Entity, FocusHandle, FontWeight,
+    Global, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowId,
+    anchored, deferred, div, point, prelude::FluentBuilder, px,
 };
 
 use super::key_hints::HintClick;
@@ -128,6 +128,26 @@ pub fn menu_open(window: &Window, cx: &App) -> bool {
     })
 }
 
+fn menu_state(id: ElementId, window: &mut Window, cx: &mut App) -> Entity<State> {
+    window.use_keyed_state(id, cx, |window, cx| {
+        let focus = cx.focus_handle().tab_stop(true);
+        let blur = cx.on_focus_out(&focus, window, |state: &mut State, _, _, cx| {
+            if state.open {
+                state.open = false;
+                state.at = None;
+                cx.notify();
+            }
+        });
+        State {
+            open: false,
+            at: None,
+            focus,
+            scroll: ScrollHandle::new(),
+            _blur: blur,
+        }
+    })
+}
+
 impl DrawnMenu {
     pub fn item(
         self,
@@ -217,23 +237,7 @@ impl DrawnMenu {
         cx: &mut App,
     ) -> Popup {
         let id = id.into();
-        let state = window.use_keyed_state(id.clone(), cx, |window, cx| {
-            let focus = cx.focus_handle().tab_stop(true);
-            let blur = cx.on_focus_out(&focus, window, |state: &mut State, _, _, cx| {
-                if state.open {
-                    state.open = false;
-                    state.at = None;
-                    cx.notify();
-                }
-            });
-            State {
-                open: false,
-                at: None,
-                focus,
-                scroll: ScrollHandle::new(),
-                _blur: blur,
-            }
-        });
+        let state = menu_state(id.clone(), window, cx);
         let s = state.read(cx);
         let (open, at, focus, scroll) = (s.open, s.at, s.focus.clone(), s.scroll.clone());
         let runs: Rc<Vec<Option<Run>>> = Rc::new(
@@ -329,6 +333,10 @@ impl DrawnMenu {
             });
         let t = theme(cx);
         let content = open.then(|| {
+            let checks = self
+                .rows
+                .iter()
+                .any(|row| matches!(row, Row::Item(item) if item.checked));
             let rows = self.rows.into_iter().enumerate().map(|(i, row)| match row {
                 Row::Item(item) => {
                     let (pick, set) = (pick.clone(), set.clone());
@@ -342,10 +350,10 @@ impl DrawnMenu {
                         .flex_none()
                         .items_center()
                         .gap(space::MD)
-                        .min_h(px(32.))
+                        .min_h(px(28.))
                         .px(space::MD)
                         .py(space::XS)
-                        .rounded(radius::ICON_BUTTON)
+                        .rounded(radius::LETTER)
                         .text_size(text::body())
                         .text_color(if enabled { t.fg } else { t.muted })
                         .when(enabled && at == Some(i), |d| d.bg(t.hover))
@@ -357,13 +365,13 @@ impl DrawnMenu {
                             })
                             .on_hint_click(move |_, window, cx| pick(i, window, cx))
                         })
-                        .child(
+                        .children(checks.then(|| {
                             div()
                                 .flex_none()
                                 .w(control::ICON)
                                 .text_color(t.accent)
-                                .children(item.checked.then(|| Icon::Check.size(control::ICON))),
-                        )
+                                .children(item.checked.then(|| Icon::Check.size(control::ICON)))
+                        }))
                         .child(
                             div()
                                 .flex()
@@ -396,7 +404,7 @@ impl DrawnMenu {
                     .pt(space::SM)
                     .pb(space::XXS)
                     .text_size(text::label())
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(t.muted)
                     .child(label)
                     .into_any_element(),

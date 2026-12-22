@@ -566,7 +566,7 @@ fn failed_fix_recording_deletes_the_branch_and_worktree(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn failed_transcript_pointer_write_reports_status_error(cx: &mut TestAppContext) {
+fn a_failed_transcript_pointer_write_leaves_a_quiet_row(cx: &mut TestAppContext) {
     let _dir = crate::boot(cx);
     let temp = tempfile::tempdir().unwrap();
     let ok_path = temp.path().join("f1");
@@ -576,11 +576,5 @@ fn failed_transcript_pointer_write_reports_status_error(cx: &mut TestAppContext)
 
     let missing = temp.path().join("missing").join("f1");
     cx.update(|cx| live::write_pointer(missing, "f1".into(), "sess-1\n".into(), cx));
-    crate::wait_until(cx, |cx| {
-        crate::activity::Activity::global(cx)
-            .read(cx)
-            .message
-            .as_ref()
-            .is_some_and(|m| m.error && m.text.contains("transcript pointer"))
-    });
+    crate::wait_until(cx, |cx| crate::activity::quiet(cx, "transcript pointer"));
 }

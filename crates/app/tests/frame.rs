@@ -326,14 +326,13 @@ fn an_error_lands_in_events_and_its_message_goes_after_10_s(cx: &mut TestAppCont
     assert_eq!(
         cx.find("overview.page").unwrap().bounds(),
         initial_page,
-        "floating status pill does not shift layout"
+        "the status does not shift layout"
     );
-    assert!(status.left() >= center.left() && status.right() <= center.right());
-    assert!(status.top() >= center.top() && status.bottom() <= center.bottom());
+    assert!(status.bottom() <= center.top(), "in the title bar");
     cx.executor().advance_clock(Duration::from_secs(11));
     settle(cx);
-    assert!(cx.find("status.message").is_none(), "gone from the pill");
-    assert!(cx.find("status.bar").is_none(), "pill collapses when empty");
+    assert!(cx.find("status.message").is_none(), "gone after 10 s");
+    assert!(cx.find("status.bar").is_none(), "nothing left to say");
 
     open_tab(cx, "bottom.Events");
     assert_eq!(on(cx, "bottom.Events"), Some(true));
@@ -568,6 +567,15 @@ fn the_overview_keeps_checkout_problems_visible_and_folds_only_verified_clean_on
     let top =
         |cx: &mut VisualTestContext, i| cx.find(("overview.repository", i)).unwrap().bounds().top();
     assert!(top(cx, conflict) < top(cx, dirty));
+    let left = |cx: &mut VisualTestContext, i| {
+        let name = cx.find(("overview.repository", i)).unwrap().bounds();
+        name.left()
+    };
+    assert_eq!(
+        left(cx, dirty),
+        left(cx, local),
+        "names line up with and without a chevron"
+    );
     assert!(
         label(cx, ("overview.branch", detached))
             .unwrap()
@@ -917,10 +925,10 @@ fn title_bar_left_rail_footer_and_status_bar_stay_bounded_at_narrow_130_percent(
     assert!(app.find(("op.cancel", 101usize)).is_some());
     assert!(app.find(("op.cancel", 102usize)).is_none());
 
-    let center_b = app.find("shell.center").unwrap().bounds();
     let bar_b = app.find("status.bar").unwrap().bounds();
-    assert!(bar_b.right() <= center_b.right() + px(1.));
-    assert!(bar_b.left() >= center_b.left() - px(1.));
+    assert!(bar_b.left() >= app.find("workspaces").unwrap().bounds().right());
+    assert!(bar_b.right() <= app.find("title.needs").unwrap().bounds().left());
+    assert!(app.find(("op.cancel", 101usize)).unwrap().visible());
     let rr1 = app.find("title.rightRail").unwrap();
     assert!(rr1.label().is_some_and(|l| l.contains("1 unread")));
     app.activity(|a, cx| {

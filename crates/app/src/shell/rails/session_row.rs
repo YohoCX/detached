@@ -6,7 +6,7 @@ use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
     AnyElement, App, Div, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, transparent_black,
+    prelude::FluentBuilder,
 };
 use kernel::doc::Doc;
 use kernel::repo::Repo;
@@ -24,6 +24,7 @@ struct RowMeta<'a> {
     id: &'a str,
     name: &'a str,
     expanded: bool,
+    folds: bool,
     selected: bool,
     narrow: bool,
     editable: bool,
@@ -38,7 +39,6 @@ pub(super) fn session_row(
     focused_summary: &mut Option<(String, Vec<String>)>,
     cx: &App,
 ) -> AnyElement {
-    let t = theme(cx);
     let (id, name) = set.map_or((MAIN, "Main checkouts"), |set| {
         (set.id.as_str(), set.name.as_str())
     });
@@ -59,16 +59,21 @@ pub(super) fn session_row(
             && !c.past_only
             && matches!(selected_chat, Some(Doc::Chat { repo, n }) if repo == &c.tab.repo && *n == c.tab.n)
     };
-    let selected = selected_session == Some(id) && !(expanded && chats.iter().any(active_chat));
     let earlier = chats.iter().filter(|c| c.past_only && !c.conductor).count();
-    let has_chats = !chats.is_empty();
-    let chat_rows = chats
+    let mut listed: Vec<_> = chats
         .into_iter()
         .filter(|c| !c.past_only || c.conductor)
-        .map(|c| {
-            let active = active_chat(&c);
-            chat_row(id, c, active, cx)
-        });
+        .collect();
+    // A mission is its chat: one row says both.
+    if set.is_some() && matches!(listed.as_slice(), [only] if only.conductor) {
+        listed.clear();
+    }
+    let selected = selected_session == Some(id) && !(expanded && listed.iter().any(active_chat));
+    let has_chats = !listed.is_empty() || earlier > 0;
+    let chat_rows = listed.into_iter().map(|c| {
+        let active = active_chat(&c);
+        chat_row(id, c, active, cx)
+    });
     let members = if expanded {
         expanded_members(set, id, cx)
     } else {
@@ -93,6 +98,7 @@ pub(super) fn session_row(
         id,
         name,
         expanded,
+        folds: has_chats || set.is_none_or(|set| !set.members.is_empty()),
         selected,
         narrow: d.narrow,
         editable: set.is_some(),
@@ -105,13 +111,6 @@ pub(super) fn session_row(
         .flex()
         .flex_col()
         .flex_none()
-        .rounded(radius::ITEM)
-        .border_1()
-        .border_color(if selected {
-            t.selected_ring
-        } else {
-            transparent_black()
-        })
         .child(row)
         .when(expanded && (has_chats || !members.is_empty()), |d| {
             d.child(expanded_children(id, members, chat_rows, earlier, cx))
@@ -204,7 +203,7 @@ fn chat_row(id: &str, c: chat::SessionChat, active: bool, cx: &App) -> AnyElemen
         .py(space::XS)
         .rounded(radius::ITEM)
         .text_size(text::small())
-        .when(active, |d| d.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
+        .when(active, |d| d.bg(t.active_bg))
         .hover(|d| d.bg(t.hover))
         .focus_visible(|d| d.bg(t.hover).shadow(vec![ui::marker(cx)]))
         .child(chat::state_icon(state, cx))
@@ -587,6 +586,7 @@ fn row_layout(
         .aria_label(format!("Expand or collapse {}", row.name))
         .aria_expanded(expanded)
         .child(ui::tree::chevron(expanded))
+        .when(!row.folds, |d| d.invisible())
         .on_hint_click(move |_, window, cx| {
             sessions::set_expanded(&toggle_id, !expanded, cx);
             window.refresh();

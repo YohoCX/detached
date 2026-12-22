@@ -50,7 +50,7 @@ fn diff_notes_batch_across_checkouts_and_resend_only_unresolved_notes(cx: &mut T
             .id;
     });
     app.simulate_resize(size(px(1400.), px(900.)));
-    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    enter_room(app, &session_id);
     app.press("secondary-3");
     let find_row = |app: &mut VisualTestContext, wanted: &str| {
         (0usize..6)
@@ -216,7 +216,7 @@ fn room_screens_open_by_chords_leader_and_count_chips_and_switch_without_back(
     });
     app.simulate_resize(size(px(1400.), px(900.)));
 
-    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    enter_room(app, &session_id);
     assert!(app.find("room.lenses").is_none());
     assert!(app.find("room.rightCol").is_none());
     assert!(
@@ -441,7 +441,7 @@ fn changes_screen_draft_keeps_editor_keys_restores_focus_and_clears_empty_detail
         .id;
     });
     app.simulate_resize(size(px(1400.), px(900.)));
-    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    enter_room(app, &session_id);
     app.press("secondary-3");
     let has_alpha = |cx: &mut VisualTestContext| {
         cx.update(|w, cx| {
@@ -532,7 +532,7 @@ fn changes_lens_follows_worktree_edits_without_a_fetch(cx: &mut TestAppContext) 
     });
     app.simulate_resize(size(px(1400.), px(900.)));
     app.update(|_, cx| kernel::invalidate::watch(cx));
-    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    enter_room(app, &session_id);
     app.press("secondary-3");
     wait_watched(app, |cx| {
         cx.update(|_, cx| kernel::invalidate::watching(cx))
@@ -594,7 +594,7 @@ fn changes_lens_lists_committed_files_and_keeps_a_diff_note_inline(cx: &mut Test
             cx,
         );
     });
-    app.click(SharedString::from(format!("sessions.row.{session}")));
+    enter_room(app, &session);
     app.press("secondary-3");
     let find_row = |app: &mut VisualTestContext, wanted: &str| {
         (0usize..6)
@@ -708,7 +708,7 @@ fn changes_screen_arrows_keep_the_selected_file_in_view(cx: &mut TestAppContext)
         write(&tree, (0..30).map(|i| (format!("f{i:02}.txt"), "line\n")));
     });
     app.simulate_resize(size(px(1400.), px(900.)));
-    app.click(SharedString::from(format!("sessions.row.{session}")));
+    enter_room(app, &session);
     app.press("secondary-3");
     wait_until(app, |app| app.find(("room.changes.row", 0usize)).is_some());
     for _ in 0..29 {
@@ -741,7 +741,7 @@ fn session_room_change_rows_share_the_context_menu(cx: &mut TestAppContext) {
             .id;
     });
     app.simulate_resize(size(px(1400.), px(900.)));
-    app.click(SharedString::from(format!("sessions.row.{session}")));
+    enter_room(app, &session);
     app.press("secondary-3");
     wait_until(app, |app| app.find(("room.changes.row", 0usize)).is_some());
     app.update(|w, cx| w.right_click(("room.changes.row", 0usize), cx));
@@ -789,7 +789,7 @@ fn session_room_ci_uses_shared_repo_picker_and_does_not_steal_pipeline_run(
         session_id = sessions::adopt(&sb.state, &ws, "CI Room", &wts).unwrap().id;
     });
     let app = &mut app;
-    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    enter_room(app, &session_id);
     wait_until(app, |cx| {
         cx.find("room.chip.council").is_some() && cx.find("room.chip.ci").is_some()
     });
@@ -873,7 +873,7 @@ fn session_room_create_mr_targets_row_repo_without_changing_current(cx: &mut Tes
         session_id = sessions::adopt(&sb.state, &ws, "MR Room", &wts).unwrap().id;
     });
     let app = &mut app;
-    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    enter_room(app, &session_id);
     wait_until(app, |cx| cx.find("overview.repositories").is_some());
     let api = wts[0].clone();
     let web = wts[1].clone();
@@ -987,7 +987,7 @@ fn session_room_changes_base_and_processes_lens_follow_repo_picker(cx: &mut Test
             .id;
     });
     app.simulate_resize(size(px(1400.), px(900.)));
-    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    enter_room(app, &session_id);
     app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
     settle(app);
 
@@ -1101,7 +1101,7 @@ fn ci_screen_groups_by_repo_collapses_and_hides_non_main_refs_until_show_all(
             .id;
     });
     let app = &mut app;
-    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    enter_room(app, &session_id);
     wait_until(app, |cx| cx.find("room.chip.ci").is_some());
 
     app.press("secondary-i");
@@ -1317,7 +1317,7 @@ fn room_screens_ci_council_and_processes_use_dense_details(cx: &mut TestAppConte
     });
     let app = &mut app;
     app.simulate_resize(size(px(1200.), px(820.)));
-    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    enter_room(app, &session_id);
     wait_until(app, |cx| cx.find("room.chip.ci").is_some());
 
     // CI screen: no duplicate detailShowAll, inline single-job row omits "success" text, tooltip has full status.
@@ -1428,7 +1428,7 @@ fn changes_screen_uses_one_embedded_diff_bar_with_chord_and_path_tooltips(cx: &m
             .id;
     });
     app.simulate_resize(size(px(1400.), px(900.)));
-    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    enter_room(app, &session_id);
     app.press("secondary-3");
     let stats_id = SharedString::from(format!("overview.lines.{api_path}/src/nested/feature.txt"));
     wait_until(app, |cx| {
@@ -1511,7 +1511,7 @@ fn inline_diff_note_card_is_two_lines_and_footer_stays_one_row_with_tooltips(
         .id;
     });
     app.simulate_resize(size(px(1400.), px(900.)));
-    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    enter_room(app, &session_id);
     app.press("secondary-3");
     let find_row = |app: &mut VisualTestContext, wanted: &str| {
         (0usize..6)

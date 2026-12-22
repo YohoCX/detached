@@ -366,14 +366,8 @@ pub fn new_mission(core: &AppState, workspace: Option<&str>) -> Result<(String, 
         }
     };
     let set = Workset {
-        id: crate::backend::random()[..16].into(),
-        name: NEW_MISSION.into(),
-        members: vec![],
-        branch: None,
-        archived: None,
-        draft: false,
         awaiting_repos: true,
-        created: crate::os::now(),
+        ..Workset::blank(NEW_MISSION.into())
     };
     save_new(core, &ws, &set)?;
     Ok((ws, set))
@@ -392,14 +386,9 @@ pub fn begin(
         return Err(Error::Other("Select at least one repository".into()));
     }
     let mut set = Workset {
-        id: crate::backend::random()[..16].into(),
-        name: name(label)?,
-        members: vec![],
         branch: Some(branch.into()),
-        archived: None,
         draft: true,
-        awaiting_repos: false,
-        created: crate::os::now(),
+        ..Workset::blank(name(label)?)
     };
     for request in requests {
         let member = pending(core, ws, &set, request)?;

@@ -19,9 +19,9 @@ use detached_core::limits::Snapshot;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{
-    App, AppContext, Context, Div, Entity, EntityId, FocusHandle, InteractiveElement, IntoElement,
-    ListAlignment, ListState, ParentElement, Pixels, Render, Styled, Subscription, Task,
-    WeakEntity, Window, canvas, div, px,
+    App, AppContext, Context, Div, Entity, EntityId, FocusHandle, FollowMode, InteractiveElement,
+    IntoElement, ListAlignment, ListState, ParentElement, Pixels, Render, Styled, Subscription,
+    Task, WeakEntity, Window, canvas, div, px,
 };
 use kernel::agents::Agents;
 use kernel::calls::ChatQuery;
@@ -216,13 +216,13 @@ impl ChatView {
             .map(|scope| Interest::shared_view(kernel::session::limits::get(cx, scope), cx));
         let plugins = super::route(session.read(cx).scope(), cx)
             .map(|scope| Interest::shared_view(kernel::plugins::list(cx, scope), cx));
-        let list = ListState::new(0, ListAlignment::Bottom, px(200.));
+        let list = ListState::new(0, ListAlignment::Top, px(200.));
+        list.set_follow_mode(FollowMode::Tail);
         let me = cx.weak_entity();
         list.set_scroll_handler(move |event, _, cx| {
-            let stick = !event.is_scrolled;
             me.update(cx, |this, cx| {
-                if this.stick != stick {
-                    this.stick = stick;
+                if this.stick != event.is_following_tail {
+                    this.stick = event.is_following_tail;
                     cx.notify();
                 }
             })
@@ -415,19 +415,25 @@ impl Render for ChatView {
         )
         .absolute()
         .size_full();
-        let transcript = self.transcript_pane(transcript, inset, cx);
+        let fresh = row_count == 0;
         let composer = self.composer_section(panel_h, inset, window, cx);
+        let body = match fresh {
+            true => self.welcome(composer, inset, cx),
+            false => div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .child(self.transcript_pane(transcript, inset, cx))
+                .child(composer),
+        };
         div()
             .id("chat")
             .test_support()
             .relative()
-            .flex()
-            .flex_col()
             .size_full()
             .bg(t.panel_bg)
             .child(measure_panel)
-            .child(transcript)
-            .child(composer)
+            .child(body)
             .into_any_element()
     }
 }

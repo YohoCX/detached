@@ -27,7 +27,7 @@ use crate::calls::Scope;
 use crate::inbox;
 use crate::waiting;
 use crate::workspace::Workspace;
-use crate::{activity::Activity, wait_for, wait_until};
+use crate::{wait_for, wait_until};
 
 mod claude;
 mod host_actions;
@@ -293,10 +293,7 @@ fn a_failed_capability_cache_save_is_reported_and_the_session_continues(cx: &mut
     std::fs::create_dir(&settings).unwrap();
     let s = open(&f, Kind::Chat, cx);
     wait_until(cx, |cx| {
-        Activity::global(cx).read(cx).log.iter().any(|e| {
-            e.level == crate::activity::Level::Error
-                && e.text.contains("Could not cache claude capabilities")
-        })
+        crate::activity::quiet(cx, "Could not cache claude capabilities")
     });
     assert_eq!(turn(&s, "say still here", cx), "still here");
 }

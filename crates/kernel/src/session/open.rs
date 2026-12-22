@@ -217,6 +217,7 @@ impl Session {
                     "council",
                     "assemble",
                     "work",
+                    "answer",
                     "loop",
                     "resume_loop",
                     "stop_loop",
@@ -239,6 +240,7 @@ impl Session {
                     "council",
                     "assemble",
                     "work",
+                    "answer",
                     "loop",
                     "resume_loop",
                     "stop_loop",
@@ -555,9 +557,8 @@ impl Session {
                 if let Some(saved) = saved {
                     let _ = quota_tx.unbounded_send(Box::new(move |cx| match saved {
                         Ok(()) => crate::invalidate::limits_changed(cx),
-                        Err(error) => crate::activity::say(
+                        Err(error) => crate::activity::background(
                             format!("Could not save {provider} limits: {error}"),
-                            true,
                             cx,
                         ),
                     }));

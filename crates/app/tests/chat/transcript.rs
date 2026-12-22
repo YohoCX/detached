@@ -64,11 +64,59 @@ fn the_answer_copies_from_under_the_turn(cx: &mut TestAppContext) {
     say(cx, "hello");
     wait_for_item(cx, "Done in");
     let end = index_of(cx, "Done in");
-    // The copy button shows on hover.
-    cx.update(|w, cx| w.hover(("chat.item", end), cx));
     cx.click(("chat.copy", end));
     let copied = cx.read_from_clipboard().and_then(|c| c.text());
     assert_eq!(copied.as_deref(), Some("said hello"));
+}
+
+fn copied(cx: &mut VisualTestContext) -> String {
+    cx.read_from_clipboard()
+        .and_then(|c| c.text())
+        .unwrap_or_default()
+}
+
+#[gpui_kit::test]
+fn a_code_block_copies_its_code_and_says_so(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    send_script(cx, "say Run it:\n\n```sh\nmake check\n```");
+    idle(cx);
+    cx.click("md.copy");
+    assert_eq!(copied(cx).trim_end(), "make check");
+    assert_eq!(label(cx, "md.copy").as_deref(), Some("Copied"));
+    cx.executor().advance_clock(Duration::from_secs(2));
+    settle(cx);
+    assert_eq!(label(cx, "md.copy").as_deref(), Some("Copy the code"));
+}
+
+#[gpui_kit::test]
+fn a_table_copies_as_markdown(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    send_script(cx, "say | Repo | Time |\n| --- | --- |\n| api | 9 ms |");
+    idle(cx);
+    cx.click("md.copy");
+    let copied = copied(cx);
+    assert!(
+        copied.starts_with('|') && copied.contains("9 ms"),
+        "{copied}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_command_its_output_and_a_prompt_copy_themselves(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    say(cx, "tools");
+    wait_for_item(cx, "false failed");
+    idle(cx);
+    let run = index_of(cx, "Run echo a ok");
+    cx.click(("chat.item", run));
+    cx.click("Copy the command");
+    assert_eq!(copied(cx), "echo a");
+    cx.click("Copy the output");
+    assert_eq!(copied(cx).trim_end(), "a");
+    let prompt = index_of(cx, "You: tools");
+    cx.update(|w, cx| w.hover(("chat.item", prompt), cx));
+    cx.click(("chat.copyPrompt", prompt));
+    assert_eq!(copied(cx), "tools");
 }
 
 #[gpui_kit::test]
@@ -1338,7 +1386,7 @@ fn turn_end_footer_is_compact_shows_model_on_change_and_keeps_full_tooltip(
     let shown1 = label(cx, ("chat.end.label", end1)).unwrap();
     let tip1 = description(cx, ("chat.end.label", end1)).unwrap();
     assert!(
-        !shown1.contains("sonnet") && !shown1.contains("Done in") && !shown1.contains("tokens"),
+        !shown1.contains("sonnet") && !shown1.contains("Done in"),
         "compact footer drops unchanged model and prose: {shown1:?}"
     );
     assert!(
@@ -1346,7 +1394,7 @@ fn turn_end_footer_is_compact_shows_model_on_change_and_keeps_full_tooltip(
         "tooltip keeps full metadata: {tip1:?}"
     );
     assert!(
-        shown1.contains("110"),
+        shown1.contains("110 tokens"),
         "compact footer keeps token count: {shown1:?}"
     );
     let h1 = cx.find(("chat.item", end1)).unwrap().bounds().size.height;
@@ -1433,10 +1481,10 @@ fn transcript_uses_tighter_gaps_and_narrow_inset_below_conversation_width(cx: &m
     let end1 = cx.find(("chat.item", 2usize)).unwrap().bounds();
     let user2 = cx.find(("chat.item", 3usize)).unwrap().bounds();
     assert!(
-        (text1.top() - user1.bottom() - ui::space::MD).abs() <= px(1.),
-        "distinct item gap uses space::MD: {} vs {}",
+        (text1.top() - user1.bottom() - ui::space::LG).abs() <= px(1.),
+        "an answer stands space::LG below its prompt: {} vs {}",
         text1.top() - user1.bottom(),
-        ui::space::MD
+        ui::space::LG
     );
     assert!(
         (end1.top() - text1.bottom() - ui::space::XS).abs() <= px(1.),

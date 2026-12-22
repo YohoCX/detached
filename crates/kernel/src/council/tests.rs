@@ -661,10 +661,10 @@ fn the_cap_holds_with_a_chat_turn_first(cx: &mut TestAppContext) {
     let f = boot(cx);
     trust(&f);
     let mut p = marks::load(&f.core);
-    p.cap = 1;
+    p.cap = Some(1);
     f.core.set_block(marks::BLOCK, p).unwrap();
     cx.update(crate::settings::refresh);
-    wait_for(cx, LONG, |cx| live::limits(cx).cap == 1);
+    wait_for(cx, LONG, |cx| live::limits(cx).cap == Some(1));
     mode(&f, "review", &["find"], &["f1"]);
     role(&f, "f1", &format!("fake: {}", done()));
     let chat = cx.update(|cx| {
@@ -706,10 +706,10 @@ fn a_council_waiting_for_room_starts_when_another_council_ends(cx: &mut TestAppC
     let f = boot(cx);
     trust(&f);
     let mut p = marks::load(&f.core);
-    p.cap = 1;
+    p.cap = Some(1);
     f.core.set_block(marks::BLOCK, p).unwrap();
     cx.update(crate::settings::refresh);
-    wait_for(cx, LONG, |cx| live::limits(cx).cap == 1);
+    wait_for(cx, LONG, |cx| live::limits(cx).cap == Some(1));
     mode(&f, "first", &["find"], &["f1"]);
     mode(&f, "second", &["find"], &["f2"]);
     role(&f, "f1", &format!("fake: wait go;{}", done()));
@@ -2100,10 +2100,10 @@ fn offline_recovery_refreshes_and_prompts_idle_sibling_without_stalling(cx: &mut
     let f = boot(cx);
     trust(&f);
     let mut cfg = marks::load(&f.core);
-    cfg.cap = 2;
+    cfg.cap = Some(2);
     f.core.set_block(marks::BLOCK, cfg).unwrap();
     cx.update(crate::settings::refresh);
-    wait_for(cx, LONG, |cx| live::limits(cx).cap == 2);
+    wait_for(cx, LONG, |cx| live::limits(cx).cap == Some(2));
     mode(&f, "review", &["find"], &["f1", "f2", "f3"]);
     role(&f, "f1", &format!("fake: wait go1;{}", done()));
     role(

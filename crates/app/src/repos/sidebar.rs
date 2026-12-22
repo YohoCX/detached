@@ -595,7 +595,7 @@ impl Sidebar {
         line(ix, r.depth + r.nested as usize)
             .group(ui::HOVER)
             .map(|d| match selected {
-                true => d.bg(t.active_bg).shadow(vec![ui::marker(cx)]),
+                true => d.bg(t.active_bg),
                 false => d.hover(|s| s.bg(t.hover)),
             })
             .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))

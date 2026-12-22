@@ -29,4 +29,4 @@ recipe that runs and whether it is trusted.
 ## Tests
 
 `crates/app/tests/worktrees.rs`: recipe create and remove, same-named repos in two workspaces, and
-a host recipe whose teardown the status bar cancels. Run `make ui-test t=worktrees`.
+a host recipe whose teardown the title bar cancels. Run `make ui-test t=worktrees`.

@@ -37,6 +37,9 @@ pub struct Workset {
     pub draft: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     awaiting_repos: bool,
+    /// Its name is its first prompt's, until the agent or the owner names it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    prompted: bool,
     created: i64,
 }
 
@@ -162,6 +165,20 @@ fn holds_claim(core: &AppState, manifest: &Path, member: &Member) -> bool {
 }
 
 impl Workset {
+    fn blank(name: String) -> Self {
+        Self {
+            id: crate::backend::random()[..16].into(),
+            name,
+            members: vec![],
+            branch: None,
+            archived: None,
+            draft: false,
+            awaiting_repos: false,
+            prompted: false,
+            created: crate::os::now(),
+        }
+    }
+
     pub fn visible(&self) -> bool {
         self.archived.is_none() && !self.draft
     }
@@ -681,19 +698,6 @@ pub(crate) fn lock(core: &AppState) -> Result<Lock> {
     Ok(Lock { _file })
 }
 
-fn name(value: &str) -> Result<String> {
-    let value = value.trim();
-    if value.is_empty()
-        || value.eq_ignore_ascii_case("Main checkouts")
-        || value.chars().any(char::is_control)
-    {
-        return Err(Error::Other(
-            "Enter a session name other than Main checkouts".into(),
-        ));
-    }
-    Ok(value.into())
-}
-
 pub fn adopt(core: &AppState, workspace: &str, label: &str, paths: &[String]) -> Result<Workset> {
     let name = name(label)?;
     let _lock = lock(core)?;
@@ -727,6 +731,7 @@ pub fn adopt(core: &AppState, workspace: &str, label: &str, paths: &[String]) ->
         archived: None,
         draft: false,
         awaiting_repos: false,
+        prompted: false,
         created: crate::council::record::now(),
     };
     let parent = root(core).join(workspace).join("sessions");
@@ -737,52 +742,12 @@ pub fn adopt(core: &AppState, workspace: &str, label: &str, paths: &[String]) ->
     Ok(set)
 }
 
-pub fn rename(core: &AppState, workspace: &str, id: &str, label: &str) -> Result<()> {
-    retitle(core, workspace, id, label, false).map(drop)
-}
-
-/// The agent's naming: only while the session still has the default name.
-pub fn name_mission(core: &AppState, workspace: &str, id: &str, label: &str) -> Result<String> {
-    retitle(core, workspace, id, label, true)
-}
-
-fn retitle(
-    core: &AppState,
-    workspace: &str,
-    id: &str,
-    label: &str,
-    mission: bool,
-) -> Result<String> {
-    let name = name(label)?;
-    if !segment(id) || id == MAIN {
-        return Err(Error::Other("Choose a named session to rename".into()));
-    }
-    let _lock = lock(core)?;
-    require_workspace(core, workspace)?;
-    let path = root(core)
-        .join(workspace)
-        .join("sessions")
-        .join(id)
-        .join(MANIFEST);
-    let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
-    if value.get("id").and_then(serde_json::Value::as_str) != Some(id) {
-        return Err(Error::Other(format!("Invalid session {id}")));
-    }
-    if mission && value["name"] != NEW_MISSION {
-        return Err(Error::Other(
-            "The owner named this session; keep its name.".into(),
-        ));
-    }
-    value["name"] = name.clone().into();
-    crate::store::atomic(&path, &serde_json::to_vec_pretty(&value)?)?;
-    Ok(name)
-}
-
 pub mod acceptance;
 mod candidates;
 mod delete;
 pub mod finish;
 pub mod mission;
+mod naming;
 mod overlap;
 pub mod plan_loop;
 mod provision;
@@ -790,6 +755,8 @@ pub mod tasks;
 pub use candidates::candidates;
 use candidates::candidates_for;
 pub use delete::{Plan, Row, Tree, delete_checkouts, delete_preview, delete_record, older_than};
+use naming::name;
+pub use naming::{name_by_prompt, name_mission, rename};
 pub use overlap::{Conflict, Overlap, overlaps, suggest_merge_order};
 pub use provision::*;
 

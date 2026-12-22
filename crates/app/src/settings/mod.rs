@@ -4,6 +4,7 @@ mod agents;
 mod api;
 mod cli;
 mod env;
+mod nav;
 mod project;
 mod remote;
 mod sharing;
@@ -28,18 +29,15 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::{
     AnyView, App, AppContext, ClickEvent, Context, DismissEvent, Entity, EntityId, EventEmitter,
-    FocusHandle, Focusable, FontWeight, Global, InteractiveElement, IntoElement, KeyBinding,
-    KeyDownEvent, ParentElement, Pixels, Point, Render, Role, ScrollHandle,
-    StatefulInteractiveElement, Styled, Subscription, Window, WindowId, anchored, deferred, div,
-    point, prelude::FluentBuilder, px,
+    FocusHandle, Focusable, Global, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    Pixels, Point, Render, Role, ScrollHandle, StatefulInteractiveElement, Styled, Subscription,
+    Window, WindowId, anchored, deferred, div, point, prelude::FluentBuilder, px,
 };
-
-gpui_kit::actions!(settings_nav, [NextPage, PrevPage, FocusFilter]);
 
 use crate::actions::Registration;
 use crate::{keymap, window};
 use ui::key_hints::HintClick;
-use ui::{self, Edge, Icon, page, radius, text, theme};
+use ui::{self, Icon, radius, theme};
 
 #[derive(Clone)]
 struct Page {
@@ -130,18 +128,7 @@ fn set_active_pages(pages: HashSet<EntityId>, cx: &mut App) {
 }
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
-    const NAV: &str = "Settings && !Input && !DrawnMenu && !SettingsBody";
-    cx.bind_keys([
-        KeyBinding::new("j", NextPage, Some(NAV)),
-        KeyBinding::new("k", PrevPage, Some(NAV)),
-        KeyBinding::new("down", NextPage, Some(NAV)),
-        KeyBinding::new("up", PrevPage, Some(NAV)),
-        KeyBinding::new("ctrl-n", NextPage, Some(NAV)),
-        KeyBinding::new("ctrl-p", PrevPage, Some(NAV)),
-        KeyBinding::new("ctrl-n", NextPage, Some("SettingsFilter > Input")),
-        KeyBinding::new("ctrl-p", PrevPage, Some("SettingsFilter > Input")),
-        KeyBinding::new("/", FocusFilter, Some(NAV)),
-    ]);
+    nav::bind_keys(cx);
     let opener = cx.new(|_| Opener);
     cx.set_global(GlobalOpener(opener));
     let pinned = cx.new(|_| PinnedRepo {
@@ -154,15 +141,15 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         cx,
         "appearance",
         "Appearance",
-        Group::App,
+        Group::General,
         crate::appearance::page,
     );
-    register_page(cx, "keymap", "Keymap", Group::App, keymap::page);
-    register_page(cx, "updates", "Updates", Group::App, updates::page);
-    register_page(cx, "agents", "Agents", Group::App, agents::page);
-    register_page(cx, "remote", "Remote", Group::App, remote::page);
-    register_page(cx, "cli", "Command line", Group::App, cli::page);
-    register_page(cx, "env", "Env profiles", Group::App, env::page);
+    register_page(cx, "keymap", "Keymap", Group::General, keymap::page);
+    register_page(cx, "updates", "Updates", Group::General, updates::page);
+    register_page(cx, "agents", "Agents", Group::Agents, agents::page);
+    register_page(cx, "remote", "Remote", Group::Tools, remote::page);
+    register_page(cx, "cli", "Command line", Group::Tools, cli::page);
+    register_page(cx, "env", "Env profiles", Group::Tools, env::page);
     register_page(
         cx,
         "workspace",
@@ -226,7 +213,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
                 crate::tour::Step {
                     target: "settings.nav.filter",
                     title: "Projects in Settings",
-                    body: "Each repository appears under Projects in the sidebar. Filter here by page or repository name, or run \"Project Settings…\" from Find Action.",
+                    body: "Each repository appears under Workspace & projects in the sidebar. Search here by page, setting or repository name, or run \"Project Settings…\" from Find Action.",
                     chord: None,
                     prepare: Some(|w, cx| crate::tour::prepare_settings("project", w, cx)),
                 },
@@ -462,8 +449,7 @@ impl Dialog {
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let filter =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Filter pages & projects…"));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings…"));
         let _filter = cx.subscribe(&filter, |this: &mut Self, _, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
                 let visible = this.visible_nav(cx);
@@ -555,45 +541,6 @@ impl Dialog {
         }
     }
 
-    fn visible_nav(&self, cx: &App) -> Vec<NavTarget> {
-        let query = self.filter.read(cx).value();
-        let query = query.trim();
-        let nav_pages: Vec<_> = self
-            .pages
-            .iter()
-            .filter(|(p, _)| p.group != Group::Repo)
-            .collect();
-        let projects = self.projects(cx);
-        if query.is_empty() {
-            return nav_pages
-                .into_iter()
-                .map(|(p, _)| NavTarget::Page(p.id))
-                .chain(projects.into_iter().map(|r| NavTarget::Project(r.path)))
-                .collect();
-        }
-        let matched_pages: HashSet<&'static str> =
-            ui::fuzzy::filter(&nav_pages, query, |(p, _)| p.title)
-                .into_iter()
-                .map(|hit| hit.item.0.id)
-                .collect();
-        let matched_projects: HashSet<String> =
-            ui::fuzzy::filter(&projects, query, |r| r.name.as_str())
-                .into_iter()
-                .map(|hit| hit.item.path.clone())
-                .collect();
-        nav_pages
-            .into_iter()
-            .filter(|(p, _)| matched_pages.contains(p.id))
-            .map(|(p, _)| NavTarget::Page(p.id))
-            .chain(
-                projects
-                    .into_iter()
-                    .filter(|r| matched_projects.contains(&r.path))
-                    .map(|r| NavTarget::Project(r.path)),
-            )
-            .collect()
-    }
-
     fn select_nav(&mut self, target: NavTarget, cx: &mut Context<Self>) {
         match target {
             NavTarget::Page(id) => self.show(id, cx),
@@ -614,7 +561,7 @@ impl Dialog {
         self.project
             .update(cx, |p, cx| p.set_focus_section(focus_section, cx));
         self.scroll.set_offset(point(px(0.), px(0.)));
-        cx.notify();
+        self.fold_selected(false, cx);
     }
 
     fn step_page(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -642,7 +589,7 @@ impl Dialog {
             self.page = id;
             self.scroll
                 .set_offset(self.offsets.get(id).copied().unwrap_or_default());
-            cx.notify();
+            self.fold_selected(false, cx);
         }
     }
 
@@ -712,179 +659,6 @@ impl Dialog {
         }
         cx.notify();
     }
-
-    fn nav(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = theme(cx);
-        let visible = self.visible_nav(cx);
-        let visible_pages: HashSet<&'static str> = visible
-            .iter()
-            .filter_map(|t| match t {
-                NavTarget::Page(id) => Some(*id),
-                NavTarget::Project(_) => None,
-            })
-            .collect();
-        let visible_projects: HashSet<&str> = visible
-            .iter()
-            .filter_map(|t| match t {
-                NavTarget::Project(path) => Some(path.as_str()),
-                NavTarget::Page(_) => None,
-            })
-            .collect();
-        let header = div()
-            .flex()
-            .flex_none()
-            .flex_col()
-            .gap(ui::space::SM)
-            .pt(ui::space::XL)
-            .px(ui::space::MD)
-            .pb(ui::space::SM)
-            .child(
-                div()
-                    .px(ui::space::MD)
-                    .text_size(text::heading())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Settings"),
-            )
-            .child(
-                div()
-                    .relative()
-                    .key_context("SettingsFilter")
-                    .px(ui::space::XS)
-                    .child(ui::input(&self.filter, cx).id("settings.nav.filter"))
-                    .child(ui::anchor("settings.nav.filter")),
-            );
-        let mut nav = div()
-            .id("settings.nav")
-            .overflow_y_scroll()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap(ui::space::XXS)
-            .pb(ui::space::XL)
-            .px(ui::space::MD);
-        let mut group = None;
-        for (p, _) in &self.pages {
-            if p.group == Group::Repo || !visible_pages.contains(p.id) {
-                continue;
-            }
-            if group != Some(p.group) {
-                let title = p.group.title();
-                let id = ("settings.group", p.group as usize);
-                let top = if group.is_some() {
-                    ui::space::LG
-                } else {
-                    ui::space::XS
-                };
-                group = Some(p.group);
-                nav = nav.child(
-                    page::heading(title, cx)
-                        .id(id)
-                        .test_support()
-                        .aria_label(title)
-                        .pt(top)
-                        .pb(ui::space::XS)
-                        .px(ui::space::MD),
-                );
-            }
-            let (id, title, on) = (p.id, p.title, self.page == p.id);
-            nav = nav.child(
-                ui::row(format!("settings.nav.{id}"), on, cx)
-                    .test_support()
-                    .flex_none()
-                    .h(ui::theme::control::height())
-                    .tab_index(0)
-                    .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
-                    .role(Role::Tab)
-                    .aria_label(title)
-                    .aria_selected(on)
-                    .when(on, |r| r.font_weight(FontWeight::SEMIBOLD))
-                    .when(id == "workspace", |r| {
-                        r.relative().child(ui::anchor("settings.nav.workspace"))
-                    })
-                    .on_hint_click(cx.listener(move |this, _, _, cx| this.show(id, cx)))
-                    .child(title),
-            );
-        }
-        let projects = self.projects(cx);
-        let active_project = (self.page == PROJECT_PAGE)
-            .then(|| self.active_project(cx))
-            .flatten();
-        let shown_projects: Vec<_> = projects
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| visible_projects.contains(r.path.as_str()))
-            .collect();
-        if !shown_projects.is_empty() {
-            let top = if group.is_some() {
-                ui::space::LG
-            } else {
-                ui::space::XS
-            };
-            nav = nav.child(
-                page::heading("Projects", cx)
-                    .id(("settings.group", Group::Repo as usize))
-                    .test_support()
-                    .aria_label("Projects")
-                    .pt(top)
-                    .pb(ui::space::XS)
-                    .px(ui::space::MD),
-            );
-            for (i, repo) in shown_projects {
-                let path = repo.path.clone();
-                let on = active_project.as_deref() == Some(repo.path.as_str());
-                nav = nav.child(
-                    ui::row(("settings.nav.project", i), on, cx)
-                        .test_support()
-                        .flex_none()
-                        .h(ui::theme::control::height())
-                        .tab_index(0)
-                        .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
-                        .role(Role::Tab)
-                        .aria_label(repo.name.clone())
-                        .aria_description(repo.path.clone())
-                        .aria_selected(on)
-                        .when(on, |r| r.font_weight(FontWeight::SEMIBOLD))
-                        .on_hint_click(cx.listener(move |this, _, _, cx| {
-                            this.select_project(path.clone(), None, cx);
-                        }))
-                        .when(repo.read_only, |r| {
-                            r.child(
-                                div()
-                                    .flex_none()
-                                    .text_color(t.muted)
-                                    .child(Icon::Book.size(ui::theme::control::SMALL_ICON)),
-                            )
-                        })
-                        .child(div().min_w_0().truncate().child(repo.name.clone())),
-                );
-            }
-        }
-        if visible.is_empty() {
-            nav = nav.child(
-                div()
-                    .px(ui::space::MD)
-                    .py(ui::space::SM)
-                    .text_size(text::small())
-                    .text_color(t.muted)
-                    .child("No matching pages or projects"),
-            );
-        }
-        ui::pane("settings.nav", Edge::Right, 200., 160., 320.)
-            .named("Settings navigation divider")
-            .bg(t.header_bg)
-            .border_r_1()
-            .border_color(t.line)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .size_full()
-                    .min_h_0()
-                    .child(header)
-                    .child(nav),
-            )
-    }
 }
 
 fn dismiss(cx: &Context<Dialog>) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<> {
@@ -922,7 +696,7 @@ impl Render for Dialog {
             .overflow_y_scroll()
             .size_full()
             .p(ui::space::XL)
-            .pr(ui::space::XXL)
+            .pr(ui::theme::settings::CLOSE_INSET + ui::theme::control::height() + ui::space::MD)
             .child(
                 div()
                     .flex()
@@ -933,8 +707,8 @@ impl Render for Dialog {
         let close = ui::titled(ui::icon_button("settings.close", Icon::Close, cx), "Close")
             .test_support()
             .absolute()
-            .top(px(14.))
-            .right(px(14.))
+            .top(ui::theme::settings::CLOSE_INSET)
+            .right(ui::theme::settings::CLOSE_INSET)
             .on_hint_click(dismiss(cx));
         let content = div().relative().flex_1().min_w_0().child(page).child(close);
         let scrim = div()
@@ -960,18 +734,7 @@ impl Render for Dialog {
             .overflow_hidden()
             .rounded(radius::DIALOG)
             .occlude()
-            .on_action(cx.listener(|this, _: &NextPage, _, cx| {
-                this.step_page(1, cx);
-                cx.stop_propagation();
-            }))
-            .on_action(cx.listener(|this, _: &PrevPage, _, cx| {
-                this.step_page(-1, cx);
-                cx.stop_propagation();
-            }))
-            .on_action(cx.listener(|this, _: &FocusFilter, window, cx| {
-                this.filter.update(cx, |f, cx| f.focus(window, cx));
-                cx.stop_propagation();
-            }))
+            .map(|dialog| nav::actions(dialog, cx))
             .capture_action(cx.listener(|this, _: &InputMoveDown, window, cx| {
                 if this.filter_focused(window, cx) {
                     this.step_page(1, cx);

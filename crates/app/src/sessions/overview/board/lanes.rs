@@ -645,9 +645,7 @@ fn render_card(
         .px(space::SM)
         .py(space::XS)
         .cursor_pointer()
-        .when(is_selected, |d| {
-            d.bg(t.selected).shadow(vec![ui::marker(cx)])
-        })
+        .when(is_selected, |d| d.bg(t.selected))
         .when(!is_selected, |d| d.hover(move |s| s.bg(hover_bg)))
         .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
         .on_hint_click(cx.listener(move |this, _, window, cx| {

@@ -909,7 +909,7 @@ fn vanished_worktree_skips_status_and_branch_errors_while_existing_repo_errors_s
             .read(cx)
             .log
             .iter()
-            .filter(|e| e.level == crate::activity::Level::Error)
+            .filter(|e| e.level != crate::activity::Level::Info)
             .map(|e| e.text.clone())
             .collect();
         assert!(errors.is_empty(), "unexpected Activity errors: {errors:?}");
@@ -927,13 +927,7 @@ fn vanished_worktree_skips_status_and_branch_errors_while_existing_repo_errors_s
         crate::invalidate::status_in(cx, &scope, &b)
     });
     cx.foreground_executor().block_test(broken_refresh);
-    wait_until(cx, |cx| {
-        Activity::global(cx)
-            .read(cx)
-            .log
-            .iter()
-            .any(|e| e.level == crate::activity::Level::Error)
-    });
+    wait_until(cx, |cx| crate::activity::quiet(cx, ""));
     cx.read(|cx| {
         assert!(
             Repo::get_in(cx, &scope, &b).is_some_and(|r| matches!(r.status, Some(Err(_)))),

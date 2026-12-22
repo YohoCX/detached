@@ -136,7 +136,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         cx,
         "files",
         "Files",
-        crate::settings::Group::App,
+        crate::settings::Group::General,
         settings::page,
     );
     let changes = AppSpec {

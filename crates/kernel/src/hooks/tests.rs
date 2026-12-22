@@ -583,7 +583,7 @@ fn failed_hook_inbox_delivery_reports_status_error(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn failed_hook_log_write_reports_status_error(cx: &mut TestAppContext) {
+fn a_failed_hook_log_write_leaves_a_quiet_row(cx: &mut TestAppContext) {
     let sb = Sandbox::new();
     setup_fake_hook(&sb);
     let events_file = sb.path("log-fail-events.jsonl");
@@ -617,11 +617,7 @@ run = ["fake-hook", "record", {:?}, ""]
 
     cx.update(|cx| branch_created("", "/tmp/repo", "feat/x", "main", cx));
     wait_until(cx, |cx| {
-        Activity::global(cx)
-            .read(cx)
-            .message
-            .as_ref()
-            .is_some_and(|m| m.error && m.text.contains("Could not write log-fail hook log"))
+        crate::activity::quiet(cx, "Could not write log-fail hook log")
     });
     assert!(events_file.exists());
 }

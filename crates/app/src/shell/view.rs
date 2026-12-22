@@ -6,9 +6,9 @@ use std::collections::HashSet;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, EntityId, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Pixels, Render, Styled, Window, div, prelude::FluentBuilder, px,
-    relative,
+    AnyElement, App, AppContext, Context, Entity, EntityId, FontWeight, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Styled, Window, div,
+    prelude::FluentBuilder, px, relative,
 };
 use kernel::council::{self as kernel_council, fixes, live};
 use kernel::repo::Repo;
@@ -17,7 +17,9 @@ use kernel::waiting::{Entry, Waiting};
 use kernel::workspace::Workspace;
 use kernel::{forge as kernel_forge, session, ui_state};
 
-use super::{Shell, ShellView, Side, data, popups, rails, remote_state, right_rail_allowed};
+use super::{
+    Shell, ShellView, Side, data, mission_beside, popups, rails, remote_state, right_rail_allowed,
+};
 use crate::actions;
 use crate::{chat, dock, keymap, sessions};
 use ui::key_hints;
@@ -330,7 +332,8 @@ impl Shell {
             && !provision
             && !empty
             && open_side(Side::Explorer, !chat_only && wide);
-        let prefers_right = right_rail_allowed(self.view, cx) && open_side(Side::Right, false);
+        let prefers_right = right_rail_allowed(self.view, cx)
+            && open_side(Side::Right, wide && mission_beside(self.view, cx));
 
         // Reserve outer padding, left gap and the center panel's 1px left+right border.
         let left_room = width - minimum - space::MD * 3. - px(2.);
@@ -383,6 +386,11 @@ impl Shell {
             .and_then(|h| remote_state::blocking_view(h, cx));
         self.blocked = blocking.is_some();
         self.sync_caches(list.is_some(), right_open, self.blocked, cx);
+        let mission = right_open && !self.blocked && mission_beside(self.view, cx);
+        self.mission = mission.then(|| match self.mission.take() {
+            Some(panel) => panel,
+            None => cx.new(sessions::MissionPanel::new),
+        });
         let turns = if !chat_only && !review {
             data::live_turns(cx)
         } else {
@@ -569,7 +577,7 @@ impl Render for Shell {
                             .min_h_0()
                             .map(|d| ui::panel(d, cx).overflow_hidden())
                             .child(center_body)
-                            .child(self.status.clone()),
+                            .child(self.path.clone()),
                     )
                     .children(right_zone),
             )

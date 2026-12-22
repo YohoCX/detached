@@ -16,6 +16,11 @@ use ui::{self, DrawnMenu, theme};
 use super::{DocKind, DocTab, hooks};
 use crate::actions::{self, Group, Registration};
 
+mod split;
+
+use split::split;
+pub(super) use split::{open_beside, show_terminal_below, terminal_below};
+
 #[derive(Default)]
 struct Panes {
     focus: HashMap<String, NodeId>,
@@ -372,113 +377,6 @@ fn room(
         cx,
     );
     false
-}
-
-fn split(side: Placement, doc: Option<Doc>, keyboard: bool, w: &mut Window, cx: &mut App) {
-    hooks::enter_session(w, cx);
-    super::with(cx, |a, cx| {
-        let Some(node) = focused(a, cx) else { return };
-        if !room(a, node, side, w, cx) {
-            return;
-        }
-        a.set_zoomed_out(w, cx);
-        let current = groups(a)
-            .into_iter()
-            .find(|g| g.0 == node)
-            .and_then(|(_, tabs, ix)| a.panel(*tabs.get(ix)?))
-            .and_then(|p| p.view().downcast::<DocTab>().ok())
-            .and_then(|tab| {
-                let tab = tab.read(cx);
-                matches!(tab.doc, Doc::File(_) | Doc::Diff(_)).then(|| {
-                    let open = if tab.archived() {
-                        Open::Archived
-                    } else {
-                        Open::Keep
-                    };
-                    (tab.doc.clone(), open)
-                })
-            });
-        let (doc, open) = doc
-            .map(|doc| (doc, Open::live(keyboard)))
-            .or(current)
-            .unwrap_or((Doc::NewTab, Open::Keep));
-        let Some(kind) = super::doc_kind(doc.kind(), cx) else {
-            return;
-        };
-        let tab = DocTab::new(doc, kind, open, cx);
-        let id = tab.panel_id(cx);
-        a.add_panel(tab, DockPlacement::Center, None, w, cx);
-        a.move_panel(
-            id,
-            InsertTarget::Split {
-                node,
-                placement: side,
-                size: None,
-            },
-            w,
-            cx,
-        );
-        if let Some(at) = a
-            .layout(DockPlacement::Center)
-            .and_then(|t| t.find_panel_node(id))
-        {
-            select(a, at, id, keyboard, w, cx);
-        }
-    });
-}
-
-pub(super) fn terminal_below(cwd: String, w: &mut Window, cx: &mut App) {
-    let area = super::area(w, cx);
-    let existing = super::docs(area.read(cx)).into_iter().find(|(_, tab)| {
-        let tab = tab.read(cx);
-        super::tabs::mine(tab, cx)
-            && matches!(&tab.doc, Doc::Terminal { cwd: path, .. } if *path == cwd)
-    });
-    if let Some((id, _)) = existing {
-        return area.update(cx, |a, cx| super::reveal(a, id, w, cx));
-    }
-    if kernel::pty::Ptys::get(cx).broker_available() {
-        hooks::open_local_below(cwd, w, cx);
-    } else {
-        show_terminal_below(Doc::terminal(0, cwd), w, cx);
-    }
-}
-
-pub(super) fn show_terminal_below(doc: Doc, w: &mut Window, cx: &mut App) {
-    split(Placement::Bottom, Some(doc), true, w, cx);
-}
-
-pub(super) fn open_beside(
-    doc: Doc,
-    split_if_alone: Option<Placement>,
-    keep: bool,
-    w: &mut Window,
-    cx: &mut App,
-) {
-    let Some(area) = super::current_area(cx) else {
-        return;
-    };
-    let a = area.read(cx);
-    let source = groups(a)
-        .into_iter()
-        .find(|(_, tabs, active)| {
-            tabs.get(*active)
-                .and_then(|id| a.panel(*id))
-                .is_some_and(|p| p.focus_handle(cx).contains_focused(w, cx))
-        })
-        .map(|g| g.0)
-        .or_else(|| focused(a, cx));
-    let other = adjacent(area.read(cx), source, cx);
-    if other.is_none()
-        && let Some(side) = split_if_alone
-    {
-        return split(side, Some(doc), keep, w, cx);
-    }
-    if let Some(kind) = super::doc_kind(doc.kind(), cx) {
-        area.update(cx, |a, cx| {
-            show_doc(a, doc, kind, Open::live(keep), other, w, cx);
-        });
-    }
 }
 
 fn adjacent(a: &DockArea, source: Option<NodeId>, cx: &App) -> Option<NodeId> {
@@ -1246,10 +1144,11 @@ pub(super) fn menu_items(menu: DrawnMenu, node: NodeId, cx: &App) -> DrawnMenu {
     ]
     .into_iter()
     .fold(menu, |menu, (title, id)| {
-        menu.item(crate::keymap::tip(title, id, cx), move |w, cx| {
+        menu.item(title, move |w, cx| {
             click(node, w, cx);
             actions::dispatch(w, cx, id);
         })
+        .hint_text(crate::keymap::chord_for(id, cx))
     })
 }
 
@@ -1297,7 +1196,9 @@ pub(super) fn choose_for_pane(
 }
 
 fn repo_doc_items(mut menu: DrawnMenu, target: hooks::PaneTarget, cx: &App) -> DrawnMenu {
-    let has_repos = !Workspace::get(cx).session_repos().is_empty();
+    if Workspace::get(cx).session_repos().is_empty() {
+        return menu;
+    }
     let actions: [(_, _, OpenCheckout); 2] = [
         ("Log", "Choose checkout for log", |repo, w, cx| {
             super::open_doc(Doc::Log { repo }, true, w, cx);
@@ -1311,7 +1212,7 @@ fn repo_doc_items(mut menu: DrawnMenu, target: hooks::PaneTarget, cx: &App) -> D
         ),
     ];
     for (label, title, open) in actions {
-        menu = menu.item_if(has_repos, label, move |w, cx| {
+        menu = menu.item(label, move |w, cx| {
             target.choose_checkout(title, false, open, w, cx);
         });
     }
@@ -1319,32 +1220,29 @@ fn repo_doc_items(mut menu: DrawnMenu, target: hooks::PaneTarget, cx: &App) -> D
 }
 
 pub(super) fn new_menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
-    let mut menu = hooks::build_new_tab_menu(DrawnMenu::default(), node, cx)
-        .separator()
-        .item("Find in session", move |w, cx| {
-            click(node, w, cx);
-            actions::dispatch(w, cx, "find.inFiles");
-        })
-        .separator();
-    for (label, name) in [
-        ("Council", "council"),
-        ("Merge requests", "mrs"),
-        ("Pipelines", "pipelines"),
-        ("Compare changes", "changes"),
-        ("Project", "project"),
-        ("Docs", "docs"),
-        ("Repositories", "repos"),
-        ("Events", "events"),
-    ] {
-        menu = menu.item(label, move |w, cx| {
+    let open = move |menu: DrawnMenu, label: &'static str, name: &'static str| {
+        menu.item(label, move |w, cx| {
             click(node, w, cx);
             super::open(name, w, cx);
-        });
-    }
-    menu = menu.item("Create merge request…", move |w, cx| {
-        click(node, w, cx);
-        actions::dispatch(w, cx, "mr.create");
-    });
+        })
+    };
+    let run = move |menu: DrawnMenu, label: &'static str, action: &'static str| {
+        menu.item(label, move |w, cx| {
+            click(node, w, cx);
+            actions::dispatch(w, cx, action);
+        })
+    };
+    let mut menu = hooks::build_new_tab_menu(DrawnMenu::default(), node, cx).section("Review");
+    menu = open(menu, "Council", "council");
+    menu = open(menu, "Compare changes", "changes");
+    menu = open(menu, "Merge requests", "mrs");
+    menu = run(menu, "Create merge request…", "mr.create");
+    menu = open(menu, "Pipelines", "pipelines").section("Browse");
+    menu = run(menu, "Find in session", "find.inFiles");
+    menu = open(menu, "Project", "project");
+    menu = open(menu, "Docs", "docs");
+    menu = open(menu, "Repositories", "repos");
+    menu = open(menu, "Events", "events");
     let trigger = ui::titled(
         ui::icon_button("pane.new", ui::Icon::Plus, cx)
             .h(theme::segment::height())

@@ -319,7 +319,7 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
         ),
         register(cx, "app.settings", "Settings…", View, |w, cx| {
             ui::overlay::close(w, cx);
-            settings::open(cx, "accounts");
+            settings::open(cx, "appearance");
         }),
         register(
             cx,

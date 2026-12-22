@@ -256,7 +256,7 @@ fn overview_shows_the_latest_chat_message_and_opens_the_chat(cx: &mut TestAppCon
         )
         .unwrap();
     });
-    cx.click(SharedString::from(format!("sessions.row.{session}")));
+    enter_room(cx, &session);
     cx.click("sessions.fold");
     let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
     cx.update(|_, cx| chat::new_chat(repo.clone(), cx));
@@ -329,7 +329,7 @@ fn overview_shows_empty_chats_and_all_chats_opens_twice(cx: &mut TestAppContext)
     let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
     cx.update(|_, cx| chat::new_chat(repo, cx));
     cx.click("sessions.fold");
-    cx.click(SharedString::from(format!("sessions.row.{session}")));
+    enter_room(cx, &session);
     cx.click("room.details.toggle");
     let empty = cx.find("overview.chats.empty").unwrap();
     assert!(empty.visible());
@@ -494,7 +494,7 @@ fn history_cancel_returns_to_the_filtered_chat_in_its_own_session(cx: &mut TestA
 fn history_rechecks_an_open_chat_before_confirming_delete(cx: &mut TestAppContext) {
     let mut session = String::new();
     let app = &mut open_app_with(cx, |sb| session = adopted(sb).id);
-    app.click(SharedString::from(format!("sessions.row.{session}")));
+    enter_room(app, &session);
     app.click("sessions.fold");
     let repo = app.workspace(|w, _| w.session_current().unwrap().to_owned());
     app.update(|_, cx| chat::ask(repo.clone(), "history target".into(), cx));
@@ -549,7 +549,7 @@ fn history_rechecks_an_open_chat_before_confirming_delete(cx: &mut TestAppContex
 fn the_owner_and_the_agent_retitle_a_chat(cx: &mut TestAppContext) {
     let mut session = String::new();
     let app = &mut open_app_with(cx, |sb| session = adopted(sb).id);
-    app.click(SharedString::from(format!("sessions.row.{session}")));
+    enter_room(app, &session);
     app.click("sessions.fold");
     let repo = app.workspace(|w, _| w.session_current().unwrap().to_owned());
     app.update(|_, cx| chat::ask(repo.clone(), "first message".into(), cx));
@@ -608,7 +608,7 @@ fn overview_and_chats_limit_long_multibyte_snippets(cx: &mut TestAppContext) {
         )
         .unwrap();
     });
-    cx.click(SharedString::from(format!("sessions.row.{session}")));
+    enter_room(cx, &session);
     cx.click("sessions.fold");
     let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
     let head = format!("{}界", "a".repeat(255));
@@ -639,7 +639,7 @@ fn resumed_chats_skip_replay_and_show_the_queued_prompt(cx: &mut TestAppContext)
         session = adopted(sb).id;
         std::fs::write(sb.path("claude/fake.json"), r#"{"init_wait":"hold"}"#).unwrap();
     });
-    cx.click(SharedString::from(format!("sessions.row.{session}")));
+    enter_room(cx, &session);
     cx.click("sessions.fold");
     let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
     cx.update(|_, cx| {
@@ -699,7 +699,7 @@ fn session_rows_show_open_chats_and_their_highest_priority_state(cx: &mut TestAp
     let cx = &mut open_app_with(cx, |sb| {
         session = adopted(sb).id;
     });
-    cx.click(SharedString::from(format!("sessions.row.{session}")));
+    enter_room(cx, &session);
     cx.click("sessions.fold");
     let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
     let scope = cx.workspace(|w, _| w.scope().id().clone());
