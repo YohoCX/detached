@@ -35,7 +35,7 @@ const FONTS: [&[u8]; 6] = [
 ];
 
 /// Text sizes a person can pick, the usual one in the middle.
-pub const TEXTS: [f32; 3] = [12., 14., 18.];
+pub const TEXTS: [f32; 3] = [11., 13., 17.];
 
 /// A component in one of its states.
 pub struct Cell {
@@ -98,7 +98,7 @@ impl Gallery {
             eprintln!("the gallery's fonts did not load: {e}");
         }
         let gallery = Self {
-            theme: "Stillness",
+            theme: "Graphite",
             dark: matches!(
                 window.appearance(),
                 WindowAppearance::Dark | WindowAppearance::VibrantDark
@@ -198,7 +198,7 @@ impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.screen {
             let bar = self.bar(cx).into_any_element();
-            return screen::mission(bar, window, cx).into_any_element();
+            return screen::mission(Some(bar), window, cx).into_any_element();
         }
         let all: Vec<_> = sections()
             .skip(self.first)
@@ -209,8 +209,8 @@ impl Render for Gallery {
         column()
             .size_full()
             .p(space::SM)
-            .bg(c.ground)
-            .text_color(c.ink)
+            .bg(c.bg)
+            .text_color(c.t1)
             .font_family(font)
             .child(
                 surface(cx)

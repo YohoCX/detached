@@ -6,15 +6,16 @@ use gpui_kit::{
 };
 
 use crate::basis::{panel, small};
-use crate::tokens::{TIP, space};
+use crate::tokens::{TIP, radius, space};
 
 struct Tip(SharedString);
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         panel(cx)
-            .px(space::SM)
+            .px(space::WORDS)
             .py(space::XS)
+            .rounded(radius::PANE)
             .max_w(TIP)
             .child(small(self.0.clone()).wraps())
     }

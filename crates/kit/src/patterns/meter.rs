@@ -50,7 +50,7 @@ impl RenderOnce for Meter {
             .w(width::meter())
             .h(METER)
             .rounded_full()
-            .bg(colors(cx).fill)
+            .bg(colors(cx).off)
             .child(used);
         row().child(bar).child(tiny(self.word).tone(self.tone))
     }

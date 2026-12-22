@@ -8,7 +8,7 @@ use gpui_kit::{
 };
 
 use crate::theme::colors;
-use crate::tokens::{GRIP, RING, space};
+use crate::tokens::{GRIP, HAIR, RING, space};
 
 /// The split whose edge is being dragged.
 #[derive(Clone)]
@@ -33,7 +33,7 @@ pub struct Split {
     on_resize: Resize,
 }
 
-/// `side` on the right is `size` wide, `main` takes the rest; the gap between them is dragged. The
+/// `side` on the right is `size` wide, `main` takes the rest; the line between them is dragged. The
 /// one who shows it keeps the size.
 pub fn split(
     id: impl Into<ElementId>,
@@ -73,22 +73,24 @@ impl RenderOnce for Split {
         let (id, below, least, resize) = (self.id.clone(), self.below, self.least, self.on_resize);
         let line = div()
             .rounded_full()
-            .group_hover("grip", |s| s.bg(c.dim))
+            .group_hover("grip", |s| s.bg(c.t3))
             .map(|d| match below {
                 true => d.w(GRIP).h(RING),
                 false => d.w(RING).h(GRIP),
             });
+        let half = -space::SM / 2. - HAIR;
         let grip = div()
             .id("grip")
             .test_support()
             .group("grip")
+            .absolute()
+            .occlude()
             .flex()
-            .flex_none()
             .items_center()
             .justify_center()
             .map(|d| match below {
-                true => d.w_full().h(space::SM).cursor_row_resize(),
-                false => d.h_full().w(space::SM).cursor_col_resize(),
+                true => (d.w_full().h(space::SM).top(half)).cursor_row_resize(),
+                false => (d.h_full().w(space::SM).left(half)).cursor_col_resize(),
             })
             .on_drag(Edge(id.clone()), |edge, _, _, cx| cx.new(|_| edge.clone()))
             .child(line);
@@ -109,8 +111,8 @@ impl RenderOnce for Split {
                     true => (e.bounds.size.height, e.bounds.bottom() - e.event.position.y),
                     false => (e.bounds.size.width, e.bounds.right() - e.event.position.x),
                 };
-                let most = (whole - least.0 - space::SM).max(least.1);
-                resize((at - space::SM / 2.).clamp(least.1, most), window, cx);
+                let most = (whole - least.0).max(least.1);
+                resize(at.clamp(least.1, most), window, cx);
             })
             .child(
                 part()
@@ -121,14 +123,17 @@ impl RenderOnce for Split {
                     })
                     .child(self.main),
             )
-            .child(grip)
             .child(
                 part()
+                    .relative()
+                    .flex_none()
+                    .border_color(c.line)
                     .map(|d| match below {
-                        true => d.h(self.size).min_h(least.1),
-                        false => d.w(self.size).min_w(least.1),
+                        true => d.h(self.size).min_h(least.1).border_t(HAIR),
+                        false => d.w(self.size).min_w(least.1).border_l(HAIR),
                     })
-                    .child(self.side),
+                    .child(self.side)
+                    .child(grip),
             )
     }
 }
@@ -149,7 +154,7 @@ mod tests {
         let kept = size.clone();
         let mut cx = stage(cx, move |_, _| {
             let to = kept.clone();
-            div().w(px(808.)).h(px(300.)).child(
+            div().w(px(800.)).h(px(300.)).child(
                 split("split", kept.get(), div(), div(), move |s, window, _| {
                     to.set(s);
                     window.refresh();

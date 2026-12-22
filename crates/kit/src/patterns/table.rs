@@ -11,10 +11,9 @@ use gpui_kit::{
 };
 
 use super::lines::Lines;
-use crate::basis::{Icon, On, list, tiny};
-use crate::controls::ring_inside;
+use crate::basis::{Icon, fills, list, ring_inside, tiny};
 use crate::theme::colors;
-use crate::tokens::{HAIR, height, radius, space, width};
+use crate::tokens::{CHEVRON, HAIR, height, radius, space, width};
 
 #[derive(Clone)]
 pub struct Column {
@@ -138,22 +137,22 @@ fn head(
         return place.child(name);
     };
     let (mark, how) = match sorted {
-        Some(Sort::Up) => (Some(Icon::Up), ", the least first"),
-        Some(Sort::Down) => (Some(Icon::Down), ", the most first"),
+        Some(Sort::Up) => (Some(Icon::Up.size(CHEVRON)), ", the least first"),
+        Some(Sort::Down) => (Some(Icon::Down.size(CHEVRON)), ", the most first"),
         None => (None, ""),
     };
     let button = Base::new(("sort", ix))
         .accessibility_label(format!("Sort by {}{how}", column.name))
         .relative()
         .min_w_0()
-        .h(height::tag())
+        .h(height::letter())
         .px(space::XS)
         .mx(-space::XS)
         .gap(space::XS)
-        .rounded(radius::XS)
+        .rounded(radius::LETTER)
         .cursor_pointer()
-        .text_color(c.dim)
-        .hover(|s| s.bg(c.fill))
+        .text_color(c.t2)
+        .hover(|s| s.text_color(c.t1))
         .focus_visible(|s| ring_inside(s, c))
         .on_click(move |_, window, cx| sort(ix, window, cx));
     // On the right the mark goes first, so that names stand over their numbers.
@@ -178,7 +177,7 @@ impl RenderOnce for Table {
         let heads = TableHeader::new("head")
             .flex_none()
             .border_b(HAIR)
-            .border_color(c.line())
+            .border_color(c.line)
             .child(heads);
 
         let width = self.columns.len();
@@ -196,17 +195,14 @@ impl RenderOnce for Table {
                     .w_full()
                     .items_center()
                     .h(height::row())
-                    .rounded(radius::SM)
+                    .rounded(radius::ROW)
                     .aria_selected(self.picked == Some(ix))
-                    .when(self.picked == Some(ix), |r| r.bg(On::Sheet.picked(c)))
+                    .when(self.picked == Some(ix), |r| r.bg(c.sel))
                     .when(lines.read(cx).ringed(window) == Some(ix), |r| {
                         ring_inside(r, c).aria_active_descendant()
                     })
                     .when_some(on_pick.clone(), |r, pick| {
-                        let hover = match self.picked == Some(ix) {
-                            true => On::Sheet.picked(c),
-                            false => On::Sheet.pointed(c),
-                        };
+                        let (_, hover) = fills(self.picked == Some(ix), c);
                         (r.cursor_pointer().hover(move |s| s.bg(hover))).on_click(
                             move |_, window, cx| {
                                 Lines::go(&lines, ix, cx);

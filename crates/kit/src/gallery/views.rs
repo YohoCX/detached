@@ -2,7 +2,7 @@ use gpui_kit::{AnyElement, App, IntoElement, ParentElement, Styled, Window, div}
 
 use super::{Cell, Section};
 use crate::basis::{column, small};
-use crate::code::{Code, EditorState, code};
+use crate::code::{Code, EditorState, card, code, lines};
 use crate::diff::{File, Line, Mode, Side, State, diff};
 use crate::highlight::Language;
 use crate::tokens::{height, sheet, space};
@@ -21,6 +21,12 @@ pub fn retry(invoice: &Invoice, client: &Client) -> Result<Receipt> {
             }
         }
     }
+}
+";
+
+const CARD: &str = "\
+pub fn query(&self, text: &str) -> Vec<Hit> {
+    self.index.read().search(text)
 }
 ";
 
@@ -120,6 +126,19 @@ pub(super) const SECTIONS: &[Section] = &[
                 draw: |w, cx| text("code.empty", "", w, cx, |code| code.editable(true)),
             },
         ],
+    },
+    Section {
+        name: "Code in a text",
+        cells: &[Cell {
+            state: "Changed",
+            draw: |_, _| {
+                let text = lines("card.lines", Language::of_path("a.rs"), CARD);
+                let card = card("card", "retry.rs").counts(3, 9).copy(CARD);
+                (div().w(sheet::USUAL))
+                    .child(card.child(text))
+                    .into_any_element()
+            },
+        }],
     },
     Section {
         name: "Diff",

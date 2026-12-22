@@ -2,9 +2,10 @@ use gpui_kit::{AnyElement, App, Entity, IntoElement, ParentElement, Styled, Wind
 
 use super::{Cell, Section};
 use crate::Tone;
-use crate::basis::{Icon, body, code, column, small, surface, tiny};
+use crate::basis::{Icon, On, body, code, column, small, surface, tiny};
 use crate::controls::{
-    Dot, FieldState, button, dot, icon_button, item, menu, segmented, tag, toggle,
+    Dot, FieldState, State, button, counts, dot, icon_button, item, mark, menu, segmented, tag,
+    toggle,
 };
 use crate::patterns::*;
 use crate::tokens::{TIP, height, sheet as width};
@@ -80,6 +81,46 @@ pub(super) const SECTIONS: &[Section] = &[
                             .leading(dot(Tone::Waits, "Waits for you"))
                             .trailing(tiny("now").dim())
                             .unread(true),
+                    )
+                },
+            },
+            Cell {
+                state: "In the menu",
+                draw: |_, _| {
+                    let mission = |id: &'static str, name| {
+                        list_row(id, name)
+                            .on(On::Ground)
+                            .leading(mark(State::Waiting))
+                            .aside("2m")
+                            .action(icon_button((id, 1_usize), Icon::More, "More"))
+                            .on_click(|_, _, _| {})
+                    };
+                    usual(
+                        column()
+                            .gap_0()
+                            .child(mission("r.menu1", "Speed up search").picked(true))
+                            .child(mission("r.menu2", "Sign in with passkeys")),
+                    )
+                },
+            },
+            Cell {
+                state: "Files",
+                draw: |_, _| {
+                    let file = |id: &'static str, name, added, removed| {
+                        list_row(id, name)
+                            .folder("crates/search/src/")
+                            .trailing(counts(added, removed).columns())
+                            .on_click(|_, _, _| {})
+                    };
+                    usual(
+                        section("r.files", "billing-api")
+                            .icon(Icon::Repo)
+                            .count(3)
+                            .rows([
+                                file("r.f1", "index.rs", 128, 41).picked(true),
+                                file("r.f2", "query_of_everything.rs", 3, 9),
+                                file("r.f3", "watch.rs", 56, 0),
+                            ]),
                     )
                 },
             },
@@ -179,7 +220,17 @@ pub(super) const SECTIONS: &[Section] = &[
             Cell {
                 state: "That stay",
                 draw: |_, _| {
-                    wide(tabs("tb.stay", [tab("tb.a", "Changes"), tab("tb.b", "Files")]).picked(1))
+                    wide(
+                        tabs(
+                            "tb.stay",
+                            [
+                                tab("tb.a", "Mission"),
+                                tab("tb.b", "Changes").count(5),
+                                tab("tb.c", "Files"),
+                            ],
+                        )
+                        .picked(0),
+                    )
                 },
             },
         ],
@@ -216,6 +267,23 @@ pub(super) const SECTIONS: &[Section] = &[
                     };
                     low(table("tbl.many", "Commits", columns, 1_000, row).on_pick(|_, _, _| {}))
                 },
+            },
+        ],
+    },
+    Section {
+        name: "Work",
+        cells: &[
+            Cell {
+                state: "Done",
+                draw: |_, _| usual(work("wk.done", "Worked for 2m 14s", "12 files, 3 commands")),
+            },
+            Cell {
+                state: "Open",
+                draw: |_, _| usual(work("wk.open", "Worked for 14s", "2 files").open(true)),
+            },
+            Cell {
+                state: "Goes on",
+                draw: |_, _| usual(work("wk.runs", "Works", "cargo test --all").runs(true)),
             },
         ],
     },

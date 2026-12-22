@@ -5,12 +5,13 @@ use std::rc::Rc;
 use gpui_kit::base::{Dialog, TestSupportExt};
 use gpui_kit::{
     AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Pixels, RenderOnce, SharedString, Styled, Window, black, div,
+    Pixels, RenderOnce, SharedString, Styled, Window, div,
 };
 
 use crate::basis::Icon;
 use crate::basis::{heading, hold, panel, row, scroll};
 use crate::controls::{Button, icon_button};
+use crate::theme::{colors, theme, within};
 use crate::tokens::{sheet as width, space};
 
 type Close = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -86,7 +87,7 @@ impl RenderOnce for Sheet {
         let close = self.face.close.clone();
         Dialog::new(cx)
             .focus_handle(focus)
-            .backdrop(div().size_full().bg(black().opacity(0.4)))
+            .backdrop(div().size_full().bg(colors(cx).veil()))
             .on_ok(|_, _, _| false)
             .request_close(move |_, window, cx| close(window, cx))
             .popup(
@@ -98,7 +99,7 @@ impl RenderOnce for Sheet {
                     .max_w_full()
                     .max_h_full()
                     .p(space::XL)
-                    .child(self.face),
+                    .child(within(theme(cx).colors.panel(), self.face)),
             )
     }
 }

@@ -4,7 +4,8 @@ use std::cell::Cell;
 
 use gpui_kit::{Pixels, px};
 
-const BODY: f32 = 14.;
+/// Ordinary words.
+const BODY: f32 = 13.;
 
 thread_local! {
     static TEXT: Cell<f32> = const { Cell::new(BODY) };
@@ -19,65 +20,84 @@ fn grown(at: f32) -> Pixels {
     px((at * TEXT.get() / BODY).round())
 }
 
+/// The same to half a pixel, for letters.
+fn halved(at: f32) -> Pixels {
+    grown(at * 2.) / 2.
+}
+
 pub mod space {
     use gpui_kit::{Pixels, px};
 
     pub const XS: Pixels = px(4.);
     pub const SM: Pixels = px(8.);
-    /// Between an icon and its words.
+    /// Between an icon and its words in a button.
     pub const ICON: Pixels = px(6.);
+    /// The same in a row.
+    pub const ROW: Pixels = px(9.);
+    /// Beside the words of a tab.
+    pub const TAB: Pixels = px(11.);
     /// Beside the words of a button.
-    pub const WORDS: Pixels = px(10.);
+    pub const WORDS: Pixels = px(12.);
     pub const MD: Pixels = px(12.);
+    /// Over the text of the message box.
+    pub const INPUT: Pixels = px(13.);
+    /// Over and under what is in a card.
+    pub const CARD: Pixels = px(14.);
     pub const LG: Pixels = px(16.);
     pub const XL: Pixels = px(24.);
 }
 
+/// Buttons, tabs and tags have round ends instead.
 pub mod radius {
     use gpui_kit::{Pixels, px};
 
+    /// Where the halves of a split button meet.
+    pub const JOINT: Pixels = px(3.);
     /// What is no bigger than a letter: a check box, a key.
-    pub const XS: Pixels = px(4.);
-    pub const SM: Pixels = px(7.);
-    pub const MD: Pixels = px(10.);
-    pub const LG: Pixels = px(12.);
-    /// The frame around a message being written: the radius of its well and the space beside it.
-    pub const XL: Pixels = px(16.);
+    pub const LETTER: Pixels = px(5.);
+    pub const ROW: Pixels = px(8.);
+    /// The chat and the panel where they meet the window's edge.
+    pub const PANE: Pixels = px(12.);
+    /// A card, code, a message of mine; the window itself where the app draws it.
+    pub const CARD: Pixels = px(14.);
+    /// A menu, a popover, a sheet.
+    pub const POPOVER: Pixels = px(16.);
+    /// The box a message is written in.
+    pub const INPUT: Pixels = px(22.);
 }
 
 pub mod text {
     use gpui_kit::Pixels;
 
-    use super::grown;
+    use super::{grown, halved};
 
     pub fn title() -> Pixels {
-        grown(24.)
+        grown(20.)
     }
 
-    pub fn heading() -> Pixels {
-        grown(15.)
-    }
-
+    /// A name over a page's part, a question, a chat.
     pub fn body() -> Pixels {
         grown(14.)
     }
 
+    /// Ordinary words: rows, buttons, fields.
     pub fn small() -> Pixels {
         grown(13.)
     }
 
+    /// Small words: times, counts, names of groups.
     pub fn tiny() -> Pixels {
         grown(12.)
     }
 
-    /// A message being written.
-    pub fn message() -> Pixels {
-        grown(15.)
+    /// Code to read or edit, a command, a diff.
+    pub fn code() -> Pixels {
+        halved(12.5)
     }
 
-    /// Code to read or edit, and a diff.
-    pub fn code() -> Pixels {
-        grown(13.)
+    /// How many lines were added and removed.
+    pub fn count() -> Pixels {
+        halved(11.5)
     }
 }
 
@@ -87,12 +107,12 @@ pub mod prose {
 
     use super::grown;
 
-    pub const LEADING: f32 = 1.6;
+    pub const LEADING: f32 = 23. / 14.;
     /// The mark beside a quotation.
     pub const QUOTE: Pixels = px(3.);
 
     pub fn body() -> Pixels {
-        grown(15.)
+        grown(14.)
     }
 
     /// The column of a whole file.
@@ -101,11 +121,11 @@ pub mod prose {
     }
 
     pub fn h1() -> Pixels {
-        grown(26.)
+        grown(24.)
     }
 
     pub fn h2() -> Pixels {
-        grown(20.)
+        grown(19.)
     }
 
     /// The headings of an answer.
@@ -119,39 +139,67 @@ pub mod height {
 
     use super::grown;
 
-    /// A line of code.
-    pub fn line() -> Pixels {
+    /// A line of ordinary words.
+    pub fn words() -> Pixels {
         grown(20.)
     }
 
-    /// A tag, a key, the cross of a tab.
-    pub fn tag() -> Pixels {
+    /// A line of a chat.
+    pub fn prose() -> Pixels {
+        grown(23.)
+    }
+
+    /// A line of code.
+    pub fn line() -> Pixels {
+        grown(21.)
+    }
+
+    /// A key, the cross of a tab.
+    pub fn letter() -> Pixels {
         grown(18.)
     }
 
-    /// A button, a field, a select: they stand side by side.
+    pub fn tag() -> Pixels {
+        grown(22.)
+    }
+
+    /// A button, a field, a select, a tab: they stand side by side.
     pub fn control() -> Pixels {
         grown(28.)
     }
 
-    /// The button that sends it, bigger than what is around it.
     pub fn send() -> Pixels {
         grown(32.)
     }
 
-    /// A line of a message, with room for a mark in it.
+    /// A line of the message box, with room for a tag in it.
     pub fn message() -> Pixels {
-        grown(26.)
+        grown(24.)
     }
 
-    /// A row of a list, a menu, a tree or a table.
+    /// A file, a check, a process.
     pub fn row() -> Pixels {
-        grown(26.)
+        grown(28.)
     }
 
-    /// The strip at the top of a window.
-    pub fn bar() -> Pixels {
+    /// A row of the menu on the left, of a popover, of the palette.
+    pub fn menu_row() -> Pixels {
+        grown(30.)
+    }
+
+    /// Over a block of code.
+    pub fn code_head() -> Pixels {
         grown(36.)
+    }
+
+    /// The top of the menu, beside the window's buttons.
+    pub fn bar() -> Pixels {
+        grown(44.)
+    }
+
+    /// The top of a chat and the strip of the panel.
+    pub fn head() -> Pixels {
+        grown(48.)
     }
 
     /// The most a menu takes; the rest scrolls.
@@ -167,7 +215,7 @@ pub mod width {
 
     /// The most a tag or a tab takes before its words are cut.
     pub fn tag() -> Pixels {
-        grown(160.)
+        grown(180.)
     }
 
     pub fn menu() -> Pixels {
@@ -178,14 +226,24 @@ pub mod width {
         grown(320.)
     }
 
-    /// The column of a chat.
+    /// The text of a chat.
     pub fn chat() -> Pixels {
-        grown(736.)
+        grown(664.)
+    }
+
+    /// The box a message is written in.
+    pub fn input() -> Pixels {
+        grown(688.)
+    }
+
+    /// The most a message of mine takes.
+    pub fn bubble() -> Pixels {
+        grown(470.)
     }
 
     /// A page's text is not read wider.
     pub fn page() -> Pixels {
-        grown(760.)
+        grown(740.)
     }
 
     /// The bar that finds words in code.
@@ -197,14 +255,25 @@ pub mod width {
         grown(120.)
     }
 
+    /// The lines removed, so that a column of them is even.
+    pub fn count() -> Pixels {
+        grown(34.)
+    }
+
     /// Room for `n` letters or digits of a table.
     pub fn letters(n: usize) -> Pixels {
         grown(8. * n as f32)
     }
 }
 
-pub const ICON: Pixels = px(14.);
+pub const ICON: Pixels = px(15.);
+/// An icon in a button, and in what is as small.
+pub const ICON_SMALL: Pixels = px(14.);
+pub const ICON_SEND: Pixels = px(17.);
+pub const CHEVRON: Pixels = px(12.);
 pub const SPINNER: Pixels = px(10.);
+/// The mark of a mission.
+pub const MARK: Pixels = px(16.);
 /// A signal, an unsaved file.
 pub const DOT: Pixels = px(7.);
 /// A check box and the mark in it.
@@ -214,15 +283,15 @@ pub const CHECK: Pixels = px(10.);
 pub const SWITCH: (Pixels, Pixels) = (px(32.), px(19.));
 pub const KNOB: Pixels = px(15.);
 /// A menu's edge around its rows.
-pub const MENU: Pixels = px(4.);
+pub const MENU: Pixels = px(6.);
 /// How thick a meter is.
 pub const METER: Pixels = px(3.);
 /// How wide a caret is.
 pub const CARET: Pixels = px(2.);
-/// The ring around what has the keyboard.
+/// The ring around what has the keyboard, and how far away it is.
 pub const RING: Pixels = px(2.);
-/// An edge or a separator: one dot of any screen, as a stroke never gets thinner.
-pub const HAIR: Pixels = px(0.5);
+/// An edge or a separator.
+pub const HAIR: Pixels = px(1.);
 
 pub mod window {
     use gpui_kit::Pixels;
@@ -231,7 +300,21 @@ pub mod window {
 
     /// The menu on the left.
     pub fn rail() -> Pixels {
-        grown(256.)
+        grown(250.)
+    }
+
+    /// The panel on the right, at first.
+    pub fn panel() -> Pixels {
+        grown(348.)
+    }
+
+    /// What is left to the page and to the panel while the line between them is dragged.
+    pub fn page_least() -> Pixels {
+        grown(360.)
+    }
+
+    pub fn panel_least() -> Pixels {
+        grown(280.)
     }
 
     /// Under this the menu goes over the page.

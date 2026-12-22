@@ -30,8 +30,12 @@ pub(super) fn block(node: &Node) -> Option<MarkdownNode> {
 /// Off the UI thread.
 pub(super) fn draw(source: &str, c: Colors) -> Diagram {
     let hex = |c: Hsla| format!("#{:06x}", u32::from(Rgba::from(c)) >> 8);
-    let (ink, node, group) = (hex(c.ink), hex(c.fill), hex(c.raised));
-    let edge = hex(c.sheet.blend(c.ink.opacity(0.4)));
+    let (ink, node, group) = (
+        hex(c.t1),
+        hex(c.pane.blend(c.sel)),
+        hex(c.pane.blend(c.card)),
+    );
+    let edge = hex(c.pane.blend(c.t1.opacity(0.4)));
     let base = match c.dark() {
         true => Theme::dark(),
         false => Theme::mermaid_default(),
@@ -43,8 +47,8 @@ pub(super) fn draw(source: &str, c: Colors) -> Diagram {
         primary_text_color: ink.clone(),
         primary_border_color: edge.clone(),
         text_color: ink,
-        line_color: hex(c.dim),
-        edge_label_background: hex(c.sheet),
+        line_color: hex(c.t2),
+        edge_label_background: hex(c.pane),
         cluster_background: group.clone(),
         cluster_border: edge.clone(),
         sequence_actor_fill: node.clone(),
@@ -101,8 +105,8 @@ pub(super) fn diagram(
                 .id("md.diagram.source")
                 .test_support()
                 .p(space::MD)
-                .rounded(radius::SM)
-                .bg(c.raised)
+                .rounded(radius::CARD)
+                .bg(c.code)
                 .child(code(source).wraps()),
         )
         .children(fault.map(|e| code(e).tone(Tone::Bad).wraps()))

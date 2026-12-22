@@ -9,10 +9,10 @@ use gpui_kit::{
 
 use super::{Item, Menu, Row};
 use crate::Tone;
-use crate::basis::{Icon, On, Scroll, divider, panel, scroll, small, tiny};
+use crate::basis::{Icon, Scroll, divider, panel, scroll, small, tiny};
 use crate::controls::{keys::chord, tip};
 use crate::theme::colors;
-use crate::tokens::{ICON, MENU, height, radius, space, width};
+use crate::tokens::{CHEVRON, ICON, MENU, height, radius, space, width};
 
 /// More items than this are found by typing.
 const LONG: usize = 12;
@@ -128,7 +128,7 @@ impl Item {
 
 /// With room for a check and for an icon when other items have one.
 fn line(item: &Item, checks: bool, icons: bool, lit: bool, cx: &App) -> Base {
-    let c = colors(cx);
+    let c = colors(cx).panel();
     let tone = if item.danger { Tone::Bad } else { Tone::Ink };
     let keys = (item.keys.as_ref()).map(|k| SharedString::from(chord(k, cx)));
     let slot = |icon: Option<Icon>| div().flex_none().size(ICON).children(icon);
@@ -152,22 +152,20 @@ fn line(item: &Item, checks: bool, icons: bool, lit: bool, cx: &App) -> Base {
         .relative()
         .w_full()
         .justify_start()
-        .h(height::row())
+        .h(height::menu_row())
         .px(space::SM)
-        .gap(space::ICON)
-        .rounded(radius::SM)
+        .gap(space::ROW)
+        .rounded(radius::ROW)
         .text_color(tone.color(cx))
         .when_some(item.checked, |b, on| b.aria_toggled(on.into()))
         .when_some(keys.clone(), |b, k| b.aria_keyshortcuts(k))
-        .when(item.disabled, |b| b.opacity(0.5))
+        .when(item.disabled, |b| b.opacity(0.45))
         .when(!item.disabled, |b| b.cursor_pointer())
-        .when(lit, |b| {
-            b.bg(On::Raised.pointed(c)).aria_active_descendant()
-        })
+        .when(lit, |b| b.bg(c.sel).aria_active_descendant())
         .children(checks.then(|| slot(checked)))
         .children(icons.then(|| slot(item.icon)))
         .child(words)
         .children(keys.map(|k| div().flex_none().child(tiny(k).dim())))
-        .children(item.inside.is_some().then_some(Icon::Chevron))
+        .children(item.inside.is_some().then(|| Icon::Chevron.size(CHEVRON)))
         .when_some(item.tip.clone(), |b, t| b.tooltip(tip(t)))
 }

@@ -28,7 +28,7 @@ use super::{
 use crate::find::{Find, findable, mark};
 use crate::highlight::{self, Styles};
 use crate::theme::{Colors, colors, theme};
-use crate::tokens::{RING, height, space, text};
+use crate::tokens::{height, space, text};
 
 type Draw = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 type Marker = Rc<dyn Fn(Line, &mut Window, &mut App) -> Option<AnyElement>>;
@@ -162,8 +162,8 @@ impl Diff {
             .key_context(keys::CONTEXT)
             .role(Role::Document)
             .aria_label(name)
-            .bg(c.well())
-            .text_color(c.ink)
+            .bg(c.code)
+            .text_color(c.t1)
             .font_family(theme(cx).mono.clone())
             .text_size(text::code())
             .line_height(height::line())
@@ -256,8 +256,8 @@ impl Frame {
                 let lines = if count == 1 { "line" } else { "lines" };
                 return base
                     .px(space::SM)
-                    .bg(self.colors.fill.opacity(0.45))
-                    .text_color(self.colors.dim)
+                    .bg(self.colors.sel.opacity(0.45))
+                    .text_color(self.colors.t2)
                     .child(format!("{count} {lines} not in the patch"))
                     .into_any_element();
             }
@@ -277,9 +277,9 @@ impl Frame {
     }
 
     fn half(&self, row: usize, pair: Pair, side: Side, window: &mut Window, cx: &mut App) -> Div {
-        let edge = |this: Div| this.border_r_1().border_color(self.colors.line());
+        let edge = |this: Div| this.border_r_1().border_color(self.colors.line);
         let Some(ix) = pair.on(side) else {
-            let absent = div().w_1_2().flex_none().bg(self.colors.raised);
+            let absent = div().w_1_2().flex_none().bg(self.colors.hov);
             return absent.when(side == Side::Old, edge);
         };
         let cell = Cell {
@@ -320,7 +320,7 @@ impl Frame {
         let ending = self.file.ending(cell.side, cell.ix, other);
         let ending = ending.map(|text| {
             let left = self.before_text(cell.numbers.len());
-            div().pl(left).text_color(self.colors.dim).child(text)
+            div().pl(left).text_color(self.colors.t2).child(text)
         });
         let lines: Vec<_> = self.lines(&cell).collect();
         let notes = self
@@ -332,7 +332,7 @@ impl Frame {
             // As wide as the view and in it, however far the lines are scrolled.
             let note = div()
                 .border_y_1()
-                .border_color(self.colors.line())
+                .border_color(self.colors.line)
                 .map(|this| match self.wraps() {
                     true => this.w_full(),
                     false => this
@@ -363,9 +363,17 @@ impl Frame {
         } = &self.diff;
         let c = self.colors;
         let (background, sign, kind) = match (cell.changed, cell.side) {
-            (false, _) => (None, "", "Line"),
-            (true, Side::Old) => (Some((c.removed, c.bad)), "−", "Removed line"),
-            (true, Side::New) => (Some((c.added, c.good)), "+", "Added line"),
+            (false, _) => (None, div(), "Line"),
+            (true, Side::Old) => (
+                Some(c.removed()),
+                div().text_color(c.bad).child("−"),
+                "Removed line",
+            ),
+            (true, Side::New) => (
+                Some(c.added()),
+                div().text_color(c.good).child("+"),
+                "Added line",
+            ),
         };
         let selected = self.selected.as_ref().is_some_and(|(side, rows)| {
             rows.contains(&cell.row) && (self.mode == Mode::Unified || *side == cell.side)
@@ -412,16 +420,7 @@ impl Frame {
             .flex()
             .items_start()
             .pr(space::SM)
-            .when_some(background, |this, (color, edge)| {
-                let edge = div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left_0()
-                    .w(RING)
-                    .bg(edge);
-                this.relative().bg(color).child(edge)
-            })
+            .when_some(background, |this, color| this.bg(color))
             .when(selected, |this| this.bg(c.selection()))
             .when_some(on_hover.clone(), |this, tell| {
                 this.on_hover(move |on, window, cx| {
@@ -436,7 +435,7 @@ impl Frame {
                     .map(|(side, ix)| self.number(*side, *ix)),
             )
             .children(marker)
-            .child(div().flex_none().w(text::code() + space::SM).child(sign))
+            .child(sign.flex_none().w(text::code() + space::SM))
             .child(text)
     }
 
@@ -457,8 +456,8 @@ impl Frame {
             .test_support()
             .px(space::SM)
             .text_right()
-            .text_color(c.dim)
-            .hover(move |this| this.text_color(c.ink))
+            .text_color(c.t3)
+            .hover(move |this| this.text_color(c.t1))
             .role(Role::Button)
             .aria_label(format!("Select {name} line {}", line.number))
             .child(line.number.to_string())
@@ -512,7 +511,7 @@ impl Frame {
             .filter(|(_, place)| !cell.changed || place.side == cell.side)
             .map(move |(ix, place)| {
                 let mark = HighlightStyle {
-                    background_color: Some(mark(self.colors.waits, ix == at)),
+                    background_color: Some(mark(self.colors.wait, ix == at)),
                     ..Default::default()
                 };
                 (place.start..place.end, mark)

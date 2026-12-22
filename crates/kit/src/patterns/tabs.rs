@@ -9,16 +9,17 @@ use gpui_kit::{
     Styled, Window, div, prelude::FluentBuilder,
 };
 
-use crate::basis::{Icon, edgeless, lifted, row, small, walks};
-use crate::controls::{ring_inside, tip, wider};
+use crate::basis::{Icon, ring_inside, row, small, tiny, walks};
+use crate::controls::{tip, wider};
 use crate::theme::{Colors, colors};
-use crate::tokens::{DOT, height, radius, space, text, width};
+use crate::tokens::{CHEVRON, DOT, height, space, text, width};
 
 type OnTab = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
 pub struct Tab {
     id: ElementId,
     title: SharedString,
+    count: Option<usize>,
     dirty: bool,
 }
 
@@ -26,11 +27,17 @@ pub fn tab(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Tab {
     Tab {
         id: id.into(),
         title: title.into(),
+        count: None,
         dirty: false,
     }
 }
 
 impl Tab {
+    pub fn count(mut self, count: usize) -> Self {
+        self.count = Some(count);
+        self
+    }
+
     /// It has changes that are not saved.
     pub fn dirty(mut self, dirty: bool) -> Self {
         self.dirty = dirty;
@@ -115,7 +122,7 @@ impl RenderOnce for Tabs {
                     .aria_size_of_set(n)
                     .focusable(ix == picked)
                     .when(ix == picked, |b| b.track_focus(&focus))
-                    .when(close.is_none(), |b| b.pr(space::WORDS))
+                    .when(close.is_none(), |b| b.pr(space::TAB))
                     .children(close)
                     .on_click(move |_, window, cx| pick(ix, window, cx))
             })
@@ -159,18 +166,18 @@ fn face(tab: Tab, picked: bool, window: &Window, cx: &App) -> Base {
         .group("tab")
         .flex_none()
         .h(height::control())
-        .pl(space::WORDS)
+        .pl(space::TAB)
         .pr(space::XS)
-        .gap(space::XS)
-        .rounded(radius::SM)
+        .gap(space::ICON)
+        .rounded_full()
         .cursor_pointer()
-        .text_color(if picked { c.ink } else { c.dim })
-        .map(edgeless)
-        .when(picked, |b| lifted(b, c.face(), 1., c))
-        .when(!picked, |b| b.hover(|s| s.bg(c.raised).text_color(c.ink)))
+        .text_color(if picked { c.t1 } else { c.t2 })
+        .when(picked, |b| b.bg(c.sel))
+        .when(!picked, |b| b.hover(|s| s.bg(c.hov).text_color(c.t1)))
         .focus_visible(|s| ring_inside(s, c))
         .when(cut, |b| b.tooltip(tip(tab.title.clone())))
-        .child(div().max_w(most).child(small(tab.title)))
+        .child(div().max_w(most).child(small(tab.title).strong()))
+        .children(tab.count.map(|n| tiny(n.to_string()).faint()))
 }
 
 /// Closes the tab. Until the pointer comes, the mark of what is not saved is in its place.
@@ -184,18 +191,18 @@ fn cross(ix: usize, tab: &Tab, picked: bool, close: OnTab, c: Colors) -> impl In
             .items_center()
             .justify_center())
         .group_hover("tab", |s| s.opacity(0.))
-        .child(div().size(DOT).rounded_full().bg(c.dim))
+        .child(div().size(DOT).rounded_full().bg(c.t2))
     });
     let cross = Base::new(("close", ix))
         .accessibility_label(format!("Close {}", tab.title))
         .focusable(false)
-        .size(height::tag())
-        .rounded(radius::XS)
-        .text_color(c.dim)
+        .size(height::letter())
+        .rounded_full()
+        .text_color(c.t2)
         .opacity(shown)
         .group_hover("tab", |s| s.opacity(1.))
-        .hover(|s| s.bg(c.line()).text_color(c.ink))
-        .child(Icon::Close)
+        .hover(|s| s.bg(c.at).text_color(c.t1))
+        .child(Icon::Close.size(CHEVRON))
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
             close(ix, window, cx);

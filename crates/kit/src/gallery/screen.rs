@@ -4,66 +4,36 @@ use gpui_kit::{AnyElement, App, AppContext, IntoElement, ParentElement, Styled, 
 
 use super::composer::write;
 use crate::Tone;
-use crate::basis::{
-    Icon, On, body, code, column, divider, heading, lifted, row, scroll, small, sunk, surface, tiny,
-};
-use crate::controls::{button, dot, icon_button, tag};
-use crate::diff::{File, Mode, State, diff};
-use crate::frame::{Rail, frame, rail, split};
+use crate::basis::{Icon, On, body, column, divider, row, scroll, small, tiny};
+use crate::code::{card, lines};
+use crate::controls::{State, button, counts, dot, icon_button, item, mark, menu, split_button};
+use crate::frame::{Rail, frame, rail};
 use crate::highlight::Language;
 use crate::markdown::{Markdown, Options};
-use crate::patterns::{ListRow, ask, list_row, meter, section, tab, tabs};
+use crate::patterns::{ListRow, Section, ask, list_row, section, tab, tabs, work};
 use crate::theme::colors;
-use crate::tokens::{height, radius, space, width};
+use crate::tokens::{ICON_SMALL, height, radius, space, width, window as frame_width};
 
 const FOUND: &str = "\
-Every keystroke rebuilt the whole index. I now keep **one index per repo** and rebuild it only when \
-files change.
+The index was built again on every key. Now each repository has **its own index**, which changes only \
+with the files. In a project of 40,000 files an answer takes 46 ms and not 812.
 
-```rust
+- The search field no longer keeps its own list of files.
+- Deleted files leave the results at once.
+";
+
+const CODE: &str = "\
 pub fn query(&self, text: &str) -> Vec<Hit> {
     self.index.read().search(text)
 }
-```
 ";
 
-const LEFT: &str = "\
-The tests pass in both repos. One thing is left: a benchmark, so the merge request can show the \
-difference.";
-
-const REPLY: &str = "Yes, and ask [tests|Tests worker] to run it on [home|home server] too";
-
-const PATCH: &str = "\
-@@ -41,6 +41,5 @@
- impl Search {
--    pub fn query(&self, text: &str) -> Vec<Hit> {
--        let index = Index::build(&self.files);
--        index.search(text)
-+    pub fn query(&self, text: &str) -> Vec<Hit> {
-+        self.index.read().search(text)
-     }
- }
-@@ -88,2 +87,6 @@
- impl Watch {
-+    /// Only the files that changed are read again.
-+    pub fn changed(&self, paths: &[PathBuf]) {
-+        self.index.write().update(paths);
-+    }
-     pub fn stop(self) {}
-";
-
-fn job(
-    id: &'static str,
-    tone: Tone,
-    name: &'static str,
-    now: &'static str,
-    ago: &'static str,
-) -> ListRow {
+fn job(id: &'static str, state: State, name: &'static str, ago: &'static str) -> ListRow {
     list_row(id, name)
         .on(On::Ground)
-        .under(now)
-        .leading(dot(tone, now))
+        .leading(mark(state))
         .aside(ago)
+        .unread(matches!(state, State::Waiting | State::Ready))
         .on_click(|_, _, _| {})
 }
 
@@ -74,89 +44,62 @@ fn place(id: &'static str, icon: Icon, name: &'static str) -> ListRow {
         .on_click(|_, _, _| {})
 }
 
-fn menu() -> Rail {
+fn menu_rail(cx: &App) -> Rail {
+    let c = colors(cx);
+    let logo = row()
+        .flex_none()
+        .justify_center()
+        .size(space::LG + space::XS)
+        .rounded(space::ICON)
+        .bg(c.pri)
+        .text_color(c.onpri)
+        .child(tiny("D").strong());
     let top = row()
-        .px(space::SM)
-        .child(div().flex_1().child(heading("Detached")))
+        .h(height::code_head())
+        .mb(space::ICON)
+        .pl(space::SM)
+        .gap(space::XS)
+        .child(logo)
+        .child(button("s.space", "Detached").quiet().opens())
+        .child(div().flex_1())
         .child(icon_button("s.find", Icon::Search, "Search"))
-        .child(button("s.new", "New").icon(Icon::Plus));
+        .child(icon_button("s.new", Icon::Edit, "New mission").plain());
     let places = column()
         .gap_0()
-        .child(place("s.today", Icon::Today, "Today").trailing(tag("3").tone(Tone::Waits)))
-        .child(place("s.repos", Icon::Branch, "Repositories"))
+        .child(place("s.today", Icon::Today, "Today").aside("3"))
+        .child(place("s.repos", Icon::Repo, "Repositories"))
         .child(place("s.history", Icon::History, "History"));
-    let foot = column()
-        .gap(space::SM)
-        .px(space::SM)
-        .child(meter("s.week", "74% of a week", 0.74))
+    let foot = row()
+        .gap(space::XS)
         .child(
-            row()
-                .child(Icon::Machine)
-                .child(div().flex_1().child(small("MacBook, Default")))
-                .child(icon_button("s.settings", Icon::Gear, "Settings")),
-        );
+            div()
+                .flex_1()
+                .child(place("s.mac", Icon::Machine, "MacBook")),
+        )
+        .child(icon_button("s.ground", Icon::Picture, "Background"))
+        .child(icon_button("s.settings", Icon::Gear, "Settings"));
     rail()
+        .corner(icon_button("s.menu", Icon::PanelLeft, "Hide the menu"))
         .top(top)
         .top(places)
-        .child(
-            section("s.needs", "Needs you").rows([
-                job(
-                    "s.a",
-                    Tone::Waits,
-                    "Speed up search",
-                    "Asks to run a benchmark",
-                    "2m",
-                )
-                .picked(true),
-                job(
-                    "s.b",
-                    Tone::Waits,
-                    "Sign in with passkeys",
-                    "Asks about old passwords",
-                    "9m",
-                )
-                .unread(true),
-            ]),
-        )
-        .child(section("s.ready", "Ready to ship").rows([job(
-            "s.c",
-            Tone::Good,
+        .child(section("s.needs", "Needs you").rows([
+            job("s.a", State::Waiting, "Speed up search", "2m").picked(true),
+            job("s.b", State::Waiting, "Sign in with passkeys", "9m"),
+        ]))
+        .child(section("s.works", "Working").rows([
+            job("s.c", State::Running, "Import from CSV", "21m"),
+            job("s.d", State::Running, "Dark mode for emails", "6m"),
+            job("s.e", State::Running, "Rate limits for the API", "3m"),
+        ]))
+        .child(section("s.ready", "Ready").rows([job(
+            "s.f",
+            State::Ready,
             "Fix invoice rounding",
-            "Checks passed",
             "14m",
         )]))
-        .child(section("s.works", "Working").rows([
-            job(
-                "s.d",
-                Tone::Bad,
-                "Import from CSV",
-                "A check failed, fixing it",
-                "21m",
-            ),
-            job(
-                "s.e",
-                Tone::Runs,
-                "Dark mode for emails",
-                "Testing in 6 mail clients",
-                "6m",
-            ),
-            job(
-                "s.f",
-                Tone::Runs,
-                "Update dependencies",
-                "On the home server",
-                "3m",
-            ),
-        ]))
         .child(section("s.quiet", "Quiet").rows([
-            job(
-                "s.g",
-                Tone::Dim,
-                "Quiet push notifications",
-                "Merged yesterday",
-                "1d",
-            ),
-            job("s.h", Tone::Dim, "Shorter server logs", "Paused", "3d"),
+            job("s.g", State::Quiet, "Shorter server logs", "3d"),
+            job("s.h", State::Quiet, "Upgrade to Postgres 18", "5d"),
         ]))
         .foot(foot)
 }
@@ -168,145 +111,216 @@ fn answer(id: &'static str, text: &'static str, window: &mut Window, cx: &mut Ap
     view.read(cx).clone().into_any_element()
 }
 
-fn did(words: &'static str) -> impl IntoElement {
-    row()
-        .gap(space::XS)
-        .child(small(words).dim())
-        .child(small("\u{203a}").faint())
+/// A message of mine.
+fn said(words: &'static str, cx: &App) -> impl IntoElement + use<> {
+    let bubble = div()
+        .max_w(width::bubble())
+        .px(space::CARD)
+        .py(space::ROW)
+        .rounded(radius::CARD)
+        .bg(colors(cx).bub)
+        .child(body(words).wraps());
+    row().justify_end().child(bubble)
 }
 
 fn chat(window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
-    let c = colors(cx);
     let head = row()
-        .h(height::bar() + space::SM)
-        .px(space::LG)
-        .child(heading("Speed up search"))
-        .child(tag("web-client"))
-        .child(tag("billing-api"))
-        .child(div().flex_1())
+        .flex_none()
+        .h(height::head())
+        .pl(space::LG + space::XS)
+        .pr(space::MD)
+        .child(div().flex_none().child(small("Speed up search").strong()))
+        .child(
+            div()
+                .flex_1()
+                .child(small("billing-api, web-client").faint()),
+        )
         .child(icon_button("s.more", Icon::More, "More"))
-        .child(icon_button("s.panel", Icon::PanelRight, "Hide the panel").picked(true));
-    let asked = row().justify_end().child(
-        lifted(div(), c.raised, 2., c)
-            .max_w(width::chat() * 0.6)
-            .px(space::LG - space::XS)
-            .py(space::WORDS)
-            .rounded(radius::LG)
-            .child(
-                body("Search is slow on big workspaces. Find out why and fix it in both repos.")
-                    .wraps(),
-            ),
-    );
-    let waits = ask("s.ask", "Run the benchmark?")
-        .why("It takes about a minute and changes nothing.")
+        .child(button("s.terminal", "Terminal").icon(Icon::Terminal))
+        .child(icon_button("s.panel", Icon::PanelRight, "Hide the panel").plain());
+    let waits = ask("s.ask", "Run the benchmark on home server?")
+        .why("About a minute, changes nothing.")
         .exactly("cargo bench --bench index")
         .answer(button("s.yes", "Allow once").main())
-        .answer(button("s.no", "Not now"))
-        .answer(button("s.always", "Always allow").quiet());
+        .answer(button("s.always", "Always allow"))
+        .answer(button("s.no", "Not now").quiet());
+    let changed = card("s.code", "query.rs").counts(3, 9).copy(CODE);
     let talk = column()
-        .p(space::LG)
+        .w(width::chat())
+        .max_w_full()
+        .pt(space::CARD)
+        .pb(space::LG)
         .gap(space::LG)
-        .child(asked)
-        .child(did("Read 12 files and ran 2 commands in 1 min 40 s"))
+        .child(said(
+            "Search is slow in big projects. Find out why and repair it in both repositories.",
+            cx,
+        ))
+        .child(work("s.work", "Worked for 2m 14s", "12 files, 3 commands"))
         .child(answer("s.found", FOUND, window, cx))
-        .child(did("Changed 4 files in 2 repos"))
-        .child(answer("s.left", LEFT, window, cx))
+        .child(changed.child(lines("s.lines", Language::of_path("query.rs"), CODE)))
+        .child(said("Check it on the home server too.", cx))
         .child(waits);
-    let message = write("s.message", REPLY, window, cx, |m| m);
-    surface(cx)
-        .size_full()
-        .gap_0()
-        .child(head)
-        .child(divider(cx))
-        .child(div().flex_1().min_h_0().child(scroll("s.talk", talk)))
-        .child(div().px(space::LG).pb(space::LG).child(message))
-}
-
-fn file(id: &'static str, path: &'static str, added: usize, removed: usize) -> ListRow {
-    let count = row()
-        .gap(space::SM)
-        .child(code(format!("+{added}")).tone(Tone::Good))
-        .child(code(format!("\u{2212}{removed}")).tone(Tone::Bad));
-    list_row(id, path)
-        .leading(Icon::File)
-        .trailing(count)
-        .on_click(|_, _, _| {})
-}
-
-fn changes(window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
-    let c = colors(cx);
-    let state = window.use_keyed_state("s.diff", cx, |_, cx| {
-        let rust = Language::of_path("index.rs");
-        let mut state = State::new(Mode::Unified, cx);
-        state.set_file(File::parse(PATCH, rust).expect("the patch is whole"), cx);
-        state
-    });
-    let views = ["Changes", "Checks", "Terminal", "Team", "Processes"];
-    let head = row()
-        .h(height::bar() + space::SM)
-        .px(space::SM)
-        .child(tabs("s.tools", views.map(|v| tab(v, v))).picked(0));
-    let files = column()
-        .gap(space::SM)
-        .px(space::SM)
-        .child(section("s.web", "web-client").rows([
-            file("s.f1", "src/search/index.rs", 18, 9).picked(true),
-            file("s.f2", "src/search/watch.rs", 24, 0),
-            file("s.f3", "tests/search.rs", 31, 0),
-        ]))
-        .child(section("s.api", "billing-api").rows([file("s.f4", "src/query.rs", 7, 12)]));
-    let open = sunk(column(), c)
-        .flex_1()
-        .min_h_0()
-        .gap_0()
-        .mx(space::MD)
-        .rounded(radius::MD)
-        .overflow_hidden()
-        .child(
-            row()
-                .h(height::bar())
-                .pl(space::MD)
-                .pr(space::XS)
-                .child(div().flex_1().child(code("src/search/index.rs")))
-                .child(button("s.edit", "Edit").quiet())
-                .child(button("s.viewed", "Mark viewed").quiet()),
-        )
-        .child(divider(cx))
-        .child(div().flex_1().min_h_0().child(diff("index.rs", &state)));
-    let foot = row()
-        .p(space::MD)
-        .child(
-            column()
-                .flex_1()
-                .gap_0()
-                .child(small("4 files changed").strong())
-                .child(tiny("+80 \u{2212}21 in 2 repositories").dim()),
-        )
-        .child(button("s.open", "Open 2 merge requests").icon(Icon::Branch));
-    surface(cx)
-        .size_full()
-        .gap(space::SM)
-        .child(head)
-        .child(files)
-        .child(open)
-        .child(foot)
-}
-
-pub(super) fn mission(bar: AnyElement, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let (chat, tools) = (chat(window, cx), changes(window, cx));
-    let page = split("s.split", width::chat() * 0.75, chat, tools, |_, _, _| {});
-    let c = colors(cx);
+    let message = write(
+        "s.message",
+        "And ask [tests|Tests worker] to compare it with the last version",
+        window,
+        cx,
+        |m| m,
+    );
+    let middle = |child: AnyElement| row().justify_center().px(space::MD).child(child);
     column()
         .size_full()
         .gap_0()
-        .bg(c.ground)
-        .text_color(c.ink)
-        .font_family(crate::theme(cx).font.clone())
-        .child(bar)
+        .child(head)
         .child(
             div()
                 .flex_1()
                 .min_h_0()
-                .child(frame(page).rail(menu(), |_, _| {})),
+                .child(scroll("s.talk", middle(talk.into_any_element()))),
         )
+        .child(middle(message).flex_none().pb(space::LG))
+}
+
+fn file(
+    id: &'static str,
+    folder: &'static str,
+    name: &'static str,
+    added: usize,
+    removed: usize,
+) -> ListRow {
+    list_row(id, name)
+        .leading(div().size(ICON_SMALL))
+        .folder(folder)
+        .trailing(counts(added, removed).columns())
+        .on_click(|_, _, _| {})
+}
+
+fn check(id: &'static str, name: &'static str, took: &'static str, cx: &App) -> ListRow {
+    let good = div().text_color(Tone::Good.color(cx));
+    list_row(id, name)
+        .leading(good.child(Icon::Check.size(ICON_SMALL)))
+        .aside(took)
+}
+
+fn next_step(cx: &App) -> impl IntoElement + use<> {
+    let c = colors(cx);
+    let merge = split_button(
+        button("s.merge", "Merge").main().icon(Icon::Merge),
+        "How to merge",
+        |_| menu().item(item("squash", "Squash and merge")),
+    );
+    row()
+        .flex_none()
+        .h(height::head() - space::XS / 2.)
+        .pl(space::MD)
+        .pr(space::ROW)
+        .mb(space::XS)
+        .rounded(radius::CARD)
+        .bg(c.code)
+        .child(
+            div()
+                .flex_none()
+                .text_color(c.good)
+                .child(Icon::Mr.into_element()),
+        )
+        .child(div().flex_none().child(small("!482").strong()))
+        .child(div().flex_1().child(small("Checks passed").dim()))
+        .child(merge)
+}
+
+fn repo(id: &'static str, name: &'static str, files: Vec<ListRow>) -> Section {
+    section(id, name)
+        .icon(Icon::Repo)
+        .count(files.len())
+        .rows(files)
+}
+
+fn tools(cx: &App) -> impl IntoElement + use<> {
+    let views = [
+        tab("s.t1", "Mission"),
+        tab("s.t2", "Changes").count(5),
+        tab("s.t3", "Files"),
+    ];
+    let head = row()
+        .flex_none()
+        .h(height::head())
+        .child(div().flex_1().child(tabs("s.tools", views).picked(0)))
+        .child(icon_button("s.share", Icon::Share, "Share"));
+    let core = "crates/search/src/";
+    let changed = column()
+        .gap_0()
+        .child(repo(
+            "s.api",
+            "billing-api",
+            vec![
+                file("s.f1", core, "index.rs", 128, 41),
+                file("s.f2", core, "query.rs", 3, 9),
+                file("s.f3", core, "watch.rs", 56, 0),
+            ],
+        ))
+        .child(repo(
+            "s.web",
+            "web-client",
+            vec![
+                file("s.f4", "src/search/", "SearchBox.tsx", 22, 64),
+                file("s.f5", "src/search/", "useSearch.ts", 18, 7),
+            ],
+        ));
+    let service = |id: &'static str, icon: Icon, name: &'static str, port: &'static str| {
+        list_row(id, name)
+            .leading(icon.size(ICON_SMALL))
+            .aside(port)
+    };
+    column()
+        .size_full()
+        .gap_0()
+        .px(space::WORDS - space::XS / 2.)
+        .child(head)
+        .child(next_step(cx))
+        .child(scroll(
+            "s.facts",
+            column()
+                .gap(space::LG)
+                .pb(space::MD)
+                .child(changed)
+                .child(section("s.checks", "Checks").rows([
+                    check("s.k1", "Tests", "2m 10s", cx),
+                    check("s.k2", "Lint", "18s", cx),
+                    check("s.k3", "Build", "1m 04s", cx),
+                ]))
+                .child(
+                    section("s.team", "Team").rows([
+                        list_row("s.w1", "Tests worker")
+                            .leading(dot(Tone::Good, "Works"))
+                            .aside("home server"),
+                        list_row("s.w2", "Docs worker")
+                            .leading(dot(Tone::Dim, "Done"))
+                            .aside("done"),
+                    ]),
+                )
+                .child(section("s.services", "Services").rows([
+                    service("s.p1", Icon::Database, "Postgres", "port 5432"),
+                    service("s.p2", Icon::Server, "web-client dev", "port 3000"),
+                ])),
+        ))
+}
+
+pub(super) fn mission(
+    bar: Option<AnyElement>,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
+    let page = frame(chat(window, cx))
+        .rail(menu_rail(cx), |_, _| {})
+        .panel(tools(cx), frame_width::panel(), |_, _, _| {});
+    let c = colors(cx);
+    let bar = bar.map(|bar| column().gap_0().child(bar).child(divider(cx)));
+    column()
+        .size_full()
+        .gap_0()
+        .bg(c.bg)
+        .text_color(c.t1)
+        .font_family(crate::theme(cx).font.clone())
+        .children(bar)
+        .child(div().flex_1().min_h_0().child(page))
 }

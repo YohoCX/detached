@@ -29,18 +29,18 @@ pub(crate) struct Colors {
 impl Colors {
     pub fn of(c: crate::theme::Colors) -> Self {
         Self {
-            keyword: c.keyword,
+            keyword: c.kw,
             string: c.string,
             constant: c.number,
-            type_: c.runs,
-            function: c.ink,
+            type_: c.ty,
+            function: c.func,
             number: c.number,
-            comment: c.dim,
-            variable: c.ink,
-            punctuation: c.dim,
-            title: c.ink,
+            comment: c.t2,
+            variable: c.t1,
+            punctuation: c.t2,
+            title: c.t1,
             literal: c.string,
-            link: c.runs,
+            link: c.run_word,
         }
     }
 }

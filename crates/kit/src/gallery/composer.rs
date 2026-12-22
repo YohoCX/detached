@@ -5,7 +5,7 @@ use super::{Cell, Section};
 use crate::Tone;
 use crate::basis::{Icon, column, row, small};
 use crate::controls::{AreaState, button, dot, icon_button};
-use crate::patterns::{Composer, agent, composer, list_row};
+use crate::patterns::{Composer, agent, composer, list_row, pick};
 use crate::tokens::{ICON, space, width};
 
 /// An agent shows what it does now, the rest what it is.
@@ -54,10 +54,11 @@ pub(super) fn write(
         state
     });
     let field = composer(id, &state, sign)
-        .lead(icon_button((id, 1usize), Icon::Attach, "Attach files"))
-        .lead(agent((id, 2usize), "Opus 5.6", "High, on its own"));
+        .lead(icon_button((id, 1usize), Icon::Plus, "Add files"))
+        .lead(agent((id, 2usize), "Opus 5.6", "High"))
+        .lead(pick((id, 3usize), "On its own"));
     column()
-        .w(width::chat())
+        .w(width::input())
         .max_w_full()
         .child(dress(field))
         .into_any_element()

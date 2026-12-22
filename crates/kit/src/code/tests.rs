@@ -94,7 +94,7 @@ impl Stand {
 
     fn has_caret(&mut self) -> bool {
         self.cx.update(|window, cx| {
-            let color = colors(cx).ink;
+            let color = colors(cx).t1;
             let quads = window.painted_quads();
             let solid = quads.iter().filter_map(|quad| quad.background.as_solid());
             solid
@@ -133,7 +133,7 @@ fn a_long_file_is_drawn_before_it_is_parsed(cx: &mut TestAppContext) {
     let height = stand
         .state
         .read_with(&stand.cx, |state, _| state.line_height());
-    assert_eq!(height, Some(px(20.)));
+    assert_eq!(height, Some(px(21.)));
     stand.cx.run_until_parked();
     stand.draw();
     assert!(stand.folds.get() > 1);

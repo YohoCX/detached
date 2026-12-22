@@ -1,33 +1,42 @@
 //! The same theme for the kit's components, which stand beside the old ones while screens move.
 
 use gpui_kit::App;
-use kit::theme::Colors;
+use kit::theme::{Colors, colors_of};
 
 use super::{Theme, mono, sans, text};
 
 fn colors(t: &Theme) -> Colors {
+    let dark = t.ground.l < 0.5;
+    let graphite = colors_of("Graphite", dark).expect("the first theme is always there");
     Colors {
-        ground: t.ground,
-        sheet: t.panel,
-        raised: t.card,
-        fill: t.card.blend(t.selected),
-        picked: t.ground.blend(t.selected),
-        ink: t.fg,
-        dim: t.muted,
-        faint: t.muted,
-        main: t.primary,
-        on_main: t.primary_fg,
-        accent: t.primary,
-        on_accent: t.primary_fg,
-        waits: t.wait,
-        runs: t.modified,
+        bg: t.ground,
+        pane: t.panel,
+        card: t.card,
+        code: t.card,
+        bub: t.card.blend(t.selected),
+        input: t.card,
+        popover: t.card,
+        t1: t.fg,
+        t2: t.muted,
+        t3: t.muted,
+        sel: t.selected,
+        pri: t.primary,
+        pri2: t.primary,
+        onpri: t.primary_fg,
         good: t.success,
         bad: t.error,
-        added: t.panel.blend(t.added_bg),
-        removed: t.panel.blend(t.deleted_bg),
-        keyword: t.syntax.keyword,
+        wait: t.wait,
+        run: t.modified,
+        wait_word: t.wait,
+        run_word: t.modified,
+        kw: t.syntax.keyword,
+        ty: t.syntax.type_,
+        func: t.syntax.function,
         string: t.syntax.string,
         number: t.syntax.number,
+        tog: t.primary,
+        knob: t.primary_fg,
+        ..graphite
     }
 }
 

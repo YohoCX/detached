@@ -3,28 +3,28 @@
 use gpui_kit::base::TestTextExt;
 use gpui_kit::{
     App, FontWeight, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window,
-    div, prelude::FluentBuilder, relative,
+    div, prelude::FluentBuilder,
 };
 
 use crate::theme::{Tone, theme};
-use crate::tokens;
+use crate::tokens::{height, text as size};
 
 #[derive(IntoElement)]
 pub struct Text {
     text: SharedString,
     size: Pixels,
     weight: FontWeight,
-    leading: f32,
+    leading: Pixels,
     tone: Option<Tone>,
     mono: bool,
     wraps: bool,
 }
 
-fn text(text: impl Into<SharedString>, size: Pixels, weight: FontWeight, leading: f32) -> Text {
+fn text(text: impl Into<SharedString>, size: Pixels, leading: Pixels) -> Text {
     Text {
         text: text.into(),
         size,
-        weight,
+        weight: FontWeight::NORMAL,
         leading,
         tone: None,
         mono: false,
@@ -32,31 +32,44 @@ fn text(text: impl Into<SharedString>, size: Pixels, weight: FontWeight, leading
     }
 }
 
+/// The name of a page.
 pub fn title(s: impl Into<SharedString>) -> Text {
-    text(s, tokens::text::title(), FontWeight::MEDIUM, 1.2)
+    text(s, size::title(), size::title() * 1.3).strong()
 }
 
+/// A name over a page's part, a question, a chat.
 pub fn heading(s: impl Into<SharedString>) -> Text {
-    text(s, tokens::text::heading(), FontWeight::MEDIUM, 1.4)
+    body(s).strong()
 }
 
+/// What is said in a chat.
 pub fn body(s: impl Into<SharedString>) -> Text {
-    text(s, tokens::text::body(), FontWeight::NORMAL, 1.45)
+    text(s, size::body(), height::prose())
 }
 
+/// Ordinary words: rows, buttons, notes.
 pub fn small(s: impl Into<SharedString>) -> Text {
-    text(s, tokens::text::small(), FontWeight::NORMAL, 1.45)
+    text(s, size::small(), height::words())
 }
 
+/// Small words: times, counts, names of groups.
 pub fn tiny(s: impl Into<SharedString>) -> Text {
-    text(s, tokens::text::tiny(), FontWeight::NORMAL, 1.45)
+    text(s, size::tiny(), height::words())
 }
 
 /// A path, a command, a branch: read letter by letter.
 pub fn code(s: impl Into<SharedString>) -> Text {
     Text {
         mono: true,
-        ..small(s)
+        ..text(s, size::code(), height::words())
+    }
+}
+
+/// Lines added or removed.
+pub(crate) fn count(s: impl Into<SharedString>) -> Text {
+    Text {
+        mono: true,
+        ..text(s, size::count(), height::words())
     }
 }
 
@@ -90,9 +103,9 @@ impl RenderOnce for Text {
         div()
             .min_w_0()
             .text_size(self.size)
-            .line_height(relative(self.leading))
+            .line_height(self.leading)
             .font_weight(self.weight)
-            .when_some(self.tone, |d, t| d.text_color(t.color(cx)))
+            .when_some(self.tone, |d, t| d.text_color(t.word(cx)))
             .when(self.mono, |d| d.font_family(theme(cx).mono.clone()))
             .when(!self.wraps, |d| d.truncate())
             .child(self.text.clone().test_text(self.text))

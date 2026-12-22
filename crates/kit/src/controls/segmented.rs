@@ -8,10 +8,10 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 
-use super::{ring, tip};
-use crate::basis::{edgeless, lifted, small, sunk, walks};
+use super::tip;
+use crate::basis::{ring, small, walks};
 use crate::theme::colors;
-use crate::tokens::{RING, height, radius, space};
+use crate::tokens::{RING, height, space};
 
 type Pick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
@@ -72,11 +72,12 @@ impl RenderOnce for Segmented {
         // The picked option holds the keyboard, so the focus moves along with the pick.
         let focus = window.use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle());
         let focus = focus.read(cx).clone();
+        let corner = height::control() / 2.;
         let (n, off) = (self.options.len(), self.disabled);
         let on_pick = self.on_pick.filter(|_| !off);
         let options = self.options.into_iter().enumerate().map(|(ix, option)| {
             let picked = ix == self.picked;
-            let focus = focus.clone();
+            let held = focus.clone();
             Radio::new(("option", ix))
                 .accessibility_label(option.clone())
                 .checked(picked)
@@ -86,36 +87,30 @@ impl RenderOnce for Segmented {
                 .flex()
                 .items_center()
                 .h_full()
-                .px(space::SM)
-                .rounded(radius::SM - RING)
-                .text_color(if picked { c.ink } else { c.dim })
-                .map(edgeless)
-                .when(picked, |o| {
-                    lifted(o, c.face(), 1., c)
-                        .tab_stop(true)
-                        .track_focus(&focus)
-                })
+                .px(space::WORDS)
+                .rounded_full()
+                .text_color(if picked { c.t1 } else { c.t2 })
+                .when(picked, |o| o.bg(c.sel).tab_stop(true).track_focus(&held))
                 .when(!picked && !off, |o| {
-                    o.cursor_pointer().hover(|s| s.text_color(c.ink))
+                    o.cursor_pointer().hover(|s| s.bg(c.hov).text_color(c.t1))
                 })
-                .focus_visible(|s| ring(s, c))
-                .child(small(option))
+                .children(picked.then(|| ring(&held, corner, window, cx)).flatten())
+                .child(small(option).strong())
                 .when_some(on_pick.clone(), |o, f| {
                     o.on_change(move |_, _, window, cx| {
-                        focus.focus(window, cx);
+                        held.focus(window, cx);
                         f(ix, window, cx);
                     })
                 })
         });
-        let group = sunk(RadioGroup::new(self.id), c)
-            .bg(c.ground)
+        let options: Vec<_> = options.collect();
+        let group = RadioGroup::new(self.id)
             .axis(Axis::Horizontal)
             .aria_label(self.label)
             .flex()
             .flex_none()
             .h(height::control())
-            .p(RING)
-            .rounded(radius::SM)
+            .gap(RING)
             .when(off, |g| g.opacity(0.5))
             .children(options)
             .when_some(self.tip, |g, t| g.tooltip(tip(t)))

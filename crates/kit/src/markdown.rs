@@ -28,7 +28,7 @@ pub use self::image::{data_image, percent_decode};
 use self::diagram::Diagram;
 use self::paint::{Code, Paint};
 use self::prepare::{Def, PIECE, Prep, Prepared, heading};
-use crate::basis::{row, small, sunk};
+use crate::basis::{row, tiny};
 use crate::controls::{Copy, copy};
 use crate::highlight;
 use crate::theme::{Colors, colors, theme};
@@ -449,7 +449,7 @@ fn acts(language: Option<SharedString>, act: Copy, cx: &App) -> impl IntoElement
     row()
         .font_family(theme(cx).font.clone())
         .justify_end()
-        .children(language.map(|l| small(l).dim()))
+        .children(language.map(|l| tiny(l).dim()))
         .child(act)
 }
 
@@ -463,12 +463,12 @@ fn style(page: bool, cx: &App) -> TextViewStyle {
         false => [prose::h3(); 2],
     };
     TextViewStyle::default()
-        .with_foreground(c.ink)
-        .with_muted_foreground(c.dim)
-        .with_link(c.runs)
+        .with_foreground(c.t1)
+        .with_muted_foreground(c.t2)
+        .with_link(c.run_word)
         .with_selection(c.selection())
-        .with_code_background(c.well())
-        .with_border(c.grid())
+        .with_code_background(c.code)
+        .with_border(c.line)
         .with_dark(c.dark())
         .with_heading(move |level| {
             let size = sizes.get(level as usize - 1).copied();
@@ -477,22 +477,24 @@ fn style(page: bool, cx: &App) -> TextViewStyle {
                 .font_weight(FontWeight::SEMIBOLD)
         })
         .with_inline_code(HighlightStyle {
-            background_color: Some(c.fill),
+            background_color: Some(c.at),
             ..HighlightStyle::default()
         })
         .with_inline_code_style(mono.clone().rounded(space::XS).px(space::XS))
         .with_code_block(
-            sunk(mono, c)
-                .rounded(radius::SM)
-                .p(space::MD)
+            mono.bg(c.code)
+                .line_height(height::line())
+                .rounded(radius::CARD)
+                .px(space::CARD)
+                .pb(space::INPUT)
                 // The language and Copy have a line of their own.
-                .pt(space::SM + height::control()),
+                .pt(height::code_head()),
         )
         .with_table(StyleRefinement::default().bg(transparent_black()))
         .with_blockquote_style(
             StyleRefinement::default()
                 .border_l(prose::QUOTE)
-                .border_color(c.line())
+                .border_color(c.line)
                 .pl(space::MD),
         )
 }

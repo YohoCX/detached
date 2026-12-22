@@ -17,10 +17,11 @@ use super::Menu;
 use super::rows::reveal;
 use crate::basis::{KEYS, divider, hold, panel};
 use crate::controls::{FieldEvent, FieldState, search};
+use crate::theme::{theme, within};
 use crate::tokens::{MENU, height, space, width};
 
 #[derive(Clone, Copy)]
-pub(super) enum Place {
+pub(in crate::controls) enum Place {
     Under,
     Beside,
     At(Point<Pixels>),
@@ -192,17 +193,26 @@ impl Opener {
         let out = this.clone();
         let list = level(this, 0, find, window, cx);
         let list = keyed(list, this).focus_trap(("menu", 0_usize), &focus);
+        let list = within(theme(cx).colors.panel(), list);
         let list = afloat(place, list.into_any_element());
-        let behind = div()
-            .w(window.viewport_size().width)
-            .h(window.viewport_size().height)
-            .occlude()
-            .on_any_mouse_down(move |_, _, cx| out.update(cx, |s, cx| s.close(cx)));
-        let behind = anchored().position(point(px(0.), px(0.))).child(behind);
-        let behind = deferred(behind).with_priority(POPUP_PRIORITY - 1);
+        let behind = behind(window, move |cx| out.update(cx, |s, cx| s.close(cx)));
         let both = div().absolute().inset_0().child(behind).child(list);
         Some(both.into_any_element())
     }
+}
+
+/// Under what floats: takes every press beside it, and calls `out`.
+pub(in crate::controls) fn behind(
+    window: &Window,
+    out: impl Fn(&mut App) + 'static,
+) -> impl IntoElement {
+    let whole = div()
+        .w(window.viewport_size().width)
+        .h(window.viewport_size().height)
+        .occlude()
+        .on_any_mouse_down(move |_, _, cx| out(cx));
+    let whole = anchored().position(point(px(0.), px(0.))).child(whole);
+    deferred(whole).with_priority(POPUP_PRIORITY - 1)
 }
 
 /// `list`, where Up and Down call `walk`, with whether it is back, also from a field in it.
@@ -245,7 +255,7 @@ fn keyed<E: InteractiveElement>(list: E, this: &Entity<Opener>) -> E {
 }
 
 /// `content` over everything and wholly in the window, beside what this fills.
-fn afloat(place: Place, content: AnyElement) -> impl IntoElement {
+pub(in crate::controls) fn afloat(place: Place, content: AnyElement) -> impl IntoElement {
     canvas(
         move |bounds, window, cx| {
             let side = |placement| {

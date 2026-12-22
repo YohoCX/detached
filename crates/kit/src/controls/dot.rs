@@ -8,7 +8,7 @@ use gpui_kit::{
 use super::tip;
 use crate::Tone;
 use crate::basis::{row, small, spinner};
-use crate::tokens::{DOT, ICON, space};
+use crate::tokens::{DOT, ICON_SMALL, space};
 
 #[derive(IntoElement)]
 pub struct Dot {
@@ -17,8 +17,7 @@ pub struct Dot {
     worded: bool,
 }
 
-/// Alone it reads `word` out and shows it under the pointer. What runs turns; what is quiet
-/// (`Tone::Dim`) is hollow.
+/// Alone it reads `word` out and shows it under the pointer. What runs turns.
 pub fn dot(tone: Tone, word: impl Into<SharedString>) -> Dot {
     Dot {
         tone,
@@ -37,15 +36,17 @@ impl Dot {
 
 /// The signal without its word.
 pub(crate) fn signal(tone: Tone, cx: &App) -> Div {
-    let color = tone.color(cx);
+    let color = match tone {
+        Tone::Dim => Tone::Faint.color(cx),
+        tone => tone.color(cx),
+    };
     let mark = div().size(DOT).rounded_full();
     let mark = match tone {
         Tone::Runs => spinner(color).into_any_element(),
-        Tone::Dim => mark.border_1().border_color(color).into_any_element(),
         _ => mark.bg(color).into_any_element(),
     };
     (div().flex().flex_none().items_center().justify_center())
-        .size(ICON)
+        .size(ICON_SMALL)
         .child(mark)
 }
 

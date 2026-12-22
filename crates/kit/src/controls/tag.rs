@@ -35,7 +35,7 @@ impl Tag {
 impl RenderOnce for Tag {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let most = width::tag();
-        let cut = wider(&self.word, text::tiny(), most - space::SM * 2., window);
+        let cut = wider(&self.word, text::tiny(), most - space::ROW * 2., window);
         let c = colors(cx);
         div()
             .id(self.word.clone())
@@ -45,11 +45,11 @@ impl RenderOnce for Tag {
             .items_center()
             .h(height::tag())
             .max_w(most)
-            .px(space::SM)
+            .px(space::ROW)
             .rounded_full()
             .bg(match self.tone {
-                Tone::Dim => c.fill.opacity(0.7),
-                tone => tone.color(cx).opacity(0.14),
+                Tone::Ink | Tone::Dim | Tone::Faint => c.at,
+                tone => tone.color(cx).opacity(0.12),
             })
             .when(cut, |d| d.tooltip(tip(self.word.clone())))
             .child(tiny(self.word).tone(self.tone))

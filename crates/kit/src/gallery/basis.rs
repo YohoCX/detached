@@ -1,11 +1,20 @@
-use gpui_kit::{IntoElement, ParentElement, Styled};
+use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled};
 
 use super::{Cell, Section};
 use crate::Tone;
 use crate::basis::*;
+use crate::controls::{State, counts, mark};
 use crate::tokens::{TIP, space};
 
 const LONG: &str = "A line much longer than the place it was given, which has to end in dots";
+
+fn worded(state: State) -> AnyElement {
+    row()
+        .gap(space::ROW)
+        .child(mark(state))
+        .child(small(state.word()))
+        .into_any_element()
+}
 
 pub(super) const SECTIONS: &[Section] = &[
     Section {
@@ -46,6 +55,40 @@ pub(super) const SECTIONS: &[Section] = &[
         ],
     },
     Section {
+        name: "Mission",
+        cells: &[
+            Cell {
+                state: "Waiting",
+                draw: |_, _| worded(State::Waiting),
+            },
+            Cell {
+                state: "Running",
+                draw: |_, _| worded(State::Running),
+            },
+            Cell {
+                state: "Ready",
+                draw: |_, _| worded(State::Ready),
+            },
+            Cell {
+                state: "Quiet",
+                draw: |_, _| worded(State::Quiet),
+            },
+        ],
+    },
+    Section {
+        name: "Counts",
+        cells: &[
+            Cell {
+                state: "Beside a name",
+                draw: |_, _| counts(3, 9).into_any_element(),
+            },
+            Cell {
+                state: "Only added",
+                draw: |_, _| counts(56, 0).into_any_element(),
+            },
+        ],
+    },
+    Section {
         name: "Signals",
         cells: &[
             Cell {
@@ -74,7 +117,7 @@ pub(super) const SECTIONS: &[Section] = &[
                 draw: |_, cx| {
                     raised(cx)
                         .w(TIP)
-                        .child(body("On a sheet"))
+                        .child(body("On a page"))
                         .into_any_element()
                 },
             },

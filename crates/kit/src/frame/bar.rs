@@ -9,7 +9,7 @@ use gpui_kit::{
 
 use crate::basis::{Icon, row};
 use crate::theme::colors;
-use crate::tokens::height;
+use crate::tokens::{ICON_SMALL, height};
 
 const MAC: bool = cfg!(target_os = "macos");
 const LINUX: bool = cfg!(target_os = "linux");
@@ -73,20 +73,20 @@ pub(crate) fn buttons(window: &Window, cx: &App) -> Div {
     let can = window.window_controls();
     let size = height::bar();
     let one = |id: &'static str, icon: Icon, area, act: fn(&mut Window)| {
-        let over = if id == "close" { c.bad } else { c.fill };
+        let over = if id == "close" { c.bad } else { c.hov };
         row()
             .id(id)
             .test_support()
             .flex_none()
             .justify_center()
             .size(size)
-            .text_color(c.dim)
+            .text_color(c.t2)
             .hover(|s| {
                 s.bg(over)
-                    .text_color(if id == "close" { c.ground } else { c.ink })
+                    .text_color(if id == "close" { c.bg } else { c.t1 })
             })
             .window_control_area(area)
-            .child(icon)
+            .child(icon.size(ICON_SMALL))
             // Windows acts on the area itself.
             .when(!cfg!(windows), |d| {
                 d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
