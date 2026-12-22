@@ -7,7 +7,7 @@ use gpui_kit::{
 };
 
 use super::tip;
-use crate::basis::{Icon, edged, focus_of, ring, small};
+use crate::basis::{Icon, edged, focus_of, ring, small, target};
 use crate::theme::{Colors, colors};
 use crate::tokens::{BOX, CHECK, height, radius, space};
 
@@ -92,18 +92,21 @@ impl RenderOnce for Checkbox {
         };
         let focus = focus_of(&self.id, window, cx);
         let ring = ring(&focus, radius::LETTER, window, cx);
+        let reached = (!self.disabled).then(|| target(None, Some(self.label.clone())));
         Base::new(self.id)
             .accessibility_label(self.label.clone())
             .state(self.state)
             .disabled(self.disabled)
             .flex()
             .items_center()
+            .relative()
             .min_w_0()
             .h(height::control())
             .gap(space::SM)
             .track_focus(&focus)
             .when(self.disabled, |b| b.opacity(0.45))
             .when(!self.disabled, |b| b.cursor_pointer())
+            .children(reached)
             .child(tick(mark, c).rounded(radius::LETTER).children(ring))
             .child(small(self.label))
             .when_some(self.tip, |b, t| b.tooltip(tip(t)))

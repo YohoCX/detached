@@ -8,7 +8,7 @@ use gpui_kit::{
 };
 
 use crate::basis::{
-    Icon, code, column, fills, heading, raised, ring_inside, row, small, tiny, unfocused,
+    Icon, code, column, fills, heading, raised, ring_inside, row, small, target, tiny, unfocused,
 };
 use crate::controls::{Button, tick};
 use crate::theme::colors;
@@ -197,7 +197,7 @@ impl RenderOnce for Choice {
             .child(small(self.label.clone()).strong().wraps())
             .children(self.note.map(|note| small(note).dim().wraps()));
         unfocused(Base::new(self.id))
-            .accessibility_label(self.label)
+            .accessibility_label(self.label.clone())
             .role(if self.many {
                 Role::CheckBox
             } else {
@@ -216,6 +216,7 @@ impl RenderOnce for Choice {
             .when_some(fill, |b, fill| b.bg(fill))
             .hover(|s| s.bg(over))
             .focus_visible(|s| ring_inside(s, c))
+            .child(target(None, Some(self.label.clone())))
             .child(mark)
             .child(words)
             .when_some(self.on_click, |b, f| b.on_click(f))

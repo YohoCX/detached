@@ -11,7 +11,9 @@ use gpui_kit::{
     Role, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, white,
 };
 
-use crate::basis::{Ground, Icon, KEYS, body, column, divider, panel, ring, row, still, tiny};
+use crate::basis::{
+    Ground, Icon, KEYS, body, column, divider, panel, ring, row, still, target, tiny,
+};
 use crate::controls::{button, toggle};
 use crate::theme::{Colors, colors};
 use crate::tokens::{HAIR, RING, grounds, height, radius, space};
@@ -229,6 +231,7 @@ impl RenderOnce for GroundTiles {
                 .text_color(if picked { c.t1 } else { c.t2 })
                 .hover(|s| s.text_color(c.t1))
                 .children(ring(&focus[n], radius::TILE, window, cx))
+                .child(target(None, Some(name.into())))
                 .child(drawn)
                 .child(tiny(name))
                 .on_click(move |_, window, cx| press(window, cx))

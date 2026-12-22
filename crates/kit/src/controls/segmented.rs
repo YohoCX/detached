@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 
 use super::tip;
-use crate::basis::{ring, small, walks};
+use crate::basis::{ring, small, target, walks};
 use crate::theme::colors;
 use crate::tokens::{RING, height, space};
 
@@ -78,6 +78,7 @@ impl RenderOnce for Segmented {
         let options = self.options.into_iter().enumerate().map(|(ix, option)| {
             let picked = ix == self.picked;
             let held = focus.clone();
+            let reached = (!off).then(|| target(None, Some(option.clone())));
             Radio::new(("option", ix))
                 .accessibility_label(option.clone())
                 .checked(picked)
@@ -95,6 +96,7 @@ impl RenderOnce for Segmented {
                     o.cursor_pointer().hover(|s| s.bg(c.hov).text_color(c.t1))
                 })
                 .children(picked.then(|| ring(&held, corner, window, cx)).flatten())
+                .children(reached)
                 .child(small(option).strong())
                 .when_some(on_pick.clone(), |o, f| {
                     o.on_change(move |_, _, window, cx| {

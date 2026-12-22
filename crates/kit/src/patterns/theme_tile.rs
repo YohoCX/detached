@@ -7,7 +7,7 @@ use gpui_kit::{
     prelude::FluentBuilder, px, relative,
 };
 
-use crate::basis::{column, focus_of, ring, tiny};
+use crate::basis::{column, focus_of, ring, target, tiny};
 use crate::theme::{Colors, colors};
 use crate::tokens::{HAIR, METER, RING, radius, space, theme_tile as size};
 
@@ -124,6 +124,7 @@ impl RenderOnce for ThemeTile {
             .text_color(if self.picked { c.t1 } else { c.t2 })
             .hover(|s| s.text_color(c.t1))
             .children(ring)
+            .child(target(None, Some(self.name.clone())))
             .child(drawn)
             .child(tiny(self.name))
             .when_some(self.on_click, |b, f| b.on_click(f))

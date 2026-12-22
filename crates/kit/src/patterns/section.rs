@@ -11,7 +11,7 @@ use gpui_kit::{
 
 use super::ListRow;
 use super::list_row::Hold;
-use crate::basis::{Icon, column, ring_inside, row, small, tiny, walks};
+use crate::basis::{Icon, column, ring_inside, row, small, target, tiny, walks};
 use crate::theme::colors;
 use crate::tokens::{CHEVRON, ICON_SMALL, height, radius, space};
 
@@ -135,6 +135,7 @@ impl RenderOnce for Section {
                     .text_color(c.t3)
                     .hover(|s| s.text_color(c.t1))
                     .focus_visible(|s| ring_inside(s, c))
+                    .child(target(None, Some(self.title.clone())))
                     .child(words)
                     .child(mark.size(CHEVRON))
                     .on_click(move |_, window, cx| fold(!folded, window, cx))

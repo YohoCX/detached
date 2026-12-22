@@ -6,7 +6,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 
-use crate::basis::{Icon, ring_inside, small, spinner, unfocused};
+use crate::basis::{Icon, ring_inside, small, spinner, target, unfocused};
 use crate::theme::colors;
 use crate::tokens::{CHEVRON, height, radius, space};
 
@@ -82,6 +82,7 @@ impl RenderOnce for Work {
             .text_color(c.t2)
             .hover(|s| s.text_color(c.t1))
             .focus_visible(|s| ring_inside(s, c))
+            .child(target(None, Some(self.words.clone())))
             .child(mark)
             .child(div().flex_none().child(small(self.words)))
             .child(small(self.note).faint())
