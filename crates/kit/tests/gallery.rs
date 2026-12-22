@@ -1,7 +1,6 @@
 //! The gallery laid out with real fonts: nothing leaves its place or stands on something else. With
-//! SHOTS=<dir> it draws every theme there instead, WIDTH by HEIGHT px: the whole screen, or the components
-//! from the section FROM. Runs on
-//! the main thread, as macOS asks of its text system.
+//! SHOTS=<dir> it draws every theme there instead, WIDTH by HEIGHT px: the whole screen over the GROUND,
+//! or the components from the section FROM. Runs on the main thread, as macOS asks of its text system.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -10,6 +9,7 @@ use gpui_kit::base::test_support::texts;
 use gpui_kit::platform::{current_headless_renderer, current_platform};
 use gpui_kit::test::{TestQueryExt, TestWindowExt};
 use gpui_kit::{Bounds, ElementId, HeadlessAppContext, Pixels, Window, px, size};
+use kit::frame::Ground;
 use kit::gallery::{TEXTS, cell_id, open, sections};
 use kit::theme::names;
 
@@ -116,6 +116,12 @@ fn shots(dir: &Path) {
         .update(|cx| open(size(px(width), px(height)), cx))
         .unwrap();
     cx.update(|cx| gallery.update(cx, |g, _| g.bar = false));
+    if let Ok(behind) = std::env::var("GROUND") {
+        let grounds = [Ground::Depth, Ground::Aurora, Ground::Sunset, Ground::Snow];
+        let ground = grounds.into_iter().find(|g| g.name() == behind);
+        let ground = ground.expect("GROUND is a ground");
+        cx.update(|cx| gallery.update(cx, |g, _| g.ground.ground = ground));
+    }
     if let Ok(from) = std::env::var("FROM") {
         let first = sections().position(|s| s.name == from);
         let first = first.expect("FROM is a section");

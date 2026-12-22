@@ -5,9 +5,8 @@ use kit::theme::{Colors, colors_of};
 
 use super::{Theme, mono, sans, text};
 
-fn colors(t: &Theme) -> Colors {
-    let dark = t.ground.l < 0.5;
-    let graphite = colors_of("Graphite", dark).expect("the first theme is always there");
+/// What the old theme has no color for comes from `look`.
+fn colors(t: &Theme, look: Colors) -> Colors {
     Colors {
         bg: t.ground,
         pane: t.panel,
@@ -36,13 +35,16 @@ fn colors(t: &Theme) -> Colors {
         number: t.syntax.number,
         tog: t.primary,
         knob: t.primary_fg,
-        ..graphite
+        ..look
     }
 }
 
 pub(super) fn share(t: &Theme, cx: &mut App) {
+    let Some(look) = colors_of("Graphite", t.ground.l < 0.5) else {
+        return;
+    };
     let theme = kit::Theme {
-        colors: colors(t),
+        colors: colors(t, look),
         font: sans(cx),
         mono: mono(cx),
         text: text::body().into(),

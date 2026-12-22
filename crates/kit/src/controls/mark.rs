@@ -104,3 +104,38 @@ impl RenderOnce for Mark {
             })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, rc::Rc};
+
+    use gpui_kit::{TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::stage::{settle, stage};
+
+    #[gpui_kit::test]
+    fn it_turns_only_in_an_active_window_that_may_move(cx: &mut TestAppContext) {
+        let drawn = Rc::new(Cell::new(0));
+        let count = drawn.clone();
+        let mut cx = stage(cx, move |_, _| {
+            count.set(count.get() + 1);
+            mark(State::Running)
+        });
+        let turns = |cx: &mut VisualTestContext| {
+            settle(cx);
+            drawn.set(0);
+            for _ in 0..10 {
+                cx.executor().advance_clock(Duration::from_millis(100));
+                cx.run_until_parked();
+            }
+            drawn.get() > 5
+        };
+        assert!(turns(&mut cx));
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        assert!(!turns(&mut cx));
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        cx.deactivate_window();
+        assert!(!turns(&mut cx));
+    }
+}

@@ -13,6 +13,7 @@ mod screen;
 mod views;
 
 use std::borrow::Cow;
+use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
@@ -23,6 +24,8 @@ use gpui_kit::{
 
 use crate::basis::{column, divider, heading, row, scroll, small, surface, title};
 use crate::controls::button;
+use crate::frame::Ground;
+use crate::patterns::Background;
 use crate::theme::{Theme, colors, colors_of, names};
 use crate::tokens::space;
 
@@ -66,7 +69,7 @@ pub fn sections() -> impl Iterator<Item = &'static Section> {
     .flatten()
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Gallery {
     pub theme: &'static str,
     pub dark: bool,
@@ -77,6 +80,7 @@ pub struct Gallery {
     pub first: usize,
     /// The buttons over the screen that change its look.
     pub bar: bool,
+    pub ground: Background,
 }
 
 pub fn open(size: Size<Pixels>, cx: &mut App) -> Result<(AnyWindowHandle, Entity<Gallery>)> {
@@ -111,6 +115,7 @@ impl Gallery {
             screen: true,
             first: 0,
             bar: true,
+            ground: Background::default(),
         };
         gallery.install(cx);
         gallery
@@ -121,7 +126,10 @@ impl Gallery {
             return;
         };
         Theme {
-            colors,
+            colors: match self.ground.ground {
+                Ground::None => colors,
+                _ => colors.over_ground(),
+            },
             font: "Inter".into(),
             mono: "JetBrains Mono".into(),
             text: self.text,
@@ -203,7 +211,13 @@ impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.screen {
             let bar = self.bar.then(|| self.bar(cx).into_any_element());
-            return screen::mission(bar, window, cx).into_any_element();
+            let change = cx.listener(|s, to: &Background, _, cx| {
+                s.ground = to.clone();
+                s.install(cx);
+            });
+            let change = Rc::new(change);
+            let change = move |to, window: &mut Window, cx: &mut App| change(&to, window, cx);
+            return screen::mission(self, bar, change, window, cx).into_any_element();
         }
         let all: Vec<_> = sections()
             .skip(self.first)

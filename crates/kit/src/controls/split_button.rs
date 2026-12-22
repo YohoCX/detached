@@ -43,3 +43,37 @@ impl RenderOnce for SplitButton {
             .child(menu_button(more, move |cx| make(cx)))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{ElementId, TestAppContext};
+
+    use super::*;
+    use crate::controls::{button, item, menu};
+    use crate::stage::{settle, stage};
+
+    #[gpui_kit::test]
+    fn one_half_acts_and_the_other_opens_what_else_there_is(cx: &mut TestAppContext) {
+        let ran = Rc::new(RefCell::new(Vec::new()));
+        let log = ran.clone();
+        let mut cx = stage(cx, move |_, _| {
+            let (merge, squash) = (log.clone(), log.clone());
+            let main =
+                button("merge", "Merge").on_click(move |_, _, _| merge.borrow_mut().push("merge"));
+            split_button(main, "How to merge", move |_| {
+                let squash = squash.clone();
+                let act = move |_: &mut Window, _: &mut App| squash.borrow_mut().push("squash");
+                menu().item(item("squash", "Squash and merge").on_click(act))
+            })
+        });
+        let more: ElementId = (ElementId::from("merge"), "more").into();
+        for id in ["merge".into(), more, "squash".into()] {
+            cx.update(|w, cx| w.click(id, cx));
+            settle(&mut cx);
+        }
+        assert_eq!(*ran.borrow(), ["merge", "squash"]);
+    }
+}

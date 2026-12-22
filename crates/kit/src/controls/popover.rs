@@ -20,6 +20,7 @@ type Draw = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 pub struct Popover {
     button: Button,
     draw: Draw,
+    bare: bool,
 }
 
 /// `button`, which opens what `draw` gives. Esc, a press beside it or on the button close it. It
@@ -31,6 +32,15 @@ pub fn popover<E: IntoElement>(
     Popover {
         button,
         draw: Rc::new(move |window, cx| draw(window, cx).into_any_element()),
+        bare: false,
+    }
+}
+
+impl Popover {
+    /// What it shows has a face of its own.
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
+        self
     }
 }
 
@@ -50,11 +60,14 @@ impl RenderOnce for Popover {
         let is_open = *open.read(cx);
         let float = is_open.then(|| {
             let focus = hold((id.clone(), "hold"), None, window, cx);
-            let place = panel(cx)
+            let face = match self.bare {
+                true => div(),
+                false => panel(cx).p(space::MD),
+            };
+            let place = face
                 .id(id.clone())
                 .test_support()
                 .role(Role::Dialog)
-                .p(space::MD)
                 .child((self.draw)(window, cx));
             let escape = set(false);
             let place = place

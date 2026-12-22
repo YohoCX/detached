@@ -1,17 +1,26 @@
 //! A mission as a whole, so the components are seen together.
 
-use gpui_kit::{AnyElement, App, AppContext, IntoElement, ParentElement, Styled, Window, div};
+use gpui_kit::{
+    AnyElement, App, AppContext, Corners, IntoElement, ParentElement, Pixels, Styled, Window, div,
+    px,
+};
 
+use super::Gallery;
 use super::composer::write;
 use crate::Tone;
 use crate::basis::{Icon, On, body, column, divider, row, scroll, small, tiny};
 use crate::code::{card, lines};
-use crate::controls::{State, button, counts, dot, icon_button, item, mark, menu, split_button};
-use crate::frame::{Rail, frame, rail};
+use crate::controls::{
+    Popover, State, button, counts, dot, icon_button, item, mark, menu, popover, split_button,
+};
+use crate::frame::{Frame, Ground, Over, Rail, Zones, frame, ground, mist, rail};
 use crate::highlight::Language;
 use crate::markdown::{Markdown, Options};
-use crate::patterns::{ListRow, Section, agent, ask, list_row, section, tab, tabs, work};
-use crate::theme::colors;
+use crate::patterns::{
+    Background, ListRow, Section, agent, ask, ground_picker, ground_tiles, list_row, section, tab,
+    tabs, work,
+};
+use crate::theme::{colors, colors_of};
 use crate::tokens::{ICON_SMALL, height, radius, space, width, window as frame_width};
 
 const FOUND: &str = "\
@@ -44,7 +53,7 @@ fn place(id: &'static str, icon: Icon, name: &'static str) -> ListRow {
         .on_click(|_, _, _| {})
 }
 
-fn menu_rail(cx: &App) -> Rail {
+fn menu_rail(chooser: Popover, cx: &App) -> Rail {
     let c = colors(cx);
     let logo = row()
         .flex_none()
@@ -76,7 +85,7 @@ fn menu_rail(cx: &App) -> Rail {
                 .flex_1()
                 .child(place("s.mac", Icon::Machine, "MacBook")),
         )
-        .child(icon_button("s.ground", Icon::Picture, "Background"))
+        .child(chooser)
         .child(icon_button("s.settings", Icon::Gear, "Settings"));
     rail()
         .corner(icon_button("s.menu", Icon::PanelLeft, "Hide the menu"))
@@ -114,6 +123,7 @@ fn answer(id: &'static str, text: &'static str, window: &mut Window, cx: &mut Ap
 /// A message of mine.
 fn said(words: &'static str, cx: &App) -> impl IntoElement + use<> {
     let bubble = div()
+        .min_w_0()
         .max_w(width::bubble())
         .px(space::CARD)
         .py(space::ROW)
@@ -133,6 +143,7 @@ fn chat(window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
         .child(
             div()
                 .flex_1()
+                .min_w_0()
                 .child(small("billing-api, web-client").faint()),
         )
         .child(icon_button("s.more", Icon::More, "More"))
@@ -173,7 +184,7 @@ fn chat(window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
         .gap_0()
         .child(head)
         .child(
-            div()
+            column()
                 .flex_1()
                 .min_h_0()
                 .child(scroll("s.talk", middle(talk.into_any_element()))),
@@ -216,7 +227,7 @@ fn next_step(cx: &App) -> impl IntoElement + use<> {
         .pr(space::ROW)
         .mb(space::ROW)
         .rounded(radius::CARD)
-        .bg(c.code)
+        .bg(if c.grounded { c.hov } else { c.code })
         .child(
             div()
                 .flex_none()
@@ -305,15 +316,58 @@ fn tools(cx: &App) -> impl IntoElement + use<> {
         ))
 }
 
+/// `page` over the ground that is chosen.
+fn on_ground(page: Frame, gallery: &Gallery, dark: bool) -> Frame {
+    let behind = &gallery.ground;
+    if behind.ground == Ground::None {
+        return page;
+    }
+    let zones = Zones {
+        menu: frame_width::rail(),
+        text: width::chat(),
+        panel: frame_width::panel(),
+    };
+    let all = ground(behind.ground.clone(), dark, behind.motion, zones);
+    if let Some(plain) = colors_of(gallery.theme, dark).filter(|_| !behind.behind_chat) {
+        return page.ground_beside(all, plain);
+    }
+    let (none, corner) = (px(0.), radius::PANE);
+    let left = corners(corner, none, none, corner);
+    let right = corners(none, corner, corner, none);
+    page.ground(all, mist(Over::Chat, left), mist(Over::Panel, right))
+}
+
+fn corners(
+    top_left: Pixels,
+    top_right: Pixels,
+    bottom_right: Pixels,
+    bottom_left: Pixels,
+) -> Corners<Pixels> {
+    Corners {
+        top_left,
+        top_right,
+        bottom_right,
+        bottom_left,
+    }
+}
+
 pub(super) fn mission(
+    gallery: &Gallery,
     bar: Option<AnyElement>,
+    change: impl Fn(Background, &mut Window, &mut App) + Clone + 'static,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
-    let page = frame(chat(window, cx))
-        .rail(menu_rail(cx), |_, _| {})
-        .panel(tools(cx), frame_width::panel(), |_, _, _| {});
     let c = colors(cx);
+    let now = gallery.ground.clone();
+    let button = icon_button("s.ground", Icon::Picture, "Background");
+    let chooser = popover(button, move |_, _| {
+        ground_picker(ground_tiles(now.clone(), change.clone(), |_, _| {}))
+    });
+    let page = frame(chat(window, cx))
+        .rail(menu_rail(chooser.bare(), cx), |_, _| {})
+        .panel(tools(cx), frame_width::panel(), |_, _, _| {});
+    let page = on_ground(page, gallery, c.dark());
     let bar = bar.map(|bar| column().gap_0().child(bar).child(divider(cx)));
     column()
         .size_full()

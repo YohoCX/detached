@@ -92,3 +92,46 @@ impl Element for Within {
         self.scoped(|child| child.paint(window, cx));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use gpui_kit::{ParentElement, RenderOnce, TestAppContext, deferred, div};
+
+    use super::*;
+    use crate::stage::stage;
+    use crate::theme::colors;
+
+    #[derive(IntoElement)]
+    struct Probe(&'static str, Rc<RefCell<Vec<(&'static str, bool)>>>);
+
+    impl RenderOnce for Probe {
+        fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+            self.1.borrow_mut().push((self.0, colors(cx).grounded));
+            div()
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_colors_are_for_what_is_in_it_and_not_for_what_is_beside(cx: &mut TestAppContext) {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        stage(cx, move |_, cx| {
+            log.borrow_mut().clear();
+            let probe = |name| Probe(name, log.clone());
+            let inner = div()
+                .child(probe("in"))
+                .child(deferred(probe("floats from it")));
+            div()
+                .child(within(colors(cx).over_ground(), inner))
+                .child(probe("beside"))
+        });
+        let mut seen = seen.take();
+        seen.sort();
+        assert_eq!(
+            seen,
+            [("beside", false), ("floats from it", true), ("in", true)]
+        );
+    }
+}
