@@ -4,34 +4,36 @@
 
 use detached_core::error::Error;
 use detached_core::host::Op;
-use detached_core::processes::{Agents, Definition, Entry, gate, scripts::Candidate};
+use detached_core::processes::{Definition, Entry, gate, scripts::Candidate};
 use detached_core::secrets::{self, Profiles};
-use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::IndexPath;
-use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::select::SelectState;
+use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, FontWeight, Global,
-    InteractiveElement, IntoElement, ParentElement, PromptLevel, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window, div,
-    prelude::FluentBuilder, px,
+    AnyElement, AnyView, App, AppContext, ClickEvent, Context, Div, ElementId, EntityId, Global,
+    InteractiveElement, IntoElement, ParentElement, PromptLevel, Render, Role, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window,
+    div, prelude::FluentBuilder,
 };
 use kernel::calls::{Scope, ScopeId};
-use kernel::proc::{self as procs, Edit, Proc, State};
+use kernel::doc::Doc;
+use kernel::ports::{self as kports, Owner as PortOwner, Port};
+use kernel::proc::{self as procs, Edit};
 use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
+use kit::Tone;
+use kit::basis::{Icon, column, divider, row, scroll, title};
+use kit::controls::button;
+use kit::patterns::{banner, empty};
+use kit::tokens::{space, width};
 
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, DocKind};
 use crate::panel::{self, Shelf, ToolSpec};
-use kernel::doc::Doc;
-use ui::key_hints::HintClick;
-use ui::page::{Opt, Pick, button, labeled, muted, primary, row, select};
-use ui::{self, Edge, space, text, theme};
 
 mod api;
+mod form;
 mod log;
+mod rows;
 
 pub(crate) use api::*;
 
@@ -40,7 +42,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         name: "processes",
         id: "bottom.Processes",
         title: "Processes",
-        icon: kit::basis::Icon::Terminal,
+        icon: Icon::Terminal,
         shelf: Shelf::Add(50),
         action: Some("panel.processes"),
         badge: None,
@@ -145,17 +147,24 @@ fn running(scope: &ScopeId, repo: &str, cx: &App) -> Vec<String> {
         .collect()
 }
 
-struct Form {
-    /// The definition it changes; None defines a new one.
-    editing: Option<Definition>,
-    name: Entity<InputState>,
-    conflict: Option<String>,
-    _input_changes: Vec<Subscription>,
-    command: Entity<InputState>,
-    folder: Entity<InputState>,
-    ready: Entity<InputState>,
-    /// "" is no profile.
-    profile: Pick,
+fn tracked(id: impl Into<ElementId>) -> ObservedElement<Stateful<Div>> {
+    div().id(id).test_support()
+}
+
+fn middle(inner: impl IntoElement) -> Div {
+    let slot = column().w_full().max_w(width::page()).gap_0().child(inner);
+    row()
+        .w_full()
+        .justify_center()
+        .px(space::LG)
+        .gap_0()
+        .child(slot)
+}
+
+/// A definition, or a run whose definition no longer loads.
+struct Row {
+    name: String,
+    def: std::result::Result<Definition, String>,
 }
 
 struct Processes {
@@ -167,11 +176,12 @@ struct Processes {
     scripts: Option<Interest<Vec<Candidate>>>,
     preview: Option<Candidate>,
     env_overrides: Option<Interest<[Profiles; 2]>>,
+    ports: Option<Interest<Vec<Port>>>,
     selected: Option<String>,
     log: Option<(String, Interest<Vec<String>>)>,
     log_scroll: UniformListScrollHandle,
     log_target: Option<(ScopeId, String, String)>,
-    form: Option<Form>,
+    form: Option<form::Form>,
     error: Option<String>,
     busy: bool,
     job: u64,
@@ -192,6 +202,7 @@ impl Processes {
             scripts: None,
             preview: None,
             env_overrides: None,
+            ports: None,
             selected: None,
             log: None,
             log_scroll: UniformListScrollHandle::new(),
@@ -240,7 +251,7 @@ impl Processes {
                 Interest::shared_view(kernel::secrets::overrides_in(cx, self.scope.clone(), r), cx)
             });
             (self.repo, self.selected, self.form, self.error) = (repo, None, None, None);
-            (self.scripts, self.preview) = (None, None);
+            (self.scripts, self.preview, self.ports) = (None, None, None);
             self.log = None;
             self.busy = false;
             self.job += 1;
@@ -248,26 +259,56 @@ impl Processes {
         cx.notify();
     }
 
+    fn sync_ports(&mut self, cx: &mut Context<Self>) {
+        let any_running = self.repo.as_deref().is_some_and(|repo| {
+            procs::runs_in(cx, self.scope.id(), repo).any(|p| p.read(cx).running())
+        });
+        if any_running {
+            if self.ports.is_none() {
+                let res = kports::listening(cx, self.scope.clone());
+                self.ports = Some(Interest::view(res, cx));
+            }
+        } else {
+            self.ports = None;
+        }
+    }
+
+    fn port_for(&self, repo: &str, name: &str, cx: &App) -> Option<u16> {
+        let list = self.ports.as_ref()?.loaded(cx)?.value.as_ref()?;
+        list.iter().find_map(|p| match &p.owner {
+            PortOwner::Process {
+                repo: r, name: n, ..
+            } if r == repo && n == name => Some(p.port),
+            _ => None,
+        })
+    }
+
     /// The definitions, then each run whose definition is gone, which keeps its Stop.
     fn entries(&self, cx: &App) -> Vec<Row> {
         let defs = self.defs.as_ref().and_then(|d| d.read(cx).value.as_ref());
-        let defs = defs.into_iter().flatten().map(|e: &Entry| Row {
-            name: e.name.clone(),
-            def: e.def.clone(),
-        });
-        let mut rows: Vec<Row> = defs.collect();
+        let mut rows: Vec<Row> = defs
+            .into_iter()
+            .flatten()
+            .map(|e: &Entry| Row {
+                name: e.name.clone(),
+                def: e.def.clone(),
+            })
+            .collect();
         let repo = self.repo.as_deref().unwrap_or_default();
         for p in procs::runs_in(cx, self.scope.id(), repo) {
             let p = p.read(cx);
             if p.running() && !rows.iter().any(|r| r.name == p.name) {
-                let def = Err("Its definition is gone.".to_string());
                 rows.push(Row {
                     name: p.name.clone(),
-                    def,
+                    def: Err("Its definition is gone.".to_string()),
                 });
             }
         }
         rows
+    }
+
+    fn control_op(&mut self, name: String, op: Op, cx: &mut Context<Self>) {
+        self.edit_process(Edit::Control { name, op }, false, cx);
     }
 
     fn edit_process(&mut self, edit: Edit, refresh: bool, cx: &mut Context<Self>) {
@@ -378,133 +419,6 @@ impl Processes {
         profiles
     }
 
-    fn edit(&mut self, def: Option<Definition>, window: &mut Window, cx: &mut Context<Self>) {
-        self.preview = None;
-        if let Some(d) = &def {
-            self.selected = Some(d.name.clone());
-        }
-        let d = def.clone().unwrap_or_default();
-        let mut field = |value: &str, hint: &'static str, cx: &mut Context<Self>| {
-            let value = value.to_string();
-            cx.new(|cx| (InputState::new(window, cx).placeholder(hint)).default_value(value))
-        };
-        let mut opts = vec![Opt(String::new(), "No env profile".into())];
-        let mut profiles = self.profiles(cx);
-        let current = d.profile.clone().unwrap_or_default();
-        if !current.is_empty() {
-            profiles.entry(current.clone()).or_default();
-        }
-        opts.extend(profiles.into_keys().map(|p| Opt(p.clone(), p.into())));
-        let ix = opts.iter().position(|o| o.0 == current).map(IndexPath::new);
-        let name = field(&d.name, "Example: web", cx);
-        let command = field(&d.command, "Example: npm run dev", cx);
-        let folder = field(&d.folder, "Repository root", cx);
-        let ready = field(
-            d.ready.as_deref().unwrap_or_default(),
-            "Example: Local:.*http",
-            cx,
-        );
-        let conflict = cx.subscribe(&name, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                if let Some(f) = &mut this.form {
-                    f.conflict = None;
-                }
-                cx.notify();
-            }
-        });
-        let command_changes = cx.subscribe(&command, |_, _, event, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify();
-            }
-        });
-        self.form = Some(Form {
-            editing: def,
-            name,
-            conflict: None,
-            _input_changes: vec![conflict, command_changes],
-            command,
-            folder,
-            ready,
-            profile: cx.new(|cx| SelectState::new(opts, ix, window, cx)),
-        });
-        self.error = None;
-        cx.notify();
-    }
-
-    fn submit(&mut self, cx: &mut Context<Self>) {
-        let Some(f) = &self.form else { return };
-        let text = |i: &Entity<InputState>| i.read(cx).value().trim().to_string();
-        let some = |s: String| Some(s).filter(|s| !s.is_empty());
-        let old = f.editing.as_ref();
-        let def = Definition {
-            name: old.map_or_else(|| text(&f.name), |d| d.name.clone()),
-            command: text(&f.command),
-            folder: text(&f.folder),
-            profile: f.profile.read(cx).selected_value().cloned().and_then(some),
-            ready: some(text(&f.ready)),
-            agents: old.map_or(Agents::Off, |d| d.agents),
-        };
-        if old.is_some() {
-            self.save(def, cx);
-        } else {
-            let name = def.name.clone();
-            self.edit_process(Edit::Create { name, def }, true, cx);
-        }
-    }
-
-    fn list(&self, entries: &[Row], cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let rows = entries.iter().map(|e| {
-            let run = self
-                .repo
-                .as_ref()
-                .and_then(|r| procs::get_in(cx, self.scope.id(), r, &e.name));
-            let (color, said) = match (&e.def, &run) {
-                (Err(why), _) => (theme(cx).warning, why.clone()),
-                (Ok(_), Some(p)) => summary(p.read(cx), cx),
-                (Ok(_), None) => (theme(cx).muted, "Stopped".into()),
-            };
-            let on = self.selected.as_ref() == Some(&e.name);
-            let name = e.name.clone();
-            ui::row(
-                SharedString::from(format!("processes.row.{}", e.name)),
-                on,
-                cx,
-            )
-            .test_support()
-            .aria_label(SharedString::from(format!("{} · {said}", e.name)))
-            .h(theme::scale(px(26.)))
-            .child(ui::dot(color))
-            .child(div().flex_1().min_w_0().truncate().child(e.name.clone()))
-            .child(
-                div()
-                    .flex_none()
-                    .max_w(px(110.))
-                    .truncate()
-                    .text_size(text::small())
-                    .text_color(theme(cx).muted)
-                    .child(said),
-            )
-            .on_hint_click(cx.listener(move |this, _, _, cx| {
-                (this.selected, this.form) = (Some(name.clone()), None);
-                this.preview = None;
-                cx.notify();
-            }))
-        });
-        let list = div()
-            .id("processes.list")
-            .size_full()
-            .flex()
-            .flex_col()
-            .p(space::XS)
-            .overflow_y_scroll()
-            .children(rows);
-        ui::pane("processes.list", Edge::Right, 240., 160., 400.)
-            .named("Process list divider")
-            .border_r_1()
-            .border_color(theme(cx).line)
-            .child(list)
-    }
-
     fn confirm_delete(&self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repo) = self.repo.clone() else {
             return;
@@ -537,647 +451,162 @@ impl Processes {
         .detach();
     }
 
-    fn detail(&self, e: &Row, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let repo = self.repo.clone().unwrap_or_default();
-        let run = procs::get_in(cx, self.scope.id(), &repo, &e.name).map(|p| p.read(cx));
-        let running = run.is_some_and(Proc::running);
-        let def = match &e.def {
-            Ok(def) => def.clone(),
-            Err(why) => {
-                let name = e.name.clone();
-                let said = if e.name == gate::NAME {
-                    format!("Gate unavailable. {why}")
-                } else {
-                    format!("{}: {why} Accept or fix it on the Sharing page.", e.name)
-                };
-                return div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .p(space::MD)
-                    .gap(space::SM)
-                    .child(labeled("processes.untrusted", said))
-                    .child(
-                        row()
-                            .when(running, |r| {
-                                r.child(button("processes.stop", "Stop", !self.busy, cx, {
-                                    move |this, _, cx| {
-                                        this.edit_process(
-                                            Edit::Control {
-                                                name: name.clone(),
-                                                op: Op::Stop,
-                                            },
-                                            false,
-                                            cx,
-                                        );
-                                    }
-                                }))
-                            })
-                            .child(button(
-                                "processes.sharing",
-                                "Open Sharing",
-                                self.scope.id() == Workspace::get(cx).scope().id(),
-                                cx,
-                                move |_, _, cx| {
-                                    crate::settings::open_repo(cx, "sharing", repo.clone());
-                                },
-                            )),
-                    )
-                    .child(self.process_log(run, window, cx))
-                    .into_any_element();
-            }
-        };
-        let said = run.map_or("Stopped".into(), |p| summary(p, cx).1);
-        let name = def.name.clone();
-        let opn = |op: Op| {
-            let name = name.clone();
-            move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
-                this.edit_process(
-                    Edit::Control {
-                        name: name.clone(),
-                        op,
-                    },
-                    false,
-                    cx,
-                )
-            }
-        };
-        let delete = name.clone();
-        let delete_label = if running {
-            "Stop & delete…"
-        } else {
-            "Delete…"
-        };
-        let delete_tip = if running {
-            format!("Stop and delete {name}…")
-        } else {
-            format!("Delete {name}…")
-        };
-        let delete_button =
-            ui::titled(ui::button("processes.delete", delete_label, cx), delete_tip)
-                .when(self.busy, |b| b.opacity(0.5))
-                .when(!self.busy, |b| {
-                    b.tab_index(0)
-                        .on_hint_click(cx.listener(move |this, _, window, cx| {
-                            this.confirm_delete(delete.clone(), window, cx);
-                        }))
-                });
-        let edit = def.clone();
-        let buttons = row()
-            .flex_wrap()
-            .child(if running {
-                button("processes.stop", "Stop", !self.busy, cx, opn(Op::Stop))
-            } else {
-                button("processes.start", "Start", !self.busy, cx, opn(Op::Start))
-            })
-            .child(button(
-                "processes.restart",
-                "Restart",
-                running && !self.busy,
-                cx,
-                opn(Op::Restart),
-            ))
-            .child(button(
-                "processes.edit",
-                "Edit",
-                true,
-                cx,
-                move |this, w, cx| this.edit(Some(edit.clone()), w, cx),
-            ))
-            .child(ui::disabled(delete_button, self.busy).test_support());
-        let (level, command) = (def.agents, def.command.clone());
-        let this = cx.weak_entity();
-        let agents = ui::segmented(
-            "processes.agents",
-            &[
-                (Agents::Off, "Agents: off"),
-                (Agents::Read, "Read its log"),
-                (Agents::Start, "Start, stop and restart"),
-            ],
-            level,
-            move |agents, _, cx| {
-                let def = Definition {
-                    agents,
-                    ..def.clone()
-                };
-                this.update(cx, |this, cx| this.save(def, cx)).ok();
-            },
-            cx,
-        );
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .p(space::MD)
-            .gap(space::SM)
-            .child(
-                row()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .id("processes.detail.name")
-                            .min_w_0()
-                            .max_w(theme::processes::name_max())
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .tooltip(ui::tooltip::for_text(e.name.clone()))
-                            .test_support()
-                            .aria_label(e.name.clone())
-                            .child(e.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(theme::mono(cx))
-                            .text_size(text::small())
-                            .text_color(theme(cx).muted)
-                            .child(command),
-                    )
-                    .child(
-                        div()
-                            .id("processes.state")
-                            .min_w_0()
-                            .max_w(theme::processes::name_max())
-                            .truncate()
-                            .tooltip(ui::tooltip::for_text(said.clone()))
-                            .test_support()
-                            .aria_label(said.clone())
-                            .child(said),
-                    ),
-            )
-            .child(buttons)
-            .child(agents)
-            .when(e.name == gate::NAME && level != Agents::Start, |d| {
-                d.child(muted(
-                    "Gate is unavailable to agents. It needs Start access to check.",
-                    cx,
-                ))
-            })
-            .child(
-                labeled("processes.warning", warning(e, &self.profiles(cx)))
-                    .text_size(text::small())
-                    .text_color(if level == Agents::Start {
-                        theme(cx).warning
-                    } else {
-                        theme(cx).muted
-                    }),
-            )
-            .child(self.process_log(run, window, cx))
-            .into_any_element()
-    }
-
-    fn check_setup(&self, empty: bool, repo: &str, cx: &mut Context<Self>) -> AnyElement {
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(space::SM)
-            .p(space::MD)
-            .when(empty, |d| {
-                d.child(labeled("processes.empty", "No processes defined."))
-            })
-            .child(labeled(
-                "processes.check.missing",
-                "Gate unavailable. Define a process named check.",
-            ))
-            .child(muted(repo.to_owned(), cx));
-        let wrap = |body: gpui_kit::Div, footer: Option<AnyElement>, cx: &App| {
-            div()
-                .id("processes.check.setup")
-                .test_support()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .overflow_hidden()
-                .child(ui::pinned(body, footer, cx))
-                .into_any_element()
-        };
-        if let Some(candidate) = &self.preview {
-            let cwd = std::path::Path::new(repo).join(&candidate.folder);
-            let candidate = candidate.clone();
-            let body = body
-                .child(
-                    labeled("processes.check.command", candidate.command.clone())
-                        .font_family(theme::mono(cx)),
-                )
-                .child(labeled(
-                    "processes.check.folder",
-                    format!("Working directory · {}", cwd.display()),
-                ))
-                .child(labeled(
-                    "processes.check.script",
-                    format!("Package script · {}", candidate.script),
-                ))
-                .child(muted(
-                    "Saving grants agents Start access to this command on a trusted checkout.",
-                    cx,
-                ));
-            let footer = row()
-                .flex_wrap()
-                .justify_end()
-                .px(space::MD)
-                .py(space::SM)
-                .child(button(
-                    "processes.check.save",
-                    "Define check",
-                    !self.busy,
-                    cx,
-                    move |this, _, cx| {
-                        this.selected = Some(gate::NAME.into());
-                        this.edit_process(Edit::CreateCheck(candidate.clone()), true, cx);
-                    },
-                ))
-                .child(button(
-                    "processes.check.cancel",
-                    "Cancel",
-                    !self.busy,
-                    cx,
-                    |this, _, cx| {
-                        this.preview = None;
-                        this.error = None;
-                        cx.notify();
-                    },
-                ))
-                .into_any_element();
-            return wrap(body, Some(footer), cx);
+    fn header(&self, show_gate: bool, cx: &mut Context<Self>) -> AnyElement {
+        let mut right = row().flex_none().gap(space::XS);
+        if let Some(picker) = self.repo_picker(cx) {
+            right = right.child(picker);
         }
-        let scripts = self.scripts.as_ref().map(|s| s.read(cx));
-        if let Some(why) = scripts.and_then(|s| s.error.as_ref()) {
-            return wrap(
-                body.child(muted(format!("Could not read package scripts: {why}"), cx)),
-                None,
-                cx,
+        if show_gate {
+            right = right.child(
+                button("processes.check.show", "Set up gate")
+                    .quiet()
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.selected = None;
+                        cx.notify();
+                    })),
             );
         }
-        let Some(scripts) = scripts.and_then(|s| s.value.as_ref()) else {
-            return wrap(body.child(muted("Reading package scripts…", cx)), None, cx);
-        };
-        if scripts.is_empty() {
-            return wrap(
-                body.child(muted(
-                    "No check command to suggest from package.json. Use New to enter a command.",
-                    cx,
-                )),
-                None,
-                cx,
+        if self.repo.is_some() {
+            right = right.child(
+                button("processes.new", "New")
+                    .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.edit(None, w, cx))),
             );
         }
-        let body = body.children(scripts.iter().enumerate().map(|(i, candidate)| {
-            let folder = if candidate.folder.is_empty() {
-                "."
-            } else {
-                &candidate.folder
-            };
-            let label = format!("{} · {folder}", candidate.command);
-            let candidate = candidate.clone();
-            row()
-                .min_w_0()
-                .child(
-                    div()
-                        .id(("processes.check.candidate", i))
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(theme::mono(cx))
-                        .tooltip(ui::tooltip::for_text(label.clone()))
-                        .test_support()
-                        .aria_label(label.clone())
-                        .child(label),
-                )
-                .child(button(
-                    ("processes.check.preview", i),
-                    "Preview",
-                    !self.busy,
-                    cx,
-                    move |this, _, cx| {
-                        this.preview = Some(candidate.clone());
-                        cx.notify();
-                    },
-                ))
-        }));
-        wrap(body, None, cx)
-    }
-
-    fn editor(&self, f: &Form, cx: &mut Context<Self>) -> AnyElement {
-        let field = |state: &Entity<InputState>, id: &'static str, label: &'static str| {
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .gap(space::XS)
-                .child(muted(label, cx))
-                .child(ui::input(state, cx).id(id))
-        };
-        let valid = !f.command.read(cx).value().trim().is_empty()
-            && (f.editing.is_some() || !f.name.read(cx).value().trim().is_empty());
-        let name = match &f.editing {
-            Some(d) => div().child(labeled("processes.editing", d.name.clone())),
-            None => field(&f.name, "processes.name", "Name"),
-        };
-        let body = div()
+        tracked("processes.bar")
             .flex()
-            .flex_col()
-            .p(space::MD)
-            .gap(space::MD)
-            .child(
-                row()
-                    .child(name)
-                    .child(field(&f.command, "processes.command", "Command")),
-            )
-            .when_some(f.conflict.as_ref(), |d, name| {
-                let existing = self.defs.as_ref().and_then(|defs| {
-                    let defs = defs.read(cx);
-                    if defs.loading() || defs.error.is_some() {
-                        return None;
-                    }
-                    let entry = defs.value.as_ref()?.iter().find(|e| &e.name == name)?;
-                    entry.def.as_ref().ok().cloned()
-                });
-                let message =
-                    format!("A process named \"{name}\" already exists. Choose another name.");
-                let notice = labeled("processes.name-conflict", message)
-                    .text_size(text::small())
-                    .text_color(theme(cx).warning);
-                d.child(
-                    row()
-                        .flex_wrap()
-                        .child(notice)
-                        .when_some(existing, |r, def| {
-                            r.child(button(
-                                "processes.edit-existing",
-                                "Edit existing",
-                                !self.busy,
-                                cx,
-                                move |this, w, cx| this.edit(Some(def.clone()), w, cx),
-                            ))
-                        }),
-                )
-            })
-            .child(
-                row()
-                    .child(field(&f.folder, "processes.folder", "Folder"))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(space::XS)
-                            .w(px(180.))
-                            .child(muted("Environment profile", cx))
-                            .child(select(&f.profile, "processes.profile", cx)),
-                    ),
-            )
-            .child(field(&f.ready, "processes.ready", "Readiness pattern"))
-            .child(muted(
-                "Optional regular expression. The process is ready when an output line matches it.",
-                cx,
-            ));
-        let footer = row()
-            .flex_wrap()
-            .justify_end()
-            .px(space::MD)
-            .py(space::SM)
-            .child(primary(
-                "processes.save",
-                "Save",
-                valid && !self.busy,
-                cx,
-                |this, _, cx| this.submit(cx),
-            ))
-            .child(button(
-                "processes.cancel",
-                "Cancel",
-                true,
-                cx,
-                |this, _, cx| {
-                    (this.form, this.error) = (None, None);
-                    cx.notify();
-                },
-            ))
-            .into_any_element();
-        div()
-            .id("processes.form")
-            .test_support()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
+            .flex_none()
+            .items_center()
+            .w_full()
+            .gap(space::SM)
             .overflow_hidden()
-            .child(ui::pinned(body, footer, cx))
+            .child(div().flex_1().min_w_0().child(title("Processes")))
+            .child(right)
             .into_any_element()
     }
-}
 
-/// A definition, or a run whose definition no longer loads.
-struct Row {
-    name: String,
-    def: std::result::Result<Definition, String>,
-}
-
-/// A run's color and state in words.
-fn summary(p: &Proc, cx: &App) -> (gpui_kit::Hsla, String) {
-    let t = theme(cx);
-    match &p.state {
-        State::Stopped => (t.muted, "Stopped".into()),
-        State::Starting => (t.warning, "Starting".into()),
-        State::Running if p.ready => (t.success, "Running · ready".into()),
-        State::Running => (t.warning, "Running".into()),
-        State::Exited(Some(0)) => (t.muted, "Exited with 0".into()),
-        State::Exited(Some(c)) => (t.error, format!("Exited with {c}")),
-        State::Exited(None) => (t.muted, "Stopped by a signal".into()),
-        State::Failed(e) => (t.error, format!("Failed: {e}")),
+    fn content(
+        &self,
+        entries: &[Row],
+        has_load_error: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, Option<AnyElement>) {
+        if let Some(f) = &self.form {
+            return self.editor(f, cx);
+        }
+        let loaded = self.defs.as_ref().and_then(|d| d.read(cx).value.as_ref());
+        let missing = !has_load_error
+            && loaded.is_some_and(|defs| !defs.iter().any(|e| e.name == gate::NAME));
+        let loading = loaded.is_none() && !has_load_error;
+        let has_selected = self
+            .selected
+            .as_ref()
+            .is_some_and(|s| entries.iter().any(|e| &e.name == s));
+        if self.repo.is_none() || loading {
+            let note = if self.repo.is_none() {
+                "Select a repository"
+            } else {
+                "Loading processes…"
+            };
+            return (empty(note).into_any_element(), None);
+        }
+        if entries.is_empty() {
+            if has_load_error {
+                return (div().into_any_element(), None);
+            }
+            if missing && let Some(repo) = &self.repo {
+                return self.check_setup(true, repo, cx);
+            }
+            let none = tracked("processes.empty")
+                .aria_label("No processes defined.")
+                .w_full()
+                .child(empty("No processes defined."))
+                .into_any_element();
+            return (none, None);
+        }
+        let list = self.list_section(entries, window, cx);
+        if missing
+            && !has_selected
+            && let Some(repo) = &self.repo
+        {
+            let (setup, footer) = self.check_setup(false, repo, cx);
+            let combined = column()
+                .w_full()
+                .gap(space::LG)
+                .child(list)
+                .child(setup)
+                .into_any_element();
+            return (combined, footer);
+        }
+        (list, None)
     }
-}
-
-/// What letting agents start a process means.
-fn warning(e: &Row, profiles: &Profiles) -> String {
-    let Ok(def) = &e.def else {
-        return String::new();
-    };
-    let with = match &def.profile {
-        Some(p) => format!(
-            "with the env profile {p}: {}",
-            profiles
-                .get(p)
-                .map_or("no variables".into(), |v| v.join(", "))
-        ),
-        None => "with no env profile".into(),
-    };
-    format!(
-        "Start access lets agents run code as you: `{}` runs repo files an agent can edit, \
-            outside its sandbox, {with}. Each start by an agent shows in its chat and in Events.",
-        def.command
-    )
 }
 
 impl Render for Processes {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entries = self.entries(cx);
         self.sync_log(&entries, cx);
+        self.sync_ports(cx);
         let defs = self.defs.as_ref().map(|d| d.read(cx));
         let load_error = defs.and_then(|r| r.error.clone());
         let loaded = defs.and_then(|r| r.value.as_ref());
         let missing = load_error.is_none()
             && loaded.is_some_and(|defs| !defs.iter().any(|e| e.name == gate::NAME));
-        let loading = loaded.is_none() && load_error.is_none();
-        let shown = self
+        let has_selected = self
             .selected
             .as_ref()
-            .and_then(|s| entries.iter().find(|e| &e.name == s));
+            .is_some_and(|s| entries.iter().any(|e| &e.name == s));
         if !missing {
             (self.scripts, self.preview) = (None, None);
         } else if self.scripts.is_none()
             && self.form.is_none()
-            && shown.is_none()
+            && !has_selected
             && let Some(repo) = &self.repo
         {
             let scripts = procs::check_scripts(cx, self.scope.clone(), repo);
             self.scripts = Some(Interest::shared_view(scripts, cx));
         }
-        let detail = match (&self.form, shown) {
-            (Some(f), _) => Some(self.editor(f, cx)),
-            (None, Some(e)) => Some(self.detail(e, window, cx)),
-            (None, None) if missing => self
-                .repo
-                .as_ref()
-                .map(|repo| self.check_setup(entries.is_empty(), repo, cx)),
-            (None, None) if self.repo.is_none() || loading => {
-                let note = if self.repo.is_none() {
-                    "Select a repository"
-                } else {
-                    "Loading processes…"
-                };
-                Some(div().p(space::MD).child(muted(note, cx)).into_any_element())
-            }
-            (None, None) => None,
-        };
-        let picker = self
-            .fixed
-            .is_none()
-            .then(|| {
-                let entity = cx.entity();
-                crate::repos::repo_picker(
-                    "processes.repo",
-                    &self.repo_scope,
-                    false,
-                    move |next, _, cx| {
-                        entity.update(cx, |this, cx| this.set_repo_scope(next, cx));
-                    },
-                    window,
-                    cx,
-                )
-            })
-            .flatten();
-        let bar = div()
-            .id("processes.bar")
-            .test_support()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::SM)
-            .px(space::MD)
-            .py(space::XS)
-            .border_b_1()
-            .border_color(theme(cx).line)
-            .overflow_hidden()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Processes"),
-            )
-            .children(picker)
-            .when(missing && shown.is_some() && self.form.is_none(), |b| {
-                b.child(button(
-                    "processes.check.show",
-                    "Set up gate",
-                    true,
-                    cx,
-                    |this, _, cx| {
-                        this.selected = None;
-                        cx.notify();
-                    },
-                ))
-            })
-            .when(self.repo.is_some(), |b| {
-                b.child(button("processes.new", "New", true, cx, |this, w, cx| {
-                    this.edit(None, w, cx)
-                }))
-            });
-        div()
-            .id("processes")
-            .test_support()
+        let bar = self.header(missing && has_selected && self.form.is_none(), cx);
+        let (body, footer) = self.content(&entries, load_error.is_some(), window, cx);
+        tracked("processes")
+            .role(Role::Main)
+            .aria_label("Processes")
             .flex()
             .flex_col()
             .size_full()
-            .child(bar)
+            .min_h_0()
+            .gap_0()
+            .child(middle(bar).flex_none().pt(space::LG).pb(space::MD))
             .when_some(self.error.clone(), |d, e| {
                 d.child(
-                    div()
-                        .flex()
+                    middle(banner("processes.error", e).tone(Tone::Bad))
                         .flex_none()
-                        .min_w_0()
-                        .px(space::MD)
-                        .py(space::XS)
-                        .border_b_1()
-                        .border_color(theme(cx).line)
-                        .child(
-                            labeled("processes.error", e)
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(text::small())
-                                .text_color(theme(cx).error),
-                        ),
+                        .pb(space::SM),
                 )
             })
             .when_some(load_error, |d, why| {
                 let msg = format!("Could not load processes: {why}");
+                let retry = button("processes.retry", "Retry").on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        if let Some(defs) = &this.defs {
+                            defs.refresh(cx);
+                        }
+                    },
+                ));
                 d.child(
-                    row()
-                        .min_w_0()
-                        .px(space::MD)
-                        .py(space::XS)
-                        .child(
-                            div()
-                                .id("processes.load.error")
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(theme(cx).error)
-                                .tooltip(ui::tooltip::for_text(msg.clone()))
-                                .test_support()
-                                .aria_label(msg.clone())
-                                .child(msg),
-                        )
-                        .child(button(
-                            "processes.retry",
-                            "Retry",
-                            true,
-                            cx,
-                            |this, _, cx| {
-                                if let Some(defs) = &this.defs {
-                                    defs.refresh(cx);
-                                }
-                            },
-                        )),
+                    middle(
+                        banner("processes.load.error", msg)
+                            .tone(Tone::Bad)
+                            .button(retry),
+                    )
+                    .flex_none()
+                    .pb(space::SM),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .when(!entries.is_empty(), |d| d.child(self.list(&entries, cx)))
-                    .children(detail),
-            )
+            .child(scroll("processes.body", middle(body).pb(space::LG)))
+            .when_some(footer, |d, foot| {
+                d.child(divider(cx))
+                    .child(middle(foot).flex_none().py(space::SM))
+            })
     }
 }

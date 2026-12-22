@@ -1,20 +1,24 @@
 use std::ops::Range;
 
-use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement, IntoElement, ListHorizontalSizingBehavior,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle,
-    Window, div, prelude::FluentBuilder, uniform_list,
+    AnyElement, ClipboardItem, Context, IntoElement, ListHorizontalSizingBehavior, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window,
+    prelude::FluentBuilder, uniform_list,
 };
 use kernel::proc::{self as procs, Proc};
 use kernel::resource::Interest;
+use kit::basis::{Icon, column, row, tiny};
+use kit::controls::button;
+use kit::patterns::banner;
+use kit::tokens::{height, radius, space, text};
+use kit::{Tone, colors, theme};
 
-use super::{Processes, Row};
-use ui::page::{button, labeled, muted, row};
-use ui::{self, space, text, theme};
+use super::{Processes, Row, tracked};
 
 /// The lines of the log drawn.
 const SHOWN: usize = 500;
+/// Maximum visible lines before the log view scrolls internally.
+const MAX_VISIBLE_LINES: usize = 14;
 
 impl Processes {
     pub(super) fn sync_log(&mut self, entries: &[Row], cx: &mut Context<Self>) {
@@ -86,71 +90,77 @@ impl Processes {
         };
         let loading = !self.scope.id().is_local() && remote.is_none_or(|r| r.loading());
         let failure = remote.and_then(|r| r.error.as_ref());
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
+        let retry_this = cx.weak_entity();
+        let copy_this = cx.weak_entity();
+        column()
+            .w_full()
             .gap(space::SM)
             .when_some(failure, |d, failure| {
-                d.child(
-                    row()
-                        .flex_wrap()
-                        .child(labeled(
-                            "processes.log.error",
-                            format!("Could not read the host log: {failure}"),
-                        ))
-                        .child(button(
-                            "processes.log.retry",
-                            "Retry",
-                            !loading,
-                            cx,
-                            |this, _, cx| {
+                let retry = button("processes.log.retry", "Retry")
+                    .disabled(loading)
+                    .on_click(move |_, _, cx| {
+                        retry_this
+                            .update(cx, |this, cx| {
                                 if let Some((_, log)) = &this.log {
                                     log.refresh(cx);
                                 }
-                            },
-                        )),
+                            })
+                            .ok();
+                    });
+                d.child(
+                    banner(
+                        "processes.log.error",
+                        format!("Could not read the host log: {failure}"),
+                    )
+                    .tone(Tone::Bad)
+                    .button(retry),
                 )
             })
-            .when(loading, |d| d.child(muted("Loading process log…", cx)))
+            .when(loading, |d| d.child(tiny("Loading process log…").dim()))
             .when(line_count == 0 && !loading && failure.is_none(), |d| {
-                d.child(muted("No process output yet.", cx))
+                d.child(tiny("No process output yet.").dim())
             })
             .when(line_count > SHOWN, |d| {
-                d.child(muted(
-                    format!(
-                        "Last {SHOWN} lines · {} earlier lines are available",
-                        line_count - SHOWN,
-                    ),
-                    cx,
-                ))
-                .child(button(
-                    "processes.log.older",
-                    "Copy available log",
-                    true,
-                    cx,
-                    |this, _, cx| {
-                        let lines = if this.scope.id().is_local() {
-                            this.repo
-                                .as_ref()
-                                .zip(this.selected.as_ref())
-                                .and_then(|(repo, name)| {
-                                    procs::get_in(cx, this.scope.id(), repo, name)
-                                })
-                                .map(|run| run.read(cx).log.iter().cloned().collect::<Vec<_>>())
-                        } else {
-                            this.log
-                                .as_ref()
-                                .and_then(|(_, r)| r.read(cx).value.clone())
-                        };
-                        if let Some(lines) = lines {
-                            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
-                                lines.join("\n"),
-                            ));
-                        }
-                    },
-                ))
+                let note = format!(
+                    "Last {SHOWN} lines · {} earlier lines are available",
+                    line_count - SHOWN,
+                );
+                let copy_btn = button("processes.log.older", "Copy available log")
+                    .quiet()
+                    .icon(Icon::Copy)
+                    .on_click(move |_, _, cx| {
+                        copy_this
+                            .update(cx, |this, cx| {
+                                let lines = if this.scope.id().is_local() {
+                                    this.repo
+                                        .as_ref()
+                                        .zip(this.selected.as_ref())
+                                        .and_then(|(repo, name)| {
+                                            procs::get_in(cx, this.scope.id(), repo, name)
+                                        })
+                                        .map(|run| {
+                                            run.read(cx).log.iter().cloned().collect::<Vec<_>>()
+                                        })
+                                } else {
+                                    this.log
+                                        .as_ref()
+                                        .and_then(|(_, r)| r.read(cx).value.clone())
+                                };
+                                if let Some(lines) = lines {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        lines.join("\n"),
+                                    ));
+                                }
+                            })
+                            .ok();
+                    });
+                d.child(
+                    row()
+                        .flex_wrap()
+                        .justify_between()
+                        .child(tiny(note).dim())
+                        .child(copy_btn),
+                )
             })
             .when(shown_count > 0, |d| {
                 d.child(self.log_view(shown_count, widest, a11y_label, cx))
@@ -196,10 +206,8 @@ impl Processes {
                     } else {
                         String::new()
                     };
-                    div()
-                        .id(("processes.log.line", ix))
-                        .test_support()
-                        .h(theme::rail::meta_row())
+                    tracked(("processes.log.line", ix))
+                        .h(height::line())
                         .whitespace_nowrap()
                         .child(line)
                 })
@@ -209,21 +217,27 @@ impl Processes {
             .track_scroll(&self.log_scroll)
             .with_width_from_item(Some(widest))
             .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-            .size_full()
-            .font_family(theme::mono(cx))
-            .text_size(text::small())
-            .line_height(theme::rail::meta_row());
-        div()
-            .id("processes.log")
-            .test_support()
+            .flex_1()
+            .w_full()
+            .min_h_0()
+            .font_family(theme(cx).mono.clone())
+            .text_size(text::code())
+            .line_height(height::line());
+        let c = colors(cx);
+        // Fixed height keeps uniform_list from collapsing inside the scrolling page.
+        let box_height = height::line() * count.clamp(1, MAX_VISIBLE_LINES) as f32 + space::SM * 2.;
+        tracked("processes.log")
             .when_some(a11y_label, |d, label| d.aria_label(label))
             .flex()
             .flex_col()
-            .flex_1()
-            .min_h_0()
+            .flex_none()
+            .w_full()
+            .h(box_height)
             .p(space::SM)
-            .rounded(ui::radius::ITEM)
-            .bg(theme(cx).code)
+            .rounded(radius::ROW)
+            .bg(c.code)
+            .text_color(c.t1)
+            .overflow_hidden()
             .child(lines)
     }
 }

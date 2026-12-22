@@ -54,9 +54,6 @@ crates/app/src/plugins/settings.rs catalog_card 122
 crates/app/src/plugins/settings.rs sync_controls 147
 crates/app/src/plugins/settings.rs update_panel 131
 crates/app/src/plugins/tab.rs render 240
-crates/app/src/processes.rs check_setup 132
-crates/app/src/processes.rs detail 193
-crates/app/src/processes.rs render 162
 crates/app/src/remote.rs install_inner 143
 crates/app/src/remote/pair/confirm.rs render 146
 crates/app/src/remote/pair/invite.rs render 194

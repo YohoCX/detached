@@ -38,7 +38,6 @@ px_literal crates/app/src/forge/mr_page.rs 5
 px_literal crates/app/src/history/graph.rs 4
 px_literal crates/app/src/history/log.rs 4
 px_literal crates/app/src/keymap/page.rs 4
-px_literal crates/app/src/processes.rs 3
 px_literal crates/app/src/remote/pair.rs 3
 px_literal crates/app/src/remote/pair/invite.rs 1
 px_literal crates/app/src/remote/setup.rs 1
