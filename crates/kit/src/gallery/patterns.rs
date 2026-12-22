@@ -93,7 +93,7 @@ pub(super) const SECTIONS: &[Section] = &[
                         )
                         .under("Waits until the export of last year's invoices has been checked")
                         .leading(Icon::Chat)
-                        .trailing(tag("feat/billing-old-invoices")),
+                        .trailing(tag("Waits").tone(Tone::Waits)),
                     )
                 },
             },

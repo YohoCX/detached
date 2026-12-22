@@ -75,6 +75,7 @@ impl ListRow {
         self
     }
 
+    /// A time or a short state: it keeps its width, and the title gives way.
     pub fn trailing(mut self, end: impl IntoElement) -> Self {
         self.trailing = Some(end.into_any_element());
         self
