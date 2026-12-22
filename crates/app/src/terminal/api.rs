@@ -7,7 +7,7 @@ use detached_core::error::Error;
 use detached_core::proc::pty::CommandBuilder;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, AsyncApp, Context, Entity, EntityId, Global, Subscription,
-    Task, WeakEntity, Window,
+    WeakEntity, Window,
 };
 use kernel::calls::{HostedPty, Scope, ScopeId, WriteOutcome};
 use kernel::doc::Doc;
@@ -121,27 +121,8 @@ pub fn run(line: &str, window: &mut Window, cx: &mut App) {
     }
 }
 
-pub(crate) fn run_host_agent(
-    scope: Scope,
-    id: String,
-    install: bool,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let cwd = dock::active_repo(cx);
-    open_hosted(scope, cwd, window, cx, move |scope, cx, cwd| {
-        scope.open_agent_terminal(cx, cwd, id, install)
-    });
-}
-
-fn open_hosted(
-    scope: Scope,
-    cwd: Option<String>,
-    window: &mut Window,
-    cx: &mut App,
-    start: impl FnOnce(&Scope, &App, PathBuf) -> Task<WriteOutcome<HostedPty>> + 'static,
-) {
-    open_hosted_at(scope, cwd, window, cx, start, false);
+fn open_hosted(scope: Scope, cwd: Option<String>, window: &mut Window, cx: &mut App) {
+    open_hosted_at(scope, cwd, window, cx, false);
 }
 
 fn open_hosted_at(
@@ -149,7 +130,6 @@ fn open_hosted_at(
     cwd: Option<String>,
     window: &mut Window,
     cx: &mut App,
-    start: impl FnOnce(&Scope, &App, PathBuf) -> Task<WriteOutcome<HostedPty>> + 'static,
     below: bool,
 ) {
     let workset = Workspace::get(cx).session_id().to_owned();
@@ -160,7 +140,7 @@ fn open_hosted_at(
                 Some(cwd) => cwd,
                 None => cx.update(|cx| scope.folders(cx, None)).await?.path,
             };
-            let done = cx.update(|cx| start(&scope, cx, PathBuf::from(&cwd)));
+            let done = cx.update(|cx| scope.open_pty(cx, PathBuf::from(&cwd)));
             let pty = match done.await {
                 WriteOutcome::Confirmed(pty) => pty,
                 WriteOutcome::Refused(error) => return Err(error),
@@ -220,14 +200,14 @@ pub(crate) fn open_current(cwd: Option<String>, window: &mut Window, cx: &mut Ap
     if scope.id().is_local() {
         if let Some(cwd) = local_shell_folder(cwd, false, cx) {
             if Ptys::get(cx).broker_available() {
-                open_hosted(scope, Some(cwd), window, cx, Scope::open_pty);
+                open_hosted(scope, Some(cwd), window, cx);
             } else {
                 open_local_tab(cwd, window, cx);
             }
         }
     } else {
         let cwd = cwd.or_else(|| workspace_folders(scope.id(), cx).first().cloned());
-        open_hosted(scope, cwd, window, cx, Scope::open_pty);
+        open_hosted(scope, cwd, window, cx);
     }
 }
 
@@ -255,7 +235,7 @@ fn open_local_in(repo: Option<String>, window: &mut Window, cx: &mut App) {
     let scope = w.scope().clone();
     if let Some(cwd) = local_shell_folder(repo, remote, cx) {
         if !remote && Ptys::get(cx).broker_available() {
-            open_hosted(scope, Some(cwd), window, cx, Scope::open_pty);
+            open_hosted(scope, Some(cwd), window, cx);
         } else {
             open_local_tab(cwd, window, cx);
         }
@@ -264,7 +244,7 @@ fn open_local_in(repo: Option<String>, window: &mut Window, cx: &mut App) {
 
 pub(crate) fn open_local_below(cwd: String, window: &mut Window, cx: &mut App) {
     let scope = Workspace::get(cx).scope().clone();
-    open_hosted_at(scope, Some(cwd), window, cx, Scope::open_pty, true);
+    open_hosted_at(scope, Some(cwd), window, cx, true);
 }
 
 pub(crate) fn local_shell_folder(
