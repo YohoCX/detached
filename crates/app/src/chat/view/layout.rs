@@ -1,11 +1,12 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use detached_core::sessions::NEW_MISSION;
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
-    Context, Div, FollowMode, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, Window, canvas, div, list,
+    App, Context, Div, FollowMode, InteractiveElement, IntoElement, ListOffset, ParentElement,
+    Pixels, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, canvas, div, list,
     prelude::FluentBuilder, px,
 };
 use kernel::doc::Location;
@@ -13,12 +14,15 @@ use kit::Tone;
 use kit::basis::{Icon, column, row, title};
 use kit::controls::{Menu, button, item, menu};
 use kit::patterns::happened;
-use kit::tokens::{space, width};
+use kit::tokens::{height, space, width};
 use ui::theme::chat as size;
 
 use super::ChatView;
 use super::transcript::Transcript;
 use crate::files;
+
+/// A chat that changed so long ago and was not drawn since is not on screen.
+const AWAY: Duration = Duration::from_secs(1);
 
 impl ChatView {
     /// A chat without messages: the box in the middle, past conversations under it.
@@ -65,10 +69,39 @@ impl ChatView {
         self.list.set_follow_mode(FollowMode::Tail);
     }
 
+    /// Notes what was read, and where the list came to stand by itself.
+    fn on_screen(&mut self, h: Pixels, cx: &mut Context<Self>) {
+        self.changed = None;
+        self.read = self.transcript.as_ref().map_or(0, |t| t.items.len());
+        let stick = self.list.is_following_tail();
+        if (self.transcript_height - h).abs() > px(0.5) || self.stick != stick {
+            self.transcript_height = h;
+            self.stick = stick;
+            cx.notify();
+        }
+    }
+
+    /// Back on screen after it was away: at the first line that came meanwhile.
+    pub(super) fn open_at_unread(&mut self, cx: &App) {
+        let now = cx.background_executor().now();
+        let away = self.changed.is_some_and(|at| now - at > AWAY);
+        let Some(transcript) = self.transcript.as_ref().filter(|_| away && self.stick) else {
+            return;
+        };
+        let first = transcript.items.get(self.read);
+        if let Some(row) = first.and_then(|at| self.row_at(at)) {
+            self.list.scroll_to(ListOffset {
+                item_ix: row,
+                offset_in_item: Pixels::ZERO,
+            });
+        }
+    }
+
     pub(super) fn transcript_pane(
         &self,
         transcript: Rc<Transcript>,
         inset: Pixels,
+        find_open: bool,
         cx: &mut Context<Self>,
     ) -> ObservedElement<Stateful<Div>> {
         let row_count = transcript.rows.len();
@@ -115,12 +148,7 @@ impl ChatView {
             move |bounds, _, cx| {
                 let h = bounds.size.height;
                 me_transcript
-                    .update(cx, |this, cx| {
-                        if (this.transcript_height - h).abs() > px(0.5) {
-                            this.transcript_height = h;
-                            cx.notify();
-                        }
-                    })
+                    .update(cx, |this, cx| this.on_screen(h, cx))
                     .ok();
             },
             |_, _, _, _| {},
@@ -137,9 +165,13 @@ impl ChatView {
             .flex_1()
             .min_h_0()
             .pt(size::PAD)
+            .when(find_open, |d| {
+                d.pt(size::PAD + height::control() + space::LG)
+            })
             .pb(size::GAP)
-            .child(measure_transcript)
             .child(rows.size_full())
+            // After the list, which by then knows where it stands.
+            .child(measure_transcript)
             .children(overlays)
     }
 
@@ -179,7 +211,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let review = self.review(panel_h * 0.25, false, cx);
+        let review = self.review(panel_h * 0.4, cx);
         let tasks = self.footer(cx);
         let message = self.message_box(window, cx);
         let stopped = self.session.read(cx).can_restart(cx).then(|| {

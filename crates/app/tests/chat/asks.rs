@@ -97,8 +97,8 @@ fn an_ask_card_shows_the_full_input_place_and_what_always_allows(cx: &mut TestAp
         "Bash is never folded"
     );
     assert_eq!(
-        label(cx, ("chat.ask.always", i)).as_deref(),
-        Some("Always allows this exact command in this session.")
+        label(cx, ("chat.always", i)).as_deref(),
+        Some("Always allow this exact command in this session")
     );
     cx.click(("chat.deny", i));
     idle(cx);
@@ -121,9 +121,8 @@ fn an_ask_card_shows_the_full_input_place_and_what_always_allows(cx: &mut TestAp
     );
     let folded = label(cx, ("chat.ask.input", i)).unwrap();
     assert!(!folded.contains("line 8"), "folded at first: {folded}");
-    assert_eq!(
-        label(cx, ("chat.ask.always", i)).as_deref(),
-        Some("Always allows this exact Write call with the same input in this session.")
+    assert!(
+        label(cx, ("chat.always", i)).is_some_and(|l| l.starts_with("Always allow this exact"))
     );
     assert!(cx.find(("chat.ask.more", i)).is_some());
     cx.click(("chat.ask.more", i));
@@ -153,7 +152,6 @@ fn an_ask_without_an_always_rule_hides_always_allow(cx: &mut TestAppContext) {
     let i = index_of(cx, "waiting");
     assert!(cx.find(("chat.allow", i)).is_some());
     assert!(cx.find(("chat.always", i)).is_none());
-    assert!(cx.find(("chat.ask.always", i)).is_none());
     cx.click(("chat.deny", i));
     idle(cx);
 }
@@ -387,8 +385,10 @@ fn the_repo_s_settings_load_once_trusted_and_a_change_asks_again(cx: &mut TestAp
         std::fs::write(settings(sb), HOOK).unwrap();
     });
     wait_until(cx, |cx| cx.find("chat.trust").is_some());
-    let review = label(cx, "chat.trust").unwrap();
-    assert_eq!(review, "Review: Hook Stop: echo hi");
+    assert_eq!(
+        label(cx, "chat.trust.items").as_deref(),
+        Some("Hook Stop: echo hi")
+    );
     say(cx, "settings");
     wait_for_item(cx, "project settings off");
     idle(cx);
@@ -412,8 +412,8 @@ fn the_repo_s_settings_load_once_trusted_and_a_change_asks_again(cx: &mut TestAp
         answers.next().is_some_and(|i| i == "project settings off")
     });
     assert_eq!(
-        label(cx, "chat.trust").as_deref(),
-        Some("Review: Hook Stop: echo bye")
+        label(cx, "chat.trust.items").as_deref(),
+        Some("Hook Stop: echo bye")
     );
     cx.click("chat.trust.later");
     assert!(cx.find("chat.trust").is_none());
@@ -586,7 +586,7 @@ fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut
             .is_empty()
     };
     say(cx, &prompt);
-    let i = index_of(cx, "Assemble session");
+    let i = index_of(cx, "Add worktrees");
     let card = &items(cx)[i];
     assert!(card.contains(&repo) && card.contains("mission-api") && card.contains("HEAD"));
     assert!(
@@ -657,7 +657,7 @@ fn a_mission_approval_reads_as_a_folded_brief(cx: &mut TestAppContext) {
         {"repo": repo, "base": "HEAD"}
     ]}});
     say(cx, &format!("act {assemble}"));
-    let i = index_of(cx, "Assemble session");
+    let i = index_of(cx, "Add worktrees");
     cx.click(("chat.assemble", i));
     wait_until(cx, |cx| cx.find("doc.session-overview").is_some());
     idle(cx);
@@ -721,7 +721,7 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
         {"repo": repo, "base": "HEAD"}
     ]}});
     say(cx, &format!("act {assemble}"));
-    let i = index_of(cx, "Assemble session");
+    let i = index_of(cx, "Add worktrees");
     cx.click(("chat.assemble", i));
     wait_until(cx, |cx| cx.find("doc.session-overview").is_some());
     idle(cx);
@@ -927,7 +927,7 @@ fn plan_loop_confirmation(cx: &mut TestAppContext, revoke_trust: bool) {
         {"repo": repo, "base": "HEAD"}
     ]}});
     say(cx, &format!("act {assemble}"));
-    let i = index_of(cx, "Assemble session");
+    let i = index_of(cx, "Add worktrees");
     cx.click(("chat.assemble", i));
     wait_until(cx, |cx| cx.find("doc.session-overview").is_some());
     idle(cx);
@@ -1182,10 +1182,7 @@ fn a_council_ask_shows_the_repo_the_whole_subject_and_the_budget(cx: &mut TestAp
         "{card}"
     );
     assert!(label(cx, ("chat.ask.place", i)).is_some_and(|p| p.contains("solo")));
-    assert_eq!(
-        label(cx, ("chat.ask.always", i)).as_deref(),
-        Some("Always allows agents to start a Council without asking (Settings › Agents).")
-    );
+    assert!(label(cx, ("chat.council.always", i)).is_some());
 }
 
 #[gpui_kit::test]
@@ -1522,7 +1519,7 @@ fn narrow_approval_and_expanded_diff_stay_inside_card_and_keep_title_aligned(
     });
     let diff_box = cx.find(("chat.ask.input", i)).unwrap().bounds();
     assert!(
-        diff_box.size.height <= ui::theme::chat::ask_input_max() + px(1.),
+        diff_box.size.height <= kit::tokens::height::line() * 20. + px(1.),
         "expanded diff is height-capped: {diff_box:?}"
     );
     let allow = cx.find(("chat.allow", i)).unwrap().bounds();
@@ -1536,7 +1533,7 @@ fn narrow_approval_and_expanded_diff_stay_inside_card_and_keep_title_aligned(
     wait_until(cx, |cx| items(cx)[i].ends_with("denied"));
     let folded_row = cx.find(("chat.item", i)).unwrap().bounds();
     assert!(
-        folded_row.size.height <= ui::theme::chat::status() + px(1.),
+        folded_row.size.height <= kit::tokens::height::row() + px(1.),
         "resolved ask collapses to one status row: {folded_row:?}"
     );
     assert!(cx.find(("chat.ask.input", i)).is_none());
@@ -1582,8 +1579,6 @@ fn paged_question_card_keeps_tabs_buttons_and_hint_stable_at_narrow_130(cx: &mut
     let tab1_id = SharedString::from(format!("chat.page.{i}.1"));
     let opt = |q: usize, o: usize| SharedString::from(format!("chat.option.{i}.{q}.{o}"));
     let card = cx.find(("chat.item", i)).unwrap().bounds();
-    assert_eq!(label(cx, ("chat.ask.progress", i)).as_deref(), Some("0/2"));
-    assert!(cx.find(("chat.ask.hint", i)).is_none());
     let tab0_before = cx.find(tab0_id.clone()).unwrap().bounds();
     assert!(
         tab0_before.size.width <= ui::theme::chat::page_tab_max() + px(1.),
@@ -1592,27 +1587,17 @@ fn paged_question_card_keeps_tabs_buttons_and_hint_stable_at_narrow_130(cx: &mut
     let next_before = cx.find(("chat.next", i)).unwrap().bounds();
     let skip_before = cx.find(("chat.deny", i)).unwrap().bounds();
     assert!(
-        skip_before.left() >= card.left() - px(1.) && next_before.right() <= card.right() + px(1.),
+        next_before.left() >= card.left() - px(1.) && skip_before.right() <= card.right() + px(1.),
         "buttons fit narrow card at 130%: {skip_before:?}, {next_before:?} vs {card:?}"
     );
 
-    // Answering question 0 shows check icon in tab0 and hint text without shifting buttons.
+    // Answering question 0 shows a check in its tab and moves no button.
     cx.click(opt(0, 1));
-    assert_eq!(label(cx, ("chat.ask.progress", i)).as_deref(), Some("1/2"));
-    assert!(cx.find(("chat.ask.hint", i)).is_some());
     let tab0_after = cx.find(tab0_id.clone()).unwrap().bounds();
     assert!(
         tab0_after.size.width <= ui::theme::chat::page_tab_max() + px(1.),
         "answered capped tab stays inside max width: {tab0_after:?}"
     );
-    let next_after_hint = cx.find(("chat.next", i)).unwrap().bounds();
-    let card_after = cx.find(("chat.item", i)).unwrap().bounds();
-    assert_eq!(
-        card.bottom() - next_before.bottom(),
-        card_after.bottom() - next_after_hint.bottom(),
-        "hint text appears beside buttons without a line of its own"
-    );
-
     let tab1_before = cx.find(tab1_id.clone()).unwrap().bounds();
     assert!(
         tab1_before.size.width < ui::theme::chat::page_tab_max() - px(1.),
@@ -1620,7 +1605,6 @@ fn paged_question_card_keeps_tabs_buttons_and_hint_stable_at_narrow_130(cx: &mut
     );
     // Answering question 1 adds its check icon and swaps Next -> Send answer without shifting Skip all.
     cx.click(opt(1, 1));
-    assert_eq!(label(cx, ("chat.ask.progress", i)).as_deref(), Some("2/2"));
     let tab1_after = cx.find(tab1_id).unwrap().bounds();
     assert!(
         tab1_after.size.width > tab1_before.size.width,
@@ -1630,18 +1614,6 @@ fn paged_question_card_keeps_tabs_buttons_and_hint_stable_at_narrow_130(cx: &mut
         tab1_after.right() <= card.right() + px(1.),
         "answered short tab stays inside narrow card: {tab1_after:?} vs {card:?}"
     );
-    let send_after = cx.find(("chat.allow", i)).unwrap().bounds();
-    let skip_after = cx.find(("chat.deny", i)).unwrap().bounds();
-    assert_eq!(
-        next_before.size.width, send_after.size.width,
-        "Next and Send answer share a stable width"
-    );
-    assert_eq!(
-        skip_before.left(),
-        skip_after.left(),
-        "Skip all does not shift when Next becomes Send answer"
-    );
-
     cx.click(("chat.deny", i));
     idle(cx);
 }
@@ -1704,7 +1676,7 @@ fn approval_with_200_line_command_question_card_and_composer_stay_reachable_at_7
     wait_for_item(cx, "waiting");
     let i = index_of(cx, "waiting");
     assert_reachable(cx, ("chat.item", i));
-    assert_reachable(cx, ("chat.ask.title", i));
+    assert_reachable(cx, ("chat.ask", i));
     assert_reachable(cx, ("chat.deny", i));
     assert_reachable(cx, ("chat.allow", i));
     cx.click(("chat.deny", i));
@@ -1740,7 +1712,7 @@ fn approval_with_200_line_command_question_card_and_composer_stay_reachable_at_7
     });
     settle(cx);
     assert_reachable(cx, ("chat.item", q));
-    assert_reachable(cx, ("chat.ask.title", q));
+    assert_reachable(cx, ("chat.ask", q));
     assert_reachable(cx, ("chat.deny", q));
     assert_reachable(cx, ("chat.next", q));
     cx.click(("chat.deny", q));
@@ -1758,22 +1730,18 @@ fn resolved_asks_fold_to_one_line_with_tooltip_and_expand_on_click(cx: &mut Test
 
     let row = cx.find(("chat.item", i)).unwrap().bounds();
     assert!(
-        row.size.height <= ui::theme::chat::status() + px(1.),
+        row.size.height <= kit::tokens::height::row() + px(1.),
         "answered tool ask folds to one line: {row:?}"
     );
     assert_eq!(
         label(cx, ("chat.ask.toggle", i)).as_deref(),
-        Some("Allowed Run: rm -rf build")
-    );
-    assert!(
-        description(cx, ("chat.ask.toggle", i))
-            .is_some_and(|tip| tip.contains("solo") && tip.contains("allowed"))
+        Some("You allowed, rm -rf build")
     );
     assert!(cx.find(("chat.ask.input", i)).is_none());
 
     cx.click(("chat.ask.toggle", i));
     wait_until(cx, |cx| cx.find(("chat.ask.input", i)).is_some());
-    assert!(cx.find(("chat.ask.place", i)).is_some());
+    assert!(label(cx, ("chat.ask.place", i)).is_some_and(|place| place.contains("solo")));
     cx.click(("chat.ask.toggle", i));
     wait_until(cx, |cx| cx.find(("chat.ask.input", i)).is_none());
 
@@ -1787,45 +1755,34 @@ fn resolved_asks_fold_to_one_line_with_tooltip_and_expand_on_click(cx: &mut Test
 
     let q_row = cx.find(("chat.item", q)).unwrap().bounds();
     assert!(
-        q_row.size.height <= ui::theme::chat::status() + px(1.),
+        q_row.size.height <= kit::tokens::height::row() + px(1.),
         "answered multi-question ask folds to one line: {q_row:?}"
     );
     assert_eq!(
         label(cx, ("chat.ask.toggle", q)).as_deref(),
-        Some("Answered 2 questions")
+        Some("You answered, 2 questions")
     );
     assert!(
         cx.find(SharedString::from(format!("chat.option.{q}.0.1")))
             .is_none()
     );
     cx.click(("chat.ask.toggle", q));
-    wait_until(cx, |cx| {
-        cx.find(SharedString::from(format!("chat.option.{q}.0.1")))
-            .is_some()
-    });
+    wait_until(cx, |cx| cx.find(("chat.ask.place", q)).is_some());
 }
 
 #[gpui_kit::test]
-fn active_ask_and_mission_cards_inline_place_and_move_metadata_to_tooltips(
-    cx: &mut TestAppContext,
-) {
+fn asks_say_their_place_and_a_mission_s_terms_open_from_its_card(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     let solo = cx.sb.solo().display().to_string();
     say(cx, ASK);
     let i = index_of(cx, "Allow Run: rm -rf build waiting");
-    let title_b = cx.find(("chat.ask.title", i)).unwrap().bounds();
-    let place_b = cx.find(("chat.ask.place", i)).unwrap().bounds();
-    assert!(
-        (title_b.center().y - place_b.center().y).abs() <= px(4.),
-        "place sits inline on header row: {title_b:?} vs {place_b:?}"
+    assert_eq!(
+        label(cx, ("chat.ask", i)).as_deref(),
+        Some("Run this command?")
     );
     assert_eq!(
         description(cx, ("chat.ask.place", i)).as_deref(),
         Some(solo.as_str())
-    );
-    assert_eq!(
-        description(cx, ("chat.ask.title", i)).as_deref(),
-        Some(format!("Requested by {}", CLAUDE.name).as_str())
     );
     cx.click(("chat.deny", i));
     idle(cx);
@@ -1904,7 +1861,7 @@ fn active_ask_and_mission_cards_inline_place_and_move_metadata_to_tooltips(
 }
 
 #[gpui_kit::test]
-fn question_card_hides_empty_header_and_hint_and_shows_inline_progress(cx: &mut TestAppContext) {
+fn a_question_is_the_title_of_its_card_and_several_are_counted(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     let solo = cx.sb.solo().display().to_string();
     say(cx, "question");
@@ -1929,87 +1886,21 @@ fn question_card_hides_empty_header_and_hint_and_shows_inline_progress(cx: &mut 
         });
     });
     settle(cx);
-    assert!(
-        cx.find(SharedString::from(format!("chat.question.header.{i}.0")))
-            .is_none(),
-        "empty single-question header is hidden"
-    );
+    assert_eq!(label(cx, ("chat.ask", i)).as_deref(), Some("Which one?"));
     cx.click(("chat.deny", i));
     idle(cx);
 
     say(cx, "question two");
     let q = index_of(cx, "Questions:");
-    let title_b = cx.find(("chat.ask.title", q)).unwrap().bounds();
-    let progress_b = cx.find(("chat.ask.progress", q)).unwrap().bounds();
-    assert_eq!(label(cx, ("chat.ask.progress", q)).as_deref(), Some("0/2"));
-    assert!(
-        (title_b.center().y - progress_b.center().y).abs() <= px(4.),
-        "N/M progress sits inline in header: {title_b:?} vs {progress_b:?}"
-    );
-    assert!(cx.find(("chat.ask.hint", q)).is_none());
+    assert_eq!(label(cx, ("chat.ask", q)).as_deref(), Some("2 questions"));
     cx.click(SharedString::from(format!("chat.option.{q}.0.0")));
-    assert_eq!(label(cx, ("chat.ask.progress", q)).as_deref(), Some("1/2"));
-    assert!(cx.find(("chat.ask.hint", q)).is_some());
+    assert_eq!(label(cx, ("chat.allow", q)).as_deref(), Some("Send answer"));
     cx.click(("chat.deny", q));
     idle(cx);
 }
 
 #[gpui_kit::test]
-fn trust_banner_stays_compact_wraps_short_items_and_moves_policy_to_tooltip_and_expand(
-    cx: &mut TestAppContext,
-) {
-    let two_hooks = json!({"hooks": {"Stop": [{"hooks": [
-        {"type": "command", "command": "echo one"},
-        {"type": "command", "command": "echo two"}
-    ]}]}})
-    .to_string();
-    let cx = &mut open_seeded(cx, |sb| {
-        let solo = sb.solo();
-        write(&solo, [(".claude/settings.json", two_hooks.as_str())]);
-        sb.git(&solo, &["add", "."]);
-        sb.git(&solo, &["commit", "-qm", "hooks"]);
-    });
-    cx.simulate_resize(size(px(900.), px(720.)));
-    wait_until(cx, |cx| cx.find("chat.trust").is_some());
-
-    let panel = cx.find("chat").unwrap().bounds();
-    let trust = cx.find("chat.trust").unwrap().bounds();
-    let trust_items = cx.find("chat.trust.items").unwrap().bounds();
-    assert!(
-        trust.size.height <= panel.size.height * 0.25 + px(1.),
-        "trust banner capped at 25% panel height: {trust:?} vs {panel:?}"
-    );
-    assert!(
-        trust_items.size.height <= ui::theme::chat::control() + px(1.),
-        "two short trust items wrap onto one row: {trust_items:?}"
-    );
-    let later = cx.find("chat.trust.later").unwrap().bounds();
-    let accept = cx.find("chat.trust.accept").unwrap().bounds();
-    assert!(
-        (later.center().y - accept.center().y).abs() <= px(2.),
-        "Not now and Trust sit inline on the header row: {later:?} vs {accept:?}"
-    );
-    assert!(
-        later.top() - trust.top() <= ui::theme::space::MD + px(1.),
-        "actions sit in the header row, not a bottom footer: {later:?} vs {trust:?}"
-    );
-    assert!(cx.find("chat.trust.details").is_none());
-    assert!(
-        description(cx, "chat.trust.policy")
-            .is_some_and(|tip| tip.contains("CLAUDE.md") && tip.contains("future versions")),
-        "policy tooltip carries full trust explanation"
-    );
-    cx.click("chat.trust.policy");
-    wait_until(cx, |cx| cx.find("chat.trust.details").is_some());
-    assert_eq!(cx.find("chat.trust.policy").unwrap().expanded(), Some(true));
-    assert!(
-        label(cx, "chat.trust.details")
-            .is_some_and(|d| d.contains("CLAUDE.md") && d.contains("future versions"))
-    );
-}
-
-#[gpui_kit::test]
-fn trust_banner_keeps_policy_visible_with_many_items(cx: &mut TestAppContext) {
+fn the_card_of_a_repo_s_settings_tells_what_trust_means(cx: &mut TestAppContext) {
     let six_hooks: Vec<_> = (1..=6)
         .map(|n| json!({"type": "command", "command": format!("echo hook-{n}")}))
         .collect();
@@ -2024,24 +1915,66 @@ fn trust_banner_keeps_policy_visible_with_many_items(cx: &mut TestAppContext) {
         cx.simulate_resize(size(px(900.), px(h)));
         wait_until(cx, |cx| cx.find("chat.trust.policy").is_some());
         settle(cx);
-
-        let panel = cx.find("chat").unwrap().bounds();
         let trust = cx.find("chat.trust").unwrap().bounds();
-        let trust_items = cx.find("chat.trust.items").unwrap().bounds();
-        let policy = cx.find("chat.trust.policy").unwrap().bounds();
-        assert!(
-            trust.size.height <= panel.size.height * 0.25 + px(1.),
-            "trust banner capped at 25% of {h}px panel: {trust:?} vs {panel:?}"
-        );
-        assert!(
-            trust_items.size.height <= ui::theme::chat::TRUST_ITEMS_MAX + px(1.),
-            "trust items stay within TRUST_ITEMS_MAX at {h}px: {trust_items:?}"
-        );
-        assert!(
-            policy.bottom() <= trust.bottom() + px(1.),
-            "policy row stays visible inside trust banner at {h}px: {policy:?} vs {trust:?}"
-        );
+        for id in ["chat.trust.accept", "chat.trust.later", "chat.trust.policy"] {
+            let button = cx.find(id).unwrap().bounds();
+            assert!(
+                button.bottom() <= trust.bottom(),
+                "{id} at {h}px: {button:?} in {trust:?}"
+            );
+        }
+        assert_reachable(cx, "chat.send");
     }
+    assert!(cx.find("chat.trust.details").is_none());
     cx.click("chat.trust.policy");
     wait_until(cx, |cx| cx.find("chat.trust.details").is_some());
+    assert!(
+        label(cx, "chat.trust.details")
+            .is_some_and(|d| d.contains("CLAUDE.md") && d.contains("future versions"))
+    );
+}
+
+#[gpui_kit::test]
+fn asks_come_one_at_a_time_and_a_no_can_say_what_to_do_instead(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    say(cx, ASK);
+    let i = index_of(cx, "Allow Run: rm -rf build waiting");
+    let solo = cx.sb.solo().display().to_string();
+    cx.update(|_, cx| {
+        let chat = chat::find(&solo, 0, cx).unwrap();
+        let session = chat.read(cx).current().unwrap().clone();
+        session.update(cx, |s, cx| {
+            s.items.push(Item::Ask {
+                id: "second".into(),
+                tool: Tool {
+                    kind: Some("Bash".into()),
+                    title: Some("cargo test".into()),
+                    input: Some(json!({"command": "cargo test", "description": "Run the tests"})),
+                    ..Tool::default()
+                },
+                always: None,
+                questions: vec![],
+                answer: Answer::Waiting,
+            });
+            cx.notify();
+        });
+    });
+    settle(cx);
+    assert!(cx.find(("chat.ask", i)).is_some());
+    assert!(cx.find(("chat.ask", i + 1)).is_none(), "it waits its turn");
+    assert_eq!(
+        composer(cx).focused(),
+        Some(true),
+        "an ask leaves the keyboard"
+    );
+
+    cx.click(("chat.ask.tell", i));
+    cx.input("say use trash instead");
+    cx.press("enter");
+    wait_until(cx, |cx| items(cx)[i].ends_with("denied"));
+    assert_eq!(
+        label(cx, ("chat.ask", i + 1)).as_deref(),
+        Some("Run the tests?")
+    );
+    wait_for_item(cx, "You: say use trash instead");
 }

@@ -3,11 +3,10 @@ use std::collections::BTreeMap;
 use detached_core::adapters::RepoTrust;
 use detached_core::backend::Question;
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::InputState;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window, div, prelude::FluentBuilder,
+    AnyElement, App, Context, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
 };
 use kernel::calls::{AskAnswer, ChatAction};
 use kernel::chat::Chat;
@@ -16,11 +15,15 @@ use kernel::session::{Answer, Item};
 use kernel::settings::Settings;
 use kernel::waiting::{Kind as WaitingKind, Waiting};
 use kernel::workspace::Workspace;
-use ui::key_hints::HintClick;
-use ui::theme::{chat as size, control};
-use ui::{self, Icon, radius, space, text, theme};
+use kit::basis::{code, small};
+use kit::controls::button;
+use kit::patterns::{Ask, ask};
+use kit::tokens::height;
 
 use super::super::ChatView;
+
+/// The lines of files to trust that show; the rest scrolls in its place.
+const FILES: f32 = 8.;
 
 #[derive(Default)]
 pub(in crate::chat::view) struct Choice {
@@ -63,57 +66,12 @@ impl ChatView {
         (label, chat.repo.clone())
     }
 
-    fn choice(&mut self, key: &str, q: usize) -> &mut Choice {
+    pub(super) fn choice(&mut self, key: &str, q: usize) -> &mut Choice {
         let choices = self.picked.entry(key.to_string()).or_default();
         if choices.len() <= q {
             choices.resize_with(q + 1, Choice::default);
         }
         &mut choices[q]
-    }
-
-    pub(super) fn pick(
-        &mut self,
-        key: &str,
-        q: usize,
-        o: usize,
-        multi: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let choice = self.choice(key, q);
-        match choice.options.iter().position(|x| *x == o) {
-            Some(at) if multi => _ = choice.options.remove(at),
-            _ if multi => choice.options.push(o),
-            _ => {
-                choice.options = vec![o];
-                choice.other = None;
-            }
-        }
-        cx.notify();
-    }
-
-    pub(super) fn edit_other(
-        &mut self,
-        key: &str,
-        q: usize,
-        multi: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let choice = self.choice(key, q);
-        if !multi {
-            choice.options.clear();
-        }
-        let (input, _) = choice.other.get_or_insert_with(|| {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Type your answer…"));
-            let changed = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            });
-            (input, changed)
-        });
-        input.update(cx, |input, cx| input.focus(window, cx));
-        cx.notify();
     }
 
     pub(super) fn answers(
@@ -148,26 +106,29 @@ impl ChatView {
             .collect()
     }
 
+    /// The questions of the ask `id` while it waits.
+    pub(super) fn asked_questions<'a>(&self, id: &str, cx: &'a App) -> Option<&'a [Question]> {
+        self.session.read(cx).sessions.iter().rev().find_map(|s| {
+            s.read(cx).items.iter().rev().find_map(|it| match it {
+                Item::Ask {
+                    id: ask,
+                    questions,
+                    answer: Answer::Waiting,
+                    ..
+                } if ask == id => Some(questions.as_slice()),
+                _ => None,
+            })
+        })
+    }
+
     pub(super) fn submit_questions(
         &mut self,
         id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let answers = {
-            let app: &App = cx;
-            self.session.read(app).sessions.iter().rev().find_map(|s| {
-                s.read(app).items.iter().rev().find_map(|i| match i {
-                    Item::Ask {
-                        id: ask_id,
-                        questions,
-                        answer: Answer::Waiting,
-                        ..
-                    } if ask_id == id => self.answers(id, questions, app),
-                    _ => None,
-                })
-            })
-        };
+        let questions = self.asked_questions(id, cx);
+        let answers = questions.and_then(|questions| self.answers(id, questions, cx));
         if let Some(answers) = answers {
             Self::reply(&self.session, id, AskAnswer::Questions(answers), cx);
             self.focus(window, cx);
@@ -189,191 +150,65 @@ impl ChatView {
         }
     }
 
-    /// The repo's own settings, until the user trusts them or puts it off.
-    pub(in crate::chat::view) fn review(
-        &self,
-        max_h: Pixels,
-        shrink: bool,
-        cx: &App,
-    ) -> Option<AnyElement> {
-        let t = theme(cx);
+    /// The repository's own settings of the agent, until the user trusts them or puts it off.
+    pub(in crate::chat::view) fn review(&self, most: Pixels, cx: &App) -> Option<AnyElement> {
         let chat = self.session.read(cx);
         let p = chat.review.as_ref()?;
-        let until = chat.provider.untrusted_policy();
-        let scope_note = "Trusting covers these files as they are; a change asks again. It also trusts future versions of the scripts they run.";
-        let full_policy = format!("{until} {scope_note}");
-        let brief_policy = match chat.provider.repo_trust {
-            RepoTrust::IsolateUntrusted => "Skipped until trusted · changes ask again".to_string(),
-            RepoTrust::RequireTrust => format!(
-                "{} waits until trusted · changes ask again",
-                chat.provider.name
-            ),
+        let why = match chat.provider.repo_trust {
+            RepoTrust::IsolateUntrusted => "They are skipped until then.".to_owned(),
+            RepoTrust::RequireTrust => format!("{} waits until then.", chat.provider.name),
         };
-        let review = |accept| {
-            let (chat, fingerprint) = (self.session.clone(), p.fingerprint.clone());
-            move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
-                crate::chat::command(
-                    &chat,
-                    ChatAction::Trust {
-                        fingerprint: fingerprint.clone(),
-                        accept,
-                    },
-                    cx,
-                );
-            }
-        };
-        let actions = crate::chat::connected(chat, cx).then(|| {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(space::XS)
-                .child(
-                    ui::button("chat.trust.later", "Not now", cx)
-                        .test_support()
-                        .on_hint_click(review(false)),
-                )
-                .child(
-                    ui::primary_button("chat.trust.accept", "Trust", cx)
-                        .test_support()
-                        .on_hint_click(review(true)),
-                )
-        });
-        let header = div()
-            .flex()
-            .flex_none()
-            .flex_wrap()
-            .items_center()
-            .gap(space::SM)
-            .min_w_0()
-            .px(space::MD)
-            .pt(space::SM)
-            .pb(space::XS)
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .items_center()
-                    .gap(space::SM)
-                    .min_w_0()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(ui::signal_dot(ui::Signal::Wait, cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child("Repo agent settings"),
-                    ),
-            )
-            .children(actions);
-        let items_max =
-            size::TRUST_ITEMS_MAX.min((max_h - size::control() * 3.).max(size::control()));
-        let items = (!p.items.is_empty()).then(|| {
-            let wrap = p.items.len() <= 3;
-            div()
-                .id("chat.trust.items")
-                .test_support()
-                .flex()
-                .map(|d| match wrap {
-                    true => d.flex_wrap().gap_x(space::SM).gap_y(space::XXS),
-                    false => d
-                        .flex_col()
-                        .gap(space::XXS)
-                        .max_h(items_max)
-                        .overflow_y_scroll(),
-                })
-                .children(p.items.iter().map(|i| {
-                    div()
-                        .min_w_0()
-                        .text_size(text::small())
-                        .font_family(theme::mono(cx))
-                        .when(wrap, |d| {
-                            d.px(space::SM)
-                                .py(space::XXS)
-                                .rounded(radius::BADGE)
-                                .bg(t.card_inset)
-                                .whitespace_normal()
-                        })
-                        .child(i.clone())
-                }))
-        });
-        let details_open = self.trust_details_open;
-        let me = self.me.clone();
-        let tip = full_policy.clone();
-        let policy = ui::pressable("chat.trust.policy")
+        let files = div()
+            .id("chat.trust.items")
             .test_support()
-            .role(Role::Button)
-            .aria_label(SharedString::from(brief_policy.clone()))
-            .aria_description(SharedString::from(full_policy.clone()))
-            .aria_expanded(details_open)
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::XS)
-            .min_w_0()
-            .text_size(text::small())
-            .text_color(t.muted)
-            .cursor_pointer()
-            .hover(|s| s.text_color(t.fg))
-            .tooltip(ui::tooltip::for_text(tip))
-            .on_hint_click(move |_, _, cx| {
+            .aria_label(SharedString::from(p.items.join("; ")))
+            .max_h(height::words() * FILES)
+            .overflow_y_scroll()
+            .children(p.items.iter().map(|i| code(i.clone()).dim().wraps()));
+        let answer = |id, label, accept| {
+            let (chat, fingerprint) = (self.session.clone(), p.fingerprint.clone());
+            button(id, label).on_click(move |_, _, cx| {
+                let action = ChatAction::Trust {
+                    fingerprint: fingerprint.clone(),
+                    accept,
+                };
+                crate::chat::command(&chat, action, cx);
+            })
+        };
+        let me = self.me.clone();
+        let more = button("chat.trust.policy", "What it means")
+            .quiet()
+            .picked(self.trust_details_open)
+            .on_click(move |_, _, cx| {
                 me.update(cx, |this, cx| {
                     this.trust_details_open = !this.trust_details_open;
                     cx.notify();
                 })
                 .ok();
-            })
-            .child(div().flex_1().min_w_0().truncate().child(brief_policy))
-            .child(ui::icon_slot(
-                if details_open {
-                    Icon::Down
-                } else {
-                    Icon::Chevron
-                }
-                .size(control::SMALL_ICON),
-            ));
-        let body = div()
-            .id("chat.trust.body")
-            .flex()
-            .flex_initial()
-            .flex_col()
-            .gap(space::XS)
-            .min_h_0()
-            .overflow_y_scroll()
-            .px(space::MD)
-            .pb(space::SM)
-            .children(items)
-            .child(policy)
-            .when(details_open, |d| {
-                d.child(
-                    div()
-                        .id("chat.trust.details")
-                        .test_support()
-                        .aria_label(SharedString::from(full_policy.clone()))
-                        .text_size(text::small())
-                        .text_color(t.muted)
-                        .whitespace_normal()
-                        .child(full_policy),
-                )
             });
-        let card = div()
-            .id("chat.trust")
-            .test_support()
-            .aria_label(SharedString::from(format!(
-                "Review: {}",
-                p.items.join("; ")
-            )))
-            .flex()
-            .map(|d| if shrink { d.flex_1() } else { d.flex_none() })
-            .flex_col()
-            .min_h_0()
-            .max_h(max_h)
-            .overflow_hidden()
-            .rounded(radius::FIELD)
-            .bg(t.card)
-            .child(header)
-            .child(body);
-        Some(card.into_any_element())
+        let policy = self.trust_details_open.then(|| {
+            let policy = format!(
+                "{} Trusting covers these files as they are; a change asks again. It also trusts future versions of the scripts they run.",
+                chat.provider.untrusted_policy()
+            );
+            div()
+                .id("chat.trust.details")
+                .test_support()
+                .aria_label(SharedString::from(policy.clone()))
+                .child(small(policy).dim().wraps())
+                .into_any_element()
+        });
+        let card = ask("chat.trust", "Trust the agent settings of this repository?")
+            .most(most)
+            .why(why)
+            .part(files);
+        let card = policy.into_iter().fold(card, Ask::part);
+        let card = match crate::chat::connected(chat, cx) {
+            true => card
+                .answer(answer("chat.trust.accept", "Trust", true).main())
+                .answer(answer("chat.trust.later", "Not now", false)),
+            false => card,
+        };
+        Some(card.answer(more).into_any_element())
     }
 }

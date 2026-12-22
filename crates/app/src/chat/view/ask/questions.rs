@@ -1,327 +1,269 @@
+//! Questions with choices, and room for one's own words. Several come one after another.
+
 use detached_core::backend::Question;
-use gpui_kit::base::{Button, ObservedElement, TestSupportExt};
-use gpui_kit::component::input::{Enter, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    App, ClickEvent, Div, Entity, InteractiveElement, ParentElement, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, transparent_black,
+    AnyElement, App, AppContext, Context, IntoElement, ParentElement, SharedString, Styled, Window,
+    div,
 };
+use kernel::calls::AskAnswer;
 use kernel::session::Answer;
-use ui::key_hints::HintClick;
-use ui::theme::{chat as size, control};
-use ui::{self, Icon, radius, space, text, theme};
+use kit::basis::{Icon, column, row, small};
+use kit::controls::{button, field};
+use kit::patterns::{Ask, choice};
+use kit::tokens::space;
 
 use super::super::ChatView;
-use super::Choice;
+use super::{Asked, Choice};
 
-pub(super) struct QuestionState {
-    pub(super) interactive: bool,
-    pub(super) complete: bool,
-    pub(super) paged: bool,
-    pub(super) page: usize,
-    pub(super) next: Option<usize>,
-    pub(super) answered_count: usize,
-}
+impl Choice {
+    fn typed(&self, cx: &App) -> Option<String> {
+        let (input, _) = self.other.as_ref()?;
+        let text = input.read(cx).value().trim().to_owned();
+        (!text.is_empty()).then_some(text)
+    }
 
-fn is_answered(choices: Option<&[Choice]>, q: usize, cx: &App) -> bool {
-    choices.and_then(|c| c.get(q)).is_some_and(|c| {
-        let typed = c.other.as_ref().map(|(input, _)| input.read(cx).value());
-        !c.options.is_empty() || typed.is_some_and(|t| !t.trim().is_empty())
-    })
+    fn is_empty(&self, cx: &App) -> bool {
+        self.options.is_empty() && self.typed(cx).is_none()
+    }
 }
 
 impl ChatView {
-    pub(super) fn question_state(
-        &self,
-        id: &str,
-        open: bool,
-        questions: &[Question],
-        cx: &App,
-    ) -> QuestionState {
-        let interactive = open && crate::chat::connected(self.session.read(cx), cx);
-        let complete = interactive && self.answers(id, questions, cx).is_some();
-        let last = questions.len().saturating_sub(1);
-        let paged = open && last > 0;
-        let page = self.pages.get(id).copied().unwrap_or(0).min(last);
-        let choices = self.picked.get(id).map(Vec::as_slice);
-        let next = (page + 1..=last)
+    fn has_answer(&self, id: &str, q: usize, cx: &App) -> bool {
+        let choice = self.picked.get(id).and_then(|c| c.get(q));
+        choice.is_some_and(|c| !c.is_empty(cx))
+    }
+
+    /// The next question without an answer after `page`, around the end.
+    fn next_question(&self, id: &str, count: usize, page: usize, cx: &App) -> Option<usize> {
+        (page + 1..count)
             .chain(0..page)
-            .find(|&q| !is_answered(choices, q, cx));
-        let answered_count = (0..questions.len())
-            .filter(|&q| is_answered(choices, q, cx))
-            .count();
-        QuestionState {
-            interactive,
-            complete,
-            paged,
-            page,
-            next,
-            answered_count,
+            .find(|&q| !self.has_answer(id, q, cx))
+    }
+
+    fn turn_to(&self, id: &str, page: usize) -> impl Fn(&mut App) + use<> {
+        let (me, id) = (self.me.clone(), id.to_owned());
+        move |cx| {
+            me.update(cx, |this, cx| {
+                this.pages.insert(id.clone(), page);
+                cx.notify();
+            })
+            .ok();
         }
     }
 
-    pub(super) fn ask_page_tabs(
+    pub(super) fn questions(
         &self,
-        (i, id): (usize, &str),
-        questions: &[Question],
-        qs: &QuestionState,
+        card: Ask,
+        i: usize,
+        asked: Asked<'_>,
+        online: bool,
         cx: &App,
-    ) -> Option<Div> {
-        let t = theme(cx);
-        let choices = self.picked.get(id).map(Vec::as_slice);
-        let turn = |q: usize| {
-            let (me, ask_id) = (self.me.clone(), id.to_string());
-            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                me.update(cx, |v, cx| {
-                    v.pages.insert(ask_id.clone(), q);
-                    v.ask_needs_answer = None;
-                    cx.notify();
-                })
-                .ok();
-            }
+    ) -> Ask {
+        let (id, count) = (asked.id, asked.questions.len());
+        let page = self.pages.get(id).copied().unwrap_or(0).min(count - 1);
+        let Some(question) = asked.questions.get(page) else {
+            return card;
         };
-        qs.paged.then(|| {
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(space::XS)
-                .children(questions.iter().enumerate().map(|(q, question)| {
-                    let label = match question.header.is_empty() {
-                        true => format!("{}", q + 1),
-                        false => question.header.clone(),
-                    };
-                    let tab_id = SharedString::from(format!("chat.page.{i}.{q}"));
-                    ui::pill_capped(tab_id, label.clone(), size::page_tab_max())
-                        .px(space::MD)
-                        .rounded(radius::ITEM)
-                        .border_color(transparent_black())
-                        .text_color(t.muted)
-                        .hover(|s| s.bg(t.hover).text_color(t.fg))
-                        .role(Role::Tab)
-                        .aria_label(SharedString::from(label))
-                        .aria_toggled((q == qs.page).into())
-                        .test_support()
-                        .gap(space::XS)
-                        .when(q == qs.page, |b| b.bg(t.active_bg).text_color(t.fg))
-                        .when(is_answered(choices, q, cx), |b| {
-                            b.child(ui::icon_slot(Icon::Check.size(control::SMALL_ICON)))
-                        })
-                        .on_hint_click(turn(q))
-                }))
-        })
+        let several = count > 1;
+        let card = match several {
+            true => card
+                .part(self.question_tabs(i, asked, page, cx))
+                .part(small(question.question.clone()).strong().wraps()),
+            false => card,
+        };
+        let card = card.children(self.question_choices((i, page), asked, question, online, cx));
+        let input = self.picked.get(id).and_then(|c| c.get(page));
+        let input = input.and_then(|c| c.other.as_ref());
+        let card = match input {
+            Some((input, _)) => card.child(div().px(space::SM).pt(space::XS).child(field(
+                SharedString::from(format!("chat.other.input.{i}.{page}")),
+                input,
+                "Your answer",
+            ))),
+            None => card,
+        };
+        if !online {
+            return card;
+        }
+        let next = self.next_question(id, count, page, cx);
+        let (me, ask) = (self.me.clone(), id.to_owned());
+        let go = match next {
+            Some(next) => {
+                let turn = self.turn_to(id, next);
+                button(("chat.next", i), "Next").on_click(move |_, _, cx| turn(cx))
+            }
+            None => button(("chat.allow", i), "Send answer").on_click(move |_, window, cx| {
+                me.update(cx, |this, cx| this.submit_questions(&ask, window, cx))
+                    .ok();
+            }),
+        };
+        let (session, ask) = (self.session.clone(), id.to_owned());
+        let skip = button(("chat.deny", i), if several { "Skip all" } else { "Skip" })
+            .quiet()
+            .on_click(move |_, _, cx| {
+                Self::reply(&session, &ask, AskAnswer::Permission(Answer::Rejected), cx);
+            });
+        card.answer(
+            go.main()
+                .disabled(next.is_none() && !self.has_answer(id, page, cx)),
+        )
+        .answer(skip)
     }
 
-    pub(super) fn ask_question_rows(
+    fn question_tabs(&self, i: usize, asked: Asked<'_>, page: usize, cx: &App) -> AnyElement {
+        let tabs = asked.questions.iter().enumerate().map(|(q, question)| {
+            let name = match question.header.is_empty() {
+                true => format!("{}", q + 1),
+                false => question.header.clone(),
+            };
+            let turn = self.turn_to(asked.id, q);
+            let tab = button(SharedString::from(format!("chat.page.{i}.{q}")), name)
+                .quiet()
+                .picked(q == page)
+                .on_click(move |_, _, cx| turn(cx));
+            match self.has_answer(asked.id, q, cx) {
+                true => tab.icon(Icon::Check),
+                false => tab,
+            }
+        });
+        row()
+            .flex_wrap()
+            .gap(space::XS)
+            .ml(-space::WORDS)
+            .children(tabs)
+            .into_any_element()
+    }
+
+    fn question_choices(
         &self,
-        ask: (usize, &str),
-        answer: Answer,
-        questions: &[Question],
-        qs: &QuestionState,
+        (i, q): (usize, usize),
+        asked: Asked<'_>,
+        question: &Question,
+        online: bool,
         cx: &App,
-    ) -> Vec<Div> {
-        questions
-            .iter()
-            .enumerate()
-            .filter(|&(q, _)| !qs.paged || q == qs.page)
-            .map(|(q, question)| self.ask_question_row(ask, q, question, answer, qs, cx))
+    ) -> Vec<AnyElement> {
+        let (id, count) = (asked.id, asked.questions.len());
+        let picked = self.picked.get(id).and_then(|c| c.get(q));
+        let multi = question.multi;
+        let next = self.next_question(id, count, q, cx);
+        let options = question.options.iter().enumerate().map(|(o, option)| {
+            let id_ = SharedString::from(format!("chat.option.{i}.{q}.{o}"));
+            let line = choice(id_, option.label.clone())
+                .picked(picked.is_some_and(|c| c.options.contains(&o)));
+            let line = match option.description.is_empty() {
+                true => line,
+                false => line.note(option.description.clone()),
+            };
+            let line = if multi { line.many() } else { line };
+            let (me, ask) = (self.me.clone(), id.to_owned());
+            match online {
+                true => line.on_click(move |_, _, cx| {
+                    me.update(cx, |this, cx| {
+                        this.pick(&ask, q, o, multi, cx);
+                        // One pick is the whole answer: the next question comes by itself.
+                        if let Some(next) = next.filter(|_| !multi) {
+                            this.pages.insert(ask.clone(), next);
+                        }
+                    })
+                    .ok();
+                }),
+                false => line,
+            }
+        });
+        let own = online.then(|| {
+            let (me, ask) = (self.me.clone(), id.to_owned());
+            let line = choice(
+                SharedString::from(format!("chat.other.{i}.{q}")),
+                "In my own words",
+            )
+            .picked(picked.is_some_and(|c| c.other.is_some()));
+            let line = if multi { line.many() } else { line };
+            line.on_click(move |_, window, cx| {
+                me.update(cx, |this, cx| this.edit_other(&ask, q, multi, window, cx))
+                    .ok();
+            })
+        });
+        options
+            .chain(own)
+            .map(IntoElement::into_any_element)
             .collect()
     }
 
-    fn ask_question_row(
-        &self,
-        (i, id): (usize, &str),
-        q: usize,
-        question: &Question,
-        answer: Answer,
-        qs: &QuestionState,
-        cx: &App,
-    ) -> Div {
-        let t = theme(cx);
-        let open = answer == Answer::Waiting;
-        let choice = self.picked.get(id).and_then(|choices| choices.get(q));
-        let input = choice
-            .and_then(|c| c.other.as_ref())
-            .map(|(input, _)| input);
-        let options = question.options.iter().enumerate().map(|(o, c)| {
-            let on = choice.is_some_and(|c| c.options.contains(&o));
-            let (me, multi, ask_id) = (self.me.clone(), question.multi, id.to_string());
-            let next = qs.next;
-            crate::util::option_chip(
-                SharedString::from(format!("chat.option.{i}.{q}.{o}")),
-                c,
-                on,
-                multi,
-                None,
-                cx,
-            )
-            .test_support()
-            .when(qs.interactive, |b| {
-                b.on_hint_click(move |_, _, cx| {
-                    me.update(cx, |v, cx| {
-                        v.pick(&ask_id, q, o, multi, cx);
-                        if let Some(next) = next.filter(|_| !multi) {
-                            v.pages.insert(ask_id.clone(), next);
-                        }
-                    })
-                    .ok();
-                })
-            })
-        });
-        let listed = question.options.iter().any(|o| !o.description.is_empty());
-        let other = qs.interactive.then(|| {
-            self.ask_other_button((i, id), q, question.multi, listed, input.is_some(), cx)
-        });
-        let field = input
-            .filter(|_| open)
-            .map(|input| self.ask_other_field((i, id), q, input, qs.next, cx));
-        let answered = input
-            .filter(|_| answer == Answer::Once)
-            .map(|input| input.read(cx).value())
-            .filter(|value| !value.trim().is_empty())
-            .map(|value| {
-                div()
-                    .text_color(t.muted)
-                    .child(format!("Other: {}", value.trim()))
+    /// The questions with what was picked, once they are answered.
+    pub(super) fn answered_questions(&self, asked: Asked<'_>, cx: &App) -> Vec<AnyElement> {
+        let picked = self.picked.get(asked.id);
+        let rows = asked.questions.iter().enumerate().map(|(q, question)| {
+            let choice = picked.and_then(|c| c.get(q));
+            let answer = choice.map(|c| {
+                let picked = c.options.iter().map(|&o| question.options[o].label.clone());
+                picked.chain(c.typed(cx)).collect::<Vec<_>>().join(", ")
             });
-        div()
-            .flex()
-            .flex_col()
-            .gap(space::SM)
-            .when(!qs.paged && !question.header.is_empty(), |d| {
-                d.child(
-                    div()
-                        .id(SharedString::from(format!("chat.question.header.{i}.{q}")))
-                        .test_support()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(text::small())
-                        .text_color(t.muted)
-                        .child(question.header.clone()),
-                )
-            })
-            .child(div().child(question.question.clone()))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(space::SM)
-                    .children(options)
-                    .children(other),
-            )
-            .children(field)
-            .children(answered)
+            column()
+                .gap_0()
+                .child(small(question.question.clone()).dim().wraps())
+                .children(answer.filter(|a| !a.is_empty()).map(|a| small(a).wraps()))
+                .into_any_element()
+        });
+        rows.collect()
     }
 
-    fn ask_other_button(
-        &self,
-        (i, id): (usize, &str),
+    fn pick(&mut self, key: &str, q: usize, o: usize, multi: bool, cx: &mut Context<Self>) {
+        let choice = self.choice(key, q);
+        match choice.options.iter().position(|x| *x == o) {
+            Some(at) if multi => _ = choice.options.remove(at),
+            _ if multi => choice.options.push(o),
+            _ => {
+                choice.options = vec![o];
+                choice.other = None;
+            }
+        }
+        cx.notify();
+    }
+
+    fn edit_other(
+        &mut self,
+        key: &str,
         q: usize,
         multi: bool,
-        listed: bool,
-        has_input: bool,
-        cx: &App,
-    ) -> Button {
-        let t = theme(cx);
-        let (me, ask_id) = (self.me.clone(), id.to_string());
-        let button = Button::new(SharedString::from(format!("chat.other.{i}.{q}")))
-            .accessibility_label("Other…")
-            .aria_expanded(has_input)
-            .justify_start()
-            .px(space::MD)
-            .map(|b| match listed {
-                true => b.w_full().py(space::SM).rounded(radius::ITEM),
-                false => b.py(space::XS).rounded(radius::PILL),
-            })
-            .text_size(text::small())
-            .bg(t.card_inset)
-            .when(has_input, |d| d.bg(t.active_bg))
-            .hover(|s| s.bg(t.hover))
-            .child("Other…");
-        ui::key_hints::hint_button(button, "Other…", true, move |_, window, cx| {
-            me.update(cx, |this, cx| {
-                this.edit_other(&ask_id, q, multi, window, cx)
-            })
-            .ok();
-        })
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let choice = self.choice(key, q);
+        if !multi {
+            choice.options.clear();
+        }
+        let ask = key.to_owned();
+        let (input, _) = choice.other.get_or_insert_with(|| {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Type your answer…"));
+            let changed = cx.subscribe_in(
+                &input,
+                window,
+                move |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. } => this.entered(&ask, q, window, cx),
+                    _ => {}
+                },
+            );
+            (input, changed)
+        });
+        input.update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
     }
 
-    fn ask_other_field(
-        &self,
-        (i, id): (usize, &str),
-        q: usize,
-        input: &Entity<InputState>,
-        next: Option<usize>,
-        cx: &App,
-    ) -> ObservedElement<Stateful<Div>> {
-        let (me, input_state, ask_id) = (self.me.clone(), input.clone(), id.to_string());
-        div()
-            .id(SharedString::from(format!("chat.other.input.{i}.{q}")))
-            .test_support()
-            .capture_action(move |_: &Enter, window, cx| {
-                cx.stop_propagation();
-                if !input_state.read(cx).value().trim().is_empty() {
-                    me.update(cx, |this, cx| match next {
-                        Some(q) => {
-                            this.pages.insert(ask_id.clone(), q);
-                            cx.notify();
-                        }
-                        None => this.submit_questions(&ask_id, window, cx),
-                    })
-                    .ok();
-                }
-            })
-            .child(ui::input(input, cx).aria_label("Your answer"))
-    }
-
-    pub(super) fn ask_hint(
-        &self,
-        (i, id): (usize, &str),
-        qs: &QuestionState,
-        cx: &App,
-    ) -> Option<ObservedElement<Stateful<Div>>> {
-        let t = theme(cx);
-        let choices = self.picked.get(id).map(Vec::as_slice);
-        (qs.paged && qs.interactive)
-            .then(|| {
-                if !is_answered(choices, qs.page, cx)
-                    && self.ask_needs_answer.as_deref() == Some(id)
-                {
-                    Some((
-                        t.warning,
-                        SharedString::from("Choose an option or enter an answer to continue."),
-                    ))
-                } else if qs.answered_count > 0 {
-                    let unit = if qs.answered_count == 1 {
-                        "answer"
-                    } else {
-                        "answers"
-                    };
-                    Some((
-                        t.muted,
-                        SharedString::from(format!(
-                            "Skip all discards {} entered {unit}.",
-                            qs.answered_count
-                        )),
-                    ))
-                } else {
-                    None
-                }
-            })
-            .flatten()
-            .map(|(color, text)| {
-                let tip = text.clone();
-                div()
-                    .id(("chat.ask.hint", i))
-                    .test_support()
-                    .aria_label(text.clone())
-                    .h(size::ask_hint())
-                    .flex()
-                    .items_center()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(text::small())
-                    .text_color(color)
-                    .tooltip(ui::tooltip::for_text(tip))
-                    .child(text)
-            })
+    /// Enter in one's own words goes to the next question, or sends the answers.
+    fn entered(&mut self, id: &str, q: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_answer(id, q, cx) {
+            return;
+        }
+        let count = self.picked.get(id).map_or(0, Vec::len);
+        let questions = self.asked_questions(id, cx).map_or(count, |q| q.len());
+        match self.next_question(id, questions, q, cx) {
+            Some(next) => {
+                self.pages.insert(id.to_owned(), next);
+                cx.notify();
+            }
+            None => self.submit_questions(id, window, cx),
+        }
     }
 }

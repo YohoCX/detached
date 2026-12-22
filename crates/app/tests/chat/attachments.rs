@@ -16,13 +16,10 @@ fn a_long_paste_becomes_a_chip_and_a_short_one_enters_the_input(cx: &mut TestApp
     );
     assert_eq!(
         label(cx, "chat.paste.0").as_deref(),
-        Some("Pasted text · 21 lines")
+        Some("Pasted, 21 lines")
     );
     paste(cx, &"x".repeat(2001));
-    assert_eq!(
-        label(cx, "chat.paste.1").as_deref(),
-        Some("Pasted text · 1 line")
-    );
+    assert_eq!(label(cx, "chat.paste.1").as_deref(), Some("Pasted, 1 line"));
     assert_eq!(composer(cx).value(), Some("short"));
 }
 
@@ -61,7 +58,7 @@ fn a_click_expands_a_chip_into_the_input_and_remove_drops_it(cx: &mut TestAppCon
     cx.click("chat.paste.0.remove");
     assert_eq!(
         label(cx, "chat.paste.0").as_deref(),
-        Some("Pasted text · 40 lines")
+        Some("Pasted, 40 lines")
     );
     assert!(cx.find("chat.paste.1").is_none());
     assert_eq!(
@@ -115,7 +112,7 @@ fn attachments_are_numbered_across_the_chat_and_the_agent_gets_their_names(
     std::fs::write(&file, "hi").unwrap();
     paste_files(cx, &[&file]);
     wait_until(cx, |cx| {
-        label(cx, "chat.attached.0").as_deref() == Some("File 3 · notes.txt · 2 B")
+        label(cx, "chat.attached.0").as_deref() == Some("File 3 · notes.txt")
     });
     say(cx, "labels");
     wait_for_item(cx, "[File 3 · notes.txt]");
@@ -221,8 +218,8 @@ fn a_file_goes_with_its_text_and_a_big_one_as_a_link(cx: &mut TestAppContext) {
     std::fs::write(&big, vec![0u8; 150_000]).unwrap();
     paste_files(cx, &[&small, &big]);
     wait_until(cx, |cx| {
-        label(cx, "chat.attached.0").as_deref() == Some("File 1 · small.txt · 5 B")
-            && label(cx, "chat.attached.1").as_deref() == Some("File 2 · big.bin · 146 KB")
+        label(cx, "chat.attached.0").as_deref() == Some("File 1 · small.txt")
+            && label(cx, "chat.attached.1").as_deref() == Some("File 2 · big.bin")
     });
     cx.input("fake: parts");
     cx.press("enter");
@@ -242,7 +239,7 @@ fn a_file_with_nul_bytes_goes_as_a_link(cx: &mut TestAppContext) {
     std::fs::write(&file, b"ab\0cd").unwrap();
     paste_files(cx, &[&file]);
     wait_until(cx, |cx| {
-        label(cx, "chat.attached.0").as_deref() == Some("File 1 · nul.dat · 5 B")
+        label(cx, "chat.attached.0").as_deref() == Some("File 1 · nul.dat")
     });
     say(cx, "parts");
     wait_for_item(cx, "Attached: File 1 · nul.dat");
@@ -427,7 +424,6 @@ fn multi_repo_session_chat_attachments_mentions_and_relative_links_cover_sibling
     )));
 
     // Switch back to the chat and click a `<repo-name>/<path>` link to disambiguate `shared.txt`.
-    app.click("doc.chat");
     app.click("chat.input");
     say(app, "say [Prefixed web](web/shared.txt)");
     idle(app);

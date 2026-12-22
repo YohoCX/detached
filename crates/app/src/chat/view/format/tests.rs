@@ -155,32 +155,6 @@ fn estimate_and_council_lines_omit_zero_and_unavailable_fields() {
 }
 
 #[test]
-fn resolved_ask_summary_covers_tools_missions_and_questions() {
-    use kernel::session::Answer;
-
-    let bash = Tool {
-        kind: Some("Bash".into()),
-        ..Tool::default()
-    };
-    assert_eq!(
-        super::resolved_ask_summary(Answer::Once, &bash, "cargo test\necho ok", 0, false, false),
-        "Allowed Run: cargo test"
-    );
-    assert_eq!(
-        super::resolved_ask_summary(Answer::Once, &Tool::default(), "", 0, true, false),
-        "Approved mission scope"
-    );
-    assert_eq!(
-        super::resolved_ask_summary(Answer::Once, &Tool::default(), "", 3, false, false),
-        "Answered 3 questions"
-    );
-    assert_eq!(
-        super::resolved_ask_summary(Answer::Rejected, &Tool::default(), "", 1, false, false),
-        "Skipped 1 question"
-    );
-}
-
-#[test]
 fn fold_input_folds_after_six_lines_or_long_single_line() {
     assert_eq!(fold_input("a\nb\nc\nd\ne\nf"), None);
     assert_eq!(

@@ -309,8 +309,8 @@ fn new_chat_entries_use_the_preset_without_copying_the_current_chat(cx: &mut Tes
         idle(cx);
     };
     new_chat(cx);
-    assert!(cx.find("doc.chat").is_some());
-    assert!(cx.find("doc.chat.1").is_none());
+    let shown = cx.workspace(|w, _| w.shown().cloned());
+    assert!(matches!(shown, Some(Doc::Chat { n: 0, .. })), "{shown:?}");
     say(cx, "model; effort");
     check(cx);
     pick(cx, "chat.model", "sonnet");
@@ -357,7 +357,6 @@ fn settings_chat_applies_to_an_untouched_blank_tab(cx: &mut TestAppContext) {
         label(cx, "chat.agent").is_some_and(|l| l.starts_with("opus"))
     });
     cx.update(|_, cx| assert_eq!(kernel::session::all(cx).count(), 0));
-    assert!(cx.find("doc.chat.1").is_none());
     cx.click("chat.input");
     say(cx, "model; effort");
     wait_for_item(cx, "opus plan");
@@ -589,7 +588,7 @@ fn stopping_a_chat_during_start_puts_its_message_before_new_text(cx: &mut TestAp
     wait_until(cx, |cx| {
         try_composer(cx).is_some_and(|c| c.value() == Some("hello\nmore"))
     });
-    assert_eq!(label(cx, "doc.chat").as_deref(), Some("New chat"));
+    assert_eq!(topic(cx), None);
     assert!(!items(cx).iter().any(|i| i.starts_with("You:")));
 
     std::fs::write(cx.sb.path("claude/go"), "").unwrap();
@@ -727,7 +726,7 @@ fn opening_past_conversations_keeps_the_recovered_draft_in_its_chat(cx: &mut Tes
     wait_until(cx, |cx| {
         try_composer(cx).is_some_and(|c| c.value() == Some("hello"))
     });
-    assert_eq!(label(cx, "doc.chat").as_deref(), Some("New chat"));
+    assert_eq!(topic(cx), None);
     std::fs::write(cx.sb.path("claude/go"), "").unwrap();
 
     wait_until(cx, |cx| {

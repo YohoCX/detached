@@ -6,7 +6,7 @@ use detached_core::backend::{Tool, ToolKind};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
 use kernel::session::{Item, State};
 use kit::Tone;
@@ -122,13 +122,7 @@ impl ChatView {
     }
 
     /// The steps `entries` as one line, which opens to them.
-    pub(super) fn work_row(
-        &self,
-        entries: &[Entry<'_>],
-        ctx: &RowCtx,
-        window: &Window,
-        cx: &App,
-    ) -> AnyElement {
+    pub(super) fn work_row(&self, entries: &[Entry<'_>], ctx: &RowCtx, cx: &App) -> AnyElement {
         let Some(&(first, (at, _))) = entries.first() else {
             return div().into_any_element();
         };
@@ -156,7 +150,7 @@ impl ChatView {
         let steps = open.then(|| {
             let steps = entries
                 .iter()
-                .map(|&(i, (at, item))| self.item(i, (at, item), ctx, window, cx));
+                .map(|&(i, (at, item))| self.marked(at, self.item(i, (at, item), ctx, cx), cx));
             column().gap_0().pl(CHEVRON).pt(space::XS).children(steps)
         });
         let line = match live {
@@ -241,6 +235,7 @@ impl ChatView {
         let me = self.me.clone();
         let first = text.trim().lines().next().unwrap_or_default().to_owned();
         let head = list_row(("chat.thought", i), "Thought")
+            .beside_text()
             .leading(mark(ToolState::Done, cx))
             .when(!open, |r| r.aside(first))
             .on_click(move |_, _, cx| {
@@ -310,6 +305,7 @@ impl ChatView {
         let state = self.tool_state(at, tool, cx);
         let open = self.outputs.contains(&tool.id) && !output.is_empty();
         let mut head = list_row(("chat.step", i), format!("{name} {shown}"))
+            .beside_text()
             .leading(mark(state, cx))
             .when_some(tool.lines, |r, (added, removed)| {
                 r.trailing(counts(added, removed))

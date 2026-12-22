@@ -1,0 +1,120 @@
+//! Finding words in what was said.
+
+use std::sync::Arc;
+
+use gpui_kit::{App, Context, EntityId, FocusHandle, Focusable, ListOffset, Pixels};
+use kernel::session::Item;
+use kit::find::{Regex, Searched};
+
+use super::format::{kind, title};
+use super::transcript::Row;
+use super::{At, ChatView};
+
+/// What the transcript says, by item, and the state of the sessions it was read in.
+#[derive(Clone)]
+pub(super) struct Said {
+    stamp: Vec<(EntityId, usize, u64, u64)>,
+    folded: bool,
+    texts: Arc<Vec<(At, String)>>,
+}
+
+impl Focusable for ChatView {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.input_focus(cx)
+    }
+}
+
+impl Searched for ChatView {
+    type Text = Said;
+    type Place = At;
+
+    fn searched(&self, cx: &App) -> Said {
+        let chat = self.session.read(cx);
+        let feed: Vec<_> = chat.feed(cx).collect();
+        let cut = chat.cleared(&feed, cx);
+        let folded = cut.is_some() && self.earlier != cut;
+        let from = cut.filter(|_| folded).unwrap_or(0);
+        let text = |(at, item): &(At, &Item)| {
+            let text = match item {
+                Item::User(text) | Item::Text(text) | Item::Thought(text) => text.clone(),
+                Item::Note(text) | Item::Error(text) => text.clone(),
+                Item::Tool(tool) => format!("{} {}", kind(tool), title(tool)),
+                _ => return None,
+            };
+            Some((*at, text))
+        };
+        let stamp = chat.sessions.iter().map(|session| {
+            let s = session.read(cx);
+            let (all, last) = (s.structure_rev(), s.last_item_rev());
+            (session.entity_id(), s.items.len(), all, last)
+        });
+        Said {
+            stamp: stamp.collect(),
+            folded,
+            texts: Arc::new(feed[from..].iter().filter_map(text).collect()),
+        }
+    }
+
+    fn is_same(a: &Said, b: &Said) -> bool {
+        a.stamp == b.stamp && a.folded == b.folded
+    }
+
+    fn places(said: &Said, words: &Regex) -> Vec<At> {
+        let texts = said.texts.iter();
+        let found = texts.filter(|(_, text)| words.is_match(text));
+        found.map(|(at, _)| *at).collect()
+    }
+
+    fn selected_words(&self, _: &App) -> String {
+        String::new()
+    }
+
+    fn is_ahead(&self, place: &At, last: Option<&At>, past: bool) -> bool {
+        match last {
+            Some(last) if past => place > last,
+            Some(last) => place >= last,
+            None => {
+                let top = self.list.logical_scroll_top().item_ix;
+                self.row_at(place).is_none_or(|row| row >= top)
+            }
+        }
+    }
+
+    fn go_to(&mut self, place: &At, cx: &mut Context<Self>) {
+        let Some(row) = self.row_at(place) else {
+            return;
+        };
+        self.open_to(place, row, cx);
+        self.list.scroll_to(ListOffset {
+            item_ix: row,
+            offset_in_item: Pixels::ZERO,
+        });
+        self.stick = false;
+        cx.notify();
+    }
+}
+
+impl ChatView {
+    pub(super) fn row_at(&self, place: &At) -> Option<usize> {
+        let transcript = self.transcript.as_ref()?;
+        let i = transcript.items.binary_search(place).ok()?;
+        let after = transcript.rows.partition_point(|row| row.first() <= i);
+        after.checked_sub(1)
+    }
+
+    /// Unfolds what `place` stands in.
+    fn open_to(&mut self, place: &At, row: usize, cx: &App) {
+        let Some(transcript) = &self.transcript else {
+            return;
+        };
+        let key = |at: At| Some((self.session.read(cx).sessions.get(at.0)?.entity_id(), at.1));
+        match transcript.rows[row] {
+            Row::Work(first, _) => {
+                let work = transcript.items.get(first).and_then(|at| key(*at));
+                self.open_work.extend(work);
+                self.expanded_thoughts.extend(key(*place));
+            }
+            _ => self.open_said.extend(key(*place)),
+        }
+    }
+}
