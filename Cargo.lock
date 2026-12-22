@@ -2063,6 +2063,7 @@ version = "0.10.1"
 dependencies = [
  "futures",
  "gpui-kit",
+ "image",
  "markdown",
  "mermaid-rs-renderer",
  "regex",

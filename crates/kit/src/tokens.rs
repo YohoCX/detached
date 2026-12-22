@@ -251,3 +251,18 @@ pub mod sheet {
 pub const GRIP: Pixels = px(32.);
 /// A tooltip's text wraps past this.
 pub const TIP: Pixels = px(320.);
+
+/// Choosing what is behind the window.
+pub mod grounds {
+    use gpui_kit::{Pixels, px};
+
+    use super::grown;
+
+    pub fn width() -> Pixels {
+        grown(296.)
+    }
+
+    pub const TILE: Pixels = px(52.);
+    /// A star of the snow's tile.
+    pub const FLAKE: Pixels = px(2.);
+}

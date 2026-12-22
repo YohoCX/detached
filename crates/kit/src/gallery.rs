@@ -5,6 +5,7 @@ mod choices;
 mod composer;
 mod controls;
 mod frame;
+mod grounds;
 mod markdown;
 mod overlays;
 mod patterns;
@@ -59,6 +60,7 @@ pub fn sections() -> impl Iterator<Item = &'static Section> {
         markdown::SECTIONS,
         views::SECTIONS,
         frame::SECTIONS,
+        grounds::SECTIONS,
     ]
     .into_iter()
     .flatten()

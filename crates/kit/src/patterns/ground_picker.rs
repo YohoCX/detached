@@ -1,0 +1,411 @@
+//! Choosing what is behind the window's content.
+
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui_kit::base::actions::{SelectDown, SelectLeft, SelectRight, SelectUp};
+use gpui_kit::base::{Radio, RadioGroup, TestSupportExt};
+use gpui_kit::{
+    App, Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    Role, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, white,
+};
+
+use crate::basis::{Ground, Icon, KEYS, body, column, divider, panel, row, still, tiny};
+use crate::controls::{button, ring, toggle};
+use crate::theme::{Colors, colors};
+use crate::tokens::{HAIR, RING, grounds, height, radius, space};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Background {
+    pub ground: Ground,
+    /// The person's own, also while another ground is picked.
+    pub picture: Option<Arc<Path>>,
+    pub motion: bool,
+    /// Off, the chat and the panel are solid.
+    pub behind_chat: bool,
+}
+
+impl Default for Background {
+    fn default() -> Self {
+        Self {
+            ground: Ground::default(),
+            picture: None,
+            motion: true,
+            behind_chat: true,
+        }
+    }
+}
+
+type Change = Rc<dyn Fn(Background, &mut Window, &mut App)>;
+type Act = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// The grounds side by side, for a page of settings or the picker.
+#[derive(IntoElement)]
+pub struct GroundTiles {
+    now: Background,
+    change: Change,
+    choose: Act,
+}
+
+/// `choose` asks the person for a picture: there is none yet, or its tile is pressed again.
+pub fn ground_tiles(
+    now: Background,
+    change: impl Fn(Background, &mut Window, &mut App) + 'static,
+    choose: impl Fn(&mut Window, &mut App) + 'static,
+) -> GroundTiles {
+    GroundTiles {
+        now,
+        change: Rc::new(change),
+        choose: Rc::new(choose),
+    }
+}
+
+#[derive(IntoElement)]
+pub struct GroundPicker {
+    tiles: GroundTiles,
+    offer: bool,
+}
+
+/// The tiles and the switches as a popover; the one who shows it takes it away.
+pub fn ground_picker(tiles: GroundTiles) -> GroundPicker {
+    GroundPicker {
+        tiles,
+        offer: false,
+    }
+}
+
+impl GroundPicker {
+    /// Offers snow for the New Year.
+    pub fn offer(mut self, offer: bool) -> Self {
+        self.offer = offer;
+        self
+    }
+}
+
+const COLUMNS: usize = 3;
+const TILES: usize = 6;
+
+fn tiles(now: &Background) -> [(Ground, &'static str); TILES] {
+    let own = now.picture.clone().map_or(Ground::None, Ground::Picture);
+    let named = |ground: Ground| {
+        let name = ground.name();
+        (ground, name)
+    };
+    [
+        named(Ground::None),
+        named(Ground::Depth),
+        named(Ground::Aurora),
+        named(Ground::Sunset),
+        named(Ground::Snow),
+        (own, "Your picture"),
+    ]
+}
+
+/// The tile the arrows are at.
+struct Walk {
+    at: usize,
+    focus: [FocusHandle; TILES],
+}
+
+impl Walk {
+    fn go(&mut self, to: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(to) = to.filter(|to| *to < TILES) {
+            self.at = to;
+            self.focus[to].focus(window, cx);
+            cx.notify();
+        }
+    }
+}
+
+/// Stars of the snow's tile, in px from its corner.
+const STARS: [(f32, f32, f32); 10] = [
+    (14., 10., 1.),
+    (32., 19., 1.),
+    (48., 12., 0.7),
+    (66., 24., 1.),
+    (22., 34., 0.7),
+    (56., 38., 1.),
+    (74., 41., 0.7),
+    (38., 42., 0.6),
+    (78., 14., 0.6),
+    (5., 26., 0.6),
+];
+
+fn picture(ground: &Ground, own: bool, c: Colors) -> Div {
+    let empty = own && *ground == Ground::None;
+    let edge = div()
+        .absolute()
+        .inset_0()
+        .rounded(radius::MD)
+        .border(HAIR)
+        .border_color(c.line());
+    let stars = STARS.map(|(x, y, clear)| {
+        div()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .size(grounds::FLAKE)
+            .rounded_full()
+            .bg(white().opacity(clear))
+    });
+    div()
+        .relative()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w_full()
+        .h(grounds::TILE)
+        .text_color(c.faint)
+        .when(!empty, |d| {
+            d.child(still(ground.clone(), c.dark()).corners(radius::MD))
+        })
+        .when(*ground == Ground::Snow, |d| d.children(stars))
+        .when(empty, |d| d.child(Icon::Plus))
+        .child(edge)
+}
+
+impl RenderOnce for GroundTiles {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = colors(cx);
+        let all = tiles(&self.now);
+        let own = TILES - 1;
+        let picked = match &self.now.ground {
+            Ground::Picture(_) => own,
+            ground => all.iter().position(|(g, _)| g == ground).unwrap_or(0),
+        };
+        let walk = window.use_keyed_state("walk", cx, |_, cx| Walk {
+            at: picked,
+            focus: std::array::from_fn(|_| cx.focus_handle()),
+        });
+        let (at, focus) = (walk.read(cx).at, walk.read(cx).focus.clone());
+        let tile = |n: usize, (ground, name): (Ground, &'static str)| {
+            let picked = n == picked;
+            let drawn = picture(&ground, n == own, c).when(picked, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset(-2. * RING)
+                        .rounded(radius::MD + 2. * RING)
+                        .border(RING)
+                        .border_color(c.main),
+                )
+            });
+            let (now, change, choose) =
+                (self.now.clone(), self.change.clone(), self.choose.clone());
+            let walk = walk.clone();
+            let press = move |window: &mut Window, cx: &mut App| {
+                walk.update(cx, |w, cx| w.go(Some(n), window, cx));
+                if n == own && (picked || ground == Ground::None) {
+                    choose(window, cx);
+                } else if !picked {
+                    let ground = ground.clone();
+                    change(
+                        Background {
+                            ground,
+                            ..now.clone()
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            };
+            // A picked radio takes no presses, and the person's picture can be changed for another.
+            Radio::new(("ground", n))
+                .accessibility_label(name)
+                .checked(picked)
+                .set_position(n + 1, TILES)
+                .tab_stop(n == at)
+                .track_focus(&focus[n])
+                .flex()
+                .flex_col()
+                .items_center()
+                .flex_1()
+                .min_w_0()
+                .gap(space::ICON)
+                .rounded(radius::MD)
+                .cursor_pointer()
+                .text_color(if picked { c.ink } else { c.dim })
+                .hover(|s| s.text_color(c.ink))
+                .focus_visible(|s| ring(s, c))
+                .child(drawn)
+                .child(tiny(name))
+                .on_click(move |_, window, cx| press(window, cx))
+        };
+        let mut drawn = all.into_iter().enumerate().map(|(n, t)| tile(n, t));
+        let rows = [(); TILES / COLUMNS].map(|()| {
+            let of: Vec<_> = drawn.by_ref().take(COLUMNS).collect();
+            row().w_full().children(of)
+        });
+        let go = |to: Option<usize>| {
+            let walk = walk.clone();
+            move |window: &mut Window, cx: &mut App| walk.update(cx, |w, cx| w.go(to, window, cx))
+        };
+        let (left, right) = (go(at.checked_sub(1)), go(Some(at + 1)));
+        let (up, down) = (go(at.checked_sub(COLUMNS)), go(Some(at + COLUMNS)));
+        RadioGroup::new("grounds")
+            .aria_label("Background")
+            .key_context(KEYS)
+            .on_action(move |_: &SelectLeft, window, cx| left(window, cx))
+            .on_action(move |_: &SelectRight, window, cx| right(window, cx))
+            .on_action(move |_: &SelectUp, window, cx| up(window, cx))
+            .on_action(move |_: &SelectDown, window, cx| down(window, cx))
+            .flex()
+            .flex_col()
+            .w_full()
+            .gap(space::WORDS)
+            .children(rows)
+    }
+}
+
+impl RenderOnce for GroundPicker {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = colors(cx);
+        let GroundTiles { now, change, .. } = &self.tiles;
+        let set = |set: fn(&mut Background, bool)| {
+            let (now, change) = (now.clone(), change.clone());
+            move |on, window: &mut Window, cx: &mut App| {
+                let mut to = now.clone();
+                set(&mut to, on);
+                change(to, window, cx);
+            }
+        };
+        let line = |words: Div| {
+            row()
+                .flex_none()
+                .h(height::send())
+                .px(space::XS)
+                .child(words)
+        };
+        let name = |name| div().flex_1().child(body(name));
+        let still = !now.ground.moves();
+        let motion = line(name("Motion").when(still, |d| d.opacity(0.4))).child(
+            toggle("motion", "Motion")
+                .on(now.motion)
+                .disabled(still)
+                .on_change(set(|b, on| b.motion = on)),
+        );
+        let behind = line(name("Behind the chat")).child(
+            toggle("behind", "Behind the chat")
+                .on(now.behind_chat)
+                .on_change(set(|b, on| b.behind_chat = on)),
+        );
+        let offer = self.offer.then(|| {
+            let snow = set(|b, _| (b.ground, b.motion) = (Ground::Snow, true));
+            line(name("Snow for New Year?")).child(
+                button("snow", "Turn on").on_click(move |_, window, cx| snow(true, window, cx)),
+            )
+        });
+        panel(cx)
+            .id("background")
+            .test_support()
+            .role(Role::Dialog)
+            .aria_label("Background")
+            .occlude()
+            .w(grounds::width())
+            .p(space::MD)
+            .rounded(radius::XL)
+            .text_color(c.ink)
+            .child(
+                div()
+                    .px(space::XS)
+                    .pb(space::WORDS)
+                    .child(body("Background").strong()),
+            )
+            .children(offer.map(|o| o.mb(space::WORDS)))
+            .child(self.tiles)
+            .child(
+                column()
+                    .gap_0()
+                    .mt(space::MD)
+                    .child(divider(cx))
+                    .child(motion.mt(space::ICON))
+                    .child(behind),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{Role, TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::stage::{press, settle, stage};
+
+    struct Shown {
+        now: Rc<RefCell<Background>>,
+        asked: Rc<Cell<usize>>,
+        cx: VisualTestContext,
+    }
+
+    fn shown(cx: &mut TestAppContext) -> Shown {
+        let now = Rc::new(RefCell::new(Background::default()));
+        let asked = Rc::new(Cell::new(0));
+        let (to, asks) = (now.clone(), asked.clone());
+        let cx = stage(cx, move |_, _| {
+            let (set, asks) = (to.clone(), asks.clone());
+            let change = move |b, window: &mut Window, _: &mut App| {
+                *set.borrow_mut() = b;
+                window.refresh();
+            };
+            let choose = move |_: &mut Window, _: &mut App| asks.set(asks.get() + 1);
+            ground_picker(ground_tiles(to.borrow().clone(), change, choose)).offer(true)
+        });
+        Shown { now, asked, cx }
+    }
+
+    #[gpui_kit::test]
+    fn arrows_walk_the_tiles_and_enter_picks_one(cx: &mut TestAppContext) {
+        let Shown { now, asked, mut cx } = shown(cx);
+        cx.update(|w, cx| w.click("snow", cx));
+        settle(&mut cx);
+        assert_eq!(now.borrow().ground, Ground::Snow);
+        cx.update(|w, cx| w.click(("ground", 1_usize), cx));
+        settle(&mut cx);
+        assert_eq!(now.borrow().ground, Ground::Depth);
+        press(&mut cx, &["down", "left"]);
+        assert_eq!(now.borrow().ground, Ground::Depth);
+        press(&mut cx, &["enter"]);
+        assert_eq!(now.borrow().ground, Ground::Sunset);
+        press(&mut cx, &["right", "right", "right", "space"]);
+        assert_eq!((asked.get(), &now.borrow().ground), (1, &Ground::Sunset));
+        cx.update(|w, _| {
+            let own = w.find(("ground", 5_usize));
+            assert_eq!(own.focused(), Some(true));
+            assert_eq!(own.role(), Some(Role::RadioButton));
+            assert_eq!(own.label(), Some("Your picture"));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_own_picture_comes_back_and_can_be_changed(cx: &mut TestAppContext) {
+        let Shown { now, asked, mut cx } = shown(cx);
+        let path: Arc<Path> = Path::new("gone.png").into();
+        now.borrow_mut().picture = Some(path.clone());
+        cx.update(|w, _| w.refresh());
+        for asks in [0, 1] {
+            settle(&mut cx);
+            cx.update(|w, cx| w.click(("ground", 5_usize), cx));
+            assert_eq!(now.borrow().ground, Ground::Picture(path.clone()));
+            assert_eq!(asked.get(), asks);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn motion_is_off_for_what_does_not_move(cx: &mut TestAppContext) {
+        let Shown { now, mut cx, .. } = shown(cx);
+        cx.update(|w, cx| {
+            w.click("motion", cx);
+            w.click("behind", cx);
+        });
+        assert!(now.borrow().motion && !now.borrow().behind_chat);
+        now.borrow_mut().ground = Ground::Aurora;
+        cx.update(|w, _| w.refresh());
+        settle(&mut cx);
+        cx.update(|w, cx| w.click("motion", cx));
+        assert!(!now.borrow().motion);
+    }
+}

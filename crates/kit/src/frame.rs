@@ -4,6 +4,7 @@ mod bar;
 mod split;
 mod window;
 
+pub use crate::basis::{Backdrop, Ground, Mist, Over, Zones, ground, mist};
 pub(crate) use bar::buttons;
 pub use bar::grab;
 pub use split::{Split, split};

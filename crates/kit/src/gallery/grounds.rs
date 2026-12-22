@@ -1,0 +1,92 @@
+use gpui_kit::{AnyElement, App, Corners, IntoElement, ParentElement, Pixels, Styled, div, px};
+
+use super::{Cell, Section};
+use crate::frame::{Ground, Over, Zones, ground, mist};
+use crate::patterns::{Background, ground_picker, ground_tiles};
+use crate::theme::colors;
+use crate::tokens::{radius, sheet, space, window as frame};
+
+/// The menu, the chat and the panel over a ground, without what is in them.
+fn small(kind: Ground, cx: &App) -> AnyElement {
+    let c = colors(cx);
+    let menu = frame::rail() / 3.;
+    let zones = Zones {
+        menu,
+        text: menu * 2.5,
+        panel: menu * 1.4,
+    };
+    let place =
+        |over, corners: Corners<Pixels>| div().relative().my(space::SM).child(mist(over, corners));
+    let left = Corners {
+        top_left: radius::LG,
+        bottom_left: radius::LG,
+        ..Corners::default()
+    };
+    let right = Corners {
+        top_right: radius::LG,
+        bottom_right: radius::LG,
+        ..Corners::default()
+    };
+    let panel = place(Over::Panel, right).flex_none();
+    div()
+        .relative()
+        .flex()
+        .w(sheet::USUAL)
+        .h(sheet::USUAL / 1.6)
+        .child(ground(kind, c.dark(), true, zones))
+        .child(div().flex_none().w(menu))
+        .child(place(Over::Chat, left).flex_1())
+        .child(panel.ml(px(1.)).mr(space::SM).w(zones.panel - space::SM))
+        .into_any_element()
+}
+
+fn picker(now: Background, offer: bool) -> AnyElement {
+    let tiles = ground_tiles(now, |_, _, _| {}, |_, _| {});
+    ground_picker(tiles).offer(offer).into_any_element()
+}
+
+pub const SECTIONS: &[Section] = &[
+    Section {
+        name: "Grounds",
+        cells: &[
+            Cell {
+                state: "Depth",
+                draw: |_, cx| small(Ground::Depth, cx),
+            },
+            Cell {
+                state: "Aurora",
+                draw: |_, cx| small(Ground::Aurora, cx),
+            },
+            Cell {
+                state: "Sunset",
+                draw: |_, cx| small(Ground::Sunset, cx),
+            },
+            Cell {
+                state: "Snow",
+                draw: |_, cx| small(Ground::Snow, cx),
+            },
+        ],
+    },
+    Section {
+        name: "Choosing a ground",
+        cells: &[
+            Cell {
+                state: "It moves",
+                draw: |_, _| {
+                    let ground = Ground::Snow;
+                    picker(
+                        Background {
+                            ground,
+                            ..Default::default()
+                        },
+                        false,
+                    )
+                },
+            },
+            Cell {
+                state: "It is still, at New Year",
+                draw: |_, _| picker(Background::default(), true),
+            },
+        ],
+    },
+];

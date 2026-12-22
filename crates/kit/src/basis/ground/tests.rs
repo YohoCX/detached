@@ -1,0 +1,242 @@
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use gpui_kit::{TestAppContext, VisualTestContext, div, prelude::*, px};
+use image::RgbImage;
+
+use super::light::{Sky, along};
+use super::mist::{DARK, LIGHT, SIDE};
+use super::snow::Snow;
+use super::*;
+use crate::stage::{settle, stage};
+
+const LIT: [Ground; 4] = [Ground::Depth, Ground::Aurora, Ground::Sunset, Ground::Snow];
+/// The window the design is drawn on.
+const WINDOW: (f32, f32) = (1440., 900.);
+const ZONES: Zones = Zones {
+    menu: px(250.),
+    text: px(664.),
+    panel: px(358.),
+};
+
+type Rgb = [f32; 3];
+
+fn rgb(color: u32) -> Rgb {
+    let [_, r, g, b] = color.to_be_bytes().map(|c| f32::from(c) / 255.);
+    [r, g, b]
+}
+
+fn contrast(a: Rgb, b: Rgb) -> f32 {
+    let light = |c: Rgb| {
+        let part = |v: f32| match v {
+            v if v <= 0.03928 => v / 12.92,
+            v => ((v + 0.055) / 1.055).powf(2.4),
+        };
+        0.2126 * part(c[0]) + 0.7152 * part(c[1]) + 0.0722 * part(c[2]) + 0.05
+    };
+    let (a, b) = (light(a), light(b));
+    a.max(b) / a.min(b)
+}
+
+/// A place with words: how thick the mist is at `x`, and the words' colors.
+struct Place {
+    name: &'static str,
+    across: (f32, f32),
+    down: (f32, f32),
+    words: &'static [u32],
+}
+
+fn places(dark: bool) -> [Place; 4] {
+    let (menu, page, panel): (&[u32], &[u32], &[u32]) = if dark {
+        (
+            &[0xf2f3f5, 0xdde1e7, 0xbfc5ce],
+            &[0xf2f3f5, 0xc2c6ce, 0xa3a8b3],
+            &[0xf2f3f5, 0xc2c6ce, 0xa3a8b3, 0x5cc489, 0xee7b78],
+        )
+    } else {
+        (
+            &[0x17171a, 0x363a42, 0x444954],
+            &[0x17171a, 0x474a52, 0x565a64],
+            &[0x17171a, 0x474a52, 0x565a64, 0x1a7f4b, 0xc2403c],
+        )
+    };
+    let place = |name, across, down, words| Place {
+        name,
+        across,
+        down,
+        words,
+    };
+    [
+        place("menu", (8., 250.), (8., 892.), menu),
+        place("chat", (334., 998.), (8., 892.), page),
+        place("head", (262., 1070.), (8., 60.), page),
+        place("panel", (1090., 1432.), (8., 892.), panel),
+    ]
+}
+
+/// How thick the mist is at `x` px of the window.
+fn thick(place: &Place, x: f32, dark: bool) -> f32 {
+    let shade = if dark { DARK } else { LIGHT };
+    match place.name {
+        "menu" => 0.,
+        "panel" => shade.words,
+        _ => {
+            let at = (x - 250.) / 832.;
+            let stops = [(0., shade.side), (SIDE, shade.words)];
+            along(&stops, at.min(1. - at))
+        }
+    }
+}
+
+#[test]
+fn words_are_readable_everywhere_on_every_ground() {
+    for (kind, dark) in LIT.iter().flat_map(|k| [(k, true), (k, false)]) {
+        let sky = Sky::of(kind, dark).unwrap();
+        let mist = rgb(if dark { DARK } else { LIGHT }.color);
+        for place in places(dark) {
+            let (left, right) = place.across;
+            let (top, bottom) = place.down;
+            for (x, y) in (0..=20).flat_map(|x| (0..=30).map(move |y| (x, y))) {
+                let x = left + (right - left) * x as f32 / 20.;
+                let y = top + (bottom - top) * y as f32 / 30.;
+                let [r, g, b, _] = sky.at(x / WINDOW.0, y / WINDOW.1);
+                let mist_is = thick(&place, x, dark);
+                let under = [r, g, b];
+                let under = std::array::from_fn(|n| mist[n] * mist_is + under[n] * (1. - mist_is));
+                for word in place.words {
+                    let is = contrast(rgb(*word), under);
+                    let name = place.name;
+                    assert!(
+                        is >= 4.5,
+                        "{}, dark {dark}, {name} at {x}, {y}: {word:06x} is {is}",
+                        kind.name()
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_picture_of_lights_shows_what_is_defined() {
+    for (kind, dark) in LIT.iter().flat_map(|k| [(k, true), (k, false)]) {
+        let sky = Sky::of(kind, dark).unwrap();
+        let layers = sky.draw(120, 80);
+        assert_eq!(layers.len(), if *kind == Ground::Aurora { 2 } else { 1 });
+        for (x, y) in (0..120).flat_map(|x| (0..80).map(move |y| (x, y))) {
+            let shown = layers.iter().fold([0.; 3], |under, layer| {
+                let [b, g, r, a] = layer.buffer()[(x, y)].0.map(|c| f32::from(c) / 255.);
+                let color = [r, g, b];
+                std::array::from_fn(|n| color[n] * a + under[n] * (1. - a))
+            });
+            let part = |n: u32, of: f32, m: f32| (n as f32 + 0.5) / of * (1. + 2. * m) - m;
+            let at = sky.at(
+                part(x, 120., light::MARGIN.0),
+                part(y, 80., light::MARGIN.1),
+            );
+            for (shown, meant) in shown.into_iter().zip(at) {
+                assert!((shown - meant).abs() * 255. < 2.5, "{kind:?} at {x}, {y}");
+            }
+        }
+    }
+}
+
+#[test]
+fn snow_is_dimmer_behind_words() {
+    let dim = |x, y| ZONES.dim(x, y, WINDOW.0, WINDOW.1);
+    assert_eq!(dim(100., 300.), 0.35);
+    assert_eq!(dim(666., 300.), 0.5);
+    assert_eq!(dim(1300., 300.), 0.6);
+    for (x, y) in [(100., 0.), (100., 880.), (255., 300.), (1300., 880.)] {
+        assert_eq!(dim(x, y), 1., "{x}, {y}");
+    }
+    assert_eq!(Snow::new().sprites.frame_count(), 48);
+}
+
+struct Shown {
+    cx: VisualTestContext,
+    frames: Rc<Cell<usize>>,
+    /// The pictures that could not be shown.
+    faults: Rc<RefCell<Vec<PathBuf>>>,
+}
+
+fn shown(kind: Ground, motion: bool, cx: &mut TestAppContext) -> Shown {
+    let (frames, faults) = (Rc::new(Cell::new(0)), Rc::new(RefCell::new(Vec::new())));
+    let (count, said) = (frames.clone(), faults.clone());
+    let mut cx = stage(cx, move |_, _| {
+        count.set(count.get() + 1);
+        let said = said.clone();
+        let ground = ground(kind.clone(), true, motion, ZONES)
+            .on_fault(move |path, _, _, _| said.borrow_mut().push(path.into()));
+        div().relative().size_full().child(ground)
+    });
+    settle(&mut cx);
+    Shown { cx, frames, faults }
+}
+
+impl Shown {
+    /// Whether time alone brings frames.
+    fn goes(&mut self) -> bool {
+        settle(&mut self.cx);
+        let before = self.frames.get();
+        for _ in 0..3 {
+            self.cx.executor().advance_clock(Duration::from_millis(100));
+            self.cx.run_until_parked();
+        }
+        self.frames.get() > before
+    }
+}
+
+#[gpui_kit::test]
+fn only_a_moving_ground_in_an_active_window_asks_for_frames(cx: &mut TestAppContext) {
+    for (kind, motion, moves) in [
+        (Ground::None, true, false),
+        (Ground::Depth, true, false),
+        (Ground::Aurora, true, true),
+        (Ground::Snow, true, true),
+        (Ground::Snow, false, false),
+    ] {
+        let mut shown = shown(kind.clone(), motion, cx);
+        assert_eq!(shown.goes(), moves, "{kind:?}, motion {motion}");
+    }
+}
+
+#[gpui_kit::test]
+fn motion_stops_with_the_window_or_the_system(cx: &mut TestAppContext) {
+    let mut shown = shown(Ground::Snow, true, cx);
+    shown.cx.deactivate_window();
+    assert!(!shown.goes());
+    shown.cx.update(|w, _| w.activate_window());
+    assert!(shown.goes());
+    shown.cx.update(|_, cx| cx.set_reduce_motion(true));
+    assert!(!shown.goes());
+}
+
+#[gpui_kit::test]
+fn a_broken_picture_is_told_once_and_a_good_one_is_not(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("ground-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (good, broken) = (dir.join("good.png"), dir.join("broken.jpg"));
+    RgbImage::new(40, 20).save(&good).unwrap();
+    std::fs::write(&broken, "not a picture").unwrap();
+    cx.executor().allow_parking();
+    for (path, told) in [(good, 0), (broken, 1), (dir.join("gone.webp"), 1)] {
+        let Shown { mut cx, faults, .. } = shown(Ground::Picture(path.as_path().into()), true, cx);
+        settle(&mut cx);
+        cx.simulate_resize(gpui_kit::size(px(1500.), px(1000.)));
+        settle(&mut cx);
+        assert_eq!(*faults.borrow(), vec![path; told]);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_big_picture_shrinks_to_what_covers_and_keeps_its_shape() {
+    let path = std::env::temp_dir().join(format!("wide-{}.png", std::process::id()));
+    RgbImage::new(400, 100).save(&path).unwrap();
+    let size = |w, h| picture::load(&path, w, h).unwrap().buffer().dimensions();
+    assert_eq!(size(100, 50), (200, 50));
+    assert_eq!(size(4000, 50), (400, 100));
+    std::fs::remove_file(path).unwrap();
+}
