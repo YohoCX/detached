@@ -12,7 +12,7 @@ use crate::basis::{
 };
 use crate::controls::{Button, tick};
 use crate::theme::colors;
-use crate::tokens::{radius, space};
+use crate::tokens::{radius, space, width};
 
 #[derive(IntoElement)]
 pub struct Ask {
@@ -129,7 +129,11 @@ impl RenderOnce for Ask {
             .when_some(self.most, |d, most| d.max_h(most))
             .child(body)
             .when(!self.answers.is_empty(), |d| {
-                d.child(row().flex_none().flex_wrap().children(self.answers))
+                let answers = self
+                    .answers
+                    .into_iter()
+                    .map(|b| b.shrinks(width::menu_most()));
+                d.child(row().flex_none().flex_wrap().children(answers))
             })
     }
 }
@@ -195,7 +199,7 @@ impl RenderOnce for Choice {
             .flex_1()
             .gap_0()
             .child(small(self.label.clone()).strong().wraps())
-            .children(self.note.map(|note| small(note).dim().wraps()));
+            .children(self.note.clone().map(|note| small(note).dim().wraps()));
         unfocused(Base::new(self.id))
             .accessibility_label(self.label.clone())
             .role(if self.many {
@@ -204,6 +208,8 @@ impl RenderOnce for Choice {
                 Role::RadioButton
             })
             .selected(self.picked)
+            .aria_toggled(self.picked.into())
+            .when_some(self.note, |b, note| b.aria_description(note))
             .w_full()
             .items_start()
             .justify_start()

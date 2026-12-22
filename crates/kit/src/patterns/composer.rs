@@ -205,6 +205,8 @@ impl RenderOnce for Composer {
             .gap_0()
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 typed.update(cx, |s, cx| s.focus(window, cx));
+                // What it stands in would take the focus next.
+                window.prevent_default();
             })
             .rounded(radius::INPUT)
             .bg(c.input)
