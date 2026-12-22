@@ -97,12 +97,17 @@ pub(super) fn tools(role: Role) -> Value {
             json!({"sha": s("The full stage commit SHA"), "summary": s("What changed and what you checked")}),
             &["sha", "summary"],
         );
+        let ask = object(
+            json!({"question": s("One question, with what you would do yourself")}),
+            &["question"],
+        );
         let act = object(
-            json!({"action": one_of(&["proc", "report_step"]), "args": {"anyOf": [proc, report]}}),
+            json!({"action": one_of(&["proc", "report_step", "ask_lead"]),
+                "args": {"anyOf": [proc, report, ask]}}),
             &["action", "args"],
         );
         return json!({"tools": [{"name": ACT, "inputSchema": act,
-            "description": "Manage a defined process with proc or report the step's committed SHA and summary."}]});
+            "description": "Manage a defined process with proc, report the committed SHA and a summary with report_step, or put a question to the lead of the mission with ask_lead."}]});
     }
     let send = object(
         json!({"to": s("A session's id from `group`"), "text": s("The message"),

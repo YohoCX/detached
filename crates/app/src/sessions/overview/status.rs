@@ -375,7 +375,7 @@ fn in_progress_label(op: &InProgress) -> &'static str {
 fn needs_mr_upstream(tasks: &[Task], plans: &[StepView]) -> bool {
     tasks
         .iter()
-        .filter(|t| !t.done)
+        .filter(|t| !t.done())
         .any(|t| mentions_mr(&t.title))
         || plans
             .iter()

@@ -195,6 +195,7 @@ fn init_core(core: Arc<AppState>, detect: Option<EnvDetector>, cx: &mut App) {
     autofetch::init(cx);
     plugins::init(cx);
     session::plan_loop::recover(cx);
+    session::plan::recover(cx);
     retention::init(cx);
 }
 

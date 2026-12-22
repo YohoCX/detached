@@ -427,7 +427,7 @@ fn a_conductor_s_finish_fills_the_form_and_waits_for_the_owner(cx: &mut TestAppC
         let items = vec![item("Parse"), item("Test")];
         let edit = sessions::tasks::Edit {
             items,
-            remove: vec![],
+            ..Default::default()
         };
         sessions::tasks::edit(&sb.state, &ws, &session.id, &edit).unwrap();
         let done = sessions::tasks::Item {
@@ -437,7 +437,7 @@ fn a_conductor_s_finish_fills_the_form_and_waits_for_the_owner(cx: &mut TestAppC
         };
         let edit = sessions::tasks::Edit {
             items: vec![done],
-            remove: vec![],
+            ..Default::default()
         };
         sessions::tasks::edit(&sb.state, &ws, &session.id, &edit).unwrap();
         claude(sb, &detached_core::testutil::claude::fake());

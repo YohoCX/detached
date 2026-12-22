@@ -81,7 +81,7 @@ fn match_task_for_card<'a>(
             .iter()
             .filter(|t| t.by.as_deref() == Some(card.key.as_str()))
     };
-    if let Some(task) = matching().find(|t| !t.done).or_else(|| matching().next()) {
+    if let Some(task) = matching().find(|t| !t.done()).or_else(|| matching().next()) {
         return Some(task);
     }
     if let CardKind::Loop { step, .. } = card.kind
@@ -97,7 +97,7 @@ fn match_task_for_card<'a>(
         return loop_tasks
             .iter()
             .copied()
-            .find(|t| !t.done && t.title == plan.step.item)
+            .find(|t| !t.done() && t.title == plan.step.item)
             .or_else(|| {
                 loop_tasks
                     .iter()

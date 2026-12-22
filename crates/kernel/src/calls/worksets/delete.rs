@@ -40,6 +40,7 @@ async fn stop_session_work(scope: &ScopeId, ws: &str, id: &str, cx: &mut AsyncAp
         .await
     };
     let (mut closing, under) = cx.update(|cx| {
+        session::plan::stop_mission(cx, id);
         let mut closing = Vec::new();
         let chats: Vec<_> = chat::all(scope, cx)
             .filter(|c| c.read(cx).owned_by(ws, id))

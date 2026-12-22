@@ -10,6 +10,7 @@ use detached_core::sessions::plan_loop::{Guard, StepReport};
 use futures::channel::oneshot;
 use gpui::AsyncApp;
 
+use super::super::access::Step;
 use super::super::{End, Item, Session, State, Worker, limits, work};
 use super::recovery;
 use super::{Attempt, Phase, Progress, Run, StepState, WorkerError};
@@ -95,7 +96,7 @@ impl Run {
                 past.clone(),
                 checkout,
                 self.launch.owner.clone(),
-                Worker::Step(trust),
+                Worker::Step(Step { trust, home: None }),
                 self.launch.plugins.clone(),
                 cx,
             );

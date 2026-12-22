@@ -35,7 +35,7 @@ pub enum Role {
     Mission,
     /// A worker or draft chat: no `define`, `council`, `tracker`, `jira` or `forge`.
     Worker,
-    /// A plan step's worker: `proc` and `report_step` alone.
+    /// A task's or a plan step's worker: `proc`, `report_step` and `ask_lead` alone.
     Step,
     /// A Council participant or untrusted role: reports alone.
     Participant,
@@ -305,8 +305,13 @@ fn call_builtin(
         _ => Err(format!("No tool {name}")),
     };
     let (text, error) = match call.and_then(|call| {
-        if step && !matches!(call, Call::Act(Act::Proc(_) | Act::ReportStep(_))) {
-            return Err("A plan step can only call proc or report_step.".into());
+        if step
+            && !matches!(
+                call,
+                Call::Act(Act::Proc(_) | Act::ReportStep(_) | Act::AskLead(_))
+            )
+        {
+            return Err("This worker can only call proc, report_step or ask_lead.".into());
         }
         if matches!(role, Role::Participant | Role::Worker)
             && matches!(

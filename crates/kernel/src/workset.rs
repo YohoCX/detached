@@ -433,6 +433,11 @@ pub(crate) fn blocker_except(
             plan.repo, plan.step.index, plan.total
         ));
     }
+    if let Some(task) = crate::session::plan::at_work(cx, &set.id, repos.map(|_| &paths[..])) {
+        return Some(format!(
+            "a worker is on the task \"{task}\"; stop it first."
+        ));
+    }
     for path in &paths {
         for process in crate::proc::runs_in(cx, scope, path) {
             let p = process.read(cx);
@@ -496,6 +501,7 @@ pub fn running_work(cx: &App) -> Vec<String> {
             p.total
         )
     }));
+    out.extend(crate::session::plan::titles(cx).map(|title| format!("task · {title}")));
     out
 }
 

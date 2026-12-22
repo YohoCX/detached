@@ -572,7 +572,9 @@ fn replay(cx: &mut gpui::TestAppContext, dirty: bool) {
     cx.update(recover);
     crate::wait_until(cx, |cx| !busy(cx, &repo));
     let (ws, owner) = &launch.owner;
-    let tasks = detached_core::sessions::tasks::list(&f.core, ws, owner).unwrap();
+    let tasks = detached_core::sessions::tasks::list(&f.core, ws, owner)
+        .unwrap()
+        .tasks;
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].id, original_tasks[0]);
     let records = store.steps().unwrap();

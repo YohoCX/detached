@@ -203,8 +203,11 @@ impl Session {
         let mut who = seat.map_or_else(|| Identity::of(spec.kind, &spec.repo), |s| s.who.clone());
         if let Some(worker) = worker {
             who = Identity::fix();
-            if matches!(worker, Worker::Step(_)) {
-                who.can = &["proc", "report_step"];
+            if let Worker::Step(step) = worker {
+                who.can = match step.home {
+                    Some(_) => &["proc", "report_step", "ask_lead"],
+                    None => &["proc", "report_step"],
+                };
             }
         } else if has_workset {
             who.can = match spec.session_chat {

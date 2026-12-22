@@ -89,7 +89,7 @@ impl TaskList {
             .value
             .as_ref()
             .and_then(|all| all.get(&self.session))
-            .cloned()
+            .map(|list| list.tasks.clone())
             .unwrap_or_default()
     }
 
@@ -148,7 +148,11 @@ impl TaskList {
         remove: Vec<u32>,
         cx: &mut Context<Overview>,
     ) -> Job<bool> {
-        let edit = Edit { items, remove };
+        let edit = Edit {
+            items,
+            remove,
+            ..Edit::default()
+        };
         let done = tasks::edit(cx, self.scope.clone(), self.session.clone(), edit);
         kernel::spawn_or(
             cx,
@@ -171,7 +175,7 @@ impl TaskList {
     ) -> AnyElement {
         let t = theme(cx);
         let progress = (!list.is_empty()).then(|| {
-            let done = list.iter().filter(|t| t.done).count();
+            let done = list.iter().filter(|t| t.done()).count();
             let ratio = done as f32 / list.len() as f32;
             let progress = format!("{done}/{}", list.len());
             div()
@@ -417,7 +421,7 @@ impl TaskList {
             .py(space::XXS)
             .child(
                 Checkbox::new(SharedString::from(format!("tasks.check.{id}")))
-                    .checked(task.done)
+                    .checked(task.done())
                     .on_hint_change(
                         true,
                         cx.listener(move |this, done: &bool, _, cx| {
@@ -438,8 +442,8 @@ impl TaskList {
                     .min_w_0()
                     .truncate()
                     .text_size(text::small())
-                    .text_color(if task.done { t.muted } else { t.fg })
-                    .when(task.done, |d| d.line_through())
+                    .text_color(if task.done() { t.muted } else { t.fg })
+                    .when(task.done(), |d| d.line_through())
                     .child(task.title.clone()),
             )
             .children(by_el)

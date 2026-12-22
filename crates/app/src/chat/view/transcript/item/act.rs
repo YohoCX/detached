@@ -22,7 +22,7 @@ pub(super) fn act_text(act: &Act, cx: &App) -> String {
             )
         }
         Act::Loop(plan) => format!("Started a plan loop on {}", plan.branch),
-        Act::Track(_) => "Updated the task list".into(),
+        Act::Track(edit) => (edit.summary()).unwrap_or_else(|| "Updated the task list".into()),
         Act::Name(n) => format!("Named the mission {}", n.name),
         Act::Title(t) => format!("Titled the chat {}", t.title),
         Act::Jira(j) | Act::Tracker(j) => match j {
@@ -46,6 +46,7 @@ pub(super) fn act_text(act: &Act, cx: &App) -> String {
         Act::ReportStep(report) => {
             format!("Reported step at {}\n{}", report.sha, report.summary)
         }
+        Act::AskLead(ask) => format!("Asked the lead: {}", ask.question),
         Act::Send(m) => format!("To {}: {}", crate::chat::name_of(&m.to, cx), m.text),
         Act::Watch(w) => match &w.process {
             Some(p) => format!(

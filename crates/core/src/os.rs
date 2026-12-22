@@ -7,6 +7,7 @@ use crate::error::Result;
 
 mod dirs;
 mod hardlink;
+mod memory;
 mod open;
 pub mod ports;
 mod process;
@@ -19,6 +20,7 @@ mod terminal_session;
 pub use dirs::ensure_private_dir;
 pub use dirs::{cache_dir, config_dir, data_dir, data_local_dir, home_dir};
 pub use hardlink::is_hardlinked;
+pub use memory::{Memory, memory};
 pub use open::open_path;
 #[cfg(target_os = "macos")]
 pub(crate) use process::child_pids;
