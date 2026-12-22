@@ -159,8 +159,7 @@ fn findings_of_one_run_make_one_event_and_clicking_opens_run_and_file_at_line(
     });
     app.simulate_resize(size(px(1400.), px(900.)));
     app.update(|_, cx| kernel::council::refresh(cx, &repo_path));
-    app.click("rail.overview");
-    app.click("title.rightRail");
+    act(app, "panel.events");
 
     wait_until(app, |cx| {
         label(cx, ("right.event", 0usize))
@@ -216,8 +215,7 @@ fn dismiss_removes_event_and_stays_dismissed_after_reload(cx: &mut TestAppContex
     app.simulate_resize(size(px(1400.), px(900.)));
     let config_dir = app.sb.state.config_dir.clone();
     app.update(|_, cx| kernel::council::refresh(cx, &repo_path));
-    app.click("rail.overview");
-    app.click("title.rightRail");
+    act(app, "panel.events");
 
     wait_until(app, |cx| {
         label(cx, ("right.event", 0usize))
@@ -270,8 +268,7 @@ fn resolved_council_event_goes_away_when_findings_are_dismissed(cx: &mut TestApp
     });
     app.simulate_resize(size(px(1400.), px(900.)));
     app.update(|_, cx| kernel::council::refresh(cx, &repo_path));
-    app.click("rail.overview");
-    app.click("title.rightRail");
+    act(app, "panel.events");
 
     wait_until(app, |cx| {
         label(cx, ("right.event", 0usize))
@@ -344,8 +341,7 @@ fn clear_removes_only_read_events_and_old_logs_fold_while_open_findings_stay(
     });
     app.simulate_resize(size(px(1400.), px(900.)));
     app.update(|_, cx| kernel::council::refresh(cx, &repo_path));
-    app.click("rail.overview");
-    app.click("title.rightRail");
+    act(app, "panel.events");
 
     // An old unresolved council finding stays visible without unfolding All.
     wait_until(app, |cx| {
@@ -453,8 +449,7 @@ fn worktree_council_runs_do_not_duplicate_and_open_owning_checkout(cx: &mut Test
         kernel::council::refresh(cx, &main_path);
         kernel::council::refresh(cx, &tree_path);
     });
-    app.click("rail.overview");
-    app.click("title.rightRail");
+    act(app, "panel.events");
 
     // Wait until both checkouts have loaded rounds so any duplication would be visible.
     wait_until(app, |cx| {
@@ -494,7 +489,7 @@ fn worktree_council_runs_do_not_duplicate_and_open_owning_checkout(cx: &mut Test
     });
 
     // Return to Overview (where the right rail is open) and dismiss each run.
-    app.click("rail.overview");
+    act(app, "panel.events");
     hover_click(
         app,
         ("right.event", 0usize),
@@ -552,8 +547,7 @@ fn old_failing_latest_pipeline_stays_visible_while_superseded_or_green_folds(
         w.set_current(Some(path.clone()), cx);
         path
     });
-    app.click("rail.overview");
-    app.click("title.rightRail");
+    act(&mut app, "panel.events");
     app.update(|_, cx| {
         if let Some(res) = kernel::forge::loaded_pipelines(cx, &gl_path) {
             res.update(cx, |r, cx| r.refresh(cx));
@@ -702,7 +696,7 @@ fn hover_tooltip(app: &mut VisualTestContext, id: impl Into<ElementId>) -> Vec<S
 }
 
 #[gpui_kit::test]
-fn right_rail_hides_empty_working_and_processes_sections(cx: &mut TestAppContext) {
+fn events_hide_the_empty_sections_of_work_and_processes(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| {
         let r = repo(sb, "api");
         claude(sb, &detached_core::testutil::claude::fake());
@@ -724,8 +718,7 @@ fn right_rail_hides_empty_working_and_processes_sections(cx: &mut TestAppContext
     app.simulate_resize(size(px(1400.), px(900.)));
     let repo_path = app.workspace(|w, _| w.repos()[0].path.clone());
 
-    app.click("rail.overview");
-    app.click("title.rightRail");
+    act(app, "panel.events");
     assert!(app.find("right.events").is_some_and(|e| e.visible()));
     assert!(app.find("right.empty").is_some_and(|e| e.visible()));
     assert!(app.find("right.working").is_none());
@@ -737,7 +730,7 @@ fn right_rail_hides_empty_working_and_processes_sections(cx: &mut TestAppContext
 
     app.update(|_, cx| chat::ask(repo_path.clone(), "wait never".into(), cx));
     wait_until(app, |cx| cx.find("doc.chat").is_some());
-    app.click("rail.overview");
+    act(app, "panel.events");
     wait_until(app, |cx| cx.find("right.working").is_some());
 
     hover_click(app, ("right.turn", 0usize), ("right.stop", 0usize));
@@ -776,7 +769,7 @@ fn tab_to(app: &mut VisualTestContext, id: impl Into<ElementId>, what: &str) {
 }
 
 #[gpui_kit::test]
-fn right_rail_rows_stay_one_line_and_show_details_on_hover(cx: &mut TestAppContext) {
+fn rows_of_events_stay_one_line_and_show_details_on_hover(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| {
         let r = repo(sb, "connect-application");
         claude(sb, &detached_core::testutil::claude::fake());
@@ -798,8 +791,7 @@ fn right_rail_rows_stay_one_line_and_show_details_on_hover(cx: &mut TestAppConte
     app.simulate_resize(size(px(1400.), px(900.)));
     let repo_path = app.workspace(|w, _| w.repos()[0].path.clone());
 
-    app.click("rail.overview");
-    app.click("title.rightRail");
+    act(app, "panel.events");
 
     let long_msg = "Council finding architecture-1 — src/modules/connect-application/application/services/register-connect-vendor.ts:23 HTTP status codes redeclared across layers";
     app.activity(|a, cx| a.record(Level::Warn, long_msg, cx));
@@ -813,7 +805,7 @@ fn right_rail_rows_stay_one_line_and_show_details_on_hover(cx: &mut TestAppConte
         rail::row()
     );
     app.update(|w, cx| {
-        w.hover("rail.overview", cx);
+        w.hover("page.today", cx);
         assert!(
             !w.find(("right.event.dismiss", 0usize)).visible(),
             "event dismiss stays hidden at rest"
@@ -823,7 +815,7 @@ fn right_rail_rows_stay_one_line_and_show_details_on_hover(cx: &mut TestAppConte
             w.find(("right.event.dismiss", 0usize)).visible(),
             "event dismiss appears on row hover"
         );
-        w.hover("rail.overview", cx);
+        w.hover("page.today", cx);
     });
     assert!(!app.find(("right.event.dismiss", 0usize)).unwrap().visible());
     tab_to(app, ("right.event.dismiss", 0usize), "event dismiss");
@@ -858,7 +850,7 @@ fn right_rail_rows_stay_one_line_and_show_details_on_hover(cx: &mut TestAppConte
     );
     assert!(app.find(("right.proc.log", 0usize)).is_none());
     app.update(|w, cx| {
-        w.hover("rail.overview", cx);
+        w.hover("page.today", cx);
         w.render_frame(cx);
         let row = w.find(("right.proc", 0usize)).bounds();
         let state = texts(w)
@@ -891,7 +883,7 @@ fn right_rail_rows_stay_one_line_and_show_details_on_hover(cx: &mut TestAppConte
                 .is_some_and(|c| c.read(cx).state(cx) == chat::State::Waiting)
         })
     });
-    app.click("rail.overview");
+    act(app, "panel.events");
     wait_until(app, |cx| cx.find(("right.turn", 0usize)).is_some());
     assert_eq!(
         app.find(("right.turn", 0usize))
@@ -902,7 +894,7 @@ fn right_rail_rows_stay_one_line_and_show_details_on_hover(cx: &mut TestAppConte
         rail::row()
     );
     app.update(|w, cx| {
-        w.hover("rail.overview", cx);
+        w.hover("page.today", cx);
         assert!(
             !w.find(("right.stop", 0usize)).visible(),
             "turn stop stays hidden at rest"
@@ -912,7 +904,7 @@ fn right_rail_rows_stay_one_line_and_show_details_on_hover(cx: &mut TestAppConte
             w.find(("right.stop", 0usize)).visible(),
             "turn stop appears on row hover"
         );
-        w.hover("rail.overview", cx);
+        w.hover("page.today", cx);
     });
     assert!(!app.find(("right.stop", 0usize)).unwrap().visible());
     tab_to(app, ("right.stop", 0usize), "turn stop");

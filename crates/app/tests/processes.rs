@@ -206,8 +206,9 @@ fn the_process_list_fits_a_wide_page_and_a_narrow_split(cx: &mut TestAppContext)
     assert!(web.bottom() <= start.top() + px(1.));
     assert!(start.bottom() <= worker.top() + px(1.));
 
-    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "pane.splitRight"));
-    cx.simulate_resize(size(px(740.), px(900.)));
+    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "pane.splitDown"));
+    let narrow = size(px(740.), px(900.));
+    cx.simulate_resize(narrow);
     wait_until(cx, |cx| {
         cx.find("processes")
             .is_some_and(|e| e.bounds().size.width < px(380.))
@@ -228,7 +229,7 @@ fn two_process_splits_keep_independent_row_selection(cx: &mut TestAppContext) {
     let other = cx.sb.path("repos/other").display().to_string();
     cx.workspace(|w, cx| w.show(Doc::Process { repo: main }, cx));
     wait_until(cx, |cx| cx.find("processes.row.web").is_some());
-    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "pane.splitRight"));
+    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "pane.splitDown"));
     cx.workspace(|w, cx| w.show(Doc::Process { repo: other }, cx));
     wait_until(cx, |cx| cx.find("processes.row.worker").is_some());
 

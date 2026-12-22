@@ -194,7 +194,7 @@ fn check_lost_finish_reply(cx: &mut TestAppContext, final_reply: bool) {
                 .any(|s| s.id == session)
         })
     });
-    app.click("rail.overview");
+    app.click("page.today");
     app.click("overview.finish");
     wait_until(&mut app, |app| app.find("work.finish.start").is_some());
     interrupt.set(true);
@@ -253,7 +253,7 @@ fn check_lost_finish_reply(cx: &mut TestAppContext, final_reply: bool) {
         app.update(|_, cx| online.read(cx).state() == &LinkState::Online)
     });
     app.update(|_, cx| remote::switch_to_host(online.clone(), cx));
-    app.click("rail.overview");
+    app.click("page.today");
     app.click("overview.history");
     let resume = format!("work.history.resume.{}", before.id);
     wait_until(&mut app, |app| app.find(resume.clone()).is_some());
@@ -381,7 +381,7 @@ fn host_chip_and_banner_cover_connecting_direct_and_relayed_states(cx: &mut Test
     assert!(cx.find("shell.hostDown").is_none());
     assert!(cx.find("shell.hostRevoked").is_none());
 
-    cx.click("rail.overview");
+    cx.click("page.today");
     assert!(cx.find("overview.empty").is_none());
     assert!(cx.find("overview.newMission").is_none());
 

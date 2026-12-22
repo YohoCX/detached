@@ -123,80 +123,6 @@ fn seed_council_finding(sb: &Sandbox, repo: &Path) {
 }
 
 #[gpui_kit::test]
-fn mission_peek_opens_from_card_and_space_steps_cards_and_opens_room(cx: &mut TestAppContext) {
-    let app = &mut open_app_with(cx, |sb| {
-        let ws = sb.state.get_settings().workspaces[0].id.clone();
-        for (repo, branch, title) in [
-            ("api", "renewal", "Renewal"),
-            ("web", "checkout", "Checkout"),
-        ] {
-            let tree = worktree(sb, repo, branch);
-            sb.commit(&tree, "work.txt", "done\n", "session work");
-            sessions::adopt(&sb.state, &ws, title, &[tree.display().to_string()]).unwrap();
-        }
-    });
-    app.simulate_resize(size(px(1400.), px(900.)));
-    wait_until(app, |app| app.find("overview.ready.1").is_some());
-
-    app.click("overview.ready.0");
-    assert!(app.find("mission.peek").is_some_and(|e| e.visible()));
-    assert_eq!(label(app, "mission.peek.title").as_deref(), Some("Renewal"));
-    assert_eq!(label(app, "mission.peek.pos").as_deref(), Some("1 / 2"));
-
-    app.press("down");
-    assert_eq!(
-        label(app, "mission.peek.title").as_deref(),
-        Some("Checkout")
-    );
-    assert_eq!(label(app, "mission.peek.pos").as_deref(), Some("2 / 2"));
-
-    app.press("space");
-    assert!(app.find("mission.peek").is_none());
-    assert_eq!(app.find("overview.ready.1").unwrap().selected(), Some(true));
-
-    app.press("space");
-    assert!(app.find("mission.peek").is_some_and(|e| e.visible()));
-    assert_eq!(
-        label(app, "mission.peek.title").as_deref(),
-        Some("Checkout")
-    );
-
-    app.press("up");
-    assert_eq!(label(app, "mission.peek.title").as_deref(), Some("Renewal"));
-
-    app.press("j");
-    assert_eq!(
-        label(app, "mission.peek.title").as_deref(),
-        Some("Checkout")
-    );
-    app.press("k");
-    assert_eq!(label(app, "mission.peek.title").as_deref(), Some("Renewal"));
-    app.press("ctrl-n");
-    assert_eq!(
-        label(app, "mission.peek.title").as_deref(),
-        Some("Checkout")
-    );
-    app.press("ctrl-p");
-    assert_eq!(label(app, "mission.peek.title").as_deref(), Some("Renewal"));
-
-    app.click("mission.peek.accept");
-    assert!(app.find("mission.peek").is_none());
-    assert!(app.find("review.page").is_some_and(|e| e.visible()));
-    assert!(
-        (0..2usize).any(|i| app
-            .find(("review.session", i))
-            .is_some_and(|row| { row.selected() == Some(true) && row.label() == Some("Renewal") }))
-    );
-
-    app.click("rail.overview");
-    app.click("overview.ready.1");
-    assert!(app.find("mission.peek").is_some_and(|e| e.visible()));
-    app.press("enter");
-    assert!(app.find("mission.peek").is_none());
-    assert!(app.find("session.overview").is_some_and(|e| e.visible()));
-}
-
-#[gpui_kit::test]
 fn ask_sheet_shows_full_command_workspace_checkout_and_always_scope(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| {
         repo(sb, "api");
@@ -248,7 +174,6 @@ fn ask_sheet_shows_full_command_workspace_checkout_and_always_scope(cx: &mut Tes
 
     app.press("a");
     wait_until(app, |cx| cx.find("ask.sheet").is_none());
-    assert_eq!(label(app, "title.needs").as_deref(), Some("Needs you"));
 }
 
 #[gpui_kit::test]
@@ -316,7 +241,7 @@ fn the_ask_sheet_sends_multiple_choices_and_custom_text_in_place(cx: &mut TestAp
     wait_until(app, |app| {
         app.update(|_, cx| Waiting::get(cx).entries().next().is_some())
     });
-    app.click("rail.overview");
+    app.click("page.today");
     app.press("secondary-j");
     assert_eq!(
         label(app, "ask.sheet.allow").as_deref(),
@@ -363,7 +288,7 @@ fn ask_sheet_question_requires_explicit_choice_ignores_a_and_uses_digits_and_ent
         app.update(|_, cx| Waiting::get(cx).entries().next().is_some())
     });
 
-    app.click("rail.overview");
+    app.click("page.today");
     app.press("secondary-j");
     assert!(app.find("ask.sheet").is_some_and(|e| e.visible()));
     assert_eq!(
@@ -407,7 +332,7 @@ fn ask_sheet_question_requires_explicit_choice_ignores_a_and_uses_digits_and_ent
 }
 
 #[gpui_kit::test]
-fn ask_sheet_enter_works_over_review_and_multi_question_digits_handle_multi_and_free(
+fn ask_sheet_enter_works_over_a_page_and_multi_question_digits_handle_multi_and_free(
     cx: &mut TestAppContext,
 ) {
     let app = &mut open_app_with(cx, |sb| {
@@ -417,13 +342,12 @@ fn ask_sheet_enter_works_over_review_and_multi_question_digits_handle_multi_and_
     app.simulate_resize(size(px(1400.), px(900.)));
     let repo = app.workspace(|w, _| w.repos()[0].path.clone());
 
-    // Enter submits AskSheet question even while Review is the active view.
+    // Enter answers over any page.
     app.update(|_, cx| chat::ask(repo.clone(), "question".into(), cx));
     wait_until(app, |app| {
         app.update(|_, cx| Waiting::get(cx).entries().next().is_some())
     });
-    app.click("rail.review");
-    assert!(app.find("review.page").is_some());
+    app.click("page.history");
     app.press("secondary-j");
     assert!(app.find("ask.sheet").is_some_and(|e| e.visible()));
     // Ctrl+N/P on a single-question ask must not leak to global Mod+N/Mod+P chords.
@@ -759,8 +683,7 @@ fn event_popover_anchors_to_ci_failure_and_council_finding(cx: &mut TestAppConte
     });
     settle(&app);
     app.activity(|a, cx| a.record(Level::Warn, "Disk cache rebuilt", cx));
-    app.click("rail.overview");
-    app.click("title.rightRail");
+    act(&mut app, "panel.events");
 
     wait_until(&mut app, |cx| {
         let labels: Vec<String> = (0..6usize)
@@ -990,7 +913,6 @@ fn ask_sheet_counts_and_steps_through_waiting_and_mission_attention(cx: &mut Tes
         })
     });
 
-    assert_eq!(label(app, "title.needs").as_deref(), Some("Needs you · 2"));
     app.press("secondary-j");
     assert!(app.find("ask.sheet").is_some_and(|e| e.visible()));
     assert_eq!(
@@ -1152,7 +1074,7 @@ fn overlay_traps_tab_returns_focus_and_back_chord_pops_drilled_popup(cx: &mut Te
         app.update(|_, cx| Waiting::get(cx).entries().next().is_some())
     });
 
-    app.click("rail.overview");
+    app.click("page.today");
     wait_until(app, |app| app.find("overview.ready.0").is_some());
     let trigger_focus = app.update(|w, cx| w.focused(cx));
 
@@ -1252,20 +1174,12 @@ fn tab_reaches_buttons_and_f_labels_former_plain_click_targets(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn event_popover_and_mission_peek_stay_reachable_at_720x480_with_large_text(
-    cx: &mut TestAppContext,
-) {
-    let app = &mut open_app_with(cx, |sb| {
-        let ws = sb.state.get_settings().workspaces[0].id.clone();
-        let tree = worktree(sb, "api", "renewal");
-        sb.commit(&tree, "work.txt", "done\n", "session work");
-        sessions::adopt(&sb.state, &ws, "Renewal", &[tree.display().to_string()]).unwrap();
-    });
+fn event_popover_and_toasts_stay_reachable_at_720x480_with_large_text(cx: &mut TestAppContext) {
+    let app = &mut open_app(cx);
 
     compact_large_text(app);
     app.activity(|a, cx| a.record(Level::Warn, "Repository hook skipped", cx));
-    app.click("rail.overview");
-    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "panel.rightRail"));
+    act(app, "panel.events");
     wait_until(app, |cx| {
         (0..8usize).any(|i| {
             label(cx, ("right.event", i)).is_some_and(|l| l.contains("Repository hook skipped"))
@@ -1284,21 +1198,7 @@ fn event_popover_and_mission_peek_stay_reachable_at_720x480_with_large_text(
     app.press("escape");
     wait_until(app, |app| app.find("event.popover").is_none());
 
-    // Mission peek footer buttons wrap and stay reachable.
-    wait_until(app, |app| app.find("overview.ready.0").is_some());
-    app.click("overview.ready.0");
-    wait_until(app, |app| app.find("mission.peek.accept").is_some());
-    assert_reachable(app, "mission.peek.openRoom");
-    assert_reachable(app, "mission.peek.rework");
-    assert_reachable(app, "mission.peek.accept");
-    app.press("escape");
-    wait_until(app, |app| app.find("mission.peek").is_none());
-}
-
-#[gpui_kit::test]
-fn a_tall_notice_keeps_its_button_in_a_small_window_with_large_text(cx: &mut TestAppContext) {
-    let app = &mut open_app(cx);
-    compact_large_text(app);
+    // Toast stack caps height and keeps a tall toast's action button reachable.
     app.activity(|a, cx| {
         a.notify(
             kernel::activity::Notice {
@@ -1403,7 +1303,7 @@ fn screen_dispatch_order_ctrl_n_beats_mission_new_and_j_types_into_filter(cx: &m
 fn events_screen_follows_the_popup_screen_key_contract(cx: &mut TestAppContext) {
     let app = &mut open_app(cx);
     app.simulate_resize(size(px(1400.), px(900.)));
-    app.click("rail.overview");
+    app.click("page.today");
     let trigger_focus = app.update(|w, cx| w.focused(cx));
 
     app.activity(|a, cx| {
@@ -1712,17 +1612,9 @@ fn a_notice_says_how_long_it_stays_and_is_higher_with_a_button(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn ask_sheet_drops_duplicate_labels_and_mission_peek_uses_compact_repo_table(
-    cx: &mut TestAppContext,
-) {
+fn ask_sheet_drops_duplicate_labels(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| {
-        let ws = sb.state.get_settings().workspaces[0].id.clone();
-        let api = worktree(sb, "api", "compact");
-        write(
-            &api,
-            [("alpha.rs", "fn a() {}\n"), ("beta.rs", "fn b() {}\n")],
-        );
-        sessions::adopt(&sb.state, &ws, "Compact", &[api.display().to_string()]).unwrap();
+        repo(sb, "api");
         claude(sb, &detached_core::testutil::claude::fake());
     });
     app.simulate_resize(size(px(1400.), px(900.)));
@@ -1764,45 +1656,6 @@ fn ask_sheet_drops_duplicate_labels_and_mission_peek_uses_compact_repo_table(
     );
     app.press("a");
     wait_until(app, |app| app.find("ask.sheet").is_none());
-
-    app.click("rail.overview");
-    wait_until(app, |app| app.find("overview.working.0").is_some());
-    app.click("overview.working.0");
-    assert!(app.find("mission.peek").is_some_and(|e| e.visible()));
-    wait_until(app, |app| app.find(("mission.peek.repo", 0usize)).is_some());
-
-    let row = app.find(("mission.peek.repo", 0usize)).unwrap();
-    assert_eq!(row.role(), Some(gpui_kit::Role::Button));
-    assert!(
-        row.bounds().size.height <= px(32.),
-        "repo table row should be 1 line: {:?}",
-        row.bounds().size.height
-    );
-    assert!(app.find(("mission.peek.repo.files", 0usize)).is_none());
-
-    app.update(|w, cx| w.hover(("mission.peek.repo", 0usize), cx));
-    settle(app);
-    app.executor().advance_clock(Duration::from_secs(1));
-    settle(app);
-    app.update(|w, cx| {
-        w.render_frame(cx);
-        assert!(texts(w).iter().any(|t| {
-            t.visible()
-                && t.path().contains(&"tooltip-popup".into())
-                && t.text().contains("alpha.rs")
-                && t.text().contains("beta.rs")
-        }));
-    });
-
-    app.click(("mission.peek.repo", 0usize));
-    wait_until(app, |app| {
-        app.find(("mission.peek.repo.files", 0usize)).is_some()
-    });
-    let files = label(app, ("mission.peek.repo.files", 0usize)).unwrap();
-    assert!(files.contains("alpha.rs") && files.contains("beta.rs"));
-
-    app.click(("mission.peek.repo", 0usize));
-    assert!(app.find(("mission.peek.repo.files", 0usize)).is_none());
 }
 
 #[gpui_kit::test]

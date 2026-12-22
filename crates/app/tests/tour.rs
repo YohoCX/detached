@@ -317,7 +317,7 @@ fn resizing_mid_tour_snaps_highlight_and_card_to_moved_target(cx: &mut TestAppCo
     settle(app);
 
     let steps = vec![tour::Step {
-        target: "title.newMission",
+        target: "menu.new",
         title: "New mission",
         body: "Start a mission from the title bar.",
         chord: None,
@@ -325,7 +325,7 @@ fn resizing_mid_tour_snaps_highlight_and_card_to_moved_target(cx: &mut TestAppCo
     }];
     app.update(|w, cx| tour::start_steps(vec!["resize-test"], steps, None, w, cx));
     let (_, wide_highlight, _) = card_and_highlight(app);
-    let wide_target = app.find("title.newMission").expect("wide target").bounds();
+    let wide_target = app.find("menu.new").expect("wide target").bounds();
     let tol = px(1.);
     assert!(
         wide_highlight.left() <= wide_target.left() + tol
@@ -338,10 +338,7 @@ fn resizing_mid_tour_snaps_highlight_and_card_to_moved_target(cx: &mut TestAppCo
     app.simulate_resize(size(px(720.), px(480.)));
     settle(app);
     let (_, narrow_highlight, vp) = card_and_highlight(app);
-    let narrow_target = app
-        .find("title.newMission")
-        .expect("narrow target")
-        .bounds();
+    let narrow_target = app.find("menu.new").expect("narrow target").bounds();
     assert!(
         narrow_target.left() < wide_target.left() - px(100.),
         "target should move left on shrink: {wide_target:?} -> {narrow_target:?}"
@@ -358,10 +355,7 @@ fn resizing_mid_tour_snaps_highlight_and_card_to_moved_target(cx: &mut TestAppCo
     app.simulate_resize(size(px(1280.), px(800.)));
     settle(app);
     let (_, regrown_highlight, vp) = card_and_highlight(app);
-    let regrown_target = app
-        .find("title.newMission")
-        .expect("regrown target")
-        .bounds();
+    let regrown_target = app.find("menu.new").expect("regrown target").bounds();
     assert!(
         regrown_target.left() > narrow_target.left() + px(100.),
         "target should move right on grow: {narrow_target:?} -> {regrown_target:?}"

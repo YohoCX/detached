@@ -16,7 +16,7 @@ use kernel::workspace::Workspace;
 use super::popups::section_label;
 use crate::shell::data::{self, LiveTurn, RailEvent, RailEventKind, RailEvents};
 use crate::shell::{self, popups};
-use crate::{council, dock, processes, util};
+use crate::{council, processes, util};
 use ui::key_hints::HintClick;
 use ui::theme::{control, mono, rail, segment};
 use ui::{self, Icon, Signal, radius, space, text, theme};
@@ -111,19 +111,11 @@ pub(super) fn page(
             .children(rows)
     });
 
-    let all_label = if has_older && show_all_events {
-        "Recent"
+    let (all_label, all_tip) = if show_all_events {
+        ("Recent", "Hide older resolved events".into())
     } else {
-        "All"
-    };
-    let all_tip: SharedString = if has_older {
-        if show_all_events {
-            "Hide older resolved events".into()
-        } else {
-            format!("Show {} older event(s)", events_data.older.len()).into()
-        }
-    } else {
-        "Open full event log".into()
+        let tip = format!("Show {} older event(s)", events_data.older.len());
+        ("All", SharedString::from(tip))
     };
     let events_actions = div()
         .flex()
@@ -142,22 +134,22 @@ pub(super) fn page(
                     }),
             )
         })
-        .when(has_older || !events_data.recent.is_empty(), |h| {
+        .when(has_older, |h| {
             h.child(
                 ui::quiet_button("right.events.all", all_label, cx)
                     .test_support()
                     .h(segment::height())
                     .tooltip(ui::tooltip::for_text(all_tip))
-                    .on_hint_click(move |_, w, cx| {
-                        if has_older {
-                            shell::toggle_all_events(w, cx);
-                        } else {
-                            shell::enter_session(w, cx);
-                            dock::open("events", w, cx);
-                        }
-                    }),
+                    .on_hint_click(|_, w, cx| shell::toggle_all_events(w, cx)),
             )
-        });
+        })
+        .child(
+            ui::quiet_button("right.events.log", "Event log", cx)
+                .test_support()
+                .h(segment::height())
+                .tooltip(ui::tooltip::for_text("Every event of this run"))
+                .on_hint_click(|_, w, cx| crate::events::open_screen(w, cx)),
+        );
 
     let events_head = div()
         .flex()

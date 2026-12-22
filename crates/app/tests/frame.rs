@@ -18,19 +18,20 @@ fn on(cx: &mut VisualTestContext, id: &'static str) -> Option<bool> {
 }
 
 #[gpui_kit::test]
-fn history_is_a_page_and_keeps_the_shell(cx: &mut TestAppContext) {
+fn history_is_a_page_beside_the_menu(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| drop(repo(sb, "api")));
     app.simulate_resize(size(px(1400.), px(900.)));
     app.click("page.history");
     app.update(|w, cx| {
         w.render_frame(cx);
         assert!(w.within("shell.page").find("history.page").visible());
-        assert_eq!(w.find("page.history").selected(), Some(true));
-        assert!(w.find("sessions.row.main").visible());
+        assert!(w.find("page.history").selected() == Some(true));
+        assert!(w.find("rail").visible());
+        assert!(w.try_find("mission.page").is_none());
     });
     app.click("sessions.row.main");
     assert!(app.find("history.page").is_none());
-    assert_eq!(app.find("page.history").unwrap().selected(), Some(false));
+    assert_eq!(on(app, "page.history"), Some(false));
 }
 
 #[gpui_kit::test]
@@ -172,78 +173,9 @@ fn open_forge_seeds_the_fake_from_the_forge_repos(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui_kit::test]
-fn cmd_2_folds_the_sessions_list(cx: &mut TestAppContext) {
-    let cx = &mut open_app(cx);
-    let folding = |cx: &mut VisualTestContext| {
-        cx.find("sessions.fold")
-            .unwrap()
-            .label()
-            .unwrap()
-            .to_string()
-    };
-    let bounds = |cx: &mut VisualTestContext| cx.find("sessions.fold").unwrap().bounds();
-    let open = |cx: &mut VisualTestContext| cx.find("sessions").is_some();
-    let fold = bounds(cx);
-    assert_eq!(folding(cx), "Hide sessions");
-    assert_fold_tip(cx, "sessions.fold", "Hide sessions", "panel.sessions");
-    assert!(open(cx));
-    cx.press("secondary-2");
-    assert_eq!(folding(cx), "Show sessions");
-    assert!(!open(cx));
-    assert!(cx.find("shell.rail").is_some());
-    assert_fold_tip(cx, "sessions.fold", "Show sessions", "panel.sessions");
-    cx.press("secondary-2");
-    assert_eq!(folding(cx), "Hide sessions");
-    assert!(open(cx));
-    assert_eq!(bounds(cx), fold);
-}
-
 fn reveal(cx: &mut VisualTestContext, ix: usize) {
     cx.update(|w, cx| w.hover(("overview.repository", ix), cx));
     settle(cx);
-}
-
-fn assert_fold_tip(cx: &mut VisualTestContext, id: &'static str, title: &str, action: &str) {
-    cx.update(|w, cx| w.hover(id, cx));
-    settle(cx);
-    cx.executor().advance_clock(Duration::from_secs(1));
-    settle(cx);
-    cx.update(|w, cx| {
-        w.render_frame(cx);
-        let chord = keymap::chord_for(action, cx);
-        assert!(!chord.is_empty());
-        assert!(
-            texts(w).iter().any(|t| {
-                t.visible()
-                    && t.path().contains(&"tooltip-popup".into())
-                    && t.text().starts_with(title)
-                    && t.text().contains(&chord)
-            }),
-            "missing tooltip for {title} with {chord}"
-        );
-    });
-}
-
-#[gpui_kit::test]
-fn the_explorer_fold_tooltip_shows_the_configured_chord(cx: &mut TestAppContext) {
-    let cx = &mut open_app_with(cx, |sb| {
-        let keymap = r#"{"panel.project":"Cmd+Shift+1","panel.changes":"Cmd+Shift+0"}"#;
-        std::fs::write(sb.state.config_dir.join("keymap.json"), keymap).unwrap();
-    });
-    cx.click("sessions.row.main");
-    assert_fold_tip(cx, "explorer.fold", "Hide files", "panel.project");
-    cx.click("explorer.fold");
-    assert_fold_tip(cx, "explorer.fold", "Show files", "panel.project");
-    cx.click("explorer.fold");
-    cx.click("tree.changes");
-    cx.click("explorer.fold");
-    assert_eq!(
-        cx.find("explorer.fold")
-            .and_then(|e| e.label().map(String::from))
-            .as_deref(),
-        Some("Show changes")
-    );
 }
 
 /// The panic hook's reports, in the config dir the app boots from.
@@ -280,9 +212,6 @@ fn a_crash_report_newer_than_the_last_noticed_raises_a_notice_once(cx: &mut Test
 #[gpui_kit::test]
 fn an_error_lands_in_events_and_its_message_goes_after_10_s(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
-    let label = |cx: &mut VisualTestContext, id: &'static str| {
-        cx.find(id).and_then(|e| e.label().map(String::from))
-    };
     assert!(
         cx.find("status.bar").is_none(),
         "empty status bar collapses"
@@ -290,18 +219,15 @@ fn an_error_lands_in_events_and_its_message_goes_after_10_s(cx: &mut TestAppCont
     let initial_page = cx.find("overview.page").unwrap().bounds();
     cx.activity(|s, cx| s.say("Boom", true, cx));
     assert!(cx.find("status.events").is_none());
-    assert!(
-        label(cx, "title.rightRail").is_some_and(|l| l.contains("1 unread")),
-        "unread indicator moves onto title.rightRail"
-    );
-    let center = cx.find("shell.center").unwrap().bounds();
+    assert_eq!(unread(cx), 1);
+    let menu = cx.find("rail").unwrap().bounds();
     let status = cx.find("status.bar").unwrap().bounds();
     assert_eq!(
         cx.find("overview.page").unwrap().bounds(),
         initial_page,
         "the status does not shift layout"
     );
-    assert!(status.bottom() <= center.top(), "in the title bar");
+    assert!(menu.contains(&status.center()), "at the foot of the menu");
     cx.executor().advance_clock(Duration::from_secs(11));
     settle(cx);
     assert!(cx.find("status.message").is_none(), "gone after 10 s");
@@ -313,10 +239,7 @@ fn an_error_lands_in_events_and_its_message_goes_after_10_s(cx: &mut TestAppCont
         .find(("events.row", 0usize))
         .and_then(|e| e.label().map(String::from));
     assert_eq!(row.as_deref(), Some("Boom"), "kept in Events");
-    assert!(
-        label(cx, "title.rightRail").is_some_and(|l| !l.contains("unread")),
-        "read"
-    );
+    assert_eq!(unread(cx), 0, "read");
     cx.click("events.clear");
     assert!(cx.find("status.bar").is_none());
 }
@@ -423,7 +346,7 @@ fn checkout_hover_actions_are_reachable_by_keyboard_without_hover(cx: &mut TestA
         })
     });
 
-    app.click("rail.session.main");
+    app.click("sessions.row.main");
     app.update(|w, cx| w.hover("overview.repositories", cx));
     assert!(!app.find(("overview.log", ix)).unwrap().visible());
     let mut visited = Vec::new();
@@ -700,12 +623,13 @@ fn painted(cx: &mut VisualTestContext, text: &str) -> Option<TextSnapshot> {
     })
 }
 
+fn unread(cx: &mut VisualTestContext) -> usize {
+    cx.activity(|a, _| a.unread)
+}
+
 #[gpui_kit::test]
-fn title_bar_left_rail_footer_and_status_bar_stay_bounded_at_narrow_130_percent(
-    cx: &mut TestAppContext,
-) {
-    use gpui_kit::point;
-    use kernel::activity::{Level, Op};
+fn the_menu_s_top_foot_and_status_stay_inside_it_at_130_percent(cx: &mut TestAppContext) {
+    use kernel::activity::Op;
 
     let long_ws = "Very Long Workspace Name That Would Overflow A Narrow Title Bar";
     let long_repo = "very-long-repository-name-for-status-bar-overflow-testing";
@@ -715,28 +639,19 @@ fn title_bar_left_rail_footer_and_status_bar_stay_bounded_at_narrow_130_percent(
         sb.state.save_workspace(long_ws.into(), Some(ws)).unwrap();
         repo(sb, long_repo);
     });
-    app.simulate_resize(size(px(900.), px(700.)));
-    if app.find("sessions").is_none() {
-        app.click("sessions.fold");
-        wait_until(app, |cx| cx.find("sessions").is_some());
-    }
-    let grip = app.find("grip.session.list").unwrap().bounds().center();
-    app.update(|w, cx| w.drag(grip, grip - point(px(120.), px(0.)), cx));
-    settle(app);
+    app.simulate_resize(size(px(1200.), px(700.)));
 
-    let ws_b = app.find("workspaces").unwrap().bounds();
-    assert!(ws_b.size.width <= px(180. * 1.3 + 2.));
-    let needs_b = app.find("title.needs").unwrap().bounds();
-    let mission_b = app.find("title.newMission").unwrap().bounds();
-    assert!((needs_b.center().y - mission_b.center().y).abs() < px(2.));
-    assert!(mission_b.right() <= px(900.));
-
-    let rail_b = app.find("sessions").unwrap().bounds();
-    let archive_b = app.find("sessions.archive").unwrap().bounds();
-    let settings_b = app.find("rail.settings").unwrap().bounds();
-    assert!((archive_b.center().y - settings_b.center().y).abs() < px(2.));
-    assert!(archive_b.right() <= settings_b.left() + px(1.));
-    assert!(settings_b.right() <= rail_b.right() + px(1.));
+    let menu = app.find("rail").unwrap().bounds();
+    let top = app.find("workspaces").unwrap().bounds();
+    let new = app.find("menu.new").unwrap().bounds();
+    assert!(top.right() <= app.find("menu.search").unwrap().bounds().left());
+    assert!((top.center().y - new.center().y).abs() < px(2.));
+    assert!(new.right() <= menu.right());
+    let machine = app.find("menu.machine").unwrap().bounds();
+    let settings = app.find("rail.settings").unwrap().bounds();
+    assert!((machine.center().y - settings.center().y).abs() < px(2.));
+    assert!(machine.right() <= settings.left());
+    assert!(settings.right() <= menu.right());
 
     let repo_path = app.workspace(|w, _| w.repos()[0].path.clone());
     app.activity(|a, cx| {
@@ -756,7 +671,6 @@ fn title_bar_left_rail_footer_and_status_bar_stay_bounded_at_narrow_130_percent(
             line: String::new(),
             recent: vec![],
         });
-        a.record(Level::Warn, "first warning", cx);
         cx.notify();
     });
     settle(app);
@@ -765,21 +679,9 @@ fn title_bar_left_rail_footer_and_status_bar_stay_bounded_at_narrow_130_percent(
     assert!(app.find(("op.cancel", 102usize)).is_none());
 
     let bar_b = app.find("status.bar").unwrap().bounds();
-    assert!(bar_b.left() >= app.find("workspaces").unwrap().bounds().right());
-    assert!(bar_b.right() <= app.find("title.needs").unwrap().bounds().left());
+    assert!(bar_b.left() >= menu.left() && bar_b.right() <= menu.right());
+    assert!(bar_b.bottom() <= settings.top());
     assert!(app.find(("op.cancel", 101usize)).unwrap().visible());
-    let rr1 = app.find("title.rightRail").unwrap();
-    assert!(rr1.label().is_some_and(|l| l.contains("1 unread")));
-    app.activity(|a, cx| {
-        for i in 0..11 {
-            a.record(Level::Warn, format!("warning {i}"), cx);
-        }
-    });
-    settle(app);
-    let rr12 = app.find("title.rightRail").unwrap();
-    assert!(rr12.label().is_some_and(|l| l.contains("12 unread")));
-    assert_eq!(rr12.bounds().size.width, rr1.bounds().size.width);
-    assert!(app.find("title.newMission").unwrap().bounds().right() <= px(900.));
 }
 
 #[gpui_kit::test]
@@ -837,8 +739,8 @@ fn first_frame_renders_while_env_detection_is_still_running(cx: &mut TestAppCont
     let mut cx = VisualTestContext::from_window(window, cx);
     cx.update(|w, cx| {
         w.render_frame(cx);
-        assert!(w.find("shell.center").visible());
-        assert!(w.find("title.newMission").visible());
+        assert!(w.find("shell.page").visible());
+        assert!(w.find("menu.new").visible());
         assert!(kernel::core(cx).env_pending());
         assert!(
             Workspace::get(cx)

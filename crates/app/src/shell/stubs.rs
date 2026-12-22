@@ -68,7 +68,7 @@ pub(super) fn register(cx: &mut App) {
                 title: title.into(),
                 icon,
                 place,
-                badge: None,
+                badge: (id == pages::EVENTS).then_some(unread as _),
                 view,
                 whole: false,
             },

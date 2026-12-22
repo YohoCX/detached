@@ -46,7 +46,18 @@ impl Shell {
         let shown = pages::menu(cx).into_iter().map(place);
         let rest = unfolded.then(|| more.iter().cloned().map(place));
         let word = if unfolded { "Less" } else { "More" };
-        let fold = action_row("menu.more", word, Icon::More, move |_, cx| {
+        let hidden_news = !unfolded && more.iter().any(|page| page.badge.is_some_and(|badge| badge(cx).is_some()));
+        let fold = list_row("menu.more", word)
+            .leading(Icon::More)
+            .on(On::Ground);
+        let fold = match hidden_news {
+            true => fold.trailing(kit::controls::dot(
+                kit::Tone::Bad,
+                "There is news behind it",
+            )),
+            false => fold,
+        };
+        let fold = pressed(word, fold, move |_, cx| {
             kernel::ui_state::set(MORE, !unfolded, cx);
             cx.refresh_windows();
         });
@@ -95,7 +106,10 @@ impl Shell {
             .filter(|p| kernel::session::limits::supported(p, &scope, cx))
             .filter_map(|provider| {
                 let windows = limits.current(provider.id);
-                let near = windows.iter().any(|limit| limit.used >= LIMIT_SHOWN);
+                let near = windows.iter().any(|limit| {
+                    limit.used >= LIMIT_SHOWN
+                        && limit.resets.is_none_or(|at| at as i64 / 1000 > util::now())
+                });
                 let row = near.then(|| util::quota_summary(provider, windows, cx))??;
                 Some(
                     row.role(Role::Button)

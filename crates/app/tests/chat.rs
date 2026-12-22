@@ -1223,7 +1223,7 @@ fn a_session_chat_reads_its_checkout_s_playbook(cx: &mut TestAppContext) {
             .write(&sb.state, Kind::Playbooks, "work.md", &files)
             .unwrap();
     });
-    cx.click(SharedString::from(format!("rail.session.{session}")));
+    cx.click(SharedString::from(format!("sessions.row.{session}")));
     new_chat(cx);
     let q = format!(r#"query {{ playbook(name: "work", repo: {repo:?}) }}"#);
     say(cx, &q);
@@ -1245,7 +1245,6 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
             .unwrap()
             .id;
     });
-    cx.click("sessions.fold");
     let row = SharedString::from(format!("sessions.row.{session}"));
     cx.click(row.clone());
     new_chat(cx);
@@ -1878,7 +1877,6 @@ fn antigravity_chat_shows_limits_plan_file_open_and_terminal_resume(cx: &mut Tes
             .unwrap();
     });
     cx.simulate_resize(size(px(1400.), px(900.)));
-    cx.click("sessions.fold");
     say(cx, "plan; read README.md; say ok");
     wait_for_item(cx, "ok");
     idle(cx);

@@ -629,7 +629,7 @@ fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut
     say(cx, "argv");
     wait_for_item(cx, &format!(r#""--add-dir",{path}"#));
     cx.simulate_resize(size(px(1400.), px(900.)));
-    cx.click("rail.overview");
+    cx.click("page.today");
     assert!(
         cx.find(SharedString::from(format!("sessions.row.{session}")))
             .is_some()

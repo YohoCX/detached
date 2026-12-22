@@ -99,7 +99,6 @@ fn reopening_local_changes_offline_keeps_the_host_list_until_reconnect(cx: &mut 
     let workspace = home.workspace(|w, _| w.local_id().workspace.clone());
     let mut client = open_app(cx);
     open_changes(&mut client);
-    client.click("sessions.fold");
     assert_eq!(
         label(&mut client, "changes.empty").as_deref(),
         Some("No repository")

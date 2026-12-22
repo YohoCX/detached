@@ -324,7 +324,6 @@ fn clicking_unmounted_saved_chat_tab_on_gone_folder_closes_it_and_opens_archive(
     });
 
     app.click("sessions.row.main");
-    app.click("sessions.fold");
     let row = gpui_kit::SharedString::from(format!("sessions.chat.{}.{gone}.0", sessions::MAIN));
     wait_until(app, |app| {
         app.find(row.clone()).is_some()

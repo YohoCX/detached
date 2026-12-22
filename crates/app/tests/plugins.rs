@@ -160,7 +160,6 @@ fn a_folder_table_confirms_before_dropping_and_reloads_rows(cx: &mut TestAppCont
                 .is_some_and(|e| e.disabled() == Some(true))
     });
     assert_eq!(actual_rows(), json!([{"name": first, "owner": "operator"}]));
-    app.click("sessions.fold");
     app.click("rail.plugins.manage");
     wait_until(app, |app| {
         app.find("plugins.disable.local-postgres").is_some()
@@ -357,7 +356,7 @@ fn host_plugins_install_read_act_and_open_a_tui_on_the_host(cx: &mut TestAppCont
     });
     assert!(fs::read_to_string(local_db).unwrap().contains("first"));
 
-    app.click("rail.overview");
+    app.click("page.today");
     app.click("rail.plugin.local-postgres.console");
     wait_until(app, |cx| terminal_has(cx, "Database console ready"));
     wait_until(app, |cx| {
@@ -475,7 +474,6 @@ tui = ["definitely-missing-tui-bin"]
 
     // Focus a `web`-picked view while `current` remains `api`, then launch the plugin tab.
     open_tab(app, "bottom.Log");
-    app.click("sessions.fold");
     wait_until(app, |cx| cx.find("log.repo").is_some());
     app.click("log.repo");
     let web_item = (0usize..4)
@@ -1259,7 +1257,7 @@ poll_secs = 10
     });
 
     // While hidden on Overview, polling pauses and tab actions do not treat the tab as shown.
-    app.click("rail.overview");
+    app.click("page.today");
     wait_until(app, |cx| cx.find("plugin.rows").is_none());
     fs::write(
         &dbs,

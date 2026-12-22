@@ -10,7 +10,6 @@ fn the_sidebar_opens_another_chat_and_ending_one_stops_its_session(cx: &mut Test
     wait_for_item(cx, "said hello");
     idle(cx);
     let first = id(cx, 0);
-    cx.click("sessions.fold");
     cx.update(|w, cx| w.hover("sessions.row.main", cx));
     cx.click("sessions.newChat.main");
     settle(cx);
@@ -73,7 +72,6 @@ fn the_chats_plus_offers_the_current_repo_then_each_folder_above_it(cx: &mut Tes
 #[gpui_kit::test]
 fn an_active_chat_archives_or_deletes_its_conversation_and_ends(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
-    cx.click("sessions.fold");
     let index = cx.sb.state.data_dir.join("sessions.json");
     let read = |f: &Path| std::fs::read_to_string(f).unwrap_or_default();
     say(cx, "hello");
@@ -564,7 +562,6 @@ fn earlier_chats_archive_and_return_to_search_without_a_saved_tab(cx: &mut TestA
             files.push(past(sb, &sb.solo(), id, title, age));
         }
     });
-    app.click("sessions.fold");
     let earlier = "sessions.earlier.main";
     wait_until(app, |cx| {
         label(cx, earlier).as_deref() == Some("Chat history (3)")

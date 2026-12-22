@@ -248,8 +248,7 @@ fn agent_resources_show_in_the_room_and_working_now(cx: &mut TestAppContext) {
             .is_some_and(|s| s.contains("CPU ") && s.contains("Memory "))
     });
 
-    app.click("rail.overview");
-    app.click("title.rightRail");
+    act(app, "panel.events");
     wait_until(app, |cx| {
         cx.find(("right.turn", 0usize))
             .and_then(|e| e.description().map(String::from))
@@ -474,7 +473,7 @@ fn session_room_shows_slim_rail_turns_snapshots_restore_group_and_commits(cx: &m
         cx.update(|_, cx| proc::get(cx, &api_path, "serve").is_some_and(|p| !p.read(cx).running()))
     });
 
-    app.click("rail.overview");
+    app.click("page.today");
     let card = ["overview.ready.0", "overview.working.0"]
         .into_iter()
         .find(|id| app.find(*id).is_some())
@@ -665,7 +664,6 @@ fn the_room_keeps_a_task_list_and_the_row_shows_its_progress(cx: &mut TestAppCon
             .is_some_and(|description| description.lines().any(|line| line == summary))
     };
     app.click(row.clone());
-    app.click("sessions.fold");
     assert!(app.find("tasks.progress").is_none());
     assert!(app.find("tasks.add").is_none());
     app.update(|w, cx| w.hover("tasks.header", cx));
@@ -682,7 +680,7 @@ fn the_room_keeps_a_task_list_and_the_row_shows_its_progress(cx: &mut TestAppCon
     wait_until(app, |app| {
         label(app, "tasks.progress").as_deref() == Some("1/1")
     });
-    app.click("rail.overview");
+    app.click("page.today");
     wait_until(app, |app| has_progress(app, "Tasks: 1 of 1 complete"));
     assert!(app.find(progress.clone()).is_none());
     let summary = SharedString::from(format!("sessions.row.{id}.summary"));
@@ -861,9 +859,7 @@ fn the_workers_panel_and_paused_plan_open_their_own_conversations(cx: &mut TestA
                 .any(|c| matches!(c.kind, CardKind::Planned(AssignmentKind::Loop { .. })))
         );
     });
-    if app.find("sessions").is_none() {
-        app.click("sessions.fold");
-    }
+    if app.find("sessions").is_none() {}
     app.click(SharedString::from(format!("sessions.expand.{session}")));
     assert!(
         app.find(SharedString::from(format!(
@@ -910,7 +906,7 @@ fn the_workers_panel_and_paused_plan_open_their_own_conversations(cx: &mut TestA
         assert!(paused.outcome.is_none());
         assert!(paused.status.contains("budget"), "{}", paused.status);
     });
-    app.click("rail.overview");
+    app.click("page.today");
     assert!(app.find("overview.needs").is_some());
     app.press("secondary-j");
     assert!(app.find("ask.sheet").is_some());
@@ -1456,7 +1452,7 @@ fn failed_chat_row_truncates_long_title_and_keeps_actions_inside_narrow_room(
         assert_eq!(c.state(cx), chat::State::Failed);
         c.scope().ui_key("needs.failed", &[c.id()])
     });
-    app.click(SharedString::from(format!("rail.session.{session_id}")));
+    app.click(SharedString::from(format!("sessions.row.{session_id}")));
     wait_until(app, |cx| {
         cx.find(SharedString::from(format!("{failed_id}.restart")))
             .is_some()

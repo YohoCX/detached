@@ -72,20 +72,14 @@ fn tip_line(
     tip
 }
 
-fn most_used<'a>(windows: impl Iterator<Item = QuotaWindow<'a>>) -> Option<QuotaWindow<'a>> {
-    windows.reduce(|best, next| {
-        if next.used.clamp(0., 100.) > best.used.clamp(0., 100.) {
-            next
-        } else {
-            best
-        }
-    })
-}
-
-fn pick_window<'a>(windows: &[QuotaWindow<'a>]) -> Option<QuotaWindow<'a>> {
-    most_used(windows.iter().copied().filter(|l| l.name.ends_with("5h")))
-        .or_else(|| most_used(windows.iter().copied().filter(|l| l.name == "Week")))
-        .or_else(|| most_used(windows.iter().copied()))
+/// The window that ends first by use; one whose reset has passed only when there is no other.
+fn pick_window<'a>(windows: &[QuotaWindow<'a>], now: i64) -> Option<QuotaWindow<'a>> {
+    let live = |w: &QuotaWindow| w.resets.is_none_or(|at| at as i64 / 1000 > now);
+    let most_used = |live_only: bool| {
+        let shown = windows.iter().copied().filter(|w| !live_only || live(w));
+        shown.max_by(|a, b| a.used.total_cmp(&b.used))
+    };
+    most_used(true).or_else(|| most_used(false))
 }
 
 pub fn quota_summary(
@@ -94,9 +88,9 @@ pub fn quota_summary(
     windows: &[QuotaWindow<'_>],
     cx: &App,
 ) -> Option<ObservedElement<Stateful<Div>>> {
-    let limit = pick_window(windows)?;
-    let t = theme(cx);
     let now = now();
+    let limit = pick_window(windows, now)?;
+    let t = theme(cx);
     let (used, low, expired, _, old) = window_meta(limit, now);
     let left = 100. - used;
     let lines: Vec<SharedString> = windows
@@ -348,33 +342,18 @@ mod tests {
     }
 
     #[test]
-    fn pick_window_prefers_most_used_5h_then_week_then_most_used() {
-        let win = |name, used| QuotaWindow {
+    fn the_window_that_ends_first_is_shown_and_a_passed_one_only_alone() {
+        let win = |name, used, resets| QuotaWindow {
             name,
             used,
-            resets: None,
+            resets,
             read_at: 1_000_000,
         };
-        assert!(pick_window(&[]).is_none());
-
-        let claude = [win("5h", 41.), win("Week", 83.), win("Fable", 34.)];
-        assert_eq!(pick_window(&claude).unwrap().name, "5h");
-
-        let agy = [
-            win("Week", 0.),
-            win("5h", 0.),
-            win("Claude and GPT models", 40.84),
-            win("Claude and GPT models 5h", 81.69),
-        ];
-        assert_eq!(pick_window(&agy).unwrap().name, "Claude and GPT models 5h");
-
-        let week_only = [win("Fable", 95.), win("Week", 40.)];
-        assert_eq!(pick_window(&week_only).unwrap().name, "Week");
-
-        let other = [win("Alpha", 47.), win("Beta", 47.), win("Gamma", 12.)];
-        assert_eq!(pick_window(&other).unwrap().name, "Alpha");
-        let over = [win("Alpha", 47.), win("Beta", 120.)];
-        assert_eq!(pick_window(&over).unwrap().name, "Beta");
+        assert!(pick_window(&[], 0).is_none());
+        let (day, week) = (win("5h", 41., None), win("Week", 83., Some(50_000)));
+        assert_eq!(pick_window(&[day, week], 10).unwrap().name, "Week");
+        assert_eq!(pick_window(&[day, week], 60).unwrap().name, "5h");
+        assert_eq!(pick_window(&[week], 60).unwrap().name, "Week");
 
         assert_eq!(
             tip_line("Claude · Week", 90., false, Some("Resets in 1h"), None),

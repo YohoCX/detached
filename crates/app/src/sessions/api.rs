@@ -54,13 +54,13 @@ pub(crate) fn open_finish(id: &str, window: &mut Window, cx: &mut App) {
     super::finish::open(Some(id.into()), window, cx);
 }
 
-/// Opens a session on the tabs it had; a mission without any opens on its chat.
+/// Opens a mission on its chat and the tools it had.
 pub(crate) fn resume(id: &str, window: &mut Window, cx: &mut App) {
     select(id, window, cx);
     open_bare(id, window, cx);
 }
 
-/// Opens the chat of the mission `id` if it is the current one and shows nothing but its room.
+/// Opens the chat of the mission `id` if it is the current one and has none open.
 pub(super) fn open_bare(id: &str, window: &mut Window, cx: &mut App) {
     if id == MAIN {
         return;
@@ -72,11 +72,9 @@ pub(super) fn open_bare(id: &str, window: &mut Window, cx: &mut App) {
         if *w.scope().id() != scope || w.session_id() != id {
             return;
         }
-        let area = dock::area(window, cx);
-        let bare = dock::docs(area.read(cx))
-            .iter()
-            .all(|(_, tab)| tab.read(cx).doc == Doc::SessionOverview);
-        if bare {
+        // The area restores the tabs the mission had, its chat among them.
+        dock::area(window, cx);
+        if dock::chat(cx).is_none() {
             open_chat(&id, cx);
         }
     });

@@ -534,7 +534,7 @@ fn single_repo_chat_and_removed_session_repo_mark_sibling_attachments_outside(
     );
 
     // Named session chat before turn 1: dropping `web` stops stale `checkouts` from matching it.
-    app.click(SharedString::from(format!("rail.session.{session_id}")));
+    app.click(SharedString::from(format!("sessions.row.{session_id}")));
     app.update(|w, cx| detached_app::actions::dispatch(w, cx, "agent.chat"));
     wait_until(app, |cx| cx.find("chat.composer").is_some());
     let web_wt = app.workspace(|w, _| {
