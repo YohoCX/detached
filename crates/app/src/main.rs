@@ -327,7 +327,6 @@ mod mac {
                 menus(cx);
             }
         };
-        kernel::nav::observe(cx, refresh.clone()).detach();
         actions::observe_plugins(cx, refresh.clone()).detach();
         cx.observe(&kernel::workspace::Workspace::global(cx), move |_, cx| {
             refresh(cx)
@@ -344,20 +343,15 @@ mod mac {
         .detach();
     }
 
-    #[derive(PartialEq, Eq)]
-    struct MenuState {
-        nav: [bool; 2],
-        plugins: Vec<(&'static str, &'static str, bool)>,
-    }
+    type MenuState = Vec<(&'static str, &'static str, bool)>;
 
+    /// The actions of plugins, which come, go and turn off while the app runs.
     fn menu_state(cx: &App) -> MenuState {
-        let nav = [false, true].map(|forward| detached_app::nav::can_travel(forward, cx));
-        let plugins = actions::all(cx)
+        actions::all(cx)
             .into_iter()
             .filter(|(a, _)| a.group == Group::Plugins)
             .map(|(a, available)| (a.id, a.title, available))
-            .collect();
-        MenuState { nav, plugins }
+            .collect()
     }
 
     fn with_window(cx: &mut App, f: impl FnOnce(&mut gpui_kit::Window)) {
@@ -373,10 +367,8 @@ mod mac {
                 .iter()
                 .filter(|(a, _)| a.group == g && a.id != "app.quit");
             Menu::new(name).items(items.map(|(a, available)| {
-                MenuItem::action(a.title, Run(a.id)).disabled(
-                    (matches!(a.id, "nav.back" | "nav.forward") || a.group == Group::Plugins)
-                        && !available,
-                )
+                MenuItem::action(a.title, Run(a.id))
+                    .disabled(a.group == Group::Plugins && !available)
             }))
         };
         let mut list = vec![

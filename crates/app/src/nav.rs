@@ -2,30 +2,15 @@ use gpui_kit::{App, Window};
 use kernel::{doc::Location, nav, workspace::Workspace};
 
 use crate::actions::{self, Group::Navigate, Registration};
+use crate::pages;
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
+    let back = |w: &mut Window, cx: &mut App| travel(false, w, cx);
+    let forward = |w: &mut Window, cx: &mut App| travel(true, w, cx);
     vec![
-        actions::register_when(
-            cx,
-            "nav.back",
-            "Back",
-            Navigate,
-            |cx| can_travel(false, cx),
-            |w, cx| travel(false, w, cx),
-        ),
-        actions::register_when(
-            cx,
-            "nav.forward",
-            "Forward",
-            Navigate,
-            |cx| can_travel(true, cx),
-            |w, cx| travel(true, w, cx),
-        ),
+        actions::register(cx, "nav.back", "Back", Navigate, back),
+        actions::register(cx, "nav.forward", "Forward", Navigate, forward),
     ]
-}
-
-pub fn can_travel(forward: bool, cx: &App) -> bool {
-    nav::has_step(cx, forward, |loc| visible(loc, cx))
 }
 
 fn visible(loc: &Location, cx: &App) -> bool {
@@ -33,16 +18,17 @@ fn visible(loc: &Location, cx: &App) -> bool {
     loc.doc.is_some() || work.session_repos().iter().any(|r| r.path == loc.repo)
 }
 
+/// Among the places of the mission first, then among the pages.
 fn travel(forward: bool, w: &mut Window, cx: &mut App) {
-    while let Some(loc) = nav::step(cx, forward) {
-        if visible(&loc, cx) {
-            return crate::dock::open_history(loc.into(), w, cx);
+    if pages::is_open(pages::MISSION, w, cx) {
+        while let Some(loc) = nav::step(cx, forward) {
+            if visible(&loc, cx) {
+                return crate::dock::open_history(loc.into(), w, cx);
+            }
         }
     }
-    let direction = if forward { "forward" } else { "back" };
-    kernel::activity::say(
-        format!("No available position to go {direction} to in this session"),
-        false,
-        cx,
-    );
+    if !pages::step(forward, w, cx) {
+        let direction = if forward { "forward" } else { "back" };
+        kernel::activity::say(format!("Nothing to go {direction} to"), false, cx);
+    }
 }

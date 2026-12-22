@@ -469,7 +469,7 @@ fn the_status_path_goes_outside_session_view(cx: &mut TestAppContext) {
     show(cx, doc.clone(), false);
     wait_until(cx, |cx| cx.find("status.path").is_some());
 
-    cx.click("rail.overview");
+    cx.click("page.today");
     assert!(cx.find("overview.page").is_some());
     assert!(cx.find("status.path").is_none());
 
@@ -613,7 +613,7 @@ fn viewer_diff_explorer_and_changes_stay_single_line_at_narrow_130_percent(
     if cx.find("sessions.row.main").is_some() {
         cx.click("sessions.row.main");
     } else {
-        cx.click("rail.session.main");
+        cx.click("sessions.row.main");
     }
     if cx.find("tree.header").is_none() {
         cx.click("explorer.fold");

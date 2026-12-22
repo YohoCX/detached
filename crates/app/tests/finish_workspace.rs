@@ -218,7 +218,7 @@ fn workspace_finish_keeps_the_other_workspace_running_and_preserves_its_own_repo
     });
     assert_eq!(fs::read_to_string(&edited).unwrap(), DIRTY_TEXT);
 
-    app.click("rail.overview");
+    app.click("page.today");
     app.click("overview.finish");
     wait_until(&mut app, |app| app.find("work.finish.wait").is_some());
     assert_eq!(
@@ -362,7 +362,7 @@ fn workspace_finish_keeps_the_other_workspace_running_and_preserves_its_own_repo
     drop(window);
     let mut next = cx.new_app();
     let mut app = boot_app(&mut next, &sb);
-    app.click("rail.overview");
+    app.click("page.today");
     app.click("overview.history");
     let link = format!("work.history.archive.{}", busy.id);
     wait_until(&mut app, |app| app.find(link.clone()).is_some());
@@ -550,7 +550,7 @@ fn finish_sheet_scrolls_long_history_and_pins_actions_in_short_viewport(cx: &mut
         }
     });
     app.simulate_resize(size(px(900.), px(460.)));
-    app.click("rail.overview");
+    app.click("page.today");
     app.click("overview.finish");
     wait_until(&mut app, |app| app.find("work.finish.start").is_some());
 
@@ -618,7 +618,6 @@ fn session_with_deleted_worktree_shows_plain_state_and_archive_session_archives_
         "sessions.row.{}",
         set.id
     )));
-    app.click("sessions.fold");
     std::fs::remove_dir_all(&wt).unwrap();
     app.update(|_, cx| kernel::invalidate::rescan(cx));
     wait_until(&mut app, |app| {

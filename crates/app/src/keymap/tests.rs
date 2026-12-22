@@ -174,10 +174,10 @@ fn binds_every_default_to_an_action_across_platforms() {
         first("tab.moveLeft", Platform::Linux).as_deref(),
         Some("Ctrl+Shift+PgUp")
     );
-    assert_eq!(first("tab.moveUp", Platform::Linux), None);
+    assert_eq!(first("session.rename", Platform::Linux), None);
     assert_eq!(
-        first("pane.splitRight", Platform::Linux).as_deref(),
-        Some("Ctrl+Shift+Space Right")
+        first("panel.machines", Platform::Linux).as_deref(),
+        Some("Ctrl+Shift+Space Y")
     );
     assert_eq!(
         first("panel.rightRail", Platform::Mac).as_deref(),
@@ -622,7 +622,7 @@ fn terminal_rules_and_shift_display_match_platform_policy() {
 
     let seq_pass = bound_for(
         Keymap {
-            overrides: [("panel.review".into(), "Ctrl+Shift+Y R".into())].into(),
+            overrides: [("panel.events".into(), "Ctrl+Shift+Y R".into())].into(),
             ..Keymap::default()
         },
         false,
@@ -631,11 +631,11 @@ fn terminal_rules_and_shift_display_match_platform_policy() {
         terminal_key_for(&stroke("ctrl-shift-y"), &seq_pass, false),
         TerminalKey::Pass
     );
-    assert!(reaches_terminal("panel.review", &seq_pass, false));
+    assert!(reaches_terminal("panel.events", &seq_pass, false));
 
     let seq_plain = bound_for(
         Keymap {
-            overrides: [("panel.review".into(), "Ctrl+Y R".into())].into(),
+            overrides: [("panel.events".into(), "Ctrl+Y R".into())].into(),
             ..Keymap::default()
         },
         false,
@@ -644,13 +644,13 @@ fn terminal_rules_and_shift_display_match_platform_policy() {
         terminal_key_for(&stroke("ctrl-y"), &seq_plain, false),
         TerminalKey::Shell
     );
-    assert!(!reaches_terminal("panel.review", &seq_plain, false));
+    assert!(!reaches_terminal("panel.events", &seq_plain, false));
 
     let seq_app = bound_for(
         Keymap {
-            overrides: [("panel.review".into(), "Ctrl+Y R".into())].into(),
+            overrides: [("panel.events".into(), "Ctrl+Y R".into())].into(),
             terminal: TerminalKeys {
-                app: vec!["panel.review".into()],
+                app: vec!["panel.events".into()],
                 ..TerminalKeys::default()
             },
         },
@@ -660,7 +660,7 @@ fn terminal_rules_and_shift_display_match_platform_policy() {
         terminal_key_for(&stroke("ctrl-y"), &seq_app, false),
         TerminalKey::Pass
     );
-    assert!(reaches_terminal("panel.review", &seq_app, false));
+    assert!(reaches_terminal("panel.events", &seq_app, false));
 
     // Recording formats Cmd on macOS and Super on Linux.
     let rec = Keys {
@@ -858,7 +858,7 @@ fn uses_overrides(cx: &mut TestAppContext) {
 fn bare_override_is_navigation_only_and_leader_works_in_editor(cx: &mut TestAppContext) {
     let o = [("file.goto".to_string(), "K".to_string())];
     let (root, cx) = root(cx, &o.into());
-    let (ran, _regs) = cx.update(|_, cx| record(cx, &["file.goto", "panel.overview"]));
+    let (ran, _regs) = cx.update(|_, cx| record(cx, &["file.goto", "waiting.show"]));
     cx.simulate_keystrokes("k");
     cx.run_until_parked();
     assert_eq!(*ran.borrow(), ["file.goto"]);
@@ -870,7 +870,7 @@ fn bare_override_is_navigation_only_and_leader_works_in_editor(cx: &mut TestAppC
     cx.run_until_parked();
     cx.simulate_keystrokes(&format!("k {CMD}-shift-space o"));
     cx.run_until_parked();
-    assert_eq!(*ran.borrow(), ["file.goto", "panel.overview"]);
+    assert_eq!(*ran.borrow(), ["file.goto", "waiting.show"]);
 }
 
 #[gpui_kit::test]

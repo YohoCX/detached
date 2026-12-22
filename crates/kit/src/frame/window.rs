@@ -358,6 +358,21 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_way_back_to_the_menu_shows_while_the_menu_is_not_beside(cx: &mut TestAppContext) {
+        let mut cx = stage(cx, |_, _| {
+            let back = div().id("back").test_support().size(px(20.));
+            frame(div()).rail(rail(), |_, _| {}).corner(back)
+        });
+        for (width, shown) in [(1200., false), (800., true)] {
+            cx.simulate_resize(size(px(width), px(700.)));
+            cx.update(|w, cx| {
+                w.render_frame(cx);
+                assert_eq!(w.try_find("back").is_some(), shown, "{width}");
+            });
+        }
+    }
+
+    #[gpui_kit::test]
     fn escape_or_a_click_beside_hides_the_menu_over_the_page(cx: &mut TestAppContext) {
         let (mut cx, hidden) = shown(cx, 800.);
         cx.update(|w, cx| w.press("escape", cx));

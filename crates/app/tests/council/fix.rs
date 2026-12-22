@@ -512,7 +512,7 @@ fn fix_diff_button_and_commit_row_open_fix_branch_changes(cx: &mut TestAppContex
             )
     });
 
-    app.click("rail.overview");
+    app.click("page.today");
     wait_until(&mut app, |cx| cx.find(("needs.diffFix", 0usize)).is_some());
     app.click(("needs.diffFix", 0usize));
     wait_until(

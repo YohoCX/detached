@@ -22,7 +22,7 @@ fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String>
 }
 
 #[gpui_kit::test]
-fn the_rail_loads_saved_limits_without_a_chat_and_hides_an_unsupported_backend(
+fn the_menu_shows_a_saved_limit_near_its_end_and_hides_an_unsupported_backend(
     cx: &mut TestAppContext,
 ) {
     let now = detached_core::os::now() as u64 * 1000;
@@ -86,7 +86,7 @@ fn the_rail_loads_saved_limits_without_a_chat_and_hides_an_unsupported_backend(
 }
 
 #[gpui_kit::test]
-fn the_rail_shows_antigravity_limits_after_agents_scan(cx: &mut TestAppContext) {
+fn the_menu_shows_antigravity_s_limit_after_the_agents_scan(cx: &mut TestAppContext) {
     use detached_core::adapters::ANTIGRAVITY;
     let fake = detached_core::testutil::bin("detached-fakes", "fake_acp");
     let app = &mut open_app_with(cx, |sb| {
@@ -132,7 +132,9 @@ fn the_rail_shows_antigravity_limits_after_agents_scan(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
-fn the_rail_shows_one_row_per_provider_in_order_with_hover_and_stale(cx: &mut TestAppContext) {
+fn the_menu_shows_a_row_a_provider_whose_limit_is_near_with_all_of_them_on_hover(
+    cx: &mut TestAppContext,
+) {
     use detached_core::adapters::ANTIGRAVITY;
     let now = detached_core::os::now() as u64 * 1000;
     let fresh = |name: &str, used, reset_h: u64| Limit {
@@ -188,35 +190,25 @@ fn the_rail_shows_one_row_per_provider_in_order_with_hover_and_stale(cx: &mut Te
     });
     app.simulate_resize(size(px(1400.), px(900.)));
     wait_until(app, |app| {
-        label(app, "rail.limit.claude").is_some()
-            && label(app, "rail.limit.antigravity").is_some()
-            && label(app, "rail.limit.codex").is_some()
+        label(app, "rail.limit.claude").is_some() && label(app, "rail.limit.antigravity").is_some()
     });
 
     assert_eq!(
         label(app, "rail.limit.claude").as_deref(),
-        Some("Claude 59% left")
+        Some("Claude 17% left")
     );
     assert_eq!(
         label(app, "rail.limit.antigravity").as_deref(),
         Some("Antigravity 18% left")
     );
-    assert_eq!(
-        label(app, "rail.limit.codex").as_deref(),
-        Some("Codex stale")
+    assert!(
+        app.find("rail.limit.codex").is_none(),
+        "its reset has passed"
     );
 
     let claude_el = app.find("rail.limit.claude").unwrap();
     let agy_el = app.find("rail.limit.antigravity").unwrap();
-    let codex_el = app.find("rail.limit.codex").unwrap();
-    assert!(
-        claude_el.bounds().top() < agy_el.bounds().top()
-            && agy_el.bounds().top() < codex_el.bounds().top(),
-        "expected Claude, Antigravity, Codex order: {:?} / {:?} / {:?}",
-        claude_el.bounds(),
-        agy_el.bounds(),
-        codex_el.bounds()
-    );
+    assert!(claude_el.bounds().top() < agy_el.bounds().top());
     assert!(
         app.find("rail.meter.fill.claude")
             .is_some_and(|e| e.visible())
@@ -225,7 +217,6 @@ fn the_rail_shows_one_row_per_provider_in_order_with_hover_and_stale(cx: &mut Te
         app.find("rail.meter.fill.antigravity")
             .is_some_and(|e| e.visible())
     );
-    assert!(app.find("rail.meter.fill.codex").is_none());
 
     let hover_tip = |app: &mut VisualTestContext, id: &'static str| -> String {
         app.update(|w, cx| w.hover("rail.settings", cx));
@@ -278,62 +269,8 @@ fn the_rail_shows_one_row_per_provider_in_order_with_hover_and_stale(cx: &mut Te
         "{agy_tip}"
     );
 
-    let codex_tip = hover_tip(app, "rail.limit.codex");
-    assert!(
-        codex_tip.contains("Codex · Week, stale · 12% left · 88% used"),
-        "{codex_tip}"
-    );
-    assert!(codex_tip.contains("Reset time passed"), "{codex_tip}");
-    assert!(codex_tip.contains("Data from 14 d"), "{codex_tip}");
-
     app.click("rail.limit.antigravity");
     assert!(app.find("usage").is_some_and(|e| e.visible()));
-}
-
-#[gpui_kit::test]
-fn the_rail_falls_back_to_week_when_provider_has_no_5h_window(cx: &mut TestAppContext) {
-    let now = detached_core::os::now() as u64 * 1000;
-    let fresh = |name: &str, used| Limit {
-        name: name.into(),
-        used,
-        resets: Some(now + 72 * 3_600_000),
-        read_at: now,
-    };
-    let app = &mut open_app_with(cx, |sb| {
-        limits::record(
-            &sb.state,
-            CLAUDE.id,
-            None,
-            &[fresh("Fable", 92.), fresh("Week", 35.)],
-        )
-        .unwrap();
-        limits::record(
-            &sb.state,
-            CODEX.id,
-            None,
-            &[fresh("Alpha", 20.), fresh("Beta", 60.)],
-        )
-        .unwrap();
-        let config = Config {
-            claude: true,
-            codex: true,
-            codex_acp: false,
-            ..Config::default()
-        };
-        sb.state.set_block(BLOCK, config).unwrap();
-    });
-    app.simulate_resize(size(px(1400.), px(900.)));
-    wait_until(app, |app| {
-        label(app, "rail.limit.claude").is_some() && label(app, "rail.limit.codex").is_some()
-    });
-    assert_eq!(
-        label(app, "rail.limit.claude").as_deref(),
-        Some("Claude 65% left")
-    );
-    assert_eq!(
-        label(app, "rail.limit.codex").as_deref(),
-        Some("Codex 40% left")
-    );
 }
 
 fn worktree(sb: &Sandbox, name: &str, branch: &str) -> PathBuf {
@@ -365,8 +302,7 @@ fn overview_and_working_now_follow_the_active_workspace(cx: &mut TestAppContext)
             cx,
         )
     });
-    app.click("rail.overview");
-    app.click("title.rightRail");
+    act(app, "panel.events");
     wait_until(app, |app| app.find(("right.turn", 0usize)).is_some());
     let working = app.update(|_, cx| chat::find(&repo, 0, cx).unwrap());
     app.workspace(|w, cx| w.switch(other.clone(), cx));
@@ -426,7 +362,7 @@ fn a_done_row_opens_its_chat_when_main_has_the_same_tab_number(cx: &mut TestAppC
                 && matches!(w.shown(), Some(Doc::Chat { repo: shown, n: 0 }) if shown == &repo)
         })
     });
-    app.click("rail.overview");
+    app.click("page.today");
     assert!(app.find("overview.completed").is_none());
 }
 
@@ -453,7 +389,6 @@ fn a_failed_chat_can_restart_from_its_missions_attention_card(cx: &mut TestAppCo
             .unwrap_or_default()
     };
     enter_room(app, &session);
-    app.click("sessions.fold");
     wait_until(app, |app| {
         status(app)
             .lines()
@@ -488,7 +423,7 @@ fn a_failed_chat_can_restart_from_its_missions_attention_card(cx: &mut TestAppCo
         "{failed}"
     );
     assert!(failed.lines().any(|line| line == repository), "{failed}");
-    app.click("rail.overview");
+    app.click("page.today");
     app.click(SharedString::from(format!("{row}.restart")));
     wait_until(app, |app| {
         app.update(|_, cx| {
@@ -504,65 +439,31 @@ fn a_failed_chat_can_restart_from_its_missions_attention_card(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn overview_renders_the_three_zone_frame_title_bar_and_left_and_right_rails(
-    cx: &mut TestAppContext,
-) {
-    let mut ready_id = String::new();
-    let mut working_id = String::new();
+fn today_shows_what_is_ready_and_what_works(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| {
         let ws = sb.state.get_settings().workspaces[0].id.clone();
         let clean = worktree(sb, "api", "renewal");
         let dirty = worktree(sb, "web", "checkout");
         sb.commit(&clean, "work.txt", "done\n", "session work");
         write(&dirty, [("draft.txt", "pending\n")]);
-        ready_id = sessions::adopt(&sb.state, &ws, "Renewal", &[clean.display().to_string()])
-            .unwrap()
-            .id;
-        working_id = sessions::adopt(&sb.state, &ws, "Checkout", &[dirty.display().to_string()])
-            .unwrap()
-            .id;
+        for (name, tree) in [("Renewal", clean), ("Checkout", dirty)] {
+            sessions::adopt(&sb.state, &ws, name, &[tree.display().to_string()]).unwrap();
+        }
     });
     app.simulate_resize(size(px(1400.), px(900.)));
     wait_until(app, |app| app.find("overview.ready.0").is_some());
 
-    assert!(
-        app.find("shell.right").is_none(),
-        "right rail is hidden on first start"
-    );
-    app.click("title.rightRail");
-
     for id in [
-        "workspaces",
-        "title.needs",
-        "title.newMission",
-        "sync.fetch",
-        "sync.pull",
-        "sessions",
-        "rail.overview",
-        "rail.review",
-        "sessions.row.main",
-        "rail.quota",
-        "sessions.archive",
-        "rail.settings",
         "overview.page",
         "overview.summary",
         "overview.ready",
         "overview.ready.0",
         "overview.working.0",
         "overview.dispatch",
-        "shell.right",
-        "right.events",
     ] {
         assert!(app.find(id).is_some_and(|e| e.visible()), "missing {id}");
     }
-    assert!(app.find("rail.plugins").is_none());
-    assert!(app.find("rail.plugins.manage").is_none());
-    assert!(app.find("right.working").is_none());
-    assert!(app.find("right.processes").is_none());
-    assert!(app.find("shell.rail").is_none());
-    assert!(app.find("session.explorer").is_none());
-    assert_eq!(app.find("rail.overview").unwrap().selected(), Some(true));
-    assert_eq!(label(app, "rail.review.count").as_deref(), Some("1"));
+    assert_eq!(app.find("page.today").unwrap().selected(), Some(true));
     assert_eq!(
         label(app, "overview.ready").as_deref(),
         Some("Ready for review · 1")
@@ -577,53 +478,6 @@ fn overview_renders_the_three_zone_frame_title_bar_and_left_and_right_rails(
         label(app, "overview.working.0").as_deref(),
         Some("Checkout")
     );
-    for id in [
-        SharedString::from("sessions.row.main"),
-        SharedString::from(format!("sessions.row.{ready_id}")),
-        SharedString::from(format!("sessions.row.{working_id}")),
-    ] {
-        let row = app.find(id.clone()).unwrap();
-        assert!(
-            row.bounds().size.height <= rail::row() + px(2.),
-            "{id} should stay one line when idle: {:?}",
-            row.bounds()
-        );
-    }
-    assert!(
-        app.find(SharedString::from(format!(
-            "sessions.row.{ready_id}.subLeft"
-        )))
-        .is_none()
-    );
-    let ready_tip = app
-        .find(SharedString::from(format!("sessions.row.{ready_id}")))
-        .unwrap()
-        .description()
-        .unwrap()
-        .to_owned();
-    assert!(
-        ready_tip.contains("renewal · 1 repo · Ready for review"),
-        "{ready_tip}"
-    );
-    let working_tip = app
-        .find(SharedString::from(format!("sessions.row.{working_id}")))
-        .unwrap()
-        .description()
-        .unwrap()
-        .to_owned();
-    assert!(
-        working_tip.contains("checkout · 1 repo · ●1"),
-        "{working_tip}"
-    );
-
-    let left = app.find("sessions").unwrap().bounds();
-    let center = app.find("shell.center").unwrap().bounds();
-    let right = app.find("shell.right").unwrap().bounds();
-    assert!(left.right() < center.left());
-    assert!(center.right() < right.left());
-    assert_eq!(left.size.width, px(rail::LEFT));
-    assert_eq!(right.size.width, px(rail::RIGHT));
-
     app.click("overview.dispatch");
     assert_eq!(
         label(app, "palette").as_deref(),
@@ -643,7 +497,6 @@ fn an_empty_mission_opens_its_first_chat_and_restores_the_active_chat(cx: &mut T
     let row = SharedString::from(format!("sessions.row.{id}"));
     app.click(row.clone());
     wait_until(app, |app| app.find("chat.composer").is_some());
-    app.click("sessions.fold");
     let first = app.workspace(|w, _| w.shown().cloned().unwrap());
     app.click("chat.composer");
     app.input("Keep the first chat as a draft");
@@ -676,7 +529,7 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
         claude(sb, &detached_core::testutil::claude::fake());
     });
     app.simulate_resize(size(px(1400.), px(900.)));
-    app.click("title.newMission");
+    app.click("menu.new");
     wait_until(app, |app| app.find("chat.composer").is_some());
     let (id, doc) = app.workspace(|w, _| {
         assert!(w.session_tab_only());
@@ -684,34 +537,15 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
         assert!(matches!(w.shown(), Some(Doc::Chat { n: 0, .. })));
         (w.session_id().to_owned(), w.shown().cloned())
     });
-    assert_eq!(label(app, "doc.chat").as_deref(), Some("New mission"));
-    assert_eq!(
-        label(app, "title.session").as_deref(),
-        Some("New mission No repos attached")
-    );
-    assert!(app.find("doc.session-overview").is_none());
+    assert_eq!(label(app, "title.session").as_deref(), Some("New mission"));
+    assert!(app.find("mission.chat").is_some());
+    assert!(app.find("mission.panel.sheet").is_none());
     assert!(app.find("sessions.provision").is_none());
-    assert!(app.find("shell.rail").is_some_and(|e| e.visible()));
-    assert!(app.find("sessions").is_none());
-    assert!(app.find("session.explorer").is_none());
-    app.click("sessions.fold");
-    assert!(app.find("sessions").is_some_and(|e| e.visible()));
     let row = SharedString::from(format!("sessions.row.{id}"));
-    assert!(app.find("rail.chats").is_none());
     assert_eq!(app.find(row.clone()).unwrap().selected(), Some(true));
     assert_eq!(label(app, row.clone()).as_deref(), Some("New mission"));
-    let Some(Doc::Chat { repo, n }) = &doc else {
-        unreachable!()
-    };
-    let child = SharedString::from(format!("sessions.chat.{id}.{repo}.{n}"));
-    assert!(app.find(child).is_none(), "its only chat has no row");
-    app.click("title.chatOnly");
-    assert!(app.find("chat.only").is_some());
-    app.click("title.chatTab");
-    assert!(app.find("chat.only").is_none());
-    assert!(app.find("doc.session-overview").is_none());
 
-    app.click("rail.overview");
+    app.click("page.today");
     assert!(app.find(row.clone()).is_some());
     assert!(app.find("overview.ready").is_none());
     assert!(app.find("overview.working").is_some());
@@ -750,8 +584,8 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
     wait_until(app, |app| app.find("chat.composer").is_some());
     assert!(app.workspace(|w, _| w.session_id() == id && w.shown() == doc.as_ref()));
 
-    app.click("rail.overview");
-    app.click("title.newMission");
+    app.click("page.today");
+    app.click("menu.new");
     wait_until(app, |app| {
         app.workspace(|w, _| w.session_tab_only() && w.session_id() != id)
             && app.find("chat.composer").is_some()
@@ -763,29 +597,22 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_new_session_page_has_one_rail_selection_and_its_own_breadcrumb(cx: &mut TestAppContext) {
+fn the_menu_picks_the_mission_being_made_and_then_the_one_made(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| {
         repo(sb, "api");
         claude(sb, &detached_core::testutil::claude::fake());
     });
     app.simulate_resize(size(px(1400.), px(900.)));
-    app.click("title.newMission");
+    app.click("menu.new");
     wait_until(app, |app| app.find("chat.send").is_some());
     app.input("pong");
     app.press("enter");
-    wait_until(app, |app| label(app, "doc.chat").as_deref() == Some("pong"));
-    assert_eq!(
-        label(app, "title.session").as_deref(),
-        Some("pong No repos attached")
-    );
+    wait_until(app, |app| {
+        label(app, "title.session").as_deref() == Some("pong")
+    });
 
-    app.click("sessions.new");
-    assert_eq!(label(app, "title.session").as_deref(), Some("New session"));
-    if app.find("sessions").is_none() {
-        app.click("sessions.fold");
-    }
+    new_session_form(app);
     let selected = |app: &mut VisualTestContext, id| app.find(id).unwrap().selected();
-    assert!(app.find("rail.chats").is_none());
     assert_eq!(selected(app, "sessions.row.main"), Some(false));
     assert_eq!(selected(app, "sessions.provisional"), Some(true));
 
@@ -811,95 +638,8 @@ fn the_new_session_page_has_one_rail_selection_and_its_own_breadcrumb(cx: &mut T
     let row = SharedString::from(format!("sessions.row.{id}"));
     assert_eq!(app.find(row).unwrap().selected(), Some(true));
     assert!(app.find("sessions.provisional").is_none());
-    assert!(app.find("rail.chats").is_none());
     assert_eq!(selected(app, "sessions.row.main"), Some(false));
     assert_eq!(label(app, "title.session").as_deref(), Some("Provisioned"));
-}
-
-#[gpui_kit::test]
-fn the_rail_form_is_the_owners_choice_and_collapses_at_narrow_width(cx: &mut TestAppContext) {
-    let mut id = String::new();
-    let app = &mut open_app_with(cx, |sb| {
-        let ws = sb.state.get_settings().workspaces[0].id.clone();
-        let clean = worktree(sb, "api", "renewal");
-        sb.commit(&clean, "work.txt", "done\n", "session work");
-        id = sessions::adopt(&sb.state, &ws, "Renewal", &[clean.display().to_string()])
-            .unwrap()
-            .id;
-    });
-    app.simulate_resize(size(px(1400.), px(900.)));
-    assert!(app.find("sessions").is_some());
-    assert!(app.find("shell.right").is_none());
-
-    wait_until(app, |app| app.find("overview.ready.0").is_some());
-    app.click("overview.ready.0");
-    assert!(app.find("mission.peek").is_some_and(|e| e.visible()));
-    app.press("enter");
-    assert!(app.find("overview.page").is_none());
-    assert!(app.find("session.overview").is_some_and(|e| e.visible()));
-    assert!(app.find("sessions").is_none());
-    assert_eq!(
-        app.find("shell.rail").unwrap().bounds().size.width,
-        rail::WIDTH
-    );
-    assert!(app.find("shell.right").is_none());
-    assert_eq!(
-        label(app, "title.session").as_deref(),
-        Some("Renewal 1 repo")
-    );
-    app.update(|w, cx| w.hover("title.session", cx));
-    settle(app);
-    app.executor()
-        .advance_clock(std::time::Duration::from_secs(1));
-    settle(app);
-    assert!(
-        app.update(|w, cx| {
-            w.render_frame(cx);
-            gpui_kit::base::test_support::texts(w)
-                .into_iter()
-                .any(|t| t.visible() && t.text().contains("base "))
-        }),
-        "base SHA moves into title.session hover tooltip"
-    );
-
-    let slim = app.find(SharedString::from(format!("rail.session.{id}")));
-    assert_eq!(slim.and_then(|e| e.selected()), Some(true));
-    app.click("rail.session.main");
-    assert!(app.workspace(|w, _| w.session_id() == sessions::MAIN));
-    assert_eq!(
-        app.find("rail.session.main").unwrap().selected(),
-        Some(true)
-    );
-
-    app.press("secondary-2");
-    assert!(app.find("sessions").is_some());
-    assert!(app.find("rail.plugins").is_none());
-    assert!(app.find("rail.plugins.manage").is_none());
-    assert!(app.find("shell.rail").is_none());
-
-    app.click("rail.overview");
-    assert!(app.find("overview.page").is_some_and(|e| e.visible()));
-    assert!(app.find("sessions").is_some());
-    assert!(app.find("shell.rail").is_none());
-    app.press("secondary-2");
-    assert!(app.find("sessions").is_none());
-    assert!(app.find("shell.rail").is_some());
-    app.press("secondary-2");
-    assert!(app.find("sessions").is_some());
-    assert!(app.find("shell.right").is_none());
-    assert!(app.find("session.explorer").is_none());
-
-    app.simulate_resize(size(px(1000.), px(900.)));
-    assert!(app.find("sessions").is_none());
-    assert!(app.find("shell.rail").is_some());
-    assert!(app.find("shell.right").is_none());
-
-    app.update(|w, cx| actions::dispatch(w, cx, "panel.rightRail"));
-    settle(app);
-    assert!(app.find("shell.right").is_some());
-    app.update(|w, cx| actions::dispatch(w, cx, "panel.rightRail"));
-    settle(app);
-    assert!(app.find("shell.right").is_none());
 }
 
 #[gpui_kit::test]
@@ -912,7 +652,6 @@ fn needs_you_shows_live_asks_with_inline_actions_and_cmd_j(cx: &mut TestAppConte
     let repo_path = app.workspace(|w, _| w.repos()[0].path.clone());
 
     app.update(|_, cx| chat::ask(repo_path.clone(), "wait ask-gate; ask".into(), cx));
-    wait_until(app, |cx| cx.find("doc.chat").is_some());
     std::fs::write(app.sb.path("claude/ask-gate"), "").unwrap();
     wait_until(app, |cx| {
         cx.update(|_, cx| {
@@ -922,13 +661,7 @@ fn needs_you_shows_live_asks_with_inline_actions_and_cmd_j(cx: &mut TestAppConte
     });
 
     assert!(app.find("overview.page").is_none());
-    assert_eq!(label(app, "title.needs").as_deref(), Some("Needs you · 1"));
-    app.click("rail.overview");
-    app.click("title.rightRail");
-    assert_eq!(
-        label(app, ("needs.preview", 0usize)).as_deref(),
-        Some("Write notes.txt")
-    );
+    act(app, "panel.events");
     assert!(
         app.find(("right.turn", 0usize))
             .and_then(|e| e.description().map(String::from))
@@ -950,11 +683,6 @@ fn needs_you_shows_live_asks_with_inline_actions_and_cmd_j(cx: &mut TestAppConte
         app.find(("right.turn.open", 0usize)).unwrap().description(),
         Some("Waiting for you")
     );
-    assert!(
-        label(app, "overview.summary")
-            .unwrap()
-            .ends_with("1 turn running")
-    );
 
     // Cmd+J opens the centered Ask sheet over any screen and toggles closed on a second Cmd+J.
     app.press("secondary-j");
@@ -968,7 +696,7 @@ fn needs_you_shows_live_asks_with_inline_actions_and_cmd_j(cx: &mut TestAppConte
     app.press("secondary-j");
     assert!(app.find("ask.sheet").is_none());
 
-    app.click("rail.overview");
+    app.click("page.today");
     assert!(app.find("overview.page").is_some_and(|e| e.visible()));
     assert_eq!(
         label(app, ("needs.allow", 0usize)).as_deref(),
@@ -982,7 +710,6 @@ fn needs_you_shows_live_asks_with_inline_actions_and_cmd_j(cx: &mut TestAppConte
 
     app.click(("needs.deny", 0usize));
     wait_until(app, |cx| cx.find("overview.needs").is_none());
-    assert_eq!(label(app, "title.needs").as_deref(), Some("Needs you"));
 }
 
 #[gpui_kit::test]
@@ -999,7 +726,7 @@ fn overview_question_card_disables_send_until_an_option_is_picked(cx: &mut TestA
         app.update(|_, cx| kernel::waiting::Waiting::get(cx).entries().next().is_some())
     });
 
-    app.click("rail.overview");
+    app.click("page.today");
     assert_eq!(
         app.find(("needs.opt", 0usize)).unwrap().selected(),
         Some(false)
@@ -1038,7 +765,7 @@ fn overview_question_card_disables_send_until_an_option_is_picked(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn right_rail_lists_live_turns_with_stop_events_and_processes(cx: &mut TestAppContext) {
+fn events_list_live_turns_with_stop_events_and_processes(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| {
         let r = repo(sb, "api");
         claude(sb, &detached_core::testutil::claude::fake());
@@ -1076,8 +803,7 @@ fn right_rail_lists_live_turns_with_stop_events_and_processes(cx: &mut TestAppCo
         })
     });
 
-    app.click("rail.overview");
-    app.click("title.rightRail");
+    act(app, "panel.events");
     wait_until(app, |cx| cx.find(("right.turn", 0usize)).is_some());
     assert!(app.find("right.working").is_some_and(|e| e.visible()));
     assert!(app.find(("right.stop", 0usize)).is_some());
@@ -1111,30 +837,19 @@ fn right_rail_lists_live_turns_with_stop_events_and_processes(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn the_full_rail_opens_the_file_tree(cx: &mut TestAppContext) {
-    let app = &mut open_app_with(cx, |_| {});
-    app.simulate_resize(size(px(1400.), px(900.)));
-    assert!(app.find("sessions").is_some());
-    assert!(app.find("session.explorer").is_none());
-    app.click("rail.files");
-    assert!(app.find("session.explorer").is_some_and(|e| e.visible()));
-}
-
-#[gpui_kit::test]
 fn the_conductor_names_its_mission_once(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| {
         repo(sb, "api");
         claude(sb, &detached_core::testutil::claude::fake());
     });
     app.simulate_resize(size(px(1400.), px(900.)));
-    app.click("title.newMission");
+    app.click("menu.new");
     wait_until(app, |app| app.find("chat.composer").is_some());
     app.click("chat.composer");
     app.input(r#"act {"action": "name", "args": {"name": "Faster search"}}"#);
     app.press("enter");
     wait_until(app, |app| {
-        label(app, "doc.chat").as_deref() == Some("Faster search")
-            && label(app, "title.session").is_some_and(|l| l.starts_with("Faster search"))
+        label(app, "title.session").as_deref() == Some("Faster search")
     });
     let (ws, id) = app.workspace(|w, _| (w.id().unwrap().to_owned(), w.session_id().to_owned()));
     let again = sessions::name_mission(&app.sb.state, &ws, &id, "Other").unwrap_err();
@@ -1144,84 +859,8 @@ fn the_conductor_names_its_mission_once(cx: &mut TestAppContext) {
     );
 }
 
-fn trigger_right_rail(cx: &mut VisualTestContext) {
-    if cfg!(target_os = "windows") {
-        cx.update(|w, cx| actions::dispatch(w, cx, "panel.rightRail"));
-        settle(cx);
-    } else {
-        cx.press("secondary-alt-b");
-    }
-}
-
 #[gpui_kit::test]
-fn title_bar_right_rail_button_and_hotkey_toggle_rail_with_live_turn_count(
-    cx: &mut TestAppContext,
-) {
-    let app = &mut open_app_with(cx, |sb| {
-        repo(sb, "api");
-        claude(sb, &detached_core::testutil::claude::fake());
-    });
-    app.simulate_resize(size(px(1400.), px(900.)));
-    assert!(app.find("title.rightRail").is_some_and(|e| e.visible()));
-    assert!(app.find("shell.right").is_none());
-
-    app.click("title.rightRail");
-    assert!(app.find("shell.right").is_some());
-    trigger_right_rail(app);
-    assert!(app.find("shell.right").is_none());
-    trigger_right_rail(app);
-    assert!(app.find("shell.right").is_some());
-    app.click("title.rightRail");
-    assert!(app.find("shell.right").is_none());
-
-    let repo_path = app.workspace(|w, _| w.repos()[0].path.clone());
-    app.update(|_, cx| chat::ask(repo_path.clone(), "wait turn-gate; hi".into(), cx));
-    wait_until(app, |cx| {
-        label(cx, "title.rightRail").is_some_and(|l| l.contains("1 live"))
-    });
-    std::fs::write(app.sb.path("claude/turn-gate"), "").unwrap();
-    wait_until(app, |cx| {
-        label(cx, "title.rightRail").is_some_and(|l| !l.contains("live"))
-    });
-}
-
-#[gpui_kit::test]
-fn right_rail_hidden_and_hotkey_ignored_in_review_chat_only_and_new_session(
-    cx: &mut TestAppContext,
-) {
-    let app = &mut open_app_with(cx, |sb| {
-        repo(sb, "api");
-        claude(sb, &detached_core::testutil::claude::fake());
-    });
-    app.simulate_resize(size(px(1400.), px(900.)));
-    app.click("sessions.row.main");
-    assert!(app.find("shell.right").is_none());
-
-    app.click("rail.review");
-    assert!(app.find("title.rightRail").is_none());
-    trigger_right_rail(app);
-    assert!(app.find("shell.right").is_none());
-    app.click("sessions.row.main");
-    assert!(app.find("shell.right").is_none());
-
-    app.click("title.chatOnly");
-    wait_until(app, |cx| cx.find("chat.only").is_some());
-    assert!(app.find("title.rightRail").is_none());
-    trigger_right_rail(app);
-    assert!(app.find("shell.right").is_none());
-    app.click("title.sessionRoom");
-    assert!(app.find("shell.right").is_none());
-
-    app.click("sessions.new");
-    wait_until(app, |cx| cx.find("title.rightRail").is_none());
-    trigger_right_rail(app);
-    assert!(app.find("shell.right").is_none());
-    app.click("rail.session.main");
-    assert!(app.find("shell.right").is_none());
-}
-
-#[gpui_kit::test]
-fn slim_rail_scrolls_many_sessions_with_pinned_footer_and_repos_entry(cx: &mut TestAppContext) {
+fn the_menu_scrolls_many_missions_between_its_pages_and_its_foot(cx: &mut TestAppContext) {
     let mut last_id = String::new();
     let app = &mut open_app_with(cx, |sb| {
         let ws = sb.state.get_settings().workspaces[0].id.clone();
@@ -1246,42 +885,29 @@ fn slim_rail_scrolls_many_sessions_with_pinned_footer_and_repos_entry(cx: &mut T
         }
     });
     app.simulate_resize(size(px(1400.), px(700.)));
-    assert!(app.find("rail.repos").is_some_and(|e| e.visible()));
-    app.click("rail.repos");
-    wait_until(app, |cx| cx.find("repositories.page").is_some());
-
-    assert!(app.find("shell.rail").is_some());
-    assert!(app.find("rail.sessions").is_some());
-    let rail = app.find("shell.rail").unwrap().bounds();
+    let menu = app.find("rail").unwrap().bounds();
     for id in [
-        "rail.repos",
-        "sessions.new",
-        "sessions.archive",
+        "workspaces",
+        "page.history",
+        "menu.machine",
         "rail.settings",
     ] {
-        let btn = app.find(id).unwrap_or_else(|| panic!("missing {id}"));
-        assert!(btn.visible(), "{id} must stay visible");
+        let at = app.find(id).unwrap_or_else(|| panic!("missing {id}"));
         assert!(
-            btn.bounds().bottom() <= rail.bottom() + px(1.),
-            "{id} overflowed bottom of slim rail: {:?} > {:?}",
-            btn.bounds().bottom(),
-            rail.bottom()
+            at.visible() && at.bounds().bottom() <= menu.bottom(),
+            "{id}"
         );
     }
 
-    let last = SharedString::from(format!("rail.session.{last_id}"));
-    let viewport = app.find("rail.sessions").unwrap().bounds();
+    let last = SharedString::from(format!("sessions.row.{last_id}"));
+    let viewport = app.find("middle").unwrap().bounds();
     let before = app.find(last.clone()).unwrap().bounds();
     assert!(
         before.bottom() > viewport.bottom(),
         "16th session should start below the scroll viewport"
     );
     app.update(|w, cx| {
-        w.scroll(
-            "rail.sessions",
-            ScrollDelta::Pixels(point(px(0.), px(-2000.))),
-            cx,
-        );
+        w.scroll("middle", ScrollDelta::Pixels(point(px(0.), px(-2000.))), cx);
     });
     let after = app.find(last.clone()).unwrap().bounds();
     assert!(
@@ -1316,22 +942,13 @@ fn overview_header_waiting_and_completed_cards_stay_bounded_at_narrow_130_percen
     assert!((history.center().y - dispatch.center().y).abs() < px(2.));
     assert!(dispatch.right() <= page.right() + px(1.));
 
-    let needs_zero = app.find("title.needs").unwrap().bounds();
     let repo_path = app.workspace(|w, _| w.repos()[0].path.clone());
     let long_cmd = "cargo test --workspace --all-targets -- very-long-unbroken-command-argument-that-must-truncate-without-pushing-deny-and-allow-buttons-off-the-card-edge-at-130-percent";
     let long_done = "Completed refactoring every module across the workspace with a very long final status summary line that must truncate inside the completed card instead of overflowing the Dismiss button";
     let prompt = format!(r#"wait ask-gate; ask Bash {{"command":"{long_cmd}"}}; say {long_done}"#);
     app.update(|_, cx| chat::ask(repo_path.clone(), prompt, cx));
-    wait_until(app, |cx| cx.find("doc.chat").is_some());
     std::fs::write(app.sb.path("claude/ask-gate"), "").unwrap();
-    wait_until(app, |cx| {
-        label(cx, "title.needs").as_deref() == Some("Needs you · 1")
-    });
-    let needs_one = app.find("title.needs").unwrap().bounds();
-    assert!(needs_zero.size.width < needs_one.size.width);
-    assert!(app.find("title.newMission").unwrap().bounds().right() <= px(900.));
-
-    app.click("rail.overview");
+    app.click("page.today");
     wait_until(app, |cx| cx.find(("needs.deny", 0usize)).is_some());
     let page = app.find("overview.page").unwrap().bounds();
     let preview = app.find(("needs.preview", 0usize)).unwrap().bounds();
@@ -1421,14 +1038,6 @@ fn docs_and_history_open_on_leader_move_and_act(cx: &mut TestAppContext) {
             && cx.find("markdown").is_some()
     });
 
-    // Leader D + Shift+Enter opens Docs dock tab.
-    app.press("secondary-shift-space");
-    app.press("d");
-    wait_until(app, |cx| cx.find("docs.screen").is_some());
-    app.press("shift-enter");
-    assert!(app.find("docs.screen").is_none());
-    wait_until(app, |cx| cx.find("docs.app").is_some());
-
     // Leader A opens History with the keyboard in its search; Enter reads what is found first.
     app.press("secondary-shift-space");
     app.press("a");
@@ -1442,57 +1051,6 @@ fn docs_and_history_open_on_leader_move_and_act(cx: &mut TestAppContext) {
         cx.workspace(|w, _| w.session_name() == "Beta archive")
     });
     assert!(app.find("history.page").is_none());
-}
-
-#[gpui_kit::test]
-fn idle_session_rows_are_one_line_and_active_ones_expand_to_two(cx: &mut TestAppContext) {
-    let mut idle_id = String::new();
-    let mut busy_id = String::new();
-    let mut busy_path = String::new();
-    let app = &mut open_app_with(cx, |sb| {
-        let ws = sb.state.get_settings().workspaces[0].id.clone();
-        let clean = worktree(sb, "api", "idle-branch");
-        let active = worktree(sb, "web", "active-branch");
-        busy_path = active.display().to_string();
-        idle_id = sessions::adopt(&sb.state, &ws, "Idle", &[clean.display().to_string()])
-            .unwrap()
-            .id;
-        busy_id = sessions::adopt(&sb.state, &ws, "Active", &[busy_path.clone()])
-            .unwrap()
-            .id;
-        claude(sb, &detached_core::testutil::claude::fake());
-    });
-    app.simulate_resize(size(px(1400.), px(900.)));
-    let idle_row = SharedString::from(format!("sessions.row.{idle_id}"));
-    let idle_sub = SharedString::from(format!("sessions.row.{idle_id}.subLeft"));
-    let busy_row = SharedString::from(format!("sessions.row.{busy_id}"));
-    let busy_sub = SharedString::from(format!("sessions.row.{busy_id}.subLeft"));
-
-    wait_until(app, |app| {
-        app.find(idle_row.clone())
-            .and_then(|e| e.description().map(str::to_owned))
-            .is_some_and(|d| d.contains("idle-branch · 1 repo · clean"))
-    });
-    assert!(app.find(idle_sub).is_none());
-    let idle_bounds = app.find(idle_row).unwrap().bounds();
-    assert!(
-        idle_bounds.size.height <= rail::row() + px(2.),
-        "idle session must be one line: {idle_bounds:?}"
-    );
-
-    app.click(busy_row.clone());
-    app.click("sessions.fold");
-    app.update(|_, cx| chat::ask(busy_path.clone(), "wait busy-gate; say done".into(), cx));
-    wait_until(app, |app| app.find(busy_sub.clone()).is_some());
-    let busy_bounds = app.find(busy_row.clone()).unwrap().bounds();
-    assert!(
-        busy_bounds.size.height > rail::row() + px(4.),
-        "active session expands to two lines: {busy_bounds:?}"
-    );
-
-    std::fs::write(app.sb.path("claude/busy-gate"), "").unwrap();
-    wait_until(app, |app| app.find(busy_sub.clone()).is_none());
-    assert!(app.find(busy_row).unwrap().bounds().size.height <= rail::row() + px(2.));
 }
 
 #[gpui_kit::test]

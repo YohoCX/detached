@@ -189,7 +189,7 @@ fn the_composer_stays_with_its_content_in_empty_and_active_chats(cx: &mut TestAp
     );
     check_widths(cx);
 
-    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "pane.splitRight"));
+    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "pane.splitDown"));
     cx.simulate_resize(size(px(740.), px(900.)));
     wait_until(cx, |cx| {
         cx.find("chat")
@@ -1008,7 +1008,7 @@ fn a_mission_s_agent_menu_opens_its_workers(cx: &mut TestAppContext) {
     assert!(cx.find("chat.defaults").is_some());
     assert!(cx.find("chat.workers").is_none());
     cx.press("escape");
-    cx.click(SharedString::from(format!("rail.session.{session}")));
+    cx.click(SharedString::from(format!("sessions.row.{session}")));
     new_chat(cx);
     cx.click("chat.agent");
     assert!(cx.find("chat.workers").is_some());

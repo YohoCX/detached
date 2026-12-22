@@ -17,6 +17,7 @@ use detached_core::state::AppState;
 use detached_core::types::{AccountInput, Provider};
 use detached_forge_fake::{Forge, Job, Kind, Mr, MrState, Pipeline, Project, Seed, Status};
 use futures::channel::mpsc::UnboundedSender;
+use gpui_kit::base::dock::{DockPlacement, PaneRef};
 use gpui_kit::platform::{current_headless_renderer, current_platform};
 use gpui_kit::test::{ElementSnapshot, TestQueryExt, TestWindowExt};
 use gpui_kit::{
@@ -25,6 +26,7 @@ use gpui_kit::{
 };
 use kernel::activity::Activity;
 use kernel::calls::Pipe;
+use kernel::doc::Doc;
 use kernel::repo::Repo;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
@@ -710,9 +712,28 @@ pub fn repo_menu(cx: &mut VisualTestContext, path: &str) {
     settle(cx);
 }
 
-pub fn new_session_form(cx: &mut VisualTestContext) {
-    cx.update(|w, cx| actions::dispatch(w, cx, "session.new"));
+/// How many tab strips the panel has.
+pub fn pane_count(app: &mut VisualTestContext) -> usize {
+    app.update(|_, cx| {
+        let area = detached_app::dock::current_area(cx).unwrap();
+        let mut count = 0;
+        area.read(cx)
+            .layout(DockPlacement::Center)
+            .unwrap()
+            .root()
+            .walk(&mut |node| count += usize::from(matches!(node.kind(), PaneRef::Tabs { .. })));
+        count
+    })
+}
+
+/// Runs the action `id`, as its key or the palette would.
+pub fn act(cx: &mut VisualTestContext, id: &str) {
+    cx.update(|w, cx| actions::dispatch(w, cx, id));
     settle(cx);
+}
+
+pub fn new_session_form(cx: &mut VisualTestContext) {
+    act(cx, "session.new");
 }
 
 fn app_name(cx: &mut VisualTestContext, id: &str) -> &'static str {
@@ -1100,24 +1121,11 @@ impl Drive for VisualTestContext {
     }
 }
 
-/// Shows a mission's room; its row alone would open the mission's chat.
+/// Shows a mission with its room in the panel.
 pub fn enter_room(cx: &mut VisualTestContext, session: &str) {
-    let list = format!("sessions.row.{session}");
-    let slim = format!("rail.session.{session}");
-    let main = match cx.find("sessions.row.main") {
-        Some(_) => "sessions.row.main",
-        None => "rail.session.main",
-    };
-    cx.click(main);
-    cx.update(|_, cx| {
-        Workspace::global(cx).update(cx, |w, cx| w.switch_session(session, cx));
-    });
-    settle(cx);
-    let row = if cx.find(list.clone()).is_some() {
-        list
-    } else {
-        slim
-    };
-    cx.click(row);
+    cx.click(gpui_kit::SharedString::from(format!(
+        "sessions.row.{session}"
+    )));
+    cx.workspace(|w, cx| w.show(Doc::SessionOverview, cx));
     settle(cx);
 }

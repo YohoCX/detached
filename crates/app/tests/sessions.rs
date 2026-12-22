@@ -45,7 +45,7 @@ pub fn checkout(sb: &Sandbox, name: &str) -> PathBuf {
 
 pub fn in_list(cx: &mut VisualTestContext, id: &str) -> bool {
     cx.find(SharedString::from(format!("sessions.row.{id}")))
-        .or_else(|| cx.find(SharedString::from(format!("rail.session.{id}"))))
+        .or_else(|| cx.find(SharedString::from(format!("sessions.row.{id}"))))
         .is_some_and(|e| e.selected() == Some(true))
 }
 
@@ -179,7 +179,7 @@ fn overview_ignores_same_file_clean_edits_and_shows_exact_conflict_line_and_merg
         Some("shared.txt:2")
     );
 
-    app.click(SharedString::from(format!("rail.session.{same}")));
+    app.click(SharedString::from(format!("sessions.row.{same}")));
     wait_until(app, |app| {
         app.update(|_, cx| {
             let res = kernel::workset::overlaps(cx, &same);
@@ -462,7 +462,6 @@ fn the_list_switches_the_tree_go_to_file_and_find_to_the_session_members(cx: &mu
     assert_eq!(named.label(), Some("Renewal"));
     assert!(main.bounds().top() < named.bounds().top());
     cx.click("sessions.row.main");
-    cx.click("sessions.fold");
     assert!(in_list(cx, sessions::MAIN));
     wait_until(cx, |cx| root(cx, 1).as_deref() == Some("web"));
     assert_eq!(root(cx, 0).as_deref(), Some("api"));
@@ -833,7 +832,6 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
     });
     let ws = workspace(&app.sb);
     new_session_form(&mut app);
-    app.click("sessions.fold");
     assert!(app.find("sessions.provision").is_some());
     assert_eq!(
         app.find("sessions.row.main").unwrap().selected(),
@@ -1559,7 +1557,6 @@ fn the_live_columns_list_a_session_without_its_ready_repos_and_fold_to_the_rail(
     });
     assert_eq!(repos.len(), 11);
     app.click("sessions.row.main");
-    app.click("sessions.fold");
     for path in &repos {
         let row = SharedString::from(format!("sessions.member.{path}"));
         assert!(app.find(row).is_none(), "the explorer lists {path}");
@@ -1571,7 +1568,7 @@ fn the_live_columns_list_a_session_without_its_ready_repos_and_fold_to_the_rail(
     wait_until(app, |app| {
         label(app, "sessions.row.main.changed").as_deref() == Some("1 changed file")
     });
-    let archive = bounds(app, "sessions.archive");
+    let archive = bounds(app, "page.history");
     assert!(bounds(app, "sessions.row.main").bottom() <= archive.top());
     assert!(bounds(app, "sessions").right() <= bounds(app, "session.explorer").left());
     assert!(bounds(app, "session.explorer").right() <= bounds(app, "shell.center").left());
@@ -1587,7 +1584,7 @@ fn the_live_columns_list_a_session_without_its_ready_repos_and_fold_to_the_rail(
     assert!(app.find("sessions.rows").is_none());
     app.press("secondary-2");
     wait_until(app, |app| app.find("sessions.row.main").is_some());
-    assert!(bounds(app, "sessions.row.main").bottom() <= bounds(app, "sessions.archive").top());
+    assert!(bounds(app, "sessions.row.main").bottom() <= bounds(app, "page.history").top());
     app.press("secondary-1");
     assert_eq!(app.find("tree.files").unwrap().checked(), Some(true));
     app.click("tree.changes");
@@ -1631,7 +1628,6 @@ fn session_rails_restore_each_sessions_active_tab(cx: &mut TestAppContext) {
         });
     };
     app.click("sessions.row.main");
-    app.click("sessions.fold");
     let main = show_file(app, "repos/api", "api-main.txt");
     assert_active(app, sessions::MAIN, &main, "doc.file.api-main.txt");
 
@@ -1649,9 +1645,9 @@ fn session_rails_restore_each_sessions_active_tab(cx: &mut TestAppContext) {
     assert_active(app, &named, &topic, "doc.file.api-topic.txt");
 
     app.press("secondary-2");
-    app.click("rail.session.main");
+    app.click("sessions.row.main");
     assert_active(app, sessions::MAIN, &main, "doc.file.api-main.txt");
-    app.click(SharedString::from(format!("rail.session.{named}")));
+    app.click(SharedString::from(format!("sessions.row.{named}")));
     assert_active(app, &named, &topic, "doc.file.api-topic.txt");
 
     app.press("secondary-2");
@@ -1664,7 +1660,7 @@ fn session_rails_restore_each_sessions_active_tab(cx: &mut TestAppContext) {
     assert_active(app, &named, &topic, "doc.file.api-topic.txt");
 
     app.click("sessions.row.main");
-    app.click("rail.overview");
+    app.click("page.today");
     app.press("down");
     app.press("enter");
     assert_active(app, &named, &topic, "doc.file.api-topic.txt");
@@ -1700,7 +1696,7 @@ fn revealing_a_background_document_restores_its_session_and_existing_tab(cx: &mu
     });
     app.workspace(|w, cx| w.show_tab(doc.clone(), true, cx));
     wait_until(&mut app, |cx| cx.find("doc.file.api-topic.txt").is_some());
-    app.click("rail.session.main");
+    app.click("sessions.row.main");
     assert!(app.find("doc.file.api-topic.txt").is_none());
     app.workspace(|w, cx| w.show_in_session(ws, named.clone(), doc.clone(), cx));
     wait_until(&mut app, |cx| {
@@ -1829,7 +1825,6 @@ fn a_waiting_chat_appears_in_its_overview_and_the_global_queue(cx: &mut TestAppC
     };
     let repo = api.members[0].path.clone();
     enter_room(app, &api.id);
-    app.click("sessions.fold");
     wait_until(app, |app| in_list(app, &api.id));
     app.update(|_, cx| {
         detached_app::chat::ask(repo.clone(), "wait overview-allow; ask".into(), cx)
@@ -1884,7 +1879,7 @@ fn a_waiting_chat_appears_in_its_overview_and_the_global_queue(cx: &mut TestAppC
     });
     assert!(!in_list(app, &api.id));
     app.click("sessions.row.main");
-    app.click("rail.overview");
+    app.click("page.today");
     wait_until(app, |app| app.find(("needs.deny", 0usize)).is_some());
     app.press("secondary-j");
     wait_until(app, |app| app.find("ask.sheet.command").is_some());
@@ -2184,7 +2179,7 @@ fn checkouts_archive_and_provision_stay_bounded_with_long_names(cx: &mut TestApp
     });
     app.simulate_resize(size(px(860.), px(640.)));
 
-    app.click("rail.session.main");
+    app.click("sessions.row.main");
     wait_until(app, |cx| cx.find(("overview.repository", 0usize)).is_some());
     let overview = app.find("session.overview").unwrap().bounds();
     let repo_b = app.find(("overview.repository", 0usize)).unwrap().bounds();

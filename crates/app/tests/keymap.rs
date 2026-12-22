@@ -30,17 +30,17 @@ fn the_leader_hints_at_the_live_bindings_and_runs_the_continuation(cx: &mut Test
     let app = &mut open_app_with(cx, |sb| {
         std::fs::write(
             sb.state.config_dir.join("keymap.json"),
-            r#"{"panel.review": "Ctrl+G Z K"}"#,
+            r#"{"session.archive": "Ctrl+G Z K"}"#,
         )
         .unwrap();
     });
     app.press("secondary-shift-space");
-    let overview = app.find("key-hint.next.panel.overview").unwrap().bounds();
+    let today = app.find("key-hint.next.waiting.show").unwrap().bounds();
     let events = app.find("key-hint.next.panel.events").unwrap().bounds();
     let changes = app.find("key-hint.next.panel.changes").unwrap().bounds();
-    assert!(events.left() == overview.left() && events.top() > overview.bottom());
-    assert!(changes.left() > overview.right(), "a column per group");
-    assert!(app.find("key-hint.next.panel.review").is_none());
+    assert!(events.left() == today.left() && events.top() > today.bottom());
+    assert!(changes.left() > today.right(), "a column per group");
+    assert!(app.find("key-hint.next.session.archive").is_none());
     app.simulate_resize(size(px(720.), px(480.)));
     settle(app);
     let card = app.find("key-hint.card").unwrap().bounds();
@@ -52,7 +52,7 @@ fn the_leader_hints_at_the_live_bindings_and_runs_the_continuation(cx: &mut Test
     assert!(app.find("key-hint.which").is_none());
     app.press("ctrl-g");
     let description = |app: &mut VisualTestContext| {
-        app.find("key-hint.next.panel.review")
+        app.find("key-hint.next.session.archive")
             .and_then(|row| row.description().map(str::to_ascii_lowercase))
     };
     assert_eq!(description(app).as_deref(), Some("z k"));
@@ -60,7 +60,7 @@ fn the_leader_hints_at_the_live_bindings_and_runs_the_continuation(cx: &mut Test
     assert_eq!(description(app).as_deref(), Some("k"));
     app.press("k");
     assert!(app.find("key-hint.which").is_none());
-    assert!(app.find("review.page").is_some());
+    assert!(app.find("history.page").is_some());
 }
 
 #[gpui_kit::test]
@@ -68,15 +68,15 @@ fn labels_activate_the_visible_control_and_leave_text_input_alone(cx: &mut TestA
     let app = &mut open_app(cx);
     app.press("f");
     let shown = labels(app);
-    let review = shown.iter().find(|(_, name)| name == "Review").unwrap();
-    let mut code = review.0.chars();
+    let history = shown.iter().find(|(_, name)| name == "History").unwrap();
+    let mut code = history.0.chars();
     let first = code.next().unwrap();
     app.press(&first.to_string());
     let narrowed = labels(app);
     assert!(!narrowed.is_empty());
     assert!(narrowed.iter().all(|(code, _)| code.starts_with(first)));
     app.press(&code.next().unwrap().to_string());
-    assert!(app.find("review.page").is_some());
+    assert!(app.find("history.page").is_some());
     assert!(labels(app).is_empty());
 
     app.press("secondary-p");
@@ -102,7 +102,7 @@ fn labels_follow_the_visible_sheet_and_escape_only_cancels_the_labels(cx: &mut T
     app.press("f");
     let sheet = labels(app);
     assert!(sheet.iter().any(|(_, name)| name == "Close"));
-    assert!(sheet.iter().all(|(_, name)| name != "Review"));
+    assert!(sheet.iter().all(|(_, name)| name != "History"));
     app.press("escape");
     assert!(labels(app).is_empty());
     assert!(app.find("overlay.panel").is_some());
@@ -209,58 +209,6 @@ fn reset_conflict_cancels_other_row_recording_and_shows_error(cx: &mut TestAppCo
     assert!(app.find("keymap.capture").is_none());
     let err = app.find("keymap.error").unwrap();
     assert!(err.label().is_some_and(|l| l.contains("Conflicts with")));
-}
-
-#[gpui_kit::test]
-fn keymap_search_typing_over_review_does_not_trigger_review_bindings(cx: &mut TestAppContext) {
-    let app = &mut open_app_with(cx, |sb| {
-        let bare = sb.path("api.git");
-        let repo_dir = sb.path("repos/api");
-        let tree = sb.path("api-worktree");
-        let seed = sb.path("api-seed");
-        let root = sb.dir.path();
-        sb.git(root, &["init", "-q", "--bare", bare.to_str().unwrap()]);
-        sb.git(
-            root,
-            &[
-                "clone",
-                "-q",
-                bare.to_str().unwrap(),
-                seed.to_str().unwrap(),
-            ],
-        );
-        sb.commit(&seed, "readme", "base", "base");
-        sb.git(&seed, &["push", "-q", "origin", "main"]);
-        sb.git(
-            root,
-            &[
-                "clone",
-                "-q",
-                bare.to_str().unwrap(),
-                repo_dir.to_str().unwrap(),
-            ],
-        );
-        sb.git(
-            &repo_dir,
-            &["worktree", "add", "-qb", "topic", tree.to_str().unwrap()],
-        );
-        sb.commit(&tree, "work", "topic", "work");
-        let ws = sb.state.get_settings().workspaces[0].id.clone();
-        detached_core::sessions::adopt(&sb.state, &ws, "Topic", &[tree.display().to_string()])
-            .unwrap();
-    });
-    app.click("rail.review");
-    wait_until(app, |app| app.find("review.merge").is_some());
-
-    app.update(|_, cx| detached_app::settings::open(cx, "keymap"));
-    app.click("keymap.search");
-    app.input("save");
-    assert!(app.find("keymap.file.save").is_some());
-    assert!(app.find("keymap.nav.back").is_none());
-
-    app.press("escape");
-    assert!(app.find("settings.keymap").is_none());
-    assert!(app.find("review.confirmation").is_none());
 }
 
 #[gpui_kit::test]

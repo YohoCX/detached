@@ -126,8 +126,7 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
     client.workspace(|w, cx| w.set_current(Some(repo.clone()), cx));
 
     for app in [&mut home, &mut client] {
-        app.click("rail.overview");
-        app.click("title.rightRail");
+        act(app, "panel.events");
         wait_until(app, |cx| event(cx, "CI failed").is_some());
         let ci = event(app, "CI failed").unwrap();
         app.click(("right.event", ci));
@@ -383,7 +382,7 @@ fn remote_waiting_alert_opens_the_chat_and_reconnect_baselines_waiting(cx: &mut 
         w.activate_window();
         chat::ask(office_repo.clone(), ask.into(), cx);
     });
-    client.click("rail.overview");
+    client.click("page.today");
     wait_until(&mut client, |app| {
         app.find(("needs.machine", 0usize)).is_some()
             && app.find(("needs.machine", 1usize)).is_some()
@@ -505,7 +504,7 @@ fn long_host_chip_and_link_banner_stay_bounded_at_narrow_130_percent(cx: &mut Te
     });
 
     let host_b = client.find("workspaces").unwrap().bounds();
-    let mission_b = client.find("title.newMission").unwrap().bounds();
+    let mission_b = client.find("menu.new").unwrap().bounds();
     assert!(host_b.size.width <= px(200. * 1.3 + 2.));
     assert!((host_b.center().y - mission_b.center().y).abs() < px(2.));
     assert!(mission_b.right() <= px(900.));
