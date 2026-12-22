@@ -1124,28 +1124,19 @@ fn hud_header_footer_and_toast_hold_bounds_at_130_percent(cx: &mut TestAppContex
     app.update(|w, cx| w.within(toast_el).click("close", cx));
     settle(app);
 
-    // Events toolbar stays single-line and unclipped at narrow width & 130%.
+    // Events header stays unclipped at narrow width & 130%.
     app.activity(|a, cx| {
         a.record(Level::Error, "err 1", cx);
         a.record(Level::Warn, "warn 1", cx);
     });
     app.simulate_resize(size(px(460.), px(600.)));
     open_tab(app, "bottom.Events");
-    wait_until(app, |cx| cx.find("events.toolbar").is_some());
-    let bar_all = app.find("events.toolbar").unwrap().bounds();
-    app.update(|w, cx| w.within("events.filter").click(2usize, cx));
-    settle(app);
-    let bar_warn = app.find("events.toolbar").unwrap().bounds();
-    let warn_seg = app.update(|w, _| w.within("events.filter").find(2usize).bounds());
+    wait_until(app, |cx| cx.find("events.clear").is_some());
+    let page_b = app.find("events").unwrap().bounds();
     let clear_b = app.find("events.clear").unwrap().bounds();
     assert!(
-        (bar_all.size.height - bar_warn.size.height).abs() <= px(0.5),
-        "events toolbar wrapped: {bar_all:?} vs {bar_warn:?}"
-    );
-    assert!(
-        warn_seg.right() <= clear_b.left() + px(0.5)
-            && clear_b.right() <= bar_warn.right() + px(0.5),
-        "events toolbar clipped: warnings={warn_seg:?} clear={clear_b:?} bar={bar_warn:?}"
+        clear_b.left() >= page_b.left() - px(0.5) && clear_b.right() <= page_b.right() + px(0.5),
+        "events clear clipped: clear={clear_b:?} page={page_b:?}"
     );
 }
 
@@ -1477,15 +1468,7 @@ fn events_screen_follows_the_popup_screen_key_contract(cx: &mut TestAppContext) 
         Some("xeno err")
     );
 
-    // Right arrow drills into the child screen; Left arrow returns via Overlay::back.
-    app.press("right");
-    assert!(app.find("events.detail").is_some_and(|e| e.visible()));
-    assert!(app.find("overlay.back").is_some_and(|e| e.visible()));
-    app.press("left");
-    assert!(app.find("events.screen").is_some_and(|e| e.visible()));
-    assert!(app.find("overlay.back").is_none());
-
-    // Clicking a section tab switches sections (Errors: 2 rows) and keeps list focus for Enter/Space.
+    // Clicking a section tab switches sections (Errors: 2 rows) and keeps list focus for Enter.
     app.click(("events.screen.section", 1usize));
     assert_eq!(
         app.find(("events.screen.section", 1usize))
@@ -1509,7 +1492,7 @@ fn events_screen_follows_the_popup_screen_key_contract(cx: &mut TestAppContext) 
     app.press("backspace");
     assert_eq!(app.find("events.screen.filter").unwrap().value(), Some(""));
     assert!(app.find(("events.screen.row", 1usize)).is_some());
-    // Back in list mode: j moves selection, Enter copies row 1, Space peeks.
+    // Back in list mode: j moves selection, Enter copies row 1.
     app.press("j");
     assert_eq!(
         app.find(("events.screen.row", 1usize)).unwrap().selected(),
@@ -1520,12 +1503,6 @@ fn events_screen_follows_the_popup_screen_key_contract(cx: &mut TestAppContext) 
         app.read_from_clipboard().and_then(|c| c.text()).as_deref(),
         Some("xeno err")
     );
-
-    // Space opens Quick Look peek and closes back to Events.
-    app.press("space");
-    assert!(app.find("events.peek").is_some_and(|e| e.visible()));
-    app.press("space");
-    assert!(app.find("events.screen").is_some_and(|e| e.visible()));
 
     // Shift+F10 opens the row's context menu.
     app.press("shift-f10");
@@ -1552,7 +1529,7 @@ fn events_screen_follows_the_popup_screen_key_contract(cx: &mut TestAppContext) 
     assert!(app.find("events.screen").is_some_and(|e| e.visible()));
     app.press("shift-enter");
     assert!(app.find("events.screen").is_none());
-    wait_until(app, |cx| cx.find("events.toolbar").is_some());
+    wait_until(app, |cx| cx.find("events").is_some());
 }
 
 #[gpui_kit::test]

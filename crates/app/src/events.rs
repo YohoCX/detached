@@ -1,25 +1,29 @@
-//! The Events app: every error and warning the app has shown, newest first.
+//! The Events page: every error, warning and note the app has shown, grouped by day.
 
 mod api;
 
 pub use api::*;
 
-use std::rc::Rc;
+use std::collections::BTreeMap;
 
-use gpui_kit::base::{TestSupportExt, TestTextExt};
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, ClipboardItem, Context, Entity, InteractiveElement,
-    IntoElement, ListState, ParentElement, PromptLevel, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, list, px,
+    AnyElement, AnyView, App, AppContext, ClipboardItem, Context, InteractiveElement, IntoElement,
+    ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder,
 };
+use kernel::activity::{Activity, Level, Logged};
+use kernel::workspace::Workspace;
+use kit::basis::{code, column, row, tiny};
+use kit::controls::{button, copy, dot};
+use kit::patterns::{ListRow, empty, list_row, page, section};
+use kit::tokens::{radius, space, width};
+use kit::{Tone, colors};
+use ui::{Menu, Row, Signal};
 
 use crate::actions::{self, Group, Registration};
-use crate::dock;
 use crate::panel::{self, Shelf, ToolSpec};
-use kernel::activity::{Activity, Level};
-use ui::key_hints::HintClick;
-use ui::overlay::{Kind, Layer};
-use ui::{self, DrawnMenu, Icon, Menu, Row, Screen, Signal, space, text, theme};
+use crate::{dock, pages};
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     let events = ToolSpec {
@@ -44,106 +48,25 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     )]
 }
 
-fn level_signal(level: Level) -> (Signal, &'static str) {
+fn level_tone(level: Level) -> (Option<Tone>, &'static str) {
     match level {
-        Level::Error => (Signal::Fail, "Error"),
-        Level::Warn => (Signal::Wait, "Warning"),
-        Level::Info => (Signal::Neutral, "Info"),
+        Level::Error => (Some(Tone::Bad), "Error"),
+        Level::Warn => (Some(Tone::Waits), "Warning"),
+        Level::Info => (None, "Info"),
+    }
+}
+
+fn level_signal(level: Level) -> Signal {
+    match level {
+        Level::Error => Signal::Fail,
+        Level::Warn => Signal::Wait,
+        Level::Info => Signal::Neutral,
     }
 }
 
 fn copy_event(text: String, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(text));
     kernel::activity::say("Copied event", false, cx);
-}
-
-fn event_detail_screen(level: Level, body: String) -> Screen {
-    let (signal, level_name) = level_signal(level);
-    let copy_body = body.clone();
-    Screen::new("events.detail", format!("{level_name} event"))
-        .open_label("Copy")
-        .section("Actions", move |_| {
-            let text_all = copy_body.clone();
-            let mut rows = vec![
-                Row::new("Copy message")
-                    .signal(signal)
-                    .open(move |_, cx| copy_event(text_all.clone(), cx)),
-                Row::new("Open Events tab").open(|window, cx| {
-                    ui::overlay::close(window, cx);
-                    dock::open("events", window, cx);
-                }),
-            ];
-            for line in copy_body.lines().filter(|l| !l.trim().is_empty()) {
-                let text_line = line.to_owned();
-                rows.push(
-                    Row::new(text_line.clone())
-                        .open(move |_, cx| copy_event(text_line.clone(), cx)),
-                );
-            }
-            rows
-        })
-        .detail(move |_, _, cx| {
-            let t = theme(cx);
-            div()
-                .whitespace_normal()
-                .font_family(ui::theme::mono(cx))
-                .text_size(text::small())
-                .text_color(t.fg)
-                .child(body.clone())
-                .into_any_element()
-        })
-}
-
-fn peek_event(level: Level, body: String, window: &mut Window, cx: &mut App) {
-    let (signal, level_name) = level_signal(level);
-    let layer = Layer::new(
-        "events.peek",
-        format!("{level_name} event"),
-        Kind::peek(),
-        move |_, cx| {
-            let t = theme(cx);
-            div()
-                .id("events.peek")
-                .test_support()
-                .p(space::XL)
-                .flex()
-                .flex_col()
-                .gap(space::MD)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .child(ui::signal_dot(signal, cx))
-                        .child(
-                            div()
-                                .text_size(text::small())
-                                .text_color(t.muted)
-                                .child(level_name),
-                        ),
-                )
-                .child(
-                    div()
-                        .whitespace_normal()
-                        .font_family(ui::theme::mono(cx))
-                        .text_size(text::small())
-                        .text_color(t.fg)
-                        .child(body.clone()),
-                )
-                .into_any_element()
-        },
-    )
-    .on_key(|e, window, cx| {
-        if e.keystroke.key == "space" && !e.keystroke.modifiers.modified() {
-            ui::overlay::back(window, cx);
-            true
-        } else {
-            false
-        }
-    });
-    if let Some(overlay) = ui::overlay::of(window, cx) {
-        overlay.update(cx, |o, cx| o.open(layer, window, cx));
-    }
 }
 
 fn row_id(filter: Option<Level>, id: u64) -> String {
@@ -167,6 +90,13 @@ fn parse_row_id(raw: &str) -> (Option<Level>, Option<u64>) {
     (filter, id.parse().ok())
 }
 
+fn first_line(text: &str) -> &str {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_else(|| text.trim())
+}
+
 fn screen_rows(filter: Option<Level>, cx: &App) -> Vec<Row> {
     let s = Activity::global(cx).read(cx);
     let now = crate::util::now();
@@ -175,23 +105,18 @@ fn screen_rows(filter: Option<Level>, cx: &App) -> Vec<Row> {
         .rev()
         .filter(|e| e.matches(filter))
         .map(|e| {
-            let (signal, level_name) = level_signal(e.level);
-            let first = e.text.lines().next().unwrap_or(&e.text).trim().to_owned();
+            let (_, level_name) = level_tone(e.level);
+            let first = first_line(&e.text).to_owned();
             let full = e.text.clone();
             let open_text = full.clone();
-            let peek_text = full.clone();
-            let drill_text = full.clone();
             let menu_text = full.clone();
-            let level = e.level;
             let last_id = s.log.last().map_or(e.id, |last| last.id);
             Row::new(first)
                 .id(row_id(filter, e.id))
                 .meta(crate::util::age(now - e.at))
                 .search(format!("{level_name} {full}"))
-                .signal(signal)
+                .signal(level_signal(e.level))
                 .open(move |_, cx| copy_event(open_text.clone(), cx))
-                .peek(move |window, cx| peek_event(level, peek_text.clone(), window, cx))
-                .drill(move |_, _| event_detail_screen(level, drill_text.clone()))
                 .menu(move |_| {
                     let copy = menu_text.clone();
                     Menu::default()
@@ -210,296 +135,340 @@ fn screen_rows(filter: Option<Level>, cx: &App) -> Vec<Row> {
         .collect()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Day {
+    year: i32,
+    month: i32,
+    day: i32,
+}
+
+fn local_day(t: i64) -> Day {
+    let tm = detached_core::os::local(t);
+    Day {
+        year: tm.tm_year + 1900,
+        month: tm.tm_mon,
+        day: tm.tm_mday,
+    }
+}
+
+fn prev_day(d: Day) -> Day {
+    if d.day > 1 {
+        return Day {
+            day: d.day - 1,
+            ..d
+        };
+    }
+    let (year, month) = if d.month == 0 {
+        (d.year - 1, 11)
+    } else {
+        (d.year, d.month - 1)
+    };
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let day = match month {
+        1 if leap => 29,
+        1 => 28,
+        3 | 5 | 8 | 10 => 30,
+        _ => 31,
+    };
+    Day { year, month, day }
+}
+
+fn day_label(day: Day, today: Day) -> String {
+    if day == today {
+        return "Today".into();
+    }
+    if day == prev_day(today) {
+        return "Yesterday".into();
+    }
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let month = MONTHS[day.month.clamp(0, 11) as usize];
+    if day.year == today.year {
+        format!("{month} {}", day.day)
+    } else {
+        format!("{month} {}, {}", day.day, day.year)
+    }
+}
+
+fn clock_time(at: i64) -> String {
+    if at <= 0 {
+        return String::new();
+    }
+    crate::util::when(at)
+        .rsplit_once(", ")
+        .map_or_else(String::new, |(_, time)| time.to_owned())
+}
+
+fn subject_names(cx: &App) -> Vec<String> {
+    let w = Workspace::get(cx);
+    let mut names: Vec<String> = w
+        .repos()
+        .iter()
+        .map(|r| r.name.clone())
+        .chain(
+            w.sessions()
+                .iter()
+                .filter(|s| s.visible())
+                .map(|s| s.name.clone()),
+        )
+        .filter(|n| !n.is_empty())
+        .collect();
+    names.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    names.dedup();
+    names
+}
+
+fn split_subject<'a>(first: &'a str, names: &'a [String]) -> (&'a str, Option<&'a str>) {
+    for name in names {
+        if let Some(rest) = first.strip_prefix(name.as_str())
+            && let Some(rest) = rest.strip_prefix(": ").or_else(|| rest.strip_prefix(" · "))
+            && !rest.trim().is_empty()
+        {
+            return (rest.trim(), Some(name.as_str()));
+        }
+    }
+    (first, None)
+}
+
+fn detail(row_ix: usize, text: String, cx: &App) -> AnyElement {
+    let c = colors(cx);
+    let copied = text.clone();
+    row()
+        .id(("events.detail", row_ix))
+        .test_support()
+        .role(Role::Group)
+        .aria_label(text.clone())
+        .w_full()
+        .items_start()
+        .gap(space::SM)
+        .my(space::XS)
+        .pl(space::CARD)
+        .pr(space::SM)
+        .py(space::MD)
+        .rounded(radius::CARD)
+        .bg(c.code)
+        .text_color(c.t1)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .child(code(text).wraps()),
+        )
+        .child(copy(("events.copy", row_ix), "Copy", copied))
+        .into_any_element()
+}
+
 fn view(cx: &mut App) -> AnyView {
     cx.new(|cx| Events {
-        filter: None,
-        list: ui::util::top_list(),
-        ids: Vec::new(),
+        open: None,
         _activity: cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
+        _workspace: Workspace::observe(cx, |_, cx| cx.notify()),
     })
     .into()
 }
 
-fn confirm_clear_all(total: usize, last: u64, window: &mut Window, cx: &mut App) {
-    let activity = Activity::global(cx);
-    let answer = window.prompt(
-        PromptLevel::Warning,
-        &format!("Clear all events ({total})?"),
-        Some("This includes events hidden by the filter. New events will be kept."),
-        &["Clear all", "Cancel"],
-        cx,
-    );
-    crate::spawn_window(window, cx, async move |cx| {
-        if matches!(answer.await, Ok(0)) {
-            let _ =
-                cx.update(|_, cx| activity.update(cx, |a, cx| a.clear_log_through(None, last, cx)));
-        }
-    })
-    .detach();
-}
-
 struct Events {
-    /// The level shown; None shows all.
-    filter: Option<Level>,
-    list: ListState,
-    ids: Vec<u64>,
+    /// The `Logged::first` id of the open row, if any.
+    open: Option<u64>,
     _activity: Subscription,
+    _workspace: Subscription,
 }
 
 impl Events {
-    fn toolbar(
+    fn event_row(
         &self,
-        count: usize,
-        total: usize,
-        last: u64,
-        window: &mut Window,
+        row_ix: usize,
+        entry: &Logged,
+        subjects: &[String],
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let filter = self.filter;
-        let title = match filter {
-            Some(Level::Warn) => "Clear warnings",
-            Some(Level::Error) => "Clear errors",
-            Some(Level::Info) => "Clear info",
-            None => "Clear all",
-        };
-        let label = format!("{title} ({count})");
-        let clear: AnyElement = if filter.is_some() {
-            let menu = DrawnMenu::default()
-                .item_if(count > 0, label.clone(), move |_, cx| {
-                    Activity::global(cx).update(cx, |a, cx| a.clear_log_through(filter, last, cx));
-                })
-                .item(format!("Clear all ({total})…"), move |w, cx| {
-                    confirm_clear_all(total, last, w, cx);
-                });
-            let trigger = ui::titled(
-                ui::icon_button("events.clear", Icon::Trash, cx)
-                    .role(Role::Button)
-                    .whitespace_nowrap()
-                    .text_size(text::small())
-                    .child("Clear")
-                    .child(Icon::Down.size(theme::control::CHEVRON)),
-                label,
-            )
-            .test_support();
-            menu.button("events.clear.menu", trigger, window, cx)
-                .flex_none()
-                .into_any_element()
-        } else {
-            ui::titled(
-                ui::icon_button("events.clear", Icon::Trash, cx)
-                    .role(Role::Button)
-                    .tab_index(0)
-                    .whitespace_nowrap()
-                    .text_size(text::small())
-                    .child("Clear")
-                    .on_hint_click(move |_, _, cx| {
-                        Activity::global(cx)
-                            .update(cx, |a, cx| a.clear_log_through(None, last, cx));
-                    }),
-                label,
-            )
-            .test_support()
-            .into_any_element()
-        };
-        let this = cx.weak_entity();
-        div()
-            .id("events.toolbar")
-            .test_support()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_between()
-            .gap(space::SM)
-            .px(space::MD)
-            .py(space::XS)
-            .overflow_hidden()
-            .child(
+    ) -> ListRow {
+        let (tone, level_name) = level_tone(entry.level);
+        let (summary, place) = split_subject(first_line(&entry.text), subjects);
+        let time = clock_time(entry.at);
+        let mut end = row().flex_none().gap(space::SM);
+        if let Some(place) = place {
+            end = end.child(
                 div()
-                    .flex()
-                    .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
-                    .items_center()
-                    .child(ui::segmented(
-                        "events.filter",
-                        &[
-                            (None, "All"),
-                            (Some(Level::Error), "Errors"),
-                            (Some(Level::Warn), "Warnings"),
-                        ],
-                        filter,
-                        move |f, _, cx| {
-                            this.update(cx, |e, cx| {
-                                if e.filter != f {
-                                    e.filter = f;
-                                    e.list.reset(0);
-                                    e.ids.clear();
-                                    cx.notify();
-                                }
-                            })
-                            .ok();
-                        },
-                        cx,
-                    )),
-            )
-            .child(clear)
-            .into_any_element()
+                    .max_w(width::letters(12))
+                    .child(tiny(place.to_owned()).dim()),
+            );
+        }
+        if entry.count > 1 {
+            end = end.child(
+                div()
+                    .id(("events.count", row_ix))
+                    .test_support()
+                    .aria_label(format!("{} times", entry.count))
+                    .flex_none()
+                    .child(tiny(format!("×{}", entry.count)).dim()),
+            );
+        }
+        if !time.is_empty() {
+            end = end.child(div().flex_none().child(tiny(time).dim()));
+        }
+        let key = entry.first;
+        let opened = self.open == Some(key);
+        let this = cx.weak_entity();
+        list_row(("events.row", row_ix), summary.to_owned())
+            .when_some(tone, |r, t| {
+                r.leading(
+                    div()
+                        .id(("events.dot", row_ix))
+                        .test_support()
+                        .aria_label(level_name)
+                        .child(dot(t, level_name)),
+                )
+            })
+            .trailing(end)
+            .picked(opened)
+            .on_click(move |_, _, cx| {
+                this.update(cx, |e, cx| {
+                    e.open = if e.open == Some(key) { None } else { Some(key) };
+                    cx.notify();
+                })
+                .ok();
+            })
     }
 
-    fn row(
-        i: usize,
-        activity: &Entity<Activity>,
-        shown: &[(usize, u64)],
-        now: i64,
-        cx: &App,
+    fn day_section(
+        &self,
+        day_ix: usize,
+        heading: String,
+        entries: &[Logged],
+        row_ix: &mut usize,
+        subjects: &[String],
+        cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(&(log_idx, id)) = shown.get(i) else {
-            return div().into_any_element();
+        let start = *row_ix;
+        *row_ix += entries.len();
+        let open_at = self
+            .open
+            .and_then(|key| entries.iter().position(|e| e.first == key));
+        let mut rows: Vec<ListRow> = entries
+            .iter()
+            .enumerate()
+            .map(|(offset, entry)| self.event_row(start + offset, entry, subjects, cx))
+            .collect();
+        let Some(at) = open_at else {
+            return section(("events.day", day_ix), heading)
+                .rows(rows)
+                .into_any_element();
         };
-        let s = activity.read(cx);
-        let Some(e) = s
-            .log
-            .get(log_idx)
-            .filter(|e| e.id == id)
-            .or_else(|| s.log.iter().find(|e| e.id == id))
-        else {
-            return div().into_any_element();
-        };
-        let t = theme(cx);
-        let (icon, color) = match e.level {
-            Level::Error => (Icon::Error, t.error),
-            Level::Warn => (Icon::Warning, t.warning),
-            Level::Info => (Icon::Bell, t.muted),
-        };
-        let text = e.text.clone();
-        let copied = text.clone();
-        let age = crate::util::age(now - e.at);
-        div()
-            .id(("events.row", i))
-            .test_support()
-            .aria_label(SharedString::from(text.clone()))
-            .group(ui::HOVER)
+        let after = rows.split_off(at + 1);
+        let opened = detail(start + at, entries[at].text.clone(), cx);
+        column()
             .w_full()
-            .flex()
-            .items_start()
-            .gap(space::MD)
-            .px(space::MD)
-            .py(space::XS)
-            .hover(|s| s.bg(t.hover))
-            .child(
-                div()
-                    .pt(space::XXS)
-                    .text_color(color)
-                    .child(icon.size(theme::control::SMALL_ICON)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .whitespace_normal()
-                    .font_family(ui::theme::mono(cx))
-                    .text_size(text::small())
-                    .child(text),
-            )
-            .children((e.count > 1).then(|| {
-                div()
-                    .id(("events.count", i))
-                    .test_support()
-                    .aria_label(format!("{} times", e.count))
-                    .flex_none()
-                    .text_size(text::small())
-                    .text_color(t.muted)
-                    .child(format!("×{}", e.count))
-            }))
-            .child(
-                ui::hover_button(
-                    ("events.copy", i),
-                    Icon::Copy.size(theme::control::SMALL_ICON),
-                    "Copy",
-                    cx,
-                )
-                .on_hint_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))
-                }),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(32.))
-                    .text_size(text::small())
-                    .text_color(t.muted)
-                    .child(age),
-            )
+            .gap_0()
+            .child(section(("events.day", day_ix), heading).rows(rows))
+            .child(opened)
+            .children(after)
             .into_any_element()
     }
 }
 
 impl Render for Events {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
-        let filter = self.filter;
         let activity = Activity::global(cx);
-        let s = activity.read(cx);
-        let now = crate::util::now();
-        let shown: Vec<(usize, u64)> = s
-            .log
-            .iter()
-            .enumerate()
-            .rev()
-            .filter(|(_, e)| e.matches(filter))
-            .map(|(idx, e)| (idx, e.id))
-            .collect();
-        let count = shown.len();
-        let empty = (count == 0).then_some(match (s.log.is_empty(), filter) {
-            (false, Some(Level::Error)) => "No errors. Other events are in All.",
-            (false, Some(Level::Warn)) => "No warnings. Other events are in All.",
-            _ => "The event log is empty. It shows events from the current run.",
-        });
-        let last = s.log.last().map(|e| (s.log.len(), e.id));
-        let unread_last = (s.unread > 0 && dock::is_shown("events", cx)).then(|| {
-            s.log
-                .iter()
-                .rfind(|e| e.unread && e.matches(filter))
-                .map(|e| e.id)
-        });
-        let next_ids: Vec<u64> = shown.iter().map(|(_, id)| *id).collect();
-        ui::util::sync_list(&self.list, &mut self.ids, next_ids);
-        let bar = last.map(|(total, id)| self.toolbar(count, total, id, window, cx));
-        if let Some(Some(last)) = unread_last {
-            let activity = activity.clone();
-            // Notify the status bar after the matching rows have been drawn.
-            cx.defer(move |cx| activity.update(cx, |a, cx| a.read_log_through(filter, last, cx)));
-        }
-        let body: AnyElement = if let Some(empty) = empty {
-            div()
-                .p(space::XL)
-                .text_color(t.muted)
-                .child(empty.test_text(empty))
-                .into_any_element()
-        } else {
-            let shown = Rc::new(shown);
-            list(self.list.clone(), move |i, _, cx| {
-                Self::row(i, &activity, &shown, now, cx)
-            })
-            .size_full()
-            .into_any_element()
+        let (entries, last, unread_last) = {
+            let s = activity.read(cx);
+            let last = s.log.last().map(|e| e.id);
+            let shown = pages::is_open(pages::EVENTS, window, cx) || dock::is_shown("events", cx);
+            let unread_last = (s.unread > 0 && shown)
+                .then(|| s.log.iter().rfind(|e| e.unread).map(|e| e.id))
+                .flatten();
+            (s.log.clone(), last, unread_last)
         };
-        div()
-            .id("events")
-            .test_support()
-            .flex()
-            .flex_col()
-            .size_full()
-            .children(bar)
-            .child(
+        if let Some(last) = unread_last {
+            let activity = activity.clone();
+            // Notify the status bar after the rows have been drawn.
+            cx.defer(move |cx| activity.update(cx, |a, cx| a.read_log_through(None, last, cx)));
+        }
+        let this = cx.weak_entity();
+        let mut view = page("events", "Events");
+        if let Some(last) = last {
+            view = view.action(button("events.clear", "Clear").quiet().on_click(
+                move |_, _, cx| {
+                    Activity::global(cx).update(cx, |a, cx| a.clear_log_through(None, last, cx));
+                    this.update(cx, |e, cx| {
+                        e.open = None;
+                        cx.notify();
+                    })
+                    .ok();
+                },
+            ));
+        }
+        if entries.is_empty() {
+            return view.child(
                 div()
-                    .id("events.list")
+                    .id("events.empty")
                     .test_support()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .child(body),
-            )
+                    .aria_label("Nothing has gone wrong.")
+                    .w_full()
+                    .child(empty("Nothing has gone wrong.")),
+            );
+        }
+        let today = local_day(crate::util::now());
+        let mut by_day: BTreeMap<std::cmp::Reverse<Day>, Vec<Logged>> = BTreeMap::new();
+        for entry in entries.into_iter().rev() {
+            by_day
+                .entry(std::cmp::Reverse(local_day(entry.at)))
+                .or_default()
+                .push(entry);
+        }
+        for list in by_day.values_mut() {
+            list.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| b.id.cmp(&a.id)));
+        }
+        let subjects = subject_names(cx);
+        let mut row_ix = 0usize;
+        let sections: Vec<AnyElement> = by_day
+            .into_iter()
+            .enumerate()
+            .map(|(day_ix, (std::cmp::Reverse(day), list))| {
+                let heading = day_label(day, today);
+                self.day_section(day_ix, heading, &list, &mut row_ix, &subjects, cx)
+            })
+            .collect();
+        view.children(sections)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_day_labels_across_boundaries() {
+        let d = |year, month, day| Day { year, month, day };
+        assert_eq!(day_label(d(2026, 2, 1), d(2026, 2, 1)), "Today");
+        assert_eq!(day_label(d(2026, 1, 28), d(2026, 2, 1)), "Yesterday");
+        assert_eq!(day_label(d(2024, 1, 29), d(2024, 2, 1)), "Yesterday");
+        assert_eq!(day_label(d(2025, 11, 31), d(2026, 0, 1)), "Yesterday");
+        assert_eq!(day_label(d(2026, 1, 14), d(2026, 2, 1)), "Feb 14");
+        assert_eq!(day_label(d(2025, 11, 30), d(2026, 0, 1)), "Dec 30, 2025");
+    }
+
+    #[test]
+    fn splits_known_subject_prefix_and_keeps_unknown_prefixes() {
+        let names = vec!["group/api".into(), "api".into(), "Renewal".into()];
+        assert_eq!(
+            split_subject("api: push rejected", &names),
+            ("push rejected", Some("api"))
+        );
+        assert_eq!(
+            split_subject("group/api: diverged", &names),
+            ("diverged", Some("group/api"))
+        );
+        assert_eq!(
+            split_subject("Renewal · check failed", &names),
+            ("check failed", Some("Renewal"))
+        );
+        assert_eq!(
+            split_subject("fatal: not a git repo", &names),
+            ("fatal: not a git repo", None)
+        );
+        assert_eq!(first_line("\n  First line  \nSecond"), "First line");
     }
 }

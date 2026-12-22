@@ -1,48 +1,57 @@
-//! The Docs app: the current repo's index, plans, decisions by date and contracts, each doc's
+//! The Docs page: the current repo's index, plans, decisions by date and contracts, each doc's
 //! sections and the places they cite, and what may have made a doc stale.
 
 mod api;
+mod preview;
+mod rows;
 
 pub use api::*;
 
 use std::collections::{HashMap, HashSet};
 
-use detached_core::adapters::Provider;
 use detached_core::docs::{Doc, Docs, Kind};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, FontWeight, InteractiveElement, IntoElement,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, InteractiveElement, IntoElement,
     ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window, div, prelude::FluentBuilder, px,
+    Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::ScopeId;
 use kernel::doc::Location;
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
+use kit::basis::{Icon, code, column, row, scroll, small, spinner, tiny, title};
+use kit::controls::{FieldEvent, FieldState, button, icon_button, search, tip};
+use kit::patterns::{Empty, ListRow, banner, empty, list_row};
+use kit::tokens::{CHEVRON, radius, space, width};
+use kit::{Tone, colors};
+use ui::Signal;
+use ui::overlay;
+use ui::screen::{Row, Screen};
 
 use crate::actions::{self, Group, Registration};
 use crate::dock;
+use crate::pages;
 use crate::panel::{self, Shelf, ToolSpec};
-use crate::shell;
-use ui::key_hints::HintClick;
-use ui::overlay::{self, Layer};
-use ui::screen::{Row, Screen};
-use ui::{self, GAP, Icon, Signal, radius, space, text, theme, theme::control::SMALL_ICON};
+use crate::repos::{RepoScope, apply_repo_scope};
+use crate::window;
+use rows::{at, doc_folder, doc_title, screen_detail, stale_note};
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     let docs = ToolSpec {
         name: "docs",
         id: "tab.docs",
         title: "Docs",
-        icon: kit::basis::Icon::Book,
+        icon: Icon::Book,
         shelf: Shelf::Add(70),
         action: Some("panel.docs"),
         badge: None,
-        view: |_, cx| cx.new(DocsApp::new).into(),
+        view: |w, cx| cx.new(|cx| DocsApp::new(w, cx)).into(),
         shown: None,
         repo: Some(|v, cx| v.clone().downcast::<DocsApp>().ok()?.read(cx).repo.clone()),
     };
     panel::register_tool(cx, docs);
+    window::overlay(cx, preview::overlay);
     vec![actions::register(
         cx,
         "panel.docs",
@@ -50,6 +59,31 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         Group::View,
         toggle_screen,
     )]
+}
+
+fn empty_block(id: &'static str, label: &'static str, state: Empty) -> AnyElement {
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(label)
+        .w_full()
+        .child(state)
+        .into_any_element()
+}
+
+fn task_box(text: &'static str, cx: &App) -> AnyElement {
+    div()
+        .id("docs.index-preview.task")
+        .test_support()
+        .role(Role::Group)
+        .aria_label(text)
+        .w_full()
+        .min_w_0()
+        .p(space::MD)
+        .rounded(radius::ROW)
+        .bg(colors(cx).code)
+        .child(small(text).wraps())
+        .into_any_element()
 }
 
 struct DocsScreenState {
@@ -131,8 +165,7 @@ impl DocsScreenState {
                 } else {
                     None
                 };
-                let open_repo = repo.clone();
-                let open_path = d.path.clone();
+                let (open_repo, open_path) = (repo.clone(), d.path.clone());
                 let mut row = Row::new(label)
                     .id(format!("{repo}\0{}", d.path))
                     .search(format!(
@@ -157,14 +190,15 @@ impl DocsScreenState {
                     row = row.signal(signal);
                 }
                 if !d.sections.is_empty() {
-                    let s_repo = repo.clone();
-                    let s_path = d.path.clone();
-                    let s_title = d.title.clone();
-                    let sections = d.sections.clone();
+                    let (s_repo, s_path, s_title, sections) = (
+                        repo.clone(),
+                        d.path.clone(),
+                        d.title.clone(),
+                        d.sections.clone(),
+                    );
                     row = row.drill(move |_, _| {
-                        let s_repo = s_repo.clone();
-                        let s_path = s_path.clone();
-                        let sections = sections.clone();
+                        let (s_repo, s_path, sections) =
+                            (s_repo.clone(), s_path.clone(), sections.clone());
                         Screen::new("docs.sections", s_title.clone())
                             .picker()
                             .list_first()
@@ -173,9 +207,8 @@ impl DocsScreenState {
                                 sections
                                     .iter()
                                     .map(|s| {
-                                        let r = s_repo.clone();
-                                        let p = s_path.clone();
-                                        let line = s.line as u32;
+                                        let (r, p, line) =
+                                            (s_repo.clone(), s_path.clone(), s.line as u32);
                                         Row::new(s.heading.clone()).meta(format!(":{line}")).open(
                                             move |window, cx| {
                                                 overlay::close(window, cx);
@@ -197,7 +230,7 @@ impl DocsScreenState {
 
     fn detail(&self, row_id: &str, cx: &App) -> AnyElement {
         let Some((repo, path)) = row_id.split_once('\0') else {
-            return ui::placeholder("Select a doc.", cx).into_any_element();
+            return small("Select a doc.").dim().into_any_element();
         };
         let Some(doc) = self
             .docs
@@ -205,166 +238,40 @@ impl DocsScreenState {
             .and_then(|i| i.read(cx).value.as_ref())
             .and_then(|docs| docs.all.iter().find(|d| d.path == path))
         else {
-            return ui::placeholder("No doc details.", cx).into_any_element();
+            return small("No doc details.").dim().into_any_element();
         };
-        let t = theme(cx);
-        div()
-            .flex()
-            .flex_col()
-            .gap(space::MD)
-            .child(
-                div()
-                    .text_size(text::heading())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.fg)
-                    .child(doc.title.clone()),
-            )
-            .child(
-                div()
-                    .font_family(theme::mono(cx))
-                    .text_size(text::small())
-                    .text_color(t.muted)
-                    .child(doc.path.clone()),
-            )
-            .when_some(doc.when.clone(), |d, when| {
-                d.child(
-                    div()
-                        .text_size(text::small())
-                        .text_color(t.muted)
-                        .child(format!("Read when {when}.")),
-                )
-            })
-            .when_some(doc.error.clone(), |d, err| {
-                d.child(
-                    div()
-                        .text_size(text::small())
-                        .text_color(t.error)
-                        .child(err),
-                )
-            })
-            .when(!doc.newer.is_empty(), |d| {
-                d.child(
-                    div()
-                        .text_size(text::small())
-                        .text_color(t.warning)
-                        .child(format!("Possibly stale: {} newer commits", doc.newer.len())),
-                )
-            })
-            .when(!doc.sections.is_empty(), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(space::XS)
-                        .children(doc.sections.iter().map(|s| {
-                            div()
-                                .font_family(theme::mono(cx))
-                                .text_size(text::small())
-                                .text_color(t.fg)
-                                .child(format!(":{} {}", s.line, s.heading))
-                        })),
-                )
-            })
-            .into_any_element()
+        screen_detail(doc)
     }
-}
-
-fn preview_index(
-    scope: ScopeId,
-    repo: String,
-    provider: &'static Provider,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let send = move |w: &mut Window, cx: &mut App, scope: &ScopeId, repo: &str| {
-        let workspace = Workspace::get(cx);
-        let can_send = workspace.scope().id() == scope
-            && workspace.scope().is_connected()
-            && kernel::chat::default_provider_in(scope, cx).map(|p| p.id) == Some(provider.id);
-        shell::close_overlay(w, cx);
-        if !can_send {
-            let msg = "The provider or workspace changed. Open Create index again.";
-            return kernel::activity::say(msg, true, cx);
-        }
-        crate::chat::ask(repo.to_owned(), kernel::docs::WRITE_INDEX.into(), cx);
-    };
-    let (footer_scope, footer_repo) = (scope.clone(), repo.clone());
-    let sheet = Layer::new(
-        "docs.index-preview",
-        format!("Create index with {}", provider.name),
-        overlay::Kind::sheet(overlay::size::SHEET),
-        move |_, cx| {
-            let t = theme(cx);
-            div()
-                .flex()
-                .flex_col()
-                .gap(space::MD)
-                .p(space::XL)
-                .child(
-                    div()
-                        .text_color(t.muted)
-                        .child("Send task creates a new chat and immediately sends this message."),
-                )
-                .child(
-                    div()
-                        .id("docs.index-preview.task")
-                        .test_support()
-                        .role(Role::Group)
-                        .aria_label(kernel::docs::WRITE_INDEX)
-                        .whitespace_normal()
-                        .p(space::MD)
-                        .rounded(radius::ITEM)
-                        .bg(t.hover)
-                        .child(kernel::docs::WRITE_INDEX),
-                )
-                .into_any_element()
-        },
-    )
-    .footer(move |_, cx| {
-        let (scope, repo) = (footer_scope.clone(), footer_repo.clone());
-        div()
-            .px(space::XL)
-            .py(space::LG)
-            .flex()
-            .flex_wrap()
-            .justify_end()
-            .gap(space::SM)
-            .child(
-                ui::button("docs.index-preview.cancel", "Cancel", cx)
-                    .test_support()
-                    .tab_index(0)
-                    .on_hint_click(|_, w, cx| shell::close_overlay(w, cx)),
-            )
-            .child(
-                ui::primary_button("docs.index-preview.send", "Send task", cx)
-                    .test_support()
-                    .tab_index(0)
-                    .on_hint_click(move |_, w, cx| send(w, cx, &scope, &repo)),
-            )
-            .into_any_element()
-    })
-    .primary(move |w, cx| send(w, cx, &scope, &repo));
-    shell::open_overlay(sheet, window, cx);
 }
 
 struct DocsApp {
     scope: Option<ScopeId>,
-    repo_scope: crate::repos::RepoScope,
+    repo_scope: RepoScope,
     repo: Option<String>,
     docs: Option<Interest<Docs>>,
+    filter: Entity<FieldState>,
     /// The docs whose sections show.
     open: HashSet<String>,
+    _filter: Subscription,
     _workspace: Subscription,
 }
 
 impl DocsApp {
-    fn new(cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let filter = cx.new(|cx| FieldState::new(window, cx).placeholder("Filter docs"));
+        let _filter = cx.subscribe(&filter, |_, _, event: &FieldEvent, cx| {
+            if matches!(event, FieldEvent::Change) {
+                cx.notify();
+            }
+        });
         let mut app = DocsApp {
             scope: None,
-            repo_scope: crate::repos::RepoScope::Follow,
+            repo_scope: RepoScope::Follow,
             repo: None,
             docs: None,
+            filter,
             open: HashSet::new(),
+            _filter,
             _workspace: Workspace::observe(cx, |v: &mut Self, cx| {
                 v.follow(cx);
                 cx.notify();
@@ -374,15 +281,15 @@ impl DocsApp {
         app
     }
 
-    fn set_repo_scope(&mut self, scope: crate::repos::RepoScope, cx: &mut Context<Self>) {
-        crate::repos::apply_repo_scope(self, scope, |v| &mut v.repo_scope, Self::follow, cx);
+    fn set_repo_scope(&mut self, scope: RepoScope, cx: &mut Context<Self>) {
+        apply_repo_scope(self, scope, |v| &mut v.repo_scope, Self::follow, cx);
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
         let workspace = Workspace::get(cx);
         let scope = workspace.scope().id().clone();
         if self.scope.as_ref() != Some(&scope) {
-            self.repo_scope = crate::repos::RepoScope::Follow;
+            self.repo_scope = RepoScope::Follow;
         }
         let repo = self.repo_scope.resolve(workspace).map(String::from);
         if self.scope.as_ref() != Some(&scope) || self.repo != repo {
@@ -393,389 +300,258 @@ impl DocsApp {
         }
     }
 
-    fn doc(&self, repo: &str, d: &Doc, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme(cx);
+    fn refresh(&self, cx: &mut Context<Self>) {
+        if let Some(i) = &self.docs {
+            i.refresh(cx);
+        }
+    }
+
+    fn head(&self, loading: bool, cx: &mut Context<Self>) -> Div {
+        let refresh = icon_button("docs.refresh", Icon::Refresh, "Refresh docs")
+            .on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.refresh(cx)));
+        let left = row()
+            .flex_1()
+            .min_w_0()
+            .gap(space::SM)
+            .child(title("Docs"))
+            .when(loading, |r| {
+                r.child(
+                    div()
+                        .id("docs.loading")
+                        .test_support()
+                        .role(Role::Status)
+                        .aria_label("Loading docs")
+                        .flex_none()
+                        .child(spinner(colors(cx).t3)),
+                )
+            });
+        let right = row()
+            .flex_none()
+            .gap(space::XS)
+            .children(self.repo_picker(cx))
+            .child(refresh);
+        row().gap(space::LG).child(left).child(right)
+    }
+
+    fn doc_row(&self, repo: &str, d: &Doc, expandable: bool, cx: &mut Context<Self>) -> ListRow {
         let open = self.open.contains(&d.path);
-        let date = d.path.trim_start_matches("docs/decisions/").get(..10);
-        let date = date.unwrap_or_default();
-        let short = d.path.strip_prefix("docs/").unwrap_or(&d.path);
-        let (lead, name) = match (d.kind, short.rsplit_once('/')) {
-            (Kind::Decision, _) => (format!("{date} · "), d.title.as_str()),
-            (_, Some((dir, file))) => (format!("{dir}/"), file),
-            (_, None) => (String::new(), short),
-        };
-        let mut label = match d.kind {
-            Kind::Decision => format!("{date} · {}", d.title),
-            _ => d.path.clone(),
-        };
-        if let Some(when) = &d.when {
-            label += &format!(" · read when {when}");
-        }
-        let stale = format!("possibly stale: {} newer commits", d.newer.len());
-        if !d.newer.is_empty() {
-            label += &format!(" · {stale}");
-        }
-        if let Some(e) = &d.error {
-            label += &format!(" · {e}");
-        }
-        let path = d.path.clone();
         // A doc with no sections to list opens on a click.
         let leaf = d.kind == Kind::Decision || d.sections.is_empty();
-        let row = ui::row(
+        let mut row = list_row(
             SharedString::from(format!("docs.doc.{}", d.path)),
-            false,
-            cx,
+            doc_title(d).to_owned(),
         )
-        .test_support()
-        .aria_label(SharedString::from(label))
-        .flex_col()
-        .items_stretch()
-        .gap(space::XXS)
-        .py(space::SM)
-        .cursor_pointer()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .min_w_0()
-                .child(
+        .picked(open);
+        if let Some(folder) = doc_folder(d) {
+            row = row.folder(folder);
+        }
+        if expandable {
+            let mark = match (leaf, open) {
+                (true, _) => div().size(CHEVRON).into_any_element(),
+                (false, true) => Icon::Down.size(CHEVRON).into_any_element(),
+                (false, false) => Icon::Chevron.size(CHEVRON).into_any_element(),
+            };
+            row = row.leading(mark);
+        }
+        if let Some(err) = &d.error {
+            row = row.under(err.clone()).trailing(
+                div()
+                    .id(SharedString::from(format!("docs.error.{}", d.path)))
+                    .test_support()
+                    .aria_label(err.clone())
+                    .tooltip(tip(err.clone()))
+                    .child(tiny("unreadable").tone(Tone::Bad)),
+            );
+        } else {
+            if let Some(when) = &d.when {
+                row = row.under(format!("Read when {when}."));
+            }
+            if !d.newer.is_empty() {
+                let note = stale_note(d.newer.len());
+                row = row.trailing(
                     div()
-                        .flex()
-                        .flex_none()
-                        .w(px(18.))
-                        .text_color(t.muted)
-                        .when(!leaf, |s| {
-                            s.child(if open { Icon::Down } else { Icon::Chevron }.size(SMALL_ICON))
-                        }),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis_start()
-                        .text_color(t.muted)
-                        .child(lead),
-                )
-                .child(
-                    div()
-                        .flex_auto()
-                        .min_w_0()
-                        .truncate()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(name.to_string()),
-                )
-                .when(!d.newer.is_empty(), |r| {
-                    r.child(
-                        div()
-                            .id("stale")
-                            .flex_none()
-                            .ml(space::SM)
-                            .px(space::SM)
-                            .rounded(radius::BADGE)
-                            .border_1()
-                            .border_color(t.warning.opacity(0.5))
-                            .text_size(text::label())
-                            .text_color(t.warning)
-                            .tooltip(ui::tooltip::for_text(stale))
-                            .child("stale"),
-                    )
-                }),
-        )
-        .children(d.when.clone().map(|w| {
-            div()
-                .pl(space::XL)
-                .text_size(text::small())
-                .text_color(t.muted)
-                .whitespace_normal()
-                .line_clamp(2)
-                .text_ellipsis()
-                .child(format!("Read when {w}."))
-        }))
-        .children(d.error.clone().map(|e| {
-            div()
-                .pl(space::XL)
-                .text_size(text::small())
-                .text_color(t.error)
-                .child(e)
-        }))
-        .on_hint_click(cx.listener({
-            let repo = repo.to_string();
-            move |v, _, _, cx| match leaf {
-                true => kernel::nav::open(cx, at(&repo, &path, None)),
-                false => {
+                        .id(SharedString::from(format!("docs.stale.{}", d.path)))
+                        .test_support()
+                        .aria_label(note.clone())
+                        .tooltip(tip(note))
+                        .child(tiny("stale").tone(Tone::Waits)),
+                );
+            }
+        }
+        let (repo, path, this) = (repo.to_string(), d.path.clone(), cx.weak_entity());
+        row.on_click(move |_, _, cx| {
+            if leaf {
+                kernel::nav::open(cx, at(&repo, &path, None));
+            } else {
+                this.update(cx, |v, cx| {
                     if !v.open.remove(&path) {
                         v.open.insert(path.clone());
                     }
                     cx.notify();
-                }
-            }
-        }));
-        let body = open.then(|| {
-            let link = |id: String, label: String, loc: Location| {
-                div()
-                    .id(SharedString::from(id))
-                    .test_support()
-                    .aria_label(SharedString::from(label.clone()))
-                    .cursor_pointer()
-                    .truncate()
-                    .font_family(theme::mono(cx))
-                    .text_size(text::small())
-                    .hover(|s| s.text_color(t.fg))
-                    .on_hint_click(move |_, _, cx| kernel::nav::open(cx, loc.clone()))
-                    .child(label)
-            };
-            let sections = d.sections.iter().map(|s| {
-                let place = format!("{}:{}", d.path, s.line);
-                let cites = s.cites.iter().map(|(p, l)| {
-                    let place = format!("{p}:{l}");
-                    let id = format!("docs.cite.{}:{}.{place}", d.path, s.line);
-                    link(id, place, at(repo, p, Some(*l)))
-                        .ml(space::XL)
-                        .text_color(t.muted)
-                });
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(link(
-                        format!("docs.section.{place}"),
-                        format!("{place} {}", s.heading),
-                        at(repo, &d.path, Some(s.line as u32)),
-                    ))
-                    .children(cites)
-            });
-            let stale = d.newer.iter().map(|c| {
-                let sha = ui::fmt::short_sha(&c.sha, 8);
-                div()
-                    .truncate()
-                    .text_size(text::small())
-                    .text_color(t.muted)
-                    .child(format!("{sha} {}", c.subject))
-            });
-            let body = div()
-                .flex()
-                .flex_col()
-                .gap(space::XXS)
-                .pl(space::XXL)
-                .pb(space::SM)
-                .when(!d.newer.is_empty(), |b| {
-                    b.child(
-                        div()
-                            .text_size(text::small())
-                            .text_color(t.warning)
-                            .child("Its covered files changed since its last commit:"),
-                    )
-                    .children(stale)
                 })
-                .children(sections);
-            ui::appear(format!("docs.open.{}", d.path), body, 2., ui::motion::FAST)
+                .ok();
+            }
+        })
+    }
+
+    fn doc_detail(&self, repo: &str, d: &Doc, cx: &App) -> AnyElement {
+        let c = colors(cx);
+        let link = |id: String, label: String, dim: bool, indent: bool, loc: Location| {
+            let text = if dim {
+                code(label.clone()).dim()
+            } else {
+                code(label.clone())
+            };
+            div()
+                .id(SharedString::from(id))
+                .test_support()
+                .role(Role::Button)
+                .aria_label(label)
+                .cursor_pointer()
+                .min_w_0()
+                .rounded(radius::ROW)
+                .pl(if indent { space::XL } else { space::SM })
+                .pr(space::SM)
+                .py(space::XS)
+                .hover(move |s| s.bg(c.hov))
+                .on_click(move |_, _, cx| kernel::nav::open(cx, loc.clone()))
+                .child(text)
+        };
+        let sections = d.sections.iter().map(|s| {
+            let place = format!("{}:{}", d.path, s.line);
+            let cites = s.cites.iter().map(|(p, l)| {
+                let cite = format!("{p}:{l}");
+                let id = format!("docs.cite.{}:{}.{cite}", d.path, s.line);
+                link(id, cite, true, true, at(repo, p, Some(*l)))
+            });
+            column()
+                .gap_0()
+                .child(link(
+                    format!("docs.section.{place}"),
+                    format!("{place} {}", s.heading),
+                    false,
+                    false,
+                    at(repo, &d.path, Some(s.line as u32)),
+                ))
+                .children(cites)
         });
-        div()
-            .flex()
-            .flex_col()
-            .child(row)
-            .children(body)
+        let stale = d.newer.iter().map(|commit| {
+            let sha: String = commit.sha.chars().take(8).collect();
+            row()
+                .gap(space::SM)
+                .px(space::SM)
+                .child(div().flex_none().child(code(sha).faint()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(tiny(commit.subject.clone()).dim()),
+                )
+        });
+        let stale_head = tiny("Covered files changed since its last commit:").tone(Tone::Waits);
+        column()
+            .id(SharedString::from(format!("docs.open.{}", d.path)))
+            .test_support()
+            .w_full()
+            .gap(space::XS)
+            .my(space::XS)
+            .p(space::MD)
+            .rounded(radius::CARD)
+            .bg(c.code)
+            .when(!d.newer.is_empty(), |b| {
+                b.child(div().px(space::SM).child(stale_head))
+                    .children(stale)
+            })
+            .children(sections)
             .into_any_element()
     }
-}
 
-/// `path` in `repo`'s working tree, at `line`.
-fn at(repo: &str, path: &str, line: Option<u32>) -> Location {
-    Location {
-        repo: repo.into(),
-        rev: None,
-        path: path.into(),
-        line,
-        doc: None,
+    fn body(
+        &self,
+        docs: Option<&Docs>,
+        error: Option<String>,
+        loading: bool,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let Some(repo) = self.repo.clone() else {
+            let mut state = empty("Select a repository.");
+            if Workspace::get(cx).repos().is_empty() {
+                state =
+                    state
+                        .button(button("docs.repos", "Open Repositories").on_click(
+                            |_, window, cx| pages::open(pages::REPOSITORIES, window, cx),
+                        ));
+            }
+            return column().gap(space::LG).child(empty_block(
+                "docs.message",
+                "Select a repository.",
+                state,
+            ));
+        };
+        let mut items = Vec::new();
+        if let Some(err) = error {
+            let retry = button("docs.retry", "Try again")
+                .on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.refresh(cx)));
+            items.push(
+                banner("docs.message", err)
+                    .tone(Tone::Bad)
+                    .button(retry)
+                    .into_any_element(),
+            );
+        }
+        let Some(docs) = docs else {
+            if items.is_empty() && loading {
+                let state = empty("Loading docs…");
+                items.push(empty_block("docs.message", "Loading docs…", state));
+            }
+            return column().gap(space::LG).children(items);
+        };
+        if !docs.index {
+            items.push(self.no_index(&repo, docs.all.is_empty(), cx));
+        }
+        if docs.all.is_empty() {
+            if docs.index {
+                let state = empty("No docs yet.");
+                items.push(empty_block("docs.empty", "No docs yet.", state));
+            }
+            return column().gap(space::LG).children(items);
+        }
+        items.extend(self.sections_view(&repo, docs, query, cx));
+        column().gap(space::LG).children(items)
     }
 }
 
 impl Render for DocsApp {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
-        let mut rows: Vec<AnyElement> = vec![];
-        let mut message = None;
-        match (&self.repo, &self.docs) {
-            (Some(repo), Some(i)) => {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (docs, error, loading) = match (&self.repo, &self.docs) {
+            (Some(_), Some(i)) => {
                 let r = i.read(cx);
-                let docs = r.value.clone();
-                if let Some(e) = &r.error {
-                    message = Some(e.clone());
-                } else if docs.is_none() {
-                    message = Some("Loading docs…".into());
-                }
-                let repo = repo.clone();
-                if let Some(docs) = docs {
-                    if !docs.index {
-                        let name = Workspace::get(cx).name_of(&repo);
-                        let scope = Workspace::get(cx).scope();
-                        let id = scope.id().clone();
-                        let provider = kernel::chat::default_provider_in(&id, cx);
-                        let online = scope.is_connected();
-                        let allowed = online && provider.is_some();
-                        rows.push(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .items_start()
-                                .gap(GAP)
-                                .p(GAP)
-                                .child(
-                                    div()
-                                        .id("docs.no-index")
-                                        .test_support()
-                                        .aria_label("No index")
-                                        .text_color(t.muted)
-                                        .child(format!("{name} has no docs/INDEX.md.")),
-                                )
-                                .when_some(provider.filter(|_| allowed), |d, provider| {
-                                    d.child(
-                                        div()
-                                            .text_color(t.muted)
-                                            .child(format!("New {} chat", provider.name)),
-                                    )
-                                    .child(
-                                        ui::button("docs.write-index", "Create index…", cx)
-                                            .test_support()
-                                            .role(gpui_kit::Role::Button)
-                                            .tab_index(0)
-                                            .on_hint_click(move |_, window, cx| {
-                                                preview_index(
-                                                    id.clone(),
-                                                    repo.clone(),
-                                                    provider,
-                                                    window,
-                                                    cx,
-                                                )
-                                            }),
-                                    )
-                                })
-                                .when(!online, |d| {
-                                    d.child("Reconnect to the host to create the index.")
-                                })
-                                .when(online && !allowed, |d| {
-                                    d.child("An enabled provider is needed to create the index.")
-                                        .child(
-                                            ui::quiet_button(
-                                                "docs.agents",
-                                                "Open Agents settings",
-                                                cx,
-                                            )
-                                            .test_support()
-                                            .role(gpui_kit::Role::Button)
-                                            .tab_index(0)
-                                            .on_hint_click(|_, _, cx| {
-                                                crate::settings::open(cx, "agents")
-                                            }),
-                                        )
-                                })
-                                .into_any_element(),
-                        );
-                    }
-                    for (kind, title) in [
-                        (Kind::Module, "Index"),
-                        (Kind::Plan, "Plans"),
-                        (Kind::Decision, "Decisions"),
-                        (Kind::Contract, "Contracts"),
-                    ] {
-                        let of: Vec<_> = docs.all.iter().filter(|d| d.kind == kind).collect();
-                        if of.is_empty() {
-                            continue;
-                        }
-                        rows.push(
-                            div()
-                                .flex()
-                                .gap(space::SM)
-                                .px(space::MD)
-                                .pt(if rows.is_empty() {
-                                    space::SM
-                                } else {
-                                    space::XL
-                                })
-                                .pb(space::XS)
-                                .text_size(text::label())
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.muted)
-                                .child(title.to_uppercase())
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::NORMAL)
-                                        .child(of.len().to_string()),
-                                )
-                                .into_any_element(),
-                        );
-                        let repo = self.repo.clone().unwrap_or_default();
-                        rows.extend(of.into_iter().map(|d| self.doc(&repo, d, cx)));
-                    }
-                }
+                (r.value.clone(), r.error.clone(), r.loading())
             }
-            _ => message = Some("Select a repository".into()),
-        }
-        let picker = crate::repos::repo_picker(
-            "docs.repo",
-            &self.repo_scope,
-            false,
-            {
-                let entity = cx.entity();
-                move |next, _, cx| {
-                    entity.update(cx, |this, cx| this.set_repo_scope(next, cx));
-                }
-            },
-            window,
-            cx,
-        );
-        div()
+            _ => (None, None, false),
+        };
+        let has_docs = docs.as_ref().is_some_and(|d| !d.all.is_empty());
+        let query = self.filter.read(cx).value().trim().to_lowercase();
+        let body = self.body(docs.as_ref(), error, loading, &query, cx);
+        let head = self.head(loading, cx);
+        let middle = |inner: Div| {
+            let inner = inner.w_full().max_w(width::page());
+            row().w_full().justify_center().px(space::XL).child(inner)
+        };
+        column()
             .id("docs.app")
             .test_support()
-            .flex()
-            .flex_col()
+            .role(Role::Main)
+            .aria_label("Docs")
             .size_full()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::XS)
-                    .p(GAP)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(text::title())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Docs"),
-                    )
-                    .children(picker)
-                    .child(
-                        ui::titled(
-                            ui::icon_button("docs.refresh", Icon::Refresh, cx),
-                            "Refresh docs",
-                        )
-                        .test_support()
-                        .on_hint_click(cx.listener(|v, _, _, cx| {
-                            if let Some(i) = &v.docs {
-                                i.refresh(cx);
-                            }
-                        })),
-                    ),
-            )
-            .children(message.map(|m| {
-                div()
-                    .id("docs.message")
-                    .test_support()
-                    .aria_label(SharedString::from(m.clone()))
-                    .px(GAP)
-                    .text_color(t.muted)
-                    .child(m)
-            }))
-            .child(
-                div()
-                    .id("docs.list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(space::XS)
-                    .children(rows),
-            )
+            .min_h_0()
+            .gap_0()
+            .child(middle(head).flex_none().pt(space::XL).pb(space::LG))
+            .when(has_docs, |d| {
+                let find = search("docs.search", &self.filter, "Filter docs", cx);
+                d.child(middle(div().w_full().child(find)).flex_none().pb(space::MD))
+            })
+            .child(scroll("docs.list", middle(body).pb(space::XL)))
     }
 }

@@ -1,10 +1,23 @@
 use std::path::Path;
 
 use crate::common::*;
-use detached_app::chat;
-use gpui_kit::Role;
+use detached_app::{chat, pages};
+use gpui_kit::base::test_support::texts;
 use gpui_kit::test::{TestQueryExt, TestWindowExt};
+use gpui_kit::{ElementId, Role, px, size};
 use kernel::doc::{Doc, Location};
+
+fn row_texts(cx: &mut TestApp, id: &str) -> Vec<String> {
+    let id = ElementId::from(id.to_string());
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        texts(w)
+            .into_iter()
+            .filter(|t| t.visible() && t.path().contains(&id))
+            .map(|t| t.text().to_string())
+            .collect()
+    })
+}
 
 fn label(cx: &mut TestApp, id: &str) -> String {
     cx.find(id.to_string())
@@ -56,15 +69,26 @@ fn the_docs_app_shows_the_index_sections_their_cites_staleness_and_decisions_by_
     let main = cx.sb.path("repos/main");
     show_docs(cx, &main);
     wait_until(cx, |cx| cx.find("docs.doc.docs/src.md").is_some());
+    assert_eq!(label(cx, "docs.doc.docs/src.md"), "src");
     assert_eq!(
-        label(cx, "docs.doc.docs/src.md"),
-        "docs/src.md · read when the watcher misses events · possibly stale: 1 newer commits"
+        label(cx, "docs.stale.docs/src.md"),
+        "Possibly stale: 1 newer commit"
     );
+    let src_texts = row_texts(cx, "docs.doc.docs/src.md");
+    assert!(src_texts.iter().any(|t| t == "docs · "), "{src_texts:?}");
+    assert!(
+        src_texts
+            .iter()
+            .any(|t| t == "Read when the watcher misses events."),
+        "{src_texts:?}"
+    );
+    assert!(src_texts.iter().any(|t| t == "stale"), "{src_texts:?}");
     assert!(
         cx.update(|_, cx| kernel::waiting::Waiting::get(cx).entries().next().is_none()),
         "a stale doc stays off Needs you"
     );
-    assert_eq!(label(cx, "docs.doc.docs/plans/A.md"), "docs/plans/A.md");
+    assert_eq!(label(cx, "docs.doc.docs/plans/A.md"), "Plan A");
+    assert!(cx.find("docs.stale.docs/plans/A.md").is_none());
     let decisions = cx.update(|w, cx| {
         w.render_frame(cx);
         let ids = [
@@ -246,4 +270,52 @@ fn docs_index_preview_sheet_pins_footer_at_720x480_with_large_text(
     wait_until(cx, |cx| cx.find("docs.index-preview.send").is_some());
     assert_reachable(cx, "docs.index-preview.cancel");
     assert_reachable(cx, "docs.index-preview.send");
+}
+
+#[gpui_kit::test]
+fn docs_search_filters_rows_and_page_fits_wide_and_narrow(cx: &mut gpui_kit::TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        let r = repo(sb, "main");
+        write(
+            &r,
+            [
+                (
+                    "docs/INDEX.md",
+                    "- docs/src.md — src — read when testing.\n",
+                ),
+                ("docs/src.md", "# src\n\n## Purpose\nTests.\n"),
+                ("docs/plans/A.md", "# Plan A\n"),
+                ("docs/KEYMAP.md", "# Keys\n"),
+            ],
+        );
+        sb.git(&r, &["add", "."]);
+        sb.git(&r, &["commit", "-qm", "docs"]);
+    });
+    let main = cx.sb.path("repos/main");
+    cx.workspace(|w, cx| w.set_current(Some(main.display().to_string()), cx));
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    cx.update(|w, cx| pages::open(pages::DOCS, w, cx));
+    settle(cx);
+    wait_until(cx, |cx| cx.find("docs.doc.docs/plans/A.md").is_some());
+
+    assert_reachable(cx, "docs.search");
+    assert_reachable(cx, "docs.refresh");
+    assert_reachable(cx, "docs.doc.docs/plans/A.md");
+    assert!(cx.find("docs.search").unwrap().bounds().size.width <= px(741.));
+
+    cx.click("docs.search");
+    cx.input("Plan");
+    wait_until(cx, |cx| cx.find("docs.doc.docs/KEYMAP.md").is_none());
+    assert!(cx.find("docs.doc.docs/plans/A.md").is_some());
+
+    cx.input("zzz");
+    wait_until(cx, |cx| cx.find("docs.no-matches").is_some());
+    cx.click("docs.clear-search");
+    wait_until(cx, |cx| cx.find("docs.doc.docs/KEYMAP.md").is_some());
+
+    cx.simulate_resize(size(px(420.), px(600.)));
+    settle(cx);
+    assert_reachable(cx, "docs.search");
+    assert_reachable(cx, "docs.refresh");
+    assert_reachable(cx, "docs.doc.docs/plans/A.md");
 }

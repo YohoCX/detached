@@ -5,7 +5,6 @@ chat sessions 5
 chat shell 14
 chat waiting 1
 docs chat 1
-docs shell 1
 files chat 1
 files history 3
 files remote 1

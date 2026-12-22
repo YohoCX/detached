@@ -13,7 +13,6 @@ crates/app/src/jira/view.rs src 1034
 crates/app/src/owner.rs src 847
 crates/app/src/plugins/settings.rs src 1532
 crates/app/src/plugins/tab.rs src 856
-crates/app/src/processes.rs src 1183
 crates/app/src/remote.rs src 983
 crates/app/src/remote/ports.rs src 1540
 crates/app/src/repos/branches.rs src 1288

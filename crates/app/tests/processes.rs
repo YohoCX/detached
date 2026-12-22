@@ -4,8 +4,9 @@ use crate::common::*;
 use detached_app::settings;
 use detached_core::processes::{self, Agents, Definition};
 use detached_core::secrets;
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{TestAppContext, VisualTestContext, point, px, size};
+use gpui_kit::base::test_support::texts;
+use gpui_kit::test::{TestQueryExt, TestWindowExt};
+use gpui_kit::{ElementId, Role, TestAppContext, VisualTestContext, px, size};
 use kernel::doc::Doc;
 
 fn label(cx: &mut VisualTestContext, id: &str) -> String {
@@ -16,6 +17,38 @@ fn label(cx: &mut VisualTestContext, id: &str) -> String {
 
 fn wait_label(cx: &mut VisualTestContext, id: &str, want: &str) {
     wait_until(cx, |cx| label(cx, id) == want);
+}
+
+fn row_texts(cx: &mut VisualTestContext, id: &str) -> Vec<String> {
+    let id = ElementId::from(id.to_string());
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        texts(w)
+            .into_iter()
+            .filter(|t| t.visible() && t.path().contains(&id))
+            .map(|t| t.text().to_string())
+            .collect()
+    })
+}
+
+fn row_has(cx: &mut VisualTestContext, id: &str, needle: &str) -> bool {
+    row_texts(cx, id).iter().any(|t| t.contains(needle))
+}
+
+fn wait_row(cx: &mut VisualTestContext, name: &str, state: &str) {
+    let id = format!("processes.row.{name}");
+    wait_until(cx, |cx| label(cx, &id) == name && row_has(cx, &id, state));
+}
+
+fn field_value(cx: &mut VisualTestContext, id: &str) -> Option<String> {
+    let id = ElementId::from(id.to_string());
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        w.find_all_by_role(Role::TextInput)
+            .into_iter()
+            .find(|e| e.path().contains(&id))
+            .and_then(|e| e.value().map(String::from))
+    })
 }
 
 /// The app on repo `main`, current, with the Processes app shown.
@@ -141,56 +174,56 @@ fn a_failed_process_refresh_replaces_cached_empty_hints_and_retry_recovers(
 }
 
 #[gpui_kit::test]
-fn the_process_list_fits_a_narrow_split_and_keeps_its_saved_width(cx: &mut TestAppContext) {
-    let cx = &mut open_app_with(cx, |sb| define(sb, "main", "web"));
+fn the_process_list_fits_a_wide_page_and_a_narrow_split(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        let main = repo(sb, "main");
+        for name in ["web", "worker"] {
+            let def = Definition {
+                name: name.into(),
+                command: "echo up".into(),
+                ..Default::default()
+            };
+            processes::save(&sb.state, &main, &def).unwrap();
+        }
+    });
     let repo = cx.sb.path("repos/main").display().to_string();
     cx.workspace(|w, cx| w.show(Doc::Process { repo }, cx));
-    wait_until(cx, |cx| cx.find("processes.row.web").is_some());
-    cx.click("processes.row.web");
-    let row = cx.find("processes.row.web").unwrap().bounds();
-    let grip = cx.find("grip.processes.list").unwrap().bounds().center();
-    cx.update(|w, cx| w.drag(grip, grip + point(px(160.), px(0.)), cx));
+    wait_until(cx, |cx| cx.find("processes.row.worker").is_some());
+
+    cx.simulate_resize(size(px(1400.), px(900.)));
     settle(cx);
-    let resized = cx.find("processes.row.web").unwrap().bounds();
-    assert_eq!(resized.size.width, row.size.width + px(160.));
+    let web = cx.find("processes.row.web").unwrap().bounds();
+    assert!(
+        web.size.width <= px(741.),
+        "wide column exceeded 740px: {web:?}"
+    );
+    assert!(cx.find("processes.start").is_none());
+    cx.click("processes.row.web");
+    wait_until(cx, |cx| cx.find("processes.start").is_some());
+    let web = cx.find("processes.row.web").unwrap().bounds();
+    let start = cx.find("processes.start").unwrap().bounds();
+    let worker = cx.find("processes.row.worker").unwrap().bounds();
+    assert!(web.bottom() <= start.top() + px(1.));
+    assert!(start.bottom() <= worker.top() + px(1.));
 
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "pane.splitRight"));
-    let narrow = size(px(740.), px(900.));
-    cx.simulate_resize(narrow);
+    cx.simulate_resize(size(px(740.), px(900.)));
     wait_until(cx, |cx| {
         cx.find("processes")
             .is_some_and(|e| e.bounds().size.width < px(380.))
     });
     let pane = cx.find("processes").unwrap().bounds();
-    let grip = cx.find("grip.processes.list").unwrap().bounds();
     let start = cx.find("processes.start").unwrap();
-    assert!(grip.right() < pane.right());
-    assert!(start.visible() && start.bounds().left() >= grip.right());
-    cx.update(|_, cx| kernel::ui_state::flush(cx));
-    let file = std::fs::read(cx.sb.state.config_dir.join("ui.json")).unwrap();
-    let saved: serde_json::Value = serde_json::from_slice(&file).unwrap();
-    assert_eq!(saved["size.processes.list"], 400.);
-
-    cx.simulate_resize(size(px(1800.), px(900.)));
-    assert_eq!(
-        cx.find("processes.row.web").unwrap().bounds().size.width,
-        resized.size.width
-    );
-
-    cx.simulate_resize(narrow);
-    let grip = cx.find("grip.processes.list").unwrap().bounds().center();
-    cx.update(|w, cx| w.drag(grip, grip - point(px(32.), px(0.)), cx));
-    let moved = cx.find("grip.processes.list").unwrap().bounds().center();
-    assert!((grip.x - moved.x - px(32.)).abs() <= px(1.));
+    assert!(start.visible() && start.bounds().right() <= pane.right() + px(1.));
 }
 
 #[gpui_kit::test]
-fn dragging_one_process_list_leaves_the_other_split_alone(cx: &mut TestAppContext) {
+fn two_process_splits_keep_independent_row_selection(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         define(sb, "main", "web");
         define(sb, "other", "worker");
     });
-    cx.simulate_resize(size(px(2400.), px(900.)));
+    cx.simulate_resize(size(px(1800.), px(900.)));
     let main = cx.sb.path("repos/main").display().to_string();
     let other = cx.sb.path("repos/other").display().to_string();
     cx.workspace(|w, cx| w.show(Doc::Process { repo: main }, cx));
@@ -198,23 +231,17 @@ fn dragging_one_process_list_leaves_the_other_split_alone(cx: &mut TestAppContex
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "pane.splitRight"));
     cx.workspace(|w, cx| w.show(Doc::Process { repo: other }, cx));
     wait_until(cx, |cx| cx.find("processes.row.worker").is_some());
-    let web = cx.find("processes.row.web").unwrap().bounds();
-    let worker = cx.find("processes.row.worker").unwrap().bounds();
-    cx.update(|w, cx| {
-        w.render_frame(cx);
-        let grips = w.find_all("grip.processes.list");
-        assert_eq!(grips.len(), 2);
-        let grip = grips
-            .iter()
-            .map(|g| g.bounds().center())
-            .max_by_key(|p| p.x)
-            .unwrap();
-        w.drag(grip, grip + point(px(80.), px(0.)), cx);
-    });
-    assert_eq!(cx.find("processes.row.web").unwrap().bounds(), web);
+
+    cx.click("processes.row.worker");
+    wait_until(cx, |cx| cx.find("processes.detail.name").is_some());
+    assert_eq!(label(cx, "processes.detail.name"), "worker");
     assert_eq!(
-        cx.find("processes.row.worker").unwrap().bounds().size.width,
-        worker.size.width + px(80.)
+        cx.find("processes.row.web").unwrap().selected(),
+        Some(false)
+    );
+    assert_eq!(
+        cx.find("processes.row.worker").unwrap().selected(),
+        Some(true)
     );
 }
 
@@ -247,14 +274,21 @@ fn a_duplicate_process_keeps_the_draft_for_a_different_name(cx: &mut TestAppCont
     });
     let state = core(cx);
     let main = cx.sb.path("repos/main");
-    wait_label(cx, "processes.row.dev", "dev · Stopped");
+    wait_row(cx, "dev", "Stopped");
     cx.click("processes.new");
     type_in(cx, "processes.name", "dev");
     type_in(cx, "processes.command", "make watch");
     type_in(cx, "processes.folder", "client");
     type_in(cx, "processes.ready", "watching");
     cx.click("processes.profile");
-    cx.click("option:preview");
+    settle(cx);
+    let preview_opt = (0usize..4)
+        .find(|&i| {
+            cx.find(("option", i))
+                .is_some_and(|e| e.label() == Some("preview"))
+        })
+        .expect("preview option");
+    cx.click(("option", preview_opt));
     cx.click("processes.save");
     wait_until(cx, |cx| cx.find("processes.edit-existing").is_some());
     assert!(label(cx, "processes.name-conflict").contains("\"dev\" already exists"));
@@ -264,7 +298,7 @@ fn a_duplicate_process_keeps_the_draft_for_a_different_name(cx: &mut TestAppCont
         ("processes.folder", "client"),
         ("processes.ready", "watching"),
     ] {
-        assert_eq!(cx.find(id).unwrap().value(), Some(value));
+        assert_eq!(field_value(cx, id).as_deref(), Some(value));
     }
     assert_eq!(processes::get(&state, &main, "dev").unwrap(), original);
 
@@ -273,7 +307,7 @@ fn a_duplicate_process_keeps_the_draft_for_a_different_name(cx: &mut TestAppCont
     cx.input("preview-dev");
     assert!(cx.find("processes.name-conflict").is_none());
     cx.click("processes.save");
-    wait_label(cx, "processes.row.preview-dev", "preview-dev · Stopped");
+    wait_row(cx, "preview-dev", "Stopped");
     assert_eq!(processes::get(&state, &main, "dev").unwrap(), original);
     assert_eq!(
         processes::get(&state, &main, "preview-dev").unwrap(),
@@ -301,14 +335,14 @@ fn edit_existing_opens_the_process_created_while_new_was_open(cx: &mut TestAppCo
     cx.click("processes.save");
     wait_until(cx, |cx| cx.find("processes.edit-existing").is_some());
     assert_eq!(
-        cx.find("processes.command").unwrap().value(),
+        field_value(cx, "processes.command").as_deref(),
         Some("make watch")
     );
     assert_eq!(processes::get(&state, &main, "dev").unwrap(), original);
     cx.click("processes.edit-existing");
     wait_label(cx, "processes.editing", "dev");
     assert_eq!(
-        cx.find("processes.command").unwrap().value(),
+        field_value(cx, "processes.command").as_deref(),
         Some("make serve")
     );
     cx.click("processes.command");
@@ -340,14 +374,16 @@ fn a_defined_process_runs_to_ready_stops_and_another_shows_its_exit_and_error(
     type_in(cx, "processes.command", serve);
     type_in(cx, "processes.ready", "listening on \\d+");
     cx.click("processes.save");
-    wait_label(cx, "processes.row.web", "web · Stopped");
+    wait_row(cx, "web", "Stopped");
+    assert!(cx.find("processes.dot.web").is_none());
     wait_until(cx, |cx| cx.find("processes.start").is_some());
     cx.click("processes.start");
     wait_label(cx, "processes.state", "Running · ready");
+    assert_eq!(label(cx, "processes.dot.web"), "Running");
     assert_eq!(label(cx, "processes.log").trim(), "listening on 3000");
     cx.click("processes.stop");
+    wait_until(cx, |cx| !row_has(cx, "processes.row.web", "Running"));
     cx.click("processes.new");
-    wait_until(cx, |cx| !label(cx, "processes.row.web").contains("Running"));
     settle(cx);
     type_in(cx, "processes.name", "fail");
     type_in(
@@ -356,10 +392,11 @@ fn a_defined_process_runs_to_ready_stops_and_another_shows_its_exit_and_error(
         "echo Error: port 3000 in use && exit 3",
     );
     cx.click("processes.save");
-    wait_label(cx, "processes.row.fail", "fail · Stopped");
+    wait_row(cx, "fail", "Stopped");
     wait_until(cx, |cx| cx.find("processes.start").is_some());
     cx.click("processes.start");
     wait_label(cx, "processes.state", "Exited with 3");
+    assert_eq!(label(cx, "processes.dot.fail"), "Failed");
     assert_eq!(label(cx, "processes.log").trim(), "Error: port 3000 in use");
     let def = processes::get(&core(cx), &cx.sb.path("repos/main"), "fail").unwrap();
     assert_eq!((def.agents, def.profile), (Agents::Off, None));
@@ -388,7 +425,7 @@ fn the_process_panel_uses_the_selected_host_for_edits_controls_and_logs(cx: &mut
         };
         processes::save(&sb.state, main, &def).unwrap();
     });
-    wait_label(cx, "processes.row.local", "local · Stopped");
+    wait_row(cx, "local", "Stopped");
     let remote = host
         .read(|server| cx.update(|_, cx| Remote::loopback("home".into(), workspace, server, cx)));
     wait_until(cx, |cx| {
@@ -406,7 +443,7 @@ fn the_process_panel_uses_the_selected_host_for_edits_controls_and_logs(cx: &mut
     type_in(cx, "processes.command", "echo from-host; exec sleep 60");
     type_in(cx, "processes.ready", "from-host");
     cx.click("processes.save");
-    wait_label(cx, "processes.row.web", "web · Stopped");
+    wait_row(cx, "web", "Stopped");
     wait_until(cx, |cx| cx.find("processes.start").is_some());
     cx.click("processes.start");
     wait_label(cx, "processes.state", "Running · ready");
@@ -421,7 +458,7 @@ fn the_process_panel_uses_the_selected_host_for_edits_controls_and_logs(cx: &mut
     });
 
     cx.click("processes.stop");
-    wait_until(cx, |cx| !label(cx, "processes.row.web").contains("Running"));
+    wait_until(cx, |cx| !row_has(cx, "processes.row.web", "Running"));
     host.read(|cx| {
         let host = kernel::core(cx);
         let definition = processes::get(host, &checkout, "web").unwrap();
@@ -460,7 +497,7 @@ fn letting_agents_start_a_process_says_it_runs_code_as_the_owner_with_the_profil
         processes::get(&state, &main, "web").unwrap().agents,
         Agents::Off
     );
-    cx.update(|w, cx| w.within("processes.agents").click(2usize, cx));
+    cx.update(|w, cx| w.within("processes.agents").click(("option", 2usize), cx));
     // A read during the page's write sees a half-written file and errs; the next poll reads it.
     wait_until(cx, |_| {
         processes::get(&state, &main, "web").is_ok_and(|d| d.agents == Agents::Start)
@@ -489,6 +526,7 @@ fn the_env_profiles_page_keeps_values_in_the_store_and_names_in_settings(cx: &mu
     type_in(cx, "env.var.1.value", "3000");
     cx.click("env.save");
     wait_label(cx, "env.profile.dev", "dev · API_TOKEN, PORT");
+    wait_until(cx, |cx| cx.find("env.save").is_none());
     cx.click("env.edit.dev");
     type_in(cx, "env.var.1.value", "4000");
     cx.click("env.save");
@@ -542,7 +580,7 @@ fn a_run_keeps_its_stop_when_its_definition_changes_or_goes(cx: &mut TestAppCont
         cx.click("processes.stop");
         let p = cx.update(|_, cx| kernel::proc::get(cx, &path, name).unwrap());
         wait_until(cx, |cx| cx.update(|_, cx| !p.read(cx).running()));
-        assert!(!label(cx, &row).contains("Running"), "{name}");
+        assert!(!row_has(cx, &row, "Running"), "{name}");
     }
 }
 

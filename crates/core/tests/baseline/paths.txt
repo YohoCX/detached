@@ -79,7 +79,6 @@ path_base crates/app/src/plugins/settings/section.rs 1
 path_base crates/app/src/plugins/tab.rs 1
 path_base crates/app/src/plugins/tab/rows.rs 1
 path_base crates/app/src/processes.rs 1
-path_base crates/app/src/processes/log.rs 1
 path_base crates/app/src/remote/pair.rs 1
 path_base crates/app/src/remote/pair/confirm.rs 1
 path_base crates/app/src/remote/pair/connect/view.rs 1
@@ -212,7 +211,6 @@ path_component crates/app/src/jira/board.rs 2
 path_component crates/app/src/jira/view.rs 2
 path_component crates/app/src/keymap/page.rs 1
 path_component crates/app/src/plugins/settings.rs 3
-path_component crates/app/src/processes.rs 3
 path_component crates/app/src/remote/pair/connect.rs 1
 path_component crates/app/src/remote/ports.rs 1
 path_component crates/app/src/remote/setup.rs 1
@@ -265,7 +263,7 @@ path_dock crates/app/src/dock/skin.rs 1
 path_dock crates/app/src/dock/skin/tab_bar.rs 3
 path_dock crates/app/src/docs.rs 2
 path_dock crates/app/src/docs/api.rs 1
-path_dock crates/app/src/events.rs 3
+path_dock crates/app/src/events.rs 2
 path_dock crates/app/src/events/api.rs 1
 path_dock crates/app/src/files/api.rs 3
 path_dock crates/app/src/files/changes.rs 2
