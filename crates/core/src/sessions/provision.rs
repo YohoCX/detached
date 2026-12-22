@@ -4,7 +4,9 @@ use crate::state::Cancel;
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::Ordering;
 
+mod journal;
 mod lifecycle;
+use journal::{ProvisionJournal, find_expected};
 pub use lifecycle::{
     FinishOutcome, FinishPreview, archive, cleanup_preview, drop_member, finish_preview,
     finish_session, remove, remove_checked, resume,
@@ -665,99 +667,6 @@ pub fn provision(core: &AppState, job: Job<'_>, override_branch: Option<&str>) -
         (job.progress)("Ready");
     }
     Ok(set)
-}
-
-fn find_expected<'a>(
-    set: &'a mut Workset,
-    repo: &str,
-    path: &str,
-    stage: Stage,
-    generation: Option<&str>,
-) -> Result<&'a mut Member> {
-    let i = position(set, repo)?;
-    let member = &mut set.members[i];
-    if member.path != path
-        || member.stage != stage
-        || generation.is_some_and(|id| member.generation.as_deref() != Some(id))
-    {
-        return Err(Error::Other(
-            "The worktree changed while provisioning. Try again.".into(),
-        ));
-    }
-    Ok(member)
-}
-
-struct ProvisionJournal<'a> {
-    core: &'a AppState,
-    id: &'a str,
-    repo: &'a str,
-    path: &'a Path,
-    member_path: &'a str,
-    expected: &'a RefCell<(Stage, Option<String>)>,
-}
-
-impl ProvisionJournal<'_> {
-    fn advance(
-        &self,
-        stage: Stage,
-        head: Option<String>,
-        registration: Option<PathBuf>,
-    ) -> Result<()> {
-        let _guard = lock(self.core)?;
-        let mut set = load(self.path)?;
-        let (cur_stage, cur_gen) = self.expected.borrow().clone();
-        if stage == Stage::Adding
-            && let Some(owner) = other_owner(self.core, self.id, self.member_path)?
-        {
-            return Err(Error::Other(format!("Worktree path reserved by {owner}")));
-        }
-        let m = find_expected(
-            &mut set,
-            self.repo,
-            self.member_path,
-            cur_stage,
-            cur_gen.as_deref(),
-        )?;
-        m.stage = stage;
-        if let Some(head) = head {
-            m.base_sha = head;
-        }
-        if stage == Stage::Adding {
-            m.registration = None;
-            m.generation = None;
-        }
-        if let Some(registration) = registration {
-            m.bind(registration)?;
-        }
-        let next_gen = m.generation.clone();
-        if stage == Stage::Copy {
-            set.draft = false;
-        }
-        save(self.path, &set)?;
-        *self.expected.borrow_mut() = (stage, next_gen);
-        Ok(())
-    }
-
-    fn record(&self, line: &str) -> Result<()> {
-        let _guard = lock(self.core)?;
-        let mut set = load(self.path)?;
-        let (cur_stage, cur_gen) = self.expected.borrow().clone();
-        let m = find_expected(
-            &mut set,
-            self.repo,
-            self.member_path,
-            cur_stage,
-            cur_gen.as_deref(),
-        )?;
-        if m.steps.last().is_none_or(|last| last != line) {
-            if m.steps.len() == 20 {
-                m.steps.remove(0);
-            }
-            m.steps.push(line.to_owned());
-            save(self.path, &set)?;
-        }
-        Ok(())
-    }
 }
 
 fn provision_one(
