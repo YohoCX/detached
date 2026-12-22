@@ -54,9 +54,9 @@ impl RenderOnce for Banner {
                     .min_w_0()
                     .child(small(self.text.clone()).wraps()),
             );
-        // One goes beside the words, several under them.
+        // Three leave the words no room beside them.
         let (beside, under) = match self.buttons.len() {
-            0 | 1 => (self.buttons, None),
+            0..=2 => (self.buttons, None),
             _ => (vec![], Some(row().justify_end().children(self.buttons))),
         };
         edged(column().gap(space::XS), c.line)
