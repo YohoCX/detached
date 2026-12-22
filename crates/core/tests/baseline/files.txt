@@ -31,8 +31,8 @@ crates/app/src/shell/review.rs src 1023
 crates/app/src/terminal/ghostty.rs src 972
 crates/app/src/usage/view.rs src 1284
 crates/core/src/adapters.rs src 1252
-crates/core/src/backend.rs src 1399
-crates/core/src/claude.rs src 1858
+crates/core/src/backend.rs src 1058
+crates/core/src/claude.rs src 1747
 crates/core/src/codex/session.rs src 880
 crates/core/src/council/record.rs src 1015
 crates/core/src/council/run.rs src 1487
@@ -47,7 +47,6 @@ crates/core/src/proc.rs src 844
 crates/core/src/processes.rs src 1013
 crates/core/src/sessions/acceptance.rs src 1033
 crates/core/src/sessions/provision.rs src 879
-crates/core/src/settings.rs src 1059
 crates/core/src/skills.rs src 1060
 crates/core/src/store.rs src 1329
 crates/core/src/tracker.rs src 1080
@@ -56,13 +55,12 @@ crates/core/src/types.rs src 861
 crates/core/src/usage.rs src 1527
 crates/core/src/watch.rs src 1006
 crates/kernel/src/calls/chat.rs src 911
-crates/kernel/src/forge.rs src 1058
 crates/kernel/src/host/exec.rs src 1357
 crates/kernel/src/inbox.rs src 1330
 crates/kernel/src/invalidate.rs src 1310
 crates/kernel/src/jira.rs src 817
 crates/kernel/src/plugins.rs src 1496
-crates/kernel/src/proc.rs src 1546
+crates/kernel/src/proc.rs src 1077
 crates/kernel/src/pty.rs src 1465
 crates/kernel/src/remote/devices.rs src 892
 crates/kernel/src/resource.rs src 843
