@@ -3,9 +3,8 @@ use std::time::Duration;
 use detached_core::error::Error;
 use detached_core::git::worktree::RECIPE;
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::input::InputState;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    AnyView, App, AppContext, Context, ElementId, Entity, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
     div, prelude::FluentBuilder,
 };
@@ -13,21 +12,18 @@ use kernel::calls::{ScopeId, WorktreeEdit, WorktreeRecipe, WriteOutcome};
 use kernel::repo::Repo;
 use kernel::resource::{self, Interest, On, Policy};
 use kernel::workspace::Workspace;
-
-use ui::{
-    self,
-    page::{
-        Tone, button, card, danger, error, item, item_actions, layout, muted, path, primary, state,
-        tag,
-    },
-};
+use kit::Tone;
+use kit::basis::{column, row};
+use kit::controls::{Button, FieldState, button, field, tag};
+use kit::patterns::{Setting, said, setting, settings};
+use kit::tokens::space;
 
 pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
         let mut page = Page {
             target: None,
             recipe: None,
-            branch: cx.new(|cx| InputState::new(window, cx).placeholder("Branch")),
+            branch: cx.new(|cx| FieldState::new(window, cx).placeholder("Branch")),
             busy: false,
             error: None,
             error_path: None,
@@ -45,7 +41,7 @@ pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
 struct Page {
     target: Option<(ScopeId, String)>,
     recipe: Option<Interest<Option<WorktreeRecipe>>>,
-    branch: Entity<InputState>,
+    branch: Entity<FieldState>,
     busy: bool,
     /// What failed, by the op's label, and why.
     error: Option<(&'static str, String)>,
@@ -155,216 +151,167 @@ impl Page {
     }
 }
 
-impl Render for Page {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let about = "Extra checkouts of this repository, each on its own branch.";
-        let title = match &self.target {
-            Some((scope, r)) => format!("Worktrees · {}", Workspace::get(cx).name_of_in(scope, r)),
-            None => "Worktrees".into(),
+impl Page {
+    fn button(
+        &self,
+        id: impl Into<ElementId>,
+        label: &'static str,
+        f: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        cx: &Context<Self>,
+    ) -> Button {
+        button(id, label)
+            .disabled(self.busy)
+            .on_click(cx.listener(move |this, _, _, cx| f(this, cx)))
+    }
+
+    fn fault(&self, at: &str) -> Option<impl IntoElement + use<>> {
+        let (_, e) = self.error.as_ref().filter(|e| e.0 == at)?;
+        Some(said("worktrees.error", e.clone(), Tone::Bad))
+    }
+
+    /// What a new worktree is given, and a field for its branch.
+    fn new_one(&self, scope: &ScopeId, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let recipe = (self.recipe.as_ref()).and_then(|s| s.read(cx).value.as_ref()?.as_ref());
+        let trusted = recipe.is_none_or(|r| r.trusted);
+        let line = match recipe {
+            None => format!("No {RECIPE}: it gets no copied files, no install and no clean up"),
+            Some(r) if r.trusted => format!("Recipe: {}", r.path),
+            Some(r) => format!("{} runs once you accept it in Sharing", r.path),
         };
-        let mut page = layout("settings.worktrees", &title, about, None, cx);
-        let Some((scope, repo)) = &self.target else {
-            return page.child(
-                muted("Select a repository to manage its worktrees.", cx)
-                    .id("worktrees.empty")
-                    .test_support(),
-            );
-        };
-        if Workspace::get(cx).is_read_only_in(scope, repo) {
-            return page.child(
-                muted(
-                    "Read only knowledge base repository — worktrees are disabled.",
-                    cx,
-                )
-                .id("worktrees.readOnly")
-                .test_support(),
-            );
-        }
-        let recipe = self
-            .recipe
-            .as_ref()
-            .and_then(|s| s.read(cx).value.as_ref()?.as_ref());
-        let recipe_row = recipe.map(|i| {
-            let said = if !i.trusted {
-                format!(
-                    "{} needs acceptance on the Sharing page before it runs.",
-                    i.path
-                )
-            } else {
-                format!("Recipe: {}", i.path)
-            };
-            item("Recipe", None, cx)
-                .id("worktrees.recipe")
-                .test_support()
-                .aria_label(said)
-                .child(path("worktrees.recipe.path", i.path.clone(), cx))
-                .when(!i.trusted, |r| {
-                    r.child(state("needs acceptance", Tone::Warn, cx))
-                        .when(scope.is_local(), |r| {
-                            r.child(button(
-                                "worktrees.sharing",
-                                "Open Sharing",
-                                true,
-                                cx,
-                                |_, _, cx| super::switch_page(cx, "sharing"),
-                            ))
-                        })
-                })
-                .into_any_element()
+        let tone = if trusted { Tone::Dim } else { Tone::Waits };
+        let open = (!trusted && scope.is_local()).then(|| {
+            button("worktrees.sharing", "Open Sharing")
+                .on_click(|_, _, cx| super::switch_page(cx, "sharing"))
         });
-        let branch_field = div()
-            .flex()
-            .flex_col()
-            .gap(ui::space::XS)
+        let branch = field("worktrees.branch", &self.branch, "Branch");
+        settings()
             .child(
-                div()
+                row()
                     .w_full()
-                    .max_w(ui::theme::settings::worktree_branch_input())
-                    .child(ui::input(&self.branch, cx).id("worktrees.branch")),
+                    .py(space::XS)
+                    .child(div().flex_1().min_w_0().child(branch))
+                    .child(
+                        self.button("worktrees.create", "New worktree", Self::create, cx)
+                            .main(),
+                    ),
             )
-            .when(recipe.is_none(), |d| {
-                let note = format!("No {RECIPE}: worktrees get no copies, install or teardown.");
-                d.child(
-                    div()
-                        .id("worktrees.recipe")
-                        .test_support()
-                        .aria_label(note.clone())
-                        .text_size(ui::text::small())
-                        .text_color(ui::theme(cx).muted)
-                        .child(note),
-                )
-            });
-        let create = item(branch_field, None, cx).child(primary(
-            "worktrees.create",
-            "Create",
-            !self.busy,
-            cx,
-            |this, _, cx| this.create(cx),
-        ));
-        let failed = |at: &str| {
-            let e = self.error.as_ref().filter(|e| e.0 == at);
-            e.map(|(_, e)| error("worktrees.error", e.clone(), cx))
-        };
-        let rows = recipe_row
-            .into_iter()
-            .chain([create.into_any_element()])
-            .chain(failed(CREATE));
-        page = page.child(card(Some("New worktree"), None, rows, cx));
-        let repos = Workspace::get(cx).repos();
-        let main = repos
-            .iter()
-            .find(|r| &r.path == repo)
-            .map(|r| r.worktree_of.as_ref().unwrap_or(&r.path));
-        let trees = repos
-            .iter()
-            .filter(|r| main.is_some() && r.worktree_of.as_ref() == main);
-        let trees: Vec<_> = trees.map(|r| (r.path.clone(), r.name.clone())).collect();
-        if let (Some(path), Some((REMOVE, detail))) = (&self.error_path, &self.error)
-            && !trees.iter().any(|(listed, _)| listed == path)
-        {
-            page = page.child(error("worktrees.error", format!("{path}: {detail}"), cx));
-        }
-        let rows: Vec<_> = trees
-            .into_iter()
-            .enumerate()
-            .map(|(i, (path_, name))| {
-                let status = Repo::get(cx, &path_).and_then(|r| r.status());
-                let branch = status.and_then(|s| s.branch.clone()).unwrap_or_default();
-                let id = |what| SharedString::from(format!("worktrees.{what}.{i}"));
-                let failed_here = self.error_path.as_ref() == Some(&path_);
-                let detail: Option<SharedString> = self
-                    .error
-                    .as_ref()
-                    .filter(|_| failed_here)
-                    .map(|(_, e)| e.clone().into());
-                let label = div()
-                    .id(id("tree"))
-                    .test_support()
-                    .aria_label(format!("{name} · {branch}"))
-                    .when_some(detail.clone(), |label, detail| {
-                        label.aria_description(detail)
-                    })
-                    .flex()
-                    .min_w_0()
-                    .items_center()
-                    .gap(ui::space::SM)
+            .child(
+                row()
+                    .w_full()
                     .child(
                         div()
+                            .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(name),
+                            .child(said("worktrees.recipe", line, tone)),
                     )
-                    .when(!branch.is_empty(), |d| {
-                        d.child(tag(id("branch"), branch, cx))
-                    });
-                let line = item(label, detail, cx).child(path(id("path"), path_.clone(), cx));
-                if self.confirm.as_ref() == Some(&path_) {
-                    let p = path_.clone();
-                    item_actions(
-                        line,
-                        [
-                            button(id("cancel"), "Cancel", true, cx, |this, _, cx| {
-                                this.confirm = None;
-                                cx.notify();
-                            })
-                            .into_any_element(),
-                            danger(
-                                id("confirm"),
-                                "Discard changes and remove",
-                                cx,
-                                move |this, _, cx| this.remove(p.clone(), true, cx),
-                            )
-                            .into_any_element(),
-                        ],
+                    .children(open),
+            )
+            .children(self.fault(CREATE))
+    }
+
+    fn tree(&self, i: usize, path: &str, name: String, cx: &Context<Self>) -> Setting {
+        let id = |what| SharedString::from(format!("worktrees.{what}.{i}"));
+        let of = path.to_owned();
+        let branch = Repo::get(cx, path)
+            .and_then(|r| r.status())
+            .and_then(|s| s.branch.clone())
+            .filter(|b| *b != name);
+        let failed = self.error_path.as_deref() == Some(path);
+        let row = setting(id("tree"), name)
+            .says(id("path"), of.clone())
+            .when_some(branch, |row, branch| row.control(tag(branch)))
+            .when(failed, |row| {
+                let line = self
+                    .error
+                    .as_ref()
+                    .map(|(_, e)| e.clone())
+                    .unwrap_or_default();
+                row.under(said("worktrees.error", line, Tone::Bad))
+            });
+        if self.confirm.as_deref() == Some(path) {
+            let keep = |this: &mut Self, cx: &mut Context<Self>| {
+                this.confirm = None;
+                cx.notify();
+            };
+            return row
+                .control(self.button(id("cancel"), "Keep it", keep, cx))
+                .control(
+                    self.button(
+                        id("confirm"),
+                        "Lose its changes",
+                        move |this, cx| this.remove(of.clone(), true, cx),
+                        cx,
                     )
-                    .into_any_element()
-                } else {
-                    let mut actions = Vec::new();
-                    if self.refused.as_ref() == Some(&path_) {
-                        let p = path_.clone();
-                        actions.push(
-                            button(
-                                id("force"),
-                                "Remove anyway",
-                                !self.busy,
-                                cx,
-                                move |this, _, cx| {
-                                    this.confirm = Some(p.clone());
-                                    cx.notify();
-                                },
-                            )
-                            .into_any_element(),
-                        );
-                    }
-                    if !failed_here || self.remove_retry {
-                        let p = path_.clone();
-                        actions.push(
-                            button(
-                                id("remove"),
-                                if failed_here && self.refused.as_ref() != Some(&path_) {
-                                    "Retry"
-                                } else {
-                                    "Remove"
-                                },
-                                !self.busy,
-                                cx,
-                                move |this, _, cx| this.remove(p.clone(), false, cx),
-                            )
-                            .into_any_element(),
-                        );
-                    }
-                    if actions.is_empty() {
-                        line.into_any_element()
-                    } else {
-                        item_actions(line, actions).into_any_element()
-                    }
-                }
-            })
-            .collect();
-        if !rows.is_empty() {
-            page = page.child(card(Some("Worktrees"), None, rows, cx));
+                    .bad(),
+                );
         }
-        page
+        let refused = self.refused.as_deref() == Some(path);
+        let (force, again) = (
+            of.clone(),
+            if failed && !refused {
+                "Retry"
+            } else {
+                "Remove"
+            },
+        );
+        row.when(refused, |row| {
+            row.control(self.button(
+                id("force"),
+                "Remove anyway",
+                move |this, cx| {
+                    this.confirm = Some(force.clone());
+                    cx.notify();
+                },
+                cx,
+            ))
+        })
+        .when(!failed || self.remove_retry, |row| {
+            row.control(
+                self.button(
+                    id("remove"),
+                    again,
+                    move |this, cx| this.remove(of.clone(), false, cx),
+                    cx,
+                )
+                .quiet(),
+            )
+        })
+    }
+}
+
+impl Render for Page {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = column()
+            .id("settings.worktrees")
+            .test_support()
+            .aria_label("New worktrees")
+            .w_full()
+            .gap(space::MD);
+        let Some((scope, repo)) = &self.target else {
+            let line = "Pick a repository to see its worktrees";
+            return page.child(said("worktrees.empty", line, Tone::Dim));
+        };
+        if Workspace::get(cx).is_read_only_in(scope, repo) {
+            let line = "A knowledge base has no worktrees: nothing writes to it";
+            return page.child(said("worktrees.readOnly", line, Tone::Dim));
+        }
+        let repos = Workspace::get(cx).repos();
+        let main = (repos.iter().find(|r| &r.path == repo))
+            .map(|r| r.worktree_of.as_ref().unwrap_or(&r.path));
+        let trees: Vec<_> = (repos.iter())
+            .filter(|r| main.is_some() && r.worktree_of.as_ref() == main)
+            .collect();
+        let gone = match (&self.error_path, &self.error) {
+            (Some(path), Some((REMOVE, e))) if !trees.iter().any(|r| r.path == *path) => {
+                Some(said("worktrees.error", format!("{path}: {e}"), Tone::Bad))
+            }
+            _ => None,
+        };
+        let rows: Vec<_> = (trees.iter().enumerate())
+            .map(|(i, r)| self.tree(i, &r.path, r.name.clone(), cx))
+            .collect();
+        page.child(self.new_one(scope, cx))
+            .children(gone)
+            .child(settings().children(rows))
     }
 }

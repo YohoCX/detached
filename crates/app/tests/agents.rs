@@ -9,7 +9,6 @@ use detached_app::settings;
 use detached_app::terminal::Terminals;
 use detached_core::adapters::testutil::{self, Fixture};
 use detached_core::adapters::{self, CLAUDE, CODEX, Config};
-use gpui_kit::test::TestWindowExt;
 use gpui_kit::{TestAppContext, VisualTestContext};
 use kernel::agents::Agents;
 

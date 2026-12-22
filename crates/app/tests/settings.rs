@@ -280,7 +280,6 @@ fn hidden_names_round_trip_through_the_files_page(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn sharing_can_pick_a_workspaces_own_remote_and_include_forks(cx: &mut TestAppContext) {
     use detached_core::council::marks::{self, Council, Mark};
-    use gpui_kit::{ScrollDelta, point, px};
 
     let cx = &mut open_app_with(cx, |sb| {
         let repo = sb.path("repos/r");
@@ -300,21 +299,8 @@ fn sharing_can_pick_a_workspaces_own_remote_and_include_forks(cx: &mut TestAppCo
     cx.workspace(|w, cx| w.set_current(Some(repo), cx));
     cx.update(|_, cx| settings::open(cx, "sharing"));
     wait_until(cx, |cx| cx.find("sharing.local").is_some());
-    cx.update(|w, cx| {
-        w.scroll(
-            "settings.body",
-            ScrollDelta::Pixels(point(px(0.), px(-200.))),
-            cx,
-        )
-    });
-    cx.click("sharing.marks.workspace.Default.remote");
-    let upstream = (0usize..4)
-        .find(|&n| {
-            cx.find(("menu.item", n))
-                .is_some_and(|e| e.label() == Some("upstream"))
-        })
-        .unwrap();
-    cx.click(("menu.item", upstream));
+    reveal_setting(cx, "sharing.marks.workspace.Default.remote");
+    choose(cx, "sharing.marks.workspace.Default.remote", "upstream");
     wait_until(cx, |cx| {
         cx.settings(|s| {
             s.block::<Council>(marks::BLOCK)
@@ -322,12 +308,10 @@ fn sharing_can_pick_a_workspaces_own_remote_and_include_forks(cx: &mut TestAppCo
                 .is_some_and(|w| w.remote.as_deref() == Some("upstream"))
         })
     });
-    // The snapshot shows the remote before the page's write ends, and a busy page drops the click.
-    wait_until(cx, |cx| {
-        cx.find("sharing.marks.workspace.Default.forks")
-            .is_some_and(|e| e.disabled() != Some(true))
-    });
-    cx.click("sharing.marks.workspace.Default.forks");
+    cx.update(|_, cx| settings::open(cx, "workspace"));
+    wait_until(cx, |cx| cx.find("settings.workspace.forks").is_some());
+    reveal_setting(cx, "settings.workspace.forks");
+    cx.click("settings.workspace.forks");
     wait_until(cx, |cx| {
         cx.settings(|s| {
             s.block::<Council>(marks::BLOCK)
@@ -609,7 +593,7 @@ fn settings_pages_hold_layout_at_130_percent_for_git_accounts_env_and_appearance
     cx.click("env.new");
     cx.click("env.name");
     cx.input("draft");
-    cx.click("env.scope.repository");
+    cx.update(|w, cx| w.within("env.scope").click(("option", 1usize), cx));
     wait_until(cx, |cx| cx.find("env.saveBeforeSwitch").is_some());
     let save_switch = cx.find("env.saveBeforeSwitch").unwrap().bounds();
     let stay = cx.find("env.stay").unwrap().bounds();
@@ -734,8 +718,8 @@ fn settings_repo_picker_switches_repository_env_and_follows_focused_view(cx: &mu
     });
     assert!(!api::get_settings(&core).repo_accounts.contains_key(&api));
     app.click("settings.nav.env");
-    wait_until(app, |cx| cx.find("env.scope.repository").is_some());
-    app.click("env.scope.repository");
+    wait_until(app, |cx| cx.find("env.scope").is_some());
+    app.update(|w, cx| w.within("env.scope").click(("option", 1usize), cx));
     wait_until(app, |cx| cx.find("env.new").is_some());
     app.click("env.new");
     app.click("env.name");
