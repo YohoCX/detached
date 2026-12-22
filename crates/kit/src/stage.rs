@@ -68,3 +68,14 @@ pub fn press(cx: &mut VisualTestContext, keys: &[&str]) {
         settle(cx);
     }
 }
+
+/// Presses the one button of a stage that has the keyboard: a press alone leaves it where it is.
+pub fn click_held(cx: &mut VisualTestContext, id: &'static str) {
+    cx.update(|w, cx| {
+        w.focus_next(cx);
+        w.render_frame(cx);
+        assert_eq!(w.find(id).focused(), Some(true));
+        w.click(id, cx);
+    });
+    settle(cx);
+}
