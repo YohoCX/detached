@@ -2083,6 +2083,20 @@ run = ["fake-mcp", "--reject-init"]
     assert_eq!(warn_count(&mut app), 2);
 }
 
+fn toggle_notes(app: &mut TestApp) {
+    let agents = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.click("chat.agent");
+        let listed = cx.find("chat.plugins").is_some();
+        if !listed {
+            cx.press("escape");
+        }
+        listed
+    };
+    wait_until(app, agents);
+    app.click("chat.plugins");
+    app.click("chat.plugin.notes");
+}
+
 #[gpui_kit::test]
 fn chat_composer_toggles_mcp_plugins_for_the_session(cx: &mut TestAppContext) {
     use detached_core::plugins::{self, Scope as PluginScope};
@@ -2142,21 +2156,8 @@ fn chat_composer_toggles_mcp_plugins_for_the_session(cx: &mut TestAppContext) {
         app.input("api");
         app.press("enter");
     }
-    wait_until(&mut app, |cx| {
-        cx.find("chat.plugins")
-            .and_then(|e| e.description().map(str::to_owned))
-            .as_deref()
-            == Some("2")
-    });
-
-    // Toggle Notes off in the composer menu.
-    pick(&mut app, "chat.plugins", "Notes");
-    wait_until(&mut app, |cx| {
-        cx.find("chat.plugins")
-            .and_then(|e| e.description().map(str::to_owned))
-            .as_deref()
-            == Some("1/2")
-    });
+    // Toggle Notes off in the agent's menu.
+    toggle_notes(&mut app);
 
     // Next tools/list on the session excludes Notes and keeps Docs, and saves the selection.
     app.input("mcp");
@@ -2208,13 +2209,7 @@ fn chat_composer_toggles_mcp_plugins_for_the_session(cx: &mut TestAppContext) {
     });
 
     // Toggle Notes back on; the next tools/list includes Notes again.
-    pick(&mut app, "chat.plugins", "Notes");
-    wait_until(&mut app, |cx| {
-        cx.find("chat.plugins")
-            .and_then(|e| e.description().map(str::to_owned))
-            .as_deref()
-            == Some("2")
-    });
+    toggle_notes(&mut app);
     let prev_items = app.update(|_, cx| {
         detached_app::chat::find(&repo_path, 0, cx)
             .unwrap()
@@ -2244,33 +2239,6 @@ fn chat_composer_toggles_mcp_plugins_for_the_session(cx: &mut TestAppContext) {
     );
     assert!(tools_on.contains(&"docs__read_item".into()), "{tools_on:?}");
     assert!(!tools_on.contains(&"detached_tool".into()), "{tools_on:?}");
-
-    // Narrowing into the 420-481px compact bar range folds Plugins into More without clipping Permissions.
-    wait_until(&mut app, |cx| {
-        cx.find("chat.model").is_some()
-            && cx.find("chat.effort").is_some()
-            && cx.find("chat.plugins").is_some()
-    });
-    app.simulate_resize(gpui_kit::size(gpui_kit::px(560.), gpui_kit::px(900.)));
-    wait_until(&mut app, |cx| {
-        cx.find("chat.model").is_some()
-            && cx.find("chat.effort").is_some()
-            && cx.find("chat.plugins").is_none()
-    });
-    let mode = app.find("chat.mode").unwrap().bounds();
-    let more = app.find("chat.more").unwrap().bounds();
-    assert!(
-        mode.right() <= more.left() + gpui_kit::px(1.),
-        "chat.mode clipped past more: {mode:?} vs {more:?}"
-    );
-    pick(&mut app, "chat.more", "Notes");
-    app.simulate_resize(gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(900.)));
-    wait_until(&mut app, |cx| {
-        cx.find("chat.plugins")
-            .and_then(|e| e.description().map(str::to_owned))
-            .as_deref()
-            == Some("1/2")
-    });
 }
 
 #[gpui_kit::test]

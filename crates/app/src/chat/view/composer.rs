@@ -1,30 +1,30 @@
-mod bar;
-mod provider;
+//! The box a message to the agent is written in.
 
-use std::collections::HashMap;
+mod agent;
+mod held;
+mod suggest;
+
 use std::path::PathBuf;
 
 use detached_core::backend::Part;
-use gpui_kit::base::{TestSupportExt, TestTextExt};
-use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, Textarea};
+use gpui_kit::base::TestSupportExt;
+use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, Paste};
 use gpui_kit::{
-    AnyElement, App, ClipboardEntry, Context, Div, ImageFormat, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    App, ClipboardEntry, ClipboardItem, Context, Div, ExternalPaths, ImageFormat,
+    InteractiveElement, IntoElement, ParentElement, Styled, Window, deferred, div,
 };
 use kernel::blocking;
 use kernel::calls::Attachment;
-use kernel::workspace::Workspace;
-use ui::key_hints::HintClick;
-use ui::menu::ContextMenu;
-use ui::theme::{chat as size, control};
-use ui::{self, Icon, space, text, theme};
+use kit::basis::small;
+use kit::patterns::{Composer, Sent, composer};
+use kit::tokens::{radius, space};
 
 use super::ChatView;
-use super::transcript::{chat_scoped_repos, keyed_focus};
-use crate::chat::state::{Attached, byte_size};
-use crate::files::{self, RevealTarget};
+use super::transcript::chat_scoped_repos;
+use crate::chat::state::Attached;
+use crate::files::DragFile;
 
-const SUGGESTIONS: u32 = 8;
+pub(super) use suggest::Suggest;
 
 /// What a pasted image may be: the formats an agent takes.
 const IMAGES: [ImageFormat; 4] = [
@@ -33,16 +33,6 @@ const IMAGES: [ImageFormat; 4] = [
     ImageFormat::Gif,
     ImageFormat::Webp,
 ];
-
-/// What the word at the cursor could become.
-pub(super) struct Suggest {
-    /// Where the word starts.
-    at: usize,
-    word: String,
-    /// Shown, and what replaces the word.
-    items: Vec<(String, String)>,
-    hi: usize,
-}
 
 impl ChatView {
     pub(super) fn clear_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -160,11 +150,6 @@ impl ChatView {
         self.composer_changed(cx);
     }
 
-    /// A paste of more than 20 lines or 2000 characters.
-    fn is_long(text: &str) -> bool {
-        text.lines().count() > 20 || text.chars().count() > 2000
-    }
-
     /// Puts pasted text `i` back into the input at the cursor.
     fn expand(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.pasted.remove(i);
@@ -173,382 +158,73 @@ impl ChatView {
         self.composer_changed(cx);
     }
 
-    fn unpaste(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.pasted.remove(i);
-        self.focus(window, cx);
-        self.composer_changed(cx);
-    }
-
-    pub(super) fn chips(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
-        const PREVIEW: usize = 12;
-        let chips = self.pasted.iter().enumerate().map(|(i, text)| {
-            let (open, remove) = (self.me.clone(), self.me.clone());
-            let n = text.lines().count();
-            let mut tip = text.lines().take(PREVIEW).collect::<Vec<_>>().join("\n");
-            if n > PREVIEW {
-                tip.push_str("\n…");
-            }
-            let label = format!(
-                "Pasted text · {n} {}",
-                if n == 1 { "line" } else { "lines" }
-            );
-            ui::chip(
-                SharedString::from(format!("chat.paste.{i}")),
-                label,
-                Some(Icon::File),
-                Some(tip.into()),
-                move |window, cx| {
-                    open.update(cx, |this, cx| this.expand(i, window, cx)).ok();
-                },
-                move |window, cx| {
-                    remove
-                        .update(cx, |this, cx| this.unpaste(i, window, cx))
-                        .ok();
-                },
-                cx,
-            )
-        });
-        let chips = chips.collect::<Vec<_>>();
-        let no_images = self.takes_no_images(cx);
-        let local = self.session.read(cx).scope().is_local();
-        let first = self.session.read(cx).attachments(cx) + 1;
-        let mut errors = Vec::new();
-        let files: Vec<_> = self
-            .attached
-            .iter()
-            .enumerate()
-            .map(|(i, a)| {
-                let remove = self.me.clone();
-                let remove_menu = self.me.clone();
-                let source = a.source.clone();
-                let reveal = local.then(|| source.clone()).flatten();
-                let chip_focus =
-                    keyed_focus(format!("chat.attached.focus.{}", a.id), false, window, cx);
-                match &reveal {
-                    Some(path) => {
-                        files::bind_reveal(&chip_focus, RevealTarget::Path(path.clone()), cx)
-                    }
-                    None => files::unbind_reveal(&chip_focus, cx),
-                }
-                let name = a.part.chip().numbered(first + i);
-                let open_name = name.clone();
-                let (label, tip, bad) = match &a.part {
-                    _ if a.reading => (format!("{name} · reading…"), "Reading".to_string(), false),
-                    _ if a.note.is_some() => (name, a.note.clone().unwrap_or_default(), true),
-                    Part::Image { .. } => match no_images {
-                        true => (name, "This agent takes no images".to_string(), true),
-                        false => (name, format!("Image, {}", byte_size(a.size)), false),
-                    },
-                    Part::File { text, .. } => {
-                        let mut tip = match text {
-                            Some(_) => "Sent with its contents".to_string(),
-                            None => "Sent as a link".to_string(),
-                        };
-                        if a.outside {
-                            tip.push_str(", outside the repo");
-                        }
-                        let label = match byte_size(a.size) {
-                            s if s.is_empty() => name,
-                            s => format!("{name} · {s}"),
-                        };
-                        (label, tip, false)
-                    }
-                };
-                if bad {
-                    errors.push(format!("{open_name}: {tip}"));
-                }
-                let detail = [
-                    a.source.as_ref().map(|path| path.display().to_string()),
-                    Some(tip),
-                ]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join("\n");
-                let chip = ui::chip(
-                    SharedString::from(format!("chat.attached.{i}")),
-                    label,
-                    Some(Icon::File),
-                    Some(detail.clone().into()),
-                    move |window, cx| {
-                        let prompt = window.prompt(
-                            gpui_kit::PromptLevel::Info,
-                            &open_name,
-                            Some(&detail),
-                            &["Close"],
-                            cx,
-                        );
-                        cx.spawn(async move |_| {
-                            let _ = prompt.await;
-                        })
-                        .detach();
-                    },
-                    move |window, cx| {
-                        remove
-                            .update(cx, |this, cx| this.unattach(i, window, cx))
-                            .ok();
-                    },
-                    cx,
-                );
-                div()
-                    .id(("chat.attached.wrap", i))
-                    .relative()
-                    .flex_none()
-                    .max_w_full()
-                    .track_focus(&chip_focus)
-                    .on_context_menu(move |_| {
-                        let mut menu = ui::Menu::default();
-                        if let Some(path) = &reveal {
-                            menu = menu
-                                .item(files::REVEAL_LABEL, files::reveal_menu_item(path.clone()));
-                        }
-                        if let Some(path) = &source {
-                            let s = path.display().to_string();
-                            menu = menu.item("Copy Path", ui::menu::copy_path(&s));
-                        }
-                        if reveal.is_some() || source.is_some() {
-                            menu = menu.separator();
-                        }
-                        let remove = remove_menu.clone();
-                        menu.item("Remove", move |window, cx| {
-                            remove
-                                .update(cx, |this, cx| this.unattach(i, window, cx))
-                                .ok();
-                        })
+    /// Takes files, images and long texts; the rest is pasted as usual.
+    fn paste(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) -> bool {
+        let (mut paths, mut images, mut skipped) = (vec![], vec![], false);
+        for entry in &item.entries {
+            match entry {
+                ClipboardEntry::ExternalPaths(p) => paths.extend(p.paths().to_vec()),
+                ClipboardEntry::Image(i) if IMAGES.contains(&i.format) => {
+                    images.push(Part::Image {
+                        mime: i.format.mime_type().into(),
+                        data: i.bytes.clone(),
                     })
-                    .child(chip)
-            })
-            .collect();
-        let row = div()
-            .flex()
-            .flex_wrap()
-            .min_w_0()
-            .gap(size::GAP)
-            .children(chips)
-            .children(files);
-        (!self.pasted.is_empty() || !self.attached.is_empty()).then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .min_w_0()
-                .max_w_full()
-                .gap(space::XXS)
-                .child(row)
-                .children(errors.into_iter().enumerate().map(|(i, err)| {
-                    let tip = SharedString::from(err.clone());
-                    div()
-                        .id(("chat.attached.error", i))
-                        .test_support()
-                        .aria_label(tip.clone())
-                        .tooltip(ui::tooltip::for_text(tip))
-                        .min_w_0()
-                        .w_full()
-                        .truncate()
-                        .text_size(text::label())
-                        .text_color(theme(cx).error)
-                        .child(err.clone().test_text(err))
-                }))
-        })
-    }
-
-    pub(super) fn composer_changed(&mut self, cx: &mut Context<Self>) {
-        let input = self.input.read(cx);
-        let has_draft =
-            !input.value().is_empty() || !self.pasted.is_empty() || !self.attached.is_empty();
-        crate::chat::session::set_has_draft(&self.session, has_draft, cx);
-        self._files = None;
-        if self.refresh_slash(cx) {
-            cx.notify();
-            return;
-        }
-        self.suggest = None;
-        self.unlisted = false;
-        let input = self.input.read(cx);
-        let value = input.value();
-        let before = &value[..input.cursor().min(value.len())];
-        let at = before
-            .char_indices()
-            .rfind(|(_, c)| c.is_whitespace())
-            .map_or(0, |(i, c)| i + c.len_utf8());
-        let word = before[at..].to_string();
-        if let Some(q) = word.strip_prefix('@') {
-            let chat = self.session.read(cx);
-            let Some(scope) = crate::chat::route(chat.scope(), cx) else {
-                return;
-            };
-            let repos = chat_scoped_repos(chat, cx);
-            let names: HashMap<String, String> = if repos.len() >= 2 {
-                let w = Workspace::get(cx);
-                repos
-                    .iter()
-                    .map(|r| (r.clone(), w.name_of(r).to_owned()))
-                    .collect()
-            } else {
-                HashMap::new()
-            };
-            let found = scope.quick_open(cx, repos, None, q.to_string(), SUGGESTIONS);
-            self._files = Some(cx.spawn(async move |this, cx| {
-                let found = found.await.unwrap_or_default();
-                let items = found
-                    .into_iter()
-                    .map(|m| {
-                        let shown = match names.get(&m.repo) {
-                            Some(name) => format!("{name}/{}", m.path),
-                            None => m.path,
-                        };
-                        (shown.clone(), format!("@{shown} "))
-                    })
-                    .collect();
-                this.update(cx, |this, cx| this.show(at, word, items, cx))
-                    .ok();
-            }));
-        }
-        cx.notify();
-    }
-
-    pub(super) fn refresh_slash(&mut self, cx: &App) -> bool {
-        let input = self.input.read(cx);
-        let value = input.value();
-        let word = &value[..input.cursor().min(value.len())];
-        let Some(q) = word
-            .strip_prefix('/')
-            .filter(|q| !q.contains(char::is_whitespace))
-        else {
-            if self
-                .suggest
-                .as_ref()
-                .is_some_and(|s| s.word.starts_with('/'))
-            {
-                self.suggest = None;
+                }
+                ClipboardEntry::Image(_) => skipped = true,
+                _ => {}
             }
-            self.unlisted = false;
+        }
+        if !paths.is_empty() || !images.is_empty() {
+            self.attached
+                .extend(images.into_iter().map(Attached::restored));
+            if !paths.is_empty() {
+                self.attach(paths, false, cx);
+            }
+        } else if skipped {
+            let note = "This image format is not supported; paste a PNG";
+            kernel::activity::say(note, false, cx);
+        } else if let Some(text) = item.text().filter(|t| is_long(t)) {
+            self.pasted.push(text);
+        } else {
             return false;
-        };
-        let q = q.to_lowercase();
-        let commands = self.session.read(cx).commands(cx);
-        self.unlisted = commands.is_none();
-        let mut items: Vec<_> = commands
-            .into_iter()
-            .flatten()
-            .filter(|c| c.name.to_lowercase().contains(&q))
-            .map(|c| {
-                let hint = format!("{} {}", c.hint, c.description);
-                (
-                    format!("/{} {}", c.name, hint.trim()),
-                    format!("/{} ", c.name),
-                )
-            })
-            .collect();
-        items.sort_by_key(|(_, name)| !name[1..].to_lowercase().starts_with(&q));
-        items.truncate(SUGGESTIONS as usize);
-        if self
-            .suggest
-            .as_ref()
-            .is_none_or(|s| s.word != word || s.items != items)
-        {
-            self.suggest = (!items.is_empty()).then(|| Suggest {
-                at: 0,
-                word: word.to_string(),
-                items,
-                hi: 0,
-            });
         }
+        self.composer_changed(cx);
         true
     }
 
-    fn show(
-        &mut self,
-        at: usize,
-        word: String,
-        items: Vec<(String, String)>,
-        cx: &mut Context<Self>,
-    ) {
-        self.suggest = (!items.is_empty()).then_some(Suggest {
-            at,
-            word,
-            items,
-            hi: 0,
-        });
-        cx.notify();
-    }
-
-    fn accept(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(s) = self.suggest.take() else {
-            return;
-        };
-        let Some((_, with)) = s.items.get(i) else {
-            return;
-        };
-        let range = s.at..s.at + s.word.len();
-        self.input.update(cx, |input, cx| {
-            input.set_selected_range(range, cx);
-            input.replace(with.clone(), window, cx);
-        });
-        self.suggest = None;
-        cx.notify();
-    }
-
-    /// Moves the highlighted suggestion, if any show.
-    fn step(&mut self, down: bool, cx: &mut Context<Self>) {
-        if let Some(s) = &mut self.suggest {
-            let n = s.items.len();
-            s.hi = if down {
-                (s.hi + 1) % n
-            } else {
-                (s.hi + n - 1) % n
-            };
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.suggest.take().is_some() {
             cx.stop_propagation();
             cx.notify();
+        } else if self.queue_edit.is_none()
+            && !window.has_active_prompt()
+            && self.composer_empty(cx)
+            && self.can_stop_now(cx)
+        {
+            cx.stop_propagation();
+            crate::chat::stop(&self.session, window, cx);
         }
     }
 
-    pub(super) fn checkout_label(&self, window: &Window, cx: &App) -> Option<AnyElement> {
-        let s = self.session.read(cx);
-        let name = crate::chat::label(&s.repo, cx);
-        if !crate::shell::is_chat_only(window, cx) {
-            let w = Workspace::get(cx);
-            let tab = crate::chat::tab_title(&s.repo, s.number, cx);
-            if name == w.session_name() || name == tab.as_ref() {
-                return None;
-            }
-        }
-        let icon = if s.checkouts.iter().any(|r| r.path == s.repo) {
-            Icon::Repo
-        } else {
-            Icon::Folder
-        };
-        let path = SharedString::from(s.repo.clone());
-        Some(
-            div()
-                .id("chat.checkout")
-                .test_support()
-                .aria_label(name.clone())
-                .aria_description(path.clone())
-                .tooltip(ui::tooltip::for_text(path))
-                .flex()
-                .flex_none()
-                .min_w_0()
-                .items_center()
-                .gap(space::XS)
-                .text_size(text::small())
-                .text_color(theme(cx).muted)
-                .child(icon.size(control::SMALL_ICON))
-                .child(div().min_w_0().truncate().child(name))
-                .into_any_element(),
-        )
-    }
-
-    pub(super) fn textarea(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let me = self.me.clone();
-        div()
+    /// The box with its keys, what is dropped on it and what stands over it.
+    pub(super) fn message_box(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let field = self.field(window, cx);
+        let c = kit::colors(cx);
+        let taken = move |d: gpui_kit::StyleRefinement| d.bg(c.run.opacity(0.16));
+        let keys = div()
+            .id("chat.input")
+            .test_support()
+            .w_full()
+            .rounded(radius::INPUT)
+            .drag_over::<ExternalPaths>(move |d, _, _, _| taken(d))
+            .drag_over::<DragFile>(move |d, _, _, _| taken(d))
             .capture_action(cx.listener(|this, e: &Enter, window, cx| {
-                if this.suggest.is_some() {
+                if let Some(hi) = this.suggest.as_ref().map(|s| s.hi) {
                     cx.stop_propagation();
-                    let hi = this.suggest.as_ref().map_or(0, |s| s.hi);
                     this.accept(hi, window, cx);
                 } else if !(e.shift || window.modifiers().shift) {
                     cx.stop_propagation();
-                    this.send(window, cx);
+                    this.send(e.secondary, window, cx);
                 }
             }))
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
@@ -557,94 +233,82 @@ impl ChatView {
                     this.accept(hi, window, cx);
                 }
             }))
-            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                if this.suggest.take().is_some() || this.menu.take().is_some() {
-                    cx.stop_propagation();
-                    cx.notify();
-                } else if this.queue_edit.is_none()
-                    && !window.has_active_prompt()
-                    && this.composer_empty(cx)
-                    && this.can_stop_now(cx)
-                {
-                    cx.stop_propagation();
-                    crate::chat::stop(&this.session, window, cx);
-                }
-            }))
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| this.escape(window, cx)))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.step(false, cx)))
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.step(true, cx)))
-            .child(
-                Textarea::new(&self.input)
-                    .appearance(false)
-                    .text_size(theme::doc::body())
-                    .on_paste(move |item, _, cx| {
-                        let (mut paths, mut images, mut skipped) = (vec![], vec![], false);
-                        for entry in &item.entries {
-                            match entry {
-                                ClipboardEntry::ExternalPaths(p) => {
-                                    paths.extend(p.paths().to_vec())
-                                }
-                                ClipboardEntry::Image(i) if IMAGES.contains(&i.format) => images
-                                    .push(Part::Image {
-                                        mime: i.format.mime_type().into(),
-                                        data: i.bytes.clone(),
-                                    }),
-                                ClipboardEntry::Image(_) => skipped = true,
-                                _ => {}
-                            }
-                        }
-                        if !paths.is_empty() || !images.is_empty() {
-                            return me
-                                .update(cx, |this, cx| {
-                                    this.attached
-                                        .extend(images.into_iter().map(Attached::restored));
-                                    if !paths.is_empty() {
-                                        this.attach(paths, false, cx);
-                                    }
-                                    this.composer_changed(cx);
-                                })
-                                .is_ok();
-                        }
-                        if skipped {
-                            let note = "This image format is not supported; paste a PNG";
-                            kernel::activity::say(note, false, cx);
-                            return true;
-                        }
-                        let long = |t: &String| Self::is_long(t) && !t.trim().is_empty();
-                        let Some(text) = item.text().filter(long) else {
-                            return false;
-                        };
-                        me.update(cx, |this, cx| {
-                            this.pasted.push(text);
-                            this.composer_changed(cx);
-                        })
-                        .is_ok()
-                    }),
-            )
+            .capture_action(cx.listener(|this, _: &Paste, _, cx| {
+                if let Some(item) = cx.read_from_clipboard()
+                    && this.paste(&item, cx)
+                {
+                    cx.stop_propagation();
+                }
+            }))
+            .child(ui::anchor("chat.composer"))
+            .child(field);
+        let offers = self.suggestions(cx).map(|offers| {
+            div()
+                .absolute()
+                .bottom_full()
+                .left_0()
+                .right_0()
+                .pb(space::SM)
+                .child(offers)
+        });
+        div()
+            .relative()
+            .w_full()
+            .children(offers.map(deferred))
+            .child(keys)
     }
 
-    pub(super) fn suggestions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.unlisted {
-            let text = "Commands show once the session has started.";
-            let hint = div()
-                .id("chat.unlisted")
-                .test_support()
-                .aria_label(text)
-                .px(space::MD)
-                .py(space::XS)
-                .text_color(theme(cx).muted)
-                .child(text);
-            return Some(hint.into_any_element());
+    fn field(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Composer {
+        let held = self.held(window, cx);
+        let chat = self.session.read(cx);
+        let online = crate::chat::connected(chat, cx);
+        let works = self.can_stop_now(cx);
+        let off = chat.terminal || self.send_paused(cx) || self.attached.iter().any(|a| a.reading);
+        let me = self.me.clone();
+        let mut field = composer("chat.composer", &self.input, suggest::sign)
+            .buttons("chat.send", "chat.stop")
+            .works(works)
+            .holds(held.is_some())
+            .disabled(off)
+            .lead(self.attach_button(cx))
+            .on_sent(move |what, window, cx| {
+                me.update(cx, |this, cx| {
+                    match what {
+                        Sent::Stop => crate::chat::stop(&this.session, window, cx),
+                        Sent::Next => this.send(false, window, cx),
+                        Sent::Now => this.send(true, window, cx),
+                    }
+                    this.focus(window, cx);
+                })
+                .ok();
+            });
+        if online {
+            field = field.lead(self.agent_button(cx)).lead(self.how_button(cx));
+        } else {
+            field = field.lead(small("Waits for its machine").dim());
         }
-        let s = self.suggest.as_ref()?;
-        let rows = s.items.iter().enumerate().map(|(i, (label, _))| {
-            ui::row(("chat.suggest", i), i == s.hi, cx)
-                .test_support()
-                .aria_label(SharedString::from(label.clone()))
-                .on_hint_click(cx.listener(move |this, _, window, cx| this.accept(i, window, cx)))
-                .child(div().min_w_0().truncate().child(label.clone()))
-        });
-        Some(div().flex().flex_col().children(rows).into_any_element())
+        if chat.terminal {
+            field = field.trail(small("In a terminal").dim());
+        }
+        if let Some(context) = self.context_left(cx) {
+            field = field.trail(context);
+        }
+        for over in [self.queue_rows(cx).map(IntoElement::into_any_element), held]
+            .into_iter()
+            .flatten()
+        {
+            field = field.over(over);
+        }
+        field
     }
+}
+
+/// A paste of more than 20 lines or 2000 characters.
+fn is_long(text: &str) -> bool {
+    !text.trim().is_empty() && (text.lines().count() > 20 || text.chars().count() > 2000)
 }
 
 pub(super) fn placeholder(name: &str) -> String {

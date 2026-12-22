@@ -1,0 +1,312 @@
+//! What was said: a message of mine on the right, and what comes up under an answer.
+
+use detached_core::backend::{Model, TurnConfig, effort_label};
+use detached_core::run_record::TurnRecord;
+use gpui_kit::base::TestSupportExt;
+use gpui_kit::{
+    AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+};
+use kernel::session::{Item, Session};
+use kit::Tone;
+use kit::basis::{Icon, row, tiny};
+use kit::controls::{button, copy, icon_button, tip};
+use kit::patterns::{bubble, happened};
+use kit::tokens::{height, space};
+
+use super::super::format::{duration, model_label, turn_labels};
+use super::super::{At, ChatView};
+
+/// A message of more lines than `LONG` shows `SHORT` of them.
+const LONG: usize = 12;
+const SHORT: f32 = 8.;
+/// About so many letters are in a line of a bubble.
+const LINE: usize = 62;
+const SAID: &str = "chat.said";
+
+/// How a turn ended.
+pub(super) struct Ended<'a> {
+    pub(super) ok: bool,
+    pub(super) ms: Option<u64>,
+    pub(super) config: &'a TurnConfig,
+    pub(super) record: Option<&'a TurnRecord>,
+}
+
+impl<'a> Ended<'a> {
+    pub(super) fn of(item: &'a Item) -> Option<Self> {
+        match item {
+            Item::End {
+                stop,
+                ms,
+                config,
+                record,
+            } => Some(Self {
+                ok: crate::chat::done(*stop),
+                ms: Some(*ms),
+                config,
+                record: record.as_deref(),
+            }),
+            Item::PastTurn(config) => Some(Self {
+                ok: true,
+                ms: None,
+                config,
+                record: None,
+            }),
+            _ => None,
+        }
+    }
+}
+
+fn is_long(text: &str) -> bool {
+    let lines = text.lines().map(|l| 1 + l.chars().count() / LINE);
+    lines.sum::<usize>() > LONG
+}
+
+/// When the message `i` of the session was sent, for a turn that has ended or still runs.
+fn sent_at(s: &Session, i: usize) -> Option<i64> {
+    let after = s.items[i + 1..].iter();
+    let mut ends = after.take_while(|it| !matches!(it, Item::User(_)));
+    match ends.find(|it| matches!(it, Item::End { .. })) {
+        Some(Item::End { ms, record, .. }) => {
+            let at = record.as_ref()?.finished_at_ms;
+            Some(at as i64 - *ms as i64)
+        }
+        _ if s.items[i + 1..]
+            .iter()
+            .any(|it| matches!(it, Item::User(_))) =>
+        {
+            None
+        }
+        _ => s.turn_began_ms(),
+    }
+}
+
+fn clock(ms: i64) -> String {
+    crate::util::at(ms / 1000, crate::util::now())
+}
+
+impl ChatView {
+    pub(super) fn mine(&self, i: usize, at: At, text: String, cx: &App) -> AnyElement {
+        let session = &self.session.read(cx).sessions[at.0];
+        let key = (session.entity_id(), at.1);
+        let time = sent_at(session.read(cx), at.1).map(clock);
+        let (me, mine) = (self.me.clone(), text.clone());
+        let tools = row()
+            .flex_none()
+            .gap(space::XS / 2.)
+            .invisible()
+            .group_hover(SAID, |s| s.visible())
+            .children(time.map(|t| tiny(t).faint()))
+            .child(icon_button(("chat.again", i), Icon::Edit, "Edit").on_click(
+                move |_, window, cx| {
+                    me.update(cx, |this, cx| this.take_back(&mine, window, cx))
+                        .ok();
+                },
+            ))
+            .child(copy(
+                ("chat.copyPrompt", i),
+                "Copy the message",
+                text.clone(),
+            ));
+        let open = self.open_said.contains(&key);
+        let long = is_long(&text);
+        let more = long.then(|| {
+            let me = self.me.clone();
+            button(
+                ("chat.whole", i),
+                if open { "Show less" } else { "Show all" },
+            )
+            .quiet()
+            .on_click(move |_, _, cx| {
+                me.update(cx, |this, cx| {
+                    if !this.open_said.remove(&key) {
+                        this.open_said.insert(key);
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+        });
+        let words = div()
+            .w_full()
+            .whitespace_normal()
+            .when(long && !open, |d| {
+                d.max_h(height::prose() * SHORT).overflow_hidden()
+            })
+            .child(text.clone());
+        row()
+            .justify_end()
+            .group(SAID)
+            .gap(space::XS)
+            .child(tools)
+            .child(
+                bubble(("chat.item", i), format!("You: {text}"))
+                    .child(words)
+                    .children(more.map(|b| div().ml(-space::MD).child(b))),
+            )
+            .into_any_element()
+    }
+
+    /// Puts a message back in the box, over what is written there.
+    fn take_back(&mut self, text: &str, window: &mut Window, cx: &mut gpui_kit::Context<Self>) {
+        self.input.update(cx, |s, cx| {
+            s.set_selected_range(0..0, cx);
+            let after = if s.value().is_empty() { "" } else { "\n" };
+            s.insert(format!("{text}{after}"), window, cx);
+        });
+        self.focus(window, cx);
+    }
+
+    /// An answer with the line about its turn under it, which comes up with the pointer.
+    pub(super) fn answered(&self, answer: Option<AnyElement>, end: AnyElement) -> AnyElement {
+        div()
+            .group(SAID)
+            .children(answer)
+            .child(end)
+            .into_any_element()
+    }
+
+    /// What failed, with a way to say the same once more when nothing came after it.
+    pub(super) fn failure(&self, i: usize, at: At, text: &str, cx: &App) -> AnyElement {
+        let chat = self.session.read(cx);
+        let s = chat.sessions[at.0].read(cx);
+        let last = at.0 + 1 == chat.sessions.len()
+            && s.items[at.1 + 1..]
+                .iter()
+                .all(|it| matches!(it, Item::End { .. }));
+        let free = last && s.quiet() && !chat.can_restart(cx) && self.composer_empty(cx);
+        let said = s.items[..at.1].iter().rev().find_map(|it| match it {
+            Item::User(text) => Some(text.clone()),
+            _ => None,
+        });
+        let again = said.filter(|_| free).map(|said| {
+            let me = self.me.clone();
+            button(("chat.retry", i), "Try again").on_click(move |_, _, cx| {
+                me.update(cx, |this, cx| {
+                    this.session.update(cx, |c, cx| c.send(said.clone(), cx));
+                })
+                .ok();
+            })
+        });
+        let line = happened(("chat.item", i), text.to_owned()).tone(Tone::Bad);
+        match again {
+            Some(again) => line.action(again),
+            None => line,
+        }
+        .into_any_element()
+    }
+
+    pub(super) fn end(&self, i: usize, at: At, turn: Ended<'_>, cx: &App) -> AnyElement {
+        let s = self.session.read(cx).sessions[at.0].read(cx);
+        let from = s.items[..at.1]
+            .iter()
+            .rposition(|it| matches!(it, Item::User(_)))
+            .map_or(0, |u| u + 1);
+        let answer = s.items[from..at.1]
+            .iter()
+            .filter_map(|it| match it {
+                Item::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let (full, short) = self.turn_words(at, &turn, cx);
+        let time = turn.record.map(|r| clock(r.finished_at_ms as i64));
+        let shown = time.into_iter().chain(short).collect::<Vec<_>>().join(", ");
+        let full = SharedString::from(full.join(" · "));
+        row()
+            .id(("chat.item", i))
+            .test_support()
+            .aria_label(full.clone())
+            .h(height::control())
+            .gap(space::XS)
+            .when(turn.ok, |d| {
+                d.invisible().group_hover(SAID, |s| s.visible())
+            })
+            .child(
+                div()
+                    .id(("chat.end.label", i))
+                    .test_support()
+                    .aria_label(shown.clone())
+                    .min_w_0()
+                    .tooltip(tip(full))
+                    .child(tiny(shown).faint()),
+            )
+            .children(
+                (!answer.is_empty()).then(|| copy(("chat.copy", i), "Copy the answer", answer)),
+            )
+            .into_any_element()
+    }
+
+    /// Everything about a turn, and what is worth a word: a model or an effort only when they are
+    /// not those of the turn before.
+    fn turn_words(&self, at: At, turn: &Ended<'_>, cx: &App) -> (Vec<String>, Vec<String>) {
+        let chat = self.session.read(cx);
+        let s = chat.sessions[at.0].read(cx);
+        let cur = chat.current().map(|s| s.read(cx));
+        let models = match cur.map(|s| &s.models[..]) {
+            Some(m) if !m.is_empty() => m,
+            _ => &s.models[..],
+        };
+        let labels =
+            |c: &TurnConfig, m: &[Model]| turn_labels(c, if m.is_empty() { models } else { m });
+        let last = |s: &Session, to: usize| {
+            s.items[..to]
+                .iter()
+                .rev()
+                .find_map(Ended::of)
+                .map(|e| labels(e.config, &s.models))
+        };
+        let before = last(s, at.1).or_else(|| {
+            let mut earlier = chat.sessions[..at.0].iter().rev();
+            earlier.find_map(|s| last(s.read(cx), s.read(cx).items.len()))
+        });
+        let (model, effort) = labels(turn.config, &s.models);
+        let (was_model, was_effort) = before.unwrap_or_else(|| self.chosen_labels(models, cx));
+        let mut full = vec![];
+        let mut short = vec![];
+        for (now, was) in [(model, was_model), (effort, was_effort)] {
+            short.extend(now.clone().filter(|_| was.is_some() && was != now));
+            full.extend(now);
+        }
+        if let Some(ms) = turn.ms {
+            let took = duration(ms);
+            full.push(match turn.ok {
+                true => format!("Done in {took}"),
+                false => format!("Stopped after {took}"),
+            });
+            short.push(match turn.ok {
+                true => took,
+                false => format!("Stopped after {took}"),
+            });
+        }
+        let total = turn
+            .record
+            .filter(|r| r.metrics.tokens.is_some())
+            .map(|r| r.metrics.total_tokens())
+            .filter(|&n| n > 0);
+        if let Some(total) = total {
+            let count = format!("{} tokens", ui::fmt::tokens(total));
+            full.push(count.clone());
+            short.push(count);
+        }
+        (full, short)
+    }
+
+    /// The model and the effort the chat works with.
+    fn chosen_labels(&self, models: &[Model], cx: &App) -> (Option<String>, Option<String>) {
+        let chat = self.session.read(cx);
+        let opened = chat.current().map(|s| s.read(cx));
+        let opened = opened.filter(|s| s.version.is_some());
+        let model = opened
+            .map_or(chat.model.as_deref(), |s| s.option("model"))
+            .filter(|m| *m != "default")
+            .map(|m| model_label(m, models));
+        let effort = opened
+            .map_or(chat.effort.as_deref(), |s| {
+                s.option("effort").filter(|e| !e.is_empty())
+            })
+            .map(effort_label);
+        (model, effort)
+    }
+}

@@ -13,15 +13,17 @@ mod transcript;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::Duration;
 
 use detached_core::backend::{Past, Prompt};
 use detached_core::limits::Snapshot;
 use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::input::InputContent;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{
-    App, AppContext, Context, Div, Entity, EntityId, FocusHandle, FollowMode, InteractiveElement,
-    IntoElement, ListAlignment, ListState, ParentElement, Pixels, Render, Styled, Subscription,
-    Task, WeakEntity, Window, canvas, div, px,
+    App, AppContext, Context, Div, Entity, EntityId, ExternalPaths, FocusHandle, FollowMode,
+    InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement, Pixels, Render,
+    SharedString, Styled, Subscription, Task, WeakEntity, Window, canvas, div, px,
 };
 use kernel::agents::Agents;
 use kernel::calls::ChatQuery;
@@ -40,6 +42,7 @@ pub(super) use outgoing::Outgoing;
 
 use super::Chat;
 use super::state::{Attached, Composer, Draft, HostDrafts};
+use crate::files::DragFile;
 use ask::Choice;
 use composer::{Suggest, placeholder};
 use format::model_label;
@@ -55,12 +58,6 @@ pub struct ChatView {
     pasted: Vec<String>,
     attached: Vec<Attached>,
     outgoing: Vec<Entity<Outgoing>>,
-    composer_focus: FocusHandle,
-    provider_focus: FocusHandle,
-    /// The agent's row the keys are on while its menu is open.
-    menu: Option<usize>,
-    /// Measured width of the composer card; decides which bar controls fit inline.
-    bar_width: Pixels,
     panel_width: Pixels,
     panel_height: Pixels,
     transcript_height: Pixels,
@@ -69,8 +66,13 @@ pub struct ChatView {
     /// Whether the transcript follows the bottom.
     stick: bool,
     suggest: Option<Suggest>,
-    /// Groups of tool calls opened or closed against their default, by their first call's id.
-    toggled: HashSet<String>,
+    /// Lines of work that show their steps, by the first of them.
+    open_work: HashSet<(EntityId, usize)>,
+    /// Long messages of mine that show whole.
+    open_said: HashSet<(EntityId, usize)>,
+    /// What the agent does, as said now; it changes once a second.
+    act: Option<(SharedString, SharedString)>,
+    _act: Task<()>,
     /// Tool calls whose output shows.
     outputs: HashSet<String>,
     /// Thought blocks expanded by the user.
@@ -148,12 +150,13 @@ impl ChatView {
         };
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .auto_grow(1, 8)
+                .auto_grow(1, 10)
                 .placeholder(placeholder(p.name))
-                .default_value(draft.text)
         });
-        input.update(cx, |s, cx| s.focus(window, cx));
-        let composer_focus = cx.focus_handle();
+        input.update(cx, |s, cx| {
+            s.set_value(draft.text, window, cx);
+            s.focus(window, cx);
+        });
         let agents = Agents::global(cx);
         agents.update(cx, |a, cx| a.ensure_loaded(cx));
         let mut subscriptions = vec![
@@ -191,8 +194,6 @@ impl ChatView {
             cx.observe_global::<Chats>(|_, cx| cx.notify()),
             kernel::council::live::observe_runs(cx),
             cx.observe(&agents, |_, _, cx| cx.notify()),
-            cx.on_focus_in(&composer_focus, window, |_, _, cx| cx.notify()),
-            cx.on_focus_out(&composer_focus, window, |_, _, _, cx| cx.notify()),
             cx.observe(&Settings::global(cx), |this: &mut ChatView, _, cx| {
                 if this.session.read(cx).untouched(cx) {
                     this.session.update(cx, |s, cx| s.refresh_defaults(cx));
@@ -234,17 +235,16 @@ impl ChatView {
             pasted: draft.pasted,
             attached: draft.attached,
             outgoing,
-            composer_focus,
-            provider_focus: cx.focus_handle(),
-            menu: None,
-            bar_width: px(0.),
             panel_width: Pixels::ZERO,
             panel_height: Pixels::ZERO,
             transcript_height: Pixels::ZERO,
             list,
             stick: true,
             suggest: None,
-            toggled: HashSet::new(),
+            open_work: HashSet::new(),
+            open_said: HashSet::new(),
+            act: None,
+            _act: Task::ready(()),
             outputs: HashSet::new(),
             expanded_thoughts: HashSet::new(),
             expanded_asks: HashSet::new(),
@@ -296,6 +296,30 @@ impl ChatView {
             self.past =
                 Self::history(&self.session, cx).map(|past| (p.id, Interest::view(past, cx)));
         }
+    }
+
+    /// Says what the agent does at once when it starts, then once a second.
+    fn follow_act(&mut self, cx: &mut Context<Self>) {
+        let act = self.act_now(cx);
+        if act.is_some() == self.act.is_some() {
+            return;
+        }
+        self.act = act;
+        self._act = match self.act {
+            Some(_) => cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    let said = this.update(cx, |this, cx| {
+                        this.act = this.act_now(cx);
+                        cx.notify();
+                    });
+                    if said.is_err() {
+                        break;
+                    }
+                }
+            }),
+            None => Task::ready(()),
+        };
     }
 
     fn history(
@@ -372,6 +396,7 @@ impl Render for ChatView {
         }
         let t = theme(cx);
         self.follow(window, cx);
+        self.follow_act(cx);
         let transcript = self.transcript(cx);
         let row_count = transcript.rows.len();
         let had = self.list.item_count();
@@ -416,7 +441,7 @@ impl Render for ChatView {
         .absolute()
         .size_full();
         let fresh = row_count == 0;
-        let composer = self.composer_section(panel_h, inset, window, cx);
+        let composer = self.foot(panel_h, inset, window, cx);
         let body = match fresh {
             true => self.welcome(composer, inset, cx),
             false => div()
@@ -432,6 +457,12 @@ impl Render for ChatView {
             .relative()
             .size_full()
             .bg(t.panel_bg)
+            .on_drop(cx.listener(|this, p: &ExternalPaths, _, cx| {
+                this.attach(p.paths().to_vec(), false, cx)
+            }))
+            .on_drop(
+                cx.listener(|this, f: &DragFile, _, cx| this.attach(vec![f.0.clone()], true, cx)),
+            )
             .child(measure_panel)
             .child(body)
             .into_any_element()
@@ -458,7 +489,7 @@ fn restored(session: &Entity<Chat>, cx: &mut App) -> Composer {
     let prompt = super::session::returned(session, cx).unwrap_or_default();
     Composer {
         draft: Draft {
-            text: prompt.text,
+            text: InputContent::from(prompt.text),
             attached: prompt.parts.into_iter().map(Attached::restored).collect(),
             ..Draft::default()
         },

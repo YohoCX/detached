@@ -1,13 +1,17 @@
 use detached_core::backend::{Part, Prompt};
-use gpui_kit::base::{Button, TestSupportExt};
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Role, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::{ChatAction, Scope as HostScope, WriteOutcome};
 use kernel::chat::Chat;
 use kernel::session::PromptState;
-use ui::{self, space, text, theme};
+use kit::Tone;
+use kit::basis::{column, row, small, tiny};
+use kit::controls::{Button, button};
+use kit::patterns::bubble;
+use kit::tokens::space;
 
 use super::ChatView;
 use crate::chat::state::{Attached, Draft};
@@ -50,7 +54,7 @@ impl From<PromptState> for Status {
 }
 
 impl Status {
-    pub(super) fn label(self, i: usize, cx: &App) -> impl IntoElement + use<> {
+    pub(super) fn label(self, i: usize) -> impl IntoElement + use<> {
         let label = match self {
             Self::Sending => "Sending…",
             Self::Accepted => "Accepted by host",
@@ -66,10 +70,7 @@ impl Status {
             .test_support()
             .aria_label(label)
             .flex_none()
-            .whitespace_nowrap()
-            .text_size(text::small())
-            .text_color(theme(cx).muted)
-            .child(label)
+            .child(tiny(label).faint())
     }
 }
 
@@ -161,14 +162,14 @@ fn prepare(
 
 impl Draft {
     pub(super) fn is_empty(&self) -> bool {
-        self.text.is_empty() && self.pasted.is_empty() && self.attached.is_empty()
+        self.text.text().is_empty() && self.pasted.is_empty() && self.attached.is_empty()
     }
 }
 
 impl ChatView {
     pub(super) fn take_draft(&mut self, cx: &App) -> Draft {
         Draft {
-            text: self.input.read(cx).value().to_string(),
+            text: self.input.read(cx).content(),
             pasted: std::mem::take(&mut self.pasted),
             attached: std::mem::take(&mut self.attached),
         }
@@ -193,7 +194,8 @@ impl ChatView {
             })
     }
 
-    pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Sends what is written; while the agent works it waits for its next turn, or goes `now`.
+    pub(super) fn send(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
         let chat = self.session.read(cx);
         if chat.terminal || self.send_paused(cx) {
             return;
@@ -209,7 +211,11 @@ impl ChatView {
             Err(note) => return kernel::activity::say(note, false, cx),
         };
         if !chat.is_mirror() {
-            if self.session.update(cx, |s, cx| s.send(prompt, cx)) {
+            let sent = self.session.update(cx, |s, cx| match now {
+                true => s.send(prompt, cx),
+                false => s.queue(prompt, cx),
+            });
+            if sent {
                 self.clear_composer(window, cx);
             }
             return;
@@ -232,7 +238,7 @@ impl ChatView {
         self.outgoing.push(entry.clone());
         self.transcript = None;
         self.clear_composer(window, cx);
-        Self::write_prompt(scope, chat, entry, prompt, cx);
+        Self::write_prompt(scope, chat, entry, prompt, !now, cx);
     }
 
     fn write_prompt(
@@ -240,6 +246,7 @@ impl ChatView {
         chat: String,
         entry: Entity<Outgoing>,
         prompt: Prompt,
+        waits: bool,
         cx: &mut App,
     ) {
         let receipt = entry.update(cx, |p, cx| {
@@ -255,7 +262,7 @@ impl ChatView {
             ChatAction::Prompt {
                 receipt,
                 prompt,
-                waits: false,
+                waits,
             },
         );
         let entry = entry.downgrade();
@@ -284,7 +291,7 @@ impl ChatView {
         };
         let draft = &p.draft;
         match prepare(
-            &draft.text,
+            draft.text.text(),
             &draft.pasted,
             &draft.attached,
             self.takes_no_images(cx),
@@ -293,7 +300,7 @@ impl ChatView {
                 let Some(delivery) = &p.delivery else { return };
                 let id = chat.id().to_owned();
                 if !matches!(delivery.outcome, Some(WriteOutcome::Unknown)) {
-                    return Self::write_prompt(scope, id, entry, prompt, cx);
+                    return Self::write_prompt(scope, id, entry, prompt, true, cx);
                 }
                 let chat = self.session.clone();
                 let check = scope.prompt_receipt(cx, id.clone(), delivery.receipt.clone());
@@ -322,7 +329,7 @@ impl ChatView {
                                     && connected(chat, cx)
                                     && entry.read(cx).can_retry(chat, cx) =>
                             {
-                                Self::write_prompt(scope, id, entry, prompt, cx);
+                                Self::write_prompt(scope, id, entry, prompt, true, cx);
                             }
                             Ok(_) => {}
                             Err(reason) => {
@@ -377,130 +384,70 @@ impl ChatView {
         let p = entry.read(cx);
         let status = p.status(chat, cx);
         let mut actions = Vec::new();
-        let reason = if status == Status::Refused
-            && let Some(WriteOutcome::Refused(reason)) =
-                p.delivery.as_ref().and_then(|d| d.outcome.as_ref())
-        {
-            Some(reason.to_string())
-        } else {
-            None
+        let refused = p.delivery.as_ref().and_then(|d| d.outcome.as_ref());
+        let reason = match refused {
+            Some(WriteOutcome::Refused(reason)) if status == Status::Refused => {
+                Some(reason.to_string())
+            }
+            _ => None,
         };
         if p.can_retry(chat, cx) {
             let entry = entry.clone();
             let enabled = !chat.terminal && !self.send_paused(cx);
-            let button = delivery_button(("chat.retry", i), "Retry", cx).disabled(!enabled);
             actions.push(
-                ui::key_hints::hint_button(
-                    button,
-                    "Retry",
-                    enabled,
-                    cx.listener(move |this, _, window, cx| {
+                button(("chat.retry", i), "Retry")
+                    .disabled(!enabled)
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.retry(entry.clone(), cx);
                         this.focus(window, cx);
-                    }),
-                )
-                .into_any_element(),
+                    })),
             );
         }
         if matches!(status, Status::Refused | Status::SavedDraft) {
             let entry = entry.clone();
-            actions.push(
-                ui::key_hints::hint_button(
-                    delivery_button(("chat.restoreDraft", i), "Restore draft", cx),
-                    "Restore draft",
-                    true,
-                    cx.listener(move |this, _, window, cx| this.restore(&entry, window, cx)),
-                )
-                .into_any_element(),
-            );
+            actions.push(button(("chat.restoreDraft", i), "Restore draft").on_click(
+                cx.listener(move |this, _, window, cx| this.restore(&entry, window, cx)),
+            ));
         }
-        let text = prompt_text(&p.draft.text, &p.draft.pasted);
+        let text = prompt_text(p.draft.text.text(), &p.draft.pasted);
         let files = p
             .draft
             .attached
             .iter()
             .map(|a| a.part.chip().name)
             .collect();
-        self.delivery_row(i, text, files, (status, reason), actions, cx)
+        self.delivery_row(i, text, files, (status, reason), actions)
     }
 
+    /// A message on its way: the bubble, and under it how far it is and what can be done.
     pub(super) fn delivery_row(
         &self,
         i: usize,
         text: String,
         files: Vec<String>,
         (status, reason): (Status, Option<String>),
-        actions: Vec<AnyElement>,
-        cx: &App,
+        actions: Vec<Button>,
     ) -> AnyElement {
         let files = files.join(", ");
-        let content = [text.as_str(), files.as_str()]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let bubble = self
-            .user_bubble(i, format!("You: {content}"), cx)
-            .flex()
-            .flex_col()
+        let said = [text.as_str(), files.as_str()];
+        let said: Vec<_> = said.into_iter().filter(|s| !s.is_empty()).collect();
+        let bubble = bubble(("chat.item", i), format!("You: {}", said.join("\n")))
+            .when(!text.is_empty(), |b| {
+                b.child(div().w_full().whitespace_normal().child(text))
+            })
+            .when(!files.is_empty(), |b| b.child(small(files).dim().wraps()));
+        let reason = reason.map(|reason| {
+            div()
+                .id(("chat.delivery.reason", i))
+                .test_support()
+                .child(tiny(reason).tone(Tone::Bad).wraps())
+        });
+        column()
+            .items_end()
             .gap(space::XS)
-            .when(!text.is_empty(), |d| {
-                d.child(div().w_full().min_w_0().child(text))
-            })
-            .when(!files.is_empty(), |d| {
-                d.child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .text_size(text::small())
-                        .child(files),
-                )
-            })
-            .when_some(reason, |d, reason| {
-                d.child(
-                    div()
-                        .id(("chat.delivery.reason", i))
-                        .test_support()
-                        .w_full()
-                        .min_w_0()
-                        .text_size(text::small())
-                        .text_color(theme(cx).error)
-                        .child(reason),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .when(!actions.is_empty(), |d| {
-                        d.min_h(ui::theme::control::height())
-                    })
-                    .gap(space::SM)
-                    .child(status.label(i, cx))
-                    .children(actions),
-            );
-        div()
-            .flex()
-            .justify_end()
-            .pt(space::MD)
             .child(bubble)
+            .children(reason)
+            .child(row().child(status.label(i)).children(actions))
             .into_any_element()
     }
-}
-
-fn delivery_button(id: (&'static str, usize), label: &'static str, cx: &App) -> Button {
-    let t = theme(cx);
-    Button::new(id)
-        .role(Role::Button)
-        .accessibility_label(label)
-        .flex_none()
-        .whitespace_nowrap()
-        .h(ui::theme::control::height())
-        .px(space::SM)
-        .text_size(text::small())
-        .text_color(t.fg)
-        .hover(|s| s.bg(t.hover))
-        .focus_visible(|s| s.bg(t.active_bg))
-        .child(label)
 }

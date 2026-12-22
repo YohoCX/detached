@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use detached_core::backend::Part;
+use gpui_kit::base::input::InputContent;
 use gpui_kit::{Entity, Global};
 use kernel::calls::{Attachment, IMAGE_MAX, ScopeId};
 
@@ -90,11 +91,20 @@ pub(super) fn byte_size(n: usize) -> String {
     }
 }
 
-#[derive(Default)]
 pub(super) struct Draft {
-    pub(super) text: String,
+    pub(super) text: InputContent,
     pub(super) pasted: Vec<String>,
     pub(super) attached: Vec<Attached>,
+}
+
+impl Default for Draft {
+    fn default() -> Self {
+        Self {
+            text: InputContent::new(""),
+            pasted: Vec::new(),
+            attached: Vec::new(),
+        }
+    }
 }
 
 #[derive(Default)]

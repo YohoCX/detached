@@ -169,7 +169,8 @@ fn a_host_chat_shows_the_full_permission_card_and_opens_host_files(cx: &mut Test
     });
 
     let conductor = host.read(|cx| chat.read(cx).conversation(cx).unwrap().to_owned());
-    pick(app, "chat.more", "Wake on messages");
+    app.click("chat.agent");
+    app.click("chat.wake");
     wait_until(app, |app| {
         app.update(|_, cx| {
             kernel::inbox::Messages::in_scope(&scope, cx)
@@ -416,12 +417,46 @@ fn menu_item(cx: &mut VisualTestContext, label: &str) -> Option<usize> {
     })
 }
 
-fn menu_labels(cx: &mut VisualTestContext) -> Vec<String> {
+/// Picks who answers a chat that has no message yet.
+fn pick_agent(cx: &mut VisualTestContext, provider: &str) {
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| kernel::agents::Agents::global(cx).read(cx).loaded())
+    });
+    cx.click("chat.agent");
+    cx.click("chat.provider");
+    cx.click(SharedString::from(format!("chat.provider.{provider}")));
+}
+
+/// Every word drawn in `id`.
+fn within(cx: &mut VisualTestContext, id: &'static str) -> String {
     cx.update(|w, cx| {
         w.render_frame(cx);
-        (0..64usize)
-            .filter_map(|n| w.try_find(("menu.item", n))?.label().map(str::to_owned))
-            .collect()
+        let id = gpui_kit::ElementId::from(id);
+        let drawn = texts(w).into_iter().filter(|t| t.path().contains(&id));
+        drawn
+            .map(|t| t.text().to_owned())
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
+}
+
+/// What comes up under the pointer over `id`.
+fn tip_of(cx: &mut VisualTestContext, id: &'static str) -> String {
+    let before = cx.update(|w, cx| {
+        w.render_frame(cx);
+        texts(w).len()
+    });
+    cx.update(|w, cx| w.hover(id, cx));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(500));
+    settle(cx);
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        let drawn = texts(w).into_iter().skip(before);
+        drawn
+            .map(|t| t.text().to_owned())
+            .collect::<Vec<_>>()
+            .join(" ")
     })
 }
 
@@ -429,6 +464,18 @@ fn menu_labels(cx: &mut VisualTestContext) -> Vec<String> {
 fn pick(cx: &mut VisualTestContext, trigger: &'static str, label: &str) {
     if trigger == "pane.new" && cx.find("pane.new").is_none() {
         cx.click("sessions.row.main");
+    }
+    if let "chat.model" | "chat.effort" | "chat.mode" | "chat.plugin" = trigger {
+        cx.click(if trigger == "chat.mode" {
+            trigger
+        } else {
+            "chat.agent"
+        });
+        if trigger == "chat.plugin" {
+            cx.click("chat.plugins");
+        }
+        let id = format!("{trigger}.{}", label.to_lowercase());
+        return cx.click(SharedString::from(id));
     }
     cx.click(trigger);
     let n = menu_item(cx, label).unwrap_or_else(|| panic!("{label} in {trigger}"));
@@ -501,11 +548,17 @@ fn set_cli(cx: &mut VisualTestContext, cli: &Path) {
     cx.update(|_, cx| kernel::core(cx).set_block(BLOCK, config).unwrap());
 }
 
+/// Gives the agent `text` in the middle of its turn.
+fn give(cx: &mut VisualTestContext, text: &str) {
+    cx.input(text);
+    cx.press("secondary-enter");
+}
+
 /// A turn held open with "zero" sent to it, and "two" and "three" queued behind.
 fn queued_two(cx: &mut VisualTestContext) {
     say(cx, "one; wait g1");
     wait_for_item(cx, "said one");
-    say(cx, "zero");
+    give(cx, "zero");
     assert!(cx.find("chat.queue.steering").is_some());
     say(cx, "two");
     say(cx, "three");
@@ -607,11 +660,7 @@ fn disabling_the_selected_provider_keeps_the_first_message_in_the_composer(
     cx: &mut TestAppContext,
 ) {
     let cx = &mut open_seeded(cx, codex);
-    cx.click("chat.provider.pick");
-    wait_until(cx, |cx| {
-        description(cx, ("chat.agent", 1usize)).as_deref() == Some("Logged in")
-    });
-    cx.click(("chat.agent", 1usize));
+    pick_agent(cx, "codex");
     cx.input("hello");
 
     cx.update(|_, cx| detached_app::settings::open(cx, "agents"));
@@ -623,7 +672,7 @@ fn disabling_the_selected_provider_keeps_the_first_message_in_the_composer(
         })
     });
     cx.update(|_, cx| detached_app::settings::close(cx));
-    assert_eq!(label(cx, "chat.name").as_deref(), Some("Codex"));
+    assert!(tip_of(cx, "chat.agent").contains("Codex"));
     cx.click("chat.input");
     cx.press("enter");
     assert_eq!(composer(cx).value(), Some("hello"));
@@ -634,9 +683,7 @@ fn disabling_the_selected_provider_keeps_the_first_message_in_the_composer(
             .is_some_and(|m| m.text.contains("Select an enabled provider"))
     }));
 
-    cx.click("chat.provider.pick");
-    cx.click(("chat.agent", 0usize));
-    assert_eq!(label(cx, "chat.name").as_deref(), Some(CLAUDE.name));
+    pick_agent(cx, "claude");
     cx.click("chat.send");
     wait_for_item(cx, "said hello");
 }
@@ -700,12 +747,15 @@ fn a_message_is_answered_and_the_turn_ends(cx: &mut TestAppContext) {
     );
     assert_eq!(got.len(), 3);
     // Usage comes after the turn's end.
-    cx.click("chat.more");
     wait_until(cx, |cx| {
-        cx.find("chat.usage")
-            .and_then(|e| e.label().map(String::from))
-            == Some("Context 25%".into())
+        cx.click("chat.agent");
+        let found = cx.find("chat.context").is_some();
+        if !found {
+            cx.press("escape");
+        }
+        found
     });
+    assert!(within(cx, "chat.context").contains("25% of 200.0k"));
 }
 
 #[gpui_kit::test]
@@ -731,10 +781,7 @@ fn an_opened_chat_starts_nothing_until_the_first_message(cx: &mut TestAppContext
     };
     no_session(&mut app);
     pick(&mut app, "chat.model", "haiku");
-    assert_eq!(
-        description(&mut app, "chat.model").as_deref(),
-        Some("haiku")
-    );
+    assert_eq!(label(&mut app, "chat.agent").as_deref(), Some("haiku"));
     no_session(&mut app);
 
     app.update(|_, cx| detached_app::settings::open(cx, "chat"));
@@ -745,18 +792,11 @@ fn an_opened_chat_starts_nothing_until_the_first_message(cx: &mut TestAppContext
         cx.settings(|s| Preset::read(s).providers["claude"].model.as_deref() == Some("opus"))
     });
     app.update(|_, cx| detached_app::settings::close(cx));
-    assert_eq!(
-        description(&mut app, "chat.model").as_deref(),
-        Some("haiku")
-    );
+    assert_eq!(label(&mut app, "chat.agent").as_deref(), Some("haiku"));
     no_session(&mut app);
 
-    app.click("chat.provider.pick");
-    wait_until(&mut app, |cx| {
-        description(cx, ("chat.agent", 1usize)).as_deref() == Some("Logged in")
-    });
-    app.click(("chat.agent", 1usize));
-    assert_eq!(label(&mut app, "chat.name").as_deref(), Some("Codex"));
+    pick_agent(&mut app, "codex");
+    assert!(tip_of(&mut app, "chat.agent").contains("Codex"));
     no_session(&mut app);
 
     let repo = app.sb.solo().display().to_string();
@@ -765,7 +805,7 @@ fn an_opened_chat_starts_nothing_until_the_first_message(cx: &mut TestAppContext
             .unwrap()
             .update(cx, |s, cx| s.reset(cx));
     });
-    assert_eq!(description(&mut app, "chat.model").as_deref(), Some("opus"));
+    assert_eq!(label(&mut app, "chat.agent").as_deref(), Some("opus"));
     no_session(&mut app);
 
     app.workspace(|w, cx| w.show(Doc::Mr { repo, number: 1 }, cx));
@@ -941,7 +981,8 @@ fn continuing_in_a_terminal_uses_the_chat_folder_and_imports_new_turns(cx: &mut 
     let cwd = cx.sb.solo();
     cx.update(|_, cx| chat::resume(cwd.display().to_string(), &CLAUDE, conversation.into(), cx));
     wait_for_item(cx, "fixed");
-    pick(cx, "chat.more", "Continue in terminal");
+    cx.click("chat.agent");
+    cx.click("chat.terminal");
     wait_until(cx, |cx| cx.find("terminal").is_some());
     cx.update(|_, cx| {
         let terminals = Terminals::global(cx);
@@ -979,13 +1020,14 @@ fn a_model_without_auto_is_marked_and_the_mode_drop_reported(cx: &mut TestAppCon
     say(cx, "effort");
     wait_for_item(cx, "sonnet · High · Done in ");
     idle(cx);
-    pick(cx, "chat.model", "old (no auto)");
+    pick(cx, "chat.model", "old");
     wait_for_item(cx, "Asked for Auto, the session runs in Manual.");
-    wait_until(cx, |cx| cx.find("chat.effort").is_none());
+    wait_until(cx, |cx| label(cx, "chat.agent").as_deref() == Some("old"));
     say(cx, "say switched");
     wait_for_item(cx, "old · Done in ");
     idle(cx);
-    pick(cx, "chat.more", "Save as default");
+    cx.click("chat.agent");
+    cx.click("chat.defaults");
     wait_until(cx, |cx| {
         cx.settings(|s| {
             let preset = Preset::read(s);
@@ -1001,14 +1043,10 @@ fn auto_is_armed_again_after_a_model_switch(cx: &mut TestAppContext) {
     say(cx, "model");
     wait_for_item(cx, "default auto");
     idle(cx);
-    pick(cx, "chat.model", "old (no auto)");
+    pick(cx, "chat.model", "old");
     wait_for_item(cx, "Asked for Auto, the session runs in Manual.");
     pick(cx, "chat.model", "haiku");
-    let model = |cx: &mut VisualTestContext| {
-        cx.find("chat.model")
-            .and_then(|e| e.description().map(String::from))
-    };
-    wait_until(cx, |cx| model(cx).as_deref() == Some("haiku"));
+    wait_until(cx, |cx| label(cx, "chat.agent").as_deref() == Some("haiku"));
     say(cx, "model");
     wait_for_item(cx, "haiku auto");
 }
@@ -1018,10 +1056,7 @@ fn a_mode_picked_while_the_session_starts_is_the_one_it_runs_in(cx: &mut TestApp
     let cx = &mut open_seeded(cx, |sb| fake(sb, json!({"init_wait": "go"})));
     say(cx, "model");
     pick(cx, "chat.mode", "Plan");
-    let mode = cx
-        .find("chat.mode")
-        .and_then(|e| e.description().map(String::from));
-    assert_eq!(mode.as_deref(), Some("Plan"));
+    assert_eq!(label(cx, "chat.mode").as_deref(), Some("Step by step"));
     std::fs::write(cx.sb.path("claude/go"), "").unwrap();
     wait_for_item(cx, "default ");
     idle(cx);
@@ -1122,7 +1157,7 @@ fn a_claude_the_client_cannot_talk_to_names_the_terminal_and_the_floor(cx: &mut 
 #[gpui_kit::test]
 fn the_chat_names_what_runs_by_the_provider_s_label(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
-    assert_eq!(label(cx, "chat.name").as_deref(), Some(CLAUDE.name));
+    assert!(tip_of(cx, "chat.agent").contains(CLAUDE.name));
     assert_eq!(label(cx, "doc.chat").as_deref(), Some("New chat"));
     assert_eq!(
         description(cx, "doc.chat").as_deref(),
@@ -1196,10 +1231,6 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
     };
     let owner = detached_core::sessions::chat_owner(&cx.sb.state, &cwd).unwrap();
     assert_eq!(owner.1, session);
-    assert!(
-        cx.find("chat.checkout").is_none(),
-        "redundant checkout row hides when matching the active session name"
-    );
     assert!(description(cx, "doc.chat").is_some_and(|tip| tip.contains("Topic")));
     cx.click("tab.chats");
     wait_until(cx, |cx| {
@@ -1322,14 +1353,12 @@ fn chats_in_one_group_message_each_other_and_a_message_wakes_the_one_with_wake_o
     idle(cx);
     let first = id(cx, 0);
     let second = id(cx, 1);
-    let checked = |cx: &mut VisualTestContext, label: &str| {
-        let n = menu_item(cx, label)?;
-        cx.find(("menu.item", n)).map(|e| e.checked() == Some(true))
-    };
-    cx.click("chat.more");
-    assert_eq!(checked(cx, "Wake on messages"), Some(false));
+    let wakes = |cx: &mut VisualTestContext| cx.find("chat.wake").unwrap().checked() == Some(true);
+    cx.click("chat.agent");
+    assert!(!wakes(cx));
     cx.press("escape");
-    pick(cx, "chat.more", "Wake on messages");
+    cx.click("chat.agent");
+    cx.click("chat.wake");
     wait_until(cx, |cx| {
         cx.update(|_, cx| {
             kernel::inbox::Messages::get(cx)
@@ -1338,8 +1367,8 @@ fn chats_in_one_group_message_each_other_and_a_message_wakes_the_one_with_wake_o
                 .contains(&second)
         })
     });
-    cx.click("chat.more");
-    assert_eq!(checked(cx, "Wake on messages"), Some(true));
+    cx.click("chat.agent");
+    assert!(wakes(cx));
     cx.press("escape");
 
     cx.update(|_, cx| {
@@ -1377,33 +1406,6 @@ fn chats_in_one_group_message_each_other_and_a_message_wakes_the_one_with_wake_o
             .iter()
             .any(|i| i.starts_with("You:") && i.contains("hello"))
     );
-}
-
-#[gpui_kit::test]
-fn composer_menu_has_no_join_or_new_group_items(cx: &mut TestAppContext) {
-    let cx = &mut open(cx);
-    say(cx, "say ready");
-    wait_for_item(cx, "ready");
-    idle(cx);
-    let conv = id(cx, 0);
-    cx.update(|_, cx| {
-        kernel::inbox::join(cx, "peer", Some("Group 1".into()));
-        kernel::inbox::join(cx, &conv, Some("Group 2".into()));
-    });
-    wait_until(cx, |cx| {
-        cx.update(|_, cx| kernel::inbox::Messages::get(cx).group(&conv).is_some())
-    });
-
-    cx.click("chat.more");
-    let labels = menu_labels(cx);
-    assert!(labels.iter().any(|l| l == "Wake on messages"), "{labels:?}");
-    assert!(
-        labels.iter().all(|l| !l.starts_with("Join ")
-            && !l.starts_with("New group")
-            && !l.starts_with("Leave ")),
-        "unexpected group items in menu: {labels:?}"
-    );
-    cx.press("escape");
 }
 
 /// Codex on, `fake_acp` its adapter and CLI beside `fake_claude`, its sessions in a Codex home.
@@ -1574,19 +1576,15 @@ fn the_composer_offers_cached_efforts_until_live_configuration_arrives(cx: &mut 
             )
             .unwrap();
     });
-    assert_eq!(
-        description(cx, "chat.effort").as_deref(),
-        Some("Default effort")
-    );
-    cx.click("chat.effort");
-    assert!(menu_item(cx, "High").is_some());
-    assert!(menu_item(cx, "Medium").is_none());
+    cx.click("chat.agent");
+    assert!(cx.find("chat.effort.high").is_some());
+    assert!(cx.find("chat.effort.medium").is_none());
     cx.press("escape");
     cx.click("chat.input");
     say(cx, "say hello");
     drop(gate);
     wait_until(cx, |cx| {
-        description(cx, "chat.effort").as_deref() == Some("Medium")
+        label(cx, "chat.agent").is_some_and(|l| l.ends_with(" Medium"))
     });
     wait_until(cx, |cx| {
         cx.update(|_, cx| {
@@ -1599,7 +1597,9 @@ fn the_composer_offers_cached_efforts_until_live_configuration_arrives(cx: &mut 
     say(cx, "no-effort");
     wait_for_item(cx, "effort withdrawn");
     idle(cx);
-    assert!(cx.find("chat.effort").is_none());
+    cx.click("chat.agent");
+    assert!(cx.find("chat.defaults").is_some());
+    assert!(cx.find("chat.effort.high").is_none());
 }
 
 #[gpui_kit::test]
@@ -1722,26 +1722,18 @@ fn an_empty_chat_switch_uses_the_new_provider_s_preset(cx: &mut TestAppContext) 
             .unwrap();
         warm(sb);
     });
-    assert_eq!(label(cx, "chat.name").as_deref(), Some("Codex"));
     assert_eq!(
-        description(cx, "chat.model").as_deref(),
-        Some("GPT-5.5 mini"),
-        "{:?}",
-        items(cx)
+        label(cx, "chat.agent").as_deref(),
+        Some("GPT-5.5 mini High")
     );
-    assert_eq!(description(cx, "chat.effort").as_deref(), Some("High"));
-    assert_eq!(description(cx, "chat.mode").as_deref(), Some("Manual"));
-    cx.click("chat.provider.pick");
-    wait_until(cx, |cx| {
-        description(cx, ("chat.agent", 0usize)).as_deref() == Some("Logged in")
-    });
-    cx.click(("chat.agent", 0usize));
+    assert_eq!(label(cx, "chat.mode").as_deref(), Some("Step by step"));
+    pick_agent(cx, "claude");
     say(cx, "model; effort");
     wait_for_item(cx, "opus plan");
     wait_for_item(cx, "opus · Low · Done in ");
     idle(cx);
     new_chat(cx);
-    assert_eq!(label(cx, "chat.name").as_deref(), Some("Codex"));
+    assert!(tip_of(cx, "chat.agent").contains("Codex"));
     say(cx, "model");
     wait_for_item(cx, "gpt-5.5-mini read-only");
     wait_for_item(cx, "GPT-5.5 mini · High · Done in ");
@@ -1750,15 +1742,7 @@ fn an_empty_chat_switch_uses_the_new_provider_s_preset(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 fn direct_codex_shows_command_output_and_stop_keeps_the_chat_open(cx: &mut TestAppContext) {
     let cx = &mut open_seeded(cx, direct_codex);
-    cx.click("chat.provider.pick");
-    wait_until(cx, |cx| {
-        description(cx, ("chat.agent", 1usize)).as_deref() == Some("Logged in")
-    });
-    cx.press("escape");
-    cx.press("space");
-    cx.press("down");
-    cx.press("enter");
-    wait_until(cx, |cx| label(cx, "chat.name").as_deref() == Some("Codex"));
+    pick_agent(cx, "codex");
     say(cx, "run hi");
     wait_for_item(cx, "Run Run echo hi ok");
     let run = index_of(cx, "Run Run echo hi ok");
@@ -1817,22 +1801,21 @@ fn antigravity_chat_uses_unified_access_labels_and_thought_level(cx: &mut TestAp
             .set_block(chat_settings::BLOCK, json!({"provider": "antigravity"}))
             .unwrap();
     });
-    assert_eq!(label(cx, "chat.name").as_deref(), Some("Antigravity"));
-    assert_eq!(description(cx, "chat.mode").as_deref(), Some("Auto"));
+    assert!(tip_of(cx, "chat.agent").contains("Antigravity"));
+    assert_eq!(label(cx, "chat.mode").as_deref(), Some("On its own"));
     say(cx, "say hello");
     wait_for_item(cx, "hello");
     idle(cx);
-    cx.click("chat.model");
-    assert!(menu_item(cx, "Gemini 4 Neon").is_some());
-    assert!(menu_item(cx, "Gemini 4 Neon (no auto)").is_none());
+    cx.click("chat.agent");
+    assert_eq!(within(cx, "chat.model.gemini-4-neon"), "Gemini 4 Neon");
     cx.press("escape");
     pick(cx, "chat.mode", "Edits");
     wait_until(cx, |cx| {
-        description(cx, "chat.mode").as_deref() == Some("Edits")
+        label(cx, "chat.mode").as_deref() == Some("Step by step")
     });
-    pick(cx, "chat.effort", "Extra");
+    pick(cx, "chat.effort", "xhigh");
     wait_until(cx, |cx| {
-        description(cx, "chat.effort").as_deref() == Some("Extra")
+        label(cx, "chat.agent").is_some_and(|l| l.ends_with(" Extra"))
     });
     say(cx, "model; effort");
     wait_for_item(cx, "gemini-4-neon accept-editsxhigh");
@@ -1900,18 +1883,13 @@ fn antigravity_chat_shows_limits_plan_file_open_and_terminal_resume(cx: &mut Tes
     wait_for_item(cx, "Plan 1/2 completed");
     let read_idx = index_of(cx, "Read Read README.md");
     assert!(cx.find(("chat.tool.open", read_idx)).is_some());
-    cx.click("chat.more");
-    assert!(menu_item(cx, "Continue in terminal").is_some());
-    assert_eq!(
-        label(cx, "chat.limit.Week").as_deref(),
-        Some("Week 53% left")
-    );
-    assert_eq!(label(cx, "chat.limit.5h").as_deref(), Some("5h 69% left"));
-    assert!(description(cx, "chat.limit.Week").is_some_and(|tip| tip.contains("Resets in")));
-    assert_eq!(
-        label(cx, "chat.limit.Claude and GPT models").as_deref(),
-        Some("Claude and GPT models 75% left")
-    );
+    cx.click("chat.agent");
+    assert!(cx.find("chat.terminal").is_some());
+    cx.click("chat.limits");
+    assert!(within(cx, "chat.limit.Week").contains("47%, new "));
+    assert!(within(cx, "chat.limit.5h").contains("31%, new "));
+    assert!(within(cx, "chat.limit.Claude and GPT models").contains("25%"));
+    cx.press("escape");
     cx.press("escape");
 
     // A second turn with its own plan leaves Turn 1's plan row intact.
@@ -1921,103 +1899,6 @@ fn antigravity_chat_shows_limits_plan_file_open_and_terminal_resume(cx: &mut Tes
     idle(cx);
     wait_for_item(cx, "Plan 1/2 completed");
     wait_for_item(cx, "Plan 0/1 completed");
-}
-
-#[gpui_kit::test]
-fn antigravity_composer_fallback_limit_prefers_active_model_then_first(cx: &mut TestAppContext) {
-    use detached_core::adapters::ANTIGRAVITY;
-    let mut home = PathBuf::new();
-    let cx = &mut open_seeded(cx, |sb| {
-        home = sb.path("agy-home");
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::write(
-            home.join("fake-usage.json"),
-            json!({
-                "status": "SUCCESS",
-                "clientModelConfigs": [
-                    {"label": "Gemini 4 Hydrogen", "quotaInfo": {"remainingFraction": 0.09}},
-                    {"label": "Gemini 4 Neon", "quotaInfo": {"remainingFraction": 0.08}}
-                ]
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let mut env = sb.state.env.write().unwrap();
-        env.vars.retain(|(k, _)| k != "HOME" && k != "USERPROFILE");
-        env.vars.push(("HOME".into(), home.display().to_string()));
-        env.vars
-            .push(("USERPROFILE".into(), home.display().to_string()));
-        drop(env);
-        let fake = detached_core::testutil::bin("detached-fakes", "fake_acp");
-        let cli = detached_core::testutil::claude::fake()
-            .display()
-            .to_string();
-        let config = Config {
-            cli: [
-                (CLAUDE.id.into(), cli),
-                (ANTIGRAVITY.id.into(), fake.display().to_string()),
-            ]
-            .into(),
-            antigravity: true,
-            ..Config::default()
-        };
-        sb.state.set_block(BLOCK, config).unwrap();
-        sb.state
-            .set_block(chat_settings::BLOCK, json!({"provider": "antigravity"}))
-            .unwrap();
-    });
-    cx.simulate_resize(size(px(1400.), px(900.)));
-    say(cx, "say hi");
-    wait_for_item(cx, "hi");
-    idle(cx);
-    wait_until(cx, |cx| {
-        label(cx, "chat.limit.Gemini 4 Neon").as_deref() == Some("Gemini 4 Neon 8% left")
-    });
-    assert!(cx.find("chat.limit.Gemini 4 Hydrogen").is_none());
-
-    // When no low quota matches the active model, fall back to the first low model quota.
-    let _ = std::fs::remove_file(cx.sb.state.data_dir.join("limits.json"));
-    std::fs::write(
-        home.join("fake-usage.json"),
-        json!({
-            "status": "SUCCESS",
-            "clientModelConfigs": [
-                {"label": "Gemini 3.1 Pro (High)", "quotaInfo": {"remainingFraction": 0.06}},
-                {"label": "Gemini 3.1 Flash", "quotaInfo": {"remainingFraction": 0.85}}
-            ]
-        })
-        .to_string(),
-    )
-    .unwrap();
-    say(cx, "say next");
-    wait_for_item(cx, "next");
-    idle(cx);
-    wait_until(cx, |cx| {
-        label(cx, "chat.limit.Gemini 3.1 Pro (High)").as_deref()
-            == Some("Gemini 3.1 Pro (High) 6% left")
-    });
-    assert!(cx.find("chat.limit.Gemini 3.1 Flash").is_none());
-    assert!(
-        cx.find("chat.limit.Gemini 3.1 Pro (High)")
-            .unwrap()
-            .bounds()
-            .size
-            .width
-            <= ui::theme::chat::limit_model()
-    );
-
-    // Narrower than `bar_base + effort_min + limit_model`: hides inline while Model stays, moving to More.
-    cx.simulate_resize(size(px(620.), px(900.)));
-    wait_until(cx, |cx| {
-        cx.find("chat.limit.Gemini 3.1 Pro (High)").is_none()
-    });
-    assert!(cx.find("chat.model").is_some());
-    cx.click("chat.more");
-    assert_eq!(
-        label(cx, "chat.limit.Gemini 3.1 Pro (High)").as_deref(),
-        Some("Gemini 3.1 Pro (High) 6% left")
-    );
-    cx.press("escape");
 }
 
 #[gpui_kit::test]
@@ -2104,17 +1985,16 @@ fn antigravity_structured_questions_model_efforts_and_skills_forwarding(cx: &mut
         "{answer_item}"
     );
 
-    pick(cx, "chat.effort", "Extra");
+    pick(cx, "chat.effort", "xhigh");
     wait_until(cx, |cx| {
-        description(cx, "chat.effort").as_deref() == Some("Extra")
+        label(cx, "chat.agent").is_some_and(|l| l.ends_with(" Extra"))
     });
-    pick(cx, "chat.model", "Gemini 3.8 Flash");
+    pick(cx, "chat.model", "gemini-3.8-flash");
     wait_until(cx, |cx| {
-        description(cx, "chat.model").as_deref() == Some("Gemini 3.8 Flash")
-            && description(cx, "chat.effort").as_deref() == Some("High")
+        label(cx, "chat.agent").as_deref() == Some("Gemini 3.8 Flash High")
     });
-    cx.click("chat.effort");
-    assert!(menu_item(cx, "High").is_some());
-    assert!(menu_item(cx, "Extra").is_none());
+    cx.click("chat.agent");
+    assert!(cx.find("chat.effort.high").is_some());
+    assert!(cx.find("chat.effort.xhigh").is_none());
     cx.press("escape");
 }

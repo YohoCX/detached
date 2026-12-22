@@ -1,51 +1,50 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use detached_core::sessions::NEW_MISSION;
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
-    Context, Div, ExternalPaths, FollowMode, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, Pixels, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, canvas, div, list, prelude::FluentBuilder, px,
-    relative,
+    Context, Div, FollowMode, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, Window, canvas, div, list,
+    prelude::FluentBuilder, px,
 };
 use kernel::doc::Location;
-use ui::key_hints::HintClick;
+use kit::Tone;
+use kit::basis::{Icon, column, row, title};
+use kit::controls::{Menu, button, item, menu};
+use kit::patterns::happened;
+use kit::tokens::{space, width};
 use ui::theme::chat as size;
-use ui::{self, radius, space, theme};
 
 use super::ChatView;
 use super::transcript::Transcript;
-use crate::files::{self, DragFile};
+use crate::files;
 
 impl ChatView {
-    /// A chat without messages: the composer in the middle, past conversations under it.
-    pub(super) fn welcome(&self, composer: Div, inset: Pixels, cx: &mut Context<Self>) -> Div {
+    /// A chat without messages: the box in the middle, past conversations under it.
+    pub(super) fn welcome(&self, foot: Div, inset: Pixels, cx: &mut Context<Self>) -> Div {
         let place = crate::chat::chat_place(self.session.read(cx), cx);
-        let title = SharedString::from(match place.as_str() {
+        let words = SharedString::from(match place.as_str() {
             "" | NEW_MISSION => "What should we work on?".to_owned(),
             place => format!("What should we work on in {place}?"),
         });
-        div()
-            .flex()
-            .flex_col()
+        let past = div().w_full().max_w(width::chat()).child(self.empty(cx));
+        column()
+            .gap_0()
             .size_full()
             .child(div().flex_1().min_h_0())
             .child(
-                div()
+                row()
                     .id("chat.welcome")
                     .test_support()
-                    .aria_label(title.clone())
+                    .aria_label(words.clone())
                     .flex_none()
-                    .w_full()
+                    .justify_center()
                     .px(inset)
-                    .pb(space::MD)
-                    .text_center()
-                    .text_size(theme::doc::h2())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
+                    .pb(space::SM)
+                    .child(title(words)),
             )
-            .child(composer)
+            .child(foot)
             .child(
                 div()
                     .id("chat.welcome.more")
@@ -57,12 +56,7 @@ impl ChatView {
                     .min_h_0()
                     .px(inset)
                     .overflow_y_scroll()
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(size::CONVERSATION)
-                            .child(self.empty(cx)),
-                    ),
+                    .child(past),
             )
     }
 
@@ -95,7 +89,7 @@ impl ChatView {
             let drawn = row.zip(me.upgrade()).map(|(row, me)| {
                 me.update(cx, |v, cx| {
                     let el = v.transcript_row(row, &transcript.items, ask_pane_h, window, cx);
-                    (el, last.then(|| v.working_line(cx)).flatten())
+                    (el, last.then(|| v.last_line(cx)).flatten())
                 })
             });
             let (el, working) = drawn.unzip();
@@ -108,7 +102,7 @@ impl ChatView {
                 .child(
                     div()
                         .w_full()
-                        .max_w(size::CONVERSATION)
+                        .max_w(width::chat())
                         .min_w_0()
                         .children(el)
                         .children(working.flatten()),
@@ -168,220 +162,74 @@ impl ChatView {
         })
     }
 
-    fn latest_pill(&self, cx: &mut Context<Self>) -> ObservedElement<Stateful<Div>> {
-        let t = theme(cx);
-        let chat = self.session.read(cx);
-        let label = match chat.state(cx) {
-            crate::chat::State::Waiting => "↓ Needs you",
-            _ if chat.busy(cx) => "↓ Streaming…",
-            _ => "↓ Latest",
-        };
-        ui::pill("chat.latest", label)
-            .test_support()
-            .role(Role::Button)
-            .aria_label(label)
-            .min_w(size::latest_min())
-            .justify_center()
-            .bg(t.popover_bg)
-            .border_color(t.panel_edge)
-            .text_color(t.fg)
-            .shadow(t.shadow.clone())
-            .hover(|s| s.bg(t.popover_bg.blend(t.hover)))
-            .on_hint_click(cx.listener(|this, _, _, cx| {
+    fn latest_pill(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        button("chat.latest", "Latest")
+            .icon(Icon::Next)
+            .on_click(cx.listener(|this, _, _, cx| {
                 this.follow_end();
                 cx.notify();
             }))
     }
 
-    fn composer_stack(
-        &self,
-        panel_h: Pixels,
-        has_chips: bool,
-        cx: &mut Context<Self>,
-    ) -> (Option<Stateful<Div>>, Pixels) {
-        let has_review = self.session.read(cx).review.is_some();
-        let footer = self.footer(cx);
-        let suggestions = self.suggestions(cx);
-        let queue_rows = self.queue_rows(cx);
-        let only_review =
-            has_review && footer.is_none() && suggestions.is_none() && queue_rows.is_none();
-        let has_stack =
-            has_review || footer.is_some() || suggestions.is_some() || queue_rows.is_some();
-        let review_cap = panel_h * 0.25;
-        let stack_cap = if only_review {
-            review_cap
-        } else if has_chips {
-            panel_h * 0.36
-        } else {
-            panel_h * 0.45
-        };
-        let chips_cap = if has_stack {
-            panel_h * 0.09
-        } else {
-            panel_h * 0.22
-        };
-        let review = self.review(review_cap.min(stack_cap), only_review, cx);
-        let stack = has_stack.then(|| {
-            div()
-                .id("chat.composer.stack")
-                .flex()
-                .flex_1()
-                .flex_col()
-                .min_h_0()
-                .max_h(stack_cap)
-                .map(|d| match only_review {
-                    true => d.overflow_hidden(),
-                    false => d.overflow_y_scroll(),
-                })
-                .gap(size::PAD)
-                .children(review)
-                .children(footer)
-                .children(suggestions)
-                .children(queue_rows)
-        });
-        (stack, chips_cap)
-    }
-
-    pub(super) fn composer_section(
+    /// Under the talk: what waits for a word on the repo, what runs beside the turn, the box.
+    pub(super) fn foot(
         &mut self,
         panel_h: Pixels,
         inset: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let chips = self.chips(window, cx);
-        let (stack, chips_cap) = self.composer_stack(panel_h, chips.is_some(), cx);
-        let chips = chips.map(|chips| {
-            div()
-                .id("chat.composer.chips")
-                .flex_none()
-                .min_h_0()
-                .max_h(chips_cap)
-                .overflow_y_scroll()
-                .child(chips)
+        let review = self.review(panel_h * 0.25, false, cx);
+        let tasks = self.footer(cx);
+        let message = self.message_box(window, cx);
+        let stopped = self.session.read(cx).can_restart(cx).then(|| {
+            let again =
+                button("chat.restart", "Restart").on_click(cx.listener(|this, _, window, cx| {
+                    crate::chat::restart(&this.session, cx);
+                    this.focus(window, cx);
+                }));
+            happened("chat.stopped", "The agent stopped")
+                .tone(Tone::Bad)
+                .action(again)
         });
-        if !self.session.read(cx).is_new(cx) {
-            self.menu = None;
-        }
-        let card = self.composer_card(chips, window, cx);
         div()
             .flex()
+            .flex_none()
             .justify_center()
-            .flex_none()
-            .min_h_0()
-            .max_h(relative(0.88))
-            .overflow_hidden()
             .px(inset)
-            .pt(size::PAD)
-            .pb(ui::GAP)
+            .pt(space::SM)
+            .pb(space::LG)
             .child(
-                div()
-                    .id("chat.input")
-                    .test_support()
-                    .flex()
-                    .flex_col()
+                column()
                     .flex_1()
-                    .w_full()
-                    .max_w(size::CONVERSATION)
-                    .min_w_0()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .gap(size::PAD)
-                    .children(stack)
-                    .children(self.checkout_label(window, cx))
-                    .child(card),
+                    .max_w(width::input())
+                    .children(review)
+                    .children(tasks)
+                    .children(stopped)
+                    .child(message),
             )
-    }
-
-    fn composer_card(
-        &self,
-        chips: Option<Stateful<Div>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> ObservedElement<Stateful<Div>> {
-        let t = theme(cx);
-        let bar = self.bar(window, cx);
-        let me = self.me.clone();
-        let measure = canvas(
-            move |bounds, _, cx| {
-                let w = bounds.size.width;
-                me.update(cx, |this, cx| {
-                    if (this.bar_width - w).abs() > px(0.5) {
-                        this.bar_width = w;
-                        cx.notify();
-                    }
-                })
-                .ok();
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size_full();
-        div()
-            .id("chat.composer")
-            .test_support()
-            .relative()
-            .flex_none()
-            .child(ui::anchor("chat.composer"))
-            .track_focus(&self.composer_focus)
-            // A click beside the text puts the caret in it.
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    if !window.default_prevented() {
-                        window.prevent_default();
-                        this.focus(window, cx);
-                    }
-                }),
-            )
-            .bg(t.header_bg)
-            .rounded(radius::COMPOSER)
-            .border_1()
-            .border_color(match self.composer_focus.contains_focused(window, cx) {
-                true => t.panel_edge.blend(t.selected_ring.opacity(0.3)),
-                false => t.line,
-            })
-            .drag_over::<ExternalPaths>({
-                let (ring, hover) = (t.selected_ring, t.hover);
-                move |d, _, _, _| d.border_color(ring).bg(hover)
-            })
-            .on_drop(cx.listener(|this, p: &ExternalPaths, _, cx| {
-                this.attach(p.paths().to_vec(), false, cx)
-            }))
-            .drag_over::<DragFile>({
-                let (ring, hover) = (t.selected_ring, t.hover);
-                move |d, _, _, _| d.border_color(ring).bg(hover)
-            })
-            .on_drop(
-                cx.listener(|this, f: &DragFile, _, cx| this.attach(vec![f.0.clone()], true, cx)),
-            )
-            .flex()
-            .flex_col()
-            .p(size::PAD)
-            .gap(size::GAP)
-            .child(measure)
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
-                if e.keystroke.key == "escape" && this.menu.take().is_some() {
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
-            .children(chips)
-            .child(div().flex_none().child(self.textarea(cx)))
-            .child(div().flex_none().child(bar))
     }
 }
 
-pub(in crate::chat::view) fn file_context_menu(loc: &Location, local: bool) -> ui::Menu {
-    let abs = ui::menu::checkout_path(&loc.repo, &loc.path);
-    let path = PathBuf::from(&abs);
-    let mut menu = ui::Menu::default().item("Open", {
-        let loc = loc.clone();
-        move |_, cx| kernel::nav::open(cx, loc.clone())
+pub(in crate::chat::view) fn file_menu(loc: &Location, local: bool) -> Menu {
+    let path = PathBuf::from(ui::menu::checkout_path(&loc.repo, &loc.path));
+    let loc = loc.clone();
+    let open = item("chat.file.open", "Open").on_click(move |_, cx| {
+        kernel::nav::open(cx, loc.clone());
     });
-    if local {
-        menu = menu.item(files::REVEAL_LABEL, files::reveal_menu_item(path));
-    }
-    menu.separator()
-        .item("Copy Path", ui::menu::copy_path(&abs))
+    path_items(menu().item(open), &path, local)
+}
+
+/// What is done with a path on the disk, after the items of `menu`.
+pub(in crate::chat::view) fn path_items(menu: Menu, path: &Path, local: bool) -> Menu {
+    let menu = match local {
+        true => menu.item(
+            item("chat.file.reveal", files::REVEAL_LABEL)
+                .on_click(files::reveal_menu_item(path.to_owned())),
+        ),
+        false => menu,
+    };
+    let copy = ui::menu::copy_path(&path.display().to_string());
+    menu.line()
+        .item(item("chat.file.copy", "Copy path").on_click(copy))
 }

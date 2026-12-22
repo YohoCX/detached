@@ -222,7 +222,8 @@ fn message_group_and_wake_survive_closing_and_reopening_a_chat(cx: &mut TestAppC
     cx.update(|_, cx| chat::resume(repo.clone(), &CLAUDE, "old1".into(), cx));
     wait_for_item(cx, "fixed");
     cx.update(|_, cx| kernel::inbox::join(cx, "old1", Some("Group 1".into())));
-    pick(cx, "chat.more", "Wake on messages");
+    cx.click("chat.agent");
+    cx.click("chat.wake");
     wait_until(cx, |cx| {
         cx.update(|_, cx| {
             let messages = kernel::inbox::Messages::get(cx);
@@ -237,7 +238,8 @@ fn message_group_and_wake_survive_closing_and_reopening_a_chat(cx: &mut TestAppC
     say(cx, "hello");
     wait_for_item(cx, "said hello");
     idle(cx);
-    pick(cx, "chat.more", "Wake on messages");
+    cx.click("chat.agent");
+    cx.click("chat.wake");
     wait_until(cx, |cx| {
         cx.update(|_, cx| kernel::inbox::Messages::get(cx).saved.wake.contains("old1"))
     });
@@ -257,13 +259,8 @@ fn message_group_and_wake_survive_closing_and_reopening_a_chat(cx: &mut TestAppC
                 .is_some_and(|g| g.name == "Group 1")
         );
     });
-    cx.click("chat.more");
-    assert!(menu_item(cx, "Leave Group 1").is_none());
-    let wake = menu_item(cx, "Wake on messages").unwrap();
-    assert_eq!(
-        cx.find(("menu.item", wake)).and_then(|e| e.checked()),
-        Some(true)
-    );
+    cx.click("chat.agent");
+    assert_eq!(cx.find("chat.wake").unwrap().checked(), Some(true));
 }
 
 #[gpui_kit::test]
@@ -368,12 +365,10 @@ fn an_empty_chat_brings_forward_the_chat_that_already_shows_a_past_conversation(
         _ = past(sb, &sb.solo(), "old1", "Fix the build", 60)
     });
     assert!(cx.find("chat.empty").is_some());
-    assert_eq!(label(cx, "chat.checkout").as_deref(), Some("solo"));
     wait_until(cx, |cx| cx.find(("chat.past", 0usize)).is_some());
     cx.click(("chat.past", 0usize));
     wait_for_item(cx, "fixed");
     assert!(cx.find("chat.empty").is_none());
-    assert_eq!(label(cx, "chat.checkout").as_deref(), Some("solo"));
 
     new_chat(cx);
     wait_until(cx, |cx| cx.find(("chat.past", 0usize)).is_some());
