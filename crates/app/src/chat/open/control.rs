@@ -35,6 +35,7 @@ pub(crate) fn send_to_host_session(
             ChatAction::Prompt {
                 receipt: receipt.clone(),
                 prompt,
+                waits: false,
             },
         );
         cx.spawn(async move |_| match done.await {

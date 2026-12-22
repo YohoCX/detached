@@ -12,7 +12,7 @@ use gpui_kit::App;
 use kernel::chat::Chat;
 use kernel::council::launch;
 use kernel::doc::Location;
-use kernel::session::{Answer, State};
+use kernel::session::Answer;
 use serde_json::Value;
 
 #[cfg(test)]
@@ -22,14 +22,6 @@ pub(crate) use diff::{DiffLine, ask_diff_in, diff_text, render_diff};
 
 use super::At;
 use crate::util::{folder_name, span};
-
-pub(super) fn is_streaming_thought(chat: &Chat, at: At, cx: &App) -> bool {
-    let s = chat.sessions[at.0].read(cx);
-    at.0 + 1 == chat.sessions.len()
-        && at.1 + 1 == s.items.len()
-        && at.1 >= s.history
-        && s.state == State::Running
-}
 
 pub(super) fn turn_labels(
     config: &TurnConfig,
@@ -224,12 +216,6 @@ fn jira_ask_input(input: &Value) -> Option<String> {
         _ => return None,
     }
     Some(lines.join("\n"))
-}
-
-pub(super) fn thought_tail(text: &str, max_lines: usize) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    let start = lines.len().saturating_sub(max_lines);
-    lines[start..].join("\n")
 }
 
 pub(super) fn resolve_file(
@@ -628,9 +614,12 @@ pub(super) fn council_lines(t: &Tool, shown_repo: Option<&str>) -> Vec<String> {
     lines
 }
 
-pub(super) fn seconds(ms: u64) -> String {
-    match ms {
-        0..60_000 => format!("{:.1} s", ms as f64 / 1000.),
-        _ => format!("{} min {} s", ms / 60_000, ms % 60_000 / 1000),
+/// A time as "41s", "2m 14s" or "1h 5m".
+pub(super) fn duration(ms: u64) -> String {
+    let s = ms.div_ceil(1000);
+    match s {
+        ..60 => format!("{s}s"),
+        60..3600 => format!("{}m {}s", s / 60, s % 60),
+        _ => format!("{}h {}m", s / 3600, s % 3600 / 60),
     }
 }

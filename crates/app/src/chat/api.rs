@@ -1,5 +1,6 @@
 //! What other verticals and tests call on `chat`.
 
+pub(crate) use super::menu::{chat_items, restart};
 pub(crate) use super::open::history::{
     SessionChat, chats_of, history_menu, history_places, rename, session_history, worker_reports,
 };

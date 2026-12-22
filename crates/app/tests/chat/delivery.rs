@@ -317,7 +317,9 @@ fn lost_request_and_lost_reply_reconcile_one_receipt_on_reconnect(cx: &mut TestA
         let call = read_call(frame);
         let Call::ChatAction {
             chat,
-            action: ChatAction::Prompt { receipt, prompt },
+            action: ChatAction::Prompt {
+                receipt, prompt, ..
+            },
         } = call
         else {
             panic!("expected the chat prompt, got {}", json!(call));
@@ -382,6 +384,7 @@ fn lost_request_and_lost_reply_reconcile_one_receipt_on_reconnect(cx: &mut TestA
             ChatAction::Prompt {
                 receipt: receipt.clone(),
                 prompt,
+                waits: false,
             },
         )
     });

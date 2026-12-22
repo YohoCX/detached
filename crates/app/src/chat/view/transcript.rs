@@ -1,5 +1,7 @@
 mod item;
+mod said;
 mod status;
+mod work;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -13,12 +15,11 @@ use gpui_kit::{
 use kernel::session::{Item, State};
 use kernel::workspace::Workspace;
 use kit::markdown::Markdown;
-use ui::theme::control;
-use ui::{self, Icon, space, theme};
+use kit::tokens::space;
 
 pub(super) use item::chat_scoped_repos;
+use said::Ended;
 
-use super::format::is_streaming_thought;
 use super::outgoing::{Outgoing, Status};
 use super::{At, ChatView};
 use crate::files::{self, Links, RevealTarget, markdown_options_in};
@@ -88,6 +89,8 @@ impl<K: Eq + std::hash::Hash + Clone, V> Lru<K, V> {
 pub(super) struct RowCtx {
     pub(super) pane_h: Pixels,
     pub(super) focus: HashMap<String, FocusHandle>,
+    /// The row goes on right now.
+    pub(super) live: bool,
 }
 
 pub(super) struct FocusSpec {
@@ -96,13 +99,14 @@ pub(super) struct FocusSpec {
     pub(super) reveal: Option<PathBuf>,
 }
 
+/// Before a row; the line under an answer leaves room of its own.
 fn row_gap(prev: Option<&Item>, curr: Option<&Item>) -> Pixels {
     match (prev, curr) {
         (None, _) => Pixels::ZERO,
-        (_, Some(Item::User(_)) | None) | (Some(Item::User(_)), _) => space::LG,
-        (Some(Item::Tool(_) | Item::Thought(_)), Some(Item::Tool(_) | Item::Thought(_)))
-        | (_, Some(Item::End { .. } | Item::PastTurn(_) | Item::Changes { .. })) => space::XS,
-        _ => space::MD,
+        (Some(Item::End { .. } | Item::PastTurn(_)), _) => space::SM,
+        (_, Some(Item::End { .. } | Item::PastTurn(_))) => Pixels::ZERO,
+        (Some(Item::User(_)), Some(Item::Attached(_))) => space::XS,
+        _ => space::LG,
     }
 }
 
@@ -149,9 +153,12 @@ pub(super) fn bind_focus(
 pub(super) enum Row {
     Divider(usize),
     Item(usize),
-    Group(usize, usize),
+    /// The last words of a turn and its end.
+    Answer(usize, usize),
+    /// Steps of work, by the first and how many.
+    Work(usize, usize),
     Docs(usize),
-    /// A turn's changes and docs, with its end.
+    /// What a turn changed.
     Changes(usize),
     Queued(usize, String, Vec<detached_core::backend::Chip>),
     Outgoing(usize, Entity<Outgoing>),
@@ -214,22 +221,6 @@ impl ToolState {
             Self::Failed => "failed",
             Self::Running => "running",
         }
-    }
-
-    fn icon(self, cx: &App) -> AnyElement {
-        let t = theme(cx);
-        let (color, icon) = match self {
-            Self::Done => (t.success, Icon::Check),
-            Self::Unknown => (t.muted, Icon::Minus),
-            Self::Failed => (t.error, Icon::Close),
-            Self::Running => return ui::icon_slot(ui::spinner(t.accent)).into_any_element(),
-        };
-        ui::icon_slot(
-            div()
-                .text_color(color)
-                .child(icon.size(control::SMALL_ICON)),
-        )
-        .into_any_element()
     }
 }
 
@@ -344,11 +335,25 @@ impl ChatView {
                 .is_some_and(|s| matches!(s.read(cx).items.get(*i), Some(Item::Thought(_))))
         });
         let feed: Vec<_> = chat.feed(cx).collect();
-        let foldable = |at: At, it: &Item| match it {
+        let is_work = |it: &Item| match it {
             Item::Tool(t) => t.status.as_deref() != Some("denied"),
-            Item::Thought(_) => !is_streaming_thought(chat, at, cx),
+            Item::Thought(_) => true,
             _ => false,
         };
+        // The end of the turn whose last words are at `i`: only what it changed stands between.
+        let end_of = |i: usize| {
+            let ((session, _), Item::Text(_)) = feed[i] else {
+                return None;
+            };
+            let after = feed[i + 1..].iter();
+            let between = |(at, it): &&(At, &Item)| {
+                at.0 == session && matches!(it, Item::Changes { .. } | Item::Docs { .. })
+            };
+            let j = i + 1 + after.take_while(between).count();
+            let (at, end) = feed.get(j)?;
+            (at.0 == session && Ended::of(end).is_some()).then_some(j)
+        };
+        let mut ended = None;
         let cut = chat.cleared(&feed, cx);
         let open = cut.is_some() && self.earlier == cut;
         let mut divider = cut.is_some();
@@ -363,6 +368,7 @@ impl ChatView {
         while i < feed.len() {
             if matches!(feed[i].1, Item::Changes { .. } | Item::Docs { .. }) {
                 let (from, session) = (i, feed[i].0.0);
+                push(from, Row::Changes(from));
                 while let Some((_, item)) = feed.get(i).filter(|(at, _)| at.0 == session) {
                     match item {
                         Item::Changes { .. } => {}
@@ -371,24 +377,25 @@ impl ChatView {
                     }
                     i += 1;
                 }
-                if matches!(feed.get(i), Some((at, Item::End { .. })) if at.0 == session) {
-                    i += 1;
-                }
-                push(from, Row::Changes(from));
+                continue;
+            }
+            if ended == Some(i) {
+                i += 1;
+                continue;
+            }
+            if let Some(end) = end_of(i) {
+                ended = Some(end);
+                push(i, Row::Answer(i, end));
+                i += 1;
                 continue;
             }
             let run = feed[i..]
                 .iter()
                 .enumerate()
-                .take_while(|&(off, (at, it))| {
-                    (off == 0 || Some(i + off) != cut) && foldable(*at, it)
-                })
+                .take_while(|&(off, (_, it))| (off == 0 || Some(i + off) != cut) && is_work(it))
                 .count();
-            let has_tool = feed[i..i + run]
-                .iter()
-                .any(|(_, it)| matches!(it, Item::Tool(_)));
-            if run >= 2 && has_tool {
-                push(i, Row::Group(i, run));
+            if run > 0 {
+                push(i, Row::Work(i, run));
                 i += run;
             } else {
                 push(i, Row::Item(i));
@@ -436,7 +443,7 @@ impl ChatView {
                 if let Some(loc) = self.file_of(tool, cx) {
                     specs.push(FocusSpec {
                         key: format!("chat.tool.focus.{session_id:?}.{}", at.1),
-                        tab: true,
+                        tab: false,
                         reveal: Some(PathBuf::from(ui::menu::checkout_path(&loc.repo, &loc.path))),
                     });
                 }
@@ -455,7 +462,7 @@ impl ChatView {
                     if let Some(saved) = &c.saved {
                         specs.push(FocusSpec {
                             key: format!("chat.attachment.focus.{session_id:?}.{}.{j}", at.1),
-                            tab: true,
+                            tab: false,
                             reveal: Some(saved.clone()),
                         });
                     }
@@ -500,7 +507,7 @@ impl ChatView {
         bind_focus(specs, local, window, cx)
     }
 
-    fn prepare_group_focus(
+    fn prepare_work_focus(
         &self,
         i: usize,
         n: usize,
@@ -511,29 +518,12 @@ impl ChatView {
         let (local, specs) = {
             let chat = self.session.read(cx);
             let mut specs = Vec::new();
-            let mut key = None;
-            let mut status = ToolState::Done;
-            for j in i..i + n {
-                let Some(&at) = feed.get(j) else { continue };
-                let Some(Item::Tool(tool)) = chat
-                    .sessions
-                    .get(at.0)
-                    .and_then(|s| s.read(cx).items.get(at.1))
-                else {
-                    continue;
-                };
-                if key.is_none() {
-                    key = Some(tool.id.as_str());
-                }
-                status = status.max(self.tool_state(at, tool, cx));
-            }
-            let open =
-                key.is_some_and(|k| self.toggled.contains(k) != (status >= ToolState::Failed));
-            if open {
-                for j in i..i + n {
-                    if let Some(&at) = feed.get(j) {
-                        self.collect_item_focus(at, cx, &mut specs);
-                    }
+            let first = feed
+                .get(i)
+                .and_then(|at| Some((chat.sessions.get(at.0)?, at.1)));
+            if first.is_some_and(|(s, at)| self.open_work.contains(&(s.entity_id(), at))) {
+                for &at in feed.iter().skip(i).take(n) {
+                    self.collect_item_focus(at, cx, &mut specs);
                 }
             }
             (chat.scope().is_local(), specs)
@@ -553,13 +543,13 @@ impl ChatView {
             Row::Outgoing(i, entry) => return self.outgoing_row(i, &entry, cx),
             Row::Queued(i, text, chips) => {
                 let names = chips.into_iter().map(|c| c.name).collect();
-                return self.delivery_row(i, text, names, (Status::Queued, None), Vec::new(), cx);
+                return self.delivery_row(i, text, names, (Status::Queued, None), Vec::new());
             }
-            Row::Divider(cut) => return self.divider(cut, cx),
+            Row::Divider(cut) => return self.divider(cut),
             other => other,
         };
         let focus = match &row {
-            Row::Item(i) => {
+            Row::Item(i) | Row::Answer(i, _) => {
                 if let Some(&at) = feed.get(*i) {
                     self.markdown(at, cx);
                     self.prepare_item_focus(at, window, cx)
@@ -567,11 +557,17 @@ impl ChatView {
                     HashMap::new()
                 }
             }
-            Row::Group(i, n) => self.prepare_group_focus(*i, *n, feed, window, cx),
+            Row::Work(i, n) => self.prepare_work_focus(*i, *n, feed, window, cx),
             Row::Changes(from) => self.prepare_changes_focus(*from, feed, window, cx),
             _ => HashMap::new(),
         };
-        let ctx = RowCtx { pane_h, focus };
+        // The act in it is what the last row does.
+        let live = matches!(row, Row::Work(i, n) if i + n == feed.len());
+        let ctx = RowCtx {
+            pane_h,
+            focus,
+            live,
+        };
         let cx: &App = cx;
         let window: &Window = window;
         let chat = self.session.read(cx);
@@ -584,7 +580,11 @@ impl ChatView {
                 let Some((at, item)) = peek(i) else {
                     return div().into_any_element();
                 };
-                let el = self.item(i, (at, item), false, &ctx, window, cx);
+                let el = self.item(i, (at, item), &ctx, window, cx);
+                let el = match item {
+                    Item::End { .. } | Item::PastTurn(_) => self.answered(None, el),
+                    _ => el,
+                };
                 let (session, index) = at;
                 let state = chat
                     .is_mirror()
@@ -599,22 +599,29 @@ impl ChatView {
                             div()
                                 .flex()
                                 .justify_end()
-                                .child(Status::from(state).label(i, cx)),
+                                .child(Status::from(state).label(i)),
                         )
                         .into_any_element(),
                     None => el,
                 };
                 (i, el)
             }
-            Row::Group(i, n) => {
+            Row::Answer(i, end) => {
+                let said = |j| peek(j).map(|e| self.item(j, e, &ctx, window, cx));
+                let Some(end) = said(end) else {
+                    return div().into_any_element();
+                };
+                (i, self.answered(said(i), end))
+            }
+            Row::Work(i, n) => {
                 let entries: Vec<_> = (i..i + n).filter_map(|j| peek(j).map(|e| (j, e))).collect();
-                (i, self.group(&entries, &ctx, window, cx))
+                (i, self.work_row(&entries, &ctx, window, cx))
             }
             Row::Docs(i) => match peek(i) {
                 Some((_, Item::Docs { repo, needs })) => (i, self.docs(i, repo, needs, cx)),
                 _ => return div().into_any_element(),
             },
-            Row::Changes(from) => match self.changes_row(from, feed, &ctx, window, cx) {
+            Row::Changes(from) => match self.changes_row(from, feed, &ctx, cx) {
                 Some(el) => (from, el),
                 None => return div().into_any_element(),
             },
@@ -628,6 +635,15 @@ impl ChatView {
         match i >= self.seen {
             true => ui::appear(("chat.in", i), el, 4., ui::motion::BASE).into_any_element(),
             false => el.into_any_element(),
+        }
+    }
+
+    /// Under the last row: what the agent does, unless that row is its work and says so itself.
+    pub(super) fn last_line(&self, cx: &App) -> Option<AnyElement> {
+        let rows = &self.transcript.as_ref()?.rows;
+        match rows.last() {
+            Some(Row::Work(..)) => None,
+            _ => self.working_line(cx),
         }
     }
 

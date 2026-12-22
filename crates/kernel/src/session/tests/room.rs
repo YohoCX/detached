@@ -307,6 +307,7 @@ fn remote_chat_commands_race_by_ask_id_and_reject_an_old_restore(cx: &mut TestAp
     let send = || ChatAction::Prompt {
         receipt: "prompt-id".into(),
         prompt: prompt.clone(),
+        waits: false,
     };
     let done = executor.block_test(cx.read(|cx| first.chat_action(cx, opened.id.clone(), send())));
     assert!(matches!(done, WriteOutcome::Confirmed(())));

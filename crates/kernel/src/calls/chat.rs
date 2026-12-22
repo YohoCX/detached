@@ -100,6 +100,8 @@ pub enum ChatAction {
     Prompt {
         receipt: String,
         prompt: Prompt,
+        #[serde(default)]
+        waits: bool,
     },
     Stop {
         entry: String,
@@ -508,9 +510,17 @@ fn apply(chat: &mut Chat, action: ChatAction, cx: &mut gpui::Context<Chat>) -> R
             .is_some_and(|s| s.read(cx).entry_id() == entry)
     };
     match action {
-        ChatAction::Prompt { receipt, prompt } => {
+        ChatAction::Prompt {
+            receipt,
+            prompt,
+            waits,
+        } => {
             if chat.prompt_state(&receipt, cx).is_none() {
-                send(chat, Submission::new(prompt, Some(receipt)), cx)?;
+                send(
+                    chat,
+                    Submission::new(prompt, Some(receipt)).waits(waits),
+                    cx,
+                )?;
             }
         }
         ChatAction::Stop { entry } if current(&entry, cx) => chat.stop(cx),

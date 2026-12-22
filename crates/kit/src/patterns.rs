@@ -16,6 +16,7 @@ mod sheet;
 mod step;
 mod table;
 mod tabs;
+mod talk;
 mod tree;
 mod work;
 
@@ -34,5 +35,6 @@ pub use sheet::{Sheet, sheet};
 pub use step::{Step, step};
 pub use table::{Column, Sort, Table, col, table};
 pub use tabs::{Tab, Tabs, tab, tabs};
+pub use talk::{Bubble, Happened, Held, bubble, happened, held};
 pub use tree::{Node, Tree, node, tree};
 pub use work::{Work, work};

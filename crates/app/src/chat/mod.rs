@@ -4,6 +4,7 @@
 mod api;
 pub mod board;
 mod list;
+pub(crate) mod menu;
 mod open;
 mod session;
 mod settings;

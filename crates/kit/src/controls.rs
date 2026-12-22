@@ -31,7 +31,7 @@ pub(crate) use keys::chord;
 pub use keys::{Keys, keys};
 pub use mark::{Mark, State, mark};
 pub use menu::{Item, Menu, context_menu, item, menu, menu_button};
-pub(crate) use menu::{finds, reveal};
+pub(crate) use menu::{finds, reveal, under};
 pub use popover::{Popover, popover};
 pub use segmented::{Segmented, segmented};
 pub use select::{Select, select};

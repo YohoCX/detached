@@ -421,6 +421,11 @@ impl Chat {
         self.submit(prompt.into().into(), cx)
     }
 
+    /// `send`, but while the agent works the prompt waits for its next turn.
+    pub fn queue(&mut self, prompt: impl Into<Prompt>, cx: &mut Context<Self>) -> bool {
+        self.submit(Submission::from(prompt.into()).waits(true), cx)
+    }
+
     pub fn can_requeue(&self, cx: &App) -> bool {
         !self.is_mirror()
             && !self.terminal

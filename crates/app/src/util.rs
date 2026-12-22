@@ -68,6 +68,17 @@ pub fn when(t: i64) -> String {
     )
 }
 
+/// Unix seconds as "3:05 PM", with the date when it is not today's.
+pub fn at(t: i64, now: i64) -> String {
+    let said = when(t);
+    let today = when(now);
+    let day = |s: &str| s.rsplit_once(", ").map(|(day, _)| day.to_owned());
+    match said.rsplit_once(", ") {
+        Some((_, time)) if day(&said) == day(&today) => time.into(),
+        _ => said,
+    }
+}
+
 /// "now", "5m", "3h" or "12d"; None from 30 days on.
 fn short(s: i64) -> Option<String> {
     let m = s / 60;

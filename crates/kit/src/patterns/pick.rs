@@ -1,5 +1,7 @@
 //! A quiet choice in the foot of the message box: who answers, how it works.
 
+use std::rc::Rc;
+
 use gpui_kit::base::Button as Base;
 use gpui_kit::{
     App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
@@ -7,16 +9,20 @@ use gpui_kit::{
 };
 
 use crate::basis::{Icon, focus_of, ring, small};
+use crate::controls::{Menu, tip, under};
 use crate::theme::colors;
 use crate::tokens::{CHEVRON, height, space};
 
 type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type Make = Rc<dyn Fn(&mut App) -> Menu>;
 
 #[derive(IntoElement)]
 pub struct Pick {
     id: ElementId,
     first: Option<SharedString>,
     words: SharedString,
+    tip: Option<SharedString>,
+    menu: Option<Make>,
     on_click: Option<Click>,
 }
 
@@ -25,6 +31,8 @@ pub fn pick(id: impl Into<ElementId>, words: impl Into<SharedString>) -> Pick {
         id: id.into(),
         first: None,
         words: words.into(),
+        tip: None,
+        menu: None,
         on_click: None,
     }
 }
@@ -42,6 +50,17 @@ pub fn agent(
 }
 
 impl Pick {
+    pub fn tip(mut self, tip: impl Into<SharedString>) -> Self {
+        self.tip = Some(tip.into());
+        self
+    }
+
+    /// Made anew each time it opens.
+    pub fn menu(mut self, make: impl Fn(&mut App) -> Menu + 'static) -> Self {
+        self.menu = Some(Rc::new(make));
+        self
+    }
+
     pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Box::new(f));
         self
@@ -57,11 +76,11 @@ impl RenderOnce for Pick {
             Some(first) => format!("{first} {}", self.words).trim().to_string().into(),
             None => self.words.clone(),
         };
-        let words = (!self.words.is_empty()).then(|| small(self.words));
+        let words = (!self.words.is_empty()).then(|| div().flex_none().child(small(self.words)));
         let first = self
             .first
-            .map(|f| div().flex_none().text_color(c.t1).child(small(f).strong()));
-        Base::new(self.id)
+            .map(|f| div().min_w_0().text_color(c.t1).child(small(f).strong()));
+        let face = Base::new(self.id.clone())
             .accessibility_label(name)
             .track_focus(&focus)
             .min_w_0()
@@ -76,7 +95,17 @@ impl RenderOnce for Pick {
             .children(ring)
             .children(first)
             .children(words)
-            .child(Icon::Down.size(CHEVRON))
-            .when_some(self.on_click, |b, f| b.on_click(f))
+            .child(div().flex_none().child(Icon::Down.size(CHEVRON)))
+            .when_some(self.tip, |b, t| b.tooltip(tip(t)))
+            .when_some(self.on_click, |b, f| b.on_click(f));
+        match self.menu {
+            Some(make) => under(self.id, make, window, cx, |open, show, _| {
+                face.aria_expanded(open).on_click(show)
+            })
+            .flex_initial()
+            .min_w_0()
+            .into_any_element(),
+            None => face.into_any_element(),
+        }
     }
 }

@@ -13,8 +13,8 @@ use gpui_kit::{
 };
 use kernel::council::launch;
 use kernel::session::Answer;
+use kit::controls::context_menu;
 use ui::key_hints::HintClick;
-use ui::menu::ContextMenu;
 use ui::theme::{chat as size, control};
 use ui::{self, Icon, radius, space, text, theme};
 
@@ -25,7 +25,7 @@ use super::format::{
     DiffLine, ask_diff_in, ask_input, assembly_lines, capitalize, council_lines, diff_text,
     fold_diff, fold_input, kind, render_diff, resolved_ask_summary, tool_title_in,
 };
-use super::layout::file_context_menu;
+use super::layout::file_menu;
 use super::transcript::RowCtx;
 use crate::util::folder_name;
 
@@ -241,10 +241,11 @@ impl ChatView {
         if let Some(loc) = self.file_of(tool, cx) {
             let local = self.session.read(cx).scope().is_local();
             let ask_focus = ctx.focus.get(&format!("chat.ask.focus.{id}")).cloned();
-            el = el
-                .relative()
-                .when_some(ask_focus, |d, f| d.track_focus(&f))
-                .on_context_menu(move |_| file_context_menu(&loc, local));
+            el = el.when_some(ask_focus, |d, f| d.track_focus(&f));
+            let menu = SharedString::from(format!("chat.ask.file.{id}"));
+            return context_menu(menu, el, move |_| file_menu(&loc, local))
+                .w_full()
+                .into_any_element();
         }
         el.into_any_element()
     }

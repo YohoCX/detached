@@ -4,10 +4,10 @@
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::base::input::Textarea;
+use gpui_kit::base::input::{InputAccessibility, Textarea};
 use gpui_kit::{
     AnyElement, App, BoxShadow, ElementId, Entity, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, RenderOnce, SharedString, Styled, Window, black, div,
+    MouseButton, ParentElement, RenderOnce, Role, SharedString, Styled, Window, black, div,
     prelude::FluentBuilder,
 };
 
@@ -37,6 +37,9 @@ pub struct Composer {
     state: Entity<AreaState>,
     sign: Sign,
     works: bool,
+    holds: bool,
+    off: bool,
+    buttons: [ElementId; 2],
     over: Vec<AnyElement>,
     lead: Vec<AnyElement>,
     trail: Vec<AnyElement>,
@@ -53,6 +56,9 @@ pub fn composer(
         state: state.clone(),
         sign: Rc::new(sign),
         works: false,
+        holds: false,
+        off: false,
+        buttons: ["send".into(), "stop".into()],
         over: Vec::new(),
         lead: Vec::new(),
         trail: Vec::new(),
@@ -64,6 +70,24 @@ impl Composer {
     /// The agent works: a message waits its turn or goes at once, and no message stops it.
     pub fn works(mut self, works: bool) -> Self {
         self.works = works;
+        self
+    }
+
+    /// There is something to send besides the text.
+    pub fn holds(mut self, holds: bool) -> Self {
+        self.holds = holds;
+        self
+    }
+
+    /// Nothing can be sent now, whatever is written.
+    pub fn disabled(mut self, off: bool) -> Self {
+        self.off = off;
+        self
+    }
+
+    /// The ids of Send and Stop.
+    pub fn buttons(mut self, send: impl Into<ElementId>, stop: impl Into<ElementId>) -> Self {
+        self.buttons = [send.into(), stop.into()];
         self
     }
 
@@ -109,7 +133,13 @@ fn mark(sign: AnyElement, label: SharedString, picked: bool, c: Colors) -> AnyEl
 impl RenderOnce for Composer {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = colors(cx);
-        let empty = self.state.read(cx).text().len() == 0;
+        let text = self.state.read(cx).text().to_string();
+        let empty = !self.holds && text.trim().is_empty();
+        let [send_id, stop_id] = self.buttons;
+        self.state.update(cx, |s, _| {
+            let role = Some(Role::MultilineTextInput);
+            s.set_accessibility(InputAccessibility::new(role).with_label(Some("Message".into())));
+        });
         let sign = self.sign;
         let area = Textarea::new(&self.state).token(move |t, _, _| {
             let sign = sign(t.token().id());
@@ -134,15 +164,15 @@ impl RenderOnce for Composer {
         let act = self.on_sent.unwrap_or_else(|| Rc::new(|_, _, _| {}));
         let round = match (self.works, empty) {
             (true, true) => {
-                stop("stop", "Stop").on_click(move |_, window, cx| act(Sent::Stop, window, cx))
+                stop(stop_id, "Stop").on_click(move |_, window, cx| act(Sent::Stop, window, cx))
             }
             (works, _) => {
                 let name = match works {
                     true => format!("Queue, or now with {}", chord("secondary-enter", cx)),
                     false => "Send".into(),
                 };
-                send("send", name)
-                    .disabled(empty)
+                send(send_id, name)
+                    .disabled(empty || self.off)
                     .on_click(move |e, window, cx| {
                         let now = works && e.modifiers().secondary(cx);
                         act(if now { Sent::Now } else { Sent::Next }, window, cx);

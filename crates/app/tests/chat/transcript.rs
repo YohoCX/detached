@@ -279,13 +279,14 @@ fn the_context_shows_by_part(cx: &mut TestAppContext) {
     });
     say(cx, "hello");
     wait_for_item(cx, "said hello");
-    cx.click("chat.more");
-    wait_until(cx, |cx| cx.find("chat.usage").is_some());
-    let usage = cx.find("chat.usage").unwrap();
-    assert_eq!(usage.label(), Some("Context 26%"));
-    assert_eq!(
-        usage.description(),
-        Some("System prompt 3.0k, Messages 50.0k"),
+    idle(cx);
+    cx.click("chat.agent");
+    assert!(within(cx, "chat.context").contains("26% of 200.0k"));
+    cx.click("chat.context");
+    assert_eq!(within(cx, "chat.context.0"), "System prompt 3.0k");
+    assert_eq!(within(cx, "chat.context.1"), "Messages 50.0k");
+    assert!(
+        cx.find("chat.context.2").is_none(),
         "free space is not a part"
     );
 }
@@ -969,7 +970,7 @@ fn queue_editor_removed_toast_and_workers_drawer_stay_stable_in_narrow_pane(
 
     say(cx, HANG);
     working(cx);
-    say(cx, "steer");
+    give(cx, "steer");
     wait_until(cx, |cx| cx.find("chat.queue.steering").is_some());
     let files: Vec<_> = (0..6)
         .map(|n| {
@@ -1420,9 +1421,7 @@ fn turn_end_footer_is_compact_shows_model_on_change_and_keeps_full_tooltip(
 
     // Switching model shows the new model on the turn where it changed, then hides it on the next.
     pick(cx, "chat.model", "opus");
-    wait_until(cx, |cx| {
-        description(cx, "chat.model").as_deref() == Some("opus")
-    });
+    wait_until(cx, |cx| label(cx, "chat.agent").as_deref() == Some("opus"));
     say(cx, "switched");
     wait_for_item(cx, "said switched");
     idle(cx);

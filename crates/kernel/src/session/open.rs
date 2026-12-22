@@ -441,6 +441,7 @@ impl Session {
             cancelled: false,
             whole: 0,
             tools: HashMap::new(),
+            tool_times: Default::default(),
             done: false,
             woken: false,
             wake_pending: false,
