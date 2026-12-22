@@ -1,6 +1,9 @@
 use std::{collections::HashSet, time::Duration};
 
-use detached_core::{api, git::pull::auto_fetch_seconds};
+use detached_core::{
+    api,
+    git::pull::{auto_fetch_period, auto_fetches},
+};
 use futures::{StreamExt, stream};
 use gpui::{App, Global, Task};
 
@@ -24,7 +27,7 @@ impl Global for AutoFetch {}
 pub(crate) fn init(cx: &mut App) {
     cx.set_global(AutoFetch::default());
     cx.observe(&Settings::global(cx), |_, cx| {
-        let seconds = auto_fetch_seconds(Settings::get(cx));
+        let seconds = auto_fetch_period(Settings::get(cx));
         if cx.global::<AutoFetch>().seconds == seconds {
             return;
         }
@@ -93,6 +96,7 @@ fn tick(cx: &mut App) {
     let repos: Vec<_> = mains
         .into_iter()
         .chain(linked)
+        .filter(|r| auto_fetches(Settings::get(cx), r.worktree_of.as_ref().unwrap_or(&r.path)))
         .filter(|r| seen.insert(w.path_key_in(&scope, r.worktree_of.as_deref().unwrap_or(&r.path))))
         .map(|r| r.path.clone())
         .collect();
@@ -172,7 +176,10 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use detached_core::git::{pull::set_auto_fetch_seconds, testutil::Sandbox};
+    use detached_core::git::{
+        pull::{set_auto_fetch_seconds, set_auto_fetches},
+        testutil::Sandbox,
+    };
     use gpui::TestAppContext;
 
     use super::*;
@@ -290,6 +297,32 @@ mod tests {
             let a = Activity::global(cx).read(cx);
             assert!(a.ops.is_empty() && a.notices.is_empty() && a.message.is_none());
         });
+    }
+
+    #[gpui::test]
+    fn only_the_repository_that_was_turned_on_is_fetched(cx: &mut TestAppContext) {
+        let sb = Sandbox::new();
+        let missing = sb.path("missing.git").display().to_string();
+        let [on, off] = ["on", "off"].map(|name| {
+            let repo = sb.clone_pair(name);
+            sb.git(&repo, &["remote", "set-url", "origin", &missing]);
+            let path = repo.display().to_string();
+            sb.state.add_folder(None, path.clone()).unwrap();
+            path
+        });
+        set_auto_fetch_seconds(&sb.state, 0).unwrap();
+        set_auto_fetches(&sb.state, on.clone(), true).unwrap();
+        let Sandbox { dir: _dir, state } = sb;
+        cx.update(|cx| crate::init(Arc::new(state), cx));
+        wait_until(cx, |cx| {
+            !crate::invalidate::rescanning(cx) && crate::settings::loaded(cx)
+        });
+        let failed = |cx: &App, path: &str| {
+            Repo::get(cx, path).is_some_and(|r| r.auto_fetch_error.is_some())
+        };
+        advance(cx, 300);
+        wait_until(cx, |cx| failed(cx, &on));
+        assert!(!cx.read(|cx| failed(cx, &off)));
     }
 
     #[gpui::test]

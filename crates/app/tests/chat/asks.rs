@@ -14,6 +14,12 @@ fn back_to_the_chat(cx: &mut TestApp) {
     cx.workspace(|w, cx| w.show(Doc::Chat { repo, n: 0 }, cx));
 }
 
+/// Every start waits for an answer: by the setting, and by the chat's own mode.
+fn asking(sb: &Sandbox) {
+    manual(sb);
+    councils_per(CouncilStart::Ask)(sb);
+}
+
 fn councils_per(council: CouncilStart) -> impl FnOnce(&Sandbox) {
     move |sb| {
         let set = |c: &mut Config| c.council = council;
@@ -1094,7 +1100,7 @@ fn a_chat_shows_its_completed_check_and_failure_summary(cx: &mut TestAppContext)
 
 #[gpui_kit::test]
 fn an_agent_s_council_asks_first_and_starts_declines_or_stops_asking(cx: &mut TestAppContext) {
-    let cx = &mut open_seeded(cx, manual);
+    let cx = &mut open_seeded(cx, asking);
     let asks = "Start Council";
     say(cx, &format!("act {COUNCIL}"));
     let i = index_of(cx, asks);
@@ -1146,7 +1152,7 @@ fn an_agent_s_council_starts_at_once_without_asking_and_never_where_it_is_off(
 
 #[gpui_kit::test]
 fn an_auto_mode_chat_starts_a_council_at_once_and_keeps_its_card(cx: &mut TestAppContext) {
-    let cx = &mut open(cx);
+    let cx = &mut open_seeded(cx, councils_per(CouncilStart::Ask));
     say(cx, &format!("act {COUNCIL}"));
     wait_until(cx, council_shown);
     back_to_the_chat(cx);
@@ -1167,7 +1173,7 @@ fn an_agent_s_council_is_refused_where_the_setting_is_never(cx: &mut TestAppCont
 
 #[gpui_kit::test]
 fn a_council_ask_shows_the_repo_the_whole_subject_and_the_budget(cx: &mut TestAppContext) {
-    let cx = &mut open_seeded(cx, manual);
+    let cx = &mut open_seeded(cx, asking);
     let q = "Why does the cache grow without bound when entries expire early?";
     let act = json!({"action": "council", "args": {"mode": "dialectic", "budget": 5000,
         "over": {"question": q}, "intent": "i", "focus": "f"}});

@@ -1,6 +1,6 @@
 use detached_core::api;
 use detached_core::error::Result;
-use detached_core::git::pull::set_auto_fetch_seconds;
+use detached_core::git::pull::{set_auto_fetch_seconds, set_auto_fetches};
 use detached_core::settings::Settings;
 use detached_core::state::AppState;
 use detached_core::types::{Account, AccountInput, EnvInfo, ForgeHosts, HostAccount, VerifyResult};
@@ -41,6 +41,10 @@ pub enum SettingsEdit {
     GitPath(Option<String>),
     AutoFetchSeconds(u32),
     RemoteRelays(serde_json::Value),
+    AutoFetch {
+        repo: String,
+        on: bool,
+    },
 }
 
 impl Scope {
@@ -116,6 +120,9 @@ pub(super) fn edit(edit: SettingsEdit, cx: &App) -> Task<Result<Reply>> {
             }
             SettingsEdit::AutoFetchSeconds(seconds) => {
                 set_auto_fetch_seconds(&core, seconds)?;
+            }
+            SettingsEdit::AutoFetch { repo, on } => {
+                set_auto_fetches(&core, repo, on)?;
             }
             SettingsEdit::RemoteRelays(relays) => {
                 core.set_block("remote_relays", relays)?;

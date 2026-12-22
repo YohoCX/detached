@@ -17,11 +17,14 @@ use crate::state::{AppState, Cancel};
 use crate::types::{PullResult, RepoStatus};
 
 pub(crate) const BLOCK: &str = "git";
+const FETCH_PERIOD: u32 = 300;
 
 #[derive(Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct Config {
     auto_fetch_seconds: u32,
+    /// Repos by path that fetch by themselves, or do not, unlike `auto_fetch_seconds` says.
+    auto_fetch_repos: BTreeMap<String, bool>,
     #[serde(flatten)]
     other: BTreeMap<String, Value>,
 }
@@ -29,7 +32,8 @@ pub(crate) struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            auto_fetch_seconds: 300,
+            auto_fetch_seconds: FETCH_PERIOD,
+            auto_fetch_repos: BTreeMap::new(),
             other: BTreeMap::new(),
         }
     }
@@ -40,6 +44,31 @@ pub fn auto_fetch_seconds(settings: &Settings) -> u32 {
         .block::<Config>(BLOCK)
         .unwrap_or_default()
         .auto_fetch_seconds
+}
+
+/// Seconds between two fetches of the repos that fetch by themselves; 0 when none does.
+pub fn auto_fetch_period(settings: &Settings) -> u32 {
+    let config = settings.block::<Config>(BLOCK).unwrap_or_default();
+    match config.auto_fetch_seconds {
+        0 if config.auto_fetch_repos.values().any(|on| *on) => FETCH_PERIOD,
+        seconds => seconds,
+    }
+}
+
+pub fn auto_fetches(settings: &Settings, repo: &str) -> bool {
+    let config = settings.block::<Config>(BLOCK).unwrap_or_default();
+    let all = config.auto_fetch_seconds > 0;
+    *config.auto_fetch_repos.get(repo).unwrap_or(&all)
+}
+
+pub fn set_auto_fetches(state: &AppState, repo: String, on: bool) -> Result<Settings> {
+    state.change_block(BLOCK, |config: &mut Config| {
+        if on == (config.auto_fetch_seconds > 0) {
+            config.auto_fetch_repos.remove(&repo);
+        } else {
+            config.auto_fetch_repos.insert(repo, on);
+        }
+    })
 }
 
 pub fn set_auto_fetch_seconds(state: &AppState, seconds: u32) -> Result<Settings> {

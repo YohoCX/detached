@@ -69,8 +69,8 @@ pub struct Config {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CouncilStart {
-    #[default]
     Ask,
+    #[default]
     Free,
     Never,
 }

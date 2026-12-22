@@ -1,5 +1,7 @@
 //! Session rooms, mirroring, assembly, workers, missions, and finishing.
 
+use detached_core::settings::WorkLimit;
+
 use super::*;
 
 #[gpui::test]
@@ -1034,7 +1036,18 @@ fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut Test
     assert!(turn(&chat, &prompt, cx).contains("does not let agents start workers"));
     assert!(!checkout.join("result.txt").exists());
 
-    set_policy(cx, CouncilStart::Free);
+    let limit = |most, cx: &mut TestAppContext| {
+        let core = f.core.clone();
+        let limit = WorkLimit::Most(most);
+        let save = cx.update(|cx| crate::blocking::run(cx, move || limit.save(&core)));
+        cx.foreground_executor().block_test(save).unwrap();
+        wait_until(cx, |cx| {
+            WorkLimit::read(crate::settings::Settings::get(cx)) == limit
+        });
+    };
+    limit(0, cx);
+    assert!(turn(&chat, &prompt, cx).contains("The user lets 0 workers run at once"));
+    limit(1, cx);
     let result: Value = turn_json(&chat, &prompt, cx);
     let id = result["worker"].as_str().unwrap();
     assert_ne!(id, conductor);
