@@ -9,7 +9,7 @@ covers:
 
 ## Purpose
 Keeps the host from idle-sleeping through a running turn, a pending ask or a local plan loop, even
-when the host is windowless. Settings › Agents › Keep awake sets the policy.
+when the host is windowless. Settings › Limits and prices sets the policy.
 
 ## Public API
 - `KeepAwake` — `Auto` (default), `On`, `Off`, saved lowercase in the `keepAwake` block

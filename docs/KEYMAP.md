@@ -9,7 +9,7 @@
 - **Arrows:** Alt+↑/↓ switch missions; the parts of the page and tabs move with the platform's own keys.
 - **In a terminal on Linux and Windows, add Shift** (as you do for copy and paste).
 
-Record chords in Settings → Keymap. To edit by action id, open `keymap.json` in the config directory
+Record chords in Settings › Keys. To edit by action id, open `keymap.json` in the config directory
 (`~/Library/Application Support/com.w-devs.detached`, `~/.config/com.w-devs.detached` or
 `DETACHED_CONFIG_DIR`) and choose Reload in Keymap to apply changes. For example,
 `{"file.goto": "Cmd+Shift+N"}` changes Go to File. An empty or invalid override unbinds the action;

@@ -468,6 +468,8 @@ fn access_stays_off_with_settings_of_an_older_version(cx: &mut TestAppContext) {
             owned: vec![],
         };
         sb.state.set_block(RELAY_BLOCK, relays).unwrap();
+        let keys = sb.state.config_dir.join("keymap.json");
+        std::fs::write(keys, r#"{"panel.panels": "Cmd+7"}"#).unwrap();
     });
     let data = app.sb.state.data_dir.clone();
     app.update(|_, cx| {

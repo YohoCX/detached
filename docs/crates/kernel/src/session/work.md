@@ -30,7 +30,7 @@ worker plumbing (`Live`, `policy`, `spec`, `report`) the plan loop reuses.
    once in the chat's Auto or Full mode, where the card stays as a record).
 3. The worker opens with `agent`'s provider, model and effort; what it leaves out comes from the
    conductor, except that another provider starts on its own default model and effort. A provider
-   off in Settings › Agents is refused. The mode is the conductor's Auto or Full when it runs in
+   off in Settings › Installed agents is refused. The mode is the conductor's Auto or Full when it runs in
    one, else asking mode.
 4. `inbox::dispatch` saves worker, conductor, checkout and brief, groups the worker with the
    conductor (creating a group if needed) and turns the conductor's wake on, all before the brief.

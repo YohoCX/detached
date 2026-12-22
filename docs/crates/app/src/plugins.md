@@ -9,14 +9,14 @@ covers:
 
 ## Purpose
 
-Settings › Plugins installs and manages folder, Git URL, signed catalog, and ephemeral dev-mode
-plugins, their secrets, settings, tests, and logs. The rail and command palette open table, TUI,
+Settings › Installed manages plugins, their secrets, settings, tests, and logs; Settings › Catalog
+adds them from the signed catalog, a folder, a Git URL, or a folder a plugin is being written in. The rail and command palette open table, TUI,
 log, and external-doc tabs and run global actions.
 
 ## Public API
 
-- `plugins::register(cx)` registers the `plugin` and `external-doc` document kinds and the Plugins
-  Settings page.
+- `plugins::register(cx)` registers the `plugin` and `external-doc` document kinds and the Installed
+  and Catalog Settings pages.
 - `register_tabs(plugins, cx)` registers `plugin.<id>.<tab>` and global `plugin.<id>.<action>`
   actions for enabled, unshadowed installs.
 - `kernel::plugins::list(cx, scope)` is the shared install listing of a machine and workspace;
@@ -33,14 +33,13 @@ log, and external-doc tabs and run global actions.
 
 ## Flow
 
-1. In Settings › Plugins pick Global or the workspace; install from a folder (**Add a plugin…**;
-   a host workspace takes an absolute host path), a pinned Git ref (**Add from Git…** with manual
-   **Check for update** diffing commands, secrets, hooks, MCP, and skills), the signed catalog
-   (**Browse catalog**), or link a local folder in memory (**Add dev plugin…** / `detached-cli
-   plugin dev <dir>`, badged `DEV`, reloaded on save). The review prompt lists commands,
-   `[mcp.binary]` URLs, and `[[hooks]]` (or skills/playbooks when command-free) before consent.
-   Cards also expose masked **Secrets**, `[[settings]]` controls, **Test** (live MCP `tools/list`),
-   and **Logs** (opens the following ring-log tab).
+1. Settings › Catalog says which workspace a plugin is for and adds it: from the signed catalog
+   (**Browse**), a folder (a host workspace takes an absolute host path), a pinned Git ref, or a
+   folder read in memory and again on each save (`detached-cli plugin dev <dir>` does the same).
+   Settings › Installed then shows one row a plugin with its state; **Allow** lists commands,
+   `[mcp.binary]` URLs, and `[[hooks]]` (or skills and playbooks when it runs nothing) before
+   consent, and again when an update runs something new. **More** opens its secrets, `[[settings]]`,
+   **Test** (live MCP `tools/list`), **Logs** (the following ring-log tab) and Remove.
 2. A tab's folder is the bound repo, else the workspace's first folder, else (locally) home.
 3. A table reads rows from its source and reloads on Refresh, after an action, or on its
    `poll_secs` interval while the tab is visible. Optional `detail` docks a right-hand

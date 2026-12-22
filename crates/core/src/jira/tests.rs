@@ -950,3 +950,15 @@ fn credentials_go_only_under_the_base_url() {
         "https://x.atlassian.net"
     ));
 }
+
+#[test]
+fn the_cloud_is_known_by_its_address_or_an_email() {
+    for (address, email, cloud) in [
+        ("https://team.atlassian.net/", "", true),
+        ("https://jira.example.com", "me@example.com", true),
+        ("https://jira.example.com", " ", false),
+    ] {
+        let flavor = flavor_of(address, email);
+        assert_eq!(flavor == JiraFlavor::Cloud, cloud, "{address} {email}");
+    }
+}

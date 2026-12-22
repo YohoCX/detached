@@ -174,7 +174,7 @@ pub fn open_sheet(window: &mut Window, cx: &mut App) {
                     div()
                         .text_size(text::small())
                         .text_color(t.muted)
-                        .child("No default shortcut. Bind one in Settings → Keymap.")
+                        .child("No default shortcut. Bind one in Settings › Keys.")
                 } else {
                     div()
                         .flex()

@@ -8,7 +8,7 @@ covers:
 ## Purpose
 Creates and removes managed linked worktrees with hooks off, in the place and with the recipe
 of [write-managed-worktrees](../../../../decisions/2026-11-12-write-managed-worktrees.md).
-Callers: `core::api` (Settings › Worktrees, [worktrees.md](../../../app/src/settings/worktrees.md)),
+Callers: `core::api` (a repository's settings, New worktrees, [worktrees.md](../../../app/src/settings/worktrees.md)),
 `sessions::provision` ([sessions.md](../sessions.md)), Council's Fix, and `hookless`/`sha` for
 pinned trees and acceptance. A plugin provider's recipe, its consent and `profile` output:
 [plugins.md](../plugins.md). Git runs through [runner](../git.md).

@@ -29,7 +29,7 @@ Served by the `playbook(name, repo)` query of `detached_read` (`crates/kernel/sr
 4. Append the scope guidance to every mission playbook (all except `cookbook` and `conductor`).
 
 ## Gotchas
-- A shared override must be accepted in Settings › Sharing, and again after every edit; until
+- A shared override must be accepted in its repository's settings, Sharing, and again after every edit; until
   then `load` errors ("needs acceptance"), it does not fall back to the built-in.
 - An override must be a nonempty UTF-8 file. A local override applies to every checkout sharing
   the git common directory.

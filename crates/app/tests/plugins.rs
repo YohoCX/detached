@@ -71,6 +71,15 @@ fn open_configurable(app: &mut TestApp) {
     }
 }
 
+/// A plugin that was added is shown among the installed; the next one is added from the catalog.
+fn to_catalog(app: &mut TestApp) {
+    app.update(|_, cx| detached_app::settings::open(cx, "catalog"));
+    wait_until(app, |cx| {
+        cx.find("plugins.add")
+            .is_some_and(|b| b.disabled() != Some(true))
+    });
+}
+
 /// Shows what else can be done to a plugin.
 fn more(app: &mut TestApp, plugin: &str) {
     let id = SharedString::from(format!("plugins.more.{plugin}"));
@@ -109,12 +118,7 @@ fn a_folder_table_confirms_before_dropping_and_reloads_rows(cx: &mut TestAppCont
     fs::write(&dbs, rows.to_string()).unwrap();
     let actual_rows =
         || serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&dbs).unwrap()).unwrap();
-    wait_until(app, |cx| {
-        cx.find("rail.plugin.local-postgres.databases").is_some()
-    });
-    assert!(app.find("rail.plugins").is_some_and(|e| e.visible()));
-    assert!(app.find("rail.plugins.manage").is_some_and(|e| e.visible()));
-    app.click("rail.plugin.local-postgres.databases");
+    plugin_tab(app, "local-postgres.databases");
     let cwd = app.sb.path("repos/api").display().to_string();
     assert!(
         app.find(gpui_kit::SharedString::from(format!(
@@ -159,7 +163,7 @@ fn a_folder_table_confirms_before_dropping_and_reloads_rows(cx: &mut TestAppCont
     app.simulate_prompt_answer("Cancel");
     wait_until(app, |cx| {
         cx.find("plugin.action.drop")
-            .is_some_and(|e| e.disabled().is_none())
+            .is_some_and(|e| e.disabled() != Some(true))
     });
     assert_eq!(actual_rows(), rows);
     assert_eq!(app.find("plugin.row.1").unwrap().selected(), Some(true));
@@ -176,7 +180,7 @@ fn a_folder_table_confirms_before_dropping_and_reloads_rows(cx: &mut TestAppCont
                 .is_some_and(|e| e.disabled() == Some(true))
     });
     assert_eq!(actual_rows(), json!([{"name": first, "owner": "operator"}]));
-    app.click("rail.plugins.manage");
+    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
     wait_until(app, |app| {
         app.find("plugins.disable.local-postgres").is_some()
     });
@@ -186,16 +190,15 @@ fn a_folder_table_confirms_before_dropping_and_reloads_rows(cx: &mut TestAppCont
     });
     assert!(!cx.has_pending_prompt());
     app.update(|_, cx| detached_app::settings::close(cx));
-    wait_until(app, |app| app.find("rail.plugins").is_none());
+    wait_until(app, |app| {
+        app.find("page.plugin.local-postgres.databases").is_none()
+    });
 }
 
 #[gpui_kit::test]
 fn a_plugin_tui_takes_keys_and_ends_on_disable(cx: &mut TestAppContext) {
     let app = &mut open(cx);
-    wait_until(app, |cx| {
-        cx.find("rail.plugin.local-postgres.console").is_some()
-    });
-    app.click("rail.plugin.local-postgres.console");
+    plugin_tab(app, "local-postgres.console");
     wait_until(app, |cx| {
         terminal_has(cx, "Database console ready") && terminal_has(cx, "Owner socket absent")
     });
@@ -218,7 +221,7 @@ fn a_plugin_tui_takes_keys_and_ends_on_disable(cx: &mut TestAppContext) {
     app.simulate_prompt_answer("Cancel");
     wait_until(app, |app| {
         app.find("plugins.disable.local-postgres")
-            .is_some_and(|button| button.disabled().is_none())
+            .is_some_and(|button| button.disabled() != Some(true))
     });
     app.update(|_, cx| detached_app::settings::close(cx));
     app.click("terminal");
@@ -261,9 +264,6 @@ fn a_new_worktree_chat_opens_after_its_database_is_provisioned(cx: &mut TestAppC
         plugins::accept(&sb.state, &p).unwrap();
         plugins::set_on(&sb.state, &p, true).unwrap();
     });
-    wait_until(app, |cx| {
-        cx.find("rail.plugin.local-postgres.databases").is_some()
-    });
     if app.find("pane.new").is_none() {
         app.click("sessions.row.main");
     }
@@ -279,7 +279,7 @@ fn a_new_worktree_chat_opens_after_its_database_is_provisioned(cx: &mut TestAppC
     app.input("Database checkout");
     wait_until(app, |cx| {
         cx.find("sessions.create.submit")
-            .is_some_and(|e| e.disabled().is_none())
+            .is_some_and(|e| e.disabled() != Some(true))
     });
     app.click("sessions.create.submit");
     let ready = |cx: &mut gpui_kit::VisualTestContext| {
@@ -348,12 +348,7 @@ fn host_plugins_install_read_act_and_open_a_tui_on_the_host(cx: &mut TestAppCont
     assert!(plugins::list(&app.sb.state, None).unwrap().is_empty());
     host.read(|cx| assert_eq!(plugins::list(kernel::core(cx), None).unwrap().len(), 1));
 
-    wait_until(app, |cx| {
-        cx.find("rail.plugin.local-postgres.databases").is_some()
-    });
-    assert!(app.find("rail.plugins").is_some_and(|e| e.visible()));
-    assert!(app.find("rail.plugins.manage").is_some_and(|e| e.visible()));
-    app.click("rail.plugin.local-postgres.databases");
+    plugin_tab(app, "local-postgres.databases");
     wait_until(app, |cx| {
         cx.find("plugin.row.0")
             .is_some_and(|row| row.label() == Some("Database host-db · Owner host"))
@@ -373,7 +368,7 @@ fn host_plugins_install_read_act_and_open_a_tui_on_the_host(cx: &mut TestAppCont
     assert!(fs::read_to_string(local_db).unwrap().contains("first"));
 
     app.click("page.today");
-    app.click("rail.plugin.local-postgres.console");
+    plugin_tab(app, "local-postgres.console");
     wait_until(app, |cx| terminal_has(cx, "Database console ready"));
     wait_until(app, |cx| {
         terminal_has(cx, "Owner socket absent") && cx.find("terminal.host-status").is_none()
@@ -503,9 +498,8 @@ tui = ["definitely-missing-tui-bin"]
     wait_until(app, |cx| {
         cx.find("log.repo")
             .is_some_and(|e| e.label() == Some("web"))
-            && cx.find("rail.plugin.cwd-probe.rows").is_some()
     });
-    app.click("rail.plugin.cwd-probe.rows");
+    plugin_tab(app, "cwd-probe.rows");
 
     let web_tab = gpui_kit::SharedString::from(format!("doc.plugin.cwd-probe.rows.{web}"));
     wait_until(app, |cx| {
@@ -538,14 +532,14 @@ tui = ["definitely-missing-tui-bin"]
     });
 
     // Launch a second plugin tab while `api` is active: distinct DOM IDs let both coexist.
-    app.click("rail.plugin.cwd-probe.rows");
+    plugin_tab(app, "cwd-probe.rows");
     let api_tab = gpui_kit::SharedString::from(format!("doc.plugin.cwd-probe.rows.{api}"));
     wait_until(app, |cx| {
         cx.find(web_tab.clone()).is_some() && cx.find(api_tab.clone()).is_some()
     });
 
     // A TUI plugin tab that fails to start still renders `plugin.repo` so the user can switch repos.
-    app.click("rail.plugin.cwd-probe.broken");
+    plugin_tab(app, "cwd-probe.broken");
     let broken_tab = gpui_kit::SharedString::from(format!("doc.plugin.cwd-probe.broken.{api}"));
     wait_until(app, |cx| {
         cx.find(broken_tab.clone()).is_some()
@@ -1119,7 +1113,7 @@ source = ["echo", "[1]"]
     app.simulate_prompt_answer("Cancel");
     wait_until(app, |cx| {
         cx.find("plugins.review.git-demo")
-            .is_some_and(|b| b.disabled().is_none())
+            .is_some_and(|b| b.disabled() != Some(true))
     });
 
     app.click("plugins.review.git-demo");
@@ -1192,8 +1186,7 @@ poll_secs = 10
         plugins::set_on(&sb.state, &p, true).unwrap();
     });
 
-    wait_until(app, |cx| cx.find("rail.plugin.ops.alerts").is_some());
-    app.click("rail.plugin.ops.alerts");
+    plugin_tab(app, "ops.alerts");
     wait_until(app, |cx| {
         cx.find("plugin.row.1").is_some() && cx.find("plugin.detail").is_some()
     });
@@ -1213,7 +1206,7 @@ poll_secs = 10
         detail_has(cx, "Alpha Heading")
             && cx
                 .find("plugin.row.open")
-                .is_some_and(|b| b.disabled().is_none())
+                .is_some_and(|b| b.disabled() != Some(true))
     });
     app.click("plugin.row.open");
     assert_eq!(
@@ -1310,7 +1303,7 @@ poll_secs = 10
         .to_string(),
     )
     .unwrap();
-    app.click("rail.plugin.ops.alerts");
+    plugin_tab(app, "ops.alerts");
     wait_until(app, |cx| {
         cx.find("plugin.row.0")
             .is_some_and(|r| r.label() == Some("Alert delta · Owner dave"))
@@ -1766,11 +1759,7 @@ size = 12
         "{detail}"
     );
     app.simulate_prompt_answer("Cancel");
-    wait_until(app, |cx| {
-        cx.find("plugins.add")
-            .is_some_and(|b| b.disabled().is_none())
-    });
-
+    to_catalog(app);
     app.click("plugins.add");
     wait_until(app, |cx| cx.find("plugins.hostPath").is_some());
     app.click("plugins.hostPath");
@@ -2472,10 +2461,7 @@ fn a_new_plugin_goes_to_the_installed_and_its_tab_uses_dense_rows_and_copy_icon(
     app.update(|_, cx| detached_app::settings::close(cx));
 
     // Open the table tab: copy is a compact icon with tooltip and rows are dense.
-    wait_until(&mut app, |cx| {
-        cx.find("rail.plugin.local-postgres.databases").is_some()
-    });
-    app.click("rail.plugin.local-postgres.databases");
+    plugin_tab(&mut app, "local-postgres.databases");
     wait_until(&mut app, |cx| cx.find("plugin.row.0").is_some());
 
     let copy = app.find("plugin.row.copy").unwrap().bounds();
@@ -2673,12 +2659,10 @@ default = "https://api.example"
     app.simulate_prompt_answer("Cancel");
     wait_until(&mut app, |cx| {
         cx.find("plugins.review.full-plugin")
-            .is_some_and(|b| b.disabled().is_none())
-            && cx
-                .find("plugins.add")
-                .is_some_and(|b| b.disabled().is_none())
+            .is_some_and(|b| b.disabled() != Some(true))
     });
 
+    to_catalog(&mut app);
     let docs_only = app.sb.path("docs-only");
     app.click("plugins.add");
     wait_until(&mut app, |_| cx.did_prompt_for_paths());
@@ -2697,6 +2681,6 @@ default = "https://api.example"
     app.simulate_prompt_answer("Cancel");
     wait_until(&mut app, |cx| {
         cx.find("plugins.review.docs-only")
-            .is_some_and(|b| b.disabled().is_none())
+            .is_some_and(|b| b.disabled() != Some(true))
     });
 }

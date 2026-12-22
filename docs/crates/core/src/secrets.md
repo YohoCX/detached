@@ -22,7 +22,7 @@ block; values are encrypted (ChaCha20-Poly1305) in `data/secrets`.
 - Kernel: `EnvEdit` and `overrides_in(cx, scope, checkout)` run on the serving host.
 
 ## Flow
-1. Settings › Env profiles edits the global profile or the selected repository or checkout layer
+1. Settings › Environments edits the global profile or the selected repository or checkout layer
    on the selected machine through `EnvEdit`; it shows names only and takes values in masked fields.
 2. A defined process with a `profile` (`processes::start_run`) and an allowed terminal
    (`detached-cli env run`, asked once per tab, using the tab's starting checkout) get
