@@ -18,7 +18,7 @@ use kernel::ui_state;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, column, row, scroll};
-use kit::controls::{icon_button, item, menu, menu_button, segmented};
+use kit::controls::{button, icon_button, item, menu, menu_button, segmented};
 use kit::patterns::{ListRow, Section, banner, empty, section};
 use kit::theme::colors;
 use kit::tokens::{ICON_SMALL, space};
@@ -59,15 +59,27 @@ pub(super) fn register(cx: &mut App) {
     panel::register_tool(cx, tool);
 }
 
-/// The file another view asked for.
+/// What another view asked for.
+#[derive(Clone)]
+enum Want {
+    File(DiffDoc),
+    Repo(String),
+}
+
 #[derive(Default)]
-struct Wanted(Option<DiffDoc>);
+struct Wanted(Option<Want>);
 
 impl Global for Wanted {}
 
 /// Shows a file's diff in Changes.
 pub(super) fn show(doc: DiffDoc, window: &mut Window, cx: &mut App) {
-    cx.set_global(Wanted(Some(doc)));
+    cx.set_global(Wanted(Some(Want::File(doc))));
+    panel::open_tool(NAME, window, cx);
+}
+
+/// Shows what `repo` has not committed, or what it has over its main branch, in Changes.
+pub(super) fn show_repo(repo: String, window: &mut Window, cx: &mut App) {
+    cx.set_global(Wanted(Some(Want::Repo(repo))));
     panel::open_tool(NAME, window, cx);
 }
 
@@ -95,6 +107,8 @@ struct Changes {
     /// Whose files these are.
     of: String,
     repos: Vec<RepoChanges>,
+    /// The one repository shown.
+    only: Option<String>,
     picked: Option<DiffDoc>,
     pane: Entity<Pane>,
     width: Pixels,
@@ -116,6 +130,7 @@ impl Changes {
             from: From::Base,
             of: String::new(),
             repos: Vec::new(),
+            only: None,
             picked: None,
             _subscriptions: vec![
                 Workspace::observe(cx, follow),
@@ -137,6 +152,7 @@ impl Changes {
         if self.of != of {
             self.of = of;
             self.repos.clear();
+            self.only = None;
             self.pick(None, cx);
         }
         let listed: Vec<_> = (Workspace::get(cx).session_repos().iter())
@@ -166,18 +182,32 @@ impl Changes {
         cx.notify();
     }
 
-    /// Takes the file another view asked for.
+    /// Takes what another view asked for.
     fn take(&mut self, cx: &mut Context<Self>) {
-        let Some(doc) = cx.try_global::<Wanted>().and_then(|w| w.0.clone()) else {
+        let Some(want) = cx.try_global::<Wanted>().and_then(|w| w.0.clone()) else {
             return;
         };
         cx.global_mut::<Wanted>().0 = None;
+        let doc = match want {
+            Want::File(doc) => doc,
+            Want::Repo(repo) => {
+                let status = Repo::get(cx, &repo).and_then(Repo::status);
+                self.from = match status.is_some_and(|s| s.changes.is_empty()) {
+                    true => From::Base,
+                    false => From::Commit,
+                };
+                self.follow(cx);
+                self.only = Some(repo);
+                return self.pick(None, cx);
+            }
+        };
         let from = match (&doc.left, &doc.right) {
             (files::Side::Head, _) => From::Commit,
             (_, files::Side::Worktree) => From::Base,
             _ => From::Turn,
         };
         self.from = from;
+        self.only = None;
         self.follow(cx);
         self.pick(Some(doc), cx);
     }
@@ -190,8 +220,13 @@ impl Changes {
         }
     }
 
+    fn shows(&self, repo: &RepoChanges) -> bool {
+        self.only.as_ref().is_none_or(|only| *only == repo.path)
+    }
+
     fn all(&self, cx: &App) -> Vec<ChangedFile> {
-        let files = self.repos.iter().filter_map(|repo| self.files(repo, cx));
+        let shown = self.repos.iter().filter(|repo| self.shows(repo));
+        let files = shown.filter_map(|repo| self.files(repo, cx));
         files.flatten().collect()
     }
 
@@ -253,7 +288,7 @@ impl Changes {
     }
 
     fn repo(&self, at: usize, seen: &Seen, cx: &Context<Self>) -> Option<Section> {
-        let repo = &self.repos[at];
+        let repo = Some(&self.repos[at]).filter(|repo| self.shows(repo))?;
         let files = self.files(repo, cx).filter(|files| !files.is_empty())?;
         let rows = files.iter().enumerate();
         let rows = rows.map(|(i, f)| self.file(format!("changes.file.{at}.{i}"), f, seen, cx));
@@ -353,6 +388,15 @@ impl Render for Changes {
             (_, From::Commit) => "Everything is committed.",
             (_, From::Turn) => "The last turn changed nothing.",
         };
+        let others = (self.only.is_some() && self.repos.len() > 1).then(|| {
+            button("changes.all", "Show the other repositories")
+                .quiet()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.only = None;
+                    cx.notify();
+                }))
+        });
+        let others = others.map(|all| row().flex_none().child(all));
         let trouble = self.trouble(cx);
         let bare = repos.is_empty() && trouble.is_none();
         let beside = self.width >= BESIDE;
@@ -425,6 +469,7 @@ impl Render for Changes {
                 cx.stop_propagation();
             }))
             .child(self.head(cx))
+            .children(others)
             .children(trouble)
             .when(bare, |d| d.child(empty(words)))
             .when(!bare, |d| {

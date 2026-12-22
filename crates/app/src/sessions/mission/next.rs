@@ -99,7 +99,7 @@ fn names<'a>(of: impl IntoIterator<Item = &'a Stand>) -> String {
     names.join(", ")
 }
 
-fn plural(n: usize, one: &str) -> String {
+pub(in crate::sessions) fn plural(n: usize, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
 
