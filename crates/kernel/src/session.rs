@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
-use detached_core::adapters::{self, Provider};
 use detached_core::backend::{
     self, Account, Backend, Chip, Config, ContextPart, Failure, Limit, Mode, Model, Part, Piece,
     Prompt, Question, Setting, SlashCommand, Spec, StopReason, Tool, TurnConfig, Update,
@@ -17,7 +16,7 @@ use detached_core::git::snapshot::Restore;
 use detached_core::host::Act;
 use detached_core::plugins::PluginFilter;
 use detached_core::run_record::{self, Metrics, TurnRecord};
-use detached_core::state::{AppState, Cancel};
+use detached_core::state::Cancel;
 use detached_core::trust;
 use detached_core::types::FileChange;
 use futures::StreamExt;
@@ -30,11 +29,13 @@ use crate::calls::ScopeId;
 use crate::host::Identity;
 use crate::inbox::Wake;
 use crate::resource;
-use crate::settings::Settings;
 
 mod access;
 use access::{Access, AssemblyChange, OpenOpts, Worker};
 mod asks;
+mod backends;
+pub(crate) use backends::backend_for;
+use backends::{backend, backend_name_for, configured_name};
 mod chat_history;
 pub use chat_history::{
     archive, archive_past, delete, history_policy, messages, owned, past, past_in_workset, past_of,
@@ -777,31 +778,6 @@ impl Session {
     ) {
         self._tasks.retain(|t| !t.is_ready());
         self._tasks.push(crate::spawn_entity(cx, f));
-    }
-}
-
-pub(crate) fn backend_for(core: &AppState, provider: &Provider) -> &'static dyn Backend {
-    backend(backend_name_for(core, provider))
-}
-
-fn backend_name_for(core: &AppState, provider: &Provider) -> backend::Name {
-    let config: adapters::Config = core
-        .get_settings()
-        .block(adapters::BLOCK)
-        .unwrap_or_default();
-    config.backend(provider)
-}
-
-fn configured_name(provider: &Provider, cx: &App) -> backend::Name {
-    let config: adapters::Config = Settings::get(cx).block(adapters::BLOCK).unwrap_or_default();
-    config.backend(provider)
-}
-
-fn backend(name: backend::Name) -> &'static dyn Backend {
-    match name {
-        backend::Name::Acp => detached_acp::backend(),
-        backend::Name::Direct => backend::direct(),
-        backend::Name::Codex => backend::codex(),
     }
 }
 
