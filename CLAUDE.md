@@ -17,6 +17,8 @@ fast-forwards and branch pushes for an MR set. The host makes the same writes on
   inside.
 - `crates/kernel`: the app's live state and its exchange as GPUI entities (`blocking`, `ui_state`,
   `Activity`, `Doc`, `Session`, the `Settings` snapshot), on gpui-pre alone; it draws nothing. See [the kernel decision](docs/decisions/2026-12-07-kernel.md).
+- `crates/kit`: the app's own components (`detached-kit`, lib `kit`), in place of `ui` and `render` as
+  screens move to it; see [the decision](docs/decisions/2026-12-22-own-kit.md).
 - `crates/ui`: the theme and shared widgets (`detached-ui`, lib `ui`) on GPUI (gpui-kit); knows no feature.
 - `crates/render`: markdown, mermaid and syntax-highlighted code (`detached-render`, lib `render`) on `ui` and GPUI (gpui-kit).
 - `crates/app`: the client on GPUI (gpui-kit), binary `detached`; see [the native client decision](docs/decisions/2026-12-07-native-client.md).
@@ -35,6 +37,8 @@ make structure # the baseline ratchet, structure checks and crate layer tests al
 make check-linux-docker # Linux merge gate and smoke in Docker, with logs in target/linux-qa
 make linux-stand # report the active Linux graphics and input setup
 make app      # the client at release speed, on the real config directory (the owner's only)
+make kit      # the gallery: every component of crates/kit in every state and theme; SHOTS=<dir> draws
+              # them there instead
 make ui-test  # the UI tests only; t=repos runs tests/repos.rs alone
 make agent-test  # your `claude` on a fake Messages API, through the direct backend
 make codex-live  # the owner's, never CI's: Codex's live rows on his own `codex` and login, a few

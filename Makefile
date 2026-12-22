@@ -1,4 +1,4 @@
-.PHONY: check structure check-linux-docker linux-stand app ui-test agent-test codex-live agent-login warm ramdisk smoke drive e2e-app fmt build deny sign-setup release adapters-sign plugins-sign clean-build clean-runs
+.PHONY: check structure check-linux-docker linux-stand app kit ui-test agent-test codex-live agent-login warm ramdisk smoke drive e2e-app fmt build deny sign-setup release adapters-sign plugins-sign clean-build clean-runs
 
 # The tests' sandboxes go on the RAM disk when `make ramdisk` made one: a quarter faster. The build
 # runs first without it, so the linker's temp files stay off it.
@@ -29,6 +29,10 @@ linux-stand:
 # Release speed, on the real config directory.
 app:
 	cargo run -p detached-app --profile app
+
+# The gallery of crates/kit, or its pictures with SHOTS=<dir>.
+kit:
+	$(if $(SHOTS),SHOTS=$(abspath $(SHOTS)) cargo test -p detached-kit --test gallery,cargo run -p detached-kit --example gallery)
 
 # One test file with t=<name>, as in `make ui-test t=repos`.
 ui-test:

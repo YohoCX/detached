@@ -1,0 +1,122 @@
+//! The gallery laid out with real fonts: nothing leaves its place or stands on something else. With
+//! SHOTS=<dir> it draws every theme there instead, HEIGHT px high. Runs on the main thread, as macOS
+//! asks of its text system.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use gpui_kit::base::test_support::texts;
+use gpui_kit::platform::{current_headless_renderer, current_platform};
+use gpui_kit::test::{TestQueryExt, TestWindowExt};
+use gpui_kit::{Bounds, ElementId, HeadlessAppContext, Pixels, Window, px, size};
+use kit::gallery::{TEXTS, cell_id, open, sections};
+use kit::theme::names;
+
+fn main() {
+    match std::env::var_os("SHOTS") {
+        Some(dir) => shots(Path::new(&dir)),
+        None => nothing_leaves_its_place_at_any_width_and_text_size(),
+    }
+}
+
+fn nothing_leaves_its_place_at_any_width_and_text_size() {
+    let mut cx = HeadlessAppContext::new(current_platform(true).text_system());
+    cx.update(gpui_kit::init);
+    for width in [800., 1200., 1600.] {
+        let (window, gallery) = cx
+            .update(|cx| open(size(px(width), px(20_000.)), cx))
+            .unwrap();
+        for text in TEXTS {
+            cx.update(|cx| {
+                gallery.update(cx, |g, _| g.text = text);
+                gallery.read(cx).clone().install(cx);
+            });
+            cx.run_until_parked();
+            let faults = cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                faults(w)
+            });
+            let faults = faults.unwrap();
+            assert!(
+                faults.is_empty(),
+                "{width} px, text {text}:\n{}",
+                faults.join("\n")
+            );
+        }
+    }
+    println!("the gallery: {} components, no faults", sections().count());
+}
+
+fn within(inner: Bounds<Pixels>, outer: Bounds<Pixels>) -> bool {
+    let slack = px(1.);
+    inner.left() >= outer.left() - slack
+        && inner.right() <= outer.right() + slack
+        && inner.top() >= outer.top() - slack
+        && inner.bottom() <= outer.bottom() + slack
+}
+
+/// What stands out of its place or on something else, in words.
+fn faults(window: &Window) -> Vec<String> {
+    let mut faults = Vec::new();
+    let page = window.find("gallery").bounds();
+    let mut drawn = Vec::new();
+    for (section, cell) in sections().flat_map(|s| s.cells.iter().map(move |c| (s, c))) {
+        let id: ElementId = cell_id(section, cell);
+        let place = window.find(id.clone()).bounds();
+        if !within(place, page) {
+            faults.push(format!("{id} leaves the page: {place:?}"));
+        }
+        for (other, taken) in &drawn {
+            if place.intersects(taken) {
+                faults.push(format!("{id} stands on {other}"));
+            }
+        }
+        let inside = |path: &[ElementId]| path.contains(&id);
+        let words: Vec<_> = texts(window)
+            .into_iter()
+            .filter(|t| inside(t.path()))
+            .collect();
+        for (n, word) in words.iter().enumerate() {
+            if !within(word.bounds(), place) {
+                faults.push(format!("{id}: `{}` leaves its place", word.text()));
+            }
+            if words[..n]
+                .iter()
+                .any(|w| w.bounds().intersects(&word.bounds()))
+            {
+                faults.push(format!("{id}: `{}` stands on other words", word.text()));
+            }
+        }
+        for part in window.elements().iter().filter(|e| inside(e.path())) {
+            if !within(part.bounds(), place) {
+                faults.push(format!("{id}: {:?} leaves its place", part.path().last()));
+            }
+        }
+        drawn.push((id, place));
+    }
+    faults
+}
+
+fn shots(dir: &Path) {
+    let text = current_platform(true).text_system();
+    let assets = Arc::new(gpui_kit::assets::Assets);
+    let mut cx = HeadlessAppContext::with_platform(text, assets, current_headless_renderer);
+    cx.update(gpui_kit::init);
+    let height = std::env::var("HEIGHT").map_or(1600., |h| h.parse().expect("HEIGHT is a number"));
+    let (window, gallery) = cx
+        .update(|cx| open(size(px(1200.), px(height)), cx))
+        .unwrap();
+    for (name, dark) in names().flat_map(|n| [(n, true), (n, false)]) {
+        cx.update(|cx| {
+            gallery.update(cx, |g, _| (g.theme, g.dark) = (name, dark));
+            gallery.read(cx).clone().install(cx);
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| w.render_frame(cx))
+            .unwrap();
+        let mode = if dark { "dark" } else { "light" };
+        let file = dir.join(format!("{}-{mode}.png", name.to_lowercase()));
+        cx.capture_screenshot(window).unwrap().save(&file).unwrap();
+        println!("{}", file.display());
+    }
+}

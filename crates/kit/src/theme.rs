@@ -1,0 +1,199 @@
+//! The app's colors, fonts and text size: four themes of its own, each dark and light, or the
+//! user's.
+
+mod palettes;
+
+use gpui_kit::base::Theme as Base;
+use gpui_kit::base::input::CursorBlink;
+use gpui_kit::{App, Global, Hsla, SharedString, rgb};
+
+use crate::tokens;
+use palettes::PALETTES;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Colors {
+    /// Behind everything, and the menu on the left.
+    pub ground: Hsla,
+    pub sheet: Hsla,
+    /// Cards, menus and fields on a sheet, and a row under the pointer.
+    pub raised: Hsla,
+    /// Ordinary buttons, and what is under the pointer on a raised surface.
+    pub fill: Hsla,
+    pub picked: Hsla,
+    pub ink: Hsla,
+    pub dim: Hsla,
+    pub main: Hsla,
+    pub on_main: Hsla,
+    pub waits: Hsla,
+    pub runs: Hsla,
+    pub good: Hsla,
+    pub bad: Hsla,
+    pub added: Hsla,
+    pub removed: Hsla,
+    pub keyword: Hsla,
+    pub string: Hsla,
+    pub number: Hsla,
+}
+
+impl Colors {
+    fn new(numbers: [u32; 18]) -> Self {
+        let [
+            ground,
+            sheet,
+            raised,
+            fill,
+            picked,
+            ink,
+            dim,
+            main,
+            on_main,
+            waits,
+            runs,
+            good,
+            bad,
+            added,
+            removed,
+            keyword,
+            string,
+            number,
+        ] = numbers.map(|n| rgb(n).into());
+        Self {
+            ground,
+            sheet,
+            raised,
+            fill,
+            picked,
+            ink,
+            dim,
+            main,
+            on_main,
+            waits,
+            runs,
+            good,
+            bad,
+            added,
+            removed,
+            keyword,
+            string,
+            number,
+        }
+    }
+
+    /// Edges and separators.
+    pub fn line(&self) -> Hsla {
+        self.ink.opacity(0.1)
+    }
+}
+
+#[derive(Clone)]
+pub struct Theme {
+    pub colors: Colors,
+    pub font: SharedString,
+    pub mono: SharedString,
+    /// The body's text size, from which every size follows.
+    pub text: f32,
+}
+
+impl Global for Theme {}
+
+pub fn names() -> impl Iterator<Item = &'static str> {
+    PALETTES.iter().map(|p| p.name)
+}
+
+pub fn colors_of(name: &str, dark: bool) -> Option<Colors> {
+    let palette = PALETTES.iter().find(|p| p.name == name)?;
+    Some(Colors::new(if dark { palette.dark } else { palette.light }))
+}
+
+impl Theme {
+    pub fn install(self, cx: &mut App) {
+        tokens::set_text(self.text);
+        let c = self.colors;
+        let base = Base::global_mut(cx);
+        base.cursor_blink = CursorBlink::steady();
+        base.tokens.typography.sans = self.font.clone();
+        base.tokens.typography.mono = self.mono.clone();
+        let to = &mut base.tokens.colors;
+        (to.background, to.foreground, to.surface) = (c.sheet, c.ink, c.raised);
+        (to.primary, to.primary_foreground, to.ring) = (c.main, c.on_main, c.runs);
+        (to.muted_foreground, to.border) = (c.dim, c.line());
+        to.selection = c.runs.opacity(0.3);
+        cx.set_global(self);
+        cx.refresh_windows();
+    }
+}
+
+pub fn theme(cx: &App) -> &Theme {
+    cx.global::<Theme>()
+}
+
+pub fn colors(cx: &App) -> Colors {
+    theme(cx).colors
+}
+
+/// What a color says. A signal never stands alone: a word is beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Ink,
+    Dim,
+    Waits,
+    Runs,
+    Good,
+    Bad,
+}
+
+impl Tone {
+    pub fn color(self, cx: &App) -> Hsla {
+        let c = colors(cx);
+        match self {
+            Tone::Ink => c.ink,
+            Tone::Dim => c.dim,
+            Tone::Waits => c.waits,
+            Tone::Runs => c.runs,
+            Tone::Good => c.good,
+            Tone::Bad => c.bad,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::Rgba;
+
+    use super::*;
+
+    fn contrast(a: Hsla, b: Hsla) -> f32 {
+        let light = |c: Hsla| {
+            let c = Rgba::from(c);
+            let part = |v: f32| match v {
+                v if v <= 0.03928 => v / 12.92,
+                v => ((v + 0.055) / 1.055).powf(2.4),
+            };
+            0.2126 * part(c.r) + 0.7152 * part(c.g) + 0.0722 * part(c.b) + 0.05
+        };
+        let (a, b) = (light(a), light(b));
+        a.max(b) / a.min(b)
+    }
+
+    #[test]
+    fn text_is_readable_on_every_surface_it_stands_on() {
+        for (name, dark) in names().flat_map(|n| [(n, true), (n, false)]) {
+            let c = colors_of(name, dark).unwrap();
+            let surfaces = [c.ground, c.sheet, c.raised, c.fill, c.picked];
+            let code = [c.sheet, c.added, c.removed];
+            let on = |inks: &[Hsla], under: &[Hsla]| {
+                for (ink, under) in inks.iter().flat_map(|i| under.iter().map(move |u| (i, u))) {
+                    let is = contrast(*ink, *under);
+                    assert!(
+                        is >= 4.5,
+                        "{name}, dark {dark}: {ink:?} on {under:?} is {is}"
+                    );
+                }
+            };
+            on(&[c.ink, c.dim], &surfaces);
+            on(&[c.waits, c.runs, c.good, c.bad], &surfaces[..3]);
+            on(&[c.on_main], &[c.main]);
+            on(&[c.ink, c.keyword, c.string, c.number], &code);
+        }
+    }
+}

@@ -1,0 +1,169 @@
+//! The one button, in three looks: the main act of a place, an ordinary one, a quiet one.
+
+use gpui_kit::base::Button as Base;
+use gpui_kit::{
+    App, BoxShadow, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
+    Window, div, point, prelude::FluentBuilder, px,
+};
+
+use super::tip;
+use crate::basis::{Icon, small, spinner};
+use crate::theme::{Colors, colors};
+use crate::tokens::{RING, height, radius, space};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Look {
+    Main,
+    Plain,
+    Quiet,
+}
+
+type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+#[derive(IntoElement)]
+pub struct Button {
+    id: ElementId,
+    label: SharedString,
+    icon: Option<Icon>,
+    bare: bool,
+    look: Look,
+    tip: Option<SharedString>,
+    picked: bool,
+    busy: bool,
+    disabled: bool,
+    on_click: Option<Click>,
+}
+
+pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button {
+        id: id.into(),
+        label: label.into(),
+        icon: None,
+        bare: false,
+        look: Look::Plain,
+        tip: None,
+        picked: false,
+        busy: false,
+        disabled: false,
+        on_click: None,
+    }
+}
+
+/// A quiet square button. Its name is read out and comes up under the pointer.
+pub fn icon_button(id: impl Into<ElementId>, icon: Icon, name: impl Into<SharedString>) -> Button {
+    let name = name.into();
+    Button {
+        icon: Some(icon),
+        bare: true,
+        look: Look::Quiet,
+        tip: Some(name.clone()),
+        ..button(id, name)
+    }
+}
+
+impl Button {
+    /// The main act of a place; there is one.
+    pub fn main(mut self) -> Self {
+        self.look = Look::Main;
+        self
+    }
+
+    pub fn quiet(mut self) -> Self {
+        self.look = Look::Quiet;
+        self
+    }
+
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Why it is off, or what it does beyond its label.
+    pub fn tip(mut self, tip: impl Into<SharedString>) -> Self {
+        self.tip = Some(tip.into());
+        self
+    }
+
+    pub fn picked(mut self, picked: bool) -> Self {
+        self.picked = picked;
+        self
+    }
+
+    /// Its act is running: a ring turns in it and it takes no clicks.
+    pub fn busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Box::new(f));
+        self
+    }
+}
+
+/// The ring around what has the keyboard, outside its edge.
+pub(crate) fn ring(style: StyleRefinement, c: Colors) -> StyleRefinement {
+    style.shadow(vec![BoxShadow {
+        color: c.runs,
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: RING,
+        inset: false,
+    }])
+}
+
+impl RenderOnce for Button {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = colors(cx);
+        let off = self.disabled || self.busy;
+        let (ink, under, over) = match self.look {
+            Look::Main => (c.on_main, Some(c.main), c.main.opacity(0.88)),
+            Look::Plain => (c.ink, Some(c.fill), c.fill.blend(c.ink.opacity(0.08))),
+            Look::Quiet if self.picked => (c.ink, Some(c.fill), c.fill),
+            Look::Quiet => (c.dim, None, c.fill),
+        };
+        let size = height::control();
+        let lead = if self.busy {
+            Some(spinner(ink).into_any_element())
+        } else {
+            self.icon.map(IntoElement::into_any_element)
+        };
+        Base::new(self.id)
+            .accessibility_label(self.label.clone())
+            .disabled(off)
+            .selected(self.picked)
+            .flex_none()
+            .h(size)
+            .rounded(radius::SM)
+            .text_color(ink)
+            .font_weight(FontWeight::MEDIUM)
+            .when_some(under, |b, under| b.bg(under))
+            .when(self.disabled, |b| b.opacity(0.5))
+            .when(!off, |b| {
+                b.cursor_pointer()
+                    .hover(|s| {
+                        s.bg(over)
+                            .text_color(if self.look == Look::Quiet { c.ink } else { ink })
+                    })
+                    .active(|s| s.opacity(0.8))
+            })
+            .focus_visible(|s| ring(s, c))
+            .map(|b| {
+                if self.bare {
+                    b.w(size)
+                } else {
+                    b.px(space::MD).gap(space::SM)
+                }
+            })
+            .children(lead.map(|l| div().flex().flex_none().child(l)))
+            .when(!self.bare, |b| b.child(small(self.label).strong()))
+            .when_some(self.tip, |b, t| b.tooltip(tip(t)))
+            .when_some(self.on_click, |b, f| b.on_click(f))
+    }
+}

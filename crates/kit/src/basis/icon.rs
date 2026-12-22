@@ -4,8 +4,10 @@ use std::time::Duration;
 
 use gpui_kit::{
     Animation, AnimationExt, App, Hsla, IntoElement, Pixels, RenderOnce, Styled, Transformation,
-    Window, percentage, px, svg,
+    Window, percentage, svg,
 };
+
+use crate::tokens;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
@@ -164,7 +166,7 @@ impl IntoElement for Icon {
     type Element = <Glyph as IntoElement>::Element;
 
     fn into_element(self) -> Self::Element {
-        self.size(px(16.)).into_element()
+        self.size(tokens::ICON).into_element()
     }
 }
 
@@ -174,7 +176,7 @@ const SPINNER: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1
 pub fn spinner(color: Hsla) -> impl IntoElement {
     svg()
         .data(SPINNER.as_bytes())
-        .size(px(10.))
+        .size(tokens::SPINNER)
         .flex_none()
         .text_color(color)
         .with_animation(

@@ -11,7 +11,6 @@ pub mod fmt;
 pub mod graph;
 pub mod grip;
 pub mod host;
-pub mod icon;
 pub mod key_hints;
 pub mod menu;
 pub mod overlay;
@@ -50,7 +49,7 @@ pub use grip::{Edge, pane};
 pub use host::{
     Host, KeyTips, chord_for, key_tip, key_tip_in, keystroke_for, set_host, set_key_tips,
 };
-pub use icon::{Icon, spinner};
+pub use kit::basis::icon::{Icon, spinner};
 pub use menu::Menu;
 pub use overlay::{Layer, Overlay, pinned};
 pub use popup::{DrawnMenu, menu_open, popup};
