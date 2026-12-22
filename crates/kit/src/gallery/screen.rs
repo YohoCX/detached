@@ -216,7 +216,7 @@ fn next_step(cx: &App) -> impl IntoElement + use<> {
         .pr(space::ROW)
         .mb(space::ROW)
         .rounded(radius::CARD)
-        .bg(c.code)
+        .bg(if c.grounded { c.hov } else { c.code })
         .child(
             div()
                 .flex_none()

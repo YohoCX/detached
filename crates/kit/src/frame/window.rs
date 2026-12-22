@@ -295,6 +295,26 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_panel_ends_the_page_and_what_dims_the_ground_fills_both(cx: &mut TestAppContext) {
+        let whole = |id: &'static str| div().id(id).test_support().size_full();
+        let mut cx = stage(cx, move |_, _| {
+            frame(whole("page"))
+                .panel(whole("panel"), px(300.), |_, _, _| {})
+                .ground(whole("all"), whole("under page"), whole("under panel"))
+        });
+        cx.simulate_resize(size(px(1200.), px(700.)));
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            let at = |id: &'static str| w.find(id).bounds();
+            assert_eq!(at("all").size, size(px(1200.), px(700.)));
+            assert_eq!(at("page").right(), at("panel").left() - HAIR);
+            assert_eq!(at("panel").right(), px(1200.) - space::SM - HAIR);
+            assert_eq!(at("under page"), at("page"));
+            assert_eq!(at("under panel").right(), at("panel").right());
+        });
+    }
+
+    #[gpui_kit::test]
     fn escape_or_a_click_beside_hides_the_menu_over_the_page(cx: &mut TestAppContext) {
         let (mut cx, hidden) = shown(cx, 800.);
         cx.update(|w, cx| w.press("escape", cx));
