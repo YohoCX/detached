@@ -2019,10 +2019,13 @@ fn a_remote_workset_is_created_selected_renamed_and_archived_on_the_host(cx: &mu
     assert!(sessions::get(&core, &home, &id).unwrap().archived.is_some());
     assert!(tree.is_dir());
 
-    archive::act(app, name, "history.read");
+    archive::act(app, "Host session", "history.read");
     wait_until(app, |cx| {
         label(cx, ("archive.message", 0usize)).as_deref() == Some("Host scratch chat")
     });
+    app.click("history.back");
+    let row = archive::row(app, name).unwrap();
+    app.click(("history.mission", row));
     app.click("history.removeTrees");
     wait_until(app, |app| {
         app.find("sessions.remove.clean")

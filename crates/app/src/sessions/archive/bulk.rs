@@ -1,6 +1,6 @@
 //! What cannot be undone in History: each says first what goes and what stays.
 
-use detached_core::backend::Past;
+use detached_core::backend::{Kind, Past, Spec};
 use detached_core::error::Result;
 use detached_core::git::worktree::Cleanup;
 use detached_core::sessions::{Plan, Tree, Workset};
@@ -11,6 +11,7 @@ use gpui_kit::{
 };
 use kernel::calls::{EditSession, HistoryEdit, InspectWorktrees, RunWorkset, Scope};
 use kernel::doc::Doc;
+use kernel::session;
 use kernel::workset::Change;
 use kernel::workspace::Workspace;
 use kit::basis::{column, small};
@@ -443,15 +444,22 @@ fn remove_clean(trees: Vec<Trees>, cx: &mut App) {
 fn clear(scope: Scope, chats: Vec<Past>, window: &mut Window, cx: &mut Context<Archive>) {
     crate::spawn_entity_in(window, cx, async move |this, cx| {
         for past in chats {
-            let edit = HistoryEdit {
-                provider: past.provider.clone(),
-                repo: past.cwd.clone().unwrap_or_default(),
-                id: past.id.clone(),
-                archived: None,
-            };
-            let Ok(done) = this.update(cx, |_, cx| scope.edit_chat_history(cx, edit)) else {
-                break;
-            };
+            let (repo, id) = (past.cwd.clone().unwrap_or_default(), past.id.clone());
+            let done = this.update(cx, |_, cx| {
+                if scope.id().is_local() {
+                    // The folder may be gone, and the scope's edit looks for the chat in it.
+                    let agent = crate::chat::provider(&past.provider);
+                    return session::delete(Spec::new(agent, &repo, Kind::Chat), id, cx);
+                }
+                let edit = HistoryEdit {
+                    provider: past.provider.clone(),
+                    repo,
+                    id,
+                    archived: None,
+                };
+                scope.edit_chat_history(cx, edit)
+            });
+            let Ok(done) = done else { break };
             let done = done.await;
             _ = this.update_in(cx, |_, window, cx| match done {
                 Ok(()) if scope.id().is_local() => {

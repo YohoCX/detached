@@ -368,11 +368,11 @@ impl Archive {
             .iter()
             .map(|column| match column {
                 Column::Name => col("Mission"),
-                Column::State => col("State").letters(10),
-                Column::Repositories => col("Repositories").letters(20),
-                Column::Machine => col("Machine").letters(12),
-                Column::Date => col("Date").letters(11),
-                Column::Tokens => col("Tokens").letters(10).right(),
+                Column::State => col("State").letters(10).yields(3),
+                Column::Repositories => col("Repositories").letters(20).yields(1),
+                Column::Machine => col("Machine").letters(12).yields(4),
+                Column::Date => col("Date").letters(11).yields(2),
+                Column::Tokens => col("Tokens").letters(10).right().yields(0),
                 Column::Cost => col("Cost").letters(10).right(),
                 Column::More => col("").letters(6).right(),
             })

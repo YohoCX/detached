@@ -119,6 +119,11 @@ fn aggregates_periods_and_breakdowns_with_session_titles_and_csv() {
     assert_eq!(r_7d.totals.turns, 2);
     assert_eq!(r_7d.by_provider.len(), 2);
     assert_eq!(r_7d.by_day.len(), 2);
+    let days = r_7d.each_day();
+    assert!(days.len() > 2, "the days between them are there too");
+    assert_eq!(days.first(), r_7d.by_day.first());
+    assert_eq!(days.last(), r_7d.by_day.last());
+    assert_eq!(days[1].totals.turns, 0);
     assert_eq!(
         r_7d.totals.limit_share.get("5h").map(WindowShare::latest),
         Some(4.0)

@@ -8,27 +8,56 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ListAlignment,
     ListState, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, list, prelude::FluentBuilder, relative,
+    div, list, prelude::FluentBuilder,
 };
 use kernel::blocking;
 use kernel::calls::{Earlier, Scope};
 use kernel::session::{Item, messages};
-use kit::basis::{Icon, code, column, heading, raised, row, small, tiny};
+use kit::basis::{code, column, heading, row, small};
 use kit::controls::button;
 use kit::markdown::Markdown;
-use kit::patterns::{banner, empty};
+use kit::patterns::{banner, bubble, empty, held, work};
 use kit::theme::Tone;
 use kit::tokens::{space, width};
 
 use crate::files::{Links, markdown_options_in};
 
+/// The rest of a step's output is not shown.
+const OUTPUT_LINES: usize = 40;
+
+#[derive(Clone)]
+enum Row {
+    Asked(String),
+    Said(String),
+    Attached(String),
+    Work(Vec<Tool>),
+}
+
+fn rows(items: Vec<Item>) -> Vec<Row> {
+    let mut rows = vec![];
+    for item in items {
+        match (item, rows.last_mut()) {
+            (Item::Tool(tool), Some(Row::Work(tools))) => tools.push(tool),
+            (Item::Tool(tool), _) => rows.push(Row::Work(vec![tool])),
+            (Item::User(text), _) => rows.push(Row::Asked(text)),
+            (Item::Text(text), _) => rows.push(Row::Said(text)),
+            (Item::Attached(chips), _) => {
+                let names: Vec<_> = chips.iter().map(|c| c.name.as_str()).collect();
+                rows.push(Row::Attached(names.join(", ")));
+            }
+            _ => {}
+        }
+    }
+    rows
+}
+
 pub(in crate::sessions) struct Transcript {
     scope: Scope,
     chat: Earlier,
     provider: &'static Provider,
-    items: Option<Result<Vec<Item>, String>>,
+    rows: Option<Result<Vec<Row>, String>>,
     texts: HashMap<usize, Entity<Markdown>>,
-    /// The tool calls whose input and output are in sight.
+    /// The runs of work whose steps are in sight.
     open: HashSet<usize>,
     list: ListState,
 }
@@ -39,7 +68,7 @@ impl Transcript {
             scope,
             provider: crate::chat::provider(&chat.provider),
             chat,
-            items: None,
+            rows: None,
             texts: HashMap::new(),
             open: HashSet::new(),
             list: ListState::new(0, ListAlignment::Top, width::menu()),
@@ -49,26 +78,21 @@ impl Transcript {
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
-        self.items = None;
+        self.rows = None;
         let chat = self.chat.clone();
         let read = self
             .scope
             .chat_transcript(cx, chat.provider, chat.repo, chat.id);
         kernel::spawn_entity(cx, async move |this, cx| {
-            let items = match read.await {
-                Ok(updates) => {
-                    let folded = cx.update(|cx| blocking::run(cx, move || messages(updates)));
-                    let shown = |item: &Item| match item {
-                        Item::User(_) | Item::Text(_) | Item::Attached(_) | Item::Tool(_) => true,
-                        _ => false,
-                    };
-                    Ok(folded.await.into_iter().filter(shown).collect::<Vec<_>>())
-                }
+            let rows = match read.await {
+                Ok(updates) => Ok(cx
+                    .update(|cx| blocking::run(cx, move || rows(messages(updates))))
+                    .await),
                 Err(e) => Err(e.to_string()),
             };
             _ = this.update(cx, |view, cx| {
-                view.list.reset(items.as_ref().map_or(0, Vec::len));
-                view.items = Some(items);
+                view.list.reset(rows.as_ref().map_or(0, Vec::len));
+                view.rows = Some(rows);
                 cx.notify();
             });
         })
@@ -89,77 +113,66 @@ impl Transcript {
         made.clone()
     }
 
-    fn item(&mut self, n: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(Ok(items)) = &self.items else {
+    fn row(&mut self, n: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(Ok(rows)) = &self.rows else {
             return div().into_any_element();
         };
-        let Some(item) = items.get(n).cloned() else {
-            return div().into_any_element();
-        };
-        let line = |label: String, body: AnyElement| {
-            div()
-                .id(("archive.message", n))
+        let id = ("archive.message", n);
+        let row = match rows.get(n).cloned() {
+            None => return div().into_any_element(),
+            Some(Row::Asked(words)) => {
+                let text = self.text(n, &words, cx);
+                let mine = bubble(id, words).child(text);
+                row().justify_end().child(mine).into_any_element()
+            }
+            Some(Row::Said(words)) => div()
+                .id(id)
                 .test_support()
-                .aria_label(label)
-                .w_full()
-                .pb(space::LG)
-                .child(body)
-                .into_any_element()
+                .aria_label(words.clone())
+                .child(self.text(n, &words, cx))
+                .into_any_element(),
+            Some(Row::Attached(names)) => row()
+                .justify_end()
+                .child(held(id, names))
+                .into_any_element(),
+            Some(Row::Work(tools)) => self.work(n, &tools, cx),
         };
-        match item {
-            Item::User(words) => {
-                let text = self.text(n, &words, cx);
-                let mine = raised(cx).max_w(relative(0.8)).child(text);
-                line(words, row().justify_end().child(mine).into_any_element())
-            }
-            Item::Text(words) => {
-                let text = self.text(n, &words, cx);
-                line(words, text.into_any_element())
-            }
-            Item::Attached(chips) => {
-                let names = chips.iter().map(|c| c.name.as_str()).collect::<Vec<_>>();
-                let names = names.join(", ");
-                let words = tiny(names.clone()).dim();
-                line(names, row().justify_end().child(words).into_any_element())
-            }
-            Item::Tool(tool) => {
-                let title = crate::chat::tool_title_in(&tool, Some(&self.chat.repo), None)
-                    .or_else(|| tool.kind.clone())
-                    .unwrap_or_else(|| "Tool".into());
-                let body = self.tool(n, &title, &tool, cx);
-                line(title, body)
-            }
-            _ => div().into_any_element(),
-        }
+        div().w_full().pb(space::LG).child(row).into_any_element()
     }
 
-    fn tool(&self, n: usize, title: &str, tool: &Tool, cx: &mut Context<Self>) -> AnyElement {
+    fn work(&self, n: usize, tools: &[Tool], cx: &mut Context<Self>) -> AnyElement {
         let open = self.open.contains(&n);
-        let input = tool.input.as_ref();
-        let input = input.map(|v| v.as_str().map_or_else(|| v.to_string(), String::from));
-        let said = [input.unwrap_or_default(), tool.output_text()];
-        let shut = said.iter().all(String::is_empty);
-        let head = row()
-            .id(("archive.tool", n))
-            .test_support()
-            .aria_label(title.to_owned())
-            .child(code(title.to_owned()).dim())
-            .when(!shut, |d| {
-                d.cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.open.remove(&n) {
-                            this.open.insert(n);
-                        }
-                        this.list.remeasure_items(n..n + 1);
-                        cx.notify();
-                    }))
-                    .child(if open { Icon::Down } else { Icon::Chevron })
-            });
-        let said = said.into_iter().filter(|s| !s.is_empty());
+        let steps = ui::fmt::count(tools.len(), "step", "steps");
+        let line = work(("archive.work", n), "Worked", steps)
+            .open(open)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.open.remove(&n) {
+                    this.open.insert(n);
+                }
+                this.list.remeasure_items(n..n + 1);
+                cx.notify();
+            }));
+        let step = |(at, tool): (usize, &Tool)| {
+            let title = crate::chat::tool_summary_in(tool, Some(&self.chat.repo), None);
+            let output = tool.output_text();
+            let output = output.lines().take(OUTPUT_LINES).collect::<Vec<_>>();
+            column()
+                .id(("archive.step", at))
+                .test_support()
+                .aria_label(title.clone())
+                .gap(space::XS)
+                .child(small(title).dim())
+                .children((!output.is_empty()).then(|| {
+                    let output = output.join("\n");
+                    code(output).faint().wraps()
+                }))
+        };
         column()
-            .child(head)
+            .items_start()
+            .child(line)
             .when(open, |d| {
-                d.child(raised(cx).children(said.map(|s| code(s).wraps())))
+                let steps = tools.iter().enumerate().map(step);
+                d.child(column().pl(space::XL).children(steps))
             })
             .into_any_element()
     }
@@ -173,7 +186,7 @@ impl Render for Transcript {
             .aria_label("Past conversation")
             .size_full()
             .min_h_0();
-        match &self.items {
+        match &self.rows {
             None => place.child(empty("Reading the conversation…")),
             Some(Err(e)) => place.child(
                 banner("archive.transcript.error", e.clone())
@@ -183,14 +196,14 @@ impl Render for Transcript {
                             .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
                     ),
             ),
-            Some(Ok(items)) if items.is_empty() => place.child(empty("It has no saved messages.")),
+            Some(Ok(rows)) if rows.is_empty() => place.child(empty("It has no saved messages.")),
             Some(Ok(_)) => {
                 let this = cx.weak_entity();
-                let item = move |n, _: &mut Window, cx: &mut App| {
-                    this.update(cx, |this, cx| this.item(n, cx))
+                let row = move |n, _: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| this.row(n, cx))
                         .unwrap_or_else(|_| div().into_any_element())
                 };
-                place.child(list(self.list.clone(), item).size_full())
+                place.child(list(self.list.clone(), row).size_full())
             }
         }
     }

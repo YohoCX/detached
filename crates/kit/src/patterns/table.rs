@@ -3,10 +3,11 @@
 use std::rc::Rc;
 
 use gpui_kit::base::{
-    Button as Base, Table as BaseTable, TableBody, TableCell, TableHead, TableHeader, TableRow,
+    Button as Base, ElementExt, Table as BaseTable, TableBody, TableCell, TableHead, TableHeader,
+    TableRow,
 };
 use gpui_kit::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
     SharedString, StatefulInteractiveElement, Styled, Window, prelude::FluentBuilder,
 };
 
@@ -20,7 +21,11 @@ pub struct Column {
     name: SharedString,
     letters: Option<usize>,
     right: bool,
+    yields: Option<u8>,
 }
+
+/// The least room of a column that takes what is left, in letters.
+const NAME: usize = 16;
 
 /// Takes the room that is left, together with others like it.
 pub fn col(name: impl Into<SharedString>) -> Column {
@@ -28,6 +33,7 @@ pub fn col(name: impl Into<SharedString>) -> Column {
         name: name.into(),
         letters: None,
         right: false,
+        yields: None,
     }
 }
 
@@ -41,6 +47,12 @@ impl Column {
     /// Numbers stand at the right, digit under digit.
     pub fn right(mut self) -> Self {
         self.right = true;
+        self
+    }
+
+    /// Goes when the table is too narrow for all of its columns, the least `rank` first.
+    pub fn yields(mut self, rank: u8) -> Self {
+        self.yields = Some(rank);
         self
     }
 
@@ -122,6 +134,23 @@ impl Table {
     }
 }
 
+/// The columns there is room for.
+fn kept(columns: &[Column], room: Option<Pixels>) -> Vec<usize> {
+    let mut kept: Vec<_> = (0..columns.len()).collect();
+    let needs = |n: &usize| width::letters(columns[*n].letters.unwrap_or(NAME));
+    while let Some(room) = room
+        && kept.iter().map(needs).sum::<Pixels>() > room
+        && let Some(first) = kept
+            .iter()
+            .copied()
+            .filter(|n| columns[*n].yields.is_some())
+            .min_by_key(|n| columns[*n].yields)
+    {
+        kept.retain(|n| *n != first);
+    }
+    kept
+}
+
 /// A column's name, which sorts by it.
 fn head(
     ix: usize,
@@ -166,7 +195,11 @@ impl RenderOnce for Table {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = colors(cx);
         let lines = Lines::of(self.id.clone(), self.count, self.picked, window, cx);
-        let heads = self.columns.iter().enumerate().map(|(ix, column)| {
+        let room = SharedString::from(format!("{}.room", self.id));
+        let room = window.use_keyed_state(room, cx, |_, _| None::<Pixels>);
+        let kept = kept(&self.columns, *room.read(cx));
+        let heads = kept.iter().map(|&ix| {
+            let column = &self.columns[ix];
             let sorted = self.sorted.filter(|(by, _)| *by == ix).map(|(_, how)| how);
             head(ix, column, sorted, self.on_sort.clone(), cx)
         });
@@ -180,14 +213,16 @@ impl RenderOnce for Table {
             .border_color(c.line)
             .child(heads);
 
-        let width = self.columns.len();
+        let width = kept.len();
         let rows = {
             let (lines, columns, cells) = (lines.clone(), self.columns, self.cells);
             let on_pick = self.on_pick.clone();
             move |ix, window: &mut Window, cx: &mut App| {
-                let cells = cells(ix, window, cx).into_iter().zip(&columns).enumerate();
-                let cells = cells.map(|(n, (cell, column))| {
-                    column.cell(TableCell::new(("cell", n), n + 1)).child(cell)
+                let cells = cells(ix, window, cx).into_iter().enumerate();
+                let cells = cells.filter(|(n, _)| kept.contains(n));
+                let cells = cells.map(|(n, cell)| {
+                    let place = TableCell::new(("cell", n), n + 1);
+                    columns[n].cell(place).child(cell)
                 });
                 let lines = lines.clone();
                 TableRow::new(("line", ix), ix + 2)
@@ -233,6 +268,12 @@ impl RenderOnce for Table {
             .size_full()
             .min_h_0()
             .gap(space::XS)
+            .on_prepaint(move |now, window, cx| {
+                if *room.read(cx) != Some(now.size.width) {
+                    room.update(cx, |room, _| *room = Some(now.size.width));
+                    window.refresh();
+                }
+            })
             .child(heads)
             .child(body)
     }
@@ -284,5 +325,21 @@ mod tests {
             *ran.borrow(),
             [("sort", 0), ("pick", 1), ("pick", 999), ("sort", 1)]
         );
+    }
+
+    #[test]
+    fn columns_that_yield_go_by_their_rank_until_the_rest_fits() {
+        let columns = [
+            col("Name"),
+            col("State").letters(10).yields(1),
+            col("Place").letters(20).yields(0),
+            col("Cost").letters(10),
+        ];
+        let room = |letters| Some(width::letters(letters));
+        assert_eq!(kept(&columns, None), [0, 1, 2, 3]);
+        assert_eq!(kept(&columns, room(NAME + 40)), [0, 1, 2, 3]);
+        assert_eq!(kept(&columns, room(NAME + 39)), [0, 1, 3]);
+        assert_eq!(kept(&columns, room(NAME + 10)), [0, 3]);
+        assert_eq!(kept(&columns, room(1)), [0, 3]);
     }
 }

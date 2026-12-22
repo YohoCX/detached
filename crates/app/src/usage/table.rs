@@ -216,11 +216,11 @@ impl UsageView {
         let number = |name: &'static str, letters| col(name).letters(letters).right();
         let columns = [
             col("Name"),
-            number("Turns", 8),
+            number("Turns", 8).yields(3),
             number("Input", 10),
-            number("Output", 10),
-            number("Cache", 10),
-            number("Time", 10),
+            number("Output", 10).yields(2),
+            number("Cache", 10).yields(1),
+            number("Time", 10).yields(0),
             number("Cost", 11),
         ];
         let this = cx.weak_entity();
