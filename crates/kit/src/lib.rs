@@ -4,8 +4,10 @@
 pub mod basis;
 pub mod caret;
 pub mod controls;
+pub mod diff;
 pub mod frame;
 pub mod gallery;
+pub mod highlight;
 pub mod patterns;
 #[cfg(test)]
 mod stage;
