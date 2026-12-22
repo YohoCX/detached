@@ -1,5 +1,8 @@
 # The owner approves the mission and its assignments
 
+Superseded in part in 0.11.0 by [agents do what people do](2026-12-22-agents-do-what-people-do.md): no approval of a brief or
+an assignment.
+
 Decision for Desktop 0.9.0, recorded 2026-12-09. It extends the
 [mission workflow](2026-11-27-missions.md) and its [task checklist](2026-12-03-mission-tracker.md).
 

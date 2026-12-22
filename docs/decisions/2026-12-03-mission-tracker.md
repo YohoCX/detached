@@ -1,5 +1,7 @@
 # A task checklist per mission
 
+Superseded in 0.11.0 by [the plan that runs itself](2026-12-22-plan-runs-itself.md).
+
 2026-12-03, decided with the owner.
 
 - Each named session keeps a checklist in `tasks.json` beside its manifest

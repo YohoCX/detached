@@ -2,6 +2,8 @@
 
 Superseded in part by [2026-11-23-sessions.md](2026-11-23-sessions.md) and [2026-11-27-missions.md](2026-11-27-missions.md): chats belong to a session, not the workspace, and tabs split into panes instead of categories.
 
+Superseded in part in 0.11.0 by [several windows](2026-12-22-several-windows.md): several workspaces at once are no longer rejected.
+
 2026-11-18 and 2026-11-19, the owner.
 
 - The workspace is the top-level context, one at a time in the window. A project can be attached

@@ -1,0 +1,24 @@
+# A mission opens on its chat
+
+Superseded in part by [the frame](2026-12-22-frame-and-keys.md) (the room, the right column) and
+[settings in five groups](2026-12-22-settings-five-groups.md).
+Decided 2026-12-22 by the owner, who disliked how the chat used its space and how Settings were
+laid out; built on `feat/quiet-ui`, the base of
+[0.11.0](../plans/0.11.0.md).
+
+- **A mission is its chat.** Its row opens the tabs it had, or its chat when it had none. The room is
+  one click further: its tab, or the row of the mission already open.
+- **The mission stands beside its chat.** On a wide window the right side shows the same column as the
+  room (stage, chats, tasks, checkouts) under Mission, and the old right rail under Activity. It gives
+  way while the room itself is shown.
+- **A mission is named by its first prompt** until the agent or the owner names it.
+- **An empty chat puts the composer in the middle**, with recent conversations under it; a short chat
+  starts at the top.
+- **Copy is in sight** on code, tables, commands, output and answers; on one's own prompt it shows on
+  hover. A table copies as Markdown.
+- **Settings are a tree** of General, Agents & chat, Git & accounts, Devices & tools, Workspace &
+  projects. Groups fold and stay folded; left and right fold and open the current one. The search also
+  finds a page by a setting on it and shows which one.
+
+Rejected: the room as a mission's first screen (it says little before the first prompt); copy buttons
+only on hover (they were not found).

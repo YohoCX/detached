@@ -1,5 +1,7 @@
 # The rail's form is the owner's choice, missions without repos are listed
 
+Superseded in 0.11.0 by [a menu, the chat and one panel](2026-12-22-frame-and-keys.md): the slim form goes.
+
 2026-12-03, a default from the navigation review; confirmed by the owner 2026-12-07. Replaces the rail that
 shrank inside a session ([2026-11-27-design-stillness.md](2026-11-27-design-stillness.md)).
 

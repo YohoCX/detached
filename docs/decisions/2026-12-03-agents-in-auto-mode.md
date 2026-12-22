@@ -1,5 +1,7 @@
 # Agents act on their own in Auto mode
 
+Superseded in part in 0.11.0 by [agents do what people do](2026-12-22-agents-do-what-people-do.md).
+
 2026-12-03, decided with the owner.
 
 - One rule: when a chat's permission mode is Auto or Full, its own action cards for `work`,
