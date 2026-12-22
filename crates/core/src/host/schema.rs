@@ -255,18 +255,6 @@ pub(super) fn tools(role: Role) -> Value {
         json!({"title": s("A few words, like a task title")}),
         &["title"],
     );
-    if role == Role::Worker {
-        let actions = ["proc", "gate", "send", "watch", "title"];
-        let args = vec![proc, gate, send, watch, title];
-        let act = object(
-            json!({"action": one_of(&actions), "args": {"anyOf": args, "description": "The action's arguments"}}),
-            &["action", "args"],
-        );
-        return json!({"tools": [
-            {"name": READ, "inputSchema": read, "description": read_description},
-            {"name": ACT, "inputSchema": act, "description": "`proc` starts, stops or restarts a defined process where its definition lets agents; `gate` runs a trusted checkout's agent-enabled `check` process and waits for its exit result and failure summary; `send` messages a session of this one's group; `watch` puts one message into this session's inbox when a process is ready or a pipeline ends; `title` titles this chat in Detached's lists."},
-        ]});
-    }
     let define = object(
         json!({"repo": s("The repo's path; this session's when left out"),
             "name": s("The process's name: letters, digits, '.', '_' or '-'"),
@@ -276,6 +264,18 @@ pub(super) fn tools(role: Role) -> Value {
             "profile": s("The env profile it runs with")}),
         &["name", "command"],
     );
+    if role == Role::Worker {
+        let actions = ["proc", "define", "gate", "send", "watch", "title"];
+        let args = vec![proc, define, gate, send, watch, title];
+        let act = object(
+            json!({"action": one_of(&actions), "args": {"anyOf": args, "description": "The action's arguments"}}),
+            &["action", "args"],
+        );
+        return json!({"tools": [
+            {"name": READ, "inputSchema": read, "description": read_description},
+            {"name": ACT, "inputSchema": act, "description": "`proc` starts, stops or restarts a defined process where its definition lets agents: run servers and long builds this way, as they outlive a restart of this chat; `define` creates or changes one; `gate` runs a trusted checkout's agent-enabled `check` process and waits for its exit result and failure summary; `send` messages a session of this one's group; `watch` puts one message into this session's inbox when a process is ready or a pipeline ends; `title` titles this chat in Detached's lists."},
+        ]});
+    }
     let tracker = object(
         json!({"op": one_of(&["transition", "comment", "assign", "create"]),
             "key": s("Issue key, e.g. PROJ-123 (for transition, comment, assign)"),
@@ -334,9 +334,9 @@ pub(super) fn tools(role: Role) -> Value {
          its workspace's repositories. Include the proposed work's `scope` when assembling for a mission. \
          `tracker` (alias `jira`) acts on any connected issue tracker (`transition`, `comment`, `assign`, `create`) and \
          returns the issue key and new status. \
-         The user confirms `council`, `assemble`, `tracker`/`jira` and a new `define` first unless this chat is in \
+         The user confirms `council`, `assemble`, `tracker`/`jira` and `define` first unless this chat is in \
          Auto or Full mode; in those modes they run at once, so use them on your own whenever they \
-         serve the task, without asking first. Changing a defined process, giving one a `profile` or defining `check`, \
+         serve the task, without asking first. Giving a defined process a `profile`, stopping one this mission did not start \
          and a Council blocked on unaccepted agent settings wait for the user in every mode. \
          `title` titles this chat in Detached's lists; retitle it when its work changes.",
     );
@@ -369,8 +369,8 @@ pub(super) fn tools(role: Role) -> Value {
     act_description.push_str(
         " `forge` runs forge ops (`open_mr`, `comment`, `reply`, `resolve`, `unresolve`, \
          `retry_job`, `cancel_pipeline`, `run_pipeline`, `approve`, `merge`) through Detached's \
-         account; `open_mr` needs the branch pushed already. Ops confirm unless Auto or Full, \
-         except `approve` and `merge` which wait for the user in every mode.",
+         account; `open_mr` needs the branch pushed already. Ops confirm unless Auto or Full; \
+         `approve`, `merge` and a deploy wait for the user in every mode. `retry_job` needs `pipeline`.",
     );
     if matches!(role, Role::Session | Role::Mission) {
         actions.extend(["answer", "resume_loop", "stop_loop", "finish_session"]);
@@ -446,7 +446,7 @@ pub(super) fn tools(role: Role) -> Value {
             " As the mission conductor, follow \
              `{ playbook(name: \"conductor\") }`; recipes are in `{ playbook(name: \"cookbook\") }`. Answer a question directly when it only needs a reply. \
              Ask the owner only for what the repos, tracker and docs do not answer. \
-             Auto or Full skips eligible action confirmations. Pass `repo` with \
+             In Auto or Full routine work never asks. Pass `repo` with \
              a session checkout's path for its override of a playbook, or omit it for the built-in.",
         );
     }

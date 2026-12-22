@@ -2,6 +2,7 @@
 //! that has its workspace open. Showing the form on a remote client through a host is not done: a
 //! host without a window answers the agent at once.
 
+use detached_core::asks::{Danger, Row};
 use detached_core::backend::{Answer as ReplyAnswer, Reply, Tool};
 use detached_core::host::{FinishAct, FinishSessionAct};
 use detached_core::sessions::{self, finish::Summary};
@@ -169,7 +170,7 @@ pub(crate) fn finish_session(
                 let reply = Reply::new(move |a| _ = said.send(a));
                 me.update(cx, |s, cx| {
                     if act.force {
-                        s.ask_user(tool, None, reply, cx);
+                        s.ask_owner(tool, unsaved(), reply, cx);
                     } else {
                         s.ask_action(tool, None, reply, cx);
                     }
@@ -256,6 +257,11 @@ pub(crate) fn finish_session(
             }))
         },
     )
+}
+
+fn unsaved() -> Danger {
+    let why = "It drops work that is saved nowhere else";
+    Danger::new(Row::Lost, "finish missions with unsaved work", why)
 }
 
 fn card(plan: &sessions::FinishPreview, force: bool) -> Tool {

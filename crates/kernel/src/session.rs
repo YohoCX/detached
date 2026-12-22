@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
+use detached_core::asks::Danger;
 use detached_core::backend::{
     self, Account, Backend, Chip, Config, ContextPart, Failure, Limit, Mode, Model, Part, Piece,
     Prompt, Question, Setting, SlashCommand, Spec, StopReason, Tool, TurnConfig, Update,
@@ -44,6 +45,7 @@ pub use chat_history::{
 pub(crate) use chat_history::{chat_folders, history, listed, read_transcript, wait_closed};
 mod events;
 mod fresh;
+mod guard;
 use events::{record, wake};
 pub mod limits;
 mod mission;
@@ -166,6 +168,9 @@ pub enum Item {
         always: Option<String>,
         /// Questions for the user, answered by `answer_questions`.
         questions: Vec<Question>,
+        /// Why only the owner may answer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        danger: Option<Danger>,
     },
     /// What a turn changed in one repo's worktree, between two snapshots.
     Changes {

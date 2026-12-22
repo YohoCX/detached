@@ -1,12 +1,14 @@
 use std::collections::{BTreeMap, HashSet};
 
-use detached_core::backend::{self, Mode, Model, Setting, Tool};
+use detached_core::asks::{Danger, Rules};
+use detached_core::backend::{self, Ask, Mode, Model, Reply, Setting, Tool};
 use detached_core::error::{Error, Result};
 use detached_core::host::Act;
 use gpui::Context;
 
 use super::access::Worker;
-use super::{AUTO, Answer, Item, Session, State};
+use super::{AUTO, Answer, Item, Session, State, guard};
+use crate::settings::Settings;
 use crate::waiting;
 
 impl Session {
@@ -33,6 +35,7 @@ impl Session {
         let Some(Item::Ask {
             answer: a,
             questions,
+            danger,
             ..
         }) = ask_mut(&mut self.items, id)
         else {
@@ -43,12 +46,19 @@ impl Session {
                 "This ask takes answers to its questions.".into(),
             ));
         }
+        let allowed = danger.as_ref().map(|d| d.always.clone());
+        if answer == Answer::Always && allowed == Some(None) {
+            return Err(Error::Other("This always asks: allow it once.".into()));
+        }
         let Some((reply, key)) = self.replies.remove(id) else {
             return Err(Error::Other("The ask is no longer waiting.".into()));
         };
         *a = answer;
         if answer == Answer::Always {
-            self.rules.extend(key);
+            match allowed.flatten() {
+                Some(allowed) => guard::allow(allowed, cx),
+                None => self.rules.extend(key),
+            }
         }
         reply.send(match answer {
             Answer::Once | Answer::Always => backend::Answer::Allow,
@@ -67,11 +77,61 @@ impl Session {
 
     /// Whether the chat's mode lets its agent start workers, loops and Councils without asking.
     pub(crate) fn free(&self) -> bool {
-        matches!(
-            self.option("mode")
-                .and_then(|m| self.spec.provider.parse_mode(m)),
-            Some(Mode::Auto | Mode::Full)
-        )
+        matches!(self.mode(), Some(Mode::Auto | Mode::Full))
+    }
+
+    fn mode(&self) -> Option<Mode> {
+        self.spec.provider.parse_mode(self.option("mode")?)
+    }
+
+    /// The agent's own ask: the owner's, by a rule, by the mode, or of a worker to its lead.
+    pub(super) fn asked(&mut self, ask: Ask, reply: Reply, cx: &mut Context<Self>) {
+        let ordinary = ask.danger.is_none() && ask.questions.is_empty();
+        if self.cancelled {
+            // A dropped reply answers `cancelled`.
+            self.push_ask(backend::random(), ask, Answer::Gone);
+        } else if ordinary
+            && !self.woken
+            && ask.key.as_ref().is_some_and(|k| self.rules.contains(k))
+        {
+            reply.send(backend::Answer::Allow);
+            self.push_ask(backend::random(), ask, Answer::Always);
+        } else if ordinary
+            && self.free()
+            && (self.worker.is_none() || self.mode() == Some(Mode::Full))
+        {
+            reply.send(backend::Answer::Allow);
+        } else if ordinary {
+            let id = backend::random();
+            self.replies.insert(id.clone(), (reply, ask.key.clone()));
+            self.raise_ask(&id, &ask.tool, cx);
+            self.push_ask(id, ask, Answer::Waiting);
+        } else {
+            self.wait(ask, reply, cx);
+        }
+    }
+
+    /// Waits for the owner's answer.
+    fn wait(&mut self, ask: Ask, reply: Reply, cx: &mut Context<Self>) {
+        if self.cancelled {
+            return;
+        }
+        let id = backend::random();
+        self.replies.insert(id.clone(), (reply, ask.key.clone()));
+        self.index_ask(&id, &ask.tool, !ask.questions.is_empty(), cx);
+        self.push_ask(id, ask, Answer::Waiting);
+        cx.notify();
+    }
+
+    fn push_ask(&mut self, id: String, ask: Ask, answer: Answer) {
+        self.push_item(Item::Ask {
+            id,
+            tool: ask.tool,
+            answer,
+            always: ask.always,
+            questions: ask.questions,
+            danger: ask.danger,
+        });
     }
 
     /// Asks the user to allow an action, or in a free mode allows it at once and keeps its card.
@@ -79,19 +139,13 @@ impl Session {
         &mut self,
         tool: Tool,
         always: Option<String>,
-        reply: backend::Reply,
+        reply: Reply,
         cx: &mut Context<Self>,
     ) {
         if !self.free() || self.cancelled {
             return self.ask_user(tool, always, reply, cx);
         }
-        self.push_item(Item::Ask {
-            id: backend::random(),
-            tool,
-            answer: Answer::Auto,
-            always: None,
-            questions: vec![],
-        });
+        self.push_ask(backend::random(), Ask::action(tool, None), Answer::Auto);
         reply.send(backend::Answer::Allow);
         cx.notify();
     }
@@ -100,23 +154,27 @@ impl Session {
         &mut self,
         tool: Tool,
         always: Option<String>,
-        reply: backend::Reply,
+        reply: Reply,
         cx: &mut Context<Self>,
     ) {
-        if self.cancelled {
-            return;
+        self.wait(Ask::action(tool, always), reply, cx);
+    }
+
+    /// Asks the owner about an act on the list; one whose row says "Do it" goes as any other.
+    pub(crate) fn ask_owner(
+        &mut self,
+        tool: Tool,
+        mut danger: Danger,
+        reply: Reply,
+        cx: &mut Context<Self>,
+    ) {
+        if !Rules::read(Settings::get(cx)).asks(&danger) {
+            return self.ask_action(tool, None, reply, cx);
         }
-        let id = backend::random();
-        self.replies.insert(id.clone(), (reply, None));
-        self.index_ask(&id, &tool, false, cx);
-        self.push_item(Item::Ask {
-            id,
-            tool,
-            answer: Answer::Waiting,
-            always,
-            questions: vec![],
-        });
-        cx.notify();
+        if danger.what.is_empty() {
+            danger.what = tool.title.clone().unwrap_or_default();
+        }
+        self.wait(Ask::of(tool, danger), reply, cx);
     }
 
     /// Answers the ask `id` with one string per question.

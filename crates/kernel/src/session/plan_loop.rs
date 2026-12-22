@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
+use detached_core::asks::{Danger, Row};
 use detached_core::backend::{self, Answer, Mode, Reply, Spec, Tool};
 use detached_core::error::Error;
 use detached_core::host::{Act, ResumeLoop, StopLoop};
@@ -450,7 +451,10 @@ pub(super) fn resume(
     };
     let reply = Reply::new(move |a| _ = said.send(a));
     me.update(cx, |s, cx| match trust {
-        true => s.ask_user(tool, None, reply, cx),
+        true => {
+            let why = "The repository's settings changed since you trusted them";
+            s.ask_owner(tool, Danger::new(Row::Access, "", why), reply, cx);
+        }
         false => s.ask_action(tool, None, reply, cx),
     });
     crate::spawn_or(

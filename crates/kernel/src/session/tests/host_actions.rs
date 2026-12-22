@@ -497,7 +497,11 @@ fn forge_ops_run_against_the_fake_and_merge_waits_even_in_full_mode(cx: &mut Tes
         cx,
     );
     assert!(resolved.contains("\"resolved\":true"), "{resolved}");
-    let retried = turn(&chat, &act(json!({"op": "retry_job", "job": 31})), cx);
+    let retried = turn(
+        &chat,
+        &act(json!({"op": "retry_job", "job": 31, "pipeline": 30})),
+        cx,
+    );
     assert!(retried.contains("\"job\":31"), "{retried}");
     let commented = turn(
         &chat,

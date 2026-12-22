@@ -44,6 +44,7 @@ pub(crate) fn ask_item<'a>(
             answer: Answer::Waiting,
             always,
             questions,
+            ..
         } if id == ask_id => Some((tool, always.as_deref(), questions.as_slice())),
         _ => None,
     })
@@ -383,7 +384,6 @@ pub struct LiveTurn {
     pub target: TurnTarget,
 }
 
-/// The name of the session a chat belongs to, else its place.
 pub(crate) fn chat_session(c: &chat::Chat, cx: &App) -> String {
     c.owner()
         .and_then(|(_, id)| session_name(Workspace::get(cx), id))

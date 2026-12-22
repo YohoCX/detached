@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use detached_core::asks::{self, Danger, Row};
 use detached_core::backend::{self, Tool};
 use detached_core::forge as core_forge;
 use detached_core::host::{ForgeAct, ForgeOp};
@@ -17,6 +18,18 @@ fn forge_card(title: String, input: Value) -> Tool {
         input: Some(input),
         ..Default::default()
     }
+}
+
+/// The danger of running what is named as a deploy.
+fn deploy(core: &AppState, repo: &str, name: &str) -> Option<Danger> {
+    asks::deploys(name).then(|| {
+        Danger::new(
+            Row::Main,
+            &format!("run {name}"),
+            "It puts something out to others",
+        )
+        .repo(&asks::repository(core, Path::new(repo)))
+    })
 }
 
 fn method_name(m: &MergeMethod) -> &'static str {
@@ -207,21 +220,26 @@ pub(super) fn retry_job(
         .filter(|&j| j > 0)
         .ok_or_else(|| "retry_job needs `job`.".to_string())?;
     let project = resolve_pipeline_project(core, path, act.pipeline, act.mr)?;
-    let title = match act.pipeline {
-        Some(p) => format!("retry job #{job} (pipeline #{p})"),
-        None => format!("retry job #{job}"),
-    };
-    let mut fields = serde_json::Map::new();
-    fields.insert("op".into(), json!("retry_job"));
-    fields.insert("repo".into(), json!(repo_path));
-    fields.insert("job".into(), json!(format!("#{job}")));
-    if let Some(p) = act.pipeline {
-        fields.insert("pipeline".into(), json!(format!("#{p}")));
-    }
+    let pipeline = act
+        .pipeline
+        .filter(|&p| p > 0)
+        .ok_or_else(|| "retry_job needs `pipeline`, the one the job is in.".to_string())?;
+    let stages =
+        core_forge::pipeline_jobs(core, path, &project, pipeline).map_err(|e| e.to_string())?;
+    let name = (stages.into_iter().flat_map(|s| s.jobs))
+        .find(|j| j.id == job)
+        .map(|j| j.name)
+        .ok_or_else(|| format!("Pipeline #{pipeline} has no job #{job}."))?;
+    let card = forge_card(
+        format!("retry job {name} (#{job}, pipeline #{pipeline})"),
+        json!({"op": "retry_job", "repo": repo_path, "job": format!("#{job}"), "name": name,
+            "pipeline": format!("#{pipeline}")}),
+    );
     Ok(Prepared::RetryJob {
         project,
         job,
-        card: forge_card(title, Value::Object(fields)),
+        danger: deploy(core, repo_path, &name),
+        card,
     })
 }
 
@@ -297,7 +315,13 @@ pub(super) fn run_pipeline(
         fields.insert("variables".into(), json!(act.variables));
     }
     let card = forge_card(format!("run pipeline on {branch}"), Value::Object(fields));
+    let named = workflow.as_ref().and_then(|id| {
+        let known = workflows.iter().find(|w| w.id == *id);
+        deploy(core, repo_path, known.map_or(id, |w| &w.name))
+            .or_else(|| deploy(core, repo_path, id))
+    });
     Ok(Prepared::RunPipeline {
+        danger: named,
         input: RunPipeline {
             project,
             branch,
@@ -330,7 +354,13 @@ pub(super) fn approve(
             "head_sha": m.head_sha,
         }),
     );
+    let danger = Danger::new(
+        Row::Name,
+        "approve merge requests",
+        "It approves in your name",
+    );
     Ok(Prepared::Approve {
+        danger: danger.repo(&asks::repository(core, path)),
         mr,
         head_sha: m.head_sha,
         card,
@@ -371,7 +401,19 @@ pub(super) fn merge(
             "head_sha": m.head_sha,
         }),
     );
+    let into = &m.target_branch;
+    let danger = Danger::new(
+        Row::Main,
+        &format!("merge into {into}"),
+        format!("Others build on {into}"),
+    )
+    .repo(&asks::repository(core, path))
+    .what(format!(
+        "Merge #{mr} {} ({} → {into})",
+        m.title, m.source_branch
+    ));
     Ok(Prepared::Merge {
+        danger,
         mr,
         method,
         delete_source_branch,

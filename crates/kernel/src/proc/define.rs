@@ -2,10 +2,11 @@
 
 use std::path::Path;
 
+use detached_core::asks::{self, Danger, Guard, Row};
 use detached_core::backend::{self, Answer, Mode, Reply, Tool};
 use detached_core::error::{Error, Result};
 use detached_core::host::{Act, DefineAct};
-use detached_core::processes::{self, Agents, Definition, gate};
+use detached_core::processes::{self, Agents, Definition};
 use detached_core::state::AppState;
 use futures::channel::oneshot;
 use gpui::{App, Entity, Task};
@@ -15,18 +16,17 @@ use crate::blocking;
 use crate::host::Identity;
 use crate::session::{Answer as Decision, Item, Session};
 
-/// An agent's `define`. A brand-new definition without a profile goes by the chat's mode; changing
-/// one, a profile or the gate wait for the owner in every mode; one out of agents' reach is refused.
+/// An agent's `define`: it goes by the chat's mode, a profile of variables waits for the owner in
+/// every mode, and a definition out of agents' reach is refused.
 pub(crate) fn define(
     cx: &mut App,
     who: &Identity,
     me: Entity<Session>,
     mut act: DefineAct,
 ) -> Task<std::result::Result<String, String>> {
-    let (scope, defaults, at) = {
-        let s = me.read(cx);
-        (s.workspace().clone(), s.repos(cx), s.turn_at())
-    };
+    let s = me.read(cx);
+    let (scope, defaults, at) = (s.workspace().clone(), s.repos(cx), s.turn_at());
+    let guard = s.spec.guard.clone();
     let resolved = match who.resolve_repo(&scope, Some(&defaults), act.repo.as_deref(), cx) {
         Ok(r) if r.read_only => {
             return Task::ready(Err(format!(
@@ -51,13 +51,16 @@ pub(crate) fn define(
         return Task::ready(Err(e.to_string()));
     }
     let core = crate::core(cx).clone();
-    let (repo, name) = (repo_path.clone(), act.name.clone());
-    let was = blocking::run(cx, move || existing(&core, &repo, &name));
+    let (repo, asked) = (repo_path.clone(), def.clone());
+    let read = blocking::run(cx, move || {
+        let was = existing(&core, &repo, &asked.name)?;
+        Ok((was, danger(&asked, Path::new(&repo), guard.as_deref())))
+    });
     crate::spawn_or(
         cx,
         || Err("The definition request ended.".into()),
         async move |cx| {
-            let was = was.await.map_err(|e| e.to_string())?;
+            let (was, danger) = read.await.map_err(|e: Error| e.to_string())?;
             let name = def.name.clone();
             if let Some(access) = was
                 && access != Agents::Start
@@ -66,23 +69,16 @@ pub(crate) fn define(
                     "{name} in {repo_path} has {access:?} access. Its owner keeps it out of agents' reach."
                 ));
             }
-            let free = was.is_none() && def.profile.is_none() && name != gate::NAME;
-            let card = backend::random();
-            let tool = Tool {
-                id: card.clone(),
-                kind: Some(DEFINE.into()),
-                title: Some(format!("Define the process {name} in {shown}")),
-                input: Some(serde_json::json!(act)),
-                ..Default::default()
-            };
+            let tool = card(&act, &shown);
+            let card = tool.id.clone();
             let (said, answer) = oneshot::channel();
             let reply = Reply::new(move |a| _ = said.send((a, detached_core::os::now())));
             let mode = cx.update(|cx| {
                 me.update(cx, |s, cx| {
-                    match (s.same_turn(at), free) {
-                        (false, _) => {}
-                        (true, true) => s.ask_action(tool, None, reply, cx),
-                        (true, false) => s.ask_user(tool, None, reply, cx),
+                    match danger.filter(|_| s.same_turn(at)) {
+                        Some(danger) => s.ask_owner(tool, danger, reply, cx),
+                        None if s.same_turn(at) => s.ask_action(tool, None, reply, cx),
+                        None => {}
                     }
                     s.option("mode").and_then(Mode::parse).map(Mode::label)
                 })
@@ -144,6 +140,26 @@ pub(crate) fn define(
             result
         },
     )
+}
+
+fn card(act: &DefineAct, repo: &str) -> Tool {
+    Tool {
+        id: backend::random(),
+        kind: Some(DEFINE.into()),
+        title: Some(format!("Define the process {} in {repo}", act.name)),
+        input: Some(serde_json::json!(act)),
+        ..Default::default()
+    }
+}
+
+/// Why the owner has to allow `def`: the secrets it would get, or what it would run.
+fn danger(def: &Definition, repo: &Path, guard: Option<&Guard>) -> Option<Danger> {
+    if let Some(profile) = &def.profile {
+        let why = format!("The process would get the secrets of {profile}");
+        return Some(Danger::new(Row::Access, "", why));
+    }
+    let run = serde_json::json!({"command": def.command});
+    guard?.check(DEFINE, &asks::Act::read(&run, &repo.join(&def.folder)))
 }
 
 fn save_definition(

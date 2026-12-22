@@ -69,7 +69,7 @@ pub(super) fn propose(
                         input: Some(json!({"revision": saved.revision, "brief": saved.brief})),
                         ..Tool::default()
                     };
-                    run.ask_user(
+                    run.ask_action(
                         tool,
                         None,
                         Reply::new(move |reply| {
