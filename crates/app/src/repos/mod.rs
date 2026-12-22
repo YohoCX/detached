@@ -1,35 +1,33 @@
-//! Sidebar, workspaces, repo switcher, branches, sync, settings and accounts.
+//! The pages of repositories, workspaces, repo switcher, branches, sync, settings and accounts.
 
 mod api;
 pub(crate) mod branches;
-mod folders;
+mod list;
 mod pages;
 mod picker;
 mod places;
-mod sidebar;
+mod repository;
 pub(crate) mod status;
 mod sync;
 
 use std::collections::HashMap;
 
 use gpui_kit::{
-    App, AppContext, Div, Entity, FontWeight, Global, InteractiveElement, ParentElement,
-    PathPromptOptions, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder,
+    App, AppContext, Div, Entity, FontWeight, Global, InteractiveElement, ParentElement, Role,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder,
 };
 
 pub use api::*;
 use branches::branches;
-use sidebar::sidebar;
 use sync::sync_buttons;
 
 use crate::actions::{self, Registration};
 use crate::dock;
-use crate::panel::{self, Shelf, ToolSpec};
 use crate::settings;
 use crate::window::{self, Foot};
 use branches::Intent;
-use kernel::calls::{Scope, ScopeId, WorkspaceEdit};
+use kernel::calls::{Scope, ScopeId};
 use kernel::remote::Remote;
 use kernel::workspace::Workspace;
 use sync::{Bulk, Kind};
@@ -78,19 +76,8 @@ impl State {
 }
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
-    let repos = ToolSpec {
-        name: "repos",
-        id: "tab.repos",
-        title: "Repositories",
-        icon: kit::basis::Icon::Repo,
-        shelf: Shelf::Hidden,
-        action: None,
-        badge: None,
-        view: sidebar,
-        shown: None,
-        repo: None,
-    };
-    panel::register_tool(cx, repos);
+    list::register(cx);
+    repository::register(cx);
     window::foot(cx, Foot::Branch, 0, branches);
     window::foot(cx, Foot::Right, 1, |_, cx| sync_buttons(cx));
     pages::register(cx);
@@ -338,42 +325,6 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
             crate::remote::open_connect,
         ),
     ]
-}
-
-pub(crate) fn add_folders(read_only: bool, window: &mut Window, cx: &mut App) {
-    let scope = Workspace::get(cx).scope().clone();
-    if !scope.id().is_local() {
-        return folders::open_with_mode(scope, read_only, window, cx);
-    }
-    let picked = cx.prompt_for_paths(PathPromptOptions {
-        files: false,
-        directories: true,
-        multiple: true,
-        prompt: None,
-    });
-    kernel::spawn(cx, async move |cx| {
-        let mut scope = scope;
-        let paths = match picked.await {
-            Ok(Ok(Some(paths))) => paths,
-            Ok(Err(e)) => return cx.update(|cx| kernel::activity::say(e.to_string(), true, cx)),
-            _ => return,
-        };
-        for path in paths {
-            let path = path.to_string_lossy().into_owned();
-            let edit = if read_only {
-                WorkspaceEdit::AddKnowledgeFolder(path)
-            } else {
-                WorkspaceEdit::AddFolder(path)
-            };
-            let done = cx.update(|cx| scope.edit_workspace(cx, edit));
-            match done.await {
-                Ok(Some(id)) => scope = Scope::local(id),
-                Ok(None) => {}
-                Err(error) => cx.update(|cx| kernel::activity::say(error.to_string(), true, cx)),
-            }
-        }
-    })
-    .detach();
 }
 
 fn select_workspace(scope: &Scope, workspace: String, cx: &mut App) {

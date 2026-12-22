@@ -11,7 +11,7 @@ use gpui_kit::{
 
 use crate::Tone;
 use crate::basis::{Icon, On, column, fills, ring_inside, row, small, tiny};
-use crate::controls::{Button, Menu, Shared, context_menu, icon_button};
+use crate::controls::{Button, Menu, Shared, context_menu, icon_button, tip};
 use crate::theme::colors;
 use crate::tokens::{CHEVRON, height, radius, space};
 
@@ -40,6 +40,7 @@ pub struct ListRow {
     tone: Tone,
     under: Option<SharedString>,
     folder: Option<SharedString>,
+    tip: Option<SharedString>,
     leading: Option<AnyElement>,
     facts: Option<AnyElement>,
     aside: Option<SharedString>,
@@ -62,6 +63,7 @@ pub fn list_row(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Lis
         tone: Tone::Ink,
         under: None,
         folder: None,
+        tip: None,
         leading: None,
         facts: None,
         aside: None,
@@ -94,6 +96,12 @@ impl ListRow {
     /// Where a file is, dim before its name.
     pub fn folder(mut self, folder: impl Into<SharedString>) -> Self {
         self.folder = Some(folder.into());
+        self
+    }
+
+    /// The whole of what the row has in short, such as a path.
+    pub fn tip(mut self, tip: impl Into<SharedString>) -> Self {
+        self.tip = Some(tip.into());
         self
     }
 
@@ -293,7 +301,11 @@ impl ListRow {
             })
             .accessibility_label(name)
             .aria_selected(self.picked)
-            .when_some(self.under, |b, u| b.py(space::XS).aria_description(u))
+            .when(self.under.is_some(), |b| b.py(space::XS))
+            .when_some(self.tip.clone().or(self.under), |b, d| {
+                b.aria_description(d)
+            })
+            .when_some(self.tip, |b, t| b.tooltip(tip(t)))
             .when_some(self.branch.as_ref(), |b, at| {
                 b.aria_level(at.depth + 1)
                     .when_some(at.open, |b, open| b.aria_expanded(open))

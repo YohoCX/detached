@@ -38,6 +38,7 @@ fn register_dock(cx: &mut App) {
 }
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
+    crate::repos::register_start_mission(cx, provision::new_chat);
     kernel::workset::register_shell_blocker(cx, crate::terminal::live_in);
     finish::watch(cx);
     register_dock(cx);
