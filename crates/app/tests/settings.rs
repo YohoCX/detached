@@ -89,6 +89,47 @@ fn nav(cx: &mut TestApp) -> Vec<String> {
 }
 
 #[gpui_kit::test]
+fn an_act_that_asks_is_let_through_and_an_always_is_taken_back(cx: &mut TestAppContext) {
+    use detached_core::asks::{self, Allowed, Row, Rule, Rules};
+
+    let always = Allowed {
+        row: Row::Main,
+        act: "merge into main".into(),
+        repo: Some("repos/api".into()),
+    };
+    let app = &mut open_app_with(cx, |sb| {
+        asks::allow(&sb.state, always.clone()).unwrap();
+    });
+    let rules = |cx: &mut VisualTestContext| cx.settings(Rules::read);
+    app.update(|_, cx| settings::open(cx, "asks"));
+    wait_until(app, |cx| cx.find("asks.main").is_some());
+    assert!(app.find("asks.access").is_none(), "it always asks");
+    app.update(|w, cx| w.within("asks.lost").click(("option", 1usize), cx));
+    wait_until(app, |cx| rules(cx).row(Row::Lost) == Rule::Do);
+    assert_eq!(rules(app).row(Row::Main), Rule::Ask);
+    app.update(|w, cx| w.within(("asks.always", 0usize)).click("forget", cx));
+    wait_until(app, |cx| rules(cx).always.is_empty());
+    wait_until(app, |cx| cx.find(("asks.always", 0usize)).is_none());
+}
+
+#[gpui_kit::test]
+fn the_ground_is_picked_among_its_pictures(cx: &mut TestAppContext) {
+    use kernel::ground::{Kind, ground};
+
+    let app = &mut open_app(cx);
+    app.update(|_, cx| settings::open(cx, "appearance"));
+    wait_until(app, |cx| cx.find(("ground", 4usize)).is_some());
+    reveal_setting(app, "settings.ground.motion.row");
+    app.click(("ground", 4usize));
+    assert_eq!(app.update(|_, cx| ground(cx).kind), Kind::Snow);
+    let picked = app.find(("ground", 4usize)).unwrap();
+    assert_eq!(
+        (picked.label(), picked.checked()),
+        (Some("Snow"), Some(true))
+    );
+}
+
+#[gpui_kit::test]
 fn first_start_opens_with_nothing_here_and_starts_with_a_repository(cx: &mut TestAppContext) {
     let app = &mut open_app(cx);
     app.update(|_, cx| settings::welcome(cx));

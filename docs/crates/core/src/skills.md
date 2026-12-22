@@ -13,7 +13,7 @@ Finds the skills a session may get from a folder list in precedence order: the r
 (local, then shared), the repo's `.claude`, enabled consented plugins (`skills/<name>/SKILL.md`),
 the user's Claude config dir, then `~/.agents`. Marks each trusted, disabled, broken or overridden,
 reads skill text/files with bounds and hash checks, and copies one's files for a session's plugin.
-Used by session start, the agent host tools and Settings › Skills.
+Used by session start, the agent host tools and a repository's settings, Skills.
 
 ## Public API
 

@@ -1520,7 +1520,7 @@ fn an_account_saved_with_a_token_is_checked_against_the_forge_and_a_bad_token_fa
     assert_eq!(labels(cx, "accounts.row"), ["Fake GitLab", "Fake GitHub"]);
     cx.click("accounts.add");
     click_option(cx, "accounts.service", "GitLab self-hosted");
-    assert_eq!(cx.find("accounts.address").unwrap().value(), Some(""));
+    assert_eq!(text_in(cx, "accounts.address").unwrap().value(), Some(""));
     type_into(cx, "accounts.address", &fake.gitlab());
     type_into(cx, "accounts.token", "nope");
     cx.click("accounts.save");
@@ -1570,7 +1570,7 @@ fn an_edit_without_a_token_keeps_it_remove_asks_first_and_the_service_fixes_the_
     let (mut app, _fake) = open_accounts(cx);
     let cx = &mut app;
     in_account(cx, 1, "edit");
-    let token = cx.find("accounts.token").unwrap();
+    let token = text_in(cx, "accounts.token").unwrap();
     assert_eq!(token.placeholder(), Some("Empty keeps the one it has"));
     type_into(cx, "accounts.label", " at work");
     cx.click("accounts.save");

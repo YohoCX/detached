@@ -5,8 +5,8 @@ checked: 2026-12-07
 
 ## Purpose
 
-Settings › Worktrees: create and remove linked worktrees of the current checkout, showing the
-recipe that runs and whether it is trusted.
+New worktrees in a repository's settings: create and remove linked worktrees of the checkout,
+showing the recipe that runs and whether it is trusted.
 
 ## Public API
 
