@@ -58,6 +58,5 @@ runner's checkpoint and `STATE` file, and worker estimates drawn from past turns
   `estimates_use_five_matching_completed_runs_per_measurement`,
   `turns_and_steps_follow_the_common_git_dir_and_a_step_can_be_updated`.
 - Kernel: `failed_and_interrupted_turns_keep_the_metrics_the_backend_reported`
-  (`crates/kernel/src/session/tests.rs`). UI: Mission Peek's model and tokens in
-  `crates/app/tests/session_room.rs`.
+  (`crates/kernel/src/session/tests.rs`).
 - Run: `cargo test -p detached-core run_record`.

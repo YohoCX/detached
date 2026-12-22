@@ -1102,22 +1102,10 @@ impl Drive for VisualTestContext {
 
 /// Shows a mission's room; its row alone would open the mission's chat.
 pub fn enter_room(cx: &mut VisualTestContext, session: &str) {
-    let list = format!("sessions.row.{session}");
-    let slim = format!("rail.session.{session}");
-    let main = match cx.find("sessions.row.main") {
-        Some(_) => "sessions.row.main",
-        None => "rail.session.main",
-    };
-    cx.click(main);
     cx.update(|_, cx| {
         Workspace::global(cx).update(cx, |w, cx| w.switch_session(session, cx));
     });
     settle(cx);
-    let row = if cx.find(list.clone()).is_some() {
-        list
-    } else {
-        slim
-    };
-    cx.click(row);
+    cx.click(format!("sessions.row.{session}"));
     settle(cx);
 }

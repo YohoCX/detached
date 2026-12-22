@@ -143,6 +143,9 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             provision::dismiss_new(cx);
             open_usage(w, cx);
         }),
+        ("work.finishAll", "Finish Every Mission…", |w, cx| {
+            finish::open(None, w, cx)
+        }),
         ("work.history", "Finished Work", finish::history),
         ("room.processes", "Processes", |w, cx| {
             panel::open_tool("processes", w, cx)

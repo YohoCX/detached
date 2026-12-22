@@ -65,6 +65,9 @@ scrolling or a focus change dismisses the labels.
 | `session.addRepo` | Add a repository to the mission | — | Sessions | F |
 | `session.archiveCurrent` | Archive the mission | — | Sessions | F |
 | `session.rename` | Rename the mission in its head | — | Sessions | F |
+| `work.finish` | Finish the mission: what is left first | — | Sessions | F |
+| `work.finishAll` | Finish every mission of the workspace | — | Sessions | F |
+| `work.history` | What was finished before | — | Sessions | F |
 | `session.archive` | The History page | Cmd+Shift+Space A | Sessions | F |
 | `panel.log` | Log for the focused repository | Cmd+9 | M2 | F |
 | `panel.docs` | Docs app | Cmd+Shift+Space D | H7 | H7 |

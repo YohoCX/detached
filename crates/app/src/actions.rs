@@ -88,6 +88,7 @@ pub const ACTIONS: &[Action] = &[
         Group::View,
     ),
     a("work.finish", "Finish the Mission…", Group::View),
+    a("work.finishAll", "Finish Every Mission…", Group::View),
     a("work.history", "Finished Work", Group::View),
     a("session.rename", "Rename the Mission", Group::View),
     a("session.archive", "History", Group::View),

@@ -64,7 +64,7 @@ and loose tabs and Markdown preview, all read in the workspace scope the tab cap
   draft recovery.
 - `crates/app/tests/open_files.rs`: loose Markdown edit and save, loose, working-tree and historical images.
 - `crates/app/tests/settings.rs` (host vs. client file rules), `crates/app/tests/remote.rs`
-  (room previews, Quick Look over a host).
+  (Quick Look over a host).
 - Unit tests in `crates/kernel/src/calls/files.rs` (lost save ack over loopback),
   `crates/core/src/git/diff.rs`, `crates/core/src/drafts.rs`, and `files/tree.rs`.
 - Run: `make ui-test t=files`.
