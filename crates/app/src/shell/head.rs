@@ -38,7 +38,7 @@ pub(super) fn head(
         hinted(
             "Back to the mission's chat",
             icon_button("mission.back", Icon::Chat, "Back to the mission's chat"),
-            |w, cx| dock::show_first(w, cx),
+            dock::show_first,
         )
     });
     let repos = (!repos.is_empty()).then(|| {

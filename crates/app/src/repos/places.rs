@@ -1,32 +1,26 @@
-//! Places switcher (Mod+O): compact popover of machines, workspaces and sessions under the pill.
+//! Places switcher (Mod+O): a popover of machines, workspaces and sessions under the workspace's name.
 
 mod entries;
 mod popover;
 mod sheets;
 
 use detached_core::sessions::MAIN;
-use gpui_kit::base::TestSupportExt;
-use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Point, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder,
-};
+use gpui_kit::{App, AppContext, Entity, IntoElement, Pixels, Point, Window};
 use kernel::calls::{Machine, ScopeId};
 use kernel::remote::devices::Access;
 use kernel::remote::{LinkState, Remote};
 use kernel::settings::Settings;
 use kernel::waiting::{Kind as WaitKind, Waiting};
 use kernel::workspace::Workspace;
-use ui::key_hints::HintClick;
 use ui::overlay::{self, Kind as LayerKind, Layer};
 use ui::screen;
-use ui::theme::{control, rail, segment};
-use ui::{self, Signal, fuzzy, radius, space, text, theme};
+use ui::theme::rail;
+use ui::{self, Signal, fuzzy, space};
 
-use super::{State, caret};
+use super::State;
 use crate::remote::{self, HostView, Hosts};
 use crate::util::{count_label, repo_counts, shorten_home};
-use crate::{actions, keymap, shell};
+use crate::{actions, shell};
 use popover::PlacesPopover;
 use sheets::sessions_screen;
 
@@ -39,23 +33,6 @@ pub(crate) const LOCAL_NAME: &str = if cfg!(target_os = "macos") {
 } else {
     "This machine"
 };
-
-pub(crate) fn pill(_window: &mut Window, cx: &mut App) -> AnyView {
-    let hosts = Hosts::global(cx);
-    cx.new(|cx| PlacePill {
-        _subs: [
-            cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
-            cx.observe(&hosts, |_, _, cx| cx.notify()),
-            cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify()),
-            Workspace::observe(cx, |_, cx| cx.notify()),
-        ],
-    })
-    .into()
-}
-
-struct PlacePill {
-    _subs: [Subscription; 4],
-}
 
 fn host_signal(host: &HostView) -> Signal {
     if host.state == LinkState::Online
@@ -92,89 +69,6 @@ fn host_link_state(host: &HostView, now: i64) -> String {
         LinkState::Refused(Access::Off) => "Remote off".into(),
         LinkState::Refused(Access::Unknown) => "Not paired".into(),
         LinkState::Incompatible { .. } => "Version mismatch".into(),
-    }
-}
-
-impl Render for PlacePill {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
-        let open = is_open(window, cx);
-        let w = Workspace::get(cx);
-        let ws_name = w.name(cx).map(str::to_owned);
-        let active_host = remote::active_host(cx);
-        let chord = keymap::chord_for_in("workspace.switch", window, cx);
-        let now = crate::util::now();
-
-        let (aria, desc, tip_text, max_w, signal, machine_label, ws_label) =
-            if let Some(host) = active_host {
-                let meta = host.chip_meta();
-                let link = host_link_state(&host, now);
-                let base = match &ws_name {
-                    Some(ws) => format!("{} / {ws}", host.name),
-                    None => host.name.clone(),
-                };
-                let aria = format!("{base} · {meta}");
-                let tip = if chord.is_empty() {
-                    format!("{base} · {link} — Places")
-                } else {
-                    format!("{base} · {link} — Places ({chord})")
-                };
-                (
-                    aria,
-                    host.state_tag(),
-                    tip,
-                    control::host_max(),
-                    Some(host_signal(&host)),
-                    host.name,
-                    ws_name,
-                )
-            } else {
-                let ws = ws_name.unwrap_or_else(|| "Workspaces".into());
-                let aria = format!("{LOCAL_NAME} / {ws}");
-                let tip = if chord.is_empty() {
-                    format!("{aria} — Places")
-                } else {
-                    format!("{aria} — Places ({chord})")
-                };
-                (
-                    aria,
-                    "local",
-                    tip,
-                    control::workspace_max(),
-                    None,
-                    LOCAL_NAME.into(),
-                    Some(ws),
-                )
-            };
-
-        let tip = SharedString::from(tip_text);
-        ui::pressable_shrink("workspaces")
-            .test_support()
-            .role(Role::Button)
-            .aria_label(aria)
-            .aria_description(desc)
-            .max_w(max_w)
-            .h(segment::height())
-            .px(space::MD)
-            .gap(space::XS)
-            .rounded(radius::PILL)
-            .border_1()
-            .border_color(t.line)
-            .bg(if open { t.selected_inactive } else { t.card })
-            .hover(|s| s.bg(t.card_hover))
-            .text_size(text::label())
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(t.fg)
-            .when(!open, |b| b.tooltip(ui::tooltip::for_text(tip)))
-            .on_hint_click(|_, window, cx| toggle(window, cx))
-            .children(signal.map(|s| ui::signal_dot(s, cx)))
-            .child(div().min_w_0().truncate().child(machine_label))
-            .when_some(ws_label, |d, ws| {
-                d.child(div().flex_none().text_color(t.muted).child("/"))
-                    .child(div().min_w_0().truncate().child(ws))
-            })
-            .child(caret(cx))
-            .child(ui::anchor("workspaces"))
     }
 }
 

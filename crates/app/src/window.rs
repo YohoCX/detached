@@ -39,7 +39,6 @@ impl Global for ActiveShellView {}
 #[derive(Clone, Copy)]
 pub(crate) struct Controls {
     pub enter_session: fn(&mut Window, &mut App),
-    pub current_view: fn(&Window, &App) -> Option<ShellView>,
     pub show_menu: fn(&mut Window, &mut App),
 }
 
@@ -102,11 +101,6 @@ pub(crate) fn enter_session(window: &mut Window, cx: &mut App) {
     if let Some(c) = cx.try_global::<Controls>().copied() {
         (c.enter_session)(window, cx);
     }
-}
-
-pub(crate) fn current_view(window: &Window, cx: &App) -> Option<ShellView> {
-    cx.try_global::<Controls>()
-        .and_then(|c| (c.current_view)(window, cx))
 }
 
 pub(crate) fn show_menu(window: &mut Window, cx: &mut App) {

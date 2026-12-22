@@ -68,11 +68,6 @@ fn share(place: Place, chat: bool, panel: bool, chat_focused: bool, room: Pixels
     }
 }
 
-/// Whether the chat and the panel fit side by side.
-pub(crate) fn both_fit(room: Pixels) -> bool {
-    room >= px(CHAT_LEAST + PANEL_LEAST)
-}
-
 pub(crate) fn place(cx: &App) -> Place {
     let layouts = cx.try_global::<Layouts>();
     let place = layouts.and_then(|l| l.places.get(&layout_key(cx)));

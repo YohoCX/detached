@@ -57,7 +57,6 @@ fn register_hosts(cx: &mut App) {
         cx,
         window::Controls {
             enter_session,
-            current_view,
             show_menu: |window, cx| set_menu(true, window, cx),
         },
     );
