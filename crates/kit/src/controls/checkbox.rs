@@ -2,12 +2,12 @@
 
 use gpui_kit::base::{Checkbox as Base, CheckboxState};
 use gpui_kit::{
-    App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
+    App, Div, ElementId, IntoElement, ParentElement, RenderOnce, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 
-use super::{ring, tip};
-use crate::basis::{Icon, glossy, small, sunk};
+use super::tip;
+use crate::basis::{Icon, edged, focus_of, ring, small};
 use crate::theme::{Colors, colors};
 use crate::tokens::{BOX, CHECK, height, radius, space};
 
@@ -76,20 +76,22 @@ pub(crate) fn tick(mark: Option<Icon>, c: Colors) -> Div {
         .justify_center()
         .size(BOX)
         .map(|d| match mark {
-            Some(_) => glossy(d, c.accent, c).text_color(c.on_accent),
-            None => sunk(d, c).border_color(c.dim),
+            Some(_) => d.bg(c.pri).text_color(c.onpri),
+            None => edged(d, c.t3),
         })
         .children(mark.map(|m| m.size(CHECK)))
 }
 
 impl RenderOnce for Checkbox {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = colors(cx);
         let mark = match self.state {
             CheckboxState::Unchecked => None,
             CheckboxState::Checked => Some(Icon::Check),
             CheckboxState::Indeterminate => Some(Icon::Minus),
         };
+        let focus = focus_of(&self.id, window, cx);
+        let ring = ring(&focus, radius::LETTER, window, cx);
         Base::new(self.id)
             .accessibility_label(self.label.clone())
             .state(self.state)
@@ -99,11 +101,10 @@ impl RenderOnce for Checkbox {
             .min_w_0()
             .h(height::control())
             .gap(space::SM)
-            .rounded(radius::SM)
-            .when(self.disabled, |b| b.opacity(0.5))
+            .track_focus(&focus)
+            .when(self.disabled, |b| b.opacity(0.45))
             .when(!self.disabled, |b| b.cursor_pointer())
-            .focus_visible(|s| ring(s, c))
-            .child(tick(mark, c).rounded(radius::XS))
+            .child(tick(mark, c).rounded(radius::LETTER).children(ring))
             .child(small(self.label))
             .when_some(self.tip, |b, t| b.tooltip(tip(t)))
             .when_some(self.on_change, |b, f| {

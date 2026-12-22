@@ -1,34 +1,56 @@
-//! The one button, in three looks: the main act of a place, an ordinary one, a quiet one.
+//! The one button, in four looks: the main act of a place, an ordinary one, a quiet one, one that
+//! takes something away.
 
 use gpui_kit::base::Button as Base;
 use gpui_kit::{
-    App, BoxShadow, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, point,
-    prelude::FluentBuilder, px,
+    AnyElement, App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement,
+    Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
+    prelude::FluentBuilder, transparent_black,
 };
 
 use super::tip;
-use crate::basis::{Icon, glint, glossy, lifted, lit, shade, small, spinner};
+use crate::basis::{Icon, edged, focus_of, ring, row, small, spinner};
 use crate::theme::{Colors, colors};
-use crate::tokens::{RING, height, radius, space};
+use crate::tokens::{CHEVRON, HAIR, ICON, ICON_SMALL, height, radius, space};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Look {
     Main,
     Plain,
     Quiet,
+    Bad,
+}
+
+impl Look {
+    /// At rest, under the pointer, and the words.
+    fn colors(self, c: Colors) -> (Hsla, Hsla, Hsla) {
+        match self {
+            Look::Main => (c.pri, c.pri2, c.onpri),
+            Look::Plain => (c.lift, c.lift2, c.t1),
+            Look::Quiet => (transparent_black(), c.hov, c.t2),
+            Look::Bad => (c.lift, c.lift2, c.bad),
+        }
+    }
 }
 
 type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// The side of a split button where its other half is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Joint {
+    Left,
+    Right,
+}
 
 #[derive(IntoElement)]
 pub struct Button {
     id: ElementId,
     label: SharedString,
     icon: Option<Icon>,
+    opens: bool,
     bare: bool,
-    size: Option<Pixels>,
     look: Look,
+    joint: Option<Joint>,
     tip: Option<SharedString>,
     picked: bool,
     busy: bool,
@@ -43,9 +65,10 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Butto
         id: id.into(),
         label: label.into(),
         icon: None,
+        opens: false,
         bare: false,
-        size: None,
         look: Look::Plain,
+        joint: None,
         tip: None,
         picked: false,
         busy: false,
@@ -56,7 +79,7 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Butto
     }
 }
 
-/// A quiet square button. Its name is read out and comes up under the pointer.
+/// A quiet round button. Its name is read out and comes up under the pointer.
 pub fn icon_button(id: impl Into<ElementId>, icon: Icon, name: impl Into<SharedString>) -> Button {
     let name = name.into();
     Button {
@@ -80,8 +103,26 @@ impl Button {
         self
     }
 
+    /// With an edge, for an icon that is not quiet.
+    pub fn plain(mut self) -> Self {
+        self.look = Look::Plain;
+        self
+    }
+
+    /// It takes something away.
+    pub fn bad(mut self) -> Self {
+        self.look = Look::Bad;
+        self
+    }
+
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// It opens a menu, and a chevron says so.
+    pub fn opens(mut self) -> Self {
+        self.opens = true;
         self
     }
 
@@ -111,15 +152,20 @@ impl Button {
         &self.id
     }
 
-    /// It opens a menu, which is open now or not.
+    /// Its menu is open now or not.
     pub(crate) fn expanded(mut self, open: bool) -> Self {
         self.expanded = Some(open);
         self
     }
 
-    /// For a place lower than a button.
-    pub(crate) fn size(mut self, size: Pixels) -> Self {
-        self.size = Some(size);
+    pub(super) fn joint(mut self, joint: Joint) -> Self {
+        self.joint = Some(joint);
+        self
+    }
+
+    /// In the look of `other`.
+    pub(super) fn like(mut self, other: &Button) -> Self {
+        self.look = other.look;
         self
     }
 
@@ -132,117 +178,81 @@ impl Button {
         self.on_click = Some(Box::new(f));
         self
     }
-}
 
-/// The ring around what has the keyboard, outside its edge.
-pub(crate) fn ring<S: Styled>(place: S, c: Colors) -> S {
-    rung(place, c, false)
-}
-
-/// The same inside the edge, for what stands in a scrolling place that would cut it.
-pub(crate) fn ring_inside<S: Styled>(place: S, c: Colors) -> S {
-    rung(place, c, true)
-}
-
-fn rung<S: Styled>(place: S, c: Colors, inset: bool) -> S {
-    let line = |width, color| BoxShadow {
-        color,
-        offset: point(px(0.), px(0.)),
-        blur_radius: px(0.),
-        spread_radius: width,
-        inset,
-    };
-    place.shadow(vec![
-        line(RING * 1.5, c.runs.opacity(0.3)),
-        line(RING / 2., c.runs),
-    ])
-}
-
-pub(crate) fn brighter(color: Hsla, by: f32) -> Hsla {
-    Hsla {
-        l: (color.l + by).clamp(0., 1.),
-        ..color
-    }
-}
-
-/// The shadow inside what is held down.
-pub(crate) fn pressed() -> BoxShadow {
-    BoxShadow {
-        inset: true,
-        ..shade(gpui_kit::black().opacity(0.35), 2., 4.)
+    /// The icon, or the ring of a running act in its place.
+    fn lead(&self, ink: Hsla) -> Option<AnyElement> {
+        let size = if self.bare { ICON } else { ICON_SMALL };
+        match self.busy {
+            true => Some(
+                row()
+                    .flex_none()
+                    .justify_center()
+                    .size(size)
+                    .child(spinner(ink))
+                    .into_any_element(),
+            ),
+            false => self.icon.map(|i| match i {
+                Icon::Down => i.size(CHEVRON).into_any_element(),
+                _ => i.size(size).into_any_element(),
+            }),
+        }
     }
 }
 
 impl RenderOnce for Button {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = colors(cx);
         let off = self.disabled || self.busy;
-        let look = match self.look {
-            Look::Main if self.disabled => Look::Plain,
-            look => look,
+        let (rest, over, ink) = self.look.colors(c);
+        let quiet = self.look == Look::Quiet;
+        let (rest, over, ink) = match self.picked {
+            true => (c.sel, c.sel, c.t1),
+            false => (rest, over, ink),
         };
-        let ink = match look {
-            Look::Main => c.on_main,
-            Look::Quiet if !self.picked => c.dim,
-            _ => c.ink,
-        };
-        let over = move |up: f32| match look {
-            Look::Main => lit(brighter(c.main, up), 0.035),
-            Look::Plain => lit(brighter(c.face(), up / 2.), 0.012),
-            Look::Quiet => c.fill.into(),
-        };
-        let size = self.size.unwrap_or_else(height::control);
-        let iconed = self.busy || self.icon.is_some();
-        let lead = if self.busy {
-            Some(spinner(ink).into_any_element())
+        let edge = matches!(self.look, Look::Plain | Look::Bad) && !self.picked;
+        let pressed = if self.look == Look::Main {
+            c.pri
         } else {
-            self.icon.map(IntoElement::into_any_element)
+            c.sel
         };
+        let size = height::control();
+        let focus = focus_of(&self.id, window, cx);
+        let ring = ring(&focus, size / 2., window, cx);
+        let lead = self.lead(ink);
+        // The edge takes a pixel of the room beside the words.
+        let beside = space::WORDS - if edge { HAIR } else { Pixels::ZERO };
         Base::new(self.id)
             .accessibility_label(self.label.clone())
             .disabled(off)
             .selected(self.picked)
             .tab_stop(self.tab_stop)
+            .track_focus(&focus)
             .when_some(self.expanded, |b, open| b.aria_expanded(open))
             .flex_none()
             .h(size)
-            .rounded(radius::SM)
-            .text_color(ink)
-            .map(|b| match look {
-                Look::Main => glossy(b, c.main, c),
-                Look::Plain => lifted(b, c.face(), 1., c),
-                Look::Quiet if self.picked => b.bg(c.fill).shadow(vec![glint(0.06)]),
-                Look::Quiet => b,
+            .rounded_full()
+            .map(|b| match self.joint {
+                Some(Joint::Left) => b.rounded_l(radius::JOINT),
+                Some(Joint::Right) => b.rounded_r(radius::JOINT),
+                None => b,
             })
-            .when(self.disabled, |b| b.opacity(0.5))
+            .bg(rest)
+            .text_color(ink)
+            .when(edge, |b| edged(b, c.ring))
+            .when(self.disabled, |b| b.opacity(0.45))
             .when(!off, |b| {
                 b.cursor_pointer()
-                    .hover(|s| {
-                        s.bg(over(0.04))
-                            .text_color(if look == Look::Quiet { c.ink } else { ink })
-                    })
-                    .active(move |s| s.bg(over(-0.05)).shadow(vec![pressed()]))
+                    .hover(|s| s.bg(over).text_color(if quiet { c.t1 } else { ink }))
+                    .active(|s| s.bg(pressed))
             })
-            .focus_visible(|s| ring(s, c))
-            .map(|b| {
-                if self.bare {
-                    b.w(size)
-                } else {
-                    // A drawing has air of its own around it.
-                    b.px(space::WORDS)
-                        .gap(space::XS)
-                        .when(iconed, |b| b.pl(space::SM))
-                }
+            .map(|b| match self.bare {
+                true => b.w(size),
+                false => b.px(beside).gap(space::ICON),
             })
-            .children(lead.map(|l| div().flex().flex_none().child(l)))
-            .when(!self.bare, |b| {
-                let label = small(self.label);
-                b.child(if look == Look::Main {
-                    label.strong()
-                } else {
-                    label
-                })
-            })
+            .children(ring)
+            .children(lead)
+            .when(!self.bare, |b| b.child(small(self.label).strong()))
+            .when(self.opens, |b| b.child(Icon::Down.size(CHEVRON)))
             .when_some(self.tip, |b, t| b.tooltip(tip(t)))
             .when_some(self.on_click, |b, f| b.on_click(f))
     }

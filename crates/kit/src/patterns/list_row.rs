@@ -8,10 +8,10 @@ use gpui_kit::{
 };
 
 use crate::Tone;
-use crate::basis::{Icon, On, column, edgeless, glint, lifted, row, small, tiny};
-use crate::controls::{Button, ring_inside};
+use crate::basis::{Icon, On, column, fills, ring_inside, row, small, tiny};
+use crate::controls::Button;
 use crate::theme::colors;
-use crate::tokens::{ICON, height, radius, space};
+use crate::tokens::{CHEVRON, height, radius, space};
 
 type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -36,6 +36,7 @@ pub struct ListRow {
     id: ElementId,
     title: SharedString,
     under: Option<SharedString>,
+    folder: Option<SharedString>,
     leading: Option<AnyElement>,
     aside: Option<SharedString>,
     trailing: Option<AnyElement>,
@@ -53,6 +54,7 @@ pub fn list_row(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Lis
         id: id.into(),
         title: title.into(),
         under: None,
+        folder: None,
         leading: None,
         aside: None,
         trailing: None,
@@ -70,6 +72,12 @@ impl ListRow {
     /// A short line under the title.
     pub fn under(mut self, line: impl Into<SharedString>) -> Self {
         self.under = Some(line.into());
+        self
+    }
+
+    /// Where a file is, dim before its name.
+    pub fn folder(mut self, folder: impl Into<SharedString>) -> Self {
+        self.folder = Some(folder.into());
         self
     }
 
@@ -138,9 +146,9 @@ fn fold(branch: &Branch) -> impl IntoElement + use<> {
         Some(false) => Some(Icon::Chevron),
         None => None,
     };
-    (div().flex_none().size(ICON))
+    (div().flex_none().size(CHEVRON))
         .ml(space::MD * branch.depth as f32)
-        .children(icon)
+        .children(icon.map(|i| i.size(CHEVRON)))
 }
 
 impl RenderOnce for ListRow {
@@ -161,45 +169,64 @@ impl RenderOnce for ListRow {
             || focus
                 .as_ref()
                 .is_some_and(|f| f.contains_focused(window, cx));
-        let pointed = self.on.pointed(c);
-        let ground = if self.picked {
-            self.on.picked(c)
-        } else {
-            pointed
-        };
+        let (fill, over) = fills(self.picked, c);
         let name = match self.unread {
             true => format!("{}, unread", self.title).into(),
             false => self.title.clone(),
         };
-        let title = match self.unread {
-            true => small(self.title).strong(),
-            false => small(self.title),
+        let quiet = self.on == On::Ground && !self.picked && !self.unread;
+        let title = small(self.title).tone(if quiet { Tone::Dim } else { Tone::Ink });
+        let title = match self.unread && self.on != On::Ground {
+            true => title.strong(),
+            false => title,
         };
+        // The folder gives way first.
+        let title = div()
+            .flex()
+            .min_w_0()
+            .children(self.folder.map(|f| small(f).faint().keeps_end()))
+            .child(div().flex_none().max_w_full().child(title));
         let words = column()
             .flex_1()
             .gap_0()
             .child(title)
             .children(self.under.clone().map(|u| tiny(u).dim()));
-        let actions = (!self.actions.is_empty()).then(|| {
+        let room = height::control() * self.actions.len() as f32;
+        let acting = !self.actions.is_empty();
+        let actions = acting.then(|| {
             row()
                 .absolute()
                 .right_0()
                 .top_0()
                 .bottom_0()
                 .gap_0()
-                .pl(space::SM)
-                .rounded(radius::SM)
-                .bg(ground)
                 .opacity(if held { 1. } else { 0. })
                 .group_hover("row", |s| s.opacity(1.))
                 // A press on an action is not one on the row.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .children(
-                    self.actions
-                        .into_iter()
-                        .map(|a| a.size(height::row()).tab_stop(held)),
-                )
+                .children(self.actions.into_iter().map(|a| a.tab_stop(held)))
         });
+        let aside = self.aside.map(|a| {
+            let quiet = if self.picked { Tone::Dim } else { Tone::Faint };
+            tiny(a).tone(quiet)
+        });
+        // The actions take the place of what is there.
+        let end = row()
+            .flex_none()
+            .children(aside)
+            .children(self.trailing)
+            .when(acting, |d| {
+                d.opacity(if held { 0. } else { 1. })
+                    .group_hover("row", |s| s.opacity(0.))
+            });
+        let end = row()
+            .relative()
+            .flex_none()
+            .justify_end()
+            .min_w(room)
+            .when(acting, |d| d.min_h(height::control()))
+            .child(end)
+            .children(actions);
         Base::new(self.id)
             .role(match self.branch {
                 Some(_) => Role::TreeItem,
@@ -207,7 +234,7 @@ impl RenderOnce for ListRow {
             })
             .accessibility_label(name)
             .aria_selected(self.picked)
-            .when_some(self.under, |b, u| b.aria_description(u))
+            .when_some(self.under, |b, u| b.py(space::XS).aria_description(u))
             .when_some(self.branch.as_ref(), |b, at| {
                 b.aria_level(at.depth + 1)
                     .when_some(at.open, |b, open| b.aria_expanded(open))
@@ -219,29 +246,22 @@ impl RenderOnce for ListRow {
             .flex_none()
             .w_full()
             .min_w_0()
-            .min_h(height::row())
+            .min_h(self.on.height())
             .px(space::SM)
-            .py(space::XS / 2.)
-            .gap(space::ICON)
-            .rounded(radius::SM)
+            .gap(space::ROW)
+            .rounded(radius::ROW)
             .text_left()
-            .map(edgeless)
-            .when(self.picked, |b| match self.on {
-                On::Ground => lifted(b, ground, 1., c),
-                _ => b.bg(ground).shadow(vec![glint(0.06)]),
-            })
-            .when(acts, |b| b.cursor_pointer().hover(move |s| s.bg(ground)))
+            .when_some(fill, |b, fill| b.bg(fill))
+            .when(acts, |b| b.cursor_pointer().hover(move |s| s.bg(over)))
             .focus_visible(|s| ring_inside(s, c))
             .when(ringed, |b| ring_inside(b, c).aria_active_descendant())
             .children(self.branch.as_ref().map(fold))
-            .children(self.leading.map(|l| div().flex_none().child(l)))
+            .children(
+                self.leading
+                    .map(|l| div().flex_none().text_color(c.t3).child(l)),
+            )
             .child(words)
-            .children(self.aside.map(|a| {
-                let quiet = if self.picked { Tone::Dim } else { Tone::Faint };
-                div().flex_none().child(tiny(a).tone(quiet))
-            }))
-            .children(self.trailing.map(|t| div().flex_none().child(t)))
-            .children(actions)
+            .child(end)
             .when_some(self.on_click, |b, f| b.on_click(f))
     }
 }

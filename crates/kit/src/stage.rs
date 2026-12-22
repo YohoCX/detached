@@ -28,10 +28,10 @@ pub fn dress(cx: &mut App) {
     gpui_kit::init(cx);
     crate::init(cx);
     Theme {
-        colors: colors_of("Stillness", true).unwrap(),
+        colors: colors_of("Graphite", true).unwrap(),
         font: "Inter".into(),
         mono: "JetBrains Mono".into(),
-        text: 14.,
+        text: 13.,
     }
     .install(cx);
 }

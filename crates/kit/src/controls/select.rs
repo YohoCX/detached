@@ -9,10 +9,10 @@ use gpui_kit::{
 };
 
 use super::menu::{item, menu, under};
-use super::{brighter, ring, tip};
-use crate::basis::{Icon, lifted, lit, small};
+use super::tip;
+use crate::basis::{Icon, edged, focus_of, ring, small};
 use crate::theme::colors;
-use crate::tokens::{height, radius, space, width};
+use crate::tokens::{CHEVRON, HAIR, height, space, width};
 
 type Pick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
@@ -82,29 +82,30 @@ impl RenderOnce for Select {
                 )
             })
         });
+        let focus = focus_of(&id, window, cx);
+        let ring = ring(&focus, height::control() / 2., window, cx);
         under(id, make, window, cx, move |open, show, cx| {
             let c = colors(cx);
             let words = chosen.clone().unwrap_or_else(|| self.label.clone());
-            lifted(Base::new(self.id), c.face(), 1., c)
+            edged(Base::new(self.id), c.ring)
                 .role(Role::ComboBox)
                 .accessibility_label(self.label)
                 .when_some(chosen, |b, v| b.aria_value(v))
                 .aria_expanded(open)
                 .disabled(off)
+                .track_focus(&focus)
                 .h(height::control())
                 .max_w(width::menu_most())
-                .pl(space::WORDS)
-                .pr(space::SM)
+                .px(space::WORDS - HAIR)
                 .gap(space::ICON)
-                .rounded(radius::SM)
-                .when(off, |b| b.opacity(0.5))
-                .when(!off, |b| {
-                    b.cursor_pointer()
-                        .hover(|s| s.bg(lit(brighter(c.face(), 0.02), 0.012)))
-                })
-                .focus_visible(|s| ring(s, c))
-                .child(small(words))
-                .child(Icon::Down)
+                .rounded_full()
+                .bg(if open { c.sel } else { c.lift })
+                .text_color(c.t1)
+                .when(off, |b| b.opacity(0.45))
+                .when(!off, |b| b.cursor_pointer().hover(|s| s.bg(c.lift2)))
+                .children(ring)
+                .child(small(words).strong())
+                .child(Icon::Down.size(CHEVRON))
                 .when_some(self.tip, |b, t| b.tooltip(tip(t)))
                 .on_click(show)
         })

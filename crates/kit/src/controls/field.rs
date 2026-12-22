@@ -10,7 +10,7 @@ use gpui_kit::base::input::{
 use gpui_kit::{
     Action, AnyElement, App, ElementId, Entity, Focusable, Hsla, InteractiveElement, IntoElement,
     MouseButton, ParentElement, RenderOnce, Role, SharedString, Styled, Window, div,
-    prelude::FluentBuilder, relative,
+    prelude::FluentBuilder,
 };
 
 pub use gpui_kit::base::input::{
@@ -18,11 +18,11 @@ pub use gpui_kit::base::input::{
 };
 
 use super::menu::ContextMenu;
-use super::{context_menu, icon_button, item, menu, ring};
-use crate::basis::{Icon, column, small, sunk};
+use super::{context_menu, icon_button, item, menu};
+use crate::basis::{Icon, column, edged, small};
 use crate::caret::{GLIDE, around};
 use crate::theme::{Colors, Tone, colors};
-use crate::tokens::{height, radius, space, text};
+use crate::tokens::{HAIR, height, radius, space, text};
 
 #[derive(IntoElement)]
 pub struct Field<M: InputModeKind> {
@@ -167,12 +167,12 @@ pub(crate) fn edits<M: InputModeKind>(
 /// How the kit's editors look on `under`.
 pub(crate) fn look(c: Colors, under: Hsla) -> InputEditorStyle {
     InputEditorStyle {
-        foreground: c.ink,
-        muted_foreground: c.faint,
+        foreground: c.t1,
+        muted_foreground: c.t2,
         background: under,
-        border: c.line(),
+        border: c.line,
         selection: c.selection(),
-        caret: c.ink,
+        caret: c.t1,
         ..InputEditorStyle::default()
     }
 }
@@ -199,12 +199,16 @@ impl<M: InputModeKind> RenderOnce for Field<M> {
             .focus_handle()
             .is_focused(window);
         // The base dims the text of a disabled field itself.
+        let corner = match many {
+            true => radius::CARD,
+            false => height::control() / 2.,
+        };
         let shown = if self.disabled { 0.5 } else { 1. };
         let typed = self.state.clone();
         let text = around(
             &self.state,
             self.state.clone(),
-            look(c, c.well()),
+            look(c, c.input),
             self.glide,
             window,
             cx,
@@ -215,17 +219,20 @@ impl<M: InputModeKind> RenderOnce for Field<M> {
             .flex()
             .w_full()
             .min_w_0()
-            .gap(space::ICON)
+            .gap(space::SM)
             .text_size(text::small())
-            .line_height(relative(1.45))
+            .line_height(height::words())
             .map(|d| match many {
                 true => d.items_start().when(!self.bare, |d| d.py(space::SM)),
                 false => d.items_center().h(height::control()),
             })
             .when(!self.bare, |d| {
-                sunk(d, c).px(space::WORDS).rounded(radius::SM)
+                let edge = if focused { c.t3 } else { c.ring };
+                edged(d, edge)
+                    .bg(c.lift)
+                    .px(space::WORDS - HAIR)
+                    .rounded(corner)
             })
-            .when(focused && !self.bare, |d| ring(d, c))
             .when(!self.disabled, |d| {
                 d.cursor_text()
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -234,12 +241,12 @@ impl<M: InputModeKind> RenderOnce for Field<M> {
             })
             .children(
                 self.lead
-                    .map(|i| div().flex_none().text_color(c.dim.opacity(shown)).child(i)),
+                    .map(|i| div().flex_none().text_color(c.t2.opacity(shown)).child(i)),
             )
             .child(text.flex_1().min_w_0())
             .children(
                 self.trail
-                    .map(|t| div().flex_none().mr(-space::SM).child(t)),
+                    .map(|t| div().flex_none().mr(-space::MD + space::XS / 2.).child(t)),
             );
         let place = edits(&self.state, place, window, cx);
         column()

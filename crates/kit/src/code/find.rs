@@ -160,7 +160,7 @@ impl Finder {
 
     /// Draws the marks for what is in view now, if the last ones do not do.
     fn mark(&mut self, cx: &mut Context<Self>) {
-        let color = colors(cx).waits;
+        let color = colors(cx).wait;
         let Some((places, at)) = self.find.read(cx).found() else {
             if self.marked.take().is_some() {
                 self.marks.clear(cx);

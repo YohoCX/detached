@@ -36,7 +36,7 @@ const FONTS: [&[u8]; 6] = [
 ];
 
 /// Text sizes a person can pick, the usual one in the middle.
-pub const TEXTS: [f32; 3] = [12., 14., 18.];
+pub const TEXTS: [f32; 3] = [11., 13., 17.];
 
 /// A component in one of its states.
 pub struct Cell {
@@ -75,6 +75,8 @@ pub struct Gallery {
     pub screen: bool,
     /// The sections before this one are left out.
     pub first: usize,
+    /// The buttons over the screen that change its look.
+    pub bar: bool,
 }
 
 pub fn open(size: Size<Pixels>, cx: &mut App) -> Result<(AnyWindowHandle, Entity<Gallery>)> {
@@ -100,7 +102,7 @@ impl Gallery {
             eprintln!("the gallery's fonts did not load: {e}");
         }
         let gallery = Self {
-            theme: "Stillness",
+            theme: "Graphite",
             dark: matches!(
                 window.appearance(),
                 WindowAppearance::Dark | WindowAppearance::VibrantDark
@@ -108,6 +110,7 @@ impl Gallery {
             text: TEXTS[1],
             screen: true,
             first: 0,
+            bar: true,
         };
         gallery.install(cx);
         gallery
@@ -199,7 +202,7 @@ fn section(section: &'static Section, window: &mut Window, cx: &mut App) -> impl
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.screen {
-            let bar = self.bar(cx).into_any_element();
+            let bar = self.bar.then(|| self.bar(cx).into_any_element());
             return screen::mission(bar, window, cx).into_any_element();
         }
         let all: Vec<_> = sections()
@@ -211,8 +214,8 @@ impl Render for Gallery {
         column()
             .size_full()
             .p(space::SM)
-            .bg(c.ground)
-            .text_color(c.ink)
+            .bg(c.bg)
+            .text_color(c.t1)
             .font_family(font)
             .child(
                 surface(cx)

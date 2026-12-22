@@ -6,14 +6,15 @@ use gpui_kit::base::{Button as Base, TestSupportExt};
 use gpui_kit::{
     App, Axis, Context, ElementId, FocusHandle, InteractiveElement, IntoElement, MouseButton,
     ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder,
 };
 
 use super::ListRow;
 use super::list_row::Hold;
-use crate::basis::{Icon, column, row, small, walks};
-use crate::controls::{Button, ring_inside};
+use crate::basis::{Icon, column, ring_inside, row, small, tiny, walks};
+use crate::controls::Button;
 use crate::theme::colors;
-use crate::tokens::{height, radius, space};
+use crate::tokens::{CHEVRON, ICON_SMALL, height, radius, space};
 
 type Fold = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
@@ -21,6 +22,7 @@ type Fold = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 pub struct Section {
     id: ElementId,
     title: SharedString,
+    icon: Option<Icon>,
     count: Option<usize>,
     action: Option<Button>,
     rows: Vec<ListRow>,
@@ -32,6 +34,7 @@ pub fn section(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Sect
     Section {
         id: id.into(),
         title: title.into(),
+        icon: None,
         count: None,
         action: None,
         rows: Vec::new(),
@@ -41,6 +44,12 @@ pub fn section(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Sect
 }
 
 impl Section {
+    /// A thing of its own, such as a repository, and not a name over rows.
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
     /// How many there are, which can be more than are shown.
     pub fn count(mut self, count: usize) -> Self {
         self.count = Some(count);
@@ -99,9 +108,19 @@ impl RenderOnce for Section {
         };
         walk.update(cx, |w, _| w.at = at);
 
-        let words = row()
-            .child(small(self.title.clone()).strong().faint())
-            .children(self.count.map(|n| small(n.to_string()).faint()));
+        let name = match self.icon {
+            Some(icon) => row()
+                .gap(space::ROW)
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(c.t3)
+                        .child(icon.size(ICON_SMALL)),
+                )
+                .child(small(self.title.clone()).strong().dim()),
+            None => row().child(tiny(self.title.clone()).faint()),
+        };
+        let words = name.children(self.count.map(|n| tiny(n.to_string()).faint()));
         let words = match self.on_fold {
             Some(fold) => {
                 let folded = self.folded;
@@ -109,26 +128,27 @@ impl RenderOnce for Section {
                 Base::new("fold")
                     .accessibility_label(self.title.clone())
                     .aria_expanded(!folded)
-                    .h(height::control())
                     .min_w_0()
                     .px(space::SM)
                     .gap(space::XS)
-                    .rounded(radius::SM)
+                    .rounded(radius::ROW)
                     .cursor_pointer()
-                    .text_color(c.dim)
-                    .hover(|s| s.bg(c.raised))
+                    .text_color(c.t3)
+                    .hover(|s| s.text_color(c.t1))
                     .focus_visible(|s| ring_inside(s, c))
                     .child(words)
-                    .child(mark)
+                    .child(mark.size(CHEVRON))
                     .on_click(move |_, window, cx| fold(!folded, window, cx))
                     .into_any_element()
             }
             None => words.px(space::SM).into_any_element(),
         };
+        let tall = self.icon.is_some() || self.action.is_some();
         let head = row()
             .flex_none()
             .justify_between()
-            .min_h(height::control())
+            .when(tall, |d| d.h(height::control()))
+            .when(!tall, |d| d.h(height::words()).mb(space::XS))
             .child(words)
             .children(self.action);
         let rows = self.rows.into_iter().enumerate().map(|(ix, r)| {
@@ -153,7 +173,7 @@ impl RenderOnce for Section {
             .role(Role::List)
             .aria_label(self.title)
             .w_full()
-            .gap(space::XS / 2.)
+            .gap_0()
             .child(head)
             .children(rows)
     }

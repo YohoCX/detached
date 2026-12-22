@@ -1,25 +1,24 @@
-//! Where a message to an agent is written: a frame with a well for the text. What waits to be sent
-//! or where the work goes stands over the well, what the agent is under it.
+//! Where a message to an agent is written. What waits to be sent or where the work goes stands over
+//! it, who answers and how in its foot.
 
 use std::rc::Rc;
 
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::base::input::Textarea;
-use gpui_kit::base::{Button as Base, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, Entity, Focusable, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder,
+    AnyElement, App, BoxShadow, ElementId, Entity, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, RenderOnce, SharedString, Styled, Window, black, div,
+    prelude::FluentBuilder,
 };
 
-use crate::basis::{Icon, column, lifted, row, small, sunk};
+use crate::basis::{column, edged, row, shade};
 use crate::caret::{GLIDE, around};
-use crate::controls::{AreaState, edits, look, ring, send};
+use crate::controls::{AreaState, chord, edits, look, send, stop};
 use crate::theme::{Colors, colors};
 use crate::tokens::{height, radius, space, text};
 
 /// The sign before a name in the text, by the mark's id: the state of an agent, a drawing.
 type Sign = Rc<dyn Fn(&str) -> AnyElement>;
-type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type Act = Rc<dyn Fn(Sent, &mut Window, &mut App)>;
 
 /// What a press on a button of a message asks for.
@@ -27,7 +26,7 @@ type Act = Rc<dyn Fn(Sent, &mut Window, &mut App)>;
 pub enum Sent {
     /// To an agent that is free, or to the queue of one that works.
     Next,
-    /// To an agent in the middle of its work.
+    /// To an agent in the middle of its work: a press with Cmd or Ctrl.
     Now,
     Stop,
 }
@@ -90,22 +89,19 @@ impl Composer {
     }
 }
 
-/// A name in the text: flat, as it is read and not pressed.
+/// A name in the text.
 fn mark(sign: AnyElement, label: SharedString, picked: bool, c: Colors) -> AnyElement {
-    let under = if picked {
-        c.selection()
-    } else {
-        c.runs.opacity(0.16)
-    };
     row()
         .flex_none()
-        .h(height::message() - space::XS)
-        .pl(space::XS)
-        .pr(space::ICON)
+        .h(height::tag())
+        .pl(space::ICON)
+        .pr(space::SM)
         .gap(space::XS)
-        .rounded(radius::XS)
-        .bg(under)
-        .child(div().flex_none().text_color(c.runs).child(sign))
+        .rounded_full()
+        .bg(if picked { c.selection() } else { c.at })
+        .text_size(text::small())
+        .font_weight(FontWeight::MEDIUM)
+        .child(div().flex_none().child(sign))
         .child(label)
         .into_any_element()
 }
@@ -113,125 +109,84 @@ fn mark(sign: AnyElement, label: SharedString, picked: bool, c: Colors) -> AnyEl
 impl RenderOnce for Composer {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = colors(cx);
-        let state = self.state.read(cx);
-        let empty = state.text().len() == 0;
-        let focused = state.focus_handle(cx).is_focused(window);
+        let empty = self.state.read(cx).text().len() == 0;
         let sign = self.sign;
         let area = Textarea::new(&self.state).token(move |t, _, _| {
             let sign = sign(t.token().id());
             mark(sign, t.token().label().clone(), t.is_selected(), c)
         });
-        let written = around(&self.state, area, look(c, c.well()), GLIDE, window, cx)
+        let written = around(&self.state, area, look(c, c.input), GLIDE, window, cx)
             .w_full()
-            .text_size(text::message())
+            .text_size(text::body())
             .line_height(height::message());
         let written = edits(&self.state, written, window, cx);
         let typed = self.state.clone();
-        let well = sunk(div(), c)
+        let written = div()
             .w_full()
-            .px(space::MD)
-            .py(space::WORDS)
-            .rounded(radius::MD)
-            .when(focused, |d| d.border_color(c.ink.opacity(0.32)))
+            .px(space::LG)
+            .pt(space::INPUT)
+            .pb(space::LG + space::XS)
             .cursor_text()
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 typed.update(cx, |s, cx| s.focus(window, cx));
             })
             .child(written);
-        let act = |what| {
-            let f = self.on_sent.clone();
-            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                if let Some(f) = &f {
-                    f(what, window, cx);
-                }
+        let act = self.on_sent.unwrap_or_else(|| Rc::new(|_, _, _| {}));
+        let round = match (self.works, empty) {
+            (true, true) => {
+                stop("stop", "Stop").on_click(move |_, window, cx| act(Sent::Stop, window, cx))
+            }
+            (works, _) => {
+                let name = match works {
+                    true => format!("Queue, or now with {}", chord("secondary-enter", cx)),
+                    false => "Send".into(),
+                };
+                send("send", name)
+                    .disabled(empty)
+                    .on_click(move |e, window, cx| {
+                        let now = works && e.modifiers().secondary(cx);
+                        act(if now { Sent::Now } else { Sent::Next }, window, cx);
+                    })
             }
         };
         let foot = row()
-            .gap(space::XS)
+            .px(space::ROW)
+            .pb(space::ROW)
+            .gap(space::XS / 2.)
             .children(self.lead)
-            .child(div().flex_1());
-        let foot = foot.children(self.trail).child(div().w(space::XS));
-        let foot = match (self.works, empty) {
-            (true, true) => foot.child(
-                send("stop", "Stop", "secondary-.")
-                    .busy()
-                    .on_click(act(Sent::Stop)),
-            ),
-            (true, false) => foot
-                .child(
-                    send("now", "Now", "secondary-enter")
-                        .plain()
-                        .on_click(act(Sent::Now)),
-                )
-                .child(send("send", "Queue", "enter").on_click(act(Sent::Next))),
-            (false, _) => foot.child(
-                send("send", "Send", "enter")
-                    .disabled(empty)
-                    .on_click(act(Sent::Next)),
-            ),
-        };
-        // White on white has no depth, so a light frame is darker than the page.
-        let frame = if c.dark() { c.raised } else { c.ground };
-        lifted(column(), frame, 10., c)
+            .child(div().flex_1())
+            .children(self.trail)
+            .child(div().flex_none().ml(space::ICON).child(round));
+        let frame = edged(column(), if c.dark() { c.line } else { c.ring })
             .id(self.id)
             .test_support()
             .w_full()
-            .gap(space::ICON)
-            .p(space::ICON)
-            .rounded(radius::XL)
-            .children(self.over)
-            .child(well)
-            .child(foot)
+            .gap_0()
+            .rounded(radius::INPUT)
+            .bg(c.input)
+            .when(c.grounded || !c.dark(), |d| d.shadow(vec![float(c)]))
+            .child(written)
+            .child(foot);
+        column()
+            .w_full()
+            .gap(space::XS)
+            .children(
+                (!self.over.is_empty()).then(|| column().gap_0().px(space::SM).children(self.over)),
+            )
+            .child(frame)
     }
 }
 
-#[derive(IntoElement)]
-pub struct Agent {
-    id: ElementId,
-    model: SharedString,
-    how: SharedString,
-    on_click: Option<Click>,
-}
-
-/// Who answers and how, in one button: the model, then its effort and what it may do.
-pub fn agent(
-    id: impl Into<ElementId>,
-    model: impl Into<SharedString>,
-    how: impl Into<SharedString>,
-) -> Agent {
-    Agent {
-        id: id.into(),
-        model: model.into(),
-        how: how.into(),
-        on_click: None,
-    }
-}
-
-impl Agent {
-    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.on_click = Some(Box::new(f));
-        self
-    }
-}
-
-impl RenderOnce for Agent {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let c = colors(cx);
-        Base::new(self.id)
-            .accessibility_label(format!("{}, {}", self.model, self.how))
-            .min_w_0()
-            .h(height::control())
-            .px(space::SM)
-            .gap(space::ICON)
-            .rounded(radius::SM)
-            .cursor_pointer()
-            .hover(|s| s.bg(c.fill))
-            .active(|s| s.opacity(0.7))
-            .focus_visible(|s| ring(s, c))
-            .child(div().flex_none().child(small(self.model)))
-            .child(small(self.how).dim())
-            .child(div().flex_none().text_color(c.dim).child(Icon::Down))
-            .when_some(self.on_click, |b, f| b.on_click(f))
+/// Barely there on a plain page, deeper over a ground.
+fn float(c: Colors) -> BoxShadow {
+    match c.grounded {
+        true => shade(
+            black().opacity(if c.dark() { 0.65 } else { 0.2 }),
+            12.,
+            14.,
+            -14.,
+        ),
+        false => shade(black().opacity(0.08), 2., 4., -2.),
     }
 }
 
@@ -240,7 +195,7 @@ mod tests {
     use std::cell::Cell;
 
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{TestAppContext, px};
+    use gpui_kit::{Modifiers, TestAppContext, px};
 
     use super::*;
     use crate::stage::{settle, stage};
@@ -276,9 +231,14 @@ mod tests {
             cx.update(|w, cx| w.click(id, cx));
             last.take()
         };
-        assert_eq!(press("now"), Some(Sent::Now));
         assert_eq!(press("send"), Some(Sent::Next));
         works.set(false);
         assert_eq!(press("send"), Some(Sent::Next));
+        works.set(true);
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.click_with_modifiers("send", Modifiers::secondary_key(cx), cx);
+        });
+        assert_eq!(last.take(), Some(Sent::Now));
     }
 }

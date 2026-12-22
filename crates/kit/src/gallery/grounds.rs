@@ -18,13 +18,13 @@ fn small(kind: Ground, cx: &App) -> AnyElement {
     let place =
         |over, corners: Corners<Pixels>| div().relative().my(space::SM).child(mist(over, corners));
     let left = Corners {
-        top_left: radius::LG,
-        bottom_left: radius::LG,
+        top_left: radius::PANE,
+        bottom_left: radius::PANE,
         ..Corners::default()
     };
     let right = Corners {
-        top_right: radius::LG,
-        bottom_right: radius::LG,
+        top_right: radius::PANE,
+        bottom_right: radius::PANE,
         ..Corners::default()
     };
     let panel = place(Over::Panel, right).flex_none();

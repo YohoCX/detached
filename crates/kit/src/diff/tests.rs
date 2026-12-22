@@ -230,7 +230,7 @@ fn a_double_click_takes_a_word_or_the_spaces() {
     assert_eq!(word("ab", 2), None);
 }
 
-const LINE: Pixels = px(20.);
+const LINE: Pixels = px(21.);
 
 struct Host {
     state: Entity<State>,

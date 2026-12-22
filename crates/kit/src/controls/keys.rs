@@ -5,7 +5,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, div,
 };
 
-use crate::basis::{lifted, row, tiny};
+use crate::basis::{row, tiny};
 use crate::theme::colors;
 use crate::tokens::{height, radius, space};
 
@@ -18,7 +18,7 @@ pub fn keys(chord: impl Into<SharedString>) -> Keys {
 }
 
 /// `chord` in one word: `⇧⌘K` or `Ctrl+Shift+K`.
-pub(super) fn chord(chord: &str, cx: &App) -> String {
+pub(crate) fn chord(chord: &str, cx: &App) -> String {
     let mac = cx.platform_info().is_mac();
     names(chord, mac, cx).join(if mac { "" } else { "+" })
 }
@@ -65,14 +65,15 @@ impl RenderOnce for Keys {
         let c = colors(cx);
         let mac = cx.platform_info().is_mac();
         let caps = names(&self.0, mac, cx).into_iter().map(|name| {
-            lifted(div(), c.face(), 1., c)
+            div()
                 .flex()
                 .items_center()
                 .justify_center()
-                .h(height::tag())
-                .min_w(height::tag())
+                .h(height::letter())
+                .min_w(height::letter())
                 .px(space::XS)
-                .rounded(radius::XS)
+                .rounded(radius::LETTER)
+                .bg(c.at)
                 .child(tiny(name).dim())
         });
         row()

@@ -2,19 +2,21 @@ use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
-    RenderOnce, Role, StatefulInteractiveElement, Styled, Window, black, div,
+    AnyElement, App, Div, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement, Pixels, RenderOnce, Role, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder,
 };
 
 use super::bar::{grab, ours, top};
+use super::split::split;
 use crate::basis::{column, hold, row, scroll};
-use crate::theme::{colors, theme};
-use crate::tokens::{height, space, text, window as width};
+use crate::theme::{colors, theme, within};
+use crate::tokens::{HAIR, height, radius, space, text, window as width};
 
 /// The menu on the left: its top and foot stay, the middle scrolls.
 #[derive(IntoElement, Default)]
 pub struct Rail {
+    corner: Option<AnyElement>,
     top: Vec<AnyElement>,
     middle: Vec<AnyElement>,
     foot: Vec<AnyElement>,
@@ -25,6 +27,12 @@ pub fn rail() -> Rail {
 }
 
 impl Rail {
+    /// At the end of the line where the window's buttons are.
+    pub fn corner(mut self, part: impl IntoElement) -> Self {
+        self.corner = Some(part.into_any_element());
+        self
+    }
+
     pub fn top(mut self, part: impl IntoElement) -> Self {
         self.top.push(part.into_any_element());
         self
@@ -44,8 +52,16 @@ impl ParentElement for Rail {
 
 impl RenderOnce for Rail {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let middle = column().gap(space::MD).children(self.middle);
-        column()
+        let mac = cfg!(target_os = "macos") && ours(window);
+        let bar = (mac || self.corner.is_some()).then(|| {
+            grab("grab", window, cx)
+                .flex_none()
+                .justify_end()
+                .h(height::bar())
+                .children(self.corner)
+        });
+        let middle = column().pt(space::LG).gap(space::LG).children(self.middle);
+        let menu = column()
             .id("rail")
             .test_support()
             .role(Role::Navigation)
@@ -53,38 +69,48 @@ impl RenderOnce for Rail {
             .flex_none()
             .w(width::rail())
             .h_full()
-            .gap(space::MD)
+            .gap_0()
             .px(space::SM)
             .pb(space::SM)
-            .bg(colors(cx).ground)
-            .map(|d| match cfg!(target_os = "macos") && ours(window) {
-                // Under the system's window buttons.
-                true => d.child(
-                    grab("grab", window, cx)
-                        .flex_none()
-                        .h(height::bar())
-                        .mb(-space::MD),
-                ),
-                false => d.pt(space::SM),
-            })
+            .when(bar.is_none(), |d| d.pt(space::SM))
+            .children(bar)
             .children(self.top)
             .child(scroll("middle", middle))
-            .children(self.foot)
+            .children(self.foot);
+        within(colors(cx).menu(), menu)
     }
 }
 
 type Hide = Rc<dyn Fn(&mut Window, &mut App)>;
+type Resize = Box<dyn Fn(Pixels, &mut Window, &mut App)>;
+
+struct Side {
+    view: AnyElement,
+    size: Pixels,
+    resize: Resize,
+}
+
+/// What is behind the window, the page and the panel instead of plain colors.
+struct Ground {
+    all: AnyElement,
+    page: AnyElement,
+    panel: AnyElement,
+}
 
 #[derive(IntoElement)]
 pub struct Frame {
     page: AnyElement,
     rail: Option<(Rail, Hide)>,
+    panel: Option<Side>,
+    ground: Option<Ground>,
 }
 
 pub fn frame(page: impl IntoElement) -> Frame {
     Frame {
         page: page.into_any_element(),
         rail: None,
+        panel: None,
+        ground: None,
     }
 }
 
@@ -99,6 +125,48 @@ impl Frame {
         self.rail = Some((rail, Rc::new(hide)));
         self
     }
+
+    /// `view` at the right of the page, `size` wide. The one who shows it keeps the size that
+    /// `resize` gets while the line between them is dragged.
+    pub fn panel(
+        mut self,
+        view: impl IntoElement,
+        size: Pixels,
+        resize: impl Fn(Pixels, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.panel = Some(Side {
+            view: view.into_any_element(),
+            size,
+            resize: Box::new(resize),
+        });
+        self
+    }
+
+    /// `all` behind the whole window, and what dims it behind the page and behind the panel. Each
+    /// fills its place.
+    pub fn ground(
+        mut self,
+        all: impl IntoElement,
+        page: impl IntoElement,
+        panel: impl IntoElement,
+    ) -> Self {
+        self.ground = Some(Ground {
+            all: all.into_any_element(),
+            page: page.into_any_element(),
+            panel: panel.into_any_element(),
+        });
+        self
+    }
+}
+
+/// `view` over `under`, or over the plain color of a page. `place` has its corners.
+fn pane(place: Div, under: Option<AnyElement>, view: AnyElement, cx: &App) -> Div {
+    let place = place.relative().size_full();
+    let place = match under {
+        Some(under) => place.child(div().absolute().inset_0().child(under)),
+        None => place.bg(colors(cx).pane),
+    };
+    place.child(column().relative().size_full().gap_0().child(view))
 }
 
 impl RenderOnce for Frame {
@@ -110,6 +178,29 @@ impl RenderOnce for Frame {
             above => (None, above),
         };
         let lights = cfg!(target_os = "macos") && ours(window) && beside.is_none();
+        let (behind, under_page, under_panel) = match self.ground {
+            Some(g) => (Some(g.all), Some(g.page), Some(g.panel)),
+            None => (None, None, None),
+        };
+        let corner = radius::PANE - HAIR;
+        let panes = match self.panel {
+            Some(side) => {
+                let page = pane(div().rounded_l(corner), under_page, self.page, cx);
+                let view = within(c.panel(), side.view).into_any_element();
+                let panel = pane(div().rounded_r(corner), under_panel, view, cx);
+                split("frame", side.size, page, panel, side.resize)
+                    .least(width::page_least(), width::panel_least())
+                    .into_any_element()
+            }
+            None => pane(div().rounded(corner), under_page, self.page, cx).into_any_element(),
+        };
+        // Its edge is on the ground, not on the panes.
+        let panes = div()
+            .size_full()
+            .border(HAIR)
+            .border_color(c.line)
+            .rounded(radius::PANE)
+            .child(panes);
         let page = column()
             .gap_0()
             .flex_1()
@@ -120,7 +211,7 @@ impl RenderOnce for Frame {
                 d.pt_0()
                     .child(grab("grab", window, cx).flex_none().h(height::bar()))
             })
-            .child(self.page);
+            .child(div().flex_1().min_h_0().child(panes));
         let above = above.map(|(rail, hide)| {
             let away = hide.clone();
             let focus = hold("menu", None, window, cx);
@@ -136,11 +227,11 @@ impl RenderOnce for Frame {
                         away(window, cx);
                     }
                 })
-                .child(rail)
+                .child(div().h_full().bg(c.popover).child(rail))
                 .child(
                     div()
                         .flex_1()
-                        .bg(black().opacity(0.4))
+                        .bg(c.veil())
                         .on_mouse_down(MouseButton::Left, move |_, window, cx| hide(window, cx)),
                 )
         });
@@ -148,10 +239,12 @@ impl RenderOnce for Frame {
             .relative()
             .gap_0()
             .size_full()
-            .bg(c.ground)
-            .text_color(c.ink)
-            .text_size(text::body())
+            .bg(c.bg)
+            .text_color(c.t1)
+            .text_size(text::small())
+            .line_height(height::words())
             .font_family(theme(cx).font.clone())
+            .children(behind.map(|g| div().absolute().inset_0().child(g)))
             .children(top(window, cx))
             .child(
                 row()

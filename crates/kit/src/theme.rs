@@ -2,127 +2,224 @@
 //! user's.
 
 mod palettes;
+mod within;
 
 use gpui_kit::base::input::CursorBlink;
 use gpui_kit::base::{ScrollbarStyles, ScrollbarTheme, Theme as Base};
-use gpui_kit::{App, Global, Hsla, SharedString, rgb};
+use gpui_kit::{App, Global, Hsla, SharedString, black, rgb};
 
 use crate::tokens;
 use palettes::PALETTES;
+pub use within::within;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Colors {
-    /// Behind everything, and the menu on the left.
-    pub ground: Hsla,
-    pub sheet: Hsla,
-    /// Cards, menus and fields on a sheet, and a row under the pointer.
-    pub raised: Hsla,
-    /// Ordinary buttons, and what is under the pointer on a raised surface.
-    pub fill: Hsla,
-    pub picked: Hsla,
-    pub ink: Hsla,
-    /// Second lines and what is not picked.
-    pub dim: Hsla,
-    /// Names of groups, times, a field's hint: read last. Not for a button or a picked row.
-    pub faint: Hsla,
-    /// The main answer of a place.
-    pub main: Hsla,
-    pub on_main: Hsla,
-    /// Sending a message and what is switched on.
-    pub accent: Hsla,
-    pub on_accent: Hsla,
-    pub waits: Hsla,
-    pub runs: Hsla,
+    /// The window, and the menu that stands straight on it.
+    pub bg: Hsla,
+    /// The chat, the panel, a page.
+    pub pane: Hsla,
+    /// What asks for an answer.
+    pub card: Hsla,
+    pub code: Hsla,
+    /// My message.
+    pub bub: Hsla,
+    /// The box a message is written in.
+    pub input: Hsla,
+    /// What floats over everything: a menu, a sheet, a tip.
+    pub popover: Hsla,
+    pub t1: Hsla,
+    /// Second words, and what is not picked.
+    pub t2: Hsla,
+    /// Small words: names of groups, times, counts. Not on a button or a picked row.
+    pub t3: Hsla,
+    /// Separators.
+    pub line: Hsla,
+    /// The edge of a button or a field.
+    pub ring: Hsla,
+    /// An ordinary button.
+    pub lift: Hsla,
+    /// The same under the pointer.
+    pub lift2: Hsla,
+    /// A row under the pointer.
+    pub hov: Hsla,
+    /// A picked row or tab, a pressed button.
+    pub sel: Hsla,
+    /// A tag.
+    pub at: Hsla,
+    /// The main button of a place.
+    pub pri: Hsla,
+    pub pri2: Hsla,
+    pub onpri: Hsla,
     pub good: Hsla,
     pub bad: Hsla,
-    pub added: Hsla,
-    pub removed: Hsla,
-    pub keyword: Hsla,
+    /// The mark of what waits for the person; its words are `wait_word`.
+    pub wait: Hsla,
+    /// The mark of what runs, and the ring around what has the keyboard.
+    pub run: Hsla,
+    pub wait_word: Hsla,
+    pub run_word: Hsla,
+    /// Code: keywords, types, functions, strings, numbers.
+    pub kw: Hsla,
+    pub ty: Hsla,
+    pub func: Hsla,
     pub string: Hsla,
     pub number: Hsla,
+    /// A switch: its track when on, the knob on it, its track when off.
+    pub tog: Hsla,
+    pub knob: Hsla,
+    pub off: Hsla,
+    /// Whether a ground shows through what stands on it.
+    pub grounded: bool,
 }
 
+/// `at` when `dark`, else the other one: a color and how strong it is, in percent.
+fn pick(dark: bool, at: (u32, f32), light: (u32, f32)) -> Hsla {
+    let (color, strength) = if dark { at } else { light };
+    Hsla::from(rgb(color)).opacity(strength / 100.)
+}
+
+const WHITE: u32 = 0xffffff;
+const BLACK: u32 = 0x000000;
+/// The black of a light ground, a little blue.
+const NIGHT: u32 = 0x0b1b2b;
+
 impl Colors {
-    fn new(numbers: [u32; 21]) -> Self {
+    fn new(dark: bool, numbers: [u32; 24]) -> Self {
         let [
-            ground,
-            sheet,
-            raised,
-            fill,
-            picked,
-            ink,
-            dim,
-            faint,
-            main,
-            on_main,
-            accent,
-            on_accent,
-            waits,
-            runs,
+            bg,
+            pane,
+            card,
+            code,
+            bub,
+            input,
+            popover,
+            t1,
+            t2,
+            t3,
+            pri,
+            pri2,
+            onpri,
             good,
             bad,
-            added,
-            removed,
-            keyword,
+            wait,
+            run,
+            wait_word,
+            run_word,
+            kw,
+            ty,
+            func,
             string,
             number,
         ] = numbers.map(|n| rgb(n).into());
+        let by = |d, l| pick(dark, (WHITE, d), (BLACK, l));
         Self {
-            ground,
-            sheet,
-            raised,
-            fill,
-            picked,
-            ink,
-            dim,
-            faint,
-            main,
-            on_main,
-            accent,
-            on_accent,
-            waits,
-            runs,
+            bg,
+            pane,
+            card,
+            code,
+            bub,
+            input,
+            popover,
+            t1,
+            t2,
+            t3,
+            line: by(7., 7.),
+            ring: by(8., 9.),
+            lift: pick(dark, (WHITE, 5.), (WHITE, 100.)),
+            lift2: pick(dark, (WHITE, 9.), (0xf6f6f7, 100.)),
+            hov: by(4., 4.),
+            sel: by(7., 6.),
+            at: by(8., 5.),
+            pri,
+            pri2,
+            onpri,
             good,
             bad,
-            added,
-            removed,
-            keyword,
+            wait,
+            run,
+            wait_word,
+            run_word,
+            kw,
+            ty,
+            func,
             string,
             number,
+            tog: pri,
+            knob: onpri,
+            off: by(14., 15.),
+            grounded: false,
         }
     }
 
-    /// A button at rest: lighter than what it stands on.
-    pub fn face(&self) -> Hsla {
-        if self.dark() { self.fill } else { self.raised }
+    /// The same theme where a ground is behind the window.
+    pub fn over_ground(self) -> Self {
+        let by = |dark, light| pick(self.dark(), dark, light);
+        Self {
+            t1: by((0xf2f3f5, 100.), (0x17171a, 100.)),
+            t2: by((0xc2c6ce, 100.), (0x474a52, 100.)),
+            t3: by((0xa3a8b3, 100.), (0x565a64, 100.)),
+            line: by((WHITE, 8.), (NIGHT, 8.)),
+            ring: by((WHITE, 11.), (NIGHT, 12.)),
+            lift: by((WHITE, 8.), (WHITE, 85.)),
+            lift2: by((WHITE, 13.), (WHITE, 100.)),
+            hov: by((WHITE, 6.), (NIGHT, 5.)),
+            sel: by((WHITE, 11.), (WHITE, 72.)),
+            at: by((WHITE, 12.), (BLACK, 5.)),
+            bub: by((WHITE, 9.), (NIGHT, 6.)),
+            code: by((0x0b0c0f, 72.), (WHITE, 65.)),
+            card: by((0x1c1f24, 90.), (WHITE, 92.)),
+            input: by((0x212429, 100.), (WHITE, 100.)),
+            popover: by((0x1d2025, 100.), (WHITE, 100.)),
+            grounded: true,
+            ..self
+        }
     }
 
-    /// What is typed into, and code.
-    pub fn well(&self) -> Hsla {
-        if self.dark() {
-            self.ground
-        } else {
-            self.raised
+    /// For the menu, whose words stand straight on the ground.
+    pub fn menu(self) -> Self {
+        if !self.grounded {
+            return self;
+        }
+        let by = |dark, light| pick(self.dark(), (dark, 100.), (light, 100.));
+        Self {
+            t2: by(0xdde1e7, 0x363a42),
+            t3: by(0xbfc5ce, 0x444954),
+            ..self
+        }
+    }
+
+    /// For the panel, whose light mist would hide a white fill.
+    pub fn panel(self) -> Self {
+        match self.grounded && !self.dark() {
+            true => Self {
+                sel: pick(false, (NIGHT, 7.), (NIGHT, 7.)),
+                ..self
+            },
+            false => self,
         }
     }
 
     pub fn dark(&self) -> bool {
-        self.sheet.l < 0.5
-    }
-
-    /// Edges and separators.
-    pub fn line(&self) -> Hsla {
-        self.ink.opacity(0.18)
-    }
-
-    /// The lines of a table in a text, which are thicker than an edge.
-    pub fn grid(&self) -> Hsla {
-        self.ink.opacity(0.1)
+        self.t1.l > 0.5
     }
 
     /// Behind selected text.
     pub fn selection(&self) -> Hsla {
-        self.runs.opacity(0.3)
+        self.run.opacity(0.3)
+    }
+
+    /// Behind a line that was added or removed, over `code`.
+    pub fn added(&self) -> Hsla {
+        self.good.opacity(0.1)
+    }
+
+    pub fn removed(&self) -> Hsla {
+        self.bad.opacity(0.1)
+    }
+
+    /// Behind a sheet.
+    pub fn veil(&self) -> Hsla {
+        black().opacity(if self.dark() { 0.5 } else { 0.25 })
     }
 }
 
@@ -131,7 +228,7 @@ pub struct Theme {
     pub colors: Colors,
     pub font: SharedString,
     pub mono: SharedString,
-    /// The body's text size, from which every size follows.
+    /// The size of ordinary words, from which every size follows.
     pub text: f32,
 }
 
@@ -143,7 +240,10 @@ pub fn names() -> impl Iterator<Item = &'static str> {
 
 pub fn colors_of(name: &str, dark: bool) -> Option<Colors> {
     let palette = PALETTES.iter().find(|p| p.name == name)?;
-    Some(Colors::new(if dark { palette.dark } else { palette.light }))
+    Some(match dark {
+        true => Colors::new(true, palette.dark),
+        false => Colors::new(false, palette.light),
+    })
 }
 
 impl Theme {
@@ -158,16 +258,16 @@ impl Theme {
         let base = Base::global_mut(cx);
         base.cursor_blink = CursorBlink::steady();
         let styles = ScrollbarStyles::default()
-            .thumb(|t| t.bg(c.ink.opacity(0.2)))
-            .thumb_hover(|t| t.bg(c.ink.opacity(0.35)))
-            .thumb_active(|t| t.bg(c.ink.opacity(0.35)));
+            .thumb(|t| t.bg(c.t1.opacity(0.2)))
+            .thumb_hover(|t| t.bg(c.t1.opacity(0.35)))
+            .thumb_active(|t| t.bg(c.t1.opacity(0.35)));
         base.scrollbar = ScrollbarTheme::new().with_styles(styles);
         base.tokens.typography.sans = self.font.clone();
         base.tokens.typography.mono = self.mono.clone();
         let to = &mut base.tokens.colors;
-        (to.background, to.foreground, to.surface) = (c.sheet, c.ink, c.raised);
-        (to.primary, to.primary_foreground, to.ring) = (c.accent, c.on_accent, c.runs);
-        (to.muted_foreground, to.border) = (c.dim, c.line());
+        (to.background, to.foreground, to.surface) = (c.pane, c.t1, c.card);
+        (to.primary, to.primary_foreground, to.ring) = (c.pri, c.onpri, c.run);
+        (to.muted_foreground, to.border) = (c.t2, c.line);
         to.selection = c.selection();
         self.share(cx);
         cx.refresh_windows();
@@ -178,8 +278,9 @@ pub fn theme(cx: &App) -> &Theme {
     cx.global::<Theme>()
 }
 
+/// Those of the place that is drawn, see [`within`].
 pub fn colors(cx: &App) -> Colors {
-    theme(cx).colors
+    within::current().unwrap_or(theme(cx).colors)
 }
 
 /// What a color says. A signal never stands alone: a word is beside it.
@@ -195,14 +296,25 @@ pub enum Tone {
 }
 
 impl Tone {
+    /// Of a mark.
     pub fn color(self, cx: &App) -> Hsla {
         let c = colors(cx);
         match self {
-            Tone::Ink => c.ink,
-            Tone::Dim => c.dim,
-            Tone::Faint => c.faint,
-            Tone::Waits => c.waits,
-            Tone::Runs => c.runs,
+            Tone::Waits => c.wait,
+            Tone::Runs => c.run,
+            _ => self.word(cx),
+        }
+    }
+
+    /// Of words, which take more contrast than a mark.
+    pub fn word(self, cx: &App) -> Hsla {
+        let c = colors(cx);
+        match self {
+            Tone::Ink => c.t1,
+            Tone::Dim => c.t2,
+            Tone::Faint => c.t3,
+            Tone::Waits => c.wait_word,
+            Tone::Runs => c.run_word,
             Tone::Good => c.good,
             Tone::Bad => c.bad,
         }
@@ -210,45 +322,4 @@ impl Tone {
 }
 
 #[cfg(test)]
-mod tests {
-    use gpui_kit::Rgba;
-
-    use super::*;
-
-    fn contrast(a: Hsla, b: Hsla) -> f32 {
-        let light = |c: Hsla| {
-            let c = Rgba::from(c);
-            let part = |v: f32| match v {
-                v if v <= 0.03928 => v / 12.92,
-                v => ((v + 0.055) / 1.055).powf(2.4),
-            };
-            0.2126 * part(c.r) + 0.7152 * part(c.g) + 0.0722 * part(c.b) + 0.05
-        };
-        let (a, b) = (light(a), light(b));
-        a.max(b) / a.min(b)
-    }
-
-    #[test]
-    fn text_is_readable_on_every_surface_it_stands_on() {
-        for (name, dark) in names().flat_map(|n| [(n, true), (n, false)]) {
-            let c = colors_of(name, dark).unwrap();
-            let surfaces = [c.ground, c.sheet, c.raised, c.fill, c.picked];
-            let code = [c.well(), c.added, c.removed];
-            let on = |inks: &[Hsla], under: &[Hsla]| {
-                for (ink, under) in inks.iter().flat_map(|i| under.iter().map(move |u| (i, u))) {
-                    let is = contrast(*ink, *under);
-                    assert!(
-                        is >= 4.5,
-                        "{name}, dark {dark}: {ink:?} on {under:?} is {is}"
-                    );
-                }
-            };
-            on(&[c.ink, c.dim], &surfaces);
-            on(&[c.waits, c.runs, c.good, c.bad], &surfaces[..3]);
-            on(&[c.faint], &surfaces[..3]);
-            on(&[c.on_main], &[c.main]);
-            on(&[c.on_accent], &[c.accent]);
-            on(&[c.ink, c.dim, c.keyword, c.string, c.number], &code);
-        }
-    }
-}
+mod tests;

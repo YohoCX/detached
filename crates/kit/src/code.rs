@@ -1,5 +1,6 @@
 //! Code with highlighting and line numbers, to read or to edit.
 
+mod card;
 mod find;
 mod indent;
 
@@ -17,6 +18,8 @@ use gpui_kit::{
 };
 
 pub use gpui_kit::base::input::EditorState;
+
+pub use card::{Card, Lines, card, lines};
 
 use crate::controls::{edits, look};
 use crate::theme::{colors, theme};
@@ -92,10 +95,10 @@ impl RenderOnce for Code {
         });
         let style = InputEditorStyle {
             highlight_styles: Arc::new(highlight::Colors::of(c)),
-            editor_active_line: self.editable.then_some(c.raised),
-            editor_gutter_background: Some(c.well()),
+            editor_active_line: self.editable.then_some(c.card),
+            editor_gutter_background: Some(c.code),
             fold_icon_renderer: self.fold_mark,
-            ..look(c, c.well())
+            ..look(c, c.code)
         };
         let editor = Editor::new(&self.state);
         let typed = self.state.clone();
@@ -114,8 +117,8 @@ impl RenderOnce for Code {
             .id(("code", id))
             .test_support()
             .size_full()
-            .bg(c.well())
-            .text_color(c.ink)
+            .bg(c.code)
+            .text_color(c.t1)
             .font_family(theme(cx).mono.clone())
             .text_size(tokens::text::code())
             .line_height(height::line())

@@ -3,12 +3,12 @@
 use gpui_kit::base::{Button as Base, TestSupportExt};
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
     prelude::FluentBuilder,
 };
 
-use crate::basis::{Icon, body, code, column, glint, raised, row, small, sunk};
-use crate::controls::{Button, ring, tick};
+use crate::basis::{Icon, code, column, fills, heading, raised, ring_inside, row, small};
+use crate::controls::{Button, tick};
 use crate::theme::colors;
 use crate::tokens::{radius, space};
 
@@ -61,21 +61,11 @@ impl ParentElement for Ask {
 
 impl RenderOnce for Ask {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let c = colors(cx);
         let words = column()
-            .gap(space::XS)
-            .child(body(self.title.clone()).strong().wraps())
+            .gap(space::XS / 2.)
+            .child(heading(self.title.clone()).wraps())
             .children(self.why.map(|why| small(why).dim().wraps()));
-        let exactly = self.exactly.map(|exactly| {
-            sunk(div(), c)
-                .px(space::WORDS)
-                .py(space::ICON)
-                .rounded(radius::SM)
-                .child(code(exactly).wraps())
-        });
-        // It waits for the person, and its edge says so.
         raised(cx)
-            .border_color(c.waits.opacity(0.45))
             .id(self.id)
             .test_support()
             .role(Role::Group)
@@ -83,9 +73,14 @@ impl RenderOnce for Ask {
             .w_full()
             .gap(space::MD)
             .child(words)
-            .children(exactly)
+            .children(self.exactly.map(|exactly| code(exactly).dim().wraps()))
             .when(!self.choices.is_empty(), |d| {
-                d.child(column().gap(space::XS).children(self.choices))
+                d.child(
+                    column()
+                        .gap(space::XS / 2.)
+                        .mx(-space::SM)
+                        .children(self.choices),
+                )
             })
             .when(!self.answers.is_empty(), |d| {
                 d.child(row().flex_wrap().children(self.answers))
@@ -143,10 +138,11 @@ impl Choice {
 impl RenderOnce for Choice {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = colors(cx);
+        let (fill, over) = fills(self.picked, c);
         let mark = tick(self.picked.then_some(Icon::Check), c)
             .mt(space::XS / 2.)
             .map(|d| match self.many {
-                true => d.rounded(radius::XS),
+                true => d.rounded(radius::LETTER),
                 false => d.rounded_full(),
             });
         let words = column()
@@ -168,12 +164,12 @@ impl RenderOnce for Choice {
             .gap(space::SM)
             .px(space::SM)
             .py(space::XS)
-            .rounded(radius::SM)
+            .rounded(radius::ROW)
             .text_left()
             .cursor_pointer()
-            .when(self.picked, |b| b.bg(c.fill).shadow(vec![glint(0.06)]))
-            .hover(|s| s.bg(c.fill))
-            .focus_visible(|s| ring(s, c))
+            .when_some(fill, |b, fill| b.bg(fill))
+            .hover(|s| s.bg(over))
+            .focus_visible(|s| ring_inside(s, c))
             .child(mark)
             .child(words)
             .when_some(self.on_click, |b, f| b.on_click(f))

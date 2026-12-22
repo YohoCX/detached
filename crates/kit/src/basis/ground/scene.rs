@@ -185,7 +185,7 @@ impl Scene {
         }
         let corners = self.look.corners;
         let sky = Sky::of(&self.look.kind, self.look.dark);
-        let base = sky.map_or(colors(cx).ground, Sky::base);
+        let base = sky.map_or(colors(cx).bg, Sky::base);
         window.paint_quad(fill(place, base).corner_radii(corners));
         let time = self.moved.as_secs_f32();
         if let Some(shown) = &self.shown {

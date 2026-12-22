@@ -2,14 +2,14 @@
 
 use gpui_kit::base::{Switch, SwitchThumb, SwitchTrack};
 use gpui_kit::{
-    App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, prelude::FluentBuilder,
+    App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window, black, prelude::FluentBuilder, white,
 };
 
-use super::{ring, tip};
-use crate::basis::{glossy, lifted, sunk};
+use super::tip;
+use crate::basis::{focus_of, ring, shade};
 use crate::theme::colors;
-use crate::tokens::{KNOB, RING, SWITCH, radius};
+use crate::tokens::{KNOB, RING, SWITCH};
 
 type Change = Box<dyn Fn(bool, &mut Window, &mut App)>;
 
@@ -59,40 +59,41 @@ impl Toggle {
 }
 
 impl RenderOnce for Toggle {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = colors(cx);
-        let knob = match self.on || !c.dark() {
-            true => gpui_kit::white(),
-            false => c.dim,
+        let (track, knob) = match self.on {
+            true => (c.tog, c.knob),
+            false => (c.off, white()),
         };
         let (width, height) = SWITCH;
+        let focus = focus_of(&self.id, window, cx);
+        let ring = ring(&focus, height / 2., window, cx);
+        let knob = SwitchThumb::new(self.on)
+            .size(KNOB)
+            .rounded_full()
+            .bg(knob)
+            .shadow(vec![shade(black().opacity(0.3), 1., 1., 0.)]);
         Switch::new(self.id)
             .accessibility_label(self.label)
             .checked(self.on)
             .disabled(self.disabled)
+            .track_focus(&focus)
+            .relative()
             .flex_none()
-            .rounded(radius::MD)
-            .when(self.disabled, |s| s.opacity(0.5))
+            .when(self.disabled, |s| s.opacity(0.4))
             .when(!self.disabled, |s| s.cursor_pointer())
-            .focus_visible(|s| ring(s, c))
+            .children(ring)
             .child(
                 SwitchTrack::new("track")
-                    .map(|t| match self.on {
-                        true => glossy(t, c.accent, c),
-                        false => sunk(t, c).bg(c.ground),
-                    })
                     .flex()
                     .items_center()
                     .w(width)
                     .h(height)
                     .px(RING)
                     .rounded_full()
+                    .bg(track)
                     .when(self.on, |t| t.justify_end())
-                    .child(
-                        lifted(SwitchThumb::new(self.on), knob, 1., c)
-                            .size(KNOB)
-                            .rounded_full(),
-                    ),
+                    .child(knob),
             )
             .when_some(self.tip, |s, t| s.tooltip(tip(t)))
             .when_some(self.on_change, |s, f| {

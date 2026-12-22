@@ -49,6 +49,41 @@ pub(super) const SECTIONS: &[Section] = &[
                 draw: |_, _| button("b.quiet", "Later").quiet().into_any_element(),
             },
             Cell {
+                state: "Harmful",
+                draw: |_, _| {
+                    button("b.bad", "Delete")
+                        .bad()
+                        .icon(Icon::Trash)
+                        .into_any_element()
+                },
+            },
+            Cell {
+                state: "Opens a menu",
+                draw: |_, _| button("b.opens", "main").opens().into_any_element(),
+            },
+            Cell {
+                state: "Split",
+                draw: |_, _| {
+                    split_button(
+                        button("b.split", "Merge").main().icon(Icon::Merge),
+                        "How to merge",
+                        |_| menu().item(item("squash", "Squash and merge")),
+                    )
+                    .into_any_element()
+                },
+            },
+            Cell {
+                state: "Split, ordinary",
+                draw: |_, _| {
+                    split_button(
+                        button("b.split2", "Fetch").icon(Icon::Refresh),
+                        "More",
+                        |_| menu().item(item("prune", "Fetch and prune")),
+                    )
+                    .into_any_element()
+                },
+            },
+            Cell {
                 state: "With an icon",
                 draw: |_, _| {
                     button("b.icon", "New mission")
@@ -109,6 +144,26 @@ pub(super) const SECTIONS: &[Section] = &[
             Cell {
                 state: "Rest",
                 draw: |_, _| icon_button("i.rest", Icon::Search, "Search").into_any_element(),
+            },
+            Cell {
+                state: "With an edge",
+                draw: |_, _| {
+                    icon_button("i.plain", Icon::Edit, "New mission")
+                        .plain()
+                        .into_any_element()
+                },
+            },
+            Cell {
+                state: "Sends",
+                draw: |_, _| send("i.send", "Send").into_any_element(),
+            },
+            Cell {
+                state: "Sends, off",
+                draw: |_, _| send("i.sendoff", "Send").disabled(true).into_any_element(),
+            },
+            Cell {
+                state: "Stops",
+                draw: |_, _| stop("i.stop", "Stop").into_any_element(),
             },
             Cell {
                 state: "Picked",

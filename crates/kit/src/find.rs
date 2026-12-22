@@ -14,7 +14,7 @@ use regex::{Regex, RegexBuilder};
 use crate::basis::{Icon, column, panel, row, tiny};
 use crate::controls::{FieldEvent, FieldState, field, icon_button};
 use crate::theme::theme;
-use crate::tokens::{space, width};
+use crate::tokens::{radius, space, width};
 
 actions!(kit_find, [Next, Previous]);
 
@@ -300,6 +300,7 @@ fn bar<S: Searched>(
                 .occlude()
                 .w(width::find())
                 .p(space::XS)
+                .rounded(radius::CARD)
                 .child(column().gap(space::XS).child(line).children(under)),
         )
 }

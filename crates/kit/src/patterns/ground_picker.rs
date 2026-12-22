@@ -11,8 +11,8 @@ use gpui_kit::{
     Role, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, white,
 };
 
-use crate::basis::{Ground, Icon, KEYS, body, column, divider, panel, row, still, tiny};
-use crate::controls::{button, ring, toggle};
+use crate::basis::{Ground, Icon, KEYS, body, column, divider, panel, ring, row, still, tiny};
+use crate::controls::{button, toggle};
 use crate::theme::{Colors, colors};
 use crate::tokens::{HAIR, RING, grounds, height, radius, space};
 
@@ -137,9 +137,9 @@ fn picture(ground: &Ground, own: bool, c: Colors) -> Div {
     let edge = div()
         .absolute()
         .inset_0()
-        .rounded(radius::MD)
+        .rounded(radius::TILE)
         .border(HAIR)
-        .border_color(c.line());
+        .border_color(c.ring);
     let stars = STARS.map(|(x, y, clear)| {
         div()
             .absolute()
@@ -156,9 +156,9 @@ fn picture(ground: &Ground, own: bool, c: Colors) -> Div {
         .justify_center()
         .w_full()
         .h(grounds::TILE)
-        .text_color(c.faint)
+        .text_color(c.t3)
         .when(!empty, |d| {
-            d.child(still(ground.clone(), c.dark()).corners(radius::MD))
+            d.child(still(ground.clone(), c.dark()).corners(radius::TILE))
         })
         .when(*ground == Ground::Snow, |d| d.children(stars))
         .when(empty, |d| d.child(Icon::Plus))
@@ -186,9 +186,9 @@ impl RenderOnce for GroundTiles {
                     div()
                         .absolute()
                         .inset(-2. * RING)
-                        .rounded(radius::MD + 2. * RING)
+                        .rounded(radius::TILE + 2. * RING)
                         .border(RING)
-                        .border_color(c.main),
+                        .border_color(c.pri),
                 )
             });
             let (now, change, choose) =
@@ -217,17 +217,18 @@ impl RenderOnce for GroundTiles {
                 .set_position(n + 1, TILES)
                 .tab_stop(n == at)
                 .track_focus(&focus[n])
+                .relative()
                 .flex()
                 .flex_col()
                 .items_center()
                 .flex_1()
                 .min_w_0()
                 .gap(space::ICON)
-                .rounded(radius::MD)
+                .rounded(radius::TILE)
                 .cursor_pointer()
-                .text_color(if picked { c.ink } else { c.dim })
-                .hover(|s| s.text_color(c.ink))
-                .focus_visible(|s| ring(s, c))
+                .text_color(if picked { c.t1 } else { c.t2 })
+                .hover(|s| s.text_color(c.t1))
+                .children(ring(&focus[n], radius::TILE, window, cx))
                 .child(drawn)
                 .child(tiny(name))
                 .on_click(move |_, window, cx| press(window, cx))
@@ -304,8 +305,8 @@ impl RenderOnce for GroundPicker {
             .occlude()
             .w(grounds::width())
             .p(space::MD)
-            .rounded(radius::XL)
-            .text_color(c.ink)
+            .rounded(radius::POPOVER)
+            .text_color(c.t1)
             .child(
                 div()
                     .px(space::XS)

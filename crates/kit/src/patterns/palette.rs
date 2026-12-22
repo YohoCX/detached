@@ -7,11 +7,12 @@ use gpui_kit::base::input::InputEvent;
 use gpui_kit::base::{Dialog, TestSupportExt};
 use gpui_kit::{
     App, Div, ElementId, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, ScrollHandle, Styled, Subscription, Window, black, div, prelude::FluentBuilder,
+    RenderOnce, ScrollHandle, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 
 use crate::basis::{divider, hold, panel};
 use crate::controls::{FieldState, Menu, finds, reveal, search};
+use crate::theme::{colors, theme, within};
 use crate::tokens::{height, sheet, space};
 
 type Close = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -77,7 +78,7 @@ impl Palette {
             })
             .on_click(move |_, window, cx| press(&rows, n, &close, window, cx))
         });
-        let typed = (div().flex_none().px(space::MD).py(space::XS))
+        let typed = (div().flex_none().px(space::LG).py(space::SM))
             .child(search("find", &self.field, "Find", cx).bare());
         let (walked, shown, close) = (rows.clone(), all.clone(), self.close);
         let face = panel(cx)
@@ -120,12 +121,12 @@ impl RenderOnce for Palette {
             .test_support()
             .max_w_full()
             .px(space::XL)
-            .child(self.face(window, cx));
+            .child(within(theme(cx).colors.panel(), self.face(window, cx)));
         Dialog::new(cx)
             .focus_handle(focus)
             .items_start()
             .pt(window.viewport_size().height / 8.)
-            .backdrop(div().size_full().bg(black().opacity(0.4)))
+            .backdrop(div().size_full().bg(colors(cx).veil()))
             .on_ok(|_, _, _| false)
             .request_close(move |_, window, cx| close(window, cx))
             .popup(place)
