@@ -95,6 +95,13 @@ pub fn run(cx: &mut App, scope: &ScopeId, id: &str) -> Entity<Run> {
     run
 }
 
+/// The run of session `id`, if one was ever started or watched.
+pub fn peek<'a>(cx: &'a App, scope: &ScopeId, id: &str) -> Option<&'a Run> {
+    let runs = cx.try_global::<Runs>()?;
+    let run = runs.0.get(&(scope.clone(), id.to_owned()))?;
+    Some(run.read(cx))
+}
+
 pub(crate) type Snapshot = BTreeMap<String, Run>;
 
 pub(crate) fn capture(scope: &ScopeId, cx: &App) -> Snapshot {
@@ -261,7 +268,8 @@ pub(crate) fn start(
         Action::Check => "Run check",
         Action::Merge => "Accept session",
         Action::Rebase => "Rebase & accept",
-        Action::Publish { .. } => "Push & open MR set",
+        Action::Publish { .. } => "Open merge requests",
+        Action::Push => "Push",
     };
     let checkout = rows[0].checkout.clone();
     let done = Activity::global(cx).update(cx, |a, cx| {
@@ -301,7 +309,7 @@ pub(crate) fn start(
                     if matches!(action, Action::Check) {
                         invalidate::checked(cx, &scope, &row.checkout);
                     }
-                    if matches!(action, Action::Merge | Action::Rebase) {
+                    if matches!(action, Action::Merge | Action::Rebase | Action::Push) {
                         invalidate::status_in(cx, &scope, &row.repo).detach();
                         if let Some(target) =
                             row.target_checkout().filter(|p| *p != row.repo.as_str())

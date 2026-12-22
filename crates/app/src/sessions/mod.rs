@@ -1,10 +1,16 @@
 mod api;
 mod archive;
 pub(crate) mod attention;
+mod changed;
+mod changes;
+mod checks;
 pub(crate) mod finish;
+mod mission;
 mod overview;
 pub(crate) mod provision;
 mod sheet;
+mod team;
+mod tell;
 
 pub(crate) use api::*;
 
@@ -41,6 +47,10 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     kernel::workset::register_shell_blocker(cx, crate::terminal::live_in);
     finish::watch(cx);
     register_dock(cx);
+    mission::register(cx);
+    changes::register(cx);
+    checks::register(cx);
+    team::register(cx);
     crate::tour::register_guide(
         cx,
         crate::tour::Guide {
@@ -90,41 +100,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
                 chord: Some(crate::tour::Chord::Keys("Mod+1..9")),
                 prepare: Some(crate::tour::prepare_overview),
             }],
-        },
-    );
-    crate::tour::register_guide(
-        cx,
-        crate::tour::Guide {
-            id: "council-ci",
-            since: "0.9.3",
-            welcome: false,
-            order: 20,
-            title: "Council and CI screens",
-            steps: vec![
-                crate::tour::Step {
-                    target: "room.council",
-                    title: "Council Findings screen",
-                    body: "Council Findings now has its own screen, scoped to your live session. Inspect findings here or press R to run Council.",
-                    chord: Some(crate::tour::Chord::Action("room.council")),
-                    prepare: Some(|w, cx| {
-                        crate::tour::prepare_screen("room.council", "room.council", w, cx)
-                    }),
-                },
-                crate::tour::Step {
-                    target: "room.ci",
-                    title: "CI grouped by repo",
-                    body: "CI has its own screen, grouped by repository. By default you see main branches and your current branch or MR only.",
-                    chord: Some(crate::tour::Chord::Action("room.ci")),
-                    prepare: Some(|w, cx| crate::tour::prepare_screen("room.ci", "room.ci", w, cx)),
-                },
-                crate::tour::Step {
-                    target: "room.ci.showAll",
-                    title: "Show all pipelines",
-                    body: "Use Show all pipelines (or press A) when you want runs for every branch instead of only main and your current branch or MR.",
-                    chord: None,
-                    prepare: Some(|w, cx| crate::tour::prepare_screen("room.ci", "room.ci", w, cx)),
-                },
-            ],
         },
     );
     crate::tour::register_guide(
@@ -205,10 +180,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             provision::dismiss_new(cx);
             open_usage(w, cx);
         }),
-        ("panel.changes", "Changes", overview::toggle_changes),
         ("room.preview", "Preview", overview::toggle_preview),
-        ("room.council", "Council Findings", overview::toggle_council),
-        ("room.ci", "Checks", overview::toggle_ci),
         (
             "room.processes",
             "Processes & Files",

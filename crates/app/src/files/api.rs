@@ -11,7 +11,7 @@ pub use detached_core::types::Side;
 pub use gpui_kit::component::diff::DiffSide;
 
 pub use super::changes::open_compare_for;
-pub(crate) use super::changes::{Compared, compared};
+pub(crate) use super::changes::{Compared, compared, patch, select_change};
 pub(crate) use super::content::format as image_format;
 pub use super::diff::DiffView;
 pub use super::markdown::web::ImageFetch;

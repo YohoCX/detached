@@ -6,13 +6,13 @@ use super::{ComparisonBase, Member, MemberState, Stage, Workset, provision};
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::runner::{Kind, Opts, out, run};
-use crate::git::{self, diff, remotes, status, worktree};
+use crate::git::{self, diff, status, worktree};
 use crate::processes::gate;
 use crate::state::{AppState, Cancel};
 use crate::types::{CreateMr, MergeRequest, RepoStatus};
-use crate::{api, forge};
 
 pub mod draft;
+mod publish;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Row {
@@ -309,7 +309,15 @@ pub enum Action {
     Check,
     Merge,
     Rebase,
-    Publish { title: String },
+    Publish {
+        title: String,
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        draft: bool,
+    },
+    /// The local target branch, which holds the work, goes to its server.
+    Push,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -318,6 +326,7 @@ pub enum Outcome {
     Merged,
     Rebased { sha: String },
     Published(std::result::Result<Box<MergeRequest>, String>),
+    Pushed,
     Failed(String),
 }
 
@@ -390,13 +399,22 @@ fn apply_row(
                 drop(sessions);
                 accept(core, member, expected, action, merge, &job)
             }
-            Action::Publish { title } if row.can_publish() => {
+            Action::Publish { title, text, draft } if row.can_publish() => {
                 drop(sessions);
-                let target = current
-                    .target
-                    .as_deref()
-                    .ok_or_else(|| Error::Other("No MR target.".into()))?;
-                publish(core, &member.path, &current.commit, target, title, &job)
+                let mr = CreateMr {
+                    title: title.clone(),
+                    description: text.clone(),
+                    target_branch: (current.target)
+                        .ok_or_else(|| Error::Other("No MR target.".into()))?,
+                    draft: *draft,
+                };
+                publish::publish(core, &member.path, &current.commit, &mr, &job)
+            }
+            Action::Push if row.merge == Ok(Merge::AlreadyMerged) => {
+                drop(sessions);
+                let target = (current.target.as_deref())
+                    .ok_or_else(|| Error::Other("No target branch.".into()))?;
+                publish::push(core, Path::new(&member.repo), target, &job)
             }
             _ => Err(Error::Other(row.gate.err().unwrap_or_else(|| {
                 "The gate or checkout readiness changed. Review this repository again.".into()
@@ -594,102 +612,6 @@ fn prepare_rebase(
     result
 }
 
-fn publish(
-    core: &AppState,
-    path: &str,
-    commit: &Commit,
-    target: &str,
-    title: &str,
-    job: &super::Job<'_>,
-) -> Result<Outcome> {
-    let env = core.env();
-    let checkout = Path::new(path);
-    let (remote, branch, track) = forge::push_source(core, checkout, &commit.branch, target)?;
-    let remote = git::arg(&remote)?;
-    let urls = out(
-        &env,
-        checkout,
-        &["remote", "get-url", "--push", "--all", remote],
-        Kind::Read,
-    )?;
-    if urls.lines().count() != 1 {
-        return Err(Error::Other(
-            "The source remote must have one push URL.".into(),
-        ));
-    }
-    let hook = if remotes::lfs_in_play(&env, checkout, &commit.sha)? {
-        if !crate::council::marks::checkout(core, checkout)?.trusted {
-            return Err(Error::Other(
-                "Trust this checkout before running its Git LFS push hook.".into(),
-            ));
-        }
-        "--verify"
-    } else {
-        "--no-verify"
-    };
-    let tracking = format!("refs/remotes/{remote}/{branch}");
-    let dest = format!("{}:refs/heads/{branch}", commit.sha);
-    worktree::cancelled(job.cancel)?;
-    remotes::network(
-        core,
-        checkout,
-        &[
-            "push",
-            hook,
-            "--no-follow-tags",
-            "--recurse-submodules=no",
-            "--",
-            remote,
-            &dest,
-        ],
-        Some(remote),
-        job.cancel,
-        job.progress,
-    )?;
-    let mr = || {
-        worktree::cancelled(job.cancel)?;
-        if track {
-            worktree::hookless(
-                &env,
-                checkout,
-                &["branch", "--set-upstream-to", &tracking, &commit.branch],
-            )?;
-        }
-        if worktree::sha(&env, checkout, "HEAD")? != commit.sha
-            || forge::push_source(core, checkout, &commit.branch, target)?
-                != (remote.into(), branch, false)
-        {
-            return Err(Error::Other(
-                "The checked-out commit or its push branch changed.".into(),
-            ));
-        }
-        if let Some(mr) = api::current_mr(core, path)? {
-            return if mr.target_branch == target {
-                Ok(mr)
-            } else {
-                Err(Error::Other(format!(
-                    "An MR for this branch already targets {}.",
-                    mr.target_branch
-                )))
-            };
-        }
-        worktree::cancelled(job.cancel)?;
-        api::create_mr(
-            core,
-            path,
-            &CreateMr {
-                title: title.into(),
-                description: String::new(),
-                target_branch: target.into(),
-                draft: false,
-            },
-        )
-    };
-    Ok(Outcome::Published(
-        mr().map(Box::new).map_err(|e| e.to_string()),
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -783,6 +705,19 @@ mod tests {
         assert_eq!(sb.git(&repo, &["rev-parse", "HEAD"]), second);
         assert_eq!(sb.git(&sb.path("origin.git"), &["rev-parse", "main"]), base);
         assert_eq!(review(&sb.state, &set)[0].merge, Ok(Merge::AlreadyMerged));
+    }
+
+    #[test]
+    fn work_in_the_local_target_goes_to_its_server() {
+        let (sb, ws, set, _, tree) = fixture();
+        let sha = sb.commit(&tree, "first", "one", "first");
+        let selected = review(&sb.state, &set)[0].selection().unwrap();
+        let push = |row: &Selection| perform(&sb, &ws, &set.id, row, Action::Push);
+        assert!(matches!(push(&selected), Outcome::Failed(_)));
+        perform(&sb, &ws, &set.id, &selected, Action::Merge);
+        let selected = review(&sb.state, &set)[0].selection().unwrap();
+        assert_eq!(push(&selected), Outcome::Pushed);
+        assert_eq!(sb.git(&sb.path("origin.git"), &["rev-parse", "main"]), sha);
     }
 
     #[test]

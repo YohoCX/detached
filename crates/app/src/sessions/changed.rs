@@ -1,0 +1,144 @@
+//! The files a checkout changed: since its work began, or since its last commit.
+
+use std::collections::HashSet;
+
+use detached_core::sessions::ComparisonBase;
+use detached_core::types::{FileChange, Side, WorkingLineCounts};
+use gpui_kit::{App, Context};
+use kernel::doc::DiffDoc;
+use kernel::repo::{Repo, compare_line_counts};
+use kernel::resource::Interest;
+use kernel::workspace::Workspace;
+
+use crate::files::{Compared, compared};
+
+/// Where the work of a checkout began.
+#[derive(Clone, PartialEq)]
+struct Base {
+    /// None is the default branch, which the comparison names.
+    reference: Option<String>,
+    sha: String,
+}
+
+#[derive(Default)]
+pub(super) struct Changed {
+    base: Option<Base>,
+    since: Option<Interest<Compared>>,
+    lines: Option<(Option<String>, Interest<WorkingLineCounts>)>,
+}
+
+#[derive(Clone)]
+pub(super) struct ChangedFile {
+    pub doc: DiffDoc,
+    pub change: FileChange,
+    /// None while it is counted, or for a file without lines.
+    pub lines: Option<(usize, usize)>,
+}
+
+/// The branch someone chose, that of the mission, else the default one.
+fn base(repo: &str, cx: &App) -> Option<Base> {
+    let chosen = Repo::get(cx, repo).and_then(|r| r.compare.clone());
+    if let Some(branch) = chosen.filter(|b| !b.is_empty()) {
+        return Some(Base {
+            reference: Some(branch.clone()),
+            sha: branch,
+        });
+    }
+    let w = Workspace::get(cx);
+    let Some(set) = w.sessions().iter().find(|set| set.id == w.session_id()) else {
+        return Some(Base {
+            reference: None,
+            sha: String::new(),
+        });
+    };
+    match set.members.iter().find(|m| m.path == repo)?.base_ref() {
+        ComparisonBase::Selected {
+            reference,
+            sha: Ok(sha),
+        } => Some(Base {
+            reference: Some(reference),
+            sha,
+        }),
+        _ => None,
+    }
+}
+
+impl Changed {
+    /// Loads what `repo` changed since its base, or since its last commit when `since` is false.
+    /// `then` runs in the view when something of it landed.
+    pub fn follow<V: 'static>(
+        &mut self,
+        repo: &str,
+        since: bool,
+        then: fn(&mut V, &mut Context<V>),
+        cx: &mut Context<V>,
+    ) {
+        let base = since.then(|| base(repo, cx)).flatten();
+        if self.base != base || (self.since.is_none() && base.is_some()) {
+            self.since = base
+                .as_ref()
+                .map(|b| Interest::observe_view(compared(cx, repo, &b.sha), true, then, cx));
+            self.base = base;
+            self.lines = None;
+        }
+        let from = self.merge_base(cx);
+        if (self.since.is_some() && from.is_none())
+            || self.lines.as_ref().is_some_and(|(of, _)| *of == from)
+        {
+            return;
+        }
+        let counts = compare_line_counts(cx, repo, from.clone());
+        self.lines = Some((from, Interest::observe_view(counts, true, then, cx)));
+    }
+
+    fn merge_base(&self, cx: &App) -> Option<String> {
+        let (base, _) = self.since.as_ref()?.loaded(cx)?.value.as_ref()?;
+        Some(base.merge_base.clone())
+    }
+
+    /// The branch the work is compared with, by its short name.
+    pub fn against<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
+        let reference = match &self.base.as_ref()?.reference {
+            Some(reference) => reference,
+            None => &self.since.as_ref()?.loaded(cx)?.value.as_ref()?.0.base,
+        };
+        Some(reference.strip_prefix("origin/").unwrap_or(reference))
+    }
+
+    pub fn error<'a>(&self, cx: &'a App) -> Option<&'a str> {
+        self.since.as_ref()?.loaded(cx)?.error.as_deref()
+    }
+
+    /// None until it is known what changed.
+    pub fn files(&self, repo: &str, cx: &App) -> Option<Vec<ChangedFile>> {
+        let working = Repo::get(cx, repo)?.status().map(|s| &s.changes[..]);
+        let (left, changes): (_, Vec<&FileChange>) = match &self.since {
+            Some(since) => {
+                let (base, files) = since.loaded(cx)?.value.as_ref()?;
+                let rev = base.merge_base.clone();
+                let new = working.unwrap_or_default().iter();
+                let new = new.filter(|c| c.conflicted || c.index == '?');
+                (Side::Rev { rev }, new.chain(files).collect())
+            }
+            None => (Side::Head, working?.iter().collect()),
+        };
+        let lines = (self.lines.as_ref()).and_then(|(_, counts)| counts.loaded(cx)?.value.as_ref());
+        let mut seen = HashSet::new();
+        let files = changes.into_iter().filter(|c| seen.insert(&c.path));
+        Some(
+            files
+                .map(|c| ChangedFile {
+                    doc: DiffDoc {
+                        repo: repo.into(),
+                        path: c.path.clone(),
+                        orig_path: c.orig_path.clone(),
+                        left: left.clone(),
+                        right: Side::Worktree,
+                    },
+                    change: c.clone(),
+                    lines: lines.and_then(|l| l.get(&c.path).copied().flatten()),
+                })
+                .collect(),
+        )
+    }
+}
