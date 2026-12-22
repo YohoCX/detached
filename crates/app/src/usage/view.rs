@@ -42,7 +42,7 @@ pub struct Machine {
 
 /// A row that leads somewhere was picked.
 pub enum Picked {
-    Chat(Scope, SessionRow),
+    Chat(Scope, Box<SessionRow>),
     Mission(Scope, String),
 }
 
@@ -171,7 +171,7 @@ impl UsageView {
         match self.group {
             Group::Chat => {
                 if let Some(row) = table::chats(report, self.order).get(n) {
-                    cx.emit(Picked::Chat(scope.clone(), (*row).clone()));
+                    cx.emit(Picked::Chat(scope.clone(), Box::new((*row).clone())));
                 }
             }
             Group::Mission => {

@@ -1,11 +1,14 @@
 //! The History page: missions of the past, their chats and what goes for good.
 
+use std::sync::Arc;
+
 use crate::common::*;
 use crate::sessions::{checkout, label, workspace};
-use detached_core::sessions;
+use detached_core::{chat_index, sessions};
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{TestAppContext, VisualTestContext};
+use gpui_kit::{ElementId, TestAppContext, VisualTestContext, px, size};
 use kernel::doc::{Doc, Location};
+use kernel::remote::{LinkState, Remote};
 use kernel::ui_state;
 use serde_json::json;
 
@@ -676,4 +679,76 @@ fn a_past_chat_goes_on_as_a_new_mission(cx: &mut TestAppContext) {
     let chat = std::fs::read_dir(chats).unwrap().next().unwrap().unwrap();
     let text = std::fs::read_to_string(chat.path().join(kernel::calls::EARLIER)).unwrap();
     assert!(text.contains("How do we ship it?"), "{text}");
+}
+
+#[gpui_kit::test]
+fn a_name_keeps_its_room_in_a_narrow_page(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        let tree = checkout(sb, "api");
+        let name = "Extremely Long Mission Name For A Narrow Page Of History";
+        let trees = [tree.display().to_string()];
+        let made = sessions::adopt(&sb.state, &workspace(sb), name, &trees).unwrap();
+        sessions::archive(&sb.state, &workspace(sb), &made.id).unwrap();
+    });
+    app.simulate_resize(size(px(1400.), px(640.)));
+    history(app);
+    wait_until(app, |cx| row(cx, "Extremely").is_some());
+    for width in [860., 640.] {
+        app.simulate_resize(size(px(width), px(640.)));
+        settle(app);
+        let mut bounds = |id: ElementId| app.find(id).unwrap().bounds();
+        let page = bounds("history.page".into());
+        let name = bounds(("history.mission", 0usize).into());
+        let more = bounds(("history.more", 0usize).into());
+        assert!(name.size.width >= px(100.), "{name:?}");
+        assert!(more.right() <= page.right() + px(1.), "{more:?} {page:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn missions_of_a_host_are_listed_and_read(cx: &mut TestAppContext) {
+    let host = cx.new_app();
+    let sb = Sandbox::new();
+    let tree = checkout(&sb, "peer").display().to_string();
+    sb.state
+        .add_folder(None, sb.path("repos").display().to_string())
+        .unwrap();
+    let home = workspace(&sb);
+    let set = sessions::adopt(&sb.state, &home, "Host mission", &[tree]).unwrap();
+    let codex = ("CODEX_HOME".into(), sb.path("codex").display().to_string());
+    sb.state.env.write().unwrap().vars.push(codex);
+    let folder = sessions::chat_root(&sb.state, &home, &set.id)
+        .unwrap()
+        .join("first");
+    std::fs::create_dir_all(&folder).unwrap();
+    let past = rollout(&sb, 1, &folder, "Said on the host");
+    chat_index::created_in(&sb.state, &past, "codex", folder.to_str()).unwrap();
+    sessions::archive(&sb.state, &home, &set.id).unwrap();
+    let Sandbox { dir: _host, state } = sb;
+    let core = Arc::new(state);
+    host.update(|cx| kernel::init(core.clone(), cx));
+
+    let app = &mut open_app_with(cx, |sb| drop(repo(sb, "api")));
+    app.simulate_resize(size(px(1400.), px(900.)));
+    let remote = host.read(|server| {
+        app.update(|_, cx| Remote::loopback("host".into(), home.clone(), server, cx))
+    });
+    wait_until(app, |app| {
+        app.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    });
+    let scope = app.update(|_, cx| remote.read(cx).scope().id().clone());
+    app.workspace(|w, cx| w.switch_scope(&scope, cx));
+    history(app);
+    act(app, "Host mission", "history.read");
+    assert!(app.find("history.reader").is_some());
+    wait_until(app, |cx| {
+        label(cx, ("archive.message", 0usize)).as_deref() == Some("Said on the host")
+    });
+    app.click("history.back");
+    assert!(app.find("history.machine").is_some());
+
+    act(app, "Host mission", "history.bringBack");
+    wait_until(app, |_| {
+        sessions::get(&core, &home, &set.id).is_ok_and(|s| s.archived.is_none())
+    });
 }

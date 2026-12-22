@@ -107,7 +107,7 @@ fn quota_line_opens_usage_screen_filters_periods_and_exports_csv(cx: &mut TestAp
     // Default 30d period shows both recent turns and provider rows.
     assert_eq!(
         label(&mut app, "usage.total.tokens").as_deref(),
-        Some("Tokens: 3,600")
+        Some("Tokens: 3.6k")
     );
     assert!(
         label(&mut app, ("usage.row", 0usize))

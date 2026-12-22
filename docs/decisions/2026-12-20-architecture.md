@@ -35,7 +35,7 @@ forge-fake              dev-only lib
 A module names only modules before it, lowest first:
 
 ```
-util actions tour keymap dock notices nav window appearance owner        frame
+util actions pages tour keymap panel dock notices nav window appearance owner        frame
 settings repos files                                                     base
 plugins processes search jira status_bar usage terminal events docs history
 remote council chat waiting forge

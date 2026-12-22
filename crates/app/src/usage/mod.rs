@@ -6,7 +6,7 @@ mod settings;
 mod table;
 mod view;
 
-pub use format::{cost, cost_source, tokens};
+pub use format::{cost, cost_source};
 pub use view::{Machine, Picked, UsageView};
 
 use gpui_kit::App;

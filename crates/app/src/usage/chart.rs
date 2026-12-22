@@ -12,9 +12,10 @@ use kit::controls::tip;
 use kit::patterns::empty;
 use kit::theme::Tone;
 use kit::tokens::{DOT, HAIR, radius, space};
+use ui::fmt::tokens;
 use ui::theme::usage as size;
 
-use super::format::{cost, cost_source, share, share_tip, time, tokens, tokens_split};
+use super::format::{cost, cost_source, share, share_tip, time, tokens_split};
 
 /// How strong the ink is, by agent.
 const INKS: [f32; 5] = [0.8, 0.45, 0.25, 0.6, 0.15];
