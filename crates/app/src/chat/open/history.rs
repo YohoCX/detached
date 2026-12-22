@@ -301,7 +301,7 @@ impl SessionChat {
         }
         if !provider_config(cx).shows(p) {
             return kernel::activity::say(
-                format!("{} is disabled in Settings › Agents", p.name),
+                format!("{} is off in Settings › Installed agents", p.name),
                 true,
                 cx,
             );

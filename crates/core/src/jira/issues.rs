@@ -6,8 +6,8 @@ use super::client::{
     Client, for_issue, jira_error, json_id, parse_category, parse_issue, parse_user,
 };
 use super::{
-    Assignee, DEFAULT_JQL, JiraIssue, JiraProject, JiraSearchPage, JiraTransition, JiraUser,
-    api_base, auth_header, list_accounts, markup,
+    Assignee, DEFAULT_JQL, JiraAccount, JiraIssue, JiraProject, JiraSearchPage, JiraTransition,
+    JiraUser, api_base, auth_header, list_accounts, markup,
 };
 use crate::error::{Error, Result};
 use crate::forge;
@@ -27,12 +27,17 @@ pub fn verify_account(state: &AppState, id: &str) -> Result<VerifyResult> {
             error: "no token stored".into(),
         });
     };
+    Ok(check(account, &token))
+}
+
+/// Who `token` signs in as.
+pub(super) fn check(account: JiraAccount, token: &str) -> VerifyResult {
     let client = Client {
         base: api_base(account.flavor, &account.base_url),
-        auth: auth_header(account.flavor, &account.email, &token),
+        auth: auth_header(account.flavor, &account.email, token),
         account,
     };
-    Ok(match client.call("GET", "/myself", None) {
+    match client.call("GET", "/myself", None) {
         Ok((status, v)) if (200..300).contains(&status) => match parse_user(&v) {
             Some(u) => VerifyResult::Ok { user: u.name },
             None => VerifyResult::Failed {
@@ -48,7 +53,7 @@ pub fn verify_account(state: &AppState, id: &str) -> Result<VerifyResult> {
             status: None,
             error: e.to_string(),
         },
-    })
+    }
 }
 
 pub fn myself(state: &AppState, account_id: Option<&str>) -> Result<JiraUser> {

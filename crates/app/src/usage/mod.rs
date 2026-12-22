@@ -47,9 +47,9 @@ pub fn register(cx: &mut App) {
                     }),
                 },
                 crate::tour::Step {
-                    target: "usage.price.add",
+                    target: "settings.usage",
                     title: "Per-model pricing",
-                    body: "Built-in model prices estimate costs automatically. Override any seen model's USD per million token rates in Settings › Usage.",
+                    body: "Costs are counted by built-in prices. Change the price of a model in Settings › Limits and prices.",
                     chord: None,
                     prepare: Some(|w, cx| crate::tour::prepare_settings("usage", w, cx)),
                 },

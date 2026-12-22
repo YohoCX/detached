@@ -327,7 +327,7 @@ pub fn can_start(cx: &mut App) -> bool {
         return true;
     }
     let message = if Settings::ready(cx) {
-        "Enable a provider in Settings › Agents to start a chat"
+        "Enable a provider in Settings › Installed agents to start a chat"
     } else {
         "Agent settings are loading"
     };

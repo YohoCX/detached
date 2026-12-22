@@ -10,7 +10,7 @@ use detached_app::terminal::Terminals;
 use detached_core::adapters::testutil::{self, Fixture};
 use detached_core::adapters::{self, CLAUDE, CODEX, Config};
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{ScrollDelta, TestAppContext, VisualTestContext, point, px};
+use gpui_kit::{TestAppContext, VisualTestContext};
 use kernel::agents::Agents;
 
 fn label(cx: &mut VisualTestContext, id: &str) -> Option<String> {
@@ -20,11 +20,6 @@ fn label(cx: &mut VisualTestContext, id: &str) -> Option<String> {
 
 fn wait_for(cx: &mut VisualTestContext, id: &str, text: &str) {
     wait_until(cx, |cx| label(cx, id).as_deref() == Some(text));
-}
-
-fn scroll(cx: &mut VisualTestContext, dy: f32) {
-    let delta = ScrollDelta::Pixels(point(px(0.), px(dy)));
-    cx.update(|w, cx| w.scroll("settings.body", delta, cx));
 }
 
 #[gpui_kit::test]
@@ -48,24 +43,22 @@ fn the_agents_page_installs_updates_and_rolls_back_codexs_adapter(cx: &mut TestA
     let adapter = CODEX.adapter().unwrap();
     f.publish(1, &[f.entry(adapter, "0.1.0")]);
     cx.update(|_, cx| settings::open(cx, "agents"));
-    wait_for(cx, "agents.codex.cli", "codex was not found.");
-    wait_for(cx, "agents.claude.cli", "claude was not found.");
-    let name = |id: &str, cx: &mut VisualTestContext| label(cx, &format!("agents.{id}.name"));
+    wait_for(cx, "agents.codex.state", "Nothing at /nowhere/codex");
+    wait_for(cx, "agents.claude.state", "Nothing at /nowhere/claude");
+    let name = |id: &str, cx: &mut VisualTestContext| label(cx, &format!("agents.{id}.row"));
     assert_eq!(name("claude", cx).as_deref(), Some("Claude Agent"));
     assert_eq!(name("codex", cx).as_deref(), Some("Codex"));
     assert_eq!(name("antigravity", cx).as_deref(), Some("Antigravity"));
-    assert!(cx.find("agents.claude.installer").is_some());
+    assert!(
+        cx.find("agents.claude.installer").is_none(),
+        "a path of one's own is wrong, not missing"
+    );
     assert!(cx.find("agents.claude.login").is_none());
     assert!(cx.find("agents.codex.login").is_none());
-    wait_for(cx, "agents.codex.adapter", "codex-acp is not installed.");
-
-    scroll(cx, -600.);
+    cx.click("agents.codex.more");
+    wait_for(cx, "agents.codex.adapter", "Not installed");
     cx.click("agents.check");
-    wait_for(cx, "agents.catalog", "Adapters catalog 1.");
-    assert_eq!(
-        label(cx, "agents.codex.adapter").as_deref(),
-        Some("codex-acp is not installed.")
-    );
+    wait_until(cx, |cx| cx.find("agents.codex.install").is_some());
     assert_eq!(
         label(cx, "agents.codex.install").as_deref(),
         Some("Install")
@@ -76,29 +69,24 @@ fn the_agents_page_installs_updates_and_rolls_back_codexs_adapter(cx: &mut TestA
         cx.find("agents.claude.install").is_none(),
         "Claude has no adapter"
     );
-    scroll(cx, 600.);
     cx.click("agents.codex.install");
-    wait_for(cx, "agents.codex.adapter", "codex-acp 0.1.0");
+    wait_for(cx, "agents.codex.adapter", "Version 0.1.0");
 
     let mut fresh = f.entry(adapter, "0.2.0");
     fresh.published = adapters::today();
     f.publish(2, &[f.entry(adapter, "0.1.0"), fresh]);
-    scroll(cx, -600.);
     cx.click("agents.check");
-    wait_for(cx, "agents.catalog", "Adapters catalog 2.");
-    wait_for(cx, "agents.codex.offer", "codex-acp 0.2.0 is available.");
+    wait_for(cx, "agents.codex.install", "Update");
     assert_eq!(
         label(cx, "agents.codex.adapter").as_deref(),
-        Some("codex-acp 0.1.0"),
+        Some("Version 0.1.0"),
         "inside its cool-down"
     );
-    scroll(cx, 600.);
     cx.click("agents.codex.install");
-    let both = "codex-acp 0.2.0 · 0.1.0 kept for rollback";
-    wait_for(cx, "agents.codex.adapter", both);
+    wait_for(cx, "agents.codex.adapter", "Version 0.2.0");
+    wait_for(cx, "agents.codex.rollback", "Back to 0.1.0");
     cx.click("agents.codex.rollback");
-    let back = "codex-acp 0.1.0 · 0.2.0 kept for rollback";
-    wait_for(cx, "agents.codex.adapter", back);
+    wait_for(cx, "agents.codex.adapter", "Version 0.1.0");
     let data = cx.sb.state.data_dir.clone();
     assert!(adapters::exe(&data, adapter, &"0.1.0".parse().unwrap()).is_file());
 }
@@ -156,44 +144,35 @@ fn the_keychain_login_is_named_only_in_tests() {
 }
 
 #[gpui_kit::test]
-fn the_agents_page_offers_login_after_the_cli_logs_out(cx: &mut TestAppContext) {
+fn a_login_runs_on_the_page_and_goes_once_it_worked(cx: &mut TestAppContext) {
     let cli = detached_core::testutil::claude::fake();
     let mut config_dir = None;
     let cx = &mut open_app_with(cx, |sb| config_dir = Some(claude(sb, &cli)));
+    let out = config_dir.unwrap().join("fake-logged-out");
+    let state = |cx: &mut VisualTestContext, end: &str| {
+        wait_until(cx, |cx| {
+            label(cx, "agents.claude.state").is_some_and(|l| l.ends_with(end))
+        });
+    };
     cx.update(|_, cx| settings::open(cx, "agents"));
-    wait_for(cx, "agents.claude.login-status", "Logged in");
+    state(cx, "Logged in");
     assert!(cx.find("agents.claude.login").is_none());
 
-    fs::write(config_dir.unwrap().join("fake-logged-out"), "").unwrap();
+    fs::write(&out, "").unwrap();
+    cx.click("agents.claude.more");
     cx.click("agents.claude.rescan");
-    wait_for(cx, "agents.claude.login-status", "Not logged in");
-    assert_eq!(label(cx, "agents.claude.login").as_deref(), Some("Log in"));
-}
-
-#[gpui_kit::test]
-fn the_login_runs_the_found_cli_in_a_terminal_tab(cx: &mut TestAppContext) {
-    let bin = tempfile::tempdir().unwrap();
-    let cli = testutil::fake_cli(bin.path(), "2.1.400");
-    let config = Config {
-        cli: [(CLAUDE.id.into(), cli.display().to_string())].into(),
-        codex: false,
-        ..Config::default()
-    };
-    let cx = &mut open_app_with(cx, |sb| {
-        sb.state.set_block(adapters::BLOCK, config).unwrap();
-    });
-    cx.update(|_, cx| settings::open(cx, "agents"));
-    let text = format!("claude 2.1.400 at {}", cli.display());
-    wait_for(cx, "agents.claude.cli", &text);
-    let off = label(cx, "agents.codex.login-status");
-    assert_eq!(off.as_deref(), Some("Off"), "Codex stays listed, off");
-    assert!(cx.find("agents.codex.login").is_none());
-    assert!(cx.find("agents.claude.installer").is_none());
+    state(cx, "Not logged in");
     cx.click("agents.claude.login");
-    wait_until(cx, |cx| {
-        let shells = cx.update(|_, cx| Terminals::global(cx).read(cx).docked.len());
-        cx.find("settings").is_none() && shells == 1
-    });
+    wait_until(cx, |cx| cx.find("console").is_some());
+    let shells = cx.update(|_, cx| Terminals::global(cx).read(cx).docked.len());
+    assert_eq!(shells, 0, "no tab of its own");
+    assert!(cx.find("agents.claude.login").is_none());
+
+    fs::remove_file(&out).unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(5));
+    state(cx, "Logged in");
+    assert!(cx.find("console").is_none());
 }
 
 #[gpui_kit::test]
@@ -217,13 +196,12 @@ fn the_provider_switches_update_the_chat_picker_in_the_open_settings_dialog(
     });
     cx.update(|_, cx| settings::open(cx, "agents"));
     cx.click("agents.codex.enabled");
-    wait_for(cx, "agents.codex.cli", "codex was not found.");
+    wait_for(cx, "agents.codex.state", "Nothing at /nowhere/codex");
     cx.click("agents.antigravity.enabled");
-    wait_for(cx, "agents.antigravity.cli", "agy was not found.");
+    wait_for(cx, "agents.antigravity.state", "Nothing at /nowhere/agy");
     assert!(cx.find("agents.antigravity.adapter").is_none());
     cx.click("agents.claude.enabled");
-    wait_for(cx, "agents.claude.login-status", "Off");
-    assert!(cx.find("agents.claude.cli").is_none());
+    wait_for(cx, "agents.claude.state", "Off");
     cx.click("settings.nav.chat");
     assert!(cx.find("chat.defaults.codex.model").is_some());
     assert!(cx.find("chat.defaults.antigravity.model").is_some());
@@ -260,11 +238,12 @@ fn the_agents_page_scans_and_edits_the_selected_host(cx: &mut TestAppContext) {
     let scope = app.update(|_, cx| remote.read(cx).scope().id().clone());
     app.workspace(|w, cx| w.switch_scope(&scope, cx));
     app.update(|_, cx| settings::open(cx, "agents"));
-    wait_for(app, "agents.claude.found", binary.to_str().unwrap());
+    app.click("agents.claude.more");
+    let path = format!("Your own path: {}", binary.display());
+    wait_for(app, "agents.claude.found", &path);
 
     app.click("agents.claude.enabled");
-    wait_for(app, "agents.claude.login-status", "Off");
-    assert!(app.find("agents.claude.cli").is_none());
+    wait_for(app, "agents.claude.state", "Off");
     assert!(!host.read(|cx| {
         kernel::core(cx)
             .get_settings()

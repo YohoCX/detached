@@ -11,6 +11,7 @@ use kernel::calls::{Machine, Pipe, ScopeId};
 use kernel::remote::devices::Access;
 use kernel::remote::{LinkState, NetEndpoint, Remote};
 use kernel::settings::Settings;
+use kernel::waiting::Waiting;
 use kernel::workspace::Workspace;
 use kernel::{blocking, core};
 use ui::Signal;
@@ -20,7 +21,7 @@ pub use detached_core::remote::fingerprint_for;
 use super::{
     GlobalHosts, HOSTS_BLOCK, HostRecord, HostSaves, RemoteHooks, SavedHost, SavedHosts, Transport,
     build_view, check_network, endpoint, host_key, host_workspaces, net_endpoint, other, pair,
-    pipe, ports, register_inner, setup, transport_path, update_relays,
+    pipe, ports, register_inner, transport_path, update_relays,
 };
 
 pub const RELAY_BLOCK: &str = "remote_relays";
@@ -29,6 +30,19 @@ pub const RELAY_BLOCK: &str = "remote_relays";
 pub struct PathInfo {
     pub kind: PathKind,
     pub latency_ms: Option<u32>,
+}
+
+impl PathInfo {
+    pub fn line(&self) -> String {
+        let way = match self.kind {
+            PathKind::Relayed => "Through a relay",
+            _ => "Direct",
+        };
+        match self.latency_ms {
+            Some(ms) => format!("{way}, {ms} ms"),
+            None => way.into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -421,6 +435,29 @@ pub fn host_for(scope: &ScopeId, cx: &App) -> Option<HostView> {
     Some(build_view(host_id, name, remote, record, cx))
 }
 
+/// What is on a machine and what waits there, in a few words.
+pub(crate) fn work_on(scope: &ScopeId, cx: &App) -> String {
+    let ws = Workspace::get(cx);
+    let (repos, _) = crate::util::repo_counts(ws.repos_in(scope));
+    let missions = ws.sessions_in(scope).len();
+    let waits = (Waiting::get(cx).entries())
+        .filter(|e| e.scope.as_ref() == Some(scope))
+        .count();
+    let parts: Vec<_> = [
+        (missions, "mission", "missions"),
+        (waits, "waits for you", "wait for you"),
+        (repos, "repository", "repositories"),
+    ]
+    .into_iter()
+    .filter(|(n, ..)| *n > 0)
+    .map(|(n, one, many)| ui::fmt::count(n, one, many))
+    .collect();
+    match parts.is_empty() {
+        true => "Nothing on it yet".into(),
+        false => parts.join(", "),
+    }
+}
+
 pub fn active_host(cx: &App) -> Option<HostView> {
     let scope = Workspace::get(cx).scope().id();
     if scope.is_local() {
@@ -499,10 +536,6 @@ pub fn open_connect(window: &mut Window, cx: &mut App) {
 
 pub fn open_invite(window: &mut Window, cx: &mut App) {
     pair::open_invite(window, cx);
-}
-
-pub fn open_setup(window: &mut Window, cx: &mut App) {
-    setup::open(window, cx);
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

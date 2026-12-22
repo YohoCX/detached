@@ -89,9 +89,8 @@ fn ui_marks_repo_read_only_hides_write_actions_excludes_from_sessions_and_passes
     cx.update(|_, cx| settings::open_repo(cx, "repository", docs.clone()));
     wait_until(cx, |cx| cx.find("settings.repo.knowledge").is_some());
     assert_eq!(
-        cx.find("settings.repo.knowledge")
-            .and_then(|e| e.label().map(String::from)),
-        Some("Make writable".into())
+        cx.find("settings.repo.knowledge").unwrap().checked(),
+        Some(true)
     );
     // Worktrees page disables worktrees on read-only repo.
     cx.update(|_, cx| settings::open_repo(cx, "worktrees", docs.clone()));

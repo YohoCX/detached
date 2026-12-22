@@ -27,10 +27,11 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     crate::settings::register_page(
         cx,
         "plugins",
-        "Plugins",
-        crate::settings::Group::Tools,
-        settings::page,
+        "Installed",
+        crate::settings::Group::Plugins,
+        settings::installed,
     );
+    crate::settings::register_page_after(cx, "plugins", "catalog", "Catalog", settings::catalog);
     crate::tour::register_guide(
         cx,
         crate::tour::Guide {
@@ -45,19 +46,19 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
                     title: "Install plugins from Git",
                     body: "Install plugins from a Git repository pinned to a tag, branch, or commit, or add them from a local folder.",
                     chord: None,
-                    prepare: Some(|w, cx| crate::tour::prepare_settings("plugins", w, cx)),
+                    prepare: Some(|w, cx| crate::tour::prepare_settings("catalog", w, cx)),
                 },
                 crate::tour::Step {
                     target: "plugins.catalog.browse",
                     title: "MCP tools and skills for agents",
                     body: "Browse the signed catalog or enable plugins here to give agents MCP tools, skills, mission playbooks, and external docs.",
                     chord: None,
-                    prepare: Some(|w, cx| crate::tour::prepare_settings("plugins", w, cx)),
+                    prepare: Some(|w, cx| crate::tour::prepare_settings("catalog", w, cx)),
                 },
                 crate::tour::Step {
                     target: "plugins.section.global",
                     title: "Dev plugins and live logs",
-                    body: "Link a local plugin folder with Dev… while developing, and click Logs on any installed plugin to watch its output in a tab.",
+                    body: "Add a folder you work on from the Catalog, and open Log under a plugin to watch what it says.",
                     chord: None,
                     prepare: Some(|w, cx| crate::tour::prepare_settings("plugins", w, cx)),
                 },

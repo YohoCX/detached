@@ -81,6 +81,26 @@ pub fn save(state: &AppState, input: AccountInput) -> Result<Account> {
     Ok(account)
 }
 
+/// Saves the account once the service takes its token; git over https uses the name it answers with.
+pub fn sign_in(state: &AppState, mut input: AccountInput) -> Result<Account> {
+    let token = input.token.as_deref().map_or("", str::trim);
+    if !token.is_empty() && valid_base_url(&input.base_url) {
+        match forge::verify(&input.provider, input.base_url.trim(), token) {
+            VerifyResult::Ok { user } => input.username = user,
+            VerifyResult::Failed { status, error } => return Err(refused(status, error)),
+        }
+    }
+    save(state, input)
+}
+
+/// Why a service did not let a token in.
+pub(crate) fn refused(status: Option<u16>, error: String) -> Error {
+    Error::Other(match status {
+        Some(401 | 403) => format!("The service did not take this token: {error}"),
+        _ => format!("The token could not be checked: {error}"),
+    })
+}
+
 /// Deletes the account, its token and every repo override pointing at it.
 pub fn remove(state: &AppState, id: &str) -> Result<()> {
     let _lock = state.accounts_lock.lock().unwrap();

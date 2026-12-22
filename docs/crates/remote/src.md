@@ -54,7 +54,7 @@ authorization stay with the host kernel. Decisions: [transport](../../decisions/
     failures and home-relay changes; it still authorizes locally against a stale relay roster.
 11. A relay change projects settings to subscribers, waits for their acknowledgment, then changes
     the host's map. Clients save the projected URLs, refresh direct hints and track last seen.
-12. Settings › Remote › Test network runs `check_network` on both machines, then `try_direct` on the
+12. Settings › Network › Check runs `check_network` on both machines, then `try_direct` on the
     live connection; the relay keeps carrying traffic and prediction goes on after the 20 s check.
 
 ## Gotchas

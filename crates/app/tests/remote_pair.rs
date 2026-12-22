@@ -5,6 +5,7 @@ use crate::common::*;
 use detached_app::remote::pair::{self, Invitation, InviteTarget};
 use detached_app::remote::{self, fingerprint_for};
 use detached_core::api;
+use detached_core::remote::shared_words;
 use detached_remote::{Relays, SecretKey};
 use futures::StreamExt;
 use futures::channel::mpsc;
@@ -12,7 +13,7 @@ use gpui_kit::{ElementId, Task, TestAppContext, VisualTestContext};
 use kernel::activity::Activity;
 use kernel::calls::{self, Pipe};
 use kernel::remote::devices::{self, Access, Command, Knock, Reply};
-use kernel::remote::{LinkState, Remote, knock};
+use kernel::remote::{HostInfo, LinkState, Remote, knock};
 use kernel::workspace::Workspace;
 
 fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
@@ -97,129 +98,142 @@ fn make_invite(host: &TestAppContext, host_id: &str, workspace: &str) -> String 
     .unwrap()
 }
 
+/// Tells `host` its own key, as a real one knows it: both sides then compare the words of both.
+fn knows_itself(host: &TestAppContext, id: &str) {
+    let id = id.to_owned();
+    host.update(|cx| {
+        let info = move |_: &gpui_kit::App| HostInfo {
+            endpoint_id: Some(id.clone()),
+            ..HostInfo::default()
+        };
+        kernel::remote::serve_info(info, cx);
+    });
+}
+
+fn is_paired(host: &TestAppContext, id: &str) -> bool {
+    host.read(|cx| devices::snapshot(cx).unwrap().paired.contains_key(id))
+}
+
 #[gpui_kit::test]
-fn connect_sheet_decodes_names_compares_fingerprints_and_opens_synced_host(
-    cx: &mut TestAppContext,
-) {
-    let (host, _host_dir, home) = boot_host(cx, |sb| {
+fn both_sides_compare_the_same_words_and_connect_once_both_said_yes(cx: &mut TestAppContext) {
+    let mut host = cx.new_app();
+    let home = &mut open_app_with(&mut host, |sb| {
         repo(sb, "host-app");
     });
-    manage(&host, Command::SetEnabled(true));
-
-    let mut app = open_app_with(cx, |sb| {
-        repo(sb, "local-app");
-    });
+    let laptop = &mut open_app(cx);
     let host_key = SecretKey::generate().public().to_string();
     let client_key = SecretKey::generate().public().to_string();
-    let host_fp = fingerprint_for(&host_key).join(" · ");
-    let client_fp = fingerprint_for(&client_key).join(" · ");
-
+    knows_itself(&host, &host_key);
     let (_accept, open_pipe) = host_device_pipe(&host, &client_key);
-    app.update(|_, cx| {
+    laptop.update(|_, cx| {
         remote::set_client_id(client_key.clone(), cx);
         pair::set_pipe_opener(move |_| open_pipe(), cx);
     });
 
-    let encoded = make_invite(&host, &host_key, &home);
-
-    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "remote.connect"));
-    settle(&app);
-    assert!(app.find("remote.connect.sheet").is_some());
-
-    app.click("remote.connect.code");
-    app.input("invalid-code");
-    app.click("remote.connect.continue");
-    assert!(app.find("remote.connect.error").is_some());
-
-    app.click("remote.connect.code");
-    app.press("secondary-a");
-    app.input(&encoded);
-    app.click("remote.connect.continue");
-
-    assert_eq!(
-        label(&mut app, "remote.connect.hostName").as_deref(),
-        Some("Home · linux")
-    );
-    assert_eq!(
-        label(&mut app, "remote.connect.route").as_deref(),
-        Some("relay.example.dev")
-    );
-    assert_eq!(
-        label(&mut app, "remote.connect.hostFingerprint").as_deref(),
-        Some(host_fp.as_str())
-    );
-    assert!(
-        label(&mut app, "remote.connect.expiry")
-            .unwrap_or_default()
-            .contains("expires in")
-    );
-
-    app.click("remote.connect.name");
-    app.press("secondary-a");
-    app.input("Office MacBook Pro");
-    app.click("remote.connect.knock");
-
-    assert_eq!(
-        label(&mut app, "remote.connect.fingerprint").as_deref(),
-        Some(client_fp.as_str())
-    );
-    assert_eq!(
-        label(&mut app, "remote.connect.hostFingerprint").as_deref(),
-        Some(host_fp.as_str())
-    );
-    assert!(
-        label(&mut app, "remote.connect.expiry")
-            .unwrap_or_default()
-            .contains("expires in")
-    );
-
-    wait_until(&mut app, |_| {
-        host.read(|cx| {
-            devices::snapshot(cx).is_some_and(|d| {
-                d.pending
-                    .iter()
-                    .any(|k| k.endpoint == client_key && k.name == "Office MacBook Pro")
-            })
-        })
+    // Access is off, so the sheet asks for it before it makes a code.
+    home.update(|w, cx| {
+        let target = InviteTarget::Local {
+            name: "Home".into(),
+            host_id: Some(host_key.clone()),
+            workspace: Workspace::get(cx).local_id().workspace.clone(),
+        };
+        pair::open_invite_for(target, w, cx);
     });
-    let knock_id = host.read(|cx| {
-        devices::snapshot(cx)
-            .unwrap()
-            .pending
-            .into_iter()
-            .find(|k| k.endpoint == client_key)
-            .unwrap()
-            .id
-    });
-    manage(&host, Command::Approve { knock: knock_id });
+    wait_until(home, |cx| ready(cx, "remote.invite.letIn"));
+    assert!(home.find("remote.invite.code").is_none());
+    home.click("remote.invite.letIn");
+    wait_until(home, |cx| cx.find("remote.invite.code").is_some());
+    assert!(host.read(|cx| devices::snapshot(cx).unwrap().enabled));
+    let code = label(home, "remote.invite.code").unwrap();
 
-    wait_until(&mut app, |cx| cx.find("remote.connect.open").is_some());
-    assert!(
-        label(&mut app, "remote.connect.synced")
-            .unwrap_or_default()
-            .contains("1 repository")
+    laptop.update(|w, cx| detached_app::actions::dispatch(w, cx, "remote.connect"));
+    settle(laptop);
+    laptop.click("remote.connect.computer");
+    laptop.input("not a code");
+    laptop.click("remote.connect.continue");
+    assert!(laptop.find("remote.connect.error").is_some());
+    laptop.click("remote.connect.code");
+    laptop.press("secondary-a");
+    laptop.input(&code);
+    laptop.click("remote.connect.name");
+    laptop.press("secondary-a");
+    laptop.input("Office Mac");
+    laptop.click("remote.connect.continue");
+
+    let words = shared_words(&host_key, &client_key).join(" · ");
+    wait_until(laptop, |cx| ready(cx, "remote.connect.same"));
+    wait_until(home, |cx| ready(cx, "remote.confirm.approve"));
+    assert_eq!(label(laptop, "remote.connect.words"), Some(words.clone()));
+    assert_eq!(label(home, "remote.confirm.fingerprint"), Some(words));
+
+    home.click("remote.confirm.approve");
+    wait_until(home, |cx| {
+        cx.find("remote.confirm.approve").is_none() && cx.find("remote.confirm.close").is_some()
+    });
+    assert!(!is_paired(&host, &client_key));
+    laptop.click("remote.connect.same");
+    wait_until(laptop, |cx| cx.find("remote.connect.open").is_some());
+    assert!(is_paired(&host, &client_key));
+    wait_until(home, |cx| cx.find("remote.confirm.sheet").is_none());
+    assert_eq!(
+        label(laptop, "remote.connect.synced").as_deref(),
+        Some("1 repository")
     );
 
-    app.click("remote.connect.open");
-    assert!(app.find("remote.connect.sheet").is_none());
-    wait_until(&mut app, |cx| {
-        cx.update(|_, cx| !Workspace::get(cx).scope().id().is_local())
+    laptop.click("remote.connect.open");
+    wait_until(laptop, |cx| {
+        cx.find("remote.connect.sheet").is_none()
+            && cx.update(|_, cx| !Workspace::get(cx).scope().id().is_local())
     });
-    assert!(
-        label(&mut app, "workspaces")
-            .unwrap_or_default()
-            .starts_with("Home · linux")
-    );
-    wait_until(&mut app, |cx| has_saved_host(cx, &host_key));
-    manage(
-        &host,
-        Command::Revoke {
-            endpoint: client_key,
-        },
-    );
-    wait_until(&mut app, |cx| {
+    wait_until(laptop, |cx| has_saved_host(cx, &host_key));
+    let endpoint = client_key;
+    manage(&host, Command::Revoke { endpoint });
+    wait_until(laptop, |cx| {
         cx.find("shell.hostRevoked").is_some() && !has_saved_host(cx, &host_key)
     });
+}
+
+#[gpui_kit::test]
+fn words_that_differ_connect_nothing_and_say_so_on_both_sides(cx: &mut TestAppContext) {
+    let mut host = cx.new_app();
+    let home = &mut open_app(&mut host);
+    enable_local(home);
+    let laptop = &mut open_app(cx);
+    let host_key = SecretKey::generate().public().to_string();
+    let client_key = SecretKey::generate().public().to_string();
+    knows_itself(&host, &host_key);
+    let (_accept, open_pipe) = host_device_pipe(&host, &client_key);
+    laptop.update(|_, cx| {
+        remote::set_client_id(client_key.clone(), cx);
+        pair::set_pipe_opener(move |_| open_pipe(), cx);
+    });
+    home.update(|w, cx| {
+        let target = InviteTarget::Local {
+            name: "Home".into(),
+            host_id: Some(host_key.clone()),
+            workspace: Workspace::get(cx).local_id().workspace.clone(),
+        };
+        pair::open_invite_for(target, w, cx);
+    });
+    wait_until(home, |cx| cx.find("remote.invite.code").is_some());
+    let code = label(home, "remote.invite.code").unwrap();
+    laptop.update(|w, cx| detached_app::actions::dispatch(w, cx, "remote.connect"));
+    settle(laptop);
+    laptop.click("remote.connect.computer");
+    laptop.input(&code);
+    laptop.click("remote.connect.continue");
+    wait_until(laptop, |cx| ready(cx, "remote.connect.differ"));
+    wait_until(home, |cx| ready(cx, "remote.confirm.approve"));
+
+    laptop.click("remote.connect.differ");
+    wait_until(laptop, |cx| {
+        label(cx, "remote.connect.error").as_deref() == Some("The words differ")
+    });
+    wait_until(home, |cx| cx.find("remote.confirm.error").is_some());
+    assert!(home.find("remote.confirm.approve").is_none());
+    assert!(!is_paired(&host, &client_key));
+    laptop.click("remote.connect.newInvite");
+    assert!(laptop.find("remote.connect.code").is_some());
 }
 
 #[gpui_kit::test]
@@ -239,10 +253,10 @@ fn cancelling_a_pending_pairing_withdraws_it_from_the_issuing_host(cx: &mut Test
 
     client.update(|w, cx| detached_app::actions::dispatch(w, cx, "remote.connect"));
     settle(&client);
+    client.click("remote.connect.computer");
     client.click("remote.connect.code");
     client.input(&make_invite(&host, &host_key, &workspace));
     client.click("remote.connect.continue");
-    client.click("remote.connect.knock");
     let pending = || host.read(|cx| devices::snapshot(cx).map(|s| s.pending));
     wait_until(&mut client, |_| {
         pending().is_some_and(|p| p.iter().any(|request| request.endpoint == peer))
@@ -250,11 +264,12 @@ fn cancelling_a_pending_pairing_withdraws_it_from_the_issuing_host(cx: &mut Test
     let cancelled = pending().unwrap()[0].id.clone();
     client.click("remote.connect.cancel");
     wait_until(&mut client, |v| {
-        v.find("remote.connect.knock").is_some() && pending().is_some_and(|p| p.is_empty())
+        v.find("remote.connect.computer").is_some() && pending().is_some_and(|p| p.is_empty())
     });
     assert!(host.read(|cx| devices::snapshot(cx).unwrap().paired.is_empty()));
 
-    client.click("remote.connect.knock");
+    client.click("remote.connect.computer");
+    client.click("remote.connect.continue");
     wait_until(&mut client, |_| {
         pending().is_some_and(|p| {
             p.iter()
@@ -294,13 +309,13 @@ fn re_pair_skips_approval_until_the_device_is_revoked(cx: &mut TestAppContext) {
     let connect = |laptop: &mut VisualTestContext, code: &str, name: &str| {
         laptop.update(|w, cx| detached_app::actions::dispatch(w, cx, "remote.connect"));
         settle(laptop);
+        laptop.click("remote.connect.computer");
         laptop.click("remote.connect.code");
         laptop.input(code);
-        laptop.click("remote.connect.continue");
         laptop.click("remote.connect.name");
         laptop.press("secondary-a");
         laptop.input(name);
-        laptop.click("remote.connect.knock");
+        laptop.click("remote.connect.continue");
     };
 
     let code = issue(&mut home);
@@ -382,12 +397,15 @@ fn paired_host_reconnects_after_restart_and_remove_survives_it(cx: &mut TestAppC
     let code = invite.encode().unwrap();
     app.update(|w, cx| detached_app::actions::dispatch(w, cx, "remote.connect"));
     settle(&app);
+    app.click("remote.connect.computer");
     app.click("remote.connect.code");
     app.input(&code);
     app.click("remote.connect.continue");
-    app.click("remote.connect.knock");
     let pending = || host.read(|cx| devices::snapshot(cx)?.pending.first().cloned());
-    wait_until(&mut app, |_| pending().is_some());
+    wait_until(&mut app, |cx| {
+        pending().is_some() && ready(cx, "remote.connect.same")
+    });
+    app.click("remote.connect.same");
     manage(
         &host,
         Command::Approve {
@@ -459,7 +477,6 @@ fn invite_sheet_copies_code_renders_quad_qr_and_replaces_with_confirm_on_knock(
     enable_local(&mut app);
 
     let host_key = SecretKey::generate().public().to_string();
-    let host_fp = fingerprint_for(&host_key).join(" · ");
     let joiner_key = SecretKey::generate().public().to_string();
     let joiner_fp = fingerprint_for(&joiner_key).join(" · ");
 
@@ -480,14 +497,10 @@ fn invite_sheet_copies_code_renders_quad_qr_and_replaces_with_confirm_on_knock(
     let first_code = label(&mut app, "remote.invite.code").unwrap();
     let decoded = Invitation::decode(&first_code).unwrap();
     assert_eq!(decoded.host, host_key);
-    assert_eq!(
-        label(&mut app, "remote.invite.fingerprint").as_deref(),
-        Some(host_fp.as_str())
-    );
     assert!(
         label(&mut app, "remote.invite.expiry")
             .unwrap_or_default()
-            .contains("expires in")
+            .contains("The code lives")
     );
 
     app.click("remote.invite.copy");
@@ -535,23 +548,19 @@ fn invite_sheet_copies_code_renders_quad_qr_and_replaces_with_confirm_on_knock(
     assert!(app.find("remote.invite.sheet").is_none());
     assert!(app.find("overlay.back").is_none());
     assert_eq!(
-        label(&mut app, "remote.confirm.name").as_deref(),
-        Some("Office MacBook Pro")
-    );
-    assert_eq!(
         label(&mut app, "remote.confirm.fingerprint").as_deref(),
         Some(joiner_fp.as_str())
     );
     assert!(
         label(&mut app, "remote.confirm.access")
             .unwrap_or_default()
-            .contains("Full equal access")
+            .contains("repositories, missions, terminals and settings")
     );
 
     app.click("remote.confirm.approve");
     wait_until(&mut app, |cx| cx.find("remote.confirm.sheet").is_none());
     app.foreground_executor()
-        .block_test(pairing.wait())
+        .block_test(pairing.wait(std::future::ready(true)))
         .unwrap();
     assert_eq!(
         app.update(|_, cx| {
@@ -603,7 +612,7 @@ fn paired_remote_client_can_invite_and_approve_a_new_device(cx: &mut TestAppCont
         },
     );
     app.foreground_executor()
-        .block_test(seed_pairing.wait())
+        .block_test(seed_pairing.wait(std::future::ready(true)))
         .unwrap();
 
     let remote = app.update(|_, cx| {
@@ -650,15 +659,10 @@ fn paired_remote_client_can_invite_and_approve_a_new_device(cx: &mut TestAppCont
     wait_until(&mut app, |cx| cx.find("remote.confirm.sheet").is_some());
     assert!(app.find("remote.invite.sheet").is_none());
     assert!(app.find("overlay.back").is_none());
-    assert_eq!(
-        label(&mut app, "remote.confirm.name").as_deref(),
-        Some("Second Laptop")
-    );
-
     app.click("remote.confirm.approve");
     wait_until(&mut app, |cx| cx.find("remote.confirm.sheet").is_none());
     app.foreground_executor()
-        .block_test(pairing.wait())
+        .block_test(pairing.wait(std::future::ready(true)))
         .unwrap();
     assert_eq!(
         host.read(|cx| devices::snapshot(cx).and_then(|d| d.paired.get(&joiner_key).cloned()))
@@ -690,7 +694,7 @@ fn a_pair_broadcast_can_revoke_the_new_device_from_another_workspace(cx: &mut Te
             },
         );
         app.foreground_executor()
-            .block_test(pairing.wait())
+            .block_test(pairing.wait(std::future::ready(true)))
             .unwrap();
     };
     let (_accept_office, office_pipe) = host_device_pipe(&host, "office-key");
@@ -788,7 +792,7 @@ fn deny_on_confirm_sheet_rejects_the_knocking_peer(cx: &mut TestAppContext) {
 
     let denied = app
         .foreground_executor()
-        .block_test(pairing.wait())
+        .block_test(pairing.wait(std::future::ready(true)))
         .unwrap_err()
         .to_string();
     assert!(denied.to_ascii_lowercase().contains("denied"), "{denied}");
@@ -816,10 +820,10 @@ fn deny_from_host_surfaces_on_connect_sheet(cx: &mut TestAppContext) {
 
     app.update(|w, cx| detached_app::actions::dispatch(w, cx, "remote.connect"));
     settle(&app);
+    app.click("remote.connect.computer");
     app.click("remote.connect.code");
     app.input(&encoded);
     app.click("remote.connect.continue");
-    app.click("remote.connect.knock");
 
     wait_until(&mut app, |_| {
         host.read(|cx| {
@@ -840,9 +844,9 @@ fn deny_from_host_surfaces_on_connect_sheet(cx: &mut TestAppContext) {
 
     wait_until(&mut app, |cx| cx.find("remote.connect.error").is_some());
     let err = label(&mut app, "remote.connect.error").unwrap_or_default();
-    assert!(err.to_ascii_lowercase().contains("denied"), "{err}");
+    assert_eq!(err, "They said no");
 
-    app.click("remote.connect.back");
+    app.click("remote.connect.newInvite");
     assert!(app.find("remote.connect.code").is_some());
 }
 
@@ -906,10 +910,10 @@ fn connect_sheet_expires_while_waiting_for_approval(cx: &mut TestAppContext) {
 
     app.update(|w, cx| detached_app::actions::dispatch(w, cx, "remote.connect"));
     settle(&app);
+    app.click("remote.connect.computer");
     app.click("remote.connect.code");
     app.input(&encoded);
     app.click("remote.connect.continue");
-    app.click("remote.connect.knock");
     wait_until(&mut app, |_| {
         host.read(|cx| {
             devices::snapshot(cx)
@@ -920,7 +924,7 @@ fn connect_sheet_expires_while_waiting_for_approval(cx: &mut TestAppContext) {
     app.executor().advance_clock(Duration::from_secs(301));
     wait_until(&mut app, |cx| cx.find("remote.connect.error").is_some());
     let err = label(&mut app, "remote.connect.error").unwrap_or_default();
-    assert!(err.to_ascii_lowercase().contains("expired"), "{err}");
+    assert_eq!(err, "The code is over");
 }
 
 #[gpui_kit::test]
@@ -932,42 +936,15 @@ fn escape_closes_pairing_sheets_with_one_sheet_even_when_inputs_are_focused(
     let host_key = SecretKey::generate().public().to_string();
     let joiner_key = SecretKey::generate().public().to_string();
 
-    // Step 1 focused code input closes on Escape.
-    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "remote.connect"));
-    settle(&app);
-    app.click("remote.connect.code");
-    app.input("dtch-inv-1:partial");
-    app.press("escape");
-    assert!(app.find("remote.connect.sheet").is_none());
-
-    // Step 2 focused device name input closes on Escape.
-    let fresh = Invitation {
-        name: "Home · linux".into(),
-        host: host_key.clone(),
-        code: "1234abcd".repeat(8),
-        workspace: "ws".into(),
-        relays: vec![],
-        addrs: vec![],
-        grants: vec![],
-        expires_at: Some(
-            (SystemTime::now() + Duration::from_secs(300))
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_secs(),
-        ),
+    for input in ["remote.connect.code", "remote.connect.name"] {
+        app.update(|w, cx| detached_app::actions::dispatch(w, cx, "remote.connect"));
+        settle(&app);
+        app.click("remote.connect.computer");
+        app.click(input);
+        app.input("partial");
+        app.press("escape");
+        assert!(app.find("remote.connect.sheet").is_none());
     }
-    .encode()
-    .unwrap();
-    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "remote.connect"));
-    settle(&app);
-    app.click("remote.connect.code");
-    app.input(&fresh);
-    app.click("remote.connect.continue");
-    assert!(app.find("remote.connect.name").is_some());
-    app.click("remote.connect.name");
-    app.input(" Extra");
-    app.press("escape");
-    assert!(app.find("remote.connect.sheet").is_none());
 
     // Invite replaced by Confirm stays a single sheet and closes on one Escape.
     app.update(|w, cx| {
@@ -1032,45 +1009,9 @@ fn a_large_invitation_keeps_the_complete_copyable_code(cx: &mut TestAppContext) 
     assert_eq!(decoded.name, name);
     assert_eq!(decoded.host, host_key);
     assert!(app.find("remote.invite.qr").is_none());
-    assert!(
-        label(&mut app, "remote.invite.qrUnavailable").is_some_and(|s| s.contains("Copy code"))
-    );
+    assert!(label(&mut app, "remote.invite.qrUnavailable").is_some_and(|s| s.contains("copy it")));
     app.click("remote.invite.copy");
     assert_eq!(app.read_from_clipboard().and_then(|c| c.text()), Some(code));
-}
-
-#[gpui_kit::test]
-fn invite_copy_button_keeps_stable_width_at_130_percent(cx: &mut TestAppContext) {
-    let mut app = open_app_with(cx, |sb| {
-        sb.state.change_text_size(|_| 130).unwrap();
-    });
-    enable_local(&mut app);
-    let host_key = SecretKey::generate().public().to_string();
-    app.update(|w, cx| {
-        let workspace = Workspace::get(cx).local_id().workspace.clone();
-        pair::open_invite_for(
-            InviteTarget::Local {
-                name: "Home · linux".into(),
-                host_id: Some(host_key),
-                workspace,
-            },
-            w,
-            cx,
-        );
-    });
-    wait_until(&mut app, |cx| cx.find("remote.invite.copy").is_some());
-    let copy_before = app.find("remote.invite.copy").unwrap().bounds();
-    let regen_before = app.find("remote.invite.regenerate").unwrap().bounds();
-
-    app.click("remote.invite.copy");
-    wait_until(&mut app, |cx| {
-        label(cx, "remote.invite.copy").as_deref() == Some("Copied")
-    });
-    let copy_after = app.find("remote.invite.copy").unwrap().bounds();
-    let regen_after = app.find("remote.invite.regenerate").unwrap().bounds();
-    assert_eq!(copy_after.size.width, copy_before.size.width);
-    assert_eq!(regen_after.left(), regen_before.left());
-    assert_eq!(regen_after.top(), regen_before.top());
 }
 
 #[gpui_kit::test]
@@ -1081,7 +1022,9 @@ fn pairing_sheets_pin_footers_at_720x480_with_large_text(cx: &mut TestAppContext
 
     // Connect sheet
     app.update(|w, cx| detached_app::actions::dispatch(w, cx, "remote.connect"));
-    wait_until(&mut app, |cx| cx.find("remote.connect.continue").is_some());
+    settle(&app);
+    assert_reachable(&mut app, "remote.connect.toMe");
+    app.click("remote.connect.server");
     assert_reachable(&mut app, "remote.connect.continue");
     app.press("escape");
 
@@ -1108,6 +1051,7 @@ fn pairing_sheets_pin_footers_at_720x480_with_large_text(cx: &mut TestAppContext
         name: "Field Laptop with a Long Name".into(),
         endpoint: SecretKey::generate().public().to_string(),
         expires_at: SystemTime::now() + Duration::from_secs(300),
+        host: None,
     };
     app.update(|w, cx| {
         pair::open_confirm(

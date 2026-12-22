@@ -3,7 +3,6 @@ mod nat;
 pub mod pair;
 pub mod ports;
 mod register;
-pub mod setup;
 
 pub use api::*;
 

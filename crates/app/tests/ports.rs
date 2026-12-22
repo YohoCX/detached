@@ -571,7 +571,7 @@ fn refused_host_tears_down_forwards_rejects_new_ones_and_clears_saved_on_revoke(
     );
     client
         .foreground_executor()
-        .block_test(pairing.wait())
+        .block_test(pairing.wait(std::future::ready(true)))
         .unwrap();
 
     let remote = client.update(|_, cx| {

@@ -17,6 +17,19 @@ pub struct Knock {
     pub endpoint: String,
     pub name: String,
     pub expires_at: SystemTime,
+    /// The host's own key, when both sides compare the words of the two keys and answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+}
+
+impl Knock {
+    /// What the host's owner compares with the words on the device that knocks.
+    pub fn words(&self) -> [String; 4] {
+        match &self.host {
+            Some(host) => shared_words(host, &self.endpoint),
+            None => fingerprint_for(&self.endpoint),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,6 +167,13 @@ pub fn fingerprint_for(id: &str) -> [String; 4] {
     }
 }
 
+/// The same words on both sides, made of the keys of both.
+pub fn shared_words(a: &str, b: &str) -> [String; 4] {
+    let mut keys = [a, b].map(str::to_ascii_lowercase);
+    keys.sort();
+    fingerprint(keys.join("\n").as_bytes())
+}
+
 fn endpoint_bytes(id: &str) -> Option<[u8; 32]> {
     let bytes = id.as_bytes();
     if bytes.len() != 64 {
@@ -224,6 +244,22 @@ mod tests {
             fingerprint_for("replacement-endpoint"),
             fingerprint(b"replacement-endpoint")
         );
+    }
+
+    #[test]
+    fn both_sides_read_the_same_words_and_a_third_key_reads_others() {
+        let [host, laptop, other] = ["ab", "CD", "ef"].map(|k| k.repeat(32));
+        let words = shared_words(&host, &laptop);
+        assert_eq!(shared_words(&laptop.to_lowercase(), &host), words);
+        assert_ne!(shared_words(&host, &other), words);
+        assert_ne!(fingerprint_for(&laptop), words);
+        let old = format!(
+            r#"{{"id":"1","endpoint":"{laptop}","name":"Laptop","expires_at":{{"secs_since_epoch":0,"nanos_since_epoch":0}}}}"#
+        );
+        let mut knock: Knock = serde_json::from_str(&old).unwrap();
+        assert_eq!(knock.words(), fingerprint_for(&laptop));
+        knock.host = Some(host);
+        assert_eq!(knock.words(), words);
     }
 
     #[test]

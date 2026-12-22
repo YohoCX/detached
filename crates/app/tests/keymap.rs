@@ -255,8 +255,8 @@ fn keymap_search_typing_over_review_does_not_trigger_review_bindings(cx: &mut Te
     app.update(|_, cx| detached_app::settings::open(cx, "keymap"));
     app.click("keymap.search");
     app.input("save");
-    assert_eq!(app.find("keymap.search").unwrap().value(), Some("save"));
     assert!(app.find("keymap.file.save").is_some());
+    assert!(app.find("keymap.nav.back").is_none());
 
     app.press("escape");
     assert!(app.find("settings.keymap").is_none());

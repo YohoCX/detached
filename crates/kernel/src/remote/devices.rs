@@ -16,6 +16,8 @@ use crate::blocking;
 const LIFETIME: Duration = Duration::from_secs(300);
 const FILE: &str = "remote-devices.json";
 const RECENT_CHANGES: usize = 128;
+/// Said on this side when the other one reads other words.
+pub const DIFFER: &str = "The words on the other computer differ, so nothing was connected";
 
 type Resolution = std::result::Result<(), String>;
 
@@ -118,11 +120,18 @@ struct IssuedInvite {
     expires_at: SystemTime,
     status: InviteStatus,
     reply: Option<oneshot::Sender<Resolution>>,
+    /// The device that knocked reads the same words.
+    agreed: bool,
+    /// Approved here before the device answered, and by whom.
+    approved: Option<Option<String>>,
+    /// Its words differed once: the code lets nobody in any more.
+    spent: bool,
 }
 
 impl IssuedInvite {
     fn accepts_knock(&self, now: Instant) -> bool {
         self.deadline > now
+            && !self.spent
             && matches!(
                 self.status,
                 InviteStatus::Waiting | InviteStatus::Refused(_)
@@ -393,6 +402,9 @@ async fn command_on_host(cx: &AsyncApp, peer: Option<String>, command: Command) 
                         expires_at,
                         status: InviteStatus::Waiting,
                         reply: None,
+                        agreed: false,
+                        approved: None,
+                        spent: false,
                     },
                 );
                 expire(cx, code.clone(), deadline);
@@ -419,6 +431,17 @@ async fn command_on_host(cx: &AsyncApp, peer: Option<String>, command: Command) 
                     Error::Other("Pairing request expired or was already resolved".into())
                 })?;
             let approved = matches!(command, Command::Approve { .. });
+            if approved && device.host.is_some() {
+                let waits = cx.update(|cx| {
+                    let invites = &mut cx.global_mut::<Authority>().invites;
+                    let invite = invites.get_mut(&code).filter(|invite| !invite.agreed)?;
+                    invite.approved = Some(peer.clone());
+                    Some(())
+                });
+                if waits.is_some() {
+                    return Ok(Reply::Done);
+                }
+            }
             if approved {
                 next.revoked.remove(&device.endpoint);
                 next.last_seen.insert(device.endpoint.clone(), unix_now());
@@ -534,11 +557,40 @@ fn resolve(invite: Option<IssuedInvite>, result: std::result::Result<(), &str>) 
     }
 }
 
+/// What the device that knocked says of the words; pairs it when it was approved already.
+pub(super) async fn answered(id: &str, same: bool, cx: &AsyncApp) -> Result<()> {
+    let serial = cx.update(serial);
+    let _guard = serial.lock().await;
+    let approved = cx.update(|cx| {
+        let invites = &mut cx.global_mut::<Authority>().invites;
+        let mut invites = invites.values_mut();
+        let invite = invites.find(
+            |invite| matches!(&invite.status, InviteStatus::Pending(knock) if knock.id == id),
+        )?;
+        if same {
+            invite.agreed = true;
+            return invite.approved.take();
+        }
+        invite.spent = true;
+        invite.status = InviteStatus::Refused(DIFFER.into());
+        if let Some(reply) = invite.reply.take() {
+            let _ = reply.send(Err(DIFFER.into()));
+        }
+        None
+    });
+    match approved {
+        Some(by) => {
+            let knock = id.to_owned();
+            (command_on_host(cx, by, Command::Approve { knock }).await).map(drop)
+        }
+        None => Ok(()),
+    }
+}
+
 pub(super) fn knock(
     cx: &App,
     endpoint: String,
-    code: String,
-    name: String,
+    asks: super::Asks,
 ) -> Task<Result<(Knock, oneshot::Receiver<Resolution>)>> {
     let (send, receive) = oneshot::channel();
     crate::spawn(cx, async move |cx| {
@@ -546,13 +598,13 @@ pub(super) fn knock(
         let guard = serial.lock().await;
         let result = async {
             load(cx, &guard).await?;
-            knock_on_host(cx, endpoint, &code, name.trim()).await
+            knock_on_host(cx, endpoint, &asks).await
         }
         .await;
         if let Err(error) = &result {
             cx.update(|cx| {
                 let now = cx.background_executor().now();
-                if let Some(invite) = cx.global_mut::<Authority>().invites.get_mut(&code)
+                if let Some(invite) = cx.global_mut::<Authority>().invites.get_mut(&asks.code)
                     && invite.accepts_knock(now)
                 {
                     invite.status = InviteStatus::Refused(error.to_string());
@@ -576,6 +628,7 @@ pub(super) async fn withdraw_knock(id: &str, cx: &AsyncApp) {
             .find(|invite| matches!(&invite.status, InviteStatus::Pending(knock) if knock.id == id))
         {
             invite.reply = None;
+            (invite.agreed, invite.approved) = (false, None);
             invite.status = InviteStatus::Waiting;
         }
     });
@@ -584,9 +637,9 @@ pub(super) async fn withdraw_knock(id: &str, cx: &AsyncApp) {
 async fn knock_on_host(
     cx: &AsyncApp,
     endpoint: String,
-    code: &str,
-    name: &str,
+    asks: &super::Asks,
 ) -> Result<(Knock, oneshot::Receiver<Resolution>)> {
+    let (code, name) = (asks.code.as_str(), asks.name.trim());
     if name.is_empty() || name.len() > 128 {
         return Err(Error::Other("Invalid device name".into()));
     }
@@ -618,6 +671,9 @@ async fn knock_on_host(
                 endpoint,
                 name: name.to_owned(),
                 expires_at: invite.expires_at,
+                host: (asks.both)
+                    .then(|| super::host_info(cx).endpoint_id)
+                    .flatten(),
             },
             next,
         ))
@@ -670,6 +726,15 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
+
+    fn asks(code: String, name: String) -> crate::remote::Asks {
+        crate::remote::Asks {
+            version: crate::remote::Version::current(),
+            code,
+            name,
+            both: false,
+        }
+    }
 
     #[gpui::test]
     fn device_toasts_deduplicate_across_subscriptions_and_retire_revoked_actions(
@@ -740,9 +805,9 @@ mod tests {
         assert_eq!(status(&first).unwrap(), InviteStatus::Waiting);
         assert!(
             foreground
-                .block_test(
-                    cx.update(|cx| { knock(cx, "laptop-key".into(), second.clone(), " ".into()) })
-                )
+                .block_test(cx.update(|cx| {
+                    knock(cx, "laptop-key".into(), asks(second.clone(), " ".into()))
+                }))
                 .is_err()
         );
         assert_eq!(status(&first).unwrap(), InviteStatus::Waiting);
@@ -751,9 +816,13 @@ mod tests {
             InviteStatus::Refused("Invalid device name".into())
         );
         let (device, resolution) = foreground
-            .block_test(
-                cx.update(|cx| knock(cx, "laptop-key".into(), second.clone(), "Laptop".into())),
-            )
+            .block_test(cx.update(|cx| {
+                knock(
+                    cx,
+                    "laptop-key".into(),
+                    asks(second.clone(), "Laptop".into()),
+                )
+            }))
             .unwrap();
         assert_eq!(status(&first).unwrap(), InviteStatus::Waiting);
         assert_eq!(
@@ -784,7 +853,7 @@ mod tests {
         };
         let submit = |code: &str, name: &str| {
             foreground.block_test(
-                cx.update(|cx| knock(cx, "mac-key".into(), code.to_owned(), name.to_owned())),
+                cx.update(|cx| knock(cx, "mac-key".into(), asks(code.to_owned(), name.to_owned()))),
             )
         };
         let roster = || cx.read(|cx| snapshot(cx).unwrap());
@@ -868,7 +937,7 @@ mod tests {
             panic!("expected invite");
         };
         let (device, resolution) = foreground
-            .block_test(cx.update(|cx| knock(cx, "peer-a".into(), invite.code, "Mac".into())))
+            .block_test(cx.update(|cx| knock(cx, "peer-a".into(), asks(invite.code, "Mac".into()))))
             .unwrap();
         run(Command::Approve { knock: device.id });
         foreground.block_test(resolution).unwrap().unwrap();

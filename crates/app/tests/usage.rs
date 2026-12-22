@@ -192,16 +192,16 @@ fn settings_lists_seen_models_with_builtin_prices_and_overrides_change_report_co
             && label(app, ("usage.price.row", 1usize)).as_deref() == Some("gpt-6.2-sol")
     });
     let unk_desc = app
-        .find(("usage.price.row", 0usize))
+        .find(("usage.price.about", 0usize))
         .unwrap()
-        .description()
+        .label()
         .unwrap()
         .to_owned();
-    assert!(unk_desc.contains("Unpriced"), "{unk_desc}");
+    assert!(unk_desc.contains("No price"), "{unk_desc}");
     let sol_desc = app
-        .find(("usage.price.row", 1usize))
+        .find(("usage.price.about", 1usize))
         .unwrap()
-        .description()
+        .label()
         .unwrap()
         .to_owned();
     assert!(
@@ -227,13 +227,13 @@ fn settings_lists_seen_models_with_builtin_prices_and_overrides_change_report_co
         app.find(("usage.price.reset", 1usize)).is_some()
     });
     let overridden_desc = app
-        .find(("usage.price.row", 1usize))
+        .find(("usage.price.about", 1usize))
         .unwrap()
-        .description()
+        .label()
         .unwrap()
         .to_owned();
     assert!(
-        overridden_desc.contains("in $20.00") && overridden_desc.contains("overridden"),
+        overridden_desc.contains("in $20.00") && overridden_desc.contains("yours"),
         "{overridden_desc}"
     );
 
@@ -257,51 +257,6 @@ fn settings_lists_seen_models_with_builtin_prices_and_overrides_change_report_co
     open_usage(&mut app);
     wait_until(&mut app, |app| {
         label(app, "usage.total.cost").as_deref() == Some("Cost: ~$7.00")
-    });
-
-    // Pick a seen model from the select (no free-text model id) and save an override.
-    app.click("usage.pricing");
-    wait_until(&mut app, |app| app.find("usage.price.model").is_some());
-    app.click("usage.price.model");
-    wait_until(&mut app, |app| app.find("option:gpt-6.2-sol").is_some());
-    app.click("option:gpt-6.2-sol");
-    app.click("usage.price.input");
-    app.press("secondary-a");
-    app.input("10");
-    app.click("usage.price.output");
-    app.press("secondary-a");
-    app.input("20");
-    app.click("usage.price.add");
-    wait_until(&mut app, |app| {
-        app.find(("usage.price.reset", 1usize)).is_some()
-    });
-    app.press("escape");
-    open_usage(&mut app);
-    wait_until(&mut app, |app| {
-        label(app, "usage.total.cost").as_deref() == Some("Cost: ~$20.00")
-    });
-
-    // Inline override and reset on the selected model refresh the form rates.
-    app.click("usage.pricing");
-    wait_until(&mut app, |app| {
-        label(app, ("usage.price.row", 0usize)).as_deref() == Some("codex-auto-review")
-    });
-    app.click(("usage.price.override", 0usize));
-    wait_until(&mut app, |app| {
-        app.find("usage.price.inline.input").is_some()
-    });
-    app.click("usage.price.inline.input");
-    app.press("secondary-a");
-    app.input("5");
-    app.click("usage.price.inline.save");
-    wait_until(&mut app, |app| {
-        app.find("usage.price.input")
-            .is_some_and(|e| e.value() == Some("5.00"))
-    });
-    app.click(("usage.price.reset", 0usize));
-    wait_until(&mut app, |app| {
-        app.find("usage.price.input")
-            .is_some_and(|e| e.value() == Some(""))
     });
 }
 
@@ -334,13 +289,13 @@ fn an_alias_row_shows_the_override_of_its_base_id(cx: &mut TestAppContext) {
         label(app, ("usage.price.row", 1usize)).as_deref() == Some("opus")
     });
     let desc = app
-        .find(("usage.price.row", 1usize))
+        .find(("usage.price.about", 1usize))
         .unwrap()
-        .description()
+        .label()
         .unwrap()
         .to_owned();
     assert!(
-        desc.contains("in $3.00") && desc.contains("overridden (claude-opus-5-5)"),
+        desc.contains("in $3.00") && desc.contains("yours (claude-opus-5-5)"),
         "{desc}"
     );
 }

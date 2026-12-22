@@ -4,8 +4,8 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize, de::value::MapDeserializer};
 use serde_json::Value;
 
-use crate::adapters::CLAUDE;
-use crate::backend::{Account, Model, SlashCommand};
+use crate::adapters::{CLAUDE, PROVIDERS};
+use crate::backend::{Account, Mode, Model, SlashCommand};
 use crate::error::{Error, Result};
 use crate::settings::Settings;
 use crate::state::AppState;
@@ -53,14 +53,53 @@ pub struct Choices {
     other: BTreeMap<String, Value>,
 }
 
+/// How a new mission goes about its work, over the modes of every agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Works {
+    OnItsOwn,
+    StepByStep,
+}
+
+impl Works {
+    /// A mission nobody chose a mode for works on its own.
+    pub fn of(mode: Option<&str>) -> Self {
+        match mode.and_then(Mode::parse) {
+            None | Some(Mode::Auto | Mode::Full) => Self::OnItsOwn,
+            Some(Mode::Edits | Mode::Plan | Mode::Ask) => Self::StepByStep,
+        }
+    }
+
+    pub const fn mode(self) -> Mode {
+        match self {
+            Self::OnItsOwn => Mode::Auto,
+            Self::StepByStep => Mode::Ask,
+        }
+    }
+}
+
 impl Preset {
+    pub fn works(&self, provider: &str) -> Works {
+        Works::of(self.providers.get(provider).and_then(|c| c.mode.as_deref()))
+    }
+
+    /// For every agent; one that already works so keeps its exact mode.
+    pub fn set_works(&mut self, works: Works) {
+        for p in PROVIDERS {
+            if self.works(p.id) != works {
+                self.choices(p.id).mode = Some(works.mode().as_str().into());
+            }
+        }
+    }
+
     pub fn read(settings: &Settings) -> Self {
         let mut preset: Self = settings.block(BLOCK).unwrap_or_default();
         for (id, choices) in &mut preset.providers {
-            let provider = crate::adapters::PROVIDERS.into_iter().find(|p| p.id == id);
-            if let Some(mode) = choices.mode.as_deref().and_then(|raw| {
-                provider.map_or_else(|| crate::backend::Mode::parse(raw), |p| p.parse_mode(raw))
-            }) {
+            let provider = PROVIDERS.into_iter().find(|p| p.id == id);
+            if let Some(mode) = choices
+                .mode
+                .as_deref()
+                .and_then(|raw| provider.map_or_else(|| Mode::parse(raw), |p| p.parse_mode(raw)))
+            {
                 choices.mode = Some(mode.as_str().into());
             }
         }

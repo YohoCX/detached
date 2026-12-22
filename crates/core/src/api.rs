@@ -512,6 +512,10 @@ pub fn save_account(s: &AppState, input: AccountInput) -> Result<Account> {
     accounts::save(s, input)
 }
 
+pub fn sign_in(s: &AppState, input: AccountInput) -> Result<Account> {
+    accounts::sign_in(s, input)
+}
+
 pub fn remove_account(s: &AppState, id: &str) -> Result<()> {
     accounts::remove(s, id)
 }

@@ -1,35 +1,35 @@
-//! The Keymap page of Settings: recording, conflict checks and terminal passthrough toggles.
+//! The Keys page of Settings: a click on a row records new keys, and which of them a terminal keeps.
 
 use std::collections::BTreeMap;
 
 use detached_core::settings::Keymap;
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
-    Keystroke, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder, px,
+    Keystroke, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::blocking;
+use kit::Tone;
+use kit::basis::{column, row, small};
+use kit::controls::{Button, FieldEvent, FieldState, button, keys, search};
+use kit::patterns::{ListRow, empty, list_row, said, setting, settings, settings_page};
+use kit::tokens::{height, space};
 
 use super::chord::{conflict, disjoint_scopes, format_recorded, key_name, matches_chord, strokes};
 use super::terminal::{reaches_terminal, toggle_terminal_keys};
 use super::{
     Bound, DoubleShift, Keys, MAC, Platform, bind_config, bindings_for, chord_for, format, parse,
 };
-use crate::actions;
-use ui::key_hints::HintClick;
-use ui::page::{button, card, item, layout, path};
-use ui::{self, radius, space, text, theme, theme::mono};
+use crate::actions::{self, Action};
 
 /// The Keymap page of Settings.
 pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx: &mut Context<Page>| {
-        let query = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Filter by action, id, or shortcut…")
-        });
-        let _query = cx.subscribe(&query, |page: &mut Page, _, e: &InputEvent, cx| {
-            if matches!(e, InputEvent::Change) {
+        let query =
+            cx.new(|cx| FieldState::new(window, cx).placeholder("Search by name or by its keys"));
+        let _query = cx.subscribe(&query, |page: &mut Page, _, e: &FieldEvent, cx| {
+            if matches!(e, FieldEvent::Change) {
                 if page.editing.is_some() {
                     page.cancel_edit();
                     page.return_focus = None;
@@ -61,7 +61,7 @@ pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
 }
 
 struct Page {
-    query: Entity<InputState>,
+    query: Entity<FieldState>,
     capture: FocusHandle,
     return_focus: Option<FocusHandle>,
     editing: Option<&'static str>,
@@ -311,272 +311,182 @@ impl Page {
     }
 }
 
+/// What the search asks for: words, and the keys they may name.
+struct Query {
+    words: String,
+    strokes: Option<Vec<String>>,
+}
+
+impl Query {
+    fn new(words: &str) -> Self {
+        let words = words.trim().to_lowercase();
+        let strokes = parse(&words, MAC).map(|c| strokes(&c));
+        Self { words, strokes }
+    }
+
+    fn finds(&self, a: &Action, bound: Option<&Bound>) -> bool {
+        self.words.is_empty()
+            || a.title.to_lowercase().contains(&self.words)
+            || a.id.to_lowercase().contains(&self.words)
+            || bound.is_some_and(|b| {
+                (b.visible.iter().filter(|(id, _)| *id == a.id))
+                    .any(|(_, c)| matches_chord(c, &self.words, self.strokes.as_deref(), MAC))
+            })
+    }
+}
+
+fn id(part: &str, action: &str) -> SharedString {
+    format!("keymap.{part}.{action}").into()
+}
+
+impl Page {
+    /// Whether the keys of `a` come to the app from a terminal, or go to its shell.
+    fn terminal(&self, a: &Action, cx: &Context<Self>) -> Option<Button> {
+        let bound = cx.try_global::<Bound>()?;
+        let (name, tip) = if reaches_terminal(a.id, bound, MAC) {
+            (
+                "terminal",
+                "Works in a terminal too. Click to leave these keys to the shell.",
+            )
+        } else if bound.config.terminal.shell.iter().any(|s| s == a.id) {
+            (
+                "shell",
+                "A terminal gives these keys to its shell. Click to take them back.",
+            )
+        } else {
+            return None;
+        };
+        let action = a.id;
+        let turn = cx.listener(move |page, _, window, cx| page.toggle_terminal(action, window, cx));
+        Some(
+            button(id("terminal", action), name)
+                .quiet()
+                .tip(tip)
+                .disabled(self.saving)
+                .on_click(turn),
+        )
+    }
+
+    fn row(&self, a: Action, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let action = a.id;
+        let chord: SharedString = chord_for(action, cx).into();
+        let editing = self.editing == Some(action);
+        let own = cx
+            .try_global::<Bound>()
+            .is_some_and(|b| b.config.overrides.contains_key(action));
+        let reset = (own && !editing).then(|| {
+            button(id("reset", action), "Reset")
+                .quiet()
+                .disabled(self.saving)
+                .on_click(cx.listener(move |page, _, window, cx| page.reset(action, window, cx)))
+        });
+        let shown = (!chord.is_empty()).then(|| keys(chord.clone()));
+        let line = list_row(id("record", action), a.title).trailing(row().children(shown));
+        let line = (reset.into_iter().chain(self.terminal(&a, cx)))
+            .fold(line, ListRow::action)
+            .on_click(cx.listener(move |page, _, window, cx| {
+                if !page.saving {
+                    page.start(action, window, cx);
+                }
+            }));
+        column()
+            .id(SharedString::from(format!("keymap.{action}")))
+            .test_support()
+            .aria_label(a.title)
+            .aria_description(chord)
+            .gap_0()
+            .child(line)
+            .when(editing, |d| d.child(self.recorder(cx)))
+    }
+
+    fn recorder(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let shown = match self.recorded.is_empty() {
+            true => small("Press the new keys").dim(),
+            false => small(self.recorded.join(" ")),
+        };
+        let act = |id: &'static str, label: &'static str, on: bool| {
+            button(id, label).disabled(self.saving || !on)
+        };
+        let fault = self.error.as_ref();
+        column()
+            .gap(space::XS)
+            .px(space::SM)
+            .pb(space::SM)
+            .child(
+                row()
+                    .child(
+                        row()
+                            .id("keymap.capture")
+                            .test_support()
+                            .track_focus(&self.capture)
+                            .aria_label("Record keys")
+                            .flex_1()
+                            .h(height::control())
+                            .child(shown),
+                    )
+                    .child(
+                        act("keymap.save", "Save", !self.recorded.is_empty())
+                            .main()
+                            .on_click(cx.listener(|p, _, window, cx| p.save(false, window, cx))),
+                    )
+                    .child(
+                        act("keymap.unbind", "No keys", true)
+                            .on_click(cx.listener(|p, _, window, cx| p.save(true, window, cx))),
+                    )
+                    .child(
+                        act("keymap.cancel", "Cancel", true)
+                            .quiet()
+                            .on_click(cx.listener(|p, _, window, cx| p.finish(window, cx))),
+                    ),
+            )
+            .children(fault.map(|e| said("keymap.error", e.clone(), Tone::Bad)))
+    }
+}
+
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use actions::Group::*;
-        let t = theme(cx);
-        let file = kernel::core(cx).config_dir.join("keymap.json");
-        let custom = item(
-            "Custom chords",
-            Some("Record a chord or sequence, or reload changes from the file.".into()),
-            cx,
-        )
-        .id("settings.keymapNote")
-        .test_support()
-        .child(path("settings.keymapFile", file.display().to_string(), cx))
-        .child(button(
-            "keymap.reload",
-            "Reload",
-            !self.saving,
-            cx,
-            |page, _, cx| page.reload(cx),
-        ));
-        let query = self.query.read(cx).value().trim().to_lowercase();
-        let parsed_query = (!query.is_empty())
-            .then(|| parse(&query, MAC).map(|c| strokes(&c)))
-            .flatten();
-        let config = cx.try_global::<Bound>().map(|b| b.config.clone());
+        let query = Query::new(&self.query.read(cx).value());
         let all = actions::all(cx);
         let groups: Vec<_> = [Search, Navigate, Vcs, Diff, View, Plugins]
             .into_iter()
-            .filter_map(|g| {
-                let rows: Vec<_> = all
-                    .iter()
-                    .map(|(a, _)| a)
-                    .filter(|a| a.group == g)
-                    .filter_map(|a| {
-                        let chord = chord_for(a.id, cx);
-                        let (matches_shortcut, in_terminal) = cx
-                            .try_global::<Bound>()
-                            .map(|b| {
-                                let hit =
-                                    b.visible.iter().filter(|(i, _)| *i == a.id).any(|(_, c)| {
-                                        matches_chord(c, &query, parsed_query.as_deref(), MAC)
-                                    });
-                                (hit, reaches_terminal(a.id, b, MAC))
-                            })
-                            .unwrap_or_default();
-                        if !query.is_empty()
-                            && !a.title.to_lowercase().contains(&query)
-                            && !a.id.to_lowercase().contains(&query)
-                            && !matches_shortcut
-                        {
-                            return None;
-                        }
-                        let id = a.id;
-                        let editing = self.editing == Some(id);
-                        let overridden = config
-                            .as_ref()
-                            .is_some_and(|c| c.overrides.contains_key(id));
-                        let forced_shell = config
-                            .as_ref()
-                            .is_some_and(|c| c.terminal.shell.iter().any(|s| s == id));
-                        let badge = (in_terminal || forced_shell).then(|| {
-                            let (label, tip) = if in_terminal {
-                                (
-                                    "terminal",
-                                    "Reaches the app from a terminal. Click to send to the shell.",
-                                )
-                            } else {
-                                (
-                                    "shell",
-                                    "Sent to the shell from a terminal. Click to restore default.",
-                                )
-                            };
-                            let pill =
-                                ui::pressable(SharedString::from(format!("keymap.terminal.{id}")))
-                                    .role(Role::Button)
-                                    .tab_index(0)
-                                    .aria_label(label)
-                                    .px(space::SM)
-                                    .h(ui::theme::scale(px(18.)))
-                                    .rounded(radius::PILL)
-                                    .bg(t.hover)
-                                    .text_size(text::label())
-                                    .text_color(t.muted)
-                                    .hover(|s| s.text_color(t.fg))
-                                    .tooltip(ui::tooltip::for_text(tip))
-                                    .on_hint_click(cx.listener(move |page, _, window, cx| {
-                                        page.toggle_terminal(id, window, cx);
-                                    }))
-                                    .child(label);
-                            ui::disabled(pill, self.saving).test_support()
-                        });
-                        let head = item(div().min_w_0().truncate().child(a.title), None, cx)
-                            .min_h(ui::theme::scale(px(34.)))
-                            .py(space::XS)
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .max_w(ui::theme::keymap::id_max())
-                                    .truncate()
-                                    .text_color(t.muted)
-                                    .font_family(mono(cx))
-                                    .text_size(text::small())
-                                    .child(id),
-                            )
-                            .children(badge)
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_none()
-                                    .justify_end()
-                                    .min_w(ui::theme::scale(px(90.)))
-                                    .when(!chord.is_empty(), |d| {
-                                        d.child(ui::kbd(chord.clone(), cx))
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_none()
-                                    .items_center()
-                                    .justify_end()
-                                    .gap(space::XS)
-                                    .w(ui::theme::scale(px(132.)))
-                                    .when(!editing && overridden, |d| {
-                                        d.child(button(
-                                            SharedString::from(format!("keymap.reset.{id}")),
-                                            "Reset",
-                                            !self.saving,
-                                            cx,
-                                            move |page, window, cx| page.reset(id, window, cx),
-                                        ))
-                                    })
-                                    .when(!editing, |d| {
-                                        d.child(button(
-                                            SharedString::from(format!("keymap.record.{id}")),
-                                            "Record",
-                                            !self.saving,
-                                            cx,
-                                            move |page, window, cx| page.start(id, window, cx),
-                                        ))
-                                    }),
-                            );
-                        Some(
-                            div()
-                                .id(SharedString::from(format!("keymap.{id}")))
-                                .test_support()
-                                .aria_label(a.title)
-                                .aria_description(SharedString::from(chord))
-                                .flex()
-                                .flex_col()
-                                .child(head)
-                                .when(editing, |row| {
-                                    row.child(
-                                        div()
-                                            .flex()
-                                            .min_w_0()
-                                            .items_center()
-                                            .gap(space::SM)
-                                            .px(space::LG)
-                                            .pb(space::SM)
-                                            .child(
-                                                div()
-                                                    .id("keymap.capture")
-                                                    .test_support()
-                                                    .track_focus(&self.capture)
-                                                    .aria_label("Record shortcut")
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .text_size(text::small())
-                                                    .text_color(t.muted)
-                                                    .child(if self.recorded.is_empty() {
-                                                        "Press a shortcut".into()
-                                                    } else {
-                                                        self.recorded.join(" ")
-                                                    }),
-                                            )
-                                            .child(button(
-                                                "keymap.save",
-                                                "Save",
-                                                !self.recorded.is_empty() && !self.saving,
-                                                cx,
-                                                |page, window, cx| page.save(false, window, cx),
-                                            ))
-                                            .child(button(
-                                                "keymap.unbind",
-                                                "Unbind",
-                                                !self.saving,
-                                                cx,
-                                                |page, window, cx| page.save(true, window, cx),
-                                            ))
-                                            .child(button(
-                                                "keymap.cancel",
-                                                "Cancel",
-                                                !self.saving,
-                                                cx,
-                                                |page, window, cx| page.finish(window, cx),
-                                            )),
-                                    )
-                                    .when_some(
-                                        self.error.as_ref(),
-                                        |row, error| {
-                                            row.child(
-                                                div()
-                                                    .id("keymap.error")
-                                                    .test_support()
-                                                    .aria_label(error.clone())
-                                                    .px(space::LG)
-                                                    .pb(space::SM)
-                                                    .text_size(text::small())
-                                                    .text_color(t.error)
-                                                    .child(error.clone()),
-                                            )
-                                        },
-                                    )
-                                }),
-                        )
-                    })
+            .filter_map(|group| {
+                let rows: Vec<_> = (all.iter().map(|(a, _)| *a))
+                    .filter(|a| a.group == group && query.finds(a, cx.try_global::<Bound>()))
+                    .map(|a| self.row(a, cx))
                     .collect();
-                if rows.is_empty() {
-                    return None;
-                }
-                let title = match g {
+                let title = match group {
                     Vcs => "Version control".to_string(),
-                    g => format!("{g:?}"),
+                    group => format!("{group:?}"),
                 };
-                Some(card(Some(&title), None, rows, cx))
+                (!rows.is_empty()).then(|| settings().title(title).children(rows))
             })
             .collect();
-        let search = ui::input(&self.query, cx)
-            .id("keymap.search")
-            .aria_label("Filter shortcuts");
-        let empty = (groups.is_empty() && !query.is_empty()).then(|| {
-            card(
-                None,
-                None,
-                [item("No shortcuts match.", None, cx)
-                    .id("keymap.empty")
-                    .test_support()
-                    .aria_label("No shortcuts match.")],
-                cx,
-            )
+        let none = groups.is_empty().then(|| {
+            div()
+                .id("keymap.empty")
+                .test_support()
+                .child(empty("No keys found"))
         });
-        layout(
-            "settings.keymap",
-            "Keymap",
-            "Shortcuts by action.",
-            None,
-            cx,
-        )
-        .child(card(None, None, [custom], cx))
-        .child(search)
-        .when_some(
-            self.error.as_ref().filter(|_| self.editing.is_none()),
-            |page, error| {
-                page.child(
-                    div()
-                        .id("keymap.error")
-                        .test_support()
-                        .aria_label(error.clone())
-                        .text_color(t.error)
-                        .child(error.clone()),
-                )
-            },
-        )
-        .children(empty)
-        .children(groups)
+        let file = kernel::core(cx).config_dir.join("keymap.json");
+        let own = setting("settings.keymapNote", "Click a row to record its keys")
+            .says("settings.keymapFile", file.display().to_string())
+            .control(
+                button("keymap.reload", "Reload")
+                    .tip("Read the file again")
+                    .disabled(self.saving)
+                    .on_click(cx.listener(|page, _, _, cx| page.reload(cx))),
+            );
+        let fault = self.error.as_ref().filter(|_| self.editing.is_none());
+        settings_page("settings.keymap", "Keys", [])
+            .child(settings().child(own).child(search(
+                "keymap.search",
+                &self.query,
+                "Search keys",
+                cx,
+            )))
+            .children(fault.map(|e| said("keymap.error", e.clone(), Tone::Bad)))
+            .children(none)
+            .children(groups)
     }
 }

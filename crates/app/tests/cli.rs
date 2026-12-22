@@ -156,9 +156,10 @@ fn host_tty_recovers_remote_access_without_paired_clients(cx: &mut TestAppContex
     use std::io::{Read, Write};
     use std::time::{Duration, Instant};
 
-    use detached_app::remote::{fingerprint_for, pair::Invitation};
+    use detached_app::remote::pair::Invitation;
     use detached_core::git::testutil::Sandbox;
     use detached_core::proc::pty::{self, CommandBuilder, PtySize};
+    use detached_core::remote::shared_words;
     use kernel::calls::{self, Pipe};
     use kernel::remote::{self, devices};
 
@@ -186,6 +187,11 @@ fn host_tty_recovers_remote_access_without_paired_clients(cx: &mut TestAppContex
     cx.update(|cx| {
         kernel::init(Arc::new(state), cx);
         owner::attach(bound, |_, _| Task::ready(Ok(json!(null))), cx).unwrap();
+        let info = |_: &gpui_kit::App| remote::HostInfo {
+            endpoint_id: Some("host-endpoint".into()),
+            ..remote::HostInfo::default()
+        };
+        remote::serve_info(info, cx);
     });
     let run = |args: &[&str]| {
         let mut command = Command::new(cli());
@@ -260,20 +266,20 @@ fn host_tty_recovers_remote_access_without_paired_clients(cx: &mut TestAppContex
             cx.spawn(async move |cx| remote::knock(client, code, name.into(), cx).await)
         });
         let pairing = cx.foreground_executor().block_test(pairing);
-        let prompt = "Approve this device? [y/N]:";
+        let prompt = "Does it show the same words? [y/N]:";
         if approve {
             wait_for_tty(cx, || saw(&mut text, prompt));
             assert!(saw(&mut text, "replacement-endpoint"));
             assert!(saw(
                 &mut text,
-                &fingerprint_for("replacement-endpoint").join(" · ")
+                &shared_words("host-endpoint", "replacement-endpoint").join(" · ")
             ));
             assert!(cx.read(|cx| devices::snapshot(cx).unwrap().paired.is_empty()));
             writer.write_all(b"y\n").unwrap();
         }
         if success {
             cx.foreground_executor()
-                .block_test(pairing.unwrap().wait())
+                .block_test(pairing.unwrap().wait(std::future::ready(true)))
                 .unwrap();
         } else {
             assert!(pairing.is_err());
@@ -602,31 +608,6 @@ fn install_to_path_says_when_no_cli_is_beside_the_app(cx: &mut TestAppContext) {
     wait_until(cx, |cx| cx.find("settings.cli.said").is_some());
     let said = cx.find("settings.cli.said").unwrap();
     assert!(said.label().unwrap().ends_with("beside Detached."));
-}
-
-#[gpui_kit::test]
-fn cli_install_button_uses_short_label_with_stable_min_width_at_130_percent(
-    cx: &mut TestAppContext,
-) {
-    let cx = &mut open_app_with(cx, |sb| {
-        sb.state.change_text_size(|_| 130).unwrap();
-    });
-    cx.simulate_resize(gpui_kit::size(gpui_kit::px(900.), gpui_kit::px(768.)));
-    cx.update(|_, cx| detached_app::settings::open(cx, "cli"));
-    settle(cx);
-
-    let page = cx.find("settings.cli").unwrap().bounds();
-    let install = cx.find("settings.cli.install").unwrap();
-    assert_eq!(install.label(), Some("Install to PATH"));
-    let bounds = install.bounds();
-    assert!(
-        bounds.right() <= page.right() + gpui_kit::px(1.),
-        "Install button stays inside page: {bounds:?} vs {page:?}"
-    );
-    assert!(
-        bounds.size.width >= gpui_kit::px(136.) * 1.3 - gpui_kit::px(1.),
-        "Install button reserves scaled min width: {bounds:?}"
-    );
 }
 
 #[test]

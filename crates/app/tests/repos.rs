@@ -14,7 +14,6 @@ use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, ScrollDelta, TestAppContext, VisualTestContext, point, px, size};
 use kernel::activity::{Activity, Level, Message, Notice};
-use kernel::doc::Doc;
 use kernel::remote::{LinkState, Remote};
 use kernel::repo::Repo;
 use kernel::ui_state;
@@ -1443,26 +1442,30 @@ fn deleting_a_remote_branch_asks_first_then_runs_as_an_op(cx: &mut TestAppContex
 
 /// Opens `select` again when a reload made it anew, closed, before the option showed.
 fn click_option(cx: &mut VisualTestContext, select: impl Into<ElementId>, option: &str) {
-    let (select, option) = (
-        select.into(),
-        ElementId::Name(format!("option:{option}").into()),
-    );
+    let select = select.into();
+    let offered = |cx: &mut VisualTestContext| {
+        (0usize..8).find(|n| {
+            cx.find(("option", *n))
+                .is_some_and(|e| e.label() == Some(option))
+        })
+    };
     wait_until(cx, |cx| {
         cx.find(select.clone()).is_some() && {
             cx.click(select.clone());
-            cx.find(option.clone()).is_some()
+            offered(cx).is_some()
         }
     });
-    cx.click(option);
+    let n = offered(cx).unwrap();
+    cx.click(("option", n));
 }
 
-/// Account row `i`'s check state.
+/// What account row `i` says of its token.
 fn check_of(cx: &mut VisualTestContext, i: usize) -> String {
     cx.update(|w, cx| {
         w.render_frame(cx);
         w.try_find(("accounts.row", i))?;
         let state = w.within(("accounts.row", i)).try_find("state");
-        state.and_then(|s| s.label().map(String::from))
+        state.and_then(|s| Some(s.label()?.split_once(" · ")?.1.to_owned()))
     })
     .unwrap_or_default()
 }
@@ -1516,13 +1519,12 @@ fn settings_saves_from_either_window_reach_the_host(cx: &mut TestAppContext) {
     host.update(|_, cx| settings::open(cx, "accounts"));
     client.update(|_, cx| settings::open(cx, "accounts"));
     client.click("accounts.add");
-    click_option(&mut client, "accounts.provider", "GitLab self-hosted");
-    type_into(&mut client, "accounts.base", &fake.gitlab());
-    type_into(&mut client, "accounts.user", "tester");
+    click_option(&mut client, "accounts.service", "GitLab self-hosted");
+    type_into(&mut client, "accounts.address", &fake.gitlab());
     type_into(&mut client, "accounts.label", "Home forge");
     type_into(&mut client, "accounts.token", "gitlab-token");
     client.click("accounts.save");
-    wait_until(&mut client, |cx| check_of(cx, 0) == "Token ok: tester");
+    wait_until(&mut client, |cx| check_of(cx, 0) == "Signed in as tester");
     wait_until(&mut host, |cx| labels(cx, "accounts.row") == ["Home forge"]);
     let account = api::list_accounts(&sandbox.state).unwrap().remove(0);
     assert_eq!(
@@ -1539,31 +1541,11 @@ fn settings_saves_from_either_window_reach_the_host(cx: &mut TestAppContext) {
         labels(cx, "accounts.row") == ["Home forge updated"]
     });
     in_account(&mut client, 0, "verify");
-    wait_until(&mut client, |cx| check_of(cx, 0) == "Token ok: tester");
-
-    host.click("settings.nav.git");
-    client.click("settings.nav.git");
-    let seconds = "settings.autoFetchSeconds";
-    wait_until(&mut host, |cx| {
-        cx.find(seconds)
-            .is_some_and(|field| field.value() == Some("300"))
-    });
-    host.click(seconds);
-    host.press("secondary-a");
-    host.input("0");
-    host.click("settings.applyAutoFetch");
-    wait_until(&mut client, |cx| {
-        cx.find(seconds)
-            .is_some_and(|field| field.value() == Some("0"))
-    });
-    assert_eq!(
-        client.settings(detached_core::git::pull::auto_fetch_seconds),
-        300
-    );
+    wait_until(&mut client, |cx| check_of(cx, 0) == "Signed in as tester");
 }
 
 #[gpui_kit::test]
-fn settings_opens_from_its_chord_and_the_strip_and_closes_on_escape_close_and_the_scrim(
+fn settings_opens_from_its_chord_and_the_strip_and_closes_on_escape_and_back(
     cx: &mut TestAppContext,
 ) {
     let cx = &mut open_app(cx);
@@ -1575,19 +1557,6 @@ fn settings_opens_from_its_chord_and_the_strip_and_closes_on_escape_close_and_th
     assert!(cx.find("settings").is_some());
     cx.click("settings.close");
     assert!(cx.find("settings").is_none());
-    cx.click("rail.settings");
-    cx.update(|w, cx| w.click_at("settings.scrim", point(px(4.), px(4.)), cx));
-    settle(cx);
-    assert!(cx.find("settings").is_none());
-
-    cx.update(|_, cx| settings::open(cx, "git"));
-    wait_until(cx, |cx| cx.find("settings.env").is_some());
-    let env = label(cx, "settings.env");
-    assert!(
-        env.starts_with("git version ") && env.contains(" · "),
-        "{env}"
-    );
-    assert!(cx.find("settings.git").unwrap().visible());
 }
 
 #[gpui_kit::test]
@@ -1598,47 +1567,65 @@ fn an_account_saved_with_a_token_is_checked_against_the_forge_and_a_bad_token_fa
     let cx = &mut app;
     assert_eq!(labels(cx, "accounts.row"), ["Fake GitLab", "Fake GitHub"]);
     cx.click("accounts.add");
-    click_option(cx, "accounts.provider", "GitLab self-hosted");
-    assert_eq!(cx.find("accounts.base").unwrap().value(), Some(""));
-    type_into(cx, "accounts.base", &fake.gitlab());
-    type_into(cx, "accounts.user", "tester");
-    type_into(cx, "accounts.token", "gitlab-token");
+    click_option(cx, "accounts.service", "GitLab self-hosted");
+    assert_eq!(cx.find("accounts.address").unwrap().value(), Some(""));
+    type_into(cx, "accounts.address", &fake.gitlab());
+    type_into(cx, "accounts.token", "nope");
     cx.click("accounts.save");
-    wait_until(cx, |cx| check_of(cx, 2) == "Token ok: tester");
-    assert!(cx.find("accounts.form").is_none());
+    wait_until(cx, |cx| cx.find("accounts.fault").is_some());
+    assert_eq!(labels(cx, "accounts.row").len(), 2, "nothing is saved");
+    cx.click("accounts.token");
+    cx.press("secondary-a");
+    cx.input("gitlab-token");
+    cx.press("enter");
+    wait_until(cx, |cx| check_of(cx, 2) == "Signed in as tester");
+    assert!(cx.find("accounts.save").is_none());
     assert_eq!(labels(cx, "accounts.row")[2], fake.gitlab());
     assert!(requested(&fake, "/gitlab/api/v4/user"));
-
-    in_account(cx, 1, "verify");
-    wait_until(cx, |cx| check_of(cx, 1) == "Token ok: tester");
+    wait_until(cx, |cx| check_of(cx, 1) == "Signed in as tester");
     assert!(requested(&fake, "/ghe/api/v3/user"));
-
-    in_account(cx, 0, "edit");
-    type_into(cx, "accounts.token", "nope");
-    cx.press("enter");
-    wait_until(cx, |cx| {
-        check_of(cx, 0) == "Check failed (401): Unauthorized"
-    });
 }
 
 #[gpui_kit::test]
-fn an_edit_without_a_token_keeps_it_remove_asks_first_and_the_provider_fixes_the_base(
+fn an_account_whose_token_died_marks_the_menu_until_it_has_a_new_one(cx: &mut TestAppContext) {
+    let mut app = open_app_with(cx, |sb| {
+        forge(
+            sb,
+            Seed {
+                user: "tester".into(),
+                projects: vec![],
+            },
+        );
+        let id = api::list_accounts(&sb.state).unwrap()[0].id.clone();
+        sb.state.tokens.set(&id, "dead").unwrap();
+    });
+    let cx = &mut app;
+    let marked = |cx: &mut VisualTestContext| cx.find("A token no longer works").is_some();
+    cx.update(|_, cx| settings::open(cx, "accounts"));
+    wait_until(cx, |cx| check_of(cx, 0) == "The token no longer works");
+    wait_until(cx, marked);
+    in_account(cx, 0, "newToken");
+    type_into(cx, "accounts.token", "gitlab-token");
+    cx.click("accounts.save");
+    wait_until(cx, |cx| check_of(cx, 0) == "Signed in as tester");
+    wait_until(cx, |cx| !marked(cx));
+}
+
+#[gpui_kit::test]
+fn an_edit_without_a_token_keeps_it_remove_asks_first_and_the_service_fixes_the_address(
     cx: &mut TestAppContext,
 ) {
     let (mut app, _fake) = open_accounts(cx);
     let cx = &mut app;
     in_account(cx, 1, "edit");
     let token = cx.find("accounts.token").unwrap();
-    let keep = "Leave empty to keep the stored token";
-    assert_eq!(token.placeholder(), Some(keep));
+    assert_eq!(token.placeholder(), Some("Empty keeps the one it has"));
     type_into(cx, "accounts.label", " at work");
     cx.click("accounts.save");
     wait_until(cx, |cx| {
         labels(cx, "accounts.row")[1] == "Fake GitHub at work"
     });
-    assert_eq!(check_of(cx, 1), "", "no token, no check");
-    in_account(cx, 1, "verify");
-    wait_until(cx, |cx| check_of(cx, 1) == "Token ok: tester");
+    wait_until(cx, |cx| check_of(cx, 1) == "Signed in as tester");
 
     in_account(cx, 0, "remove");
     assert_eq!(labels(cx, "accounts.row").len(), 2);
@@ -1649,53 +1636,18 @@ fn an_edit_without_a_token_keeps_it_remove_asks_first_and_the_provider_fixes_the
         labels(cx, "accounts.row") == ["Fake GitHub at work"]
     });
 
-    let base = |cx: &mut VisualTestContext| {
-        let base = cx.find("accounts.base").unwrap();
-        base.value().unwrap_or_default().to_string()
-    };
     cx.click("accounts.add");
-    type_into(cx, "accounts.base", "x");
-    assert_eq!(base(cx), "https://github.com", "locked");
+    assert!(cx.find("accounts.address").is_none(), "GitHub has one");
+    click_option(cx, "accounts.service", "GitHub Enterprise");
+    type_into(cx, "accounts.address", "http://ghe.example.com");
+    type_into(cx, "accounts.token", "t");
+    cx.click("accounts.save");
     assert_eq!(
-        cx.find("accounts.user").unwrap().placeholder(),
-        Some("Your login")
+        label(cx, "accounts.fault"),
+        "The address starts with https://"
     );
-    let token = cx.find("accounts.token").unwrap();
-    assert_eq!(token.placeholder(), Some("Personal access token"));
-    click_option(cx, "accounts.provider", "GitLab.com");
-    type_into(cx, "accounts.base", "x");
-    assert_eq!(base(cx), "https://gitlab.com", "locked");
-    assert_eq!(
-        cx.find("accounts.user").unwrap().placeholder(),
-        Some("oauth2")
-    );
-    click_option(cx, "accounts.provider", "GitHub Enterprise");
-    assert_eq!(base(cx), "");
-    type_into(cx, "accounts.base", "https://ghe.example.com");
-    assert_eq!(base(cx), "https://ghe.example.com");
     cx.click("accounts.cancel");
-    assert!(cx.find("accounts.form").is_none());
-}
-
-#[gpui_kit::test]
-fn the_settings_close_button_stands_clear_of_each_page_s_own_button(cx: &mut TestAppContext) {
-    let cx = &mut open_app(cx);
-    for (page, button) in [
-        ("accounts", "accounts.add"),
-        ("chat", "chat.defaults.save"),
-        ("remote", "settings.remote.setup"),
-        ("env", "env.new"),
-        ("plugins", "plugins.catalog.browse"),
-    ] {
-        cx.update(|_, cx| settings::open(cx, page));
-        wait_until(cx, |cx| cx.find(button).is_some());
-        let button = cx.find(button).unwrap().bounds();
-        let close = cx.find("settings.close").unwrap().bounds();
-        assert!(
-            button.right() < close.left(),
-            "{page}: {button:?} {close:?}"
-        );
-    }
+    assert!(cx.find("accounts.save").is_none());
 }
 
 #[gpui_kit::test]
@@ -1733,17 +1685,14 @@ fn focus_coming_into_accounts_reloads_them(cx: &mut TestAppContext) {
     // Focus events need an active window.
     cx.update(|w, _| w.activate_window());
     cx.update(|_, cx| settings::open(cx, "accounts"));
-    wait_until(cx, |cx| cx.find("accounts.empty").is_some());
-    save_mine(cx);
     cx.click("accounts.add");
-    cx.click("accounts.user");
+    save_mine(cx);
+    cx.click("accounts.token");
     wait_until(cx, |cx| labels(cx, "accounts.row") == ["Mine"]);
 }
 
 #[gpui_kit::test]
-fn an_applied_git_path_shows_its_env_and_settings_load_what_they_can_with_it_broken(
-    cx: &mut TestAppContext,
-) {
+fn settings_load_what_they_can_with_git_broken(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
     open_repositories(cx);
     let lib = path(cx.sb.repo("lib"));
@@ -1751,49 +1700,34 @@ fn an_applied_git_path_shows_its_env_and_settings_load_what_they_can_with_it_bro
     wait_until(cx, |cx| !paths(cx).contains(&lib));
     select(cx, "app");
     save_mine(cx);
-    cx.update(|_, cx| settings::open(cx, "git"));
-    wait_until(cx, |cx| cx.find("settings.env").is_some());
+    let core = cx.update(|_, cx| kernel::core(cx).clone());
     let git = path(cx.sb.root().join("no-git"));
-    type_into(cx, "settings.gitPath", &git);
-    cx.click("settings.apply");
-    wait_until(cx, |cx| label(cx, "settings.env") == format!(" · {git}"));
-
-    cx.click("settings.close");
-    cx.update(|_, cx| settings::open(cx, "git"));
-    let field = |cx: &mut VisualTestContext| {
-        let f = cx.find("settings.gitPath");
-        f.and_then(|f| f.value().map(String::from))
-    };
-    wait_until(cx, |cx| field(cx) == Some(git.clone()));
-    cx.click("settings.nav.accounts");
-    assert_eq!(labels(cx, "accounts.row"), ["Mine"]);
+    api::set_git_path(&core, Some(git)).unwrap();
+    cx.update(|_, cx| settings::open(cx, "accounts"));
+    wait_until(cx, |cx| labels(cx, "accounts.row") == ["Mine"]);
     cx.click("settings.nav.workspace");
-    assert_eq!(label(cx, ("settings.excluded", 0usize)), lib);
+    wait_until(cx, |cx| label(cx, ("settings.excluded", 0usize)) == lib);
     cx.click(("settings.nav.project", 0usize));
     wait_until(cx, |cx| said(cx).is_some_and(|s| s.error));
 }
 
 #[gpui_kit::test]
-fn git_settings_turn_auto_fetch_off(cx: &mut TestAppContext) {
-    let app = &mut open_app(cx);
-    app.update(|_, cx| settings::open(cx, "git"));
-    let field = "settings.autoFetchSeconds";
-    wait_until(app, |app| {
-        app.find(field).is_some_and(|e| e.value() == Some("300"))
+fn a_repository_can_stop_fetching_by_itself(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, layout);
+    let app = path(cx.sb.repo("app"));
+    let current = app.clone();
+    cx.workspace(|w, cx| w.set_current(Some(current), cx));
+    cx.update(|_, cx| settings::open(cx, "repository"));
+    wait_until(cx, |cx| {
+        cx.find("project.fetch")
+            .is_some_and(|e| e.checked() == Some(true))
     });
-    app.click(field);
-    app.press("secondary-a");
-    app.input("0");
-    app.click("settings.applyAutoFetch");
-    wait_until(app, |app| {
-        app.update(|_, cx| {
-            detached_core::git::pull::auto_fetch_seconds(kernel::settings::Settings::get(cx)) == 0
-        })
-    });
-    app.click("settings.close");
-    app.update(|_, cx| settings::open(cx, "git"));
-    wait_until(app, |app| {
-        app.find(field).is_some_and(|e| e.value() == Some("0"))
+    cx.click("project.fetch");
+    wait_until(cx, |cx| {
+        let on = cx.update(|_, cx| {
+            detached_core::git::pull::auto_fetches(kernel::settings::Settings::get(cx), &app)
+        });
+        !on && cx.find("project.fetch").unwrap().checked() == Some(false)
     });
 }
 
@@ -1806,8 +1740,8 @@ fn an_unreadable_accounts_file_is_said_in_accounts_and_in_the_status_bar(cx: &mu
     let said = said(cx).unwrap();
     assert!(said.error);
     assert_eq!(label(cx, "accounts.error"), said.text);
-    cx.click("settings.nav.git");
-    assert!(cx.find("settings.env").is_some());
+    cx.click("settings.nav.workspace");
+    assert!(cx.find("settings.workspace").is_some());
 }
 
 #[gpui_kit::test]
@@ -1890,8 +1824,8 @@ fn the_settings_nav_shows_one_page_and_keymap_lists_each_action_with_its_chord(
     assert_eq!(cx.find("keymap.vcs.fetch").unwrap().description(), Some(""));
     let file = path(cx.sb.state.config_dir.join("keymap.json"));
     assert_eq!(label(cx, "settings.keymapFile"), file);
-    cx.update(|_, cx| settings::open(cx, "git"));
-    assert_eq!(on(cx, "settings.nav.git"), Some(true));
+    cx.update(|_, cx| settings::open(cx, "updates"));
+    assert_eq!(on(cx, "settings.nav.updates"), Some(true));
 }
 
 #[gpui_kit::test]

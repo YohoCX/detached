@@ -115,14 +115,10 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
     let code = label(&mut home, "remote.invite.code").unwrap();
     client.update(|w, cx| detached_app::actions::dispatch(w, cx, "remote.connect"));
     settle(&client);
+    client.click("remote.connect.computer");
     client.click("remote.connect.code");
     client.input(&code);
     client.click("remote.connect.continue");
-    assert_eq!(
-        label(&mut client, "remote.connect.hostFingerprint"),
-        label(&mut home, "remote.invite.fingerprint"),
-    );
-    client.click("remote.connect.knock");
     wait_until(&mut home, |cx| ready(cx, "remote.confirm.approve"));
     home.click("remote.confirm.approve");
     wait_until(&mut client, |cx| cx.find("remote.connect.open").is_some());

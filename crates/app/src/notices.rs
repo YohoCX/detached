@@ -210,7 +210,7 @@ fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
 
             if host.is_some() && crate::remote::client_id(cx).as_ref() == Some(&endpoint) {
                 kernel::activity::say(
-                    "Confirm revoking this device in Settings › Remote",
+                    "Take this computer's own access away on the Machines page",
                     true,
                     cx,
                 );

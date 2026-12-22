@@ -13,7 +13,7 @@ required.
 
 ### From the catalog (recommended)
 
-1. Open **Settings › Plugins** in Detached and install **Outline** from the catalog (Detached
+1. Open **Settings › Installed** in Detached and install **Outline** from the catalog (Detached
    downloads and SHA-256 verifies the prebuilt `detached-outline` binary for your platform).
 2. Review the plugin and click **Allow**.
 3. Click **Secrets**, paste your `OUTLINE_API_KEY`, and if you self-host Outline set
@@ -29,7 +29,7 @@ directly without prebuilt `[binary.<target>]` hashes:
 cargo install --path crates/plugins-native --bin detached-outline
 ```
 
-Then in **Settings › Plugins**, click **Add a plugin…** and choose `docs/plugins/outline`.
+Then in **Settings › Catalog**, press **From a folder** and choose `docs/plugins/outline`.
 
 ## Read-only tools
 

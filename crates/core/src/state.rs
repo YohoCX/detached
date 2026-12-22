@@ -171,6 +171,7 @@ impl AppState {
     pub fn run_startup_chores(&self) -> bool {
         // A failed move is retried at the next boot.
         let keymap_changed = crate::council::migrate::run_reporting(self).unwrap_or(false);
+        let _ = crate::settings::upgrade(self);
         let _ = crate::proc::agent_temp::reap(&self.data_dir);
         keymap_changed
     }

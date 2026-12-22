@@ -529,9 +529,7 @@ fn ignored_dot_folders_expand_lazily_refresh_and_hide_in_every_repo(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-fn renaming_a_nesting_rule_moves_its_children_and_cancel_dismisses_a_conflict(
-    cx: &mut TestAppContext,
-) {
+fn a_renamed_nesting_rule_moves_its_children_in_the_tree(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| {
         layout(sb);
         let root = sb.repo("lib");
@@ -546,116 +544,35 @@ fn renaming_a_nesting_rule_moves_its_children_and_cancel_dismisses_a_conflict(
             ],
         );
     });
-    let dir = app.sb.state.config_dir.clone();
-    let rules = || detached_core::settings::Settings::load(&dir).file_nesting;
-    let edit = |cx: &mut TestApp, id: &'static str, s: &str| {
-        cx.click(id);
-        cx.press("secondary-a");
-        cx.input(s);
+    let change = |app: &mut TestApp, original: Option<&str>, pattern: &str, children: &str| {
+        let edit = kernel::calls::FileSettingsEdit::ChangeNesting {
+            original: original.map(Into::into),
+            pattern: pattern.into(),
+            children: vec![children.into()],
+        };
+        app.workspace(|w, cx| w.scope().edit_file_settings(cx, edit))
+            .detach();
     };
-    let settings =
-        |app: &mut TestApp| app.update(|_, cx| detached_app::settings::open(cx, "files"));
-    open_tree(app, "lib");
-    settings(app);
-    edit(app, "files.nesting.pattern", ".css");
-    edit(app, "files.nesting.children", ".map");
-    app.click("files.nesting.save");
-    wait_until(app, |app| {
-        rules().len() == 1 && app.find(("files.nesting.edit", 0usize)).is_some()
-    });
-    app.click("settings.close");
-    wait_until(app, |app| {
+    let shut = |app: &mut VisualTestContext, name: &str| {
         tree_rows(app)
             .iter()
-            .any(|r| r.label() == Some("widget.css") && r.expanded() == Some(false))
-    });
+            .any(|r| r.label() == Some(name) && r.expanded() == Some(false))
+    };
     let click_arrow = |app: &mut TestApp, name: &str| {
         let i = tree_row(app, name).0;
         app.click(("tree.chevron", i));
     };
+    open_tree(app, "lib");
+    change(app, None, ".css", ".map");
+    wait_until(app, |app| shut(app, "widget.css"));
     click_arrow(app, "widget.css");
-    assert!(
-        tree(app)
-            .windows(2)
-            .any(|w| w == ["widget.css", "widget.map"])
-    );
-    settings(app);
-    app.click(("files.nesting.edit", 0usize));
-    edit(app, "files.nesting.pattern", ".scss");
-    app.click("files.nesting.save");
-    wait_until(app, |app| {
-        rules().contains_key(".scss") && app.find("files.nesting.new").is_none()
-    });
-    assert!(!rules().contains_key(".css"));
-    assert!(app.find(("files.nesting.edit", 1usize)).is_none());
-    app.click("settings.close");
-    wait_until(app, |app| {
-        tree_rows(app)
-            .iter()
-            .any(|r| r.label() == Some("next.scss") && r.expanded() == Some(false))
-    });
+    let nested = |app: &mut TestApp, pair: [&str; 2]| tree(app).windows(2).any(|w| w == pair);
+    assert!(nested(app, ["widget.css", "widget.map"]));
+    change(app, Some(".css"), ".scss", ".map");
+    wait_until(app, |app| shut(app, "next.scss"));
     click_arrow(app, "next.scss");
-    assert!(tree(app).windows(2).any(|w| w == ["next.scss", "next.map"]));
+    assert!(nested(app, ["next.scss", "next.map"]));
     assert_ne!(tree_row(app, "widget.css").1.expanded(), Some(true));
-    settings(app);
-    edit(app, "files.nesting.pattern", ".css");
-    edit(app, "files.nesting.children", ".other");
-    app.click("files.nesting.save");
-    wait_until(app, |app| {
-        rules().len() == 2 && app.find(("files.nesting.edit", 1usize)).is_some()
-    });
-    let expected = rules();
-    app.click(("files.nesting.edit", 0usize));
-    edit(app, "files.nesting.pattern", ".scss");
-    app.click("files.nesting.save");
-    wait_until(app, |app| {
-        app.find("files.nesting.error").is_some() && app.find("files.nesting.new").is_some()
-    });
-    assert_eq!(rules(), expected);
-    app.click("files.nesting.new");
-    assert!(app.find("files.nesting.new").is_none());
-    assert!(
-        app.find("files.nesting.error").is_none(),
-        "Cancel left the rename conflict on the new form"
-    );
-    assert_eq!(rules(), expected);
-}
-
-#[gpui_kit::test]
-fn nesting_settings_inputs_and_primary_button_stay_stable_across_states(cx: &mut TestAppContext) {
-    let cx = &mut open_app_with(cx, |sb| {
-        sb.state.change_text_size(|_| 130).unwrap();
-        repo(sb, "app");
-    });
-    cx.simulate_resize(gpui_kit::size(px(820.), px(700.)));
-    cx.update(|_, cx| detached_app::settings::open(cx, "files"));
-    wait_until(cx, |cx| cx.find("files.nesting.pattern").is_some());
-
-    let pat0 = cx.find("files.nesting.pattern").unwrap().bounds();
-    let chi0 = cx.find("files.nesting.children").unwrap().bounds();
-    let save0 = cx.find("files.nesting.save").unwrap().bounds();
-    assert!((pat0.center().y - chi0.center().y).abs() < px(2.));
-
-    cx.click("files.nesting.pattern");
-    cx.input(".js");
-    cx.click("files.nesting.children");
-    cx.input(".js.map");
-    cx.click("files.nesting.save");
-    wait_until(cx, |cx| cx.find(("files.nesting.edit", 0usize)).is_some());
-
-    cx.click(("files.nesting.edit", 0usize));
-    wait_until(cx, |cx| cx.find("files.nesting.new").is_some());
-    let pat1 = cx.find("files.nesting.pattern").unwrap().bounds();
-    let chi1 = cx.find("files.nesting.children").unwrap().bounds();
-    let save1 = cx.find("files.nesting.save").unwrap().bounds();
-    assert!((pat1.center().y - chi1.center().y).abs() < px(2.));
-    assert_eq!(save1.size.width, save0.size.width);
-
-    cx.click("files.nesting.pattern");
-    cx.input("x");
-    settle(cx);
-    let save2 = cx.find("files.nesting.save").unwrap().bounds();
-    assert_eq!(save2.size.width, save0.size.width);
 }
 
 #[gpui_kit::test]

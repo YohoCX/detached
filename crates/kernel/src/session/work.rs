@@ -8,6 +8,7 @@ use detached_core::inbox::{Dispatch, GitSnapshot, ObservedActivity, WorkerOutcom
 use detached_core::plugins::PluginFilter;
 use detached_core::run_record::{self, Scope};
 use detached_core::sessions;
+use detached_core::settings::WorkLimit;
 use detached_core::types::RepoInfo;
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
@@ -26,9 +27,7 @@ const CANCELLED: &str = "The turn ended or was stopped before the worker started
 pub(super) fn policy(cx: &App) -> Result<CouncilStart, String> {
     let config: adapters::Config = Settings::get(cx).block(adapters::BLOCK).unwrap_or_default();
     match config.council {
-        CouncilStart::Never => {
-            Err("The user does not let agents start workers (Settings › Agents).".into())
-        }
+        CouncilStart::Never => Err("The user does not let agents start workers.".into()),
         other => Ok(other),
     }
 }
@@ -41,8 +40,28 @@ pub(super) fn provider(id: &str, cx: &App) -> Result<&'static Provider, String> 
     let config: adapters::Config = Settings::get(cx).block(adapters::BLOCK).unwrap_or_default();
     match config.shows(provider) {
         true => Ok(provider),
-        false => Err(format!("{} is off in Settings › Agents.", provider.name)),
+        false => Err(format!(
+            "{} is off in Settings › Installed agents.",
+            provider.name
+        )),
     }
+}
+
+/// Whether one more worker may start under the owner's limit.
+fn room(cx: &App) -> Result<(), String> {
+    let WorkLimit::Most(most) = WorkLimit::read(Settings::get(cx)) else {
+        return Ok(());
+    };
+    let working = super::all(cx).filter(|s| {
+        let s = s.read(cx);
+        s.is_worker() && matches!(s.state, State::Starting | State::Running)
+    });
+    if working.count() < most {
+        return Ok(());
+    }
+    Err(format!(
+        "The user lets {most} workers run at once; start this one when another finishes."
+    ))
 }
 
 /// The worker's spec: `agent`'s choices, the rest from the conductor's chat. Another provider
@@ -327,6 +346,7 @@ pub(super) fn start(
             })?;
             let mut worker = cx.update(|cx| {
                 policy(&me, cx)?;
+                room(cx)?;
                 check_plan(cx, &repo)?;
                 let spec = spec(me.read(cx), &repo, &act.agent, cx)?;
                 let plugins = me.read(cx).worker_plugins(act.plugins.as_deref());

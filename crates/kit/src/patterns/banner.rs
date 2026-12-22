@@ -17,7 +17,7 @@ pub struct Banner {
     id: ElementId,
     text: SharedString,
     tone: Tone,
-    button: Option<Button>,
+    buttons: Vec<Button>,
 }
 
 pub fn banner(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Banner {
@@ -25,7 +25,7 @@ pub fn banner(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Banner
         id: id.into(),
         text: text.into(),
         tone: Tone::Dim,
-        button: None,
+        buttons: Vec::new(),
     }
 }
 
@@ -36,7 +36,7 @@ impl Banner {
     }
 
     pub fn button(mut self, button: Button) -> Self {
-        self.button = Some(button);
+        self.buttons.push(button);
         self
     }
 }
@@ -62,6 +62,6 @@ impl RenderOnce for Banner {
             .child(signal(self.tone, cx))
             // A narrow window wraps it, since a warning cut off says nothing.
             .child(div().flex_1().min_w_0().child(small(self.text).wraps()))
-            .children(self.button)
+            .child(row().flex_none().children(self.buttons))
     }
 }

@@ -36,23 +36,21 @@ fn add_jira_account_list_issues_open_create_branch_and_start_chat_with_brief(
     });
     let cx = &mut app;
 
-    // Add Jira Cloud account through Settings › Accounts and verify connection check passes.
     cx.update(|_, cx| settings::open(cx, "accounts"));
-    wait_until(cx, |cx| cx.find("jira.accounts.add").is_some());
-    cx.click("jira.accounts.add");
-    wait_until(cx, |cx| cx.find("jira.accounts.form").is_some());
-    type_into(cx, "jira.accounts.base", &cloud_url);
-    type_into(cx, "jira.accounts.email", "dev@example.com");
-    type_into(cx, "jira.accounts.label", "Work Cloud");
-    type_into(cx, "jira.accounts.token", "jira-cloud-token");
-    cx.click("jira.accounts.save");
-    wait_until(cx, |cx| cx.find(("jira.accounts.row", 0usize)).is_some());
+    wait_until(cx, |cx| cx.find("accounts.add").is_some());
+    cx.click("accounts.add");
+    choose(cx, "accounts.service", "Jira");
+    type_into(cx, "accounts.address", &cloud_url);
+    type_into(cx, "accounts.email", "dev@example.com");
+    type_into(cx, "accounts.label", "Work Cloud");
+    type_into(cx, "accounts.token", "jira-cloud-token");
+    cx.click("accounts.save");
     wait_until(cx, |cx| {
         cx.update(|w, cx| {
             w.render_frame(cx);
             w.find_all("state")
                 .into_iter()
-                .any(|e| e.label().is_some_and(|l| l.contains("Token ok: Jane Dev")))
+                .any(|e| e.label() == Some("Jira · Signed in as Jane Dev"))
         })
     });
     cx.update(|_, cx| settings::close(cx));

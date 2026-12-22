@@ -3,7 +3,6 @@
 mod api;
 pub(crate) mod branches;
 mod list;
-mod pages;
 mod picker;
 mod places;
 mod repository;
@@ -20,6 +19,7 @@ use gpui_kit::{
 
 pub use api::*;
 use branches::branches;
+pub(crate) use places::switch_only;
 use sync::sync_buttons;
 
 use crate::actions::{self, Registration};
@@ -80,7 +80,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     repository::register(cx);
     window::foot(cx, Foot::Branch, 0, branches);
     window::foot(cx, Foot::Right, 1, |_, cx| sync_buttons(cx));
-    pages::register(cx);
     crate::tour::register_guide(
         cx,
         crate::tour::Guide {

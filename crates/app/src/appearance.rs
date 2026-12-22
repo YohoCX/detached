@@ -1,29 +1,19 @@
-//! The Appearance page of Settings: the theme, light or dark, and the folder of theme files.
+//! The theme in use: read from the app, the user's folder and plugins, and how big the text is.
 
 use std::path::{Path, PathBuf};
 
-use detached_core::api;
 use detached_core::plugins::{Plugin, State as PluginState};
-use detached_core::settings::{DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE, TEXT_SIZE_STEP};
+use detached_core::settings::{DEFAULT_TEXT_SIZE, TEXT_SIZE_STEP};
 use detached_core::state::AppState;
-use gpui_kit::base::TestSupportExt;
-use gpui_kit::{
-    AnyView, App, AppContext, Context, FontWeight, Global, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Task, Window,
-    div, px, relative, transparent_black,
-};
+use gpui_kit::{App, Global, Task};
 use kernel::blocking;
 use kernel::invalidate;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::ui_state::UiState;
-use ui::key_hints::HintClick;
-use ui::page::{button, card, item, labeled, layout, toggle};
-use ui::theme::{Mode, Theme, space};
-use ui::{radius, segmented, text, theme};
+use ui::theme::{self, Theme};
 
 use crate::actions::{self, Group, Registration};
-use crate::shell::popups::waiting_hud;
 
 #[derive(Default)]
 struct TextSizeSave(Option<Task<()>>);
@@ -189,209 +179,4 @@ pub(crate) fn register(cx: &mut App) -> Vec<Registration> {
         }),
         register("text.reset", "Reset Text Size", |_| DEFAULT_TEXT_SIZE),
     ]
-}
-
-pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|cx| {
-        let core = kernel::core(cx).clone();
-        let loaded = blocking::run(cx, move || previews(&core));
-        kernel::spawn_entity(cx, async move |this, cx| {
-            let previews = loaded.await;
-            let _ = this.update(cx, |a: &mut Appearance, cx| {
-                a.previews = previews;
-                cx.notify();
-            });
-        })
-        .detach();
-        Appearance { previews: vec![] }
-    })
-    .into()
-}
-
-struct Appearance {
-    previews: Vec<(String, Theme, Theme)>,
-}
-
-impl Appearance {
-    /// A radio tile for theme `name`, its preview drawn in that theme's own tokens.
-    fn swatch(&self, name: String, on: bool, cx: &App) -> impl IntoElement + use<> {
-        let t = theme(cx);
-        let own = self.previews.iter().find(|p| p.0 == name);
-        let own = own.map(|p| if theme::is_dark(cx) { &p.2 } else { &p.1 });
-        let bar = |w: f32, color| div().w(relative(w)).h(space::XS).rounded_full().bg(color);
-        let preview = own.map(|o| {
-            div()
-                .flex()
-                .size_full()
-                .rounded(radius::ITEM)
-                .overflow_hidden()
-                .bg(o.window_bg)
-                .pt(space::MD)
-                .pl(space::XXL)
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .gap(space::SM)
-                        .p(space::MD)
-                        .rounded_tl(radius::ITEM)
-                        .bg(o.panel_bg)
-                        .child(bar(0.4, o.fg))
-                        .child(bar(0.8, o.faint))
-                        .child(bar(0.6, o.faint))
-                        .child(bar(0.3, o.syntax.keyword)),
-                )
-        });
-        let chosen = name.clone();
-        div()
-            .id(SharedString::from(format!("settings.theme.{name}")))
-            .test_support()
-            .role(Role::RadioButton)
-            .aria_label(name.clone())
-            .aria_toggled(on.into())
-            .tooltip(ui::tooltip::for_text(name.clone()))
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(space::XS)
-            .min_w_0()
-            .text_color(if on { t.fg } else { t.muted })
-            .hover(|s| s.text_color(t.fg))
-            .on_hint_click(move |_, _, cx| theme::choose(&chosen, cx))
-            .child(
-                div()
-                    .w_full()
-                    .h(px(76.))
-                    .p(space::XXS)
-                    .rounded(radius::WIDGET)
-                    .border_2()
-                    .border_color(if on { t.primary } else { transparent_black() })
-                    .children(preview),
-            )
-            .child(div().max_w_full().truncate().child(name))
-    }
-}
-
-impl Render for Appearance {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dir = kernel::core(cx).config_dir.join("themes");
-        let error = theme::error(cx).map(|e| {
-            labeled("settings.themeError", e)
-                .text_color(theme(cx).warning)
-                .text_size(text::small())
-        });
-        let (names, current) = theme::names(cx);
-        let swatches = names.into_iter().map(|n| {
-            let on = n == current;
-            self.swatch(n, on, cx)
-        });
-        let themes = div()
-            .flex()
-            .flex_col()
-            .gap(space::MD)
-            .child(
-                div()
-                    .px(space::XXS)
-                    .font_weight(FontWeight::MEDIUM)
-                    .child("Theme"),
-            )
-            .child(
-                div()
-                    .id("settings.theme")
-                    .test_support()
-                    .role(Role::RadioGroup)
-                    .aria_label("Theme")
-                    .grid()
-                    .grid_cols(3)
-                    .gap(space::LG)
-                    .children(swatches),
-            );
-        let modes = [
-            (Mode::System, "System"),
-            (Mode::Light, "Light"),
-            (Mode::Dark, "Dark"),
-        ];
-        let mode = item("Mode", Some("System follows the OS".into()), cx).child(segmented(
-            "settings.mode",
-            &modes,
-            theme::mode(cx),
-            theme::set_mode,
-            cx,
-        ));
-        let percent = Settings::get(cx).text_size();
-        let change = |id, label, enabled| {
-            button(id, label, enabled, cx, move |_, w, cx| {
-                actions::dispatch(w, cx, id)
-            })
-        };
-        let percent_label = format!("{percent}%");
-        let text_size = item("Text size", None, cx).child(
-            div()
-                .flex()
-                .items_center()
-                .gap(space::MD)
-                .child(change("text.decrease", "−", percent > MIN_TEXT_SIZE))
-                .child(
-                    ui::metric(percent_label.clone(), theme::settings::text_size_min(), cx)
-                        .id("settings.textSize")
-                        .test_support()
-                        .aria_label(percent_label)
-                        .text_center(),
-                )
-                .child(change("text.increase", "+", percent < MAX_TEXT_SIZE))
-                .child(change("text.reset", "Reset", percent != DEFAULT_TEXT_SIZE)),
-        );
-        let detail = "Each file is a theme over the one it extends; an edit shows at once";
-        let folder = item("Theme files", Some(detail.into()), cx).child(button(
-            "settings.themes",
-            "Open folder",
-            true,
-            cx,
-            move |_, _, cx| {
-                let dir = dir.clone();
-                let opened = blocking::run(cx, move || {
-                    seed(&dir)?;
-                    api::open_folder(&dir.to_string_lossy())
-                });
-                kernel::spawn(cx, async move |cx| {
-                    if let Err(e) = opened.await {
-                        cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
-                    }
-                })
-                .detach();
-            },
-        ));
-        let alerts = waiting_hud::enabled(cx);
-        let needs_you = item(
-            "Background Needs you alerts",
-            Some("Show waiting items while Detached is in the background.".into()),
-            cx,
-        )
-        .child(
-            toggle(
-                "settings.waitingAlerts",
-                alerts,
-                "Background Needs you alerts",
-                window,
-                cx,
-            )
-            .on_hint_click(move |_, w, cx| {
-                waiting_hud::set_enabled(!alerts, cx);
-                w.refresh();
-            }),
-        );
-        let rows = [mode, text_size, folder, needs_you]
-            .into_iter()
-            .chain(error.map(|e| item(e, None, cx)));
-        layout(
-            "settings.appearance",
-            "Appearance",
-            "How Detached looks.",
-            None,
-            cx,
-        )
-        .child(themes)
-        .child(card(None, None, rows, cx))
-    }
 }

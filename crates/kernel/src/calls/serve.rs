@@ -39,8 +39,15 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
             version,
             code,
             name,
+            both,
         } => {
-            return remote::serve_knock(pipe, peer, version, code, name, cx).await;
+            let asks = remote::Asks {
+                version,
+                code,
+                name,
+                both,
+            };
+            return remote::serve_knock(pipe, peer, asks, cx).await;
         }
         Request::Devices { version, command } => {
             let reply = if version.compatible() {

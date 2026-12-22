@@ -359,7 +359,7 @@ impl Session {
         }
     }
 
-    pub(super) fn close(&mut self, cx: &mut App) {
+    pub(crate) fn close(&mut self, cx: &mut App) {
         self.ended = true;
         self._memory = None;
         self.memory = None;

@@ -91,7 +91,7 @@ fn register_dock(cx: &mut App) {
 }
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
-    crate::settings::register_page_after(cx, "agents", "chat", "Chat", settings::page);
+    crate::settings::register_page_after(cx, "agents", "chat", "New missions", settings::page);
     register_dock(cx);
     let prepare_chat = |window: &mut Window, cx: &mut App| {
         crate::tour::prepare_session(window, cx);

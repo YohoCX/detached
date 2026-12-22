@@ -333,6 +333,14 @@ pub mod window {
     }
 }
 
+/// A theme as a small picture.
+pub mod theme_tile {
+    use gpui_kit::{Pixels, px};
+
+    pub const HIGH: Pixels = px(72.);
+    pub const MENU: Pixels = px(40.);
+}
+
 pub mod sheet {
     use gpui_kit::{Pixels, px};
 
@@ -342,6 +350,8 @@ pub mod sheet {
     pub const WIDE: Pixels = px(760.);
 }
 
+/// A terminal that stands on a page for one command.
+pub const CONSOLE: Pixels = px(220.);
 /// The length of the mark on an edge that is dragged.
 pub const GRIP: Pixels = px(32.);
 /// A tooltip's text wraps past this.

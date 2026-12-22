@@ -339,7 +339,7 @@ fn sharing_repo_picker_switches_to_other_repo_and_writes_without_changing_curren
     cx.update(|_, cx| settings::open(cx, "sharing"));
     wait_until(cx, |cx| {
         cx.find("settings.project")
-            .is_some_and(|e| e.label() == Some("Project · api"))
+            .is_some_and(|e| e.label() == Some("api"))
     });
     assert!(cx.find("sharing.roles.web-role.md.Shared.accept").is_none());
 

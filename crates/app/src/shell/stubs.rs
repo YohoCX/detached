@@ -4,19 +4,12 @@ use gpui_kit::{AnyView, App, AppContext, Window};
 use kit::basis::Icon;
 
 use crate::pages::{self, Page, PageSpec, Place};
-use crate::{panel, settings};
+use crate::panel;
 
 type View = fn(&Page, &mut Window, &mut App) -> AnyView;
 
 pub(super) fn register(cx: &mut App) {
-    let pages: [(&'static str, &'static str, Icon, Place, View); 7] = [
-        (
-            pages::MACHINES,
-            "Machines",
-            Icon::Machine,
-            Place::Menu(30),
-            |_, w, cx| settings::page_view("remote", w, cx),
-        ),
+    let pages: [(&'static str, &'static str, Icon, Place, View); 6] = [
         (
             pages::ISSUES,
             "Issues",

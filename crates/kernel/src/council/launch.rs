@@ -27,7 +27,7 @@ use crate::workspace::Workspace;
 /// The `kind` of the ask's tool, for the chat to draw as a Council's card.
 pub const KIND: &str = "council";
 const WAIT: Duration = Duration::from_secs(10);
-const NEVER: &str = "The user does not let agents start a Council (Settings > Agents).";
+const NEVER: &str = "The user does not let agents start a Council.";
 const CANCELLED: &str = "Cancelled: the turn ended or was stopped before the Council started.";
 const UNACCEPTED: &str =
     "The subject's agent settings are not accepted; ask the user to accept them in Council.";
@@ -306,8 +306,7 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
                 };
                 let (said, answer) = oneshot::channel();
                 let reply = backend::Reply::new(move |a| _ = said.send(a));
-                let always = (!blocked)
-                    .then(|| "agents to start a Council without asking (Settings › Agents)".into());
+                let always = (!blocked).then(|| "agents to start a Council without asking".into());
                 cx.update(|cx| {
                     me.update(cx, |m, cx| match blocked {
                         true => m.ask_user(tool, always, reply, cx),

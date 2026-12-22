@@ -1,12 +1,23 @@
-//! The Settings layer: a modal over the window with App, Workspace, and Projects scopes.
+//! Settings: they take the whole window, five groups of short pages.
 
+mod accounts;
 mod agents;
+mod alerts;
 mod api;
+mod appearance;
+mod asks;
 mod cli;
+mod console;
 mod env;
+mod first;
+pub(crate) mod ground;
+mod host;
+mod host_update;
+mod machines;
 mod nav;
+mod network;
 mod project;
-mod remote;
+mod screen;
 mod sharing;
 mod skills;
 mod updates;
@@ -15,29 +26,18 @@ mod worktrees;
 
 const PROJECT_PAGE: &str = "project";
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-use kernel::calls::{Scope, ScopeId};
+use gpui_kit::{App, AppContext, Entity, EntityId, EventEmitter, Global, WindowId};
+use kernel::calls::Scope;
 use kernel::workspace::Workspace;
 
+pub use alerts::{Tell, tell};
 pub use api::*;
-
-use gpui_kit::base::{FocusTrapElement, POPUP_PRIORITY, TestSupportExt};
-use gpui_kit::component::input::{
-    Enter as InputEnter, Escape as InputEscape, InputEvent, InputState, MoveDown as InputMoveDown,
-    MoveUp as InputMoveUp,
-};
-use gpui_kit::{
-    AnyView, App, AppContext, ClickEvent, Context, DismissEvent, Entity, EntityId, EventEmitter,
-    FocusHandle, Focusable, Global, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    Pixels, Point, Render, Role, ScrollHandle, StatefulInteractiveElement, Styled, Subscription,
-    Window, WindowId, anchored, deferred, div, point, prelude::FluentBuilder, px,
-};
+pub use first::welcome;
 
 use crate::actions::Registration;
 use crate::{keymap, window};
-use ui::key_hints::HintClick;
-use ui::{self, Icon, radius, theme};
 
 #[derive(Clone)]
 struct Page {
@@ -131,30 +131,46 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         active_pages: HashSet::new(),
     });
     cx.set_global(GlobalPinnedRepo(pinned));
-    window::overlay(cx, layer);
+    window::overlay(cx, host::layer);
     register_page(
         cx,
         "appearance",
         "Appearance",
         Group::General,
-        crate::appearance::page,
+        appearance::page,
     );
-    register_page(cx, "keymap", "Keymap", Group::General, keymap::page);
+    register_page(cx, "alerts", "Alerts", Group::General, alerts::page);
+    register_page(cx, "keymap", "Keys", Group::General, keymap::page);
     register_page(cx, "updates", "Updates", Group::General, updates::page);
-    register_page(cx, "agents", "Agents", Group::Agents, agents::page);
-    register_page(cx, "remote", "Remote", Group::Tools, remote::page);
-    register_page(cx, "cli", "Command line", Group::Tools, cli::page);
-    register_page(cx, "env", "Env profiles", Group::Tools, env::page);
+    register_page(
+        cx,
+        "agents",
+        "Installed agents",
+        Group::Agents,
+        agents::page,
+    );
+    register_page(cx, "asks", "Asks you first", Group::Agents, asks::page);
+    accounts::register(cx);
+    machines::register(cx);
+    first::register(cx);
+    register_page(cx, "remote", "Network", Group::Connections, network::page);
+    register_page(cx, "env", "Environments", Group::Connections, env::page);
     register_page(
         cx,
         "workspace",
-        "Workspace settings",
-        Group::Workspace,
+        "Workspaces",
+        Group::Connections,
         workspace::page,
     );
-    register_page(cx, "sharing", "Sharing", Group::Repo, sharing::page);
-    register_page(cx, "skills", "Skills", Group::Repo, skills::page);
-    register_page(cx, "worktrees", "Worktrees", Group::Repo, worktrees::page);
+    register_page(cx, "sharing", "Sharing", Group::Section, sharing::page);
+    register_page(cx, "skills", "Skills", Group::Section, skills::page);
+    register_page(
+        cx,
+        "worktrees",
+        "Worktrees",
+        Group::Section,
+        worktrees::page,
+    );
     crate::tour::register_guide(
         cx,
         crate::tour::Guide {
@@ -172,7 +188,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             }],
         },
     );
-    agents::register_tours(
+    agents::tours::register_tours(
         cx,
         |w, cx| {
             crate::tour::prepare_overview(w, cx);
@@ -200,15 +216,15 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             steps: vec![
                 crate::tour::Step {
                     target: "settings.nav.workspace",
-                    title: "One workspace page",
-                    body: "Workspace settings gathers repositories, knowledge base repos, and defaults for the current workspace in one page.",
+                    title: "One page for the workspace",
+                    body: "Workspaces gathers the repositories, the knowledge base and what Councils may trust.",
                     chord: Some(crate::tour::Chord::Action("app.settings")),
                     prepare: Some(|w, cx| crate::tour::prepare_settings("workspace", w, cx)),
                 },
                 crate::tour::Step {
                     target: "settings.nav.filter",
                     title: "Projects in Settings",
-                    body: "Each repository appears under Workspace & projects in the sidebar. Search here by page, setting or repository name, or run \"Project Settings…\" from Find Action.",
+                    body: "Each repository has a page under Repositories. Search here by page, setting or repository name, or run \"Project Settings…\" from Find Action.",
                     chord: None,
                     prepare: Some(|w, cx| crate::tour::prepare_settings("project", w, cx)),
                 },
@@ -242,541 +258,4 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         },
     ));
     regs
-}
-
-/// Holds the dialog while it is open; it takes no room.
-fn layer(window: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|cx| {
-        let id = window.window_handle().window_id();
-        let opener = cx.global::<GlobalOpener>().0.clone();
-        let _open = cx.subscribe_in(
-            &opener,
-            window,
-            move |host: &mut Host, _, e: &Open, window, cx| host.open(e, window, cx),
-        );
-        let _close = cx.subscribe_in(
-            &opener,
-            window,
-            move |host: &mut Host, _, e: &Close, window, cx| {
-                if e.0.is_none_or(|target| target == id) {
-                    let focus = host.dialog.as_ref().and_then(|(dialog, _)| {
-                        let dialog = dialog.read(cx);
-                        dialog
-                            .focus
-                            .contains_focused(window, cx)
-                            .then(|| dialog.return_focus.clone())
-                            .flatten()
-                    });
-                    if let Some(focus) = focus {
-                        focus.focus(window, cx);
-                    }
-                    host.close(cx);
-                }
-            },
-        );
-        Host {
-            window: id,
-            dialog: None,
-            drafts: HashMap::new(),
-            _open,
-            _close,
-        }
-    })
-    .into()
-}
-
-type DraftContext = (ScopeId, Option<String>);
-type AgentPageKey = (ScopeId, &'static str);
-
-#[derive(Default)]
-struct Drafts {
-    pages: HashMap<&'static str, AnyView>,
-    agents: HashMap<AgentPageKey, AnyView>,
-}
-
-struct Host {
-    window: WindowId,
-    drafts: HashMap<DraftContext, Drafts>,
-    dialog: Option<(Entity<Dialog>, Subscription)>,
-    _open: Subscription,
-    _close: Subscription,
-}
-
-impl Host {
-    fn open(&mut self, e: &Open, window: &mut Window, cx: &mut Context<Self>) {
-        if e.1.is_some_and(|target| target != self.window) {
-            return;
-        }
-        let keep_repo = matches!(
-            e.2,
-            Some(OpenTarget::KeepRepo | OpenTarget::Agent { .. } | OpenTarget::SharedSkill(_))
-        );
-        if let Some((dialog, _)) = &self.dialog
-            && keep_repo
-        {
-            return dialog.update(cx, |d, cx| d.open(e, window, cx));
-        }
-        let target = match &e.2 {
-            Some(OpenTarget::Repo(repo)) => RepoTarget::Pinned(repo.clone()),
-            Some(OpenTarget::SharingCheck(check)) => RepoTarget::Pinned(check.repo.clone()),
-            _ => match crate::dock::active_repo(cx) {
-                Some(repo) if Some(repo.as_str()) != Workspace::get(cx).session_current() => {
-                    RepoTarget::Pinned(repo)
-                }
-                _ => RepoTarget::Unpinned,
-            },
-        };
-        let key_repo = match &target {
-            RepoTarget::Pinned(repo) => Some(repo.clone()),
-            _ => crate::dock::active_repo(cx),
-        };
-        let key = (Workspace::get(cx).scope().id().clone(), key_repo);
-        if let Some((dialog, _)) = &self.dialog
-            && dialog.read(cx).context == key
-            && current_repo_target(cx).as_ref() == Some(&target)
-        {
-            return dialog.update(cx, |d, cx| d.open(e, window, cx));
-        }
-        let return_focus = self.save_open(cx).or_else(|| window.focused(cx));
-        set_active_pages(HashSet::new(), cx);
-        set_repo_target(target, cx);
-        let drafts = self.drafts.remove(&key).unwrap_or_default();
-        let dialog = cx.new(|cx| Dialog::new(e.0, key, drafts, return_focus, window, cx));
-        set_active_pages(dialog.read(cx).page_ids(cx), cx);
-        dialog.update(cx, |d, cx| d.open(e, window, cx));
-        let closed = cx.subscribe_in(
-            &dialog,
-            window,
-            |host: &mut Host, dialog, _: &DismissEvent, window, cx| {
-                if let Some(focus) = dialog.read(cx).return_focus.clone() {
-                    focus.focus(window, cx);
-                }
-                host.close(cx);
-            },
-        );
-        self.dialog = Some((dialog, closed));
-        cx.notify();
-    }
-
-    fn save_open(&mut self, cx: &mut Context<Self>) -> Option<FocusHandle> {
-        let (dialog, _) = self.dialog.take()?;
-        let (context, pages, agents, sharing, return_focus) = {
-            let dialog = dialog.read(cx);
-            let pages = dialog
-                .pages
-                .iter()
-                .filter(|(p, _)| {
-                    matches!(
-                        p.id,
-                        "accounts" | "git" | "chat" | "agents" | "env" | "files" | "sharing"
-                    )
-                })
-                .map(|(p, view)| (p.id, view.clone()))
-                .collect();
-            (
-                dialog.context.clone(),
-                pages,
-                dialog.agent_pages.clone(),
-                dialog.sharing(),
-                dialog.return_focus.clone(),
-            )
-        };
-        self.drafts.insert(context, Drafts { pages, agents });
-        if let Some(sharing) = sharing {
-            sharing.update(cx, |p, cx| p.clear_check(cx));
-        }
-        return_focus
-    }
-
-    fn close(&mut self, cx: &mut Context<Self>) {
-        if self.dialog.is_some() {
-            set_active_pages(HashSet::new(), cx);
-            set_repo_target(RepoTarget::Closed, cx);
-            self.save_open(cx);
-            cx.notify();
-        }
-    }
-}
-
-impl Render for Host {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .absolute()
-            .children(self.dialog.as_ref().map(|d| d.0.clone()))
-    }
-}
-
-#[derive(Clone, PartialEq, Eq)]
-enum NavTarget {
-    Page(&'static str),
-    Project(String),
-}
-
-struct Dialog {
-    context: DraftContext,
-    focus: FocusHandle,
-    return_focus: Option<FocusHandle>,
-    filter: Entity<InputState>,
-    scroll: ScrollHandle,
-    offsets: HashMap<&'static str, Point<Pixels>>,
-    page: &'static str,
-    /// By group, each page's view made when the dialog opened.
-    pages: Vec<(Page, AnyView)>,
-    project: Entity<project::Page>,
-    agent_pages: HashMap<AgentPageKey, AnyView>,
-    agent_target: Option<AgentPageKey>,
-    _filter: Subscription,
-    _workspace: Subscription,
-}
-
-impl EventEmitter<DismissEvent> for Dialog {}
-
-impl Dialog {
-    fn new(
-        id: &'static str,
-        context: DraftContext,
-        mut drafts: Drafts,
-        return_focus: Option<FocusHandle>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let focus = cx.focus_handle();
-        window.focus(&focus, cx);
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings…"));
-        let _filter = cx.subscribe(&filter, |this: &mut Self, _, e: &InputEvent, cx| {
-            if matches!(e, InputEvent::Change) {
-                let visible = this.visible_nav(cx);
-                let cur = this.selected_nav(cx);
-                if cur.as_ref().is_none_or(|c| !visible.contains(c))
-                    && let Some(first) = visible.first().cloned()
-                {
-                    this.select_nav(first, cx);
-                } else {
-                    cx.notify();
-                }
-            }
-        });
-        let mut pages = cx.default_global::<Pages>().0.clone();
-        pages.sort_by_key(|p| p.group);
-        let pages: Vec<_> = pages
-            .into_iter()
-            .map(|p| {
-                let view = drafts
-                    .pages
-                    .remove(p.id)
-                    .unwrap_or_else(|| (p.view)(window, cx));
-                (p, view)
-            })
-            .collect();
-        let view_of = |id: &str| {
-            pages
-                .iter()
-                .find(|(p, _)| p.id == id)
-                .map(|(_, v)| v.clone())
-        };
-        let embedded = project::Embedded {
-            repository: view_of("repository"),
-            worktrees: view_of("worktrees"),
-            env: env::project_page(window, cx),
-            files: view_of("files"),
-            skills: view_of("skills"),
-            sharing: view_of("sharing"),
-        };
-        let project = cx.new(|cx| project::Page::new(embedded, cx));
-        let known = pages.iter().find(|p| p.0.id == id);
-        let initial_page = if id == PROJECT_PAGE {
-            PROJECT_PAGE
-        } else {
-            known.or(pages.first()).map_or(id, |p| p.0.id)
-        };
-        let _workspace = Workspace::observe(cx, |_, cx| cx.notify());
-        Dialog {
-            context,
-            focus,
-            return_focus,
-            filter,
-            scroll: ScrollHandle::new(),
-            offsets: HashMap::new(),
-            page: initial_page,
-            pages,
-            project,
-            agent_pages: drafts.agents,
-            agent_target: None,
-            _filter,
-            _workspace,
-        }
-    }
-
-    fn projects(&self, cx: &App) -> Vec<detached_core::types::RepoInfo> {
-        Workspace::get(cx)
-            .repos()
-            .iter()
-            .filter(|r| r.worktree_of.is_none())
-            .cloned()
-            .collect()
-    }
-
-    fn is_repo_page(&self, id: &str) -> bool {
-        self.pages
-            .iter()
-            .any(|(p, _)| p.id == id && p.group == Group::Repo)
-    }
-
-    fn active_project(&self, cx: &App) -> Option<String> {
-        Some(project_of(target_repo(cx)?, cx))
-    }
-
-    fn selected_nav(&self, cx: &App) -> Option<NavTarget> {
-        if self.page == PROJECT_PAGE {
-            self.active_project(cx).map(NavTarget::Project)
-        } else {
-            Some(NavTarget::Page(self.page))
-        }
-    }
-
-    fn select_nav(&mut self, target: NavTarget, cx: &mut Context<Self>) {
-        match target {
-            NavTarget::Page(id) => self.show(id, cx),
-            NavTarget::Project(repo) => self.select_project(repo, None, cx),
-        }
-    }
-
-    fn select_project(
-        &mut self,
-        repo: String,
-        focus_section: Option<&'static str>,
-        cx: &mut Context<Self>,
-    ) {
-        self.offsets.insert(self.page, self.scroll.offset());
-        self.context.1 = Some(repo.clone());
-        set_repo_target(RepoTarget::Pinned(repo), cx);
-        self.page = PROJECT_PAGE;
-        self.project
-            .update(cx, |p, cx| p.set_focus_section(focus_section, cx));
-        self.scroll.set_offset(point(px(0.), px(0.)));
-        self.fold_selected(false, cx);
-    }
-
-    fn step_page(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let visible = self.visible_nav(cx);
-        if visible.is_empty() {
-            return;
-        }
-        let cur = self
-            .selected_nav(cx)
-            .and_then(|c| visible.iter().position(|t| *t == c))
-            .unwrap_or(0);
-        let next = cur
-            .saturating_add_signed(delta)
-            .min(visible.len().saturating_sub(1));
-        self.select_nav(visible[next].clone(), cx);
-    }
-
-    fn filter_focused(&self, window: &Window, cx: &App) -> bool {
-        self.filter.read(cx).focus_handle(cx).is_focused(window)
-    }
-
-    fn show(&mut self, id: &'static str, cx: &mut Context<Self>) {
-        if id != self.page && self.pages.iter().any(|p| p.0.id == id) {
-            self.offsets.insert(self.page, self.scroll.offset());
-            self.page = id;
-            self.scroll
-                .set_offset(self.offsets.get(id).copied().unwrap_or_default());
-            self.fold_selected(false, cx);
-        }
-    }
-
-    fn page_ids(&self, cx: &App) -> HashSet<EntityId> {
-        let mut ids: HashSet<_> = self.pages.iter().map(|(_, v)| v.entity_id()).collect();
-        ids.insert(self.project.entity_id());
-        ids.insert(self.project.read(cx).env_entity_id());
-        ids
-    }
-
-    fn sharing(&self) -> Option<Entity<sharing::Page>> {
-        let (_, view) = self.pages.iter().find(|(p, _)| p.id == "sharing")?;
-        view.clone().downcast().ok()
-    }
-
-    fn open(&mut self, request: &Open, window: &mut Window, cx: &mut Context<Self>) {
-        if request.0 == PROJECT_PAGE {
-            let repo = self
-                .active_project(cx)
-                .or_else(|| self.projects(cx).first().map(|r| r.path.clone()));
-            if let Some(repo) = repo {
-                self.select_project(repo, None, cx);
-            } else {
-                self.page = PROJECT_PAGE;
-                self.project
-                    .update(cx, |p, cx| p.set_focus_section(None, cx));
-            }
-        } else if self.is_repo_page(request.0) {
-            if let Some(repo) = target_repo(cx) {
-                self.offsets.insert(self.page, self.scroll.offset());
-                self.context.1 = Some(repo);
-                self.page = PROJECT_PAGE;
-                self.project
-                    .update(cx, |p, cx| p.set_focus_section(Some(request.0), cx));
-                self.scroll.set_offset(point(px(0.), px(0.)));
-            } else {
-                self.show(request.0, cx);
-            }
-        } else {
-            self.show(request.0, cx);
-        }
-        match &request.2 {
-            Some(OpenTarget::Agent { scope, provider }) => {
-                let key = (scope.id().clone(), *provider);
-                self.agent_pages.entry(key.clone()).or_insert_with(|| {
-                    agents::provider_page(scope.clone(), Some(*provider), window, cx)
-                });
-                self.agent_target = Some(key);
-            }
-            Some(OpenTarget::SharingCheck(check)) => {
-                if let Some(page) = self.sharing() {
-                    page.update(cx, |p, cx| p.focus_check(check.clone(), cx));
-                }
-            }
-            Some(OpenTarget::SharedSkill(item)) => {
-                if let Some(page) = self.sharing() {
-                    page.update(cx, |p, cx| p.focus_item(item.clone(), cx));
-                }
-            }
-            Some(OpenTarget::Repo(_) | OpenTarget::KeepRepo) | None if request.0 == "agents" => {
-                self.agent_target = None
-            }
-            Some(OpenTarget::Repo(_) | OpenTarget::KeepRepo) | None => {}
-        }
-        if request.2.is_some() && !matches!(request.2, Some(OpenTarget::KeepRepo)) {
-            self.scroll.set_offset(point(px(0.), px(0.)));
-        }
-        cx.notify();
-    }
-}
-
-fn dismiss(cx: &Context<Dialog>) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<> {
-    let this = cx.weak_entity();
-    move |_, _, cx| {
-        this.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
-    }
-}
-
-impl Render for Dialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
-        let vp = window.viewport_size();
-        let w = px(980.).min(vp.width * 0.92);
-        let shown: Option<AnyView> = if self.page == PROJECT_PAGE {
-            Some(self.project.clone().into())
-        } else {
-            self.agent_target
-                .as_ref()
-                .filter(|_| self.page == "agents")
-                .and_then(|key| self.agent_pages.get(key))
-                .or_else(|| {
-                    self.pages
-                        .iter()
-                        .find(|(p, _)| p.id == self.page)
-                        .map(|(_, view)| view)
-                })
-                .cloned()
-        };
-        let page = div()
-            .id("settings.body")
-            .test_support()
-            .key_context("SettingsBody")
-            .track_scroll(&self.scroll)
-            .overflow_y_scroll()
-            .size_full()
-            .p(ui::space::XL)
-            .pr(ui::theme::settings::CLOSE_INSET + ui::theme::control::height() + ui::space::MD)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .max_w(ui::theme::settings::CONTENT_MAX)
-                    .children(shown),
-            );
-        let close = ui::titled(ui::icon_button("settings.close", Icon::Close, cx), "Close")
-            .test_support()
-            .absolute()
-            .top(ui::theme::settings::CLOSE_INSET)
-            .right(ui::theme::settings::CLOSE_INSET)
-            .on_hint_click(dismiss(cx));
-        let content = div().relative().flex_1().min_w_0().child(page).child(close);
-        let scrim = div()
-            .id("settings.scrim")
-            .test_support()
-            .absolute()
-            .size_full()
-            .occlude()
-            .bg(t.scrim)
-            .on_click(dismiss(cx));
-        let dialog = ui::glass(div(), cx)
-            .id("settings")
-            .test_support()
-            .key_context("Settings")
-            .track_focus(&self.focus)
-            .tab_group()
-            .role(Role::Dialog)
-            .aria_label("Settings")
-            .w(w)
-            .h(vp.height * 0.84)
-            .flex()
-            .overflow_hidden()
-            .rounded(radius::DIALOG)
-            .occlude()
-            .map(|dialog| nav::actions(dialog, cx))
-            .capture_action(cx.listener(|this, _: &InputMoveDown, window, cx| {
-                if this.filter_focused(window, cx) {
-                    this.step_page(1, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &InputMoveUp, window, cx| {
-                if this.filter_focused(window, cx) {
-                    this.step_page(-1, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &InputEnter, window, cx| {
-                if this.filter_focused(window, cx) {
-                    window.focus(&this.focus, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &InputEscape, window, cx| {
-                if this.filter_focused(window, cx) {
-                    cx.emit(DismissEvent);
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                if e.keystroke.key == "backspace"
-                    && !e.keystroke.modifiers.modified()
-                    && this.filter_focused(window, cx)
-                    && this.filter.read(cx).value().is_empty()
-                {
-                    window.focus(&this.focus, cx);
-                    window.prevent_default();
-                    cx.stop_propagation();
-                }
-            }))
-            .on_key_down(cx.listener(|_, e: &KeyDownEvent, _, cx| {
-                if e.keystroke.key == "escape" {
-                    cx.emit(DismissEvent);
-                }
-            }))
-            .child(self.nav(window, cx))
-            .child(content);
-        let dialog = div()
-            .absolute()
-            .top(vp.height * 0.08)
-            .left((vp.width - w) / 2.)
-            .child(div().child(dialog).focus_trap("settings.trap", &self.focus));
-        let all = div().w(vp.width).h(vp.height).child(scrim).child(dialog);
-        // After the top bar's popups at their priority; its own selects nest, so they draw over it.
-        deferred(anchored().position(point(px(0.), px(0.))).child(all))
-            .with_priority(POPUP_PRIORITY)
-    }
 }

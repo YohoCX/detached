@@ -437,6 +437,32 @@ pub(super) const SECTIONS: &[Section] = &[
         ],
     },
     Section {
+        name: "Settings",
+        cells: &[Cell {
+            state: "A group",
+            draw: |_, _| {
+                usual(
+                    settings()
+                        .title("Text")
+                        .child(
+                            setting("st.mode", "Mode")
+                                .about("System follows the computer")
+                                .control(
+                                    segmented("st.modes", "Mode", ["System", "Light", "Dark"])
+                                        .picked(0),
+                                ),
+                        )
+                        .child(
+                            setting("st.fetch", "Fetch in the background")
+                                .about("The remote refused the last one")
+                                .tone(Tone::Bad)
+                                .control(toggle("st.on", "Fetch in the background").on(true)),
+                        ),
+                )
+            },
+        }],
+    },
+    Section {
         name: "Meter",
         cells: &[
             Cell {
