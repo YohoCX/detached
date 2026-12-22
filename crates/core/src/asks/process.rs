@@ -1,0 +1,131 @@
+//! Whose a running program is.
+
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use super::shell::{self, Cmd};
+use crate::env::Env;
+use crate::os::ProcessSnapshot;
+
+/// In the environment of everything a chat starts, with the name of its mission; it outlives the
+/// agent that started the program.
+pub(super) const MARK: &str = "DETACHED_MADE_BY";
+
+/// Programs that only read, so a substitution of them may run before the owner's answer.
+const READERS: &[&str] = &[
+    "lsof", "pgrep", "ps", "cat", "head", "tail", "grep", "sort", "uniq", "tr", "cut", "awk",
+];
+
+/// What a short read-only command prints, when it succeeds.
+pub(super) fn probe(env: &Env, dir: &Path, program: &str, args: &[&str]) -> Option<String> {
+    let mut cmd = Command::new(crate::env::which(program, &env.path)?);
+    crate::os::group(&mut cmd)
+        .args(args)
+        .current_dir(dir)
+        .env("PATH", &env.path)
+        .stdin(Stdio::null());
+    let out = crate::proc::probe_output(&mut cmd, Duration::from_secs(10)).ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    out.status.success().then_some(text)
+}
+
+/// Whether `pid` or a program under it was started by a chat marked `mark`, or under `agent`.
+pub(super) fn own(pid: u32, mark: &str, agent: Option<u32>) -> bool {
+    let table = ProcessSnapshot::read();
+    agent.is_some_and(|agent| table.tree(agent).contains(&pid))
+        || table.tree(pid).into_iter().any(|pid| marked(pid, mark))
+}
+
+#[cfg(target_os = "linux")]
+fn marked(pid: u32, mark: &str) -> bool {
+    let mark = format!("{MARK}={mark}");
+    std::fs::read(format!("/proc/{pid}/environ"))
+        .is_ok_and(|env| env.split(|b| *b == 0).any(|var| var == mark.as_bytes()))
+}
+
+/// macOS keeps the environment of its own programs to itself.
+#[cfg(target_os = "macos")]
+fn marked(pid: u32, mark: &str) -> bool {
+    let mark = format!("{MARK}={mark}");
+    let mut ps = Command::new("/bin/ps");
+    ps.args(["eww", "-o", "command=", "-p", &pid.to_string()]);
+    ps.output().is_ok_and(|o| {
+        String::from_utf8_lossy(&o.stdout)
+            .split_whitespace()
+            .any(|word| word == mark)
+    })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn marked(_: u32, _: &str) -> bool {
+    false
+}
+
+/// The programs that `cmd` would stop, as far as it can be told without running it.
+pub(super) fn stopped(env: &Env, cmd: &Cmd) -> Vec<u32> {
+    let args = || cmd.words[1..].iter().map(String::as_str);
+    let signal = |a: &&str| {
+        let a = a.trim_start_matches('-');
+        a.chars().all(|c| c.is_ascii_digit()) || a.chars().all(|c| c.is_ascii_uppercase())
+    };
+    let pids = |text: &str| -> Vec<u32> {
+        text.split_whitespace()
+            .filter_map(|w| w.parse().ok())
+            .collect()
+    };
+    match cmd.words[0].as_str() {
+        "kill" if cmd.has(&["-0", "-l", "-L"]) => vec![],
+        "kill" => {
+            let mut args = args().peekable();
+            let mut found = vec![];
+            while let Some(arg) = args.next() {
+                if arg == "-s" || arg == "-n" {
+                    args.next();
+                } else if let Some(script) =
+                    arg.strip_prefix("$(").and_then(|a| a.strip_suffix(')'))
+                {
+                    found.extend(pids(&reads(env, cmd, script).unwrap_or_default()));
+                } else {
+                    found.extend(pids(arg));
+                }
+            }
+            found
+        }
+        "pkill" | "killall" => {
+            let exact = (cmd.words[0] == "killall").then_some("-x");
+            let kept = args().filter(|a| !(a.starts_with('-') && signal(a)));
+            let args: Vec<&str> = exact.into_iter().chain(kept).collect();
+            pids(&probe(env, &cmd.dir, "pgrep", &args).unwrap_or_default())
+        }
+        "fuser" if !cmd.has(&["-k"]) => vec![],
+        "fuser" | "kill-port" => {
+            let ports: Vec<u16> = args()
+                .filter_map(|a| a.trim_end_matches("/tcp").parse().ok())
+                .collect();
+            let listening = crate::os::ports::listening().unwrap_or_default();
+            let on_port = listening.iter().filter(|l| ports.contains(&l.port));
+            on_port.filter_map(|l| l.pid).collect()
+        }
+        _ => vec![],
+    }
+}
+
+/// What `script` prints, when it is made of readers alone.
+fn reads(env: &Env, cmd: &Cmd, script: &str) -> Option<String> {
+    let all = shell::commands(script, &cmd.dir);
+    let reads = |c: &Cmd| {
+        READERS
+            .contains(&c.words.first()?.as_str())
+            .then_some(())
+            .filter(|_| c.writes.is_empty())
+            .filter(|_| {
+                !c.words
+                    .iter()
+                    .any(|w| w.contains("system") || w.contains("$("))
+            })
+            .filter(|_| c.words[0] != "awk" || !c.words[1..].iter().any(|w| w.contains(['|', '>'])))
+    };
+    all.iter().all(|c| reads(c).is_some()).then_some(())?;
+    probe(env, &cmd.dir, "sh", &["-c", script])
+}

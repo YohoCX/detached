@@ -1,0 +1,139 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use serde_json::Value;
+
+use super::command::Scene;
+use super::shell;
+use super::{Danger, Kind, Record, Rules, process};
+use crate::state::AppState;
+
+/// Tells which acts of one chat's agent are the owner's to allow.
+pub struct Guard {
+    core: Arc<AppState>,
+    pub made: Record,
+    mark: String,
+    agent: AtomicU32,
+    /// By tool call: what it makes, kept once it succeeds.
+    begun: Mutex<HashMap<String, Vec<(Kind, String)>>>,
+}
+
+/// A tool call as the guard reads it.
+pub struct Act {
+    pub script: Option<String>,
+    pub dir: PathBuf,
+    /// The files it reads, or writes when `writes`.
+    pub files: Vec<PathBuf>,
+    pub writes: bool,
+}
+
+impl Act {
+    /// From a tool's input, whichever agent's; `dir` where the input names no folder.
+    pub fn read(input: &Value, dir: &Path) -> Act {
+        let field = |names: &[&str]| names.iter().find_map(|n| input[*n].as_str());
+        let dir = field(&["cwd", "workdir"]).map_or(dir.into(), |cwd| dir.join(cwd));
+        let words = |v: &Value| {
+            let words = v.as_array()?.iter().filter_map(Value::as_str);
+            Some(words.map(quoted).collect::<Vec<_>>().join(" "))
+        };
+        let changes = input["changes"].as_array().into_iter().flatten();
+        let changed = changes.filter_map(|c| c["path"].as_str());
+        let file = field(&["file_path", "notebook_path", "path"]);
+        let files = changed.chain(file).map(|f| shell::path(&dir, f)).collect();
+        let command = &input["command"];
+        let edits = ["content", "new_string", "edits", "new_source", "changes"];
+        Act {
+            script: command
+                .as_str()
+                .map(String::from)
+                .or_else(|| words(command)),
+            files,
+            writes: edits.iter().any(|k| !input[*k].is_null()),
+            dir,
+        }
+    }
+}
+
+fn quoted(word: &str) -> String {
+    format!("'{}'", word.replace('\'', r"'\''"))
+}
+
+impl Guard {
+    /// `mark` names the mission on the programs that its chats start.
+    pub fn new(core: Arc<AppState>, made: Record, mark: String) -> Guard {
+        Guard {
+            core,
+            made,
+            mark,
+            agent: AtomicU32::new(0),
+            begun: Mutex::default(),
+        }
+    }
+
+    /// The variable that marks what the chat starts as its own.
+    pub fn mark(&self) -> (String, String) {
+        (process::MARK.into(), self.mark.clone())
+    }
+
+    pub fn runs_as(&self, agent: u32) {
+        self.agent.store(agent, Ordering::Relaxed);
+    }
+
+    fn begun(&self) -> MutexGuard<'_, HashMap<String, Vec<(Kind, String)>>> {
+        self.begun.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn scene(&self) -> Scene<'_> {
+        Scene {
+            core: &self.core,
+            made: &self.made,
+            mark: &self.mark,
+            agent: Some(self.agent.load(Ordering::Relaxed)).filter(|pid| *pid != 0),
+        }
+    }
+
+    /// The first danger of `act` that the owner has not allowed; blocks on git and the network.
+    pub fn check(&self, act: &Act) -> Option<Danger> {
+        let scene = self.scene();
+        let mut dangers = match &act.script {
+            Some(script) => scene.dangers(script, &act.dir),
+            None => vec![],
+        };
+        for danger in &mut dangers {
+            danger.what = act.script.clone().unwrap_or_default();
+        }
+        dangers.extend(act.files.iter().filter_map(|file| {
+            let danger = match act.writes {
+                true => scene.written(file),
+                false => scene.shown(file),
+            };
+            Some(danger?.what(file.to_string_lossy()))
+        }));
+        let rules = Rules::read(&self.core.get_settings());
+        dangers.into_iter().find(|d| rules.asks(d))
+    }
+
+    pub fn knows(&self, id: &str) -> bool {
+        self.begun().contains_key(id)
+    }
+
+    /// Notes what the call `id` is about to make.
+    pub fn begin(&self, id: &str, act: &Act) {
+        if let Some(script) = &act.script {
+            let makes = self.scene().makes(script, &act.dir);
+            self.begun().insert(id.into(), makes);
+        }
+    }
+
+    /// The call `id` ended: what it made is the mission's own when it succeeded.
+    pub fn ended(&self, id: &str, succeeded: bool) {
+        let makes = self.begun().remove(id);
+        for (kind, name) in makes.into_iter().flatten().filter(|_| succeeded) {
+            if let Err(e) = self.made.add(kind, name) {
+                eprintln!("what the mission made: {e}");
+            }
+        }
+    }
+}

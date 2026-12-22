@@ -206,6 +206,7 @@ impl Settings {
             };
         }
         check!(adapters::BLOCK, adapters::Config);
+        check!(crate::asks::BLOCK, crate::asks::Rules);
         check!(chat_settings::BLOCK, chat_settings::Preset);
         check!(marks::BLOCK, marks::Council);
         check!("panels", marks::Council);

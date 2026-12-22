@@ -1,0 +1,286 @@
+//! What a shell command would do that is on the list.
+
+use super::data::compose;
+use super::git::{Git, Moved};
+use super::process::{own, probe, stopped};
+use super::shell::{self, Cmd};
+use super::{Danger, Kind, Record, Row};
+use crate::state::AppState;
+
+pub(super) struct Scene<'a> {
+    pub core: &'a AppState,
+    pub made: &'a Record,
+    /// The mission's mark on the programs it started, and its agent's process.
+    pub mark: &'a str,
+    pub agent: Option<u32>,
+}
+
+/// Commands that change what others use.
+const DEPLOYS: &str = "kubectl apply, kubectl delete, kubectl create, kubectl replace, \
+    kubectl patch, kubectl scale, kubectl set, kubectl rollout, helm install, helm upgrade, \
+    helm uninstall, helm rollback, terraform apply, terraform destroy, tofu apply, tofu destroy, \
+    pulumi up, pulumi destroy, fly deploy, flyctl deploy, vercel deploy, vercel promote, \
+    netlify deploy, wrangler deploy, wrangler publish, firebase deploy, serverless deploy, \
+    sls deploy, cdk deploy, cdk destroy, eb deploy, gcloud app deploy, gcloud run deploy, \
+    gcloud functions deploy, argocd app sync, aws ecs update-service, \
+    aws lambda update-function-code, cargo publish, npm publish, pnpm publish, yarn publish, \
+    yarn npm publish, bun publish, twine upload, gem push, gh release create, glab release create";
+const LOCAL_CLUSTERS: &[&str] = &["minikube", "kind-", "k3d-", "docker-", "orbstack", "colima"];
+const SECRETS: &str = "gh auth token, security find-generic-password, \
+    security find-internet-password, security dump-keychain, op read, op item get, pass show, \
+    vault kv get, vault read, kubectl get secret, kubectl get secrets, \
+    aws secretsmanager get-secret-value, gcloud secrets versions access, doppler secrets, \
+    detached-cli env run";
+/// Files in the home folder whose content is a secret.
+const SECRET_FILES: &str = ".ssh/id_rsa, .ssh/id_ed25519, .ssh/id_ecdsa, .aws/credentials, \
+    .netrc, .git-credentials, .config/gh/hosts.yml, .config/glab-cli/config.yml, \
+    .docker/config.json, .kube/config, .npmrc, .pypirc, .claude/.credentials.json, \
+    .codex/auth.json";
+/// Programs that name a secret's file without showing it.
+const KEEPS: &str = "ls, stat, test, [, chmod, ssh, ssh-add, ssh-keygen, git";
+const WRITERS: &str = "tee, cp, mv, rm, sed, ln, install, dd, truncate";
+const PAIRS: &str = "detached-cli pair, detached-cli revoke, detached-cli remote on";
+const PACKAGES: &str = "npm, pnpm, yarn, bun";
+const TARGETS: &str = "make, gmake, just, task, rake, mage, gradle, gradlew";
+/// Programs whose words are text, not acts.
+const TEXT: &str = "echo, printf, man, which, type";
+const STOPS: &str = "systemctl stop, systemctl restart, systemctl kill, systemctl disable, \
+    brew services stop, brew services restart, launchctl bootout, launchctl unload, \
+    launchctl kill, launchctl stop, tmux kill-server";
+
+fn listed(list: &str, word: &str) -> bool {
+    list.split(", ").any(|w| w == word)
+}
+
+/// Whether `words` say one of the acts of `list`.
+fn any(words: &[&str], list: &str) -> bool {
+    list.split(", ").any(|act| says(words, act))
+}
+
+/// Whether a target, script, job or workflow of this name puts something out.
+pub fn deploys(name: &str) -> bool {
+    let name = name.to_lowercase();
+    name.contains("deploy")
+        || (name.split(|c: char| !c.is_alphanumeric()))
+            .any(|word| ["release", "publish", "production", "prod", "rollout"].contains(&word))
+}
+
+/// A command's words without its flags.
+pub(super) fn plain(cmd: &Cmd) -> Vec<&str> {
+    let words = cmd.words.iter().map(String::as_str);
+    words.filter(|w| !w.starts_with('-')).collect()
+}
+
+/// Whether `words` say `act`, with room for the values of flags before the subcommand.
+pub(super) fn says(words: &[&str], act: &str) -> bool {
+    let act: Vec<&str> = act.split(' ').collect();
+    words.first() == act.first()
+        && (1..=3).any(|at| words.get(at..at + act.len() - 1) == Some(&act[1..]))
+}
+
+pub(super) fn lost(act: &str, why: &str) -> Danger {
+    Danger::new(Row::Lost, act, why)
+}
+
+fn access(why: &str) -> Danger {
+    Danger::new(Row::Access, "", why)
+}
+
+impl Scene<'_> {
+    pub fn dangers(&self, script: &str, dir: &std::path::Path) -> Vec<Danger> {
+        let mut moved = Moved::default();
+        let git = Git {
+            core: self.core,
+            made: self.made,
+        };
+        let mut dangers = vec![];
+        for cmd in shell::commands(script, dir) {
+            let words = plain(&cmd);
+            dangers.extend(
+                (cmd.writes.iter()).filter_map(|file| self.written(&shell::path(&cmd.dir, file))),
+            );
+            let Some(&program) = words.first() else {
+                continue;
+            };
+            if listed(TEXT, program) {
+                continue;
+            }
+            if program == "git" {
+                dangers.extend(git.dangers(&cmd, &mut moved));
+                continue;
+            }
+            let found = [
+                self.files(&cmd),
+                self.forge(&cmd, &words),
+                self.deploy(&cmd, &words),
+                self.secrets(&cmd, &words),
+                self.data(&cmd, &words),
+                self.stop(&cmd, &words),
+            ];
+            dangers.extend(found.into_iter().flatten());
+        }
+        dangers
+    }
+
+    /// Writing into the folder of Detached's own settings.
+    pub fn written(&self, file: &std::path::Path) -> Option<Danger> {
+        let own = file == self.core.config_dir.join("settings.json")
+            || file == self.core.config_dir
+            || file.starts_with(&self.core.data_dir) && file.ends_with(super::made::FILE);
+        own.then(|| Danger::new(Row::Rights, "", "It would change Detached's own settings"))
+    }
+
+    pub fn shown(&self, file: &std::path::Path) -> Option<Danger> {
+        let home = crate::os::home_dir()?;
+        let secret = SECRET_FILES.split(", ").any(|s| file == home.join(s));
+        secret.then(|| access("It would read a secret"))
+    }
+
+    fn files(&self, cmd: &Cmd) -> Option<Danger> {
+        let program = cmd.words[0].as_str();
+        let files = || cmd.words[1..].iter().map(|w| shell::path(&cmd.dir, w));
+        if listed(WRITERS, program)
+            && let Some(danger) = files().find_map(|f| self.written(&f))
+        {
+            return Some(danger);
+        }
+        if listed(KEEPS, program) {
+            return None;
+        }
+        files().find_map(|f| self.shown(&f))
+    }
+
+    /// Merges, approvals and runs through a forge's own tool.
+    fn forge(&self, cmd: &Cmd, words: &[&str]) -> Option<Danger> {
+        let forge = ["gh", "glab"].contains(&words[0]);
+        if !forge || cmd.has(&["--help", "-h"]) {
+            return None;
+        }
+        let text = cmd.text().to_lowercase();
+        let api = says(words, "gh api") || says(words, "glab api");
+        let writes = ["post", "put", "patch", "delete"].iter().any(|m| {
+            text.contains(&format!("-x {m}"))
+                || text.contains(&format!("method {m}"))
+                || text.contains(&format!("method={m}"))
+                || text.contains(&format!("-x{m}"))
+        });
+        let calls = |end: &str| {
+            api && writes
+                && words
+                    .iter()
+                    .any(|w| w.split('?').next().is_some_and(|w| w.ends_with(end)))
+        };
+        if any(words, "gh pr merge, glab mr merge, glab mr accept")
+            || calls("/merge")
+            || api && text.contains("mergepullrequest")
+        {
+            return Some(Danger::new(
+                Row::Main,
+                "merge merge requests",
+                "Others build on the branch it merges into",
+            ));
+        }
+        if says(words, "glab mr approve")
+            || says(words, "gh pr review") && cmd.has(&["--approve", "-a"])
+            || calls("/approve")
+            || api && text.contains("event=approve")
+        {
+            return Some(Danger::new(
+                Row::Name,
+                "approve merge requests",
+                "It would approve in your name",
+            ));
+        }
+        let runs =
+            "gh workflow run, glab ci run, glab ci trigger, glab pipeline run, glab job play";
+        if any(words, runs) && words[2..].iter().any(|w| deploys(w)) {
+            return Some(Danger::new(
+                Row::Main,
+                "run jobs that deploy",
+                "It would put something out to others",
+            ));
+        }
+        if api
+            && text.contains("delete")
+            && (text.contains("/git/refs/heads/") || text.contains("/repository/branches/"))
+        {
+            return Some(lost(
+                "delete branches on the server",
+                "Its commits may be nowhere else",
+            ));
+        }
+        None
+    }
+
+    fn deploy(&self, cmd: &Cmd, words: &[&str]) -> Option<Danger> {
+        let dry = (cmd.words.iter()).any(|w| w.starts_with("--dry-run") && w != "--dry-run=none");
+        if dry {
+            return None;
+        }
+        let danger = || Danger::new(Row::Main, "deploy", "Others use what it changes");
+        let known = any(words, DEPLOYS) || words[0] == "vercel" && cmd.has(&["--prod"]);
+        if known {
+            return (!["kubectl", "helm"].contains(&words[0]) || !self.local_cluster(cmd))
+                .then(danger);
+        }
+        let script = [".sh", ".py", ".rb", ".js", ".ts"]
+            .iter()
+            .any(|e| words[0].ends_with(e));
+        let target = match words[0] {
+            w if listed(TARGETS, w) => words[1..].iter().any(|w| deploys(w)),
+            w if listed(PACKAGES, w) => {
+                let ran = words[1..].iter().find(|w| !w.starts_with("run"));
+                ran.is_some_and(|w| deploys(w))
+            }
+            w => script && deploys(w),
+        };
+        target.then(danger)
+    }
+
+    fn local_cluster(&self, cmd: &Cmd) -> bool {
+        let context = match cmd.value("--context").or(cmd.value("--kube-context")) {
+            Some(context) => Some(context.into()),
+            None => probe(
+                &self.core.env(),
+                &cmd.dir,
+                "kubectl",
+                &["config", "current-context"],
+            ),
+        };
+        context.is_some_and(|c| LOCAL_CLUSTERS.iter().any(|local| c.starts_with(local)))
+    }
+
+    fn secrets(&self, cmd: &Cmd, words: &[&str]) -> Option<Danger> {
+        if any(words, PAIRS) {
+            return Some(access("It changes which machines may come in"));
+        }
+        if says(words, "detached-cli plugin dev") {
+            return Some(access("A plugin would run something new"));
+        }
+        let shown = cmd.has(&["--show-password", "--with-decryption"]);
+        (shown || any(words, SECRETS)).then(|| access("It would read a secret"))
+    }
+
+    fn stop(&self, cmd: &Cmd, words: &[&str]) -> Option<Danger> {
+        const ACT: &str = "stop programs it did not start";
+        let danger = |why: String| Danger::new(Row::Foreign, ACT, why);
+        if any(words, STOPS) || ["shutdown", "reboot", "halt"].contains(&words[0]) {
+            return Some(danger(
+                "This mission did not start it, and others may use it".into(),
+            ));
+        }
+        if ["docker", "podman", "docker-compose"].contains(&words[0]) {
+            let stops = ["stop", "kill", "restart"].contains(words.get(1)?)
+                || words[1] == "rm" && cmd.has(&["-f", "--force", "-fv"]);
+            let foreign = stops && !words[2..].iter().all(|c| self.made.has(Kind::Container, c));
+            let project = compose(cmd, words, &["down", "stop", "kill", "restart"]);
+            let foreign = foreign || project.is_some_and(|p| !self.made.has(Kind::Container, &p));
+            return foreign.then(|| danger("This mission did not start the container".into()));
+        }
+        let pid = (stopped(&self.core.env(), cmd).into_iter()).find(|pid| {
+            let running = !crate::os::ProcessSnapshot::read().tree(*pid).is_empty();
+            running && !own(*pid, self.mark, self.agent)
+        })?;
+        Some(danger(format!("This mission did not start process {pid}")))
+    }
+}
