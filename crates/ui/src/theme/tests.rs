@@ -335,3 +335,32 @@ fn the_kit_follows_the_theme_the_mode_and_the_text_size(cx: &mut gpui_kit::TestA
         set_text_size(DEFAULT_TEXT_SIZE, cx);
     });
 }
+
+/// A theme file keeps a strength in 1/255, which the kit gives in percent.
+#[test]
+fn the_bundled_themes_are_the_kits_own() {
+    let near = |a: Hsla, b: Hsla| {
+        let (a, b) = (gpui_kit::Rgba::from(a), gpui_kit::Rgba::from(b));
+        [(a.r, b.r), (a.g, b.g), (a.b, b.b), (a.a, b.a)]
+            .iter()
+            .all(|(x, y)| (x - y).abs() < 0.004)
+    };
+    assert_eq!(::kit::theme::names().collect::<Vec<_>>(), bundled_names());
+    for name in bundled_names() {
+        let own = load_bundled(name).unwrap();
+        for (t, dark) in [(own.light, false), (own.dark, true)] {
+            let (ours, kits) = (
+                kit::colors(&t),
+                ::kit::theme::colors_of(name, dark).unwrap(),
+            );
+            macro_rules! same {
+                ($($at:ident)*) => {
+                    $(assert!(near(ours.$at, kits.$at), "{name} {dark} {}", stringify!($at));)*
+                };
+            }
+            same!(bg pane card code bub input popover t1 t2 t3 line ring lift lift2 hov sel at
+                pri pri2 onpri good bad wait run wait_word run_word kw ty func string number
+                tog knob off);
+        }
+    }
+}
