@@ -4,7 +4,8 @@ Multi-repo git client, native on GPUI. It writes to a repo only through switch, 
 (including auto-fetch) and prune, branch creation, deletion (local, and remote on the owner's Delete or
 a merge that removes the source branch) and upstream changes, managed worktrees
 (`git worktree add`/`remove`), Council's pinned trees and finder branches with their Merge and Discard,
-a Fix's branch and worktree, MR subject refs under `refs/detached/subjects/`, chat turn snapshots
+a Fix's branch and worktree, a mission's tasks (a `detached-task/` branch and worktree for each, merged
+into the mission's branch or, by the repository's setting, the local `main`), MR subject refs under `refs/detached/subjects/`, chat turn snapshots
 and restores, plan-loop recovery backups under `refs/detached/loop/` and checkout cleanup,
 the git-dir store and Share / Make local moves, a file saved in its tab, and Review's local
 fast-forwards and branch pushes for an MR set. The host makes the same writes on its machine.

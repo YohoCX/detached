@@ -4,8 +4,7 @@ Recipes for Detached's host tools; how to conduct a mission is in `{ playbook(na
 `detached_act`'s arguments. Replace `<...>` with values from an earlier answer. Repo paths are absolute; take them from the first recipe. `repo` may be omitted in single-repo
 chats for `proc`, `define`, `gate`, `watch`, `council`, `forge` and `work`, and must be given when a session
 has multiple repos. An action your session lacks is refused by name.
-Auto or Full skips eligible action confirmations; Ask, Edits and Plan keep them. The owner approves
-the mission scope once, in every mode. Each recipe describes the action-specific confirmation.
+Auto or Full skips eligible action confirmations; Ask, Edits and Plan keep them. Each recipe describes the action-specific confirmation.
 
 ## Look around
 
@@ -259,6 +258,9 @@ The result arrives in your inbox when the run ends; read one run's findings (or 
 The owner confirms first unless you are in Auto or Full mode. Answers each worktree's path, branch
 and state; read them at once.
 
+A mission's chat puts work on its list with `track` (below); `work` and `loop` are for a session's
+other chats.
+
 ### Hand a self-contained task to a worker
 ```graphql
 { playbook(name: "work") }
@@ -266,8 +268,7 @@ and state; read them at once.
 ```json
 {"action": "work", "args": {"repo": "<session worktree path>", "brief": "Goal, allowed changes, expected result, check", "scope": {"items": 1, "files": 3, "repos": 1, "owner_decisions": 0, "fits_context": true}}}
 ```
-For a mission, record the exact assignment through `mission` and get the owner's approval once; then
-launch it at once. The separate launch confirmation follows the Council setting and permission mode. Returns
+The launch confirmation follows the Council setting and permission mode. Returns
 the worker's id; its final report arrives in `inbox` with `report: true`.
 
 ### Run a multi-step plan
@@ -277,8 +278,7 @@ the worker's id; its final report arrives in `inbox` with `report: true`.
 ```json
 {"action": "loop", "args": {"repo": "<stage worktree path>", "branch": "<stage branch>", "steps": [{"item": "Add the parser", "check": "Its tests pass", "paths": ["src/parse.rs"]}], "budget": 2000000}}
 ```
-For a mission, record the exact plan through `mission` and get the owner's approval once; then
-launch it at once. Auto or Full skips the separate launch confirmation. Returns the plan id; progress and pauses
+Auto or Full skips the launch confirmation. Returns the plan id; progress and pauses
 arrive as inbox reports.
 
 ### Retry a paused step
@@ -302,12 +302,16 @@ clean worktree, the check); if it passes the plan goes on, otherwise the pause s
 Ends the running step and the plan, and frees its checkout for a new `loop` or `work`. Only a plan
 of your own session; at once in Auto or Full mode, otherwise the owner confirms.
 
-### Keep the mission's task list (mission conductor)
+### Run the mission's list (mission conductor)
 ```json
-{"action": "track", "args": {"items": [{"title": "Parse the new config key"}, {"id": 1, "done": true}], "remove": [3]}}
+{"action": "track", "args": {"items": [{"title": "Parse the new config key", "paths": ["src/config"], "check": "cargo test config"}, {"title": "Document it", "after": [-1], "paths": ["docs"]}], "decided": ["The key has no default"]}}
 ```
-Without an `id` an item is a new task; with one it changes that task. `{"args": {}}` lists them.
-A plan loop adds its steps with `by: "loop:<plan id>"` and ticks each as it passes.
+Without an `id` an item is a new task, and Detached starts it once it is ready; with one it changes
+that task. `{"args": {}}` lists them.
+```json
+{"action": "track", "args": {"items": [{"id": 4, "note": "Use the parser in src/toml.rs"}, {"id": 5, "state": "waiting", "why": "Drop the old format? I would."}, {"id": 6, "before": 5}], "remove": [3]}}
+```
+A `note` reaches the running worker, answers what it asked or lets a stuck task go on.
 
 ### Name the mission (mission conductor)
 ```json
@@ -331,8 +335,8 @@ confirms.
 ```
 When the work is done, propose the end. The owner's Finish work form opens with these fields and
 waits for them in every mode, Auto and Full included, and when the owner works in another
-workspace until it is opened; empty fields start from the mission brief and
-the open checklist items. It answers `finished` once the owner confirms, or that the owner declined or cancelled; then stop,
+workspace until it is opened; empty fields start from the mission's goal and
+the open tasks. It answers `finished` once the owner confirms, or that the owner declined or cancelled; then stop,
 as the owner's Finish ends this session. Where no desktop shows the form (a headless host) it
 answers with an error: report your summary and leave finishing to the owner. Do not call it while work you started still runs.
 
@@ -345,8 +349,8 @@ answers with an error: report your summary and leave finishing to the owner. Do 
 - Scope: you see your session's repos alone; a Council participant sees its subject alone and
   cannot start a Council.
 - Actions by session: a chat has `proc`, `define`, `gate`, `send`, `watch`, `council`, `jira`, `forge`; a named
-  session's chat adds `assemble`, `work`, `loop`, `resume_loop`, `stop_loop`, `finish_session`; a mission conductor adds
-  `track`, `name`, `mission` and `finish`; a worker has no `define`, `council`, `jira` or `forge`; Council participants and untrusted roles never get `forge` or `jira` (reports alone); a plan step has `proc` and `report_step`
-  alone, and no reads.
-- No action commits, pushes, moves a ref or edits a file: do those with your own tools, within the
+  session's chat adds `assemble`, `work`, `loop`, `answer`, `resume_loop`, `stop_loop`, `finish_session`; a mission conductor has
+  `track`, `name` and `finish` in place of `work` and `loop`; a worker has no `define`, `council`, `jira` or `forge`; Council participants and untrusted roles never get `forge` or `jira` (reports alone); the worker of a task or a plan step has `proc`, `report_step` and
+  `ask_lead` alone, and no reads.
+- No action but `track` commits, pushes, moves a ref or edits a file: do those with your own tools, within the
   owner's permission mode and your brief.

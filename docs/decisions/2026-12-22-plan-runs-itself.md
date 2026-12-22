@@ -16,6 +16,21 @@ Decided 2026-12-22 by the owner; the details are in [the plan](../plans/0.11.0.m
 Why: in long work the owner asked again and again what is going on, what was decided and whether the plan is ready, and
 the lead's context filled up with starting and watching workers.
 
+How it is built:
+
+- The list is `tasks.json` beside the session's manifest, with `memory.md` written from it on each change
+  (`core::sessions::tasks`). `kernel::session::plan` runs it; lists of 0.10 open as Later and Done, so none starts by itself.
+- A task has the branch `detached-task/<session>/<id>` and a worktree under the data folder. A repository takes one finished
+  task at a time: the mission's branch is merged into the task's, the check runs there, and only a result that passed moves
+  the mission's branch. A failure goes back to the worker, five attempts at most.
+- Tasks whose `paths` do not meet run side by side; one without paths runs alone in its repository.
+- With On its own the list starts by itself; step by step it waits for `Start now`. Stop on the lead or a worker pauses it.
+- The mission's agent is no longer offered `work`, `loop` and `mission`; a conversation that still calls them is answered, and
+  a running plan loop ends the old way. No launch asks for the mission's approval.
+- A fresh conversation is a trial behind `"freshStart": true` in `settings.json`: at 80 % of the context the next turn opens a
+  new conversation in the same chat, which gets the memory and the last six messages, the inbox and the lead of the list. It
+  waits while a worker, a Council or a watch started by hand still reports to the old one.
+
 Rejected: a second kind of mission for long work (a short one is the same list with one task); a lead that dispatches
 every worker; waiting for the owner after each task.
 

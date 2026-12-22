@@ -17,16 +17,20 @@ fn a_mission_s_read_tool_advertises_the_playbooks() {
             .unwrap()
             .to_owned()
     };
-    assert!(description(Role::Mission).contains(r#"{ playbook(name: "work") }"#));
+    assert!(description(Role::Mission).contains(r#"{ playbook(name: "conductor") }"#));
     assert!(!description(Role::Session).contains("mission conductor"));
 }
 
 #[test]
 fn the_cookbook_s_actions_exist_with_their_required_args() {
     let listed = tools(Role::Mission);
-    let act = &listed["tools"][1]["inputSchema"]["properties"];
-    let names = act["action"]["enum"].as_array().unwrap();
-    let schemas = act["args"]["anyOf"].as_array().unwrap();
+    let of = |listed: &Value, name: &Value| {
+        let act = &listed["tools"][1]["inputSchema"]["properties"];
+        let names = act["action"]["enum"].as_array().unwrap();
+        let i = names.iter().position(|n| n == name)?;
+        Some(act["args"]["anyOf"][i].clone())
+    };
+    let session = tools(Role::Session);
     let book = crate::playbooks::load("cookbook", None).unwrap();
     let guide = crate::playbooks::load("conductor", None).unwrap();
     let blocks: Vec<&str> = book
@@ -38,9 +42,10 @@ fn the_cookbook_s_actions_exist_with_their_required_args() {
     assert!(blocks.len() > 10);
     for block in blocks {
         let call: Value = serde_json::from_str(block).unwrap_or_else(|e| panic!("{block}{e}"));
-        let i = (names.iter().position(|n| *n == call["action"]))
+        let schema = of(&listed, &call["action"])
+            .or_else(|| of(&session, &call["action"]))
             .unwrap_or_else(|| panic!("no such action: {block}"));
-        for key in schemas[i]["required"].as_array().unwrap() {
+        for key in schema["required"].as_array().unwrap() {
             let key = key.as_str().unwrap();
             assert!(call["args"].get(key).is_some(), "{block} lacks {key}");
         }
@@ -51,7 +56,6 @@ fn the_cookbook_s_actions_exist_with_their_required_args() {
     for entry in [read, act, crate::backend::SESSION_CHAT_INSTRUCTIONS] {
         assert!(entry.contains(r#"playbook(name: "conductor")"#));
         assert!(entry.contains("Auto or Full skips eligible action confirmations"));
-        assert!(entry.contains("approves the mission scope once, in every mode"));
     }
     let opening = book
         .split("## Look around")
@@ -59,7 +63,6 @@ fn the_cookbook_s_actions_exist_with_their_required_args() {
         .unwrap()
         .replace('\n', " ");
     assert!(opening.contains("Auto or Full skips eligible action confirmations"));
-    assert!(opening.contains("approves the mission scope once, in every mode"));
 }
 
 #[test]
@@ -110,10 +113,10 @@ fn work_is_advertised_to_session_chats_and_requires_a_checkout_and_brief() {
             _ => Err("Expected work".into()),
         })
     };
-    for (role, work) in [
-        (Role::Chat, false),
-        (Role::Session, true),
-        (Role::Mission, true),
+    for (role, session, work) in [
+        (Role::Chat, false, false),
+        (Role::Session, true, true),
+        (Role::Mission, true, false),
     ] {
         let listed = server(role)(json!({"id": 1, "method": "tools/list"}));
         let tool = &listed["result"]["tools"][1];
@@ -121,9 +124,9 @@ fn work_is_advertised_to_session_chats_and_requires_a_checkout_and_brief() {
             .as_array()
             .unwrap();
         assert_eq!(actions.contains(&json!("work")), work);
-        assert_eq!(actions.contains(&json!("answer")), work);
-        assert_eq!(actions.contains(&json!("resume_loop")), work);
-        assert_eq!(actions.contains(&json!("stop_loop")), work);
+        assert_eq!(actions.contains(&json!("answer")), session);
+        assert_eq!(actions.contains(&json!("resume_loop")), session);
+        assert_eq!(actions.contains(&json!("stop_loop")), session);
         let description = tool["description"].as_str().unwrap();
         assert_eq!(
             description.contains("mission conductor"),
@@ -270,7 +273,7 @@ fn only_the_step_worker_lists_the_typed_step_report() {
     let actions = schema["result"]["tools"][1]["inputSchema"]["properties"]["action"]["enum"]
         .as_array()
         .unwrap();
-    assert!(actions.contains(&json!("loop")) && actions.contains(&json!("resume_loop")));
+    assert!(!actions.contains(&json!("loop")) && actions.contains(&json!("resume_loop")));
     assert!(!actions.contains(&json!("report_step")));
     let mut args = json!({"action": "report_step", "args": {
         "sha": "ab".repeat(20), "summary": "Step finished"

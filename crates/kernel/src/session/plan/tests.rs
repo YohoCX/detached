@@ -3,14 +3,15 @@
 use std::path::Path;
 
 use detached_core::adapters::CLAUDE;
-use detached_core::backend::{Kind, Mode, Spec};
+use detached_core::backend::{Kind, Mode, Setting, Spec};
 use detached_core::git::runner::{Kind as Git, out};
 use detached_core::sessions;
+use detached_core::sessions::tasks::memory;
 use gpui::TestAppContext;
 use serde_json::json;
 
-use super::super::State;
-use super::super::tests::{Fake, Fixture, act_prompt, boot_fake, plan_room, turn};
+use super::super::tests::{Fake, Fixture, act_prompt, boot_fake, lines, plan_room, turn};
+use super::super::{Item, State};
 use super::*;
 use crate::calls::Scope;
 use crate::wait_until;
@@ -41,6 +42,7 @@ fn mission(check: &str, cx: &mut TestAppContext) -> Mission {
 
 impl Mission {
     fn track(&self, args: Value, cx: &mut TestAppContext) -> String {
+        wait_until(cx, |cx| self.chat.read(cx).state == State::Idle);
         if !self.list().news.is_empty() {
             // The news would follow the scripted call.
             turn(&self.chat, "hello", cx);
@@ -182,7 +184,9 @@ fn a_task_that_keeps_failing_is_stuck_until_the_lead_helps(cx: &mut TestAppConte
     assert!(stuck.why.unwrap().contains("The check failed"));
     assert_eq!(stuck.run.unwrap().attempts, 5);
     assert!(!m.has("a.txt"));
-    wait_until(cx, |cx| m.woken("Task 1 is stuck: Try", cx) == 1);
+    wait_until(cx, |cx| {
+        m.woken("Task 1 is stuck: Try", cx) == 1 && m.chat.read(cx).items.contains(&Item::Woken)
+    });
     cx.read(|cx| assert_eq!(m.woken("Nothing is left", cx), 0));
     wait_until(cx, |cx| m.chat.read(cx).state == State::Idle);
     m.track(
@@ -241,11 +245,15 @@ fn the_owner_changes_the_list_while_it_runs(cx: &mut TestAppContext) {
     m.edit(change, cx);
     m.until(2, TaskState::Done, cx);
     assert!(m.has("yes.txt") && !m.has("no.txt") && !m.has("a.txt"));
-    let said = turn(&m.chat, "hello", cx);
-    assert!(said.contains("The owner dropped task 1: Slow"), "{said}");
-    assert!(said.contains("Task 2 is done: After. Yes"), "{said}");
-    let said = turn(&m.chat, "hello", cx);
-    assert!(!said.contains("The owner"), "{said}");
+    m.idle(cx);
+    turn(&m.chat, "hello", cx);
+    let said = m.chat.read_with(cx, |s, _| lines(&s.items).join("\n"));
+    for news in [
+        "The owner dropped task 1: Slow",
+        "Task 2 is done: After. Yes",
+    ] {
+        assert_eq!(said.matches(news).count(), 1, "{said}");
+    }
 }
 
 #[gpui::test]
@@ -322,4 +330,82 @@ fn stop_pauses_the_list_and_a_limit_is_waited_out(cx: &mut TestAppContext) {
     m.edit(Edit::tell(1, "fake: commit a; report-step Done".into()), cx);
     m.until(1, TaskState::Done, cx);
     assert!(m.has("a.txt"));
+}
+
+#[gpui::test]
+fn a_full_conversation_goes_on_as_a_new_one_with_the_mission_s_memory(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (owner, _) = plan_room(&f, "true", cx);
+    let context = |used: u64| {
+        let context =
+            json!({"context": {"totalTokens": used, "maxTokens": 200_000, "categories": []}});
+        std::fs::write(
+            f.dir.path().join("claude-config/fake.json"),
+            context.to_string(),
+        )
+        .unwrap();
+    };
+    context(170_000);
+    let root = sessions::chat_root(&f.core, &owner.0, &owner.1).unwrap();
+    let home = root.join("chat").to_str().unwrap().to_owned();
+    let chat =
+        cx.update(|cx| crate::chat::local(owner.0.clone(), owner.1.clone(), home, 0, vec![], cx));
+    chat.update(cx, |c, cx| {
+        c.set_provider(&CLAUDE, cx);
+        c.set(Setting::Mode(Mode::Auto.as_str().into()), cx)
+            .unwrap();
+    });
+    let sent = |text: &str, cx: &mut TestAppContext| {
+        assert!(chat.update(cx, |c, cx| c.send(text.to_owned(), cx)));
+        wait_until(cx, |cx| chat.read(cx).state(cx) == crate::chat::State::Done);
+        chat.read_with(cx, |c, _| c.current().unwrap().clone())
+    };
+    let id = |s: &Entity<Session>, cx: &mut TestAppContext| {
+        s.read_with(cx, |s, _| s.id.clone().unwrap())
+    };
+    let act = json!({"action": "track", "args": {"goal": "Fast search", "decided": ["No cache"]}});
+    let old = sent(&act_prompt(&act), cx);
+    let first = id(&old, cx);
+    // Off until asked for.
+    assert_eq!(sent("fake: say Kept in mind", cx), old);
+
+    let on = |on: &mut bool| *on = true;
+    f.core.change_block(memory::FRESH_START, on).unwrap();
+    let setting = |cx: &App| crate::settings::Settings::get(cx).block(memory::FRESH_START);
+    let read = cx.update(|cx| blocking::run(cx, || ()));
+    cx.foreground_executor().block_test(read);
+    wait_until(cx, |cx| setting(cx) == Some(true));
+    context(1_000);
+    cx.update(|cx| wake(cx, &owner, &first, "Task 7 is stuck".into()));
+    wait_until(cx, |cx| {
+        let chat = chat.read(cx);
+        let new = chat.current().filter(|s| **s != old);
+        new.is_some_and(|s| s.read(cx).items.contains(&Item::Woken))
+            && chat.state(cx) == crate::chat::State::Done
+    });
+    let new = chat.read_with(cx, |c, _| c.current().unwrap().clone());
+    let second = id(&new, cx);
+    assert_ne!(first, second);
+    new.read_with(cx, |s, _| {
+        assert!(s.items.contains(&Item::Note("Fresh start".into())));
+        assert!(s.items.contains(&Item::Woken));
+    });
+    let projects = f.dir.path().join("claude-config/projects");
+    let transcript = std::fs::read_dir(projects)
+        .unwrap()
+        .find_map(|d| {
+            std::fs::read_to_string(d.unwrap().path().join(format!("{second}.jsonl"))).ok()
+        })
+        .unwrap();
+    for kept in ["Fast search", "No cache", "Kept in mind"] {
+        assert!(transcript.contains(kept), "{transcript}");
+    }
+    let list = tasks::list(&f.core, &owner.0, &owner.1).unwrap();
+    assert_eq!(list.lead.unwrap().id, second);
+    cx.read(|cx| {
+        let messages = inbox::Messages::get(cx);
+        assert!(messages.inbox(&first).is_empty());
+        assert!(messages.inbox(&second)[0].text.contains("Task 7 is stuck"));
+    });
+    assert_eq!(sent("fake: say Goes on", cx), new);
 }

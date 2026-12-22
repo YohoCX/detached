@@ -9,6 +9,9 @@ use crate::state::AppState;
 
 const FILE: &str = "memory.md";
 
+/// The setting, off until asked for, that lets a full conversation go on as a new one.
+pub const FRESH_START: &str = "freshStart";
+
 /// Goal, decisions, tasks and where the lead stopped.
 pub fn text(list: &List) -> String {
     let mut text = String::new();

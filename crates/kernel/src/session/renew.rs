@@ -5,6 +5,7 @@ use detached_core::backend::Kind;
 use gpui::Context;
 use serde::{Deserialize, Serialize};
 
+use super::fresh::Fresh;
 use super::{End, Session, State};
 use crate::agents::Agents;
 use crate::settings::Settings;
@@ -18,6 +19,7 @@ pub(super) struct Renewal {
     pub(super) replaces: bool,
     /// The version already tried, which is not offered again when the agent still reports the old.
     tried: Option<String>,
+    pub(super) fresh: Option<Fresh>,
 }
 
 impl Session {
@@ -74,24 +76,35 @@ impl Session {
     }
 
     pub(super) fn renew_if_free(&mut self, cx: &mut Context<Self>) -> bool {
-        let free = self.renewal.asked
-            && self.state == State::Idle
+        let free = self.renewal.asked && self.can_swap();
+        if free {
+            self.renewal.tried = (self.renewal.newer.take()).or(self.renewal.tried.take());
+            self.swap(cx);
+        }
+        free
+    }
+
+    /// Nothing runs that a new process would cut off.
+    pub(super) fn can_swap(&self) -> bool {
+        self.state == State::Idle
             && self.open.is_some()
             && self.tasks.is_empty()
             && self.steering.is_none()
             && self.replies.is_empty()
             && !self.recovering()
-            && !self.finishing;
-        if free {
-            self.renewal = Renewal {
-                replaces: true,
-                tried: self.renewal.newer.take().or(self.renewal.tried.take()),
-                ..Renewal::default()
-            };
-            self.restart_at = Some(cx.background_executor().now());
-            self.close(End::Hibernated, cx);
-        }
-        free
+            && !self.finishing
+    }
+
+    /// Ends this process for its chat to open another in its place.
+    pub(super) fn swap(&mut self, cx: &mut Context<Self>) {
+        self.renewal = Renewal {
+            replaces: true,
+            tried: self.renewal.tried.take(),
+            fresh: self.renewal.fresh.take(),
+            ..Renewal::default()
+        };
+        self.restart_at = Some(cx.background_executor().now());
+        self.close(End::Hibernated, cx);
     }
 
     /// A new process that did not start keeps the queue for the next try.
@@ -101,6 +114,9 @@ impl Session {
 
     pub(super) fn renewed(&mut self) {
         if std::mem::take(&mut self.renewal.replaces) {
+            if self.renewal.fresh.is_some() {
+                return self.note("Fresh start".into());
+            }
             let version = self.version.as_deref().unwrap_or_default();
             self.note(format!(
                 "Restarted on {} {version}.",

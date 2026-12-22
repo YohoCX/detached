@@ -2,8 +2,10 @@ use std::path::Path;
 
 use super::tree::{Check, Joined, Landed};
 use super::*;
+use crate::backend::Limit;
 use crate::council::marks;
 use crate::git::testutil::Sandbox;
+use crate::limits;
 use crate::processes::{self, Agents, Definition, gate};
 use crate::sessions::{MAIN, Workset, adopt, new_mission};
 use crate::state::Cancel;
@@ -395,4 +397,39 @@ fn work_goes_into_the_local_main_when_the_owner_said_so() {
     assert_ne!(there.trim(), sha);
     tree::remove_all(core, &ws, &set.id).unwrap();
     assert!(!Path::new(&a.tree).exists());
+}
+
+#[test]
+fn a_dropped_task_keeps_its_unfinished_work_on_its_branch() {
+    let sb = Sandbox::new();
+    let (repo, ws, set) = mission(&sb);
+    let (a, _) = worked(&sb, &ws, &set, "a.txt", "a");
+    fs::write(Path::new(&a.tree).join("half.txt"), "half").unwrap();
+    tree::remove(&sb.state, &a).unwrap();
+    assert!(!Path::new(&a.tree).exists());
+    let half = format!("{}:half.txt", a.branch);
+    assert_eq!(sb.git(&repo, &["show", &half]).trim(), "half");
+    tree::remove(&sb.state, &a).unwrap();
+}
+
+#[test]
+fn nothing_starts_while_the_limit_is_out() {
+    let sb = Sandbox::new();
+    let core = &sb.state;
+    let now = u64::try_from(crate::council::record::now()).unwrap();
+    let window = |used| Limit {
+        name: "5h".into(),
+        used,
+        resets: Some(now + 3_600_000),
+        read_at: now,
+    };
+    limits::record(core, "claude", None, &[window(99.)]).unwrap();
+    assert_eq!(short(core, "claude", false, false), None);
+    limits::record(core, "claude", None, &[window(100.)]).unwrap();
+    let why = short(core, "claude", false, false).unwrap();
+    assert!(
+        why.starts_with("Waits for the usage limit, until "),
+        "{why}"
+    );
+    assert_eq!(short(core, "codex", false, false), None);
 }

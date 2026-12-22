@@ -78,6 +78,9 @@ pub(super) fn track(
         return blocking::run(cx, move || Ok(tasks::list(&core, &ws, &id)?.for_lead()));
     }
     let lead = lead(me.read(cx));
+    if let Some(lead) = &lead {
+        inbox::set_wake(cx, &lead.id, true);
+    }
     let done = workset::tasks::apply(cx, ws, id, move |core, ws, id| match lead {
         Some(lead) => tasks::edit_as_lead(core, ws, id, &edit, lead),
         None => tasks::edit(core, ws, id, &edit),
@@ -97,7 +100,7 @@ fn lead(s: &Session) -> Option<Lead> {
 }
 
 /// What to add to the lead's prompt.
-pub(super) fn news(core: &AppState, room: Option<Room>) -> String {
+pub(super) fn news(core: &AppState, room: Option<&Room>) -> String {
     let Some(Room {
         owner: (ws, id),
         worker: None,
@@ -427,6 +430,27 @@ pub(super) fn lead_of(cx: &App, worker: EntityId) -> Option<String> {
     let mut runs = plans(cx).runs.values();
     let does = |c: &&Control| c.worker.as_ref().is_some_and(|w| w.entity_id() == worker);
     runs.find(does)?.lead.clone()
+}
+
+/// The lead goes on as conversation `new`.
+pub(super) fn lead_moved(
+    cx: &mut App,
+    owner: Option<Owner>,
+    old: String,
+    new: String,
+) -> Task<Result<()>> {
+    let Some(owner) = owner else {
+        return Task::ready(Ok(()));
+    };
+    let led = |c: &&mut Control| c.lead.as_ref() == Some(&old);
+    for run in plans_mut(cx).runs.values_mut().filter(led) {
+        run.lead = Some(new.clone());
+    }
+    change(cx, &owner, move |list| {
+        if let Some(lead) = list.lead.as_mut().filter(|l| l.id == old) {
+            lead.id = new;
+        }
+    })
 }
 
 /// The title of a task at work in one of `homes`, or in any of the mission's.
