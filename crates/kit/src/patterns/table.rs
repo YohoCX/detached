@@ -14,7 +14,7 @@ use super::lines::Lines;
 use crate::basis::{Icon, On, list, tiny};
 use crate::controls::ring_inside;
 use crate::theme::colors;
-use crate::tokens::{height, radius, space, width};
+use crate::tokens::{HAIR, height, radius, space, width};
 
 #[derive(Clone)]
 pub struct Column {
@@ -177,7 +177,7 @@ impl RenderOnce for Table {
             .children(heads);
         let heads = TableHeader::new("head")
             .flex_none()
-            .border_b_1()
+            .border_b(HAIR)
             .border_color(c.line())
             .child(heads);
 

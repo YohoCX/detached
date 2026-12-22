@@ -3,7 +3,7 @@
 use gpui_kit::{App, BoxShadow, Div, Hsla, Styled, div, point, px};
 
 use crate::theme::{Colors, colors};
-use crate::tokens::{radius, space};
+use crate::tokens::{HAIR, radius, space};
 
 /// Things side by side, centered on one line.
 pub fn row() -> Div {
@@ -23,11 +23,17 @@ pub fn surface(cx: &App) -> Div {
         .overflow_hidden()
 }
 
+/// The thin line around a control or a card.
+pub(crate) fn edged<S: Styled>(place: S, c: Colors) -> S {
+    place.border(HAIR).border_color(c.line())
+}
+
 /// A card on a sheet.
 pub fn raised(cx: &App) -> Div {
-    column()
+    let c = colors(cx);
+    edged(column(), c)
         .p(space::MD)
-        .bg(colors(cx).raised)
+        .bg(c.raised)
         .rounded(radius::MD)
 }
 
@@ -43,17 +49,21 @@ pub fn panel(cx: &App) -> Div {
         spread_radius: px(0.),
         inset: false,
     };
-    column()
+    edged(column(), c)
         .gap_0()
         .bg(c.raised)
-        .border_1()
-        .border_color(c.line())
         .rounded(radius::MD)
-        .shadow(vec![shadow(12., 32., 0.35), shadow(2., 6., 0.2)])
+        .shadow(vec![shadow(8., 20., 0.28), shadow(1., 3., 0.2)])
 }
 
 pub fn divider(cx: &App) -> Div {
-    div().h(px(1.)).w_full().flex_none().bg(colors(cx).line())
+    div()
+        .w_full()
+        .flex_none()
+        // Not as thin as its line, or the height could round to nothing.
+        .h(px(1.))
+        .border_t(HAIR)
+        .border_color(colors(cx).line())
 }
 
 /// What a row stands on, which tells its color under the pointer and when it is picked.

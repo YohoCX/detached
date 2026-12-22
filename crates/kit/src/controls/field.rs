@@ -19,7 +19,7 @@ pub use gpui_kit::base::input::{
 
 use super::menu::ContextMenu;
 use super::{context_menu, icon_button, item, menu, ring};
-use crate::basis::{Icon, column, small};
+use crate::basis::{Icon, column, edged, small};
 use crate::caret::{GLIDE, around};
 use crate::theme::{Colors, Tone, colors};
 use crate::tokens::{height, radius, space, text};
@@ -204,7 +204,7 @@ impl<M: InputModeKind> RenderOnce for Field<M> {
         let text = around(
             &self.state,
             self.state.clone(),
-            look(c, c.raised),
+            look(c, c.sheet),
             self.glide,
             window,
             cx,
@@ -215,16 +215,17 @@ impl<M: InputModeKind> RenderOnce for Field<M> {
             .flex()
             .w_full()
             .min_w_0()
-            .gap(space::SM)
-            .text_size(text::body())
+            .gap(space::ICON)
+            .text_size(text::small())
             .line_height(relative(1.45))
             .map(|d| match many {
                 true => d.items_start().when(!self.bare, |d| d.py(space::SM)),
-                false => d.items_center().h(height::field()),
+                false => d.items_center().h(height::control()),
             })
             .when(!self.bare, |d| {
-                d.px(space::MD)
-                    .bg(c.raised.opacity(shown))
+                edged(d, c)
+                    .px(space::SM)
+                    .bg(c.sheet.opacity(shown))
                     .rounded(radius::SM)
             })
             .when(focused && !self.bare, |d| ring(d, c))
@@ -318,7 +319,7 @@ mod tests {
         let mut pick = |label: &'static str| {
             let on_text = ClickOptions::new()
                 .with_button(MouseButton::Right)
-                .with_offset(point(space::LG, space::LG));
+                .with_offset(point(space::MD, space::LG));
             cx.update(|w, cx| w.click_with_options("branch", on_text, cx));
             settle(&mut cx);
             cx.update(|w, cx| {

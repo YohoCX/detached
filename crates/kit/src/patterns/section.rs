@@ -128,7 +128,7 @@ impl RenderOnce for Section {
         let head = row()
             .flex_none()
             .justify_between()
-            .min_h(height::row())
+            .min_h(height::control())
             .child(words)
             .children(self.action);
         let rows = self.rows.into_iter().enumerate().map(|(ix, r)| {
@@ -141,7 +141,7 @@ impl RenderOnce for Section {
                 .child(r.hold(Hold::Group((ix == at).then(|| focus.clone()))))
         });
         let rows = (!self.folded).then(|| {
-            let rows = column().gap(space::XS / 2.).children(rows);
+            let rows = column().gap_0().children(rows);
             let walk = walk.clone();
             walks(rows, Axis::Vertical, at, n, move |to, window, cx| {
                 walk.update(cx, |w, cx| w.go(to, window, cx));
@@ -153,7 +153,7 @@ impl RenderOnce for Section {
             .role(Role::List)
             .aria_label(self.title)
             .w_full()
-            .gap(space::XS)
+            .gap(space::XS / 2.)
             .child(head)
             .children(rows)
     }

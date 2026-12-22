@@ -10,7 +10,7 @@ use gpui_kit::{
 
 use super::menu::{item, menu, under};
 use super::{ring, tip};
-use crate::basis::{Icon, small};
+use crate::basis::{Icon, edged, small};
 use crate::theme::colors;
 use crate::tokens::{height, radius, space, width};
 
@@ -85,7 +85,7 @@ impl RenderOnce for Select {
         under(id, make, window, cx, move |open, show, cx| {
             let c = colors(cx);
             let words = chosen.clone().unwrap_or_else(|| self.label.clone());
-            Base::new(self.id)
+            edged(Base::new(self.id), c)
                 .role(Role::ComboBox)
                 .accessibility_label(self.label)
                 .when_some(chosen, |b, v| b.aria_value(v))
@@ -93,18 +93,15 @@ impl RenderOnce for Select {
                 .disabled(off)
                 .h(height::control())
                 .max_w(width::menu_most())
-                .pl(space::MD)
+                .pl(space::WORDS)
                 .pr(space::SM)
-                .gap(space::SM)
+                .gap(space::ICON)
                 .rounded(radius::SM)
-                .bg(c.fill)
+                .bg(c.raised)
                 .when(off, |b| b.opacity(0.5))
-                .when(!off, |b| {
-                    b.cursor_pointer()
-                        .hover(|s| s.bg(c.fill.blend(c.ink.opacity(0.08))))
-                })
+                .when(!off, |b| b.cursor_pointer().hover(|s| s.bg(c.fill)))
                 .focus_visible(|s| ring(s, c))
-                .child(small(words).strong())
+                .child(small(words))
                 .child(Icon::Down)
                 .when_some(self.tip, |b, t| b.tooltip(tip(t)))
                 .on_click(show)

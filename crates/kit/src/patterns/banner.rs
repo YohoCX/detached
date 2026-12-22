@@ -7,7 +7,7 @@ use gpui_kit::{
 };
 
 use crate::Tone;
-use crate::basis::{row, small};
+use crate::basis::{edged, row, small};
 use crate::controls::{Button, signal};
 use crate::theme::colors;
 use crate::tokens::{height, radius, space};
@@ -43,7 +43,8 @@ impl Banner {
 
 impl RenderOnce for Banner {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        row()
+        let c = colors(cx);
+        edged(row(), c)
             .id(self.id)
             .test_support()
             .role(match self.tone {
@@ -57,7 +58,7 @@ impl RenderOnce for Banner {
             .pr(space::XS)
             .py(space::XS)
             .rounded(radius::MD)
-            .bg(colors(cx).raised)
+            .bg(c.raised)
             .child(signal(self.tone, cx))
             // A narrow window wraps it, since a warning cut off says nothing.
             .child(div().flex_1().min_w_0().child(small(self.text).wraps()))

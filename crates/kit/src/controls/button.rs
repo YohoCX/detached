@@ -2,13 +2,13 @@
 
 use gpui_kit::base::Button as Base;
 use gpui_kit::{
-    App, BoxShadow, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    point, prelude::FluentBuilder, px,
+    App, BoxShadow, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, point,
+    prelude::FluentBuilder, px,
 };
 
 use super::tip;
-use crate::basis::{Icon, small, spinner};
+use crate::basis::{Icon, edged, small, spinner};
 use crate::theme::{Colors, colors};
 use crate::tokens::{RING, height, radius, space};
 
@@ -27,6 +27,7 @@ pub struct Button {
     label: SharedString,
     icon: Option<Icon>,
     bare: bool,
+    size: Option<Pixels>,
     look: Look,
     tip: Option<SharedString>,
     picked: bool,
@@ -43,6 +44,7 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Butto
         label: label.into(),
         icon: None,
         bare: false,
+        size: None,
         look: Look::Plain,
         tip: None,
         picked: false,
@@ -115,6 +117,12 @@ impl Button {
         self
     }
 
+    /// For a place lower than a button.
+    pub(crate) fn size(mut self, size: Pixels) -> Self {
+        self.size = Some(size);
+        self
+    }
+
     pub(crate) fn tab_stop(mut self, stop: bool) -> Self {
         self.tab_stop = stop;
         self
@@ -137,26 +145,34 @@ pub(crate) fn ring_inside<S: Styled>(place: S, c: Colors) -> S {
 }
 
 fn rung<S: Styled>(place: S, c: Colors, inset: bool) -> S {
-    place.shadow(vec![BoxShadow {
-        color: c.runs,
+    let line = |width, color| BoxShadow {
+        color,
         offset: point(px(0.), px(0.)),
         blur_radius: px(0.),
-        spread_radius: RING,
+        spread_radius: width,
         inset,
-    }])
+    };
+    place.shadow(vec![
+        line(RING * 1.5, c.runs.opacity(0.3)),
+        line(RING / 2., c.runs),
+    ])
 }
 
 impl RenderOnce for Button {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = colors(cx);
         let off = self.disabled || self.busy;
-        let (ink, under, over) = match self.look {
+        let look = match self.look {
+            Look::Main if self.disabled => Look::Plain,
+            look => look,
+        };
+        let (ink, under, over) = match look {
             Look::Main => (c.on_main, Some(c.main), c.main.opacity(0.88)),
-            Look::Plain => (c.ink, Some(c.fill), c.fill.blend(c.ink.opacity(0.08))),
+            Look::Plain => (c.ink, Some(c.raised), c.fill),
             Look::Quiet if self.picked => (c.ink, Some(c.fill), c.fill),
             Look::Quiet => (c.dim, None, c.fill),
         };
-        let size = height::control();
+        let size = self.size.unwrap_or_else(height::control);
         let lead = if self.busy {
             Some(spinner(ink).into_any_element())
         } else {
@@ -172,14 +188,14 @@ impl RenderOnce for Button {
             .h(size)
             .rounded(radius::SM)
             .text_color(ink)
-            .font_weight(FontWeight::MEDIUM)
             .when_some(under, |b, under| b.bg(under))
+            .when(look == Look::Plain, |b| edged(b, c))
             .when(self.disabled, |b| b.opacity(0.5))
             .when(!off, |b| {
                 b.cursor_pointer()
                     .hover(|s| {
                         s.bg(over)
-                            .text_color(if self.look == Look::Quiet { c.ink } else { ink })
+                            .text_color(if look == Look::Quiet { c.ink } else { ink })
                     })
                     .active(|s| s.opacity(0.8))
             })
@@ -188,11 +204,18 @@ impl RenderOnce for Button {
                 if self.bare {
                     b.w(size)
                 } else {
-                    b.px(space::MD).gap(space::SM)
+                    b.px(space::WORDS).gap(space::ICON)
                 }
             })
             .children(lead.map(|l| div().flex().flex_none().child(l)))
-            .when(!self.bare, |b| b.child(small(self.label).strong()))
+            .when(!self.bare, |b| {
+                let label = small(self.label);
+                b.child(if look == Look::Main {
+                    label.strong()
+                } else {
+                    label
+                })
+            })
             .when_some(self.tip, |b, t| b.tooltip(tip(t)))
             .when_some(self.on_click, |b, f| b.on_click(f))
     }

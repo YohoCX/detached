@@ -7,9 +7,9 @@ use gpui_kit::{
 };
 
 use super::{ring, tip};
-use crate::basis::{Icon, body};
+use crate::basis::{Icon, small};
 use crate::theme::{Colors, colors};
-use crate::tokens::{CHECK, ICON, height, radius, space};
+use crate::tokens::{BOX, CHECK, HAIR, height, radius, space};
 
 type Change = Box<dyn Fn(bool, &mut Window, &mut App)>;
 
@@ -74,10 +74,10 @@ pub(crate) fn tick(mark: Option<Icon>, c: Colors) -> Div {
         .flex_none()
         .items_center()
         .justify_center()
-        .size(ICON)
+        .size(BOX)
         .map(|d| match mark {
             Some(_) => d.bg(c.main).text_color(c.on_main),
-            None => d.border_1().border_color(c.dim),
+            None => d.border(HAIR).border_color(c.dim),
         })
         .children(mark.map(|m| m.size(CHECK)))
 }
@@ -104,7 +104,7 @@ impl RenderOnce for Checkbox {
             .when(!self.disabled, |b| b.cursor_pointer())
             .focus_visible(|s| ring(s, c))
             .child(tick(mark, c).rounded(radius::XS))
-            .child(body(self.label))
+            .child(small(self.label))
             .when_some(self.tip, |b, t| b.tooltip(tip(t)))
             .when_some(self.on_change, |b, f| {
                 b.on_change(move |to, _, window, cx| f(to == CheckboxState::Checked, window, cx))

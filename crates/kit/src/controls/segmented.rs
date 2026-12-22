@@ -4,14 +4,14 @@ use std::rc::Rc;
 
 use gpui_kit::base::{Radio, RadioGroup};
 use gpui_kit::{
-    App, Axis, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    App, Axis, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 
 use super::{ring, tip};
-use crate::basis::{small, walks};
+use crate::basis::{edged, small, walks};
 use crate::theme::colors;
-use crate::tokens::{height, radius, space};
+use crate::tokens::{RING, height, radius, space};
 
 type Pick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
@@ -86,16 +86,15 @@ impl RenderOnce for Segmented {
                 .flex()
                 .items_center()
                 .h_full()
-                .px(space::MD)
-                .rounded(radius::SM)
-                .font_weight(FontWeight::MEDIUM)
+                .px(space::SM)
+                .rounded(radius::XS)
                 .text_color(if picked { c.ink } else { c.dim })
                 .when(picked, |o| o.bg(c.fill).tab_stop(true).track_focus(&focus))
                 .when(!picked && !off, |o| {
                     o.cursor_pointer().hover(|s| s.text_color(c.ink))
                 })
                 .focus_visible(|s| ring(s, c))
-                .child(small(option).strong())
+                .child(small(option))
                 .when_some(on_pick.clone(), |o, f| {
                     o.on_change(move |_, _, window, cx| {
                         focus.focus(window, cx);
@@ -103,12 +102,13 @@ impl RenderOnce for Segmented {
                     })
                 })
         });
-        let group = RadioGroup::new(self.id)
+        let group = edged(RadioGroup::new(self.id), c)
             .axis(Axis::Horizontal)
             .aria_label(self.label)
             .flex()
             .flex_none()
             .h(height::control())
+            .p(RING)
             .rounded(radius::SM)
             .bg(c.raised)
             .when(off, |g| g.opacity(0.5))

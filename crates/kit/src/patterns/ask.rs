@@ -68,8 +68,8 @@ impl RenderOnce for Ask {
             .children(self.why.map(|why| small(why).dim().wraps()));
         let exactly = self.exactly.map(|exactly| {
             div()
-                .px(space::MD)
-                .py(space::SM)
+                .px(space::SM)
+                .py(space::XS)
                 .bg(c.sheet)
                 .rounded(radius::SM)
                 .child(code(exactly).wraps())
@@ -151,7 +151,7 @@ impl RenderOnce for Choice {
         let words = column()
             .flex_1()
             .gap_0()
-            .child(body(self.label.clone()).strong().wraps())
+            .child(small(self.label.clone()).strong().wraps())
             .children(self.note.map(|note| small(note).dim().wraps()));
         Base::new(self.id)
             .accessibility_label(self.label)
@@ -165,7 +165,8 @@ impl RenderOnce for Choice {
             .items_start()
             .justify_start()
             .gap(space::SM)
-            .p(space::SM)
+            .px(space::SM)
+            .py(space::XS)
             .rounded(radius::SM)
             .text_left()
             .cursor_pointer()

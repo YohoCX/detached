@@ -168,11 +168,12 @@ fn section(section: &'static Section, window: &mut Window, cx: &mut App) -> impl
                 .child(div().id(cell_id(section, cell)).test_support().child(drawn))
         })
         .collect();
-    column().gap(space::MD).child(heading(section.name)).child(
+    column().gap(space::SM).child(heading(section.name)).child(
         row()
             .flex_wrap()
             .items_start()
-            .gap(space::XL)
+            .gap_x(space::XL)
+            .gap_y(space::MD)
             .children(cells),
     )
 }

@@ -3,7 +3,7 @@ use gpui_kit::{IntoElement, ParentElement, Styled};
 use super::{Cell, Section};
 use crate::Tone;
 use crate::basis::*;
-use crate::tokens::TIP;
+use crate::tokens::{TIP, space};
 
 const LONG: &str = "A line much longer than the place it was given, which has to end in dots";
 
@@ -83,7 +83,8 @@ pub(super) const SECTIONS: &[Section] = &[
                 draw: |_, cx| {
                     panel(cx)
                         .w(TIP)
-                        .child(raised(cx).child(body("Over everything")))
+                        .p(space::MD)
+                        .child(body("Over everything"))
                         .into_any_element()
                 },
             },

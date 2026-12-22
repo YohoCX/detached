@@ -28,7 +28,7 @@ pub use self::image::{data_image, percent_decode};
 use self::diagram::Diagram;
 use self::paint::{Code, Paint};
 use self::prepare::{Def, PIECE, Prep, Prepared, heading};
-use crate::basis::{row, small};
+use crate::basis::{edged, row, small};
 use crate::controls::{Copy, copy};
 use crate::highlight;
 use crate::theme::{Colors, colors, theme};
@@ -460,7 +460,7 @@ fn style(page: bool, cx: &App) -> TextViewStyle {
         .text_size(text::code());
     let sizes = match page {
         true => [prose::h1(), prose::h2()],
-        false => [text::heading(); 2],
+        false => [prose::h3(); 2],
     };
     TextViewStyle::default()
         .with_foreground(c.ink)
@@ -468,7 +468,7 @@ fn style(page: bool, cx: &App) -> TextViewStyle {
         .with_link(c.runs)
         .with_selection(c.selection())
         .with_code_background(c.raised)
-        .with_border(c.line())
+        .with_border(c.grid())
         .with_dark(c.dark())
         .with_heading(move |level| {
             let size = sizes.get(level as usize - 1).copied();
@@ -482,7 +482,7 @@ fn style(page: bool, cx: &App) -> TextViewStyle {
         })
         .with_inline_code_style(mono.clone().rounded(space::XS).px(space::XS))
         .with_code_block(
-            mono.border_0()
+            edged(mono, c)
                 .rounded(radius::SM)
                 .p(space::MD)
                 // The language and Copy have a line of their own.

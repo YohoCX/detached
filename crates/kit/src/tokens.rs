@@ -24,6 +24,10 @@ pub mod space {
 
     pub const XS: Pixels = px(4.);
     pub const SM: Pixels = px(8.);
+    /// Between an icon and its words.
+    pub const ICON: Pixels = px(6.);
+    /// Beside the words of a button.
+    pub const WORDS: Pixels = px(10.);
     pub const MD: Pixels = px(12.);
     pub const LG: Pixels = px(16.);
     pub const XL: Pixels = px(24.);
@@ -33,10 +37,10 @@ pub mod radius {
     use gpui_kit::{Pixels, px};
 
     /// What is no bigger than a letter: a check box, a key.
-    pub const XS: Pixels = px(4.);
-    pub const SM: Pixels = px(8.);
-    pub const MD: Pixels = px(12.);
-    pub const LG: Pixels = px(16.);
+    pub const XS: Pixels = px(3.);
+    pub const SM: Pixels = px(5.);
+    pub const MD: Pixels = px(8.);
+    pub const LG: Pixels = px(10.);
 }
 
 pub mod text {
@@ -45,11 +49,11 @@ pub mod text {
     use super::grown;
 
     pub fn title() -> Pixels {
-        grown(28.)
+        grown(24.)
     }
 
     pub fn heading() -> Pixels {
-        grown(16.)
+        grown(15.)
     }
 
     pub fn body() -> Pixels {
@@ -96,6 +100,11 @@ pub mod prose {
     pub fn h2() -> Pixels {
         grown(20.)
     }
+
+    /// The headings of an answer.
+    pub fn h3() -> Pixels {
+        grown(16.)
+    }
 }
 
 pub mod height {
@@ -110,19 +119,17 @@ pub mod height {
 
     /// A tag, a key, the cross of a tab.
     pub fn tag() -> Pixels {
-        grown(20.)
+        grown(18.)
     }
 
+    /// A button, a field, a select: they stand side by side.
     pub fn control() -> Pixels {
-        grown(30.)
+        grown(26.)
     }
 
-    pub fn field() -> Pixels {
-        grown(34.)
-    }
-
+    /// A row of a list, a menu, a tree or a table.
     pub fn row() -> Pixels {
-        grown(32.)
+        grown(24.)
     }
 
     /// The strip at the top of a window.
@@ -174,23 +181,26 @@ pub mod width {
     }
 }
 
-pub const ICON: Pixels = px(16.);
+pub const ICON: Pixels = px(14.);
 pub const SPINNER: Pixels = px(10.);
 /// A signal, an unsaved file.
-pub const DOT: Pixels = px(8.);
-/// The mark in a check box.
-pub const CHECK: Pixels = px(12.);
+pub const DOT: Pixels = px(7.);
+/// A check box and the mark in it.
+pub const BOX: Pixels = px(14.);
+pub const CHECK: Pixels = px(10.);
 /// The track of a switch and the knob in it.
-pub const SWITCH: (Pixels, Pixels) = (px(34.), px(20.));
-pub const KNOB: Pixels = px(16.);
+pub const SWITCH: (Pixels, Pixels) = (px(28.), px(16.));
+pub const KNOB: Pixels = px(12.);
 /// A menu's edge around its rows.
-pub const MENU: Pixels = px(6.);
+pub const MENU: Pixels = px(4.);
 /// How thick a meter is.
-pub const METER: Pixels = px(4.);
+pub const METER: Pixels = px(3.);
 /// How wide a caret is.
 pub const CARET: Pixels = px(2.);
 /// The ring around what has the keyboard.
 pub const RING: Pixels = px(2.);
+/// An edge or a separator: one dot of any screen, as a stroke never gets thinner.
+pub const HAIR: Pixels = px(0.5);
 
 pub mod window {
     use gpui_kit::Pixels;

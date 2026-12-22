@@ -7,6 +7,7 @@ use gpui_kit::{
 };
 
 use super::{ring, tip};
+use crate::basis::edged;
 use crate::theme::colors;
 use crate::tokens::{KNOB, RING, SWITCH, radius};
 
@@ -76,12 +77,12 @@ impl RenderOnce for Toggle {
             .when(!self.disabled, |s| s.cursor_pointer())
             .focus_visible(|s| ring(s, c))
             .child(
-                SwitchTrack::new("track")
+                edged(SwitchTrack::new("track"), c)
                     .flex()
                     .items_center()
                     .w(width)
                     .h(height)
-                    .p(RING)
+                    .px(RING)
                     .rounded(radius::MD)
                     .bg(track)
                     .when(self.on, |t| t.justify_end())

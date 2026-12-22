@@ -51,7 +51,7 @@ impl RenderOnce for Page {
             .gap(space::LG)
             .child(div().flex_1().min_w_0().child(title(self.title.clone())))
             .child(row().flex_none().children(self.actions));
-        let body = column().gap(space::XL).children(self.body);
+        let body = column().gap(space::LG).children(self.body);
         column()
             .id(self.id)
             .test_support()

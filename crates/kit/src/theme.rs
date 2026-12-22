@@ -85,6 +85,11 @@ impl Colors {
 
     /// Edges and separators.
     pub fn line(&self) -> Hsla {
+        self.ink.opacity(0.18)
+    }
+
+    /// The lines of a table in a text, which are thicker than an edge.
+    pub fn grid(&self) -> Hsla {
         self.ink.opacity(0.1)
     }
 

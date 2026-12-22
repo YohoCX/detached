@@ -33,11 +33,11 @@ fn text(text: impl Into<SharedString>, size: Pixels, weight: FontWeight, leading
 }
 
 pub fn title(s: impl Into<SharedString>) -> Text {
-    text(s, tokens::text::title(), FontWeight::SEMIBOLD, 1.2)
+    text(s, tokens::text::title(), FontWeight::MEDIUM, 1.2)
 }
 
 pub fn heading(s: impl Into<SharedString>) -> Text {
-    text(s, tokens::text::heading(), FontWeight::SEMIBOLD, 1.4)
+    text(s, tokens::text::heading(), FontWeight::MEDIUM, 1.4)
 }
 
 pub fn body(s: impl Into<SharedString>) -> Text {

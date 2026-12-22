@@ -130,7 +130,7 @@ fn fold(branch: &Branch) -> impl IntoElement + use<> {
         None => None,
     };
     (div().flex_none().size(ICON))
-        .ml(space::LG * branch.depth as f32)
+        .ml(space::MD * branch.depth as f32)
         .children(icon)
 }
 
@@ -185,7 +185,11 @@ impl RenderOnce for ListRow {
                 .group_hover("row", |s| s.opacity(1.))
                 // A press on an action is not one on the row.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .children(self.actions.into_iter().map(|a| a.tab_stop(held)))
+                .children(
+                    self.actions
+                        .into_iter()
+                        .map(|a| a.size(height::row()).tab_stop(held)),
+                )
         });
         Base::new(self.id)
             .role(match self.branch {
@@ -208,8 +212,8 @@ impl RenderOnce for ListRow {
             .min_w_0()
             .min_h(height::row())
             .px(space::SM)
-            .py(space::XS)
-            .gap(space::SM)
+            .py(space::XS / 2.)
+            .gap(space::ICON)
             .rounded(radius::SM)
             .text_left()
             .when(self.picked, |b| b.bg(ground))
