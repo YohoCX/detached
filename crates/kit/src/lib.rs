@@ -5,6 +5,8 @@ pub mod basis;
 pub mod caret;
 pub mod controls;
 pub mod gallery;
+#[cfg(test)]
+mod stage;
 pub mod theme;
 pub mod tokens;
 

@@ -3,8 +3,8 @@
 use gpui_kit::base::Button as Base;
 use gpui_kit::{
     App, BoxShadow, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
-    Window, div, point, prelude::FluentBuilder, px,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    point, prelude::FluentBuilder, px,
 };
 
 use super::tip;
@@ -108,8 +108,8 @@ impl Button {
 }
 
 /// The ring around what has the keyboard, outside its edge.
-pub(crate) fn ring(style: StyleRefinement, c: Colors) -> StyleRefinement {
-    style.shadow(vec![BoxShadow {
+pub(crate) fn ring<S: Styled>(place: S, c: Colors) -> S {
+    place.shadow(vec![BoxShadow {
         color: c.runs,
         offset: point(px(0.), px(0.)),
         blur_radius: px(0.),

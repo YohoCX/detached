@@ -1,0 +1,46 @@
+//! A window around a component, for tests.
+
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{
+    AnyElement, App, AppContext, Context, IntoElement, ParentElement, Render, Styled,
+    TestAppContext, VisualTestContext, Window, WindowOptions, div,
+};
+
+use crate::theme::{Theme, colors_of};
+
+type Draw = Box<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+
+struct Stage(Draw);
+
+impl Render for Stage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child((self.0)(window, cx))
+    }
+}
+
+pub fn stage<E: IntoElement>(
+    cx: &mut TestAppContext,
+    draw: impl Fn(&mut Window, &mut App) -> E + 'static,
+) -> VisualTestContext {
+    let window = cx.update(|cx| {
+        gpui_kit::init(cx);
+        Theme {
+            colors: colors_of("Stillness", true).unwrap(),
+            font: "Inter".into(),
+            mono: "JetBrains Mono".into(),
+            text: 14.,
+        }
+        .install(cx);
+        let draw: Draw = Box::new(move |w, cx| draw(w, cx).into_any_element());
+        let opened = gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+            cx.new(|_| Stage(draw))
+        });
+        opened.unwrap().0
+    });
+    let mut cx = VisualTestContext::from_window(window, cx);
+    cx.update(|w, cx| {
+        w.activate_window();
+        w.render_frame(cx);
+    });
+    cx
+}

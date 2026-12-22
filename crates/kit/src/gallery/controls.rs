@@ -1,8 +1,26 @@
-use gpui_kit::IntoElement;
+use gpui_kit::{AnyElement, App, Entity, IntoElement, ParentElement, Styled, Window};
 
 use super::{Cell, Section};
-use crate::basis::Icon;
+use crate::basis::{Icon, column};
 use crate::controls::*;
+use crate::tokens::TIP;
+
+/// A field with `value` in it, in a place of the usual width.
+fn one(
+    id: &'static str,
+    hint: &'static str,
+    value: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+    dress: impl FnOnce(Entity<FieldState>, &mut App) -> AnyElement,
+) -> AnyElement {
+    let state = window.use_keyed_state(id, cx, |window, cx| {
+        FieldState::new(window, cx)
+            .placeholder(hint)
+            .default_value(value)
+    });
+    column().w(TIP).child(dress(state, cx)).into_any_element()
+}
 
 pub(super) const SECTIONS: &[Section] = &[
     Section {
@@ -103,6 +121,91 @@ pub(super) const SECTIONS: &[Section] = &[
                 draw: |_, _| {
                     icon_button("i.off", Icon::Trash, "Delete")
                         .disabled(true)
+                        .into_any_element()
+                },
+            },
+        ],
+    },
+    Section {
+        name: "Field",
+        cells: &[
+            Cell {
+                state: "Empty",
+                draw: |w, cx| {
+                    one("f.empty", "Name of the branch", "", w, cx, |s, _| {
+                        field("f.empty", &s, "Branch").into_any_element()
+                    })
+                },
+            },
+            Cell {
+                state: "Filled",
+                draw: |w, cx| {
+                    one(
+                        "f.full",
+                        "Name of the branch",
+                        "feat/billing",
+                        w,
+                        cx,
+                        |s, _| {
+                            field("f.full", &s, "Branch")
+                                .lead(Icon::Branch)
+                                .into_any_element()
+                        },
+                    )
+                },
+            },
+            Cell {
+                state: "Wrong",
+                draw: |w, cx| {
+                    one(
+                        "f.bad",
+                        "Name of the branch",
+                        "feat billing",
+                        w,
+                        cx,
+                        |s, _| {
+                            field("f.bad", &s, "Branch")
+                                .fault(Some("A branch name has no spaces"))
+                                .into_any_element()
+                        },
+                    )
+                },
+            },
+            Cell {
+                state: "Off",
+                draw: |w, cx| {
+                    one("f.off", "Name of the branch", "main", w, cx, |s, _| {
+                        field("f.off", &s, "Branch")
+                            .disabled(true)
+                            .into_any_element()
+                    })
+                },
+            },
+            Cell {
+                state: "Search",
+                draw: |w, cx| {
+                    one("f.search", "Find a file", "", w, cx, |s, cx| {
+                        search("f.search", &s, "Find a file", cx).into_any_element()
+                    })
+                },
+            },
+            Cell {
+                state: "Search, typed",
+                draw: |w, cx| {
+                    one("f.typed", "Find a file", "retry", w, cx, |s, cx| {
+                        search("f.typed", &s, "Find a file", cx).into_any_element()
+                    })
+                },
+            },
+            Cell {
+                state: "Area",
+                draw: |w, cx| {
+                    let state = w.use_keyed_state("f.area", cx, |w, cx| {
+                        AreaState::new(w, cx).auto_grow(2, 6).default_value("Move invoices to the new API and keep the old one for a week.\nTests first.")
+                    });
+                    column()
+                        .w(TIP)
+                        .child(field("f.area", &state, "Task"))
                         .into_any_element()
                 },
             },
