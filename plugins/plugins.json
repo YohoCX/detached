@@ -1,5 +1,5 @@
 {
-  "serial": 1,
+  "serial": 2,
   "plugins": [
     {
       "id": "linear",
@@ -32,11 +32,41 @@
       "size": 1478
     },
     {
+      "id": "linear",
+      "name": "Linear",
+      "description": "Linear issues, Kanban board, branch/MR chips, and agent transitions.",
+      "version": "0.2.1",
+      "min_app": "0.10.1",
+      "url": "https://github.com/YohoCX/detached/releases/download/plugins/linear-0.2.1.tar.gz",
+      "sha256": "3f86c89babd931a72405f39d3d5a134f375b48ab82537f390db6691a905bbb07",
+      "size": 1396
+    },
+    {
+      "id": "outline",
+      "name": "Outline",
+      "description": "Search and read Outline documents through MCP.",
+      "version": "0.2.0",
+      "min_app": "0.10.1",
+      "url": "https://github.com/YohoCX/detached/releases/download/plugins/outline-0.2.0.tar.gz",
+      "sha256": "bc4b90d1e76f8a1aa9d83c3735d1ca6930a36e657e1eb53d8b8963d68c644e07",
+      "size": 1861
+    },
+    {
+      "id": "slack-ci",
+      "name": "Slack CI Alerts",
+      "description": "Posts failed main/release pipelines to Slack.",
+      "version": "0.2.1",
+      "min_app": "0.10.1",
+      "url": "https://github.com/YohoCX/detached/releases/download/plugins/slack-ci-0.2.1.tar.gz",
+      "sha256": "19ca233370bb6841f9ade400935e21d39de125de8c9d7b55268fed5ad7d41824",
+      "size": 1372
+    },
+    {
       "id": "team-conventions",
       "name": "Team Conventions",
       "description": "Shared Rust/API review skills and incident mission playbook.",
       "version": "0.2.0",
-      "min_app": "0.9.4",
+      "min_app": "0.10.1",
       "url": "https://github.com/YohoCX/detached/releases/download/plugins/team-conventions-0.2.0.tar.gz",
       "sha256": "0d5187ba3a6c4d65cfc8aa1cb644c4aaf3a9b714f52ed290400ded21fda240ae",
       "size": 1352
