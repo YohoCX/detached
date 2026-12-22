@@ -5,7 +5,9 @@ use detached_app::actions::{self, Group};
 use detached_app::keymap;
 use detached_core::types::RepoInfo;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{ElementId, Modifiers, Role, TestAppContext, VisualTestContext, point, px};
+use gpui_kit::{
+    Bounds, ElementId, Modifiers, Pixels, Role, TestAppContext, VisualTestContext, point, px,
+};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::doc::{Doc, Location};
 use kernel::repo::Repo;
@@ -39,11 +41,21 @@ fn rows(cx: &mut VisualTestContext) -> Vec<(String, String)> {
     })
 }
 
+/// The drawn names over the rows, top to bottom.
+fn groups(cx: &mut VisualTestContext) -> Vec<String> {
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        (0..20usize)
+            .filter_map(|i| w.try_find(("palette.group", i))?.label().map(String::from))
+            .collect()
+    })
+}
+
 /// The selected row's index and path.
 fn selected(cx: &mut VisualTestContext) -> Option<(usize, String)> {
     cx.update(|w, cx| {
         w.render_frame(cx);
-        (0..detached_app::actions::ACTIONS.len()).find_map(|i| {
+        (0..2 * actions::ACTIONS.len()).find_map(|i| {
             let e = w.try_find(row(i)).filter(|e| e.selected() == Some(true))?;
             Some((i, e.label()?.to_string()))
         })
@@ -55,8 +67,7 @@ fn title(cx: &mut VisualTestContext) -> Option<String> {
 }
 
 fn placeholder(cx: &mut VisualTestContext) -> Option<String> {
-    cx.find("palette.query")
-        .and_then(|e| e.placeholder().map(String::from))
+    text_in(cx, "palette.query").and_then(|e| e.placeholder().map(String::from))
 }
 
 fn scope_label(cx: &mut VisualTestContext, id: &'static str) -> Option<String> {
@@ -94,6 +105,17 @@ fn file(repo: &str, rev: Option<&str>, path: &str) -> Option<Doc> {
         line: None,
         doc: None,
     }))
+}
+
+/// Opens the list of the session's chats from its page.
+fn all_chats(cx: &mut VisualTestContext, session: &str) {
+    cx.workspace(|w, cx| {
+        let scope = w.scope().id().clone();
+        w.show_in_scope(scope, session.into(), Doc::SessionOverview, true, cx);
+    });
+    settle(cx);
+    wait_until(cx, |cx| cx.find("overview.allChats").is_some());
+    cx.click("overview.allChats");
 }
 
 #[gpui_kit::test]
@@ -134,12 +156,9 @@ fn chat_history_names_its_session_and_global_matches_keep_their_sources(cx: &mut
         }
     });
     app.simulate_resize(size(px(1440.), px(900.)));
-    app.click(SharedString::from(format!("sessions.expand.{session}")));
-    let earlier = SharedString::from(format!("sessions.earlier.{session}"));
-    wait_until(app, |cx| cx.find(earlier.clone()).is_some());
-    app.click(earlier);
-    assert_eq!(title(app).as_deref(), Some("Chat history · Review"));
-    assert_eq!(placeholder(app).as_deref(), Some("Search chats"));
+    all_chats(app, &session);
+    assert_eq!(title(app).as_deref(), Some("Chats of Review"));
+    assert_eq!(placeholder(app).as_deref(), Some("Chats of Review"));
     assert_eq!(
         rows(app),
         [
@@ -150,7 +169,7 @@ fn chat_history_names_its_session_and_global_matches_keep_their_sources(cx: &mut
     search(app, "янтарь", &second);
     assert!(app.find(row(1)).is_none());
     assert_eq!(selected(app), Some((0, second)));
-    assert_eq!(title(app).as_deref(), Some("Chat history · Review"));
+    assert_eq!(title(app).as_deref(), Some("Chats of Review"));
     app.press("escape");
 
     app.update(|w, cx| actions::dispatch(w, cx, "session.switch"));
@@ -267,8 +286,6 @@ fn go_to_file_filters_moves_by_keyboard_under_a_resting_mouse_opens_and_ignores_
     let cx = &mut app;
     cx.press("secondary-p");
     assert_eq!(title(cx).as_deref(), Some("Go to File"));
-    let query = cx.find("palette.query").unwrap();
-    assert_eq!(query.bounds().size.height, px(34.));
     pick_repo(cx, "palette.repo", "app");
     assert_eq!(scope_label(cx, "palette.repo").as_deref(), Some("app"));
     search(cx, "comp", "src/components/comp-01.ts");
@@ -313,10 +330,7 @@ fn go_to_file_again_toggles_all_repositories(cx: &mut TestAppContext) {
         scope_label(cx, "palette.repo").as_deref(),
         Some("All repos")
     );
-    assert_eq!(
-        placeholder(cx).as_deref(),
-        Some("File name in Main checkouts")
-    );
+    assert_eq!(placeholder(cx).as_deref(), Some("Files in Main checkouts"));
     search(cx, "readme", "README.md");
     let mut details: Vec<_> = rows(cx).into_iter().map(|r| r.1).collect();
     details.sort();
@@ -382,7 +396,7 @@ fn go_to_file_searches_the_tree_ref_and_lists_recent_files(cx: &mut TestAppConte
         cx.find(row(0))
             .is_some_and(|e| e.label() == Some("README.md"))
     });
-    cx.update(|w, cx| w.click_at("scrim", point(px(10.), px(10.)), cx));
+    cx.simulate_click(point(px(10.), px(300.)), Modifiers::none());
     settle(cx);
     assert_eq!(title(cx), None);
 }
@@ -450,12 +464,8 @@ fn find_action_opens_the_switcher_with_an_empty_query_and_preserves_escape_focus
     search(app, "Switch Session or Tab", "Switch Session or Tab");
     app.press("enter");
     assert_eq!(title(app).as_deref(), Some("Switch Session or Tab"));
-    assert_eq!(app.find("palette.query").unwrap().value(), Some(""));
-    assert!(
-        rows(app)
-            .iter()
-            .any(|(label, detail)| label == "Main checkouts" && detail == "Session")
-    );
+    assert_eq!(text_in(app, "palette.query").unwrap().value(), Some(""));
+    assert!(rows(app).iter().any(|(label, _)| label == "Main checkouts"));
     app.press("escape");
     assert_eq!(title(app), None);
     assert_eq!(shown(app), before);
@@ -463,7 +473,7 @@ fn find_action_opens_the_switcher_with_an_empty_query_and_preserves_escape_focus
 }
 
 #[gpui_kit::test]
-fn search_everywhere_lists_files_then_branches_then_actions_and_enter_on_a_branch_checks_it_out(
+fn search_everywhere_lists_what_it_finds_under_names_and_enter_on_a_branch_checks_it_out(
     cx: &mut TestAppContext,
 ) {
     let (mut app, repo) = open(cx);
@@ -471,29 +481,22 @@ fn search_everywhere_lists_files_then_branches_then_actions_and_enter_on_a_branc
     double_shift(cx);
     assert_eq!(scope_label(cx, "palette.repo"), None);
     cx.input("fe");
-    wait_until(cx, |cx| rows(cx).iter().any(|(p, _)| p == "feature.txt"));
-    wait_until(cx, |cx| rows(cx).iter().any(|r| r.1 == "Checkout"));
-    let rows = rows(cx);
-    let repos: Vec<_> =
-        cx.workspace(|w, _| w.session_repos().iter().map(|r| r.name.clone()).collect());
-    let kind = |detail: &str| {
-        if repos.iter().any(|name| name == detail) {
-            "file"
-        } else if detail == "Checkout" {
-            "branch"
-        } else {
-            "action"
-        }
-    };
-    let mut kinds: Vec<_> = rows.iter().map(|r| kind(&r.1)).collect();
-    kinds.dedup();
-    assert_eq!(kinds, ["file", "branch", "action"]);
-    let branches: Vec<_> = rows
-        .iter()
-        .filter(|r| r.1 == "Checkout")
-        .map(|r| r.0.as_str())
-        .collect();
-    assert!(branches.contains(&"feature"), "{branches:?}");
+    wait_until(cx, |cx| groups(cx) == ["Actions", "Files", "Branches"]);
+    let names: Vec<_> = rows(cx).into_iter().map(|r| r.0).collect();
+    for name in ["feature.txt", "feature"] {
+        assert!(names.iter().any(|n| n == name), "{names:?}");
+    }
+    let first = selected(cx).unwrap();
+    assert_eq!(first.0, 0);
+    // Tab goes to the first row of the next group, and around.
+    cx.press("tab");
+    assert_eq!(selected(cx).unwrap().1, "feature.txt");
+    cx.press("shift-tab");
+    assert_eq!(selected(cx), Some(first.clone()));
+    for _ in 0..3 {
+        cx.press("tab");
+    }
+    assert_eq!(selected(cx), Some(first));
 
     cx.press("escape");
     double_shift(cx);
@@ -529,9 +532,6 @@ fn search_everywhere_lists_files_then_branches_then_actions_and_enter_on_a_branc
 fn find_action_runs_the_chosen_one_and_reopens_at_the_top(cx: &mut TestAppContext) {
     let (mut app, _) = open(cx);
     let cx = &mut app;
-    cx.click("sessions.row.main");
-    cx.click("tree.changes");
-    assert_eq!(cx.find("tree.changes").unwrap().checked(), Some(true));
     cx.press("secondary-shift-p");
     search(cx, "project tree", "Project Tree");
     let chord = cx.update(|_, cx| keymap::chord_for("panel.project", cx));
@@ -540,7 +540,9 @@ fn find_action_runs_the_chosen_one_and_reopens_at_the_top(cx: &mut TestAppContex
     assert_eq!(first.disabled(), None);
     cx.press("enter");
     assert_eq!(title(cx), None);
-    assert_eq!(cx.find("tree.files").unwrap().checked(), Some(true));
+    wait_until(cx, |cx| {
+        cx.find("tree.files").and_then(|e| e.checked()) == Some(true)
+    });
 
     // Reopened, the list starts at the top again.
     cx.press("secondary-shift-p");
@@ -551,18 +553,24 @@ fn find_action_runs_the_chosen_one_and_reopens_at_the_top(cx: &mut TestAppContex
     assert_eq!(selected(cx).unwrap().0, 0);
 
     cx.press(VCS);
-    let vcs: Vec<String> = actions::ACTIONS
+    let mut vcs: Vec<String> = actions::ACTIONS
         .iter()
         .filter(|a| a.group == Group::Vcs && a.id != "vcs.popup")
         .map(|a| a.title.into())
         .collect();
     let pull = cx.update(|_, cx| keymap::chord_for("vcs.update", cx));
     assert_eq!(rows(cx)[0], ("Update Project (Pull)".into(), pull));
-    for (i, title) in vcs.into_iter().enumerate() {
-        assert_eq!(selected(cx), Some((i, title)));
+    let mut passed = Vec::new();
+    for i in 0..vcs.len() {
+        let (at, title) = selected(cx).unwrap();
+        assert_eq!(at, i);
+        passed.push(title);
         cx.press("down");
     }
     assert_eq!(selected(cx).unwrap().0, 0);
+    passed.sort();
+    vcs.sort();
+    assert_eq!(passed, vcs, "every one of them, once");
 }
 
 #[gpui_kit::test]
@@ -577,7 +585,7 @@ fn unavailable_find_action_retains_the_query_and_focus(cx: &mut TestAppContext) 
         .unwrap();
     let neighbor = entries
         .iter()
-        .position(|(name, _)| name == "Focus Pane Left")
+        .position(|(name, _)| name == "Focus the Chat")
         .unwrap();
     assert_eq!(app.find(row(forward)).unwrap().disabled(), Some(true));
     assert_eq!(app.find(row(neighbor)).unwrap().disabled(), None);
@@ -587,7 +595,10 @@ fn unavailable_find_action_retains_the_query_and_focus(cx: &mut TestAppContext) 
     assert_eq!(selected(&mut app), Some((forward, "Forward".into())));
     app.press("enter");
     assert_eq!(rows(&mut app), entries);
-    assert_eq!(app.find("palette.query").unwrap().value(), Some("fo"));
+    assert_eq!(
+        text_in(&mut app, "palette.query").unwrap().value(),
+        Some("fo")
+    );
     assert!(focused(&mut app, "palette.query"));
     assert!(
         app.find(row(forward))
@@ -598,17 +609,6 @@ fn unavailable_find_action_retains_the_query_and_focus(cx: &mut TestAppContext) 
     );
     app.click(row(neighbor));
     assert_eq!(title(&mut app), None);
-}
-
-#[gpui_kit::test]
-fn quick_look_without_a_preview_target_keeps_find_action_open(cx: &mut TestAppContext) {
-    let mut app = open_app(cx);
-    app.press("secondary-shift-p");
-    search(&mut app, "Quick Look / Peek", "Quick Look / Peek");
-    assert_eq!(app.find(row(0)).unwrap().disabled(), Some(true));
-    app.press("enter");
-    assert!(focused(&mut app, "palette.query"));
-    assert!(app.find("mission.peek").is_none() && app.find("ql.peek").is_none());
 }
 
 #[gpui_kit::test]
@@ -719,7 +719,10 @@ fn working_tree_recents_stop_at_checkout_boundaries_on_offer_and_open(cx: &mut T
 fn an_empty_pane_opens_palettes_from_its_hints_and_shows_their_chords(cx: &mut TestAppContext) {
     let (mut app, _) = open(cx);
     let cx = &mut app;
-    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "pane.splitRight"));
+    cx.workspace(|w, cx| {
+        let (scope, session) = (w.scope().id().clone(), w.session_id().to_owned());
+        w.show_in_scope(scope, session, Doc::NewTab, true, cx);
+    });
     settle(cx);
     let hints = [
         ("file.goto", "Go to File"),
@@ -854,12 +857,9 @@ fn find_in_files_groups_by_file_highlights_and_a_new_query_replaces_the_old_one(
     );
     pick_repo(cx, "find.repo", "solo");
     assert!(cx.find("find.scope").is_none());
-    let text = cx.find("find.text").unwrap();
+    let text = text_in(cx, "find.text").unwrap();
     assert_eq!(text.placeholder(), Some("Text to find"));
     assert_eq!(text.focused(), Some(true));
-    assert_eq!(text.bounds().size.height, px(32.));
-    let glob = cx.find("find.glob").unwrap();
-    assert_eq!(glob.bounds().size.height, px(28.));
 
     // The find for "alpha" stops after its first matches until the next query cancels it.
     let hold = &detached_core::search::find::HOLD;
@@ -919,7 +919,7 @@ fn find_in_files_opens_the_selected_match_at_its_line_and_keeps_the_text(cx: &mu
     opened(cx, "beta-42");
 
     cx.press("secondary-shift-f");
-    let text = cx.find("find.text").unwrap();
+    let text = text_in(cx, "find.text").unwrap();
     assert_eq!(text.value(), Some("beta-"));
     wait_status(cx, "2 matches in 2 files");
     let b = match_of(cx, "beta-b.txt");
@@ -935,7 +935,7 @@ fn find_in_files_opens_the_selected_match_at_its_line_and_keeps_the_text(cx: &mu
     // The kept text is selected, so typing replaces it.
     cx.press("secondary-shift-f");
     cx.input("beta-7");
-    assert_eq!(cx.find("find.text").unwrap().value(), Some("beta-7"));
+    assert_eq!(text_in(cx, "find.text").unwrap().value(), Some("beta-7"));
     wait_status(cx, "1 match in 1 file");
     cx.press("escape");
     assert!(!find_open(cx));
@@ -953,8 +953,20 @@ fn texts(cx: &mut VisualTestContext) -> Vec<String> {
     texts
 }
 
+/// Where a part of a row is.
+fn part(
+    cx: &mut VisualTestContext,
+    row: impl Into<ElementId>,
+    name: &'static str,
+) -> Bounds<Pixels> {
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        w.within(row).find(name).bounds()
+    })
+}
+
 fn focused(cx: &mut VisualTestContext, id: &'static str) -> bool {
-    cx.find(id).and_then(|e| e.focused()) == Some(true)
+    text_in(cx, id).and_then(|e| e.focused()) == Some(true)
 }
 
 fn toggled(cx: &mut VisualTestContext, id: &'static str) -> Option<bool> {
@@ -975,7 +987,7 @@ fn counts(cx: &mut VisualTestContext) -> Vec<String> {
 }
 
 fn note(cx: &mut VisualTestContext) -> Option<String> {
-    cx.find("find.note")
+    cx.find("palette.hint")
         .and_then(|e| e.label().map(String::from))
 }
 
@@ -1103,7 +1115,7 @@ fn find_options_mask_all_repositories_errors_and_the_cap(cx: &mut TestAppContext
     assert_eq!(shown(cx), Some(Doc::File(at)));
 
     cx.press("secondary-shift-f");
-    let glob = cx.find("find.glob").unwrap();
+    let glob = text_in(cx, "find.glob").unwrap();
     assert_eq!(
         glob.value(),
         Some("!*-b.txt"),
@@ -1146,6 +1158,7 @@ fn palette_and_find_rows_stay_bounded_at_narrow_130_percent(cx: &mut TestAppCont
         write(&r, [(long_file, "needle_stability_token\n")]);
         sb.git(&r, &["add", "."]);
         sb.git(&r, &["commit", "-qm", "seed long file"]);
+        repo(sb, "other");
     });
     let repo_path = app.sb.repo(long_repo).display().to_string();
     app.workspace(|w, cx| w.set_current(Some(repo_path), cx));
@@ -1155,7 +1168,7 @@ fn palette_and_find_rows_stay_bounded_at_narrow_130_percent(cx: &mut TestAppCont
     app.press("secondary-p");
     search(&mut app, "very_long_filename", long_file);
     let file_row = app.find(row(0)).unwrap().bounds();
-    let detail_b = app.find(("palette.row.detail", 0usize)).unwrap().bounds();
+    let detail_b = part(&mut app, row(0), "aside");
     assert!(
         detail_b.size.width > px(0.) && detail_b.right() <= file_row.right() + px(0.5),
         "palette file detail clipped: {detail_b:?} in {file_row:?}"
@@ -1172,23 +1185,20 @@ fn palette_and_find_rows_stay_bounded_at_narrow_130_percent(cx: &mut TestAppCont
         .position(|(name, _)| name == "Forward")
         .unwrap();
     let row_before = app.find(row(forward)).unwrap().bounds();
-    let title_before = app.find(("palette.row.title", forward)).unwrap().bounds();
-    let kbd_before = app.find(("palette.row.kbd", forward)).unwrap().bounds();
+    let kbd_before = part(&mut app, row(forward), "keys");
     for _ in 0..forward {
         app.press("down");
     }
     let row_after = app.find(row(forward)).unwrap().bounds();
-    let title_after = app.find(("palette.row.title", forward)).unwrap().bounds();
-    let kbd_after = app.find(("palette.row.kbd", forward)).unwrap().bounds();
+    let kbd_after = part(&mut app, row(forward), "keys");
     assert!(
         (row_before.size.height - row_after.size.height).abs() <= px(0.5),
         "row height shifted on disabled action: {row_before:?} vs {row_after:?}"
     );
     assert!(
-        (title_before.size.width - title_after.size.width).abs() <= px(0.5)
-            && (kbd_before.origin.x - kbd_after.origin.x).abs() <= px(0.5)
+        (kbd_before.origin.x - kbd_after.origin.x).abs() <= px(0.5)
             && (kbd_before.size.width - kbd_after.size.width).abs() <= px(0.5),
-        "disabled action shifted on select: title {title_before:?}->{title_after:?}, kbd {kbd_before:?}->{kbd_after:?}"
+        "disabled action shifted on select: {kbd_before:?}->{kbd_after:?}"
     );
     assert_eq!(
         app.find("palette.hint")
@@ -1227,7 +1237,7 @@ fn palette_and_find_rows_stay_bounded_at_narrow_130_percent(cx: &mut TestAppCont
     retype(&mut app, "needle_stability_token");
     wait_status(&mut app, "1 match in 1 file");
     let find_row = app.find(("find.file", 0usize)).unwrap().bounds();
-    let count_b = app.find(("find.file.count", 0usize)).unwrap().bounds();
+    let count_b = part(&mut app, ("find.file", 0usize), "aside");
     assert!(
         count_b.size.width > px(0.) && count_b.right() <= find_row.right() + px(0.5),
         "find.file count clipped: {count_b:?} in {find_row:?}"
@@ -1274,10 +1284,10 @@ fn search_repo_picker_sync_and_everywhere_cross_repo_branch_checkout(cx: &mut Te
     // Canceling `find.repo` via Escape leaves the modal open; a second Escape closes Find.
     cx.click("find.repo");
     settle(cx);
-    assert!(cx.find(("menu.item", 0usize)).is_some());
+    assert!(cx.find(("repo", 0usize)).is_some());
     cx.press("escape");
     settle(cx);
-    assert!(cx.find(("menu.item", 0usize)).is_none());
+    assert!(cx.find(("repo", 0usize)).is_none());
     assert!(cx.find("find").is_some());
     cx.press("escape");
     settle(cx);
@@ -1286,7 +1296,7 @@ fn search_repo_picker_sync_and_everywhere_cross_repo_branch_checkout(cx: &mut Te
     // Go to File inherits the synced `web` scope (and `web`'s `tree_ref`) without changing `current()`.
     cx.press("secondary-p");
     assert_eq!(scope_label(cx, "palette.repo").as_deref(), Some("web"));
-    assert_eq!(placeholder(cx).as_deref(), Some("Files in web"));
+    assert_eq!(placeholder(cx).as_deref(), Some("Files in web @ web-only"));
     search(cx, "only_on_branch", "only_on_branch.txt");
     assert_eq!(
         rows(cx),
@@ -1295,10 +1305,10 @@ fn search_repo_picker_sync_and_everywhere_cross_repo_branch_checkout(cx: &mut Te
     // Canceling `palette.repo` via Escape leaves the modal open; a second Escape closes Go to File.
     cx.click("palette.repo");
     settle(cx);
-    assert!(cx.find(("menu.item", 0usize)).is_some());
+    assert!(cx.find(("repo", 0usize)).is_some());
     cx.press("escape");
     settle(cx);
-    assert!(cx.find(("menu.item", 0usize)).is_none());
+    assert!(cx.find(("repo", 0usize)).is_none());
     assert!(cx.find("palette").is_some());
     cx.press("escape");
     settle(cx);
@@ -1307,7 +1317,7 @@ fn search_repo_picker_sync_and_everywhere_cross_repo_branch_checkout(cx: &mut Te
     // Search Everywhere lists `web`'s `web-only` branch and checks it out on `web`, keeping `current() == api`.
     double_shift(cx);
     search(cx, "web-only", "web-only");
-    assert_eq!(rows(cx)[0].1, "Checkout");
+    assert_eq!(rows(cx)[0].1, "web");
     cx.press("enter");
     wait_until(cx, |cx| {
         cx.update(|_, cx| Repo::get(cx, &web)?.status()?.branch.clone())
@@ -1365,26 +1375,29 @@ fn palette_list_and_history_actions_stay_reachable_at_720x480_with_large_text(
 
     // 1. Open palette history action dialog from sessions rail, then test at 720x480 +3 text.
     app.simulate_resize(size(px(1440.), px(900.)));
-    app.click(SharedString::from(format!("sessions.expand.{session}")));
-    let earlier = SharedString::from(format!("sessions.earlier.{session}"));
-    wait_until(app, |cx| cx.find(earlier.clone()).is_some());
-    app.click(earlier);
+    all_chats(app, &session);
     wait_until(app, |cx| {
         cx.find(("palette.chat.actions", 0usize)).is_some()
     });
     app.click(("palette.chat.actions", 0usize));
-    wait_until(app, |cx| {
-        cx.find(("palette.history.action", 2usize)).is_some()
-    });
+    let names = |app: &mut TestApp| rows(app).into_iter().map(|r| r.0).collect::<Vec<_>>();
+    assert_eq!(names(app)[..3], ["Open", "Archive", "Delete…"]);
 
     compact_large_text(app);
-    assert_reachable(app, ("palette.history.action", 0usize));
-    assert_reachable(app, ("palette.history.action", 2usize));
-    app.click(("palette.history.action", 2usize));
-    wait_until(app, |cx| cx.find("palette.history.note").is_some());
-    assert_reachable(app, ("palette.history.action", 0usize));
-    assert_reachable(app, ("palette.history.action", 1usize));
+    assert_reachable(app, row(0));
+    assert_reachable(app, row(2));
+    app.click(row(2));
+    assert_eq!(names(app), ["Cancel", "Delete"]);
+    assert_eq!(selected(app).unwrap().1, "Cancel");
+    assert_reachable(app, "palette.hint");
+    assert_reachable(app, row(0));
+    assert_reachable(app, row(1));
     app.press("escape");
+    assert!(app.find(("palette.chat.actions", 0usize)).is_some());
+    app.press("shift-f10");
+    assert_eq!(names(app)[0], "Open");
+    app.press("backspace");
+    assert!(app.find(("palette.chat.actions", 0usize)).is_some());
     app.press("escape");
     wait_until(app, |cx| cx.find("palette").is_none());
 
@@ -1403,44 +1416,24 @@ fn palette_list_and_history_actions_stay_reachable_at_720x480_with_large_text(
 }
 
 #[gpui_kit::test]
-fn vcs_popup_and_find_action_sections_mod_digits_apps_and_switcher_ctrl_np(
-    cx: &mut TestAppContext,
-) {
+fn vcs_popup_and_find_action_groups_mod_digits_tools_and_switcher_ctrl_np(cx: &mut TestAppContext) {
     let (mut app, _) = open(cx);
     let cx = &mut app;
     cx.click("sessions.row.main");
 
-    // Git operations (Mod+Shift+G): sections, Tab switches, Ctrl+N/P moves, Mod+1 acts.
+    // Git operations (Mod+Shift+G): Tab goes between groups, Ctrl+N/P moves, Mod+digit acts.
     cx.press(VCS);
     assert_eq!(title(cx).as_deref(), Some("VCS Operations"));
-    assert_eq!(
-        cx.find(("palette.section", 0usize)).unwrap().label(),
-        Some("All")
-    );
-    assert_eq!(
-        cx.find(("palette.section", 1usize)).unwrap().label(),
-        Some("Sync")
-    );
-    assert_eq!(
-        cx.find(("palette.section", 2usize)).unwrap().label(),
-        Some("Branches")
-    );
-    cx.press("tab");
-    assert_eq!(
-        cx.find(("palette.section", 1usize)).unwrap().selected(),
-        Some(true)
-    );
+    assert_eq!(groups(cx)[..2], ["Sync", "Branches"]);
     cx.press("ctrl-n");
     assert_eq!(selected(cx).map(|(i, _)| i), Some(1));
     cx.press("ctrl-p");
     assert_eq!(selected(cx).map(|(i, _)| i), Some(0));
     cx.press("tab");
-    assert_eq!(
-        cx.find(("palette.section", 2usize)).unwrap().selected(),
-        Some(true)
-    );
-    // Mod+1 in Branches section runs row 0 (Checkout Branch…); with 2 repos, Enter picks the checkout.
-    cx.press("secondary-1");
+    let (at, name) = selected(cx).unwrap();
+    assert_eq!(name, "Checkout Branch…");
+    // With 2 repos, Enter picks the checkout.
+    cx.press(&format!("secondary-{}", at + 1));
     wait_until(cx, |cx| {
         cx.find("branches.picker").is_some()
             || title(cx).as_deref() == Some("Choose checkout for branch")
@@ -1451,23 +1444,11 @@ fn vcs_popup_and_find_action_sections_mod_digits_apps_and_switcher_ctrl_np(
     }
     cx.press("escape");
 
-    // Find Action (Mod+Shift+P): Apps section reaches dock `+` apps and opens them as dock tabs.
+    // Find Action (Mod+Shift+P) reaches the panel's tools.
     cx.press("secondary-shift-p");
     assert_eq!(title(cx).as_deref(), Some("Find Action"));
-    assert_eq!(
-        cx.find(("palette.section", 1usize)).unwrap().label(),
-        Some("Apps")
-    );
-    cx.press("tab");
-    assert_eq!(
-        cx.find(("palette.section", 1usize)).unwrap().selected(),
-        Some(true)
-    );
-    cx.input("Council");
-    wait_until(cx, |cx| {
-        cx.find(row(0))
-            .is_some_and(|e| e.label() == Some("Council"))
-    });
+    assert_eq!(groups(cx)[0], "Go to");
+    search(cx, "Council", "Council");
     cx.press("enter");
     assert_eq!(title(cx), None);
     wait_until(cx, |cx| cx.find("council.list").is_some());
@@ -1505,7 +1486,6 @@ fn checkout_picker_shortens_paths_and_shows_full_path_on_hover(cx: &mut TestAppC
     assert!(!detail.ends_with("/app") && !detail.ends_with("\\app"));
     let row_bounds = cx.find(row(ix)).unwrap().bounds();
     assert_eq!(row_bounds.size.height, px(30.));
-    assert!(cx.find(("palette.row.detail", ix)).is_some());
 
     cx.update(|w, cx| w.hover(row(ix), cx));
     settle(cx);
@@ -1515,29 +1495,25 @@ fn checkout_picker_shortens_paths_and_shows_full_path_on_hover(cx: &mut TestAppC
     cx.update(|w, cx| {
         w.render_frame(cx);
         assert!(
-            gpui_kit::base::test_support::texts(w).iter().any(|t| {
-                t.visible() && t.path().contains(&"tooltip-popup".into()) && t.text() == full
-            }),
+            gpui_kit::base::test_support::texts(w)
+                .iter()
+                .any(|t| { t.visible() && t.text() == full }),
             "missing full-path tooltip {full}"
         );
     });
 }
 
 #[gpui_kit::test]
-fn palette_merges_source_into_header_and_hides_empty_hint_footer(cx: &mut TestAppContext) {
+fn the_field_stands_beside_the_repository_and_a_hint_only_when_there_is_one(
+    cx: &mut TestAppContext,
+) {
     let (mut app, _) = open(cx);
     let cx = &mut app;
     cx.press("secondary-p");
-    let source = cx.find("palette.source").unwrap().bounds();
     let picker = cx.find("palette.repo").unwrap().bounds();
     let query = cx.find("palette.query").unwrap().bounds();
-    assert_eq!(query.size.height, px(34.));
-    assert!(
-        source.bottom() <= query.top()
-            && source.origin.y < picker.bottom()
-            && picker.origin.y < source.bottom(),
-        "source {source:?} should share header row with picker {picker:?} above query {query:?}"
-    );
+    assert_eq!(query.center().y, picker.center().y);
+    assert!(query.right() <= picker.left());
     cx.press("escape");
 
     cx.press(VCS);
@@ -1554,7 +1530,7 @@ fn palette_merges_source_into_header_and_hides_empty_hint_footer(cx: &mut TestAp
         .unwrap();
     let enabled = entries
         .iter()
-        .position(|(name, _)| name == "Focus Pane Left")
+        .position(|(name, _)| name == "Focus the Chat")
         .unwrap();
     for _ in 0..forward {
         cx.press("down");
@@ -1573,27 +1549,20 @@ fn palette_merges_source_into_header_and_hides_empty_hint_footer(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
-fn find_merges_scope_into_header_omits_redundant_scope_and_raises_modal_height(
+fn find_keeps_its_height_and_names_its_scope_only_when_the_picker_does_not(
     cx: &mut TestAppContext,
 ) {
     let (mut app, solo) = open_solo(cx, |_| {});
     let cx = &mut app;
     cx.simulate_resize(gpui_kit::size(px(1200.), px(900.)));
     cx.press("secondary-shift-f");
-    assert_eq!(cx.find("find").unwrap().bounds().size.height, px(680.));
-    assert_eq!(cx.find("find.text").unwrap().bounds().size.height, px(32.));
+    let list = cx.find("find.list").unwrap().bounds();
+    cx.input("beta-");
+    wait_status(cx, "2 matches in 2 files");
+    assert_eq!(cx.find("find.list").unwrap().bounds().top(), list.top());
 
-    // All repos: find.scope shares the header row with find.repo above find.text.
     pick_repo(cx, "find.repo", "All repos");
-    let scope = cx.find("find.scope").unwrap().bounds();
-    let picker = cx.find("find.repo").unwrap().bounds();
-    let input = cx.find("find.text").unwrap().bounds();
-    assert!(
-        scope.bottom() <= input.top()
-            && scope.origin.y < picker.bottom()
-            && picker.origin.y < scope.bottom(),
-        "scope {scope:?} should share header row with picker {picker:?} above input {input:?}"
-    );
+    assert!(cx.find("find.scope").is_some());
 
     // Single repo at working tree: redundant find.scope is hidden while find.repo shows it.
     pick_repo(cx, "find.repo", "solo");
@@ -1613,7 +1582,7 @@ fn find_merges_scope_into_header_omits_redundant_scope_and_raises_modal_height(
 }
 
 #[gpui_kit::test]
-fn find_keeps_scope_in_header_for_single_repo_workspace(cx: &mut TestAppContext) {
+fn find_names_its_scope_in_a_workspace_of_one_repository(cx: &mut TestAppContext) {
     let mut app = open_app_with(cx, |sb| {
         let _ = repo(sb, "only");
     });

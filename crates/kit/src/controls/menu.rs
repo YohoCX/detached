@@ -15,9 +15,7 @@ use gpui_kit::{
 use super::Button;
 use crate::basis::{Icon, KEYS};
 use open::Opener;
-pub(crate) use open::finds;
 pub(super) use open::{Place, afloat, behind};
-pub(crate) use rows::reveal;
 
 type Act = Rc<dyn Fn(&mut Window, &mut App)>;
 type Show = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;

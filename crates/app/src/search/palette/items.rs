@@ -1,194 +1,98 @@
-//! Palette sections, row assembly, selection movement and item dispatch.
+//! What each mode of the palette lists, the way through it, and what a picked row does.
 
-use gpui_kit::{App, Context, ScrollStrategy, Window};
+use detached_core::sessions::MAIN;
+use gpui_kit::{App, Context, Focusable, ScrollStrategy, Window};
 use kernel::doc::Doc;
-use kernel::waiting::Waiting;
+use kernel::waiting::{Entry, Waiting};
 use kernel::workspace::Workspace;
+use kit::patterns::walk;
 
 use super::{Item, Mode, Palette, Row, Search, close, hits};
-use crate::actions::{self, Group};
+use crate::actions::{self, Action};
+use crate::dock::RecentTab;
 use crate::{dock, files, repos};
 
+/// The actions about git that keep the repositories up to date.
+const SYNC: [&str; 6] = [
+    "vcs.update",
+    "vcs.fetch",
+    "vcs.fetchAll",
+    "vcs.pullAll",
+    "vcs.prune",
+    "vcs.pruneAll",
+];
+const BRANCHES: [&str; 3] = ["vcs.checkout", "vcs.newBranch", "vcs.deleteBranch"];
+/// The most of one group while everything is searched.
+const FEW: usize = 5;
+
+type Group = (&'static str, Vec<Row>);
+
+fn action_group(a: &Action) -> &'static str {
+    match a.group {
+        actions::Group::Navigate | actions::Group::Search => "Go to",
+        actions::Group::View => "Window",
+        actions::Group::Vcs | actions::Group::Diff => "Git",
+        actions::Group::Plugins => "Plugins",
+    }
+}
+
+fn git_group(a: &Action) -> &'static str {
+    match a.id {
+        id if SYNC.contains(&id) => "Sync",
+        id if BRANCHES.contains(&id) => "Branches",
+        _ => "History and merge requests",
+    }
+}
+
+/// `items` under their names, in the order of `names`.
+fn grouped(items: Vec<Item>, names: &[&'static str], of: fn(&Item) -> &'static str) -> Vec<Group> {
+    let of_name = |name: &'static str| {
+        let own: Vec<_> = items.iter().filter(|i| of(i) == name).cloned().collect();
+        (name, hits(&own, ""))
+    };
+    names.iter().copied().map(of_name).collect()
+}
+
+/// One list, each group under its name.
+fn listed(groups: Vec<Group>) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for (name, found) in groups {
+        if !found.is_empty() {
+            rows.push(Row::group(name));
+            rows.extend(found);
+        }
+    }
+    rows
+}
+
 impl Palette {
-    pub(super) fn sections(&self, window: &Window, cx: &App) -> Vec<(&'static str, Vec<Item>)> {
-        let all_actions: Vec<Item> = actions::all_in(Some(window), cx)
-            .into_iter()
-            .map(|(a, off)| Item::Action(a, off))
-            .collect();
-        match self.mode {
-            Some(Mode::Vcs) => {
-                let vcs: Vec<Item> = all_actions
-                    .into_iter()
-                    .filter(|i| matches!(i, Item::Action(a, _) if a.group == Group::Vcs && a.id != "vcs.popup"))
-                    .collect();
-                let sync: Vec<Item> = vcs
-                    .iter()
-                    .filter(|i| {
-                        matches!(
-                            i,
-                            Item::Action(a, _)
-                                if matches!(
-                                    a.id,
-                                    "vcs.update"
-                                        | "vcs.fetch"
-                                        | "vcs.fetchAll"
-                                        | "vcs.pullAll"
-                                        | "vcs.prune"
-                                        | "vcs.pruneAll"
-                                )
-                        )
-                    })
-                    .cloned()
-                    .collect();
-                let branches: Vec<Item> = vcs
-                    .iter()
-                    .filter(|i| {
-                        matches!(
-                            i,
-                            Item::Action(a, _)
-                                if matches!(a.id, "vcs.checkout" | "vcs.newBranch" | "vcs.deleteBranch")
-                        )
-                    })
-                    .cloned()
-                    .collect();
-                let history: Vec<Item> = vcs
-                    .iter()
-                    .filter(|i| {
-                        matches!(
-                            i,
-                            Item::Action(a, _)
-                                if matches!(a.id, "vcs.fileHistory" | "vcs.lineHistory" | "mr.create" | "pipeline.run")
-                                    || a.id.starts_with("review.")
-                        )
-                    })
-                    .cloned()
-                    .collect();
-                vec![
-                    ("All", vcs),
-                    ("Sync", sync),
-                    ("Branches", branches),
-                    ("History & Forge", history),
-                ]
-            }
-            Some(Mode::Action) => {
-                let mut apps: Vec<Item> = crate::panel::tools(cx)
-                    .into_iter()
-                    .map(|app| Item::DockApp {
-                        title: app.title,
-                        name: app.name,
-                        action: app.action,
-                    })
-                    .collect();
-                apps.push(Item::DockApp {
-                    title: "Terminal",
-                    name: "terminal",
-                    action: Some("panel.terminal"),
-                });
-                let all = all_actions.clone();
-                let view = all_actions
-                    .iter()
-                    .filter(|i| matches!(i, Item::Action(a, _) if a.group == Group::View))
-                    .cloned()
-                    .collect();
-                let git = all_actions
-                    .iter()
-                    .filter(|i| {
-                        matches!(
-                            i,
-                            Item::Action(a, _) if matches!(a.group, Group::Vcs | Group::Diff)
-                        )
-                    })
-                    .cloned()
-                    .collect();
-                let nav = all_actions
-                    .iter()
-                    .filter(|i| {
-                        matches!(
-                            i,
-                            Item::Action(a, _) if matches!(a.group, Group::Navigate | Group::Search)
-                        )
-                    })
-                    .cloned()
-                    .collect();
-                let plugins: Vec<Item> = all_actions
-                    .iter()
-                    .filter(|i| matches!(i, Item::Action(a, _) if a.group == Group::Plugins))
-                    .cloned()
-                    .collect();
-                let mut sections = vec![
-                    ("All", all),
-                    ("Apps", apps),
-                    ("View", view),
-                    ("Git", git),
-                    ("Navigate", nav),
-                ];
-                if !plugins.is_empty() {
-                    sections.push(("Plugins", plugins));
-                }
-                sections
-            }
-            _ => vec![],
-        }
-    }
-
-    pub(super) fn step_section(&mut self, delta: isize, window: &Window, cx: &mut Context<Self>) {
-        let count = self.sections(window, cx).len();
-        if count <= 1 {
-            return;
-        }
-        self.section = (self.section as isize + delta).rem_euclid(count as isize) as usize;
-        self.sel = 0;
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
-        self.search_ext_docs(cx);
-        cx.notify();
-    }
-
     pub(super) fn rows(&self, window: &Window, cx: &App) -> Vec<Row> {
         let query = self.input.read(cx).value();
-        let actions = |vcs: bool| {
-            let all: Vec<Item> = actions::all_in(Some(window), cx)
-                .into_iter()
-                .filter(|(a, _)| !vcs || a.group == Group::Vcs && a.id != "vcs.popup")
-                .map(|(a, off)| Item::Action(a, off))
-                .collect();
-            hits(&all, &query)
-        };
+        if let Some(page) = &self.history_page {
+            return self.commands(page, &query, cx);
+        }
         match self.mode {
             Some(Mode::File) if !query.is_empty() => self.files.clone(),
             Some(Mode::File | Mode::Recent) => hits(&self.recent, &query),
-            Some(Mode::Action | Mode::Vcs) => {
-                let sections = self.sections(window, cx);
-                let items = sections
-                    .get(self.section)
-                    .or_else(|| sections.first())
-                    .map(|(_, items)| items.as_slice())
-                    .unwrap_or(&[]);
-                let mut rows = hits(items, &query);
-                if self.mode == Some(Mode::Action) && self.section == 0 && !query.trim().is_empty()
-                {
-                    self.append_ext_docs(&mut rows);
+            Some(Mode::Action) => self.action_rows(&query, window, cx),
+            Some(Mode::Vcs) => {
+                let git: Vec<_> = all_actions(window, cx)
+                    .filter(|a| a.0.group == actions::Group::Vcs && a.0.id != "vcs.popup")
+                    .map(|(a, off)| Item::Action(a, off))
+                    .collect();
+                if !query.trim().is_empty() {
+                    return hits(&git, &query);
                 }
-                rows
+                let names = ["Sync", "Branches", "History and merge requests"];
+                listed(grouped(git, &names, |i| match i {
+                    Item::Action(a, _) => git_group(a),
+                    _ => "",
+                }))
             }
-            Some(Mode::Everywhere) if !query.is_empty() => {
-                let branches = hits(&self.branches, &query).into_iter().take(10);
-                let actions = actions(false).into_iter().take(10);
-                let mut rows: Vec<Row> = self
-                    .files
-                    .iter()
-                    .cloned()
-                    .chain(branches)
-                    .chain(actions)
-                    .collect();
-                self.append_ext_docs(&mut rows);
-                rows
-            }
+            Some(Mode::Everywhere) => self.everywhere(query.trim(), window, cx),
             Some(Mode::Tabs) => {
-                let items: Vec<_> = crate::dock::focused_tabs(cx)
-                    .0
-                    .into_iter()
-                    .map(|(id, title)| Item::Tab(title, id))
-                    .collect();
+                let tabs = dock::focused_tabs(cx).0.into_iter();
+                let items: Vec<_> = tabs.map(|(id, title)| Item::Tab(title, id)).collect();
                 hits(&items, &query)
             }
             Some(Mode::Checkout(_, writable)) => {
@@ -203,174 +107,175 @@ impl Palette {
                     .collect();
                 hits(&items, &query)
             }
-            Some(Mode::Session) => {
-                let w = Workspace::get(cx);
-                if let Some(id) = history_session(cx) {
-                    return session_hits(&chat_items(id, cx), query.trim(), cx);
-                }
-                if let Some(mr) = &self.mr {
-                    let Some(ids) = &mr.matches else {
-                        return vec![];
-                    };
-                    let items: Vec<_> = w
-                        .sessions()
-                        .iter()
-                        .filter(|s| (s.listed() || s.archived.is_some()) && ids.contains(&s.id))
-                        .map(session_item)
-                        .collect();
-                    if !items.is_empty() {
-                        return hits(&items, "");
-                    }
-                    return new_session(query.trim(), cx);
-                }
-                let query = query.trim();
-                let waiting = Waiting::get(cx);
-                let entries = waiting
-                    .entries()
-                    .filter(|entry| {
-                        entry.scope.as_ref().map_or_else(
-                            || {
-                                w.scope().id().is_local()
-                                    && crate::waiting::owner(entry, cx)
-                                        .is_some_and(|(ws, _)| ws == w.scope().id().workspace)
-                            },
-                            |scope| scope == w.scope().id(),
-                        )
-                    })
-                    .map(|entry| {
-                        let (label, detail, _) = crate::waiting::label(entry, cx);
-                        Item::Waiting(format!("{label} · {detail}"), entry.clone())
-                    })
-                    .collect::<Vec<_>>();
-                let mut rows = hits(&entries, query);
-                let has_ask = |session: &str, repo: &str, n| {
-                    kernel::chat::find(w.scope().id(), session, repo, n, cx).is_some_and(|chat| {
-                        chat.read(cx)
-                            .sessions
-                            .iter()
-                            .any(|s| waiting.has_ask(s.entity_id()))
-                    })
-                };
-                let recent = if query.is_empty() {
-                    dock::recent_tabs(cx)
-                } else {
-                    vec![]
-                };
-                let tabs: Vec<_> = recent
-                    .iter()
-                    .filter(|tab| match &tab.doc {
-                        Doc::Chat { repo, n } => !has_ask(&tab.session, repo, *n),
-                        _ => true,
-                    })
-                    .cloned()
-                    .map(|mut tab| {
-                        if let Doc::Chat { repo, n } = &tab.doc
-                            && let Some(chat) =
-                                kernel::chat::find(w.scope().id(), &tab.session, repo, *n, cx)
-                            && let Some(title) =
-                                chat.read(cx).topic(cx).and_then(|t| t.lines().next())
-                        {
-                            tab.title = title.to_owned();
-                        }
-                        Item::Recent(tab)
-                    })
-                    .collect();
-                rows.extend(hits(&tabs, ""));
-                let mut items = vec![Item::Session(
-                    detached_core::sessions::MAIN.into(),
-                    "Main checkouts".into(),
-                )];
-                items.extend(
-                    w.sessions()
-                        .iter()
-                        .filter(|s| s.visible())
-                        .map(session_item),
-                );
-                items.extend(
-                    dock::switchable_tabs(cx, query.is_empty())
-                        .into_iter()
-                        .map(|(id, title)| Item::Tab(title, id)),
-                );
-                for id in std::iter::once(detached_core::sessions::MAIN).chain(
-                    w.sessions()
-                        .iter()
-                        .filter(|s| s.visible())
-                        .map(|s| s.id.as_str()),
-                ) {
-                    items.extend(chat_items(id, cx).into_iter().filter(|item| {
-                        let Item::Chat(_, _, c) = item else {
-                            return false;
-                        };
-                        !query.is_empty()
-                            || c.past_only
-                            || (c.worker.is_some() && c.tab.chat.is_none())
-                            || !(has_ask(id, &c.tab.repo, c.tab.n)
-                                || recent.iter().any(|tab| {
-                                    tab.session == id
-                                        && matches!(&tab.doc, Doc::Chat { repo, n }
-                                    if repo == &c.tab.repo && *n == c.tab.n)
-                                }))
-                    }));
-                }
-                items.extend(
-                    w.sessions()
-                        .iter()
-                        .filter(|s| s.archived.is_some())
-                        .map(session_item),
-                );
-                items.extend(
-                    [
-                        "mission.new",
-                        "session.new",
-                        "session.addRepo",
-                        "session.archive",
-                    ]
-                    .into_iter()
-                    .filter(|id| {
-                        *id != "session.addRepo" || w.session_id() != detached_core::sessions::MAIN
-                    })
-                    .filter_map(|id| actions::find(id).map(|a| Item::Action(*a, None)))
-                    // An untitled mission's chat already reads "New mission"; one row is enough.
-                    .filter(|a| {
-                        let shown = |t: &str| t == a.text();
-                        !rows.iter().any(|r| shown(r.item.text()))
-                            && !items.iter().any(|i| shown(i.text()))
-                    })
-                    .collect::<Vec<_>>(),
-                );
-                rows.extend(session_hits(&items, query, cx));
-                if rows.is_empty() {
-                    new_session(query, cx)
-                } else {
-                    rows
-                }
-            }
-            Some(Mode::Everywhere) | None => vec![],
+            Some(Mode::Session) => self.session_rows(query.trim(), cx),
+            None => vec![],
+        }
+    }
+
+    /// Grouped until something is typed, then the best first.
+    fn action_rows(&self, query: &str, window: &Window, cx: &App) -> Vec<Row> {
+        let mut items: Vec<_> = crate::panel::tools(cx)
+            .into_iter()
+            .map(|tool| Item::DockApp {
+                title: tool.title,
+                name: tool.name,
+                icon: tool.icon,
+                action: tool.action,
+            })
+            .collect();
+        let tools: Vec<_> = (items.iter())
+            .filter_map(|i| match i {
+                Item::DockApp { action, .. } => *action,
+                _ => None,
+            })
+            .collect();
+        items.extend(
+            all_actions(window, cx)
+                .filter(|(a, _)| !tools.contains(&a.id))
+                .map(|(a, off)| Item::Action(a, off)),
+        );
+        if !query.trim().is_empty() {
+            let mut rows = hits(&items, query);
+            self.append_ext_docs(&mut rows);
+            return rows;
+        }
+        let names = ["Go to", "Tools", "Git", "Window", "Plugins"];
+        listed(grouped(items, &names, |i| match i {
+            Item::Action(a, _) => action_group(a),
+            _ => "Tools",
+        }))
+    }
+
+    fn everywhere(&self, query: &str, window: &Window, cx: &App) -> Vec<Row> {
+        let few = |rows: Vec<Row>| rows.into_iter().take(FEW).collect::<Vec<_>>();
+        let sessions = Workspace::get(cx).sessions().iter();
+        let missions: Vec<_> = sessions.filter(|s| s.visible()).map(session_item).collect();
+        let missions = few(hits(&missions, query));
+        if query.is_empty() {
+            return listed(vec![
+                ("Missions", missions),
+                ("Recent files", few(hits(&self.recent, ""))),
+            ]);
+        }
+        let (plugins, actions): (Vec<_>, Vec<_>) = all_actions(window, cx)
+            .map(|(a, off)| Item::Action(a, off))
+            .partition(|i| matches!(i, Item::Action(a, _) if a.group == actions::Group::Plugins));
+        let mut rows = listed(vec![
+            ("Missions", missions),
+            ("Actions", few(hits(&actions, query))),
+            ("Files", self.files.clone()),
+            ("Branches", few(hits(&self.branches, query))),
+            ("Merge requests", few(hits(&merge_requests(cx), query))),
+            ("Plugins", few(hits(&plugins, query))),
+        ]);
+        self.append_ext_docs(&mut rows);
+        rows
+    }
+
+    fn session_rows(&self, query: &str, cx: &App) -> Vec<Row> {
+        let w = Workspace::get(cx);
+        if let Some(id) = history_session(cx) {
+            return session_hits(&chat_items(id, cx), query, cx);
+        }
+        if let Some(mr) = &self.mr {
+            let Some(ids) = &mr.matches else {
+                return vec![];
+            };
+            let items: Vec<_> = w
+                .sessions()
+                .iter()
+                .filter(|s| (s.listed() || s.archived.is_some()) && ids.contains(&s.id))
+                .map(session_item)
+                .collect();
+            return match items.is_empty() {
+                true => new_session(query, cx),
+                false => hits(&items, ""),
+            };
+        }
+        let recent = if query.is_empty() {
+            dock::recent_tabs(cx)
+        } else {
+            vec![]
+        };
+        let mut missions = vec![Item::Session(MAIN.into(), "Main checkouts".into())];
+        missions.extend(
+            (w.sessions().iter())
+                .filter(|s| s.visible())
+                .map(session_item),
+        );
+        let tabs: Vec<_> = dock::switchable_tabs(cx, query.is_empty())
+            .into_iter()
+            .map(|(id, title)| Item::Tab(title, id))
+            .collect();
+        let archived: Vec<_> = (w.sessions().iter())
+            .filter(|s| s.archived.is_some())
+            .map(session_item)
+            .collect();
+        let mut groups = vec![
+            ("Needs you", hits(&waiting_items(cx), query)),
+            ("Recent", hits(&recent_items(&recent, cx), "")),
+            ("Missions", hits(&missions, query)),
+            ("Tabs", hits(&tabs, query)),
+            (
+                "Chats",
+                session_hits(&other_chats(query, &recent, cx), query, cx),
+            ),
+            ("Archived", hits(&archived, query)),
+        ];
+        let acts: Vec<_> = [
+            "mission.new",
+            "session.new",
+            "session.addRepo",
+            "session.archive",
+        ]
+        .into_iter()
+        .filter(|id| *id != "session.addRepo" || w.session_id() != MAIN)
+        .filter_map(|id| actions::find(id).map(|a| Item::Action(*a, None)))
+        // An untitled mission's chat already reads "New mission"; one row is enough.
+        .filter(|a| {
+            let mut shown = groups.iter().flat_map(|(_, rows)| rows);
+            !shown.any(|r| r.item.text() == a.text())
+        })
+        .collect();
+        groups.push(("Actions", hits(&acts, query)));
+        let rows = listed(groups);
+        match rows.is_empty() {
+            true => new_session(query, cx),
+            false => rows,
         }
     }
 
     pub(super) fn step(&mut self, by: isize, window: &Window, cx: &mut Context<Self>) {
         let rows = self.rows(window, cx);
-        let n = rows.len();
-        if n == 0 {
-            return;
+        let mut sel = resolve_sel(&rows, self.sel);
+        for _ in 0..by.unsigned_abs() {
+            sel = walk(rows.len(), sel, by < 0, |n| rows[n].item.selectable());
         }
-        let dir = if by < 0 { -1isize } else { 1 };
-        let steps = by.unsigned_abs().max(1);
-        let mut cur = resolve_sel(&rows, self.sel);
-        for _ in 0..steps {
-            for _ in 0..n {
-                cur = (cur as isize + dir).rem_euclid(n as isize) as usize;
-                if rows[cur].item.selectable() {
-                    break;
-                }
-            }
-        }
-        self.sel = cur;
+        self.light(sel, cx);
+    }
+
+    /// To the first row under the next name, or under the one before.
+    pub(super) fn step_group(&mut self, back: bool, window: &Window, cx: &mut Context<Self>) {
+        let rows = self.rows(window, cx);
+        let sel = resolve_sel(&rows, self.sel);
+        let starts =
+            |n: usize| rows[n].item.selectable() && (n == 0 || !rows[n - 1].item.selectable());
+        self.light(walk(rows.len(), sel, back, starts), cx);
+    }
+
+    fn light(&mut self, sel: usize, cx: &mut Context<Self>) {
+        self.sel = sel;
         self.history_selection = None;
-        self.scroll
-            .scroll_to_item(self.sel, ScrollStrategy::Nearest);
+        self.scroll.scroll_to_item(sel, ScrollStrategy::Nearest);
         cx.notify();
+    }
+
+    /// The `n`th row that can be picked.
+    pub(super) fn jump(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.rows(window, cx).into_iter();
+        if let Some(row) = rows.filter(|r| r.item.selectable()).nth(n) {
+            self.choose_item(row.item, window, cx);
+        }
     }
 
     pub(super) fn choose(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -390,8 +295,22 @@ impl Palette {
             cx.notify();
             return;
         }
+        if let Item::Command(command, _) = item {
+            return self.history_command(command, window, cx);
+        }
         let checkout = cx.global_mut::<Search>().checkout.take();
         let return_focus = self.return_focus.take();
+        let field = self.input.focus_handle(cx);
+        let before = return_focus.clone().and_then(|f| f.upgrade());
+        window.defer(cx, move |window, cx| {
+            // What it did took no keyboard, and the field is gone.
+            if field.is_focused(window)
+                && !super::super::overlay_open(cx)
+                && let Some(before) = before
+            {
+                window.focus(&before, cx);
+            }
+        });
         close(cx);
         match item {
             Item::Checkout { path, .. } => {
@@ -487,15 +406,116 @@ impl Palette {
                 }
                 crate::waiting::open(&entry, cx);
             }
+            Item::Mr { repo, number, .. } => {
+                crate::window::enter_session(window, cx);
+                dock::open_doc(Doc::Mr { repo, number }, true, window, cx);
+            }
             Item::Branch { repo, target, .. } => {
                 repos::checkout(cx, &repo, target).detach();
             }
             Item::ExternalDoc(hit) => {
                 crate::plugins::open_ext_doc(hit, window, cx);
             }
-            Item::SectionHeader(_) | Item::ExternalDocError(_) => {}
+            Item::Command(..) | Item::Group(_) | Item::ExternalDocError(_) => {}
         }
     }
+}
+
+fn all_actions(
+    window: &Window,
+    cx: &App,
+) -> impl Iterator<Item = (Action, Option<&'static str>)> + use<> {
+    actions::all_in(Some(window), cx).into_iter()
+}
+
+/// Those already read for a repository of the current session.
+fn merge_requests(cx: &App) -> Vec<Item> {
+    let w = Workspace::get(cx);
+    let of_repo = |repo: &detached_core::types::RepoInfo| {
+        let repo = repo.path.clone();
+        kernel::forge::loaded_mrs(cx, w.scope().id(), &repo)
+            .into_iter()
+            .map(move |mr| Item::Mr {
+                title: format!("!{} {}", mr.number, mr.title),
+                repo: repo.clone(),
+                number: mr.number,
+            })
+    };
+    w.session_repos().iter().flat_map(of_repo).collect()
+}
+
+fn waiting_items(cx: &App) -> Vec<Item> {
+    let scope = Workspace::get(cx).scope().id();
+    let here = |entry: &&Entry| match &entry.scope {
+        Some(s) => s == scope,
+        None => {
+            scope.is_local()
+                && crate::waiting::owner(entry, cx).is_some_and(|(ws, _)| ws == scope.workspace)
+        }
+    };
+    (Waiting::get(cx).entries().filter(here))
+        .map(|entry| {
+            let (label, detail, _) = crate::waiting::label(entry, cx);
+            Item::Waiting(format!("{label} · {detail}"), entry.clone())
+        })
+        .collect()
+}
+
+/// Whether the chat asks something: its row stands under "Needs you".
+fn has_ask(session: &str, repo: &str, n: u32, cx: &App) -> bool {
+    let scope = Workspace::get(cx).scope().id();
+    kernel::chat::find(scope, session, repo, n, cx).is_some_and(|chat| {
+        let mut sessions = chat.read(cx).sessions.iter();
+        sessions.any(|s| Waiting::get(cx).has_ask(s.entity_id()))
+    })
+}
+
+fn recent_items(recent: &[RecentTab], cx: &App) -> Vec<Item> {
+    let scope = Workspace::get(cx).scope().id();
+    let mut items = Vec::new();
+    for tab in recent {
+        let mut tab = tab.clone();
+        if let Doc::Chat { repo, n } = &tab.doc {
+            if has_ask(&tab.session, repo, *n, cx) {
+                continue;
+            }
+            if let Some(chat) = kernel::chat::find(scope, &tab.session, repo, *n, cx)
+                && let Some(title) = chat.read(cx).topic(cx).and_then(|t| t.lines().next())
+            {
+                tab.title = title.to_owned();
+            }
+        }
+        items.push(Item::Recent(tab));
+    }
+    items
+}
+
+/// The chats of every session; with nothing typed, those that no group above shows.
+fn other_chats(query: &str, recent: &[RecentTab], cx: &App) -> Vec<Item> {
+    let shown = |id: &str, c: &crate::chat::SessionChat| {
+        let (repo, n) = (&c.tab.repo, c.tab.n);
+        has_ask(id, repo, n, cx)
+            || recent.iter().any(|tab| {
+                tab.session == id
+                    && matches!(&tab.doc, Doc::Chat { repo: r, n: m } if r == repo && *m == n)
+            })
+    };
+    let sessions = Workspace::get(cx).sessions().iter();
+    let ids = sessions.filter(|s| s.visible()).map(|s| s.id.as_str());
+    std::iter::once(MAIN)
+        .chain(ids)
+        .flat_map(|id| {
+            chat_items(id, cx).into_iter().filter(move |item| {
+                let Item::Chat(_, _, c) = item else {
+                    return false;
+                };
+                !query.is_empty()
+                    || c.past_only
+                    || (c.worker.is_some() && c.tab.chat.is_none())
+                    || !shown(id, c)
+            })
+        })
+        .collect()
 }
 
 pub(super) fn resolve_sel(rows: &[Row], sel: usize) -> usize {
@@ -571,7 +591,7 @@ pub(super) fn session_name<'a>(id: &str, w: &'a Workspace) -> &'a str {
         .map_or("Main checkouts", |s| &s.name)
 }
 
-fn chat_items(id: &str, cx: &App) -> Vec<Item> {
+pub(super) fn chat_items(id: &str, cx: &App) -> Vec<Item> {
     let w = Workspace::get(cx);
     let owner = session_name(id, w);
     crate::chat::chats_of(w.scope().id(), id, cx)

@@ -111,7 +111,8 @@ impl RenderOnce for List {
         .flex_auto()
         .min_h_0()
         .with_sizing_behavior(ListSizingBehavior::Infer)
-        .track_scroll(&handle);
+        .track_scroll(&handle)
+        .test_support();
         place(rows, &handle)
     }
 }

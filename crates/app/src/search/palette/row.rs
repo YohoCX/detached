@@ -1,517 +1,244 @@
-//! Individual palette row rendering and path/checkout formatting.
+//! How each kind of row reads.
 
 use std::path::{Component, Path, PathBuf};
 
-use gpui_kit::base::TestSupportExt;
-use gpui_kit::{
-    AnyElement, App, Context, Div, FontWeight, InteractiveElement, IntoElement, MouseMoveEvent,
-    ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, div,
-    prelude::FluentBuilder, px,
-};
+use gpui_kit::{App, Context, IntoElement, Pixels, Point, Window};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
+use kit::Tone;
+use kit::basis::Icon;
+use kit::controls::{State, dot, icon_button, mark};
+use kit::patterns::{Found, found, found_group};
 
-use super::history;
-use super::items::{chat_role, session_name};
-use super::{Item, Palette, ROW, Row, close};
-use crate::actions;
-use crate::dock::RecentTab;
+use super::history::ChatKey;
+use super::items::{chat_role, history_session, session_name};
+use super::{Item, Mode, Palette, Row, at_rev, close};
+use crate::chat::{self, SessionChat};
 use crate::keymap;
-use ui::key_hints::HintClick;
-use ui::{self, Icon, radius, space, text, theme};
 
-struct RowMeta<'a> {
-    label: &'a str,
-    detail: String,
-    off: bool,
-    chat_row: bool,
-    on: bool,
-}
-
-fn section_header_row(i: usize, title: &str, cx: &App) -> AnyElement {
-    let t = theme(cx);
-    div()
-        .id(("palette.group", i))
-        .test_support()
-        .aria_label(title.to_owned())
-        .w_full()
-        .h(theme::scale(ROW))
-        .px(space::MD)
-        .flex()
-        .items_center()
-        .when(i > 0, |d| d.border_t_1().border_color(t.line))
-        .text_size(text::small())
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(t.muted)
-        .child(title.to_owned())
-        .into_any_element()
-}
-
-fn ext_doc_error_row(i: usize, text: &str, cx: &App) -> AnyElement {
-    let t = theme(cx);
-    let label = text.to_owned();
-    div()
-        .id(("palette.row", i))
-        .test_support()
-        .aria_label(label.clone())
-        .tooltip(ui::tooltip::for_text(SharedString::from(label.clone())))
-        .w_full()
-        .min_w_0()
-        .overflow_hidden()
-        .flex()
-        .items_center()
-        .gap(space::MD)
-        .h(theme::scale(ROW))
-        .px(space::MD)
-        .text_size(text::small())
-        .text_color(t.muted)
-        .child(row_icon(Icon::Warning, cx))
-        .child(div().flex_1().min_w_0().truncate().child(label))
-        .into_any_element()
-}
-
-fn row_name(s: &str, hits: &[usize], cx: &App) -> Div {
-    div()
-        .whitespace_nowrap()
-        .font_weight(FontWeight::MEDIUM)
-        .child(ui::highlighted(s.to_string(), hits, cx))
-}
-
-fn row_icon(icon: Icon, cx: &App) -> Div {
-    div()
-        .flex()
-        .flex_none()
-        .text_color(theme(cx).muted)
-        .child(icon.size(theme::control::ICON))
-}
-
-fn row_small_detail(i: usize, detail: String, chat_row: bool, cx: &App) -> AnyElement {
-    let t = theme(cx);
-    let empty = detail.is_empty();
-    div()
-        .id(("palette.row.detail", i))
-        .test_support()
-        .min_w_0()
-        .max_w(gpui_kit::relative(0.4))
-        .truncate()
-        .when(chat_row, |s| s.text_ellipsis_middle())
-        .when(empty, |s| s.hidden())
-        .text_size(text::small())
-        .text_color(t.muted)
-        .child(detail)
-        .into_any_element()
-}
-
-fn item_icon(item: &Item) -> Icon {
-    match item {
-        Item::Session(id, _) if id == detached_core::sessions::MAIN => Icon::Home,
-        Item::Session(..) => Icon::Folder,
-        Item::Archived(..) => Icon::Archive,
-        Item::Chat(..) => Icon::Chat,
-        Item::Recent(tab) if matches!(tab.doc, Doc::Chat { .. }) => Icon::Chat,
-        Item::Recent(tab) if matches!(tab.doc, Doc::Terminal { .. }) => Icon::Terminal,
-        Item::Recent(_) => Icon::PanelBottom,
-        Item::Tab(..) => Icon::File,
-        Item::NewSession { .. } => Icon::Plus,
-        _ => Icon::Branch,
+/// How a mission is, by its chats.
+fn mission_state(id: &str, cx: &App) -> State {
+    let chats = chat::chats_of(Workspace::get(cx).scope().id(), id, cx);
+    let any = |state| chats.iter().any(|c| c.state(cx) == state);
+    if any(chat::State::Waiting) {
+        State::Waiting
+    } else if any(chat::State::Working) {
+        State::Running
+    } else {
+        State::Quiet
     }
 }
 
-fn action_row(
-    base: Stateful<Div>,
-    i: usize,
-    row: &Row,
-    off_reason: Option<&'static str>,
-    meta: RowMeta<'_>,
-    cx: &App,
-) -> Stateful<Div> {
-    let t = theme(cx);
-    base.when_some(off_reason, |d, reason| {
-        d.tooltip(ui::tooltip::for_text(reason))
+fn icon(item: &Item) -> Option<Icon> {
+    Some(match item {
+        Item::File(_) | Item::Tab(..) => Icon::File,
+        Item::Branch { .. } => Icon::Branch,
+        Item::Mr { .. } => Icon::Mr,
+        Item::Checkout { .. } => Icon::Tree,
+        Item::Session(..) => Icon::Home,
+        Item::Archived(..) => Icon::Archive,
+        Item::Chat(..) => Icon::Chat,
+        Item::NewSession { .. } => Icon::Plus,
+        Item::ExternalDoc(_) => Icon::Book,
+        Item::ExternalDocError(_) => Icon::Warning,
+        Item::Recent(tab) => match tab.doc {
+            Doc::Chat { .. } => Icon::Chat,
+            Doc::Terminal { .. } => Icon::Terminal,
+            _ => Icon::File,
+        },
+        Item::DockApp { icon, .. } => *icon,
+        Item::Action(..) | Item::Command(..) | Item::Waiting(..) | Item::Group(_) => return None,
     })
-    .child(div().flex_none().w(px(14.)))
-    .child(
-        row_name(meta.label, &row.indices, cx)
-            .id(("palette.row.title", i))
-            .test_support()
-            .flex_1()
-            .min_w_0()
-            .truncate()
-            .when(meta.off, |d| d.text_color(t.muted)),
-    )
-    .when(!meta.detail.is_empty(), |r| {
-        r.child(
-            ui::kbd(meta.detail, cx)
-                .id(("palette.row.kbd", i))
-                .test_support()
-                .text_color(t.muted),
-        )
-    })
+}
+
+/// The repository's name when there is another it could be.
+fn of_repo(repo: &str, cx: &App) -> String {
+    let w = Workspace::get(cx);
+    match w.session_repos().len() {
+        0 | 1 => String::new(),
+        _ => w.name_of(repo).to_owned(),
+    }
 }
 
 impl Palette {
-    fn row_detail(
-        &self,
-        item: &Item,
-        mixed_history_roles: Option<bool>,
-        cx: &App,
-    ) -> (String, bool) {
+    /// Whose it is, or what else tells it from others of its name.
+    fn aside(&self, item: &Item, cx: &App) -> String {
+        let w = Workspace::get(cx);
         match item {
-            Item::File(l) => {
-                let name = Workspace::get(cx).name_of(&l.repo);
-                let at = |rev| format!("{name} @ {rev}");
-                (l.rev.as_ref().map_or(name.to_string(), at), false)
-            }
-            Item::Branch { .. } => ("Checkout".to_string(), false),
-            Item::Checkout { name, path } => {
-                let home = Workspace::get(cx)
-                    .scope()
-                    .id()
-                    .is_local()
-                    .then(std::env::home_dir)
-                    .flatten();
-                (checkout_detail(name, path, home.as_deref()), false)
-            }
-            Item::Session(..) => ("Session".to_string(), false),
-            Item::Archived(..) => ("Archived · Resume".to_string(), false),
-            Item::Tab(..) => ("Tab".to_string(), false),
-            Item::Chat(_, owner, chat) => (
-                match mixed_history_roles {
-                    Some(false) => String::new(),
-                    Some(true) => chat_role(chat).into(),
-                    None => owner.clone(),
-                },
-                false,
-            ),
-            Item::Recent(tab) => (session_name(&tab.session, Workspace::get(cx)).into(), false),
-            Item::Waiting(..) => ("Needs you".to_string(), false),
-            Item::NewSession { .. } => (String::new(), false),
-            Item::Action(a, off) => (
-                keymap::chord_for_context(a.id, self.from_terminal, cx),
-                off.is_some(),
-            ),
-            Item::ExternalDoc(hit) => (hit.collection.clone().unwrap_or_default(), false),
-            Item::SectionHeader(_) | Item::ExternalDocError(_) => (String::new(), false),
-            Item::DockApp { action, .. } => (
-                action
-                    .filter(|id| {
-                        !matches!(
-                            *id,
-                            "panel.mergeRequests"
-                                | "panel.pipelines"
-                                | "panel.docs"
-                                | "panel.events"
-                        )
-                    })
-                    .map(|id| keymap::chord_for_context(id, self.from_terminal, cx))
-                    .filter(|c| !c.is_empty())
-                    .unwrap_or_else(|| "App tab".into()),
-                false,
-            ),
+            Item::File(l) => match &l.rev {
+                Some(rev) => at_rev(w.name_of(&l.repo), Some(rev)),
+                None => of_repo(&l.repo, cx),
+            },
+            Item::Branch { repo, .. } | Item::Mr { repo, .. } => of_repo(repo, cx),
+            Item::Chat(_, _, chat) if history_session(cx).is_some() => match chat_role(chat) {
+                "Earlier chat" => String::new(),
+                role => role.into(),
+            },
+            Item::Chat(_, owner, _) => owner.clone(),
+            Item::Recent(tab) => session_name(&tab.session, w).into(),
+            Item::ExternalDoc(hit) => hit.collection.clone().unwrap_or_default(),
+            _ => String::new(),
         }
     }
 
-    fn row_jump(&self, i: usize, item: &Item, cx: &App) -> Option<AnyElement> {
-        let show = i < 9
-            && matches!(item, Item::Waiting(..) | Item::Recent(_))
-            && self.input.read(cx).value().trim().is_empty();
-        show.then(|| {
-            let prefix = if cx.platform_info().is_mac() {
-                "⌘"
-            } else {
-                "Ctrl+"
-            };
-            ui::kbd(format!("{prefix}{}", i + 1), cx)
-                .text_color(theme(cx).muted)
-                .into_any_element()
-        })
-    }
-
-    fn row_base(
-        &self,
-        i: usize,
-        row: &Row,
-        meta: &RowMeta<'_>,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let t = theme(cx);
-        let off_reason = match &row.item {
-            Item::Action(_, reason) => *reason,
+    fn chord(&self, item: &Item, number: usize, cx: &App) -> String {
+        let action = match item {
+            Item::Action(a, _) => Some(a.id),
+            Item::DockApp { action, .. } => *action,
             _ => None,
         };
-        let item = row.item.clone();
-        let base = div()
-            .id(("palette.row", i))
-            .map(|d| {
-                if meta.chat_row {
-                    ui::titled(d, meta.label.to_owned())
-                } else {
-                    d.aria_label(meta.label.to_owned())
+        if let Some(id) = action {
+            return keymap::chord_for_context(id, self.from_terminal, cx);
+        }
+        let jumps = number < 9
+            && self.mode == Some(Mode::Session)
+            && history_session(cx).is_none()
+            && self.input.read(cx).value().trim().is_empty();
+        match jumps {
+            true if cx.platform_info().is_mac() => format!("⌘{}", number + 1),
+            true => format!("Ctrl+{}", number + 1),
+            false => String::new(),
+        }
+    }
+
+    pub(super) fn chat_menu(
+        &mut self,
+        chat: &SessionChat,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.in_chat_history(cx) {
+            return self.open_history_actions(ChatKey::new(chat, cx), window, cx);
+        }
+        self.return_focus = None;
+        close(cx);
+        chat.menu(cx).show(at, window, cx);
+    }
+
+    /// What stands before the name and what can be done beside it.
+    fn dressed(&self, row: Found, i: usize, item: &Item, cx: &mut Context<Self>) -> Found {
+        let row = match item {
+            Item::Session(id, _) if id != detached_core::sessions::MAIN => {
+                row.lead(mark(mission_state(id, cx)))
+            }
+            Item::Waiting(_, entry) => {
+                let (_, _, signal) = crate::waiting::label(entry, cx);
+                row.lead(dot(tone(signal), "Needs you"))
+            }
+            _ => match icon(item) {
+                Some(icon) => row.lead(icon),
+                None => row,
+            },
+        };
+        match item {
+            Item::Checkout { name, path } => {
+                let local = Workspace::get(cx).scope().id().is_local();
+                let home = local.then(std::env::home_dir).flatten();
+                row.place(checkout_detail(name, path, home.as_deref()), &[])
+                    .tip(path.clone())
+            }
+            Item::ExternalDocError(why) => row.tip(why.clone()),
+            Item::ExternalDoc(hit) => {
+                let hit = hit.clone();
+                let attach = icon_button(
+                    ("palette.doc.attach", i),
+                    Icon::Chat,
+                    "Attach to chat (Alt+Enter)",
+                );
+                row.act(attach.on_click(cx.listener(move |this, _, window, cx| {
+                    this.attach_doc(hit.clone(), window, cx);
+                })))
+            }
+            Item::Chat(title, _, chat) => {
+                let menu = chat.clone();
+                let row = row.tip(title.clone()).on_menu(cx.listener(
+                    move |this, e: &gpui_kit::ClickEvent, window, cx| {
+                        this.chat_menu(&menu, e.position(), window, cx);
+                    },
+                ));
+                if !self.in_chat_history(cx) {
+                    return row;
                 }
-            })
-            .role(Role::ListBoxOption)
-            .aria_description(match off_reason {
-                Some(reason) if reason == actions::UNAVAILABLE => {
-                    "Unavailable in this view. Open the area where this command applies."
-                        .to_string()
-                }
-                Some(reason) => reason.to_string(),
-                None => meta.detail.clone(),
-            })
-            .aria_selected(meta.on)
-            .w_full()
-            .min_w_0()
-            .overflow_hidden()
-            .flex()
-            .items_center()
-            .gap(space::MD)
-            .h(theme::scale(ROW))
-            .px(space::MD)
-            .rounded(radius::ITEM)
-            .when(meta.on, |r| r.bg(t.popover_selected))
-            .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
-                if this.mouse.replace(e.position) != Some(e.position) && this.sel != i {
+                let key = ChatKey::new(chat, cx);
+                let more = icon_button(
+                    ("palette.chat.actions", i),
+                    Icon::More,
+                    format!("Actions for {} (Shift+F10)", first_line(title)),
+                );
+                row.act(more.on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_history_actions(key.clone(), window, cx);
+                })))
+            }
+            _ => row,
+        }
+    }
+
+    /// `number` is its place among the rows that can be picked, or among the names.
+    pub(super) fn row(
+        &self,
+        i: usize,
+        number: usize,
+        row: &Row,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let item = &row.item;
+        if let Item::Group(name) = item {
+            return found_group(("palette.group", number), name.clone(), None).into_any_element();
+        }
+        let id = match item.selectable() {
+            true => ("palette.row", number),
+            false => ("palette.fault", number),
+        };
+        let off = match item {
+            Item::Action(_, off) => *off,
+            _ => None,
+        };
+        let line = match item {
+            Item::File(l) => {
+                let [(name, typed), (dir, dir_typed)] = split(&l.path, &row.indices);
+                found(id, name.to_owned(), &typed)
+                    .place(dir.trim_end_matches('/').to_owned(), &dir_typed)
+                    .says(l.path.clone())
+            }
+            _ => found(id, first_line(item.text()).to_owned(), &row.indices),
+        };
+        let line = line
+            .aside(self.aside(item, cx))
+            .keys(self.chord(item, number, cx))
+            .off(off);
+        let line = self.dressed(line, number, item, cx);
+        if !item.selectable() {
+            return line.into_any_element();
+        }
+        let picked = item.clone();
+        line.lit(i == self.sel)
+            .on_point(cx.listener(move |this, at: &Point<Pixels>, _, cx| {
+                // Rows that scroll under a resting pointer are not chosen.
+                if this.mouse.replace(*at) != Some(*at) && this.sel != i {
                     this.sel = i;
                     this.history_selection = None;
                     cx.notify();
                 }
             }))
-            .on_hint_click(cx.listener(move |this, _, window, cx| {
-                if matches!(&item, Item::Action(_, Some(_))) {
-                    this.sel = i;
-                }
-                this.choose_item(item.clone(), window, cx);
-            }));
-        let scoped = self.in_chat_history(cx);
-        match &row.item {
-            Item::Chat(_, _, chat) if scoped => {
-                let key = history::ChatKey::new(chat, cx);
-                base.on_aux_click(cx.listener(
-                    move |this, event: &gpui_kit::ClickEvent, window, cx| {
-                        if event.is_secondary() {
-                            this.open_history_actions(&key, false, window, cx);
-                            cx.stop_propagation();
-                        }
-                    },
-                ))
-            }
-            Item::Chat(_, _, chat) => {
-                let chat = chat.clone();
-                base.on_aux_click(cx.listener(
-                    move |this, event: &gpui_kit::ClickEvent, window, cx| {
-                        if event.is_secondary() {
-                            this.return_focus = None;
-                            close(cx);
-                            chat.menu(cx).show(event.position(), window, cx);
-                        }
-                    },
-                ))
-            }
-            _ => base,
-        }
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.choose_item(picked.clone(), window, cx);
+            }))
+            .into_any_element()
     }
+}
 
-    fn standard_row(
-        &self,
-        base: Stateful<Div>,
-        i: usize,
-        row: &Row,
-        meta: RowMeta<'_>,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let scoped = self.in_chat_history(cx);
-        let branch_chip = match &row.item {
-            Item::Branch { repo, .. } => {
-                let w = Workspace::get(cx);
-                (w.session_repos().len() > 1).then(|| w.name_of(repo).to_owned())
-            }
-            _ => None,
-        };
-        let jump = self.row_jump(i, &row.item, cx);
-        base.child(row_icon(item_icon(&row.item), cx))
-            .child(if meta.chat_row {
-                ui::chat_title(meta.label, &row.indices, cx).flex_1()
-            } else {
-                row_name(meta.label, &row.indices, cx)
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-            })
-            .children(branch_chip.map(|r| ui::repo_chip(r, cx)))
-            .child(row_small_detail(i, meta.detail, meta.chat_row, cx))
-            .children(jump)
-            .when(scoped, |d| {
-                let Some(key) = row.item.chat_key(cx) else {
-                    return d;
-                };
-                d.child(
-                    ui::titled(
-                        ui::icon_button(
-                            ("palette.chat.actions", i),
-                            Icon::More.size(theme::control::SMALL_ICON),
-                            cx,
-                        ),
-                        format!("Actions for {} (Shift+F10)", meta.label),
-                    )
-                    .test_support()
-                    .tab_index(0)
-                    .tab_stop(meta.on)
-                    .when(meta.on, |b| b.track_focus(&self.history_action_focus))
-                    .on_hint_click(cx.listener(
-                        move |this, e: &gpui_kit::ClickEvent, window, cx| {
-                            this.open_history_actions(&key, e.is_keyboard(), window, cx);
-                            cx.stop_propagation();
-                        },
-                    )),
-                )
-            })
-    }
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or_default()
+}
 
-    fn row_body(
-        &self,
-        base: Stateful<Div>,
-        i: usize,
-        row: &Row,
-        meta: RowMeta<'_>,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let t = theme(cx);
-        match &row.item {
-            Item::File(_) => {
-                let [(file, file_hits), (dir, dir_hits)] = split(meta.label, &row.indices);
-                base.child(row_icon(Icon::File, cx))
-                    .child(
-                        row_name(file, &file_hits, cx)
-                            .max_w(gpui_kit::relative(0.55))
-                            .min_w_0()
-                            .truncate(),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(text::small())
-                            .text_color(t.muted)
-                            .child(ui::highlighted(dir.to_string(), &dir_hits, cx)),
-                    )
-                    .child(row_small_detail(i, meta.detail, meta.chat_row, cx))
-            }
-            Item::Branch { .. }
-            | Item::Session(..)
-            | Item::Archived(..)
-            | Item::Tab(..)
-            | Item::Chat(..)
-            | Item::Recent(_)
-            | Item::NewSession { .. } => self.standard_row(base, i, row, meta, cx),
-            Item::Waiting(_, entry) => base
-                .child(ui::signal_dot(crate::waiting::label(entry, cx).2, cx))
-                .child(
-                    row_name(meta.label, &row.indices, cx)
-                        .flex_1()
-                        .min_w_0()
-                        .truncate(),
-                )
-                .child(row_small_detail(i, meta.detail, meta.chat_row, cx))
-                .children(self.row_jump(i, &row.item, cx)),
-            Item::Checkout { path, .. } => {
-                let full = SharedString::from(path.clone());
-                base.tooltip(ui::tooltip::for_text(full))
-                    .child(row_icon(Icon::Tree, cx))
-                    .child(
-                        row_name(meta.label, &row.indices, cx)
-                            .max_w(gpui_kit::relative(0.55))
-                            .min_w_0()
-                            .truncate(),
-                    )
-                    .child(
-                        div()
-                            .id(("palette.row.detail", i))
-                            .test_support()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(text::small())
-                            .text_color(t.muted)
-                            .child(meta.detail),
-                    )
-            }
-            Item::ExternalDoc(hit) => {
-                let attach_hit = hit.clone();
-                base.child(row_icon(Icon::Book, cx))
-                    .child(
-                        row_name(meta.label, &row.indices, cx)
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
-                    )
-                    .child(row_small_detail(i, meta.detail, meta.chat_row, cx))
-                    .child(
-                        ui::titled(
-                            ui::icon_button(
-                                ("palette.doc.attach", i),
-                                Icon::Chat.size(theme::control::SMALL_ICON),
-                                cx,
-                            ),
-                            "Attach to chat (Alt+Enter)",
-                        )
-                        .test_support()
-                        .on_hint_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.attach_doc(attach_hit.clone(), window, cx);
-                                cx.stop_propagation();
-                            },
-                        )),
-                    )
-            }
-            Item::SectionHeader(_) | Item::ExternalDocError(_) => unreachable!(),
-            Item::Action(_, off_reason) => action_row(base, i, row, *off_reason, meta, cx),
-            Item::DockApp { .. } => action_row(base, i, row, None, meta, cx),
-        }
-    }
-
-    pub(super) fn row(
-        &self,
-        i: usize,
-        row: &Row,
-        mixed_history_roles: Option<bool>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        if let Item::SectionHeader(title) = &row.item {
-            return section_header_row(i, title, cx);
-        }
-        if let Item::ExternalDocError(msg) = &row.item {
-            return ext_doc_error_row(i, msg, cx);
-        }
-        let chat_row = matches!(
-            row.item,
-            Item::Chat(..)
-                | Item::Recent(RecentTab {
-                    doc: Doc::Chat { .. },
-                    ..
-                })
-        );
-        let label = if chat_row {
-            row.item
-                .text()
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .to_owned()
-        } else {
-            row.item.text().to_owned()
-        };
-        let (detail, off) = self.row_detail(&row.item, mixed_history_roles, cx);
-        let meta = RowMeta {
-            label: &label,
-            detail,
-            off,
-            chat_row,
-            on: i == self.sel,
-        };
-        let base = self.row_base(i, row, &meta, cx);
-        let el = self.row_body(base, i, row, meta, cx);
-        ui::disabled(el, off).test_support().into_any_element()
+fn tone(signal: ui::Signal) -> Tone {
+    match signal {
+        ui::Signal::Fail => Tone::Bad,
+        ui::Signal::Ready => Tone::Good,
+        ui::Signal::Wait => Tone::Waits,
+        ui::Signal::Pulse => Tone::Runs,
+        ui::Signal::Neutral => Tone::Dim,
     }
 }
 

@@ -1,12 +1,30 @@
 use gpui_kit::{
-    App, BorrowAppContext, Context, ElementId, FocusHandle, Global, Subscription, WeakFocusHandle,
-    Window,
+    App, AppContext, BorrowAppContext, Context, ElementId, Entity, FocusHandle, Global,
+    Subscription, WeakFocusHandle, Window,
 };
 
 struct Hold {
     own: FocusHandle,
     inside: Option<FocusHandle>,
+    lost: Entity<Lost>,
     _back: Subscription,
+}
+
+/// What the window focused instead, when what had the keyboard was no longer drawn. It hears of that
+/// after the thing is gone, so it stands apart.
+struct Lost {
+    to: Option<FocusHandle>,
+    _seen: Subscription,
+}
+
+impl Lost {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let seen = cx.on_focus_lost(window, |lost, window, cx| lost.to = window.focused(cx));
+        Self {
+            to: None,
+            _seen: seen,
+        }
+    }
 }
 
 /// Where the keyboard goes back to from a place that is gone, such as a menu that opened a sheet.
@@ -46,12 +64,15 @@ pub fn hold(
         let before = window.focused(cx);
         let inside = first.unwrap_or_else(|| own.clone());
         inside.focus(window, cx);
+        let lost = cx.new(|cx| Lost::new(window, cx));
+        let to = lost.clone();
         let back = cx.on_release_in(window, move |hold: &mut Hold, window, cx| {
             let (Some(before), Some(inside)) = (&before, &hold.inside) else {
                 return;
             };
-            // A click elsewhere has already moved it.
-            if window.focused(cx).as_ref() == Some(inside) {
+            let now = window.focused(cx);
+            // Otherwise a click elsewhere has already moved it.
+            if now.as_ref() == Some(inside) || now.is_some() && now == to.read(cx).to {
                 let back = cx.default_global::<Gone>().from(before.clone());
                 back.focus(window, cx);
             } else {
@@ -61,10 +82,12 @@ pub fn hold(
         Hold {
             own,
             inside: Some(inside),
+            lost,
             _back: back,
         }
     });
-    let own = hold.read(cx).own.clone();
+    let (own, lost) = (hold.read(cx).own.clone(), hold.read(cx).lost.clone());
+    lost.update(cx, |lost, _| lost.to = None);
     if own.contains_focused(window, cx) {
         let inside = window.focused(cx);
         hold.update(cx, |hold, _| hold.inside = inside);

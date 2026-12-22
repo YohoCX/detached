@@ -1,131 +1,188 @@
-//! Everything that can be done or opened, found by typing.
+//! What can be found by typing: a quiet field over rows, a line below when there is something to say.
 
 use std::rc::Rc;
 
-use gpui_kit::base::actions::Confirm;
-use gpui_kit::base::input::InputEvent;
+use gpui_kit::base::input::InputMode;
 use gpui_kit::base::{Dialog, TestSupportExt};
 use gpui_kit::{
-    App, Div, ElementId, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, ScrollHandle, Styled, Subscription, Window, div, prelude::FluentBuilder,
+    AnyElement, App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle,
+    Window, div,
 };
 
-use crate::basis::{divider, hold, panel};
-use crate::controls::{FieldState, Menu, finds, reveal, search};
+use crate::basis::{Icon, divider, hold, list, panel, row, small, tiny};
+use crate::controls::Field;
 use crate::theme::{colors, theme, within};
-use crate::tokens::{height, sheet, space};
+use crate::tokens::{MENU, height, sheet, space};
 
 type Close = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct Palette {
     id: ElementId,
-    field: Entity<FieldState>,
-    rows: Menu,
+    name: SharedString,
+    field: Field<InputMode>,
+    width: Pixels,
+    most: Option<Pixels>,
+    ends: Vec<AnyElement>,
+    under: Vec<AnyElement>,
+    rows: AnyElement,
+    hint: Option<SharedString>,
     close: Close,
 }
 
-/// `rows` are those for the words typed in `field`, the best first. `close` is for Esc, a click
-/// beside it and what was picked. The one who shows it takes it away.
+/// `close` is for Esc and a click beside it. The one who shows it takes it away, and gives the keys
+/// their meaning: the field keeps the keyboard.
 pub fn palette(
     id: impl Into<ElementId>,
-    field: &Entity<FieldState>,
-    rows: Menu,
+    name: impl Into<SharedString>,
+    field: Field<InputMode>,
     close: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Palette {
     Palette {
         id: id.into(),
-        field: field.clone(),
-        rows,
+        name: name.into(),
+        field,
+        width: sheet::FIND,
+        most: None,
+        ends: Vec::new(),
+        under: Vec::new(),
+        rows: div().into_any_element(),
+        hint: None,
         close: Rc::new(close),
     }
 }
 
-/// The row lit with the arrows, if it is not the first one.
-struct Lit {
-    row: Option<usize>,
-    scroll: ScrollHandle,
-    _typed: Subscription,
-}
-
 impl Palette {
+    /// For lines of a file; it keeps its height while they come in.
+    pub fn wide(mut self) -> Self {
+        self.width = sheet::WIDE;
+        self.most = Some(height::menu() * 1.5);
+        self
+    }
+
+    /// Beside the field: where it looks.
+    pub fn end(mut self, end: impl IntoElement) -> Self {
+        self.ends.push(end.into_any_element());
+        self
+    }
+
+    /// On a line under the field: what narrows it, how much was found.
+    pub fn under(mut self, choice: impl IntoElement) -> Self {
+        self.under.push(choice.into_any_element());
+        self
+    }
+
+    /// `count` rows, each a [`found`](super::found) or a [`found_group`](super::found_group).
+    pub fn rows<E: IntoElement>(
+        mut self,
+        id: impl Into<ElementId>,
+        count: usize,
+        handle: &UniformListScrollHandle,
+        row: impl Fn(usize, &mut Window, &mut App) -> E + 'static,
+    ) -> Self {
+        let rows = list(id, count, move |n, window, cx| {
+            div().w_full().px(MENU).child(row(n, window, cx))
+        });
+        self.rows = rows.track(handle).into_any_element();
+        self
+    }
+
+    /// In the place of rows, when there are none.
+    pub fn none(mut self, id: impl Into<ElementId>, words: impl Into<SharedString>) -> Self {
+        let words = words.into();
+        self.rows = row()
+            .id(id)
+            .test_support()
+            .aria_label(words.clone())
+            .h(height::menu_row())
+            .px(MENU + space::SM)
+            .child(small(words).dim())
+            .into_any_element();
+        self
+    }
+
+    /// What more the keys do, or why the lit row is off.
+    pub fn hint(mut self, hint: Option<impl Into<SharedString>>) -> Self {
+        self.hint = hint.map(Into::into);
+        self
+    }
+
     /// The palette without the page under it.
-    pub(crate) fn face(self, window: &mut Window, cx: &mut App) -> Div {
-        let field = self.field.clone();
-        let lit = window.use_keyed_state((self.id, "lit"), cx, |_, cx| Lit {
-            row: None,
-            scroll: ScrollHandle::new(),
-            _typed: cx.subscribe(&field, |s: &mut Lit, _, e: &InputEvent, _| {
-                if matches!(e, InputEvent::Change) {
-                    s.row = None;
-                    s.scroll.scroll_to_item(0);
-                }
-            }),
+    pub(crate) fn face(self, cx: &App) -> Div {
+        let typed = row()
+            .flex_none()
+            .h(height::head())
+            .px(MENU + space::SM)
+            .child(self.field.lead(Icon::Search).bare())
+            .children(self.ends);
+        let under = (!self.under.is_empty()).then(|| {
+            row()
+                .flex_none()
+                .h(height::code_head())
+                .px(MENU + space::SM)
+                .pb(space::SM)
+                .gap(space::ROW)
+                .children(self.under)
         });
-        let rows = Rc::new(self.rows);
-        let all: Rc<[usize]> = (0..rows.len()).collect();
-        let kept = lit.read(cx).row.filter(|n| rows.at(*n).is_some());
-        let at = kept.or_else(|| rows.next(&all, None, false));
-        let scroll = lit.read(cx).scroll.clone();
-        let drawn = rows.drawn(&all, at, &scroll, cx, |n, _, line| {
-            let (lit, rows, close) = (lit.clone(), rows.clone(), self.close.clone());
-            line.on_mouse_move(move |_, _, cx| {
-                lit.update(cx, |s, cx| {
-                    if s.row.replace(n) != Some(n) {
-                        cx.notify();
-                    }
-                });
-            })
-            .on_click(move |_, window, cx| press(&rows, n, &close, window, cx))
+        let hint = self.hint.map(|hint| {
+            row()
+                .id("palette.hint")
+                .test_support()
+                .aria_label(hint.clone())
+                .flex_none()
+                .h(height::code_head())
+                .px(MENU + space::SM)
+                .child(tiny(hint).faint())
         });
-        let typed = (div().flex_none().px(space::LG).py(space::SM))
-            .child(search("find", &self.field, "Find", cx).bare());
-        let (walked, shown, close) = (rows.clone(), all.clone(), self.close);
+        let rows = div()
+            .flex()
+            .flex_col()
+            .flex_auto()
+            .min_h_0()
+            .py(MENU)
+            .child(self.rows);
         let face = panel(cx)
             .occlude()
-            .w(sheet::USUAL)
+            .w(self.width)
             .max_w_full()
-            .max_h(height::menu())
+            .overflow_hidden()
             .child(typed)
+            .children(under)
             .child(divider(cx))
-            .child(drawn);
-        finds(face, move |back, cx| {
-            let to = walked.next(&shown, at, back);
-            lit.update(cx, |s, cx| {
-                s.row = to;
-                reveal(&s.scroll, &shown, to);
-                cx.notify();
-            });
-        })
-        .when_some(at, |d, at| {
-            d.on_action(move |_: &Confirm, window, cx| press(&rows, at, &close, window, cx))
-        })
-    }
-}
-
-/// Closes first, so that what the row opens finds the keyboard where it was.
-fn press(rows: &Menu, n: usize, close: &Close, window: &mut Window, cx: &mut App) {
-    close(window, cx);
-    if let Some(item) = rows.at(n) {
-        item.press(window, cx);
+            .child(rows);
+        match hint {
+            Some(hint) => face.child(divider(cx)).child(hint),
+            None => face,
+        }
     }
 }
 
 impl RenderOnce for Palette {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let first = self.field.focus_handle(cx);
+        let first = self.field.focus(cx);
         let focus = hold(self.id.clone(), Some(first), window, cx);
-        let (id, close) = (self.id.clone(), self.close.clone());
-        let place = div()
-            .id(id)
-            .test_support()
-            .max_w_full()
-            .px(space::XL)
-            .child(within(theme(cx).colors.panel(), self.face(window, cx)));
+        let (id, name, close) = (self.id.clone(), self.name.clone(), self.close.clone());
+        let tall = window.viewport_size().height;
+        let room = tall - tall / 8. - space::XL;
+        let (fixed, most) = (self.most, self.most.unwrap_or(height::menu()));
+        let face = self.face(cx).max_h(most.min(room));
+        let face = match fixed {
+            Some(high) => face.h(high.min(room)),
+            None => face,
+        };
+        let place = div().max_w_full().px(space::XL).child(
+            div()
+                .id(id)
+                .test_support()
+                .role(Role::Dialog)
+                .aria_label(name)
+                .child(within(theme(cx).colors.panel(), face)),
+        );
         Dialog::new(cx)
             .focus_handle(focus)
             .items_start()
-            .pt(window.viewport_size().height / 8.)
+            .pt(tall / 8.)
             .backdrop(div().size_full().bg(colors(cx).veil()))
             .on_ok(|_, _, _| false)
             .request_close(move |_, window, cx| close(window, cx))
@@ -135,82 +192,59 @@ impl RenderOnce for Palette {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::{Cell, RefCell};
-
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{AppContext, TestAppContext, VisualTestContext};
+    use gpui_kit::{Context, Entity, FocusHandle, Subscription, TestAppContext};
 
     use super::*;
-    use crate::controls::{button, item, menu};
+    use crate::controls::{FieldState, button, field, item, menu, menu_button};
     use crate::stage::{press, settle, stage};
 
-    type Ran = Rc<RefCell<Vec<&'static str>>>;
-
-    const ALL: [&str; 3] = ["Fetch", "Finish", "Settings"];
-
-    /// A palette opened from a button; "Finish" is off.
-    fn opened(cx: &mut TestAppContext) -> (VisualTestContext, Ran) {
-        let (open, ran) = (Rc::new(Cell::new(false)), Ran::default());
-        let log = ran.clone();
-        let mut cx = stage(cx, move |window, cx| {
-            let field = window.use_keyed_state("typed", cx, |window, cx| {
-                cx.new(|cx| FieldState::new(window, cx))
-            });
-            let field = field.read(cx).clone();
-            let typed = field.read(cx).value().to_lowercase();
-            let found = ALL.iter().filter(|a| a.to_lowercase().contains(&typed));
-            let rows = found.fold(menu().group("Acts"), |m, name| {
-                let log = log.clone();
-                m.item(
-                    item(*name, *name)
-                        .disabled(*name == "Finish")
-                        .on_click(move |_, _| log.borrow_mut().push(name)),
-                )
-            });
-            let (show, hide) = (open.clone(), open.clone());
-            div()
-                .child(button("open", "Open").on_click(move |_, window, _| {
-                    show.set(true);
-                    window.refresh();
-                }))
-                .children(open.get().then(|| {
-                    palette("palette", &field, rows, move |window, _| {
-                        hide.set(false);
-                        window.refresh();
-                    })
-                }))
-        });
-        cx.update(|w, cx| w.click("open", cx));
-        settle(&mut cx);
-        (cx, ran)
+    /// A window that takes a lost keyboard to itself, as the app's does.
+    struct Shell {
+        focus: FocusHandle,
+        open: bool,
+        _lost: Subscription,
     }
 
     #[gpui_kit::test]
-    fn arrows_and_enter_work_while_the_field_has_the_keyboard(cx: &mut TestAppContext) {
-        let (mut cx, ran) = opened(cx);
-        press(&mut cx, &["down"]);
-        cx.update(|w, cx| w.input("s", cx));
-        press(&mut cx, &["backspace", "down", "enter"]);
-        assert_eq!(*ran.borrow(), ["Settings"], "it passes what is off");
-        cx.update(|w, _| {
-            assert!(w.try_find("palette").is_none());
-            assert_eq!(w.find("open").focused(), Some(true));
+    fn esc_in_a_menu_of_the_palette_leaves_the_keyboard_in_the_palette(cx: &mut TestAppContext) {
+        let mut cx = stage(cx, |window, cx| {
+            let shell = window.use_keyed_state("shell", cx, |window, cx: &mut Context<Shell>| {
+                let focus = cx.focus_handle();
+                focus.focus(window, cx);
+                let lost = cx.on_focus_lost(window, |s, window, cx| s.focus.focus(window, cx));
+                Shell {
+                    focus,
+                    open: true,
+                    _lost: lost,
+                }
+            });
+            let find: Entity<FieldState> =
+                window.use_keyed_state("find", cx, |window, cx| FieldState::new(window, cx));
+            let (open, focus) = (shell.read(cx).open, shell.read(cx).focus.clone());
+            let face = open.then(|| {
+                let repo = menu_button(button("repo", "All").opens(), |_| {
+                    menu().item(item("one", "One"))
+                });
+                palette("p", "Find", field("q", &find, "Find"), move |_, cx| {
+                    shell.update(cx, |s, cx| {
+                        s.open = false;
+                        cx.notify();
+                    });
+                })
+                .end(repo)
+            });
+            div().size_full().track_focus(&focus).children(face)
         });
-    }
-
-    #[gpui_kit::test]
-    fn the_first_found_is_lit_and_nothing_found_does_nothing(cx: &mut TestAppContext) {
-        let (mut cx, ran) = opened(cx);
-        cx.update(|w, cx| w.input("sett", cx));
-        press(&mut cx, &["enter"]);
-        assert_eq!(*ran.borrow(), ["Settings"]);
-        cx.update(|w, cx| w.click("open", cx));
+        cx.update(|w, cx| w.click("repo", cx));
         settle(&mut cx);
-        cx.update(|w, cx| w.input("zzz", cx));
-        press(&mut cx, &["down", "enter"]);
-        assert_eq!(ran.borrow().len(), 1);
-        cx.update(|w, _| assert!(w.try_find("palette").is_some()));
+        let shown = |cx: &mut gpui_kit::VisualTestContext, id: &'static str| {
+            cx.update(|w, _| w.try_find(id).is_some())
+        };
+        assert!(shown(&mut cx, "one"));
         press(&mut cx, &["escape"]);
-        cx.update(|w, _| assert!(w.try_find("palette").is_none()));
+        assert!(!shown(&mut cx, "one") && shown(&mut cx, "p"));
+        press(&mut cx, &["escape"]);
+        assert!(!shown(&mut cx, "p"));
     }
 }

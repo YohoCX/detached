@@ -1,272 +1,54 @@
-//! Modal dialog rendering and keyboard handling for the palette.
+//! The palette over the window and its keys.
 
-use std::ops::Range;
+use std::rc::Rc;
 
-use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::input::{Enter, Escape, Input, MoveDown, MoveUp};
+use gpui_kit::base::input::{Backspace, Enter, Escape, MoveDown, MoveLeft, MoveUp};
 use gpui_kit::{
-    AnyElement, App, Context, FontWeight, InteractiveElement, IntoElement, Modifiers,
-    ParentElement, Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder, px, uniform_list,
+    Context, InteractiveElement, IntoElement, ParentElement, Render, Window, div,
+    prelude::FluentBuilder,
 };
 use kernel::workspace::Workspace;
+use kit::controls::{button, field};
+use kit::patterns::palette;
 
-use super::history;
-use super::items::{chat_role, resolve_sel, session_name};
+use super::items::{history_session, resolve_sel, session_name};
 use super::{
-    AttachExternalDoc, HandoverPlaces, Item, Mode, NextSection, Palette, PaletteMoveDown,
-    PaletteMoveUp, PrevSection, ROW, Row, Search, close, hits,
+    AttachExternalDoc, HandoverPlaces, Item, Mode, NextGroup, Palette, PaletteMoveDown,
+    PaletteMoveUp, PrevGroup, Row, RowMenu, Search, close,
 };
 use crate::actions;
 use crate::keymap;
-use crate::repos::{self, RepoScope};
-use ui::key_hints::HintClick;
-use ui::{self, Icon, radius, space, text, theme};
+use crate::repos;
 
-struct DialogParts {
-    head: AnyElement,
-    sections_bar: Option<AnyElement>,
-    query: AnyElement,
-    body: AnyElement,
-    hint: Option<AnyElement>,
-}
-
-fn render_hint(hint: Option<&'static str>, cx: &App) -> Option<AnyElement> {
-    let hint = hint?;
-    let t = theme(cx);
-    Some(
-        div()
-            .id("palette.hint")
-            .test_support()
-            .aria_label(hint)
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(theme::control::height())
-            .px(space::XL)
-            .border_t_1()
-            .border_color(t.line)
-            .overflow_hidden()
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(text::small())
-                    .text_color(t.muted)
-                    .child(hint),
-            )
-            .into_any_element(),
-    )
+fn hint(rows: &[Row], sel: usize) -> Option<&'static str> {
+    match rows.get(sel)?.item {
+        Item::Action(_, reason) => reason,
+        Item::ExternalDoc(_) => Some("Enter to open · Alt+Enter to attach to chat"),
+        _ => None,
+    }
 }
 
 impl Palette {
-    fn render_header(
-        &self,
-        mode: Mode,
-        title: &str,
-        repo_scope: &RepoScope,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let t = theme(cx);
-        let source = matches!(mode, Mode::File | Mode::Everywhere).then(|| {
-            let active = if mode == Mode::Everywhere {
-                RepoScope::All
-            } else {
-                repo_scope.clone()
-            };
-            let (repos, revision) = super::super::source(&active, cx);
-            super::super::source_label(&repos, revision.as_deref(), cx)
-        });
-        let picker = (mode == Mode::File)
-            .then(|| {
-                let entity = cx.entity();
-                repos::repo_picker(
-                    "palette.repo",
-                    repo_scope,
-                    true,
-                    move |next, window, cx| {
-                        cx.global_mut::<Search>().scope = next;
-                        entity.update(cx, |this, cx| {
-                            this.input.update(cx, |s, cx| s.focus(window, cx));
-                        });
-                    },
-                    window,
-                    cx,
-                )
-            })
-            .flatten();
-        let has_source = source.is_some();
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::MD)
-            .pt(space::MD)
-            .px(space::XL)
-            .pb(space::XS)
-            .child(
-                div()
-                    .map(|d| {
-                        if has_source {
-                            d.flex_none()
-                        } else {
-                            d.flex_1()
-                        }
-                    })
-                    .min_w_0()
-                    .truncate()
-                    .text_ellipsis_middle()
-                    .text_size(text::title())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title.to_owned()),
-            )
-            .when_some(source, |d, source| {
-                let tip = SharedString::from(source.clone());
-                d.child(
-                    div()
-                        .id("palette.source")
-                        .test_support()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .aria_label(source.clone())
-                        .text_color(t.muted)
-                        .text_size(text::small())
-                        .tooltip(ui::tooltip::for_text(tip))
-                        .child(source),
-                )
-            })
-            .children(picker)
-            .into_any_element()
+    fn nothing(&self, mode: Mode, typed: bool) -> &'static str {
+        match mode {
+            Mode::Everywhere if !typed => "Type to find missions, actions, files and branches",
+            Mode::File | Mode::Recent if !typed => "No recent files",
+            Mode::Session if self.mr.as_ref().is_some_and(|mr| mr.matches.is_none()) => {
+                "Looking up the merge request…"
+            }
+            _ => "Nothing found",
+        }
     }
 
-    fn render_sections_bar(
-        &self,
-        sections: &[(&'static str, Vec<Item>)],
-        query_text: &str,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        if sections.len() <= 1 {
-            return None;
-        }
-        let t = theme(cx);
-        Some(
-            div()
-                .flex()
-                .flex_none()
-                .flex_wrap()
-                .items_center()
-                .gap(space::XS)
-                .px(space::XL)
-                .pb(space::SM)
-                .children(sections.iter().enumerate().map(|(i, (title, items))| {
-                    let active = i == self.section;
-                    let count = hits(items, query_text).len();
-                    div()
-                        .id(("palette.section", i))
-                        .test_support()
-                        .role(Role::Tab)
-                        .aria_label(*title)
-                        .aria_selected(active)
-                        .tab_index(0)
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(space::XS)
-                        .h(theme::segment::height())
-                        .px(theme::segment::PAD)
-                        .rounded(radius::PILL)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if active { t.fg } else { t.muted })
-                        .map(|d| match active {
-                            true => d.bg(t.active_bg),
-                            false => d.hover(|s| s.bg(t.hover).text_color(t.fg)),
-                        })
-                        .on_hint_click(cx.listener(move |this, _, window, cx| {
-                            this.section = i;
-                            this.sel = 0;
-                            this.scroll.scroll_to_item(0, ScrollStrategy::Top);
-                            this.search_ext_docs(cx);
-                            this.input.update(cx, |s, cx| s.focus(window, cx));
-                            cx.notify();
-                        }))
-                        .child(*title)
-                        .child(
-                            div()
-                                .font_family(ui::theme::mono(cx))
-                                .text_size(text::label())
-                                .text_color(t.muted)
-                                .child(count.to_string()),
-                        )
-                }))
-                .into_any_element(),
-        )
-    }
-
-    fn render_body(
-        &self,
-        mode: Mode,
-        rows: Vec<Row>,
-        scoped: bool,
-        query_text: &str,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let t = theme(cx);
-        let n = rows.len();
-        if n == 0 {
-            let query_empty = query_text.trim().is_empty();
-            let empty = match (mode, query_empty) {
-                (Mode::Everywhere, true) => "Search files, branches and actions",
-                (Mode::File | Mode::Recent, true) => "No recent files",
-                (Mode::Session, _) if self.mr.as_ref().is_some_and(|mr| mr.matches.is_none()) => {
-                    "Looking up merge request…"
-                }
-                _ => "Nothing found",
-            };
-            return div()
-                .id("palette.empty")
-                .test_support()
-                .aria_label(empty)
-                .flex()
-                .items_center()
-                .gap(space::MD)
-                .px(space::XL)
-                .pt(space::LG)
-                .pb(space::XXL)
-                .text_color(t.muted)
-                .child(Icon::Search.size(theme::control::ICON))
-                .child(empty)
-                .into_any_element();
-        }
-        let mixed_history_roles = scoped.then(|| {
-            let mut roles = rows.iter().filter_map(|row| match &row.item {
-                Item::Chat(_, _, chat) => Some(chat_role(chat)),
-                _ => None,
-            });
-            let first = roles.next();
-            roles.any(|role| Some(role) != first)
-        });
-        uniform_list(
-            "palette.list",
-            n,
-            cx.processor(move |this, range: Range<usize>, _, cx| {
-                range
-                    .filter_map(|i| {
-                        rows.get(i)
-                            .map(|row| this.row(i, row, mixed_history_roles, cx))
-                    })
-                    .collect::<Vec<_>>()
-            }),
-        )
-        .track_scroll(&self.scroll)
-        .test_support()
-        .flex_initial()
-        .h((theme::scale(ROW) * n as f32 + space::MD).min(px(420.)))
-        .min_h_0()
-        .px(space::MD)
-        .pb(space::MD)
-        .into_any_element()
+    fn repo_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let this = cx.entity();
+        let scope = cx.global::<Search>().scope.clone();
+        let pick = move |next, window: &mut Window, cx: &mut gpui_kit::App| {
+            cx.global_mut::<Search>().scope = next;
+            let input = this.read(cx).input.clone();
+            input.update(cx, |s, cx| s.focus(window, cx));
+        };
+        repos::repo_menu("palette.repo", &scope, true, pick, cx)
     }
 
     fn handover_places(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -277,117 +59,139 @@ impl Palette {
             window.focus(&trigger, cx);
         }
         crate::repos::open_places_sessions(query, window, cx);
-        cx.stop_propagation();
     }
 
-    fn on_history_key(
-        &mut self,
-        event: &gpui_kit::KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let button = self.history_action_focus.is_focused(window);
-        if history::menu_key(event)
-            && let Some(key) = self.history_selection.as_ref().map(|s| s.key.clone())
-        {
-            self.open_history_actions(&key, button, window, cx);
-        } else if event.keystroke.key == "tab"
-            && [Modifiers::default(), Modifiers::shift()].contains(&event.keystroke.modifiers)
-        {
-            if button || self.history_selection.is_none() {
-                self.input.update(cx, |s, cx| s.focus(window, cx));
-            } else {
-                window.focus(&self.history_action_focus, cx);
-            }
-        } else if event.keystroke.key == "escape" {
-            close(cx);
-        } else {
-            return;
+    /// The menu of the lit chat.
+    fn row_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.rows(window, cx);
+        let lit = rows.get(resolve_sel(&rows, self.sel));
+        if let Some(Item::Chat(_, _, chat)) = lit.map(|r| &r.item) {
+            self.chat_menu(chat, window.mouse_position(), window, cx);
         }
-        window.prevent_default();
-        cx.stop_propagation();
     }
 
-    fn render_dialog(
-        &self,
-        mode: Mode,
-        scoped: bool,
-        has_sections: bool,
-        title: String,
-        parts: DialogParts,
-        cx: &Context<Self>,
-    ) -> AnyElement {
+    fn key_context(&self, mode: Mode, scoped: bool, cx: &gpui_kit::App) -> &'static str {
         // Yield ctrl-p to file.goto in Go to File / Recent Files on Linux/Windows.
-        let ctrl_p_moves = !(matches!(mode, Mode::File | Mode::Recent)
-            && keymap::keystroke_for("file.goto", cx).as_deref() == Some("ctrl-p"));
-        let key_ctx = match (mode == Mode::Session && !scoped, has_sections, ctrl_p_moves) {
-            (true, _, _) => "Palette PaletteCtrlP SessionPalette",
-            (false, true, true) => "Palette PaletteCtrlP PaletteSections",
-            (false, true, false) => "Palette PaletteSections",
-            (false, false, true) => "Palette PaletteCtrlP",
-            (false, false, false) => "Palette",
+        let ctrl_p_opens = matches!(mode, Mode::File | Mode::Recent)
+            && keymap::keystroke_for("file.goto", cx).as_deref() == Some("ctrl-p");
+        match mode {
+            Mode::Session if !scoped => "Palette PaletteCtrlP SessionPalette",
+            _ if ctrl_p_opens => "Palette PaletteGroups",
+            _ => "Palette PaletteCtrlP PaletteGroups",
+        }
+    }
+}
+
+impl Render for Palette {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(mode) = self.mode else {
+            return div();
         };
+        let scoped = self.in_chat_history(cx);
+        if self.history_page.is_some() && self.history_chat(cx).is_none() {
+            self.back_to_history(window, cx);
+        }
+        let rows = Rc::new(self.rows(window, cx));
+        self.sel = resolve_sel(&rows, self.sel);
+        if scoped && self.history_page.is_none() {
+            self.restore_history_selection(&rows, cx);
+        }
+        let title = match history_session(cx) {
+            Some(id) if scoped => format!("Chats of {}", session_name(id, Workspace::get(cx))),
+            _ => mode.title().to_owned(),
+        };
+        let typed = !self.input.read(cx).value().trim().is_empty();
+        let ends = match (&self.history_page, mode) {
+            (Some(_), _) => Some(
+                button("palette.back", "Back")
+                    .quiet()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.back_to_history(window, cx);
+                    }))
+                    .into_any_element(),
+            ),
+            (None, Mode::File) => (self.repo_menu(cx)).map(IntoElement::into_any_element),
+            _ => None,
+        };
+        let hint = (self.history_note(cx)).or_else(|| hint(&rows, self.sel).map(String::from));
+        let query = field("palette.query", &self.input, title.clone());
+        let face = palette("palette", title, query, |_, cx| close(cx)).hint(hint);
+        let face = match ends {
+            Some(end) => face.end(end),
+            None => face,
+        };
+        let face = match rows.len() {
+            0 => face.none("palette.empty", self.nothing(mode, typed)),
+            count => {
+                let numbers = numbered(&rows);
+                let this = cx.weak_entity();
+                face.rows("palette.list", count, &self.scroll, move |i, _, cx| {
+                    let row = this.update(cx, |this, cx| {
+                        rows.get(i).map(|row| this.row(i, numbers[i], row, cx))
+                    });
+                    div().children(row.ok().flatten())
+                })
+            }
+        };
+        self.with_keys(mode, scoped, cx).child(face)
+    }
+}
+
+/// The place of each row among those that can be picked, or of a name among the names.
+fn numbered(rows: &[Row]) -> Vec<usize> {
+    let mut next = [0, 0];
+    let mut number = |row: &Row| {
+        let next = &mut next[usize::from(row.item.selectable())];
+        *next += 1;
+        *next - 1
+    };
+    rows.iter().map(&mut number).collect()
+}
+
+impl Palette {
+    fn with_keys(&self, mode: Mode, scoped: bool, cx: &mut Context<Self>) -> gpui_kit::Div {
         div()
-            .id("palette")
-            .key_context(key_ctx)
-            .when(mode == Mode::Session && !scoped, |d| {
-                d.on_action(cx.listener(|this, _: &HandoverPlaces, window, cx| {
-                    this.handover_places(window, cx);
-                }))
-            })
-            .on_action(cx.listener(|this, _: &PaletteMoveDown, w, cx| {
-                this.step(1, w, cx);
-                cx.stop_propagation();
+            .key_context(self.key_context(mode, scoped, cx))
+            .on_action(cx.listener(|this, _: &HandoverPlaces, window, cx| {
+                this.handover_places(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &PaletteMoveUp, w, cx| {
-                this.step(-1, w, cx);
-                cx.stop_propagation();
-            }))
-            .on_action(cx.listener(|this, _: &NextSection, w, cx| {
-                this.step_section(1, w, cx);
-                cx.stop_propagation();
-            }))
-            .on_action(cx.listener(|this, _: &PrevSection, w, cx| {
-                this.step_section(-1, w, cx);
-                cx.stop_propagation();
-            }))
+            .on_action(cx.listener(|this, _: &PaletteMoveDown, w, cx| this.step(1, w, cx)))
+            .on_action(cx.listener(|this, _: &PaletteMoveUp, w, cx| this.step(-1, w, cx)))
+            .on_action(cx.listener(|this, _: &NextGroup, w, cx| this.step_group(false, w, cx)))
+            .on_action(cx.listener(|this, _: &PrevGroup, w, cx| this.step_group(true, w, cx)))
+            .on_action(cx.listener(|this, _: &RowMenu, w, cx| this.row_menu(w, cx)))
             .on_action(cx.listener(|this, _: &AttachExternalDoc, w, cx| {
                 this.attach_selected_doc(w, cx);
-                cx.stop_propagation();
             }))
             .capture_action(cx.listener(|this, jump: &actions::JumpRecent, w, cx| {
-                this.choose(jump.0, w, cx);
+                this.jump(jump.0, w, cx);
                 cx.stop_propagation();
             }))
-            .on_modifiers_changed(cx.listener(
-                |this, e: &gpui_kit::ModifiersChangedEvent, w, cx| {
-                    if !e.modifiers.control && this.mode == Some(Mode::Tabs) {
-                        this.choose(this.sel, w, cx);
-                    }
-                },
-            ))
-            .test_support()
-            .role(Role::Dialog)
-            .aria_label(title)
-            .flex()
-            .flex_1()
-            .flex_col()
-            .min_h_0()
-            .overflow_hidden()
-            .when(scoped, |d| {
-                d.capture_key_down(cx.listener(Self::on_history_key))
+            .when(mode == Mode::Tabs, |d| {
+                d.on_modifiers_changed(cx.listener(
+                    |this, e: &gpui_kit::ModifiersChangedEvent, w, cx| {
+                        if !e.modifiers.control {
+                            this.choose(this.sel, w, cx);
+                        }
+                    },
+                ))
             })
-            .capture_action(cx.listener(|_, _: &Escape, _, cx| {
-                close(cx);
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                if !this.back_to_history(window, cx) {
+                    close(cx);
+                }
                 cx.stop_propagation();
             }))
-            .on_key_down(|e: &gpui_kit::KeyDownEvent, window, cx| {
-                if e.keystroke.key == "escape" {
-                    close(cx);
-                    window.prevent_default();
+            .capture_action(cx.listener(|this, _: &Backspace, window, cx| {
+                if this.input.read(cx).value().is_empty() && this.back_to_history(window, cx) {
                     cx.stop_propagation();
                 }
-            })
+            }))
+            .capture_action(cx.listener(|this, _: &MoveLeft, window, cx| {
+                if this.input.read(cx).cursor() == 0 && this.back_to_history(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .capture_action(cx.listener(|this, _: &Enter, window, cx| {
                 let sel = resolve_sel(&this.rows(window, cx), this.sel);
                 this.choose(sel, window, cx);
@@ -401,85 +205,5 @@ impl Palette {
                 this.step(1, w, cx);
                 cx.stop_propagation();
             }))
-            .child(parts.head)
-            .children(parts.sections_bar)
-            .child(
-                div()
-                    .flex_none()
-                    .pt(space::XS)
-                    .px(space::MD)
-                    .pb(space::SM)
-                    .child(parts.query),
-            )
-            .child(parts.body)
-            .children(parts.hint)
-            .into_any_element()
-    }
-}
-
-impl Render for Palette {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(mode) = self.mode else {
-            return div();
-        };
-        let t = theme(cx);
-        let repo_scope = cx.global::<Search>().scope.clone();
-        let rows = self.rows(window, cx);
-        self.sel = resolve_sel(&rows, self.sel);
-        let scoped = self.in_chat_history(cx);
-        if scoped {
-            self.restore_history_selection(&rows, window, cx);
-            if let Some(page) = &self.history_page
-                && let Some(row) = rows.get(self.sel)
-            {
-                return self.history_dialog(page, row, window, cx);
-            }
-        }
-        let title = match &cx.global::<Search>().chat_session {
-            Some((_, id)) if scoped => {
-                format!("Chat history · {}", session_name(id, Workspace::get(cx)))
-            }
-            _ => mode.title().to_owned(),
-        };
-        let hint = rows.get(self.sel).and_then(|r| match r.item {
-            Item::Action(_, Some(reason)) => Some(reason),
-            Item::ExternalDoc(_) => Some("Enter to open · Alt+Enter to attach to chat"),
-            _ => None,
-        });
-        let query_text = self.input.read(cx).value();
-        let sections = self.sections(window, cx);
-        let has_sections = sections.len() > 1;
-        let head = self.render_header(mode, &title, &repo_scope, window, cx);
-        let sections_bar = self.render_sections_bar(&sections, &query_text, cx);
-        // `Input::h` sizes only multi-line inputs.
-        let query = Styled::h(
-            Input::new(&self.input).id("palette.query"),
-            theme::search::palette_query(),
-        )
-        .focus_bordered(false)
-        .px(space::LG)
-        .text_size(text::title())
-        .rounded(radius::FIELD)
-        .bg(t.input)
-        .into_any_element();
-        let body = self.render_body(mode, rows, scoped, &query_text, cx);
-        let parts = DialogParts {
-            head,
-            sections_bar,
-            query,
-            body,
-            hint: render_hint(hint, cx),
-        };
-        let dialog = self.render_dialog(mode, scoped, has_sections, title, parts, cx);
-        ui::modal(
-            px(680.).min(window.viewport_size().width * 0.9),
-            0.12,
-            radius::PALETTE,
-            |_, cx| close(cx),
-            dialog,
-            None,
-            window,
-            cx,
-        )
     }
 }

@@ -8,8 +8,8 @@ use gpui_kit::base::input::{
     Paste, Redo, SelectAll, Undo,
 };
 use gpui_kit::{
-    Action, AnyElement, App, ElementId, Entity, Focusable, Hsla, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, RenderOnce, Role, SharedString, Styled, Window, div,
+    Action, AnyElement, App, ElementId, Entity, FocusHandle, Focusable, Hsla, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, RenderOnce, Role, SharedString, Styled, Window, div,
     prelude::FluentBuilder,
 };
 
@@ -102,6 +102,10 @@ impl<M: InputModeKind> Field<M> {
         self
     }
 
+    pub(crate) fn focus(&self, cx: &App) -> FocusHandle {
+        self.state.focus_handle(cx)
+    }
+
     /// How long the caret takes to its next place; the gallery compares.
     pub(crate) fn glide(mut self, glide: Duration) -> Self {
         self.glide = glide;
@@ -188,8 +192,11 @@ impl<M: InputModeKind> RenderOnce for Field<M> {
         };
         self.state.update(cx, |s, cx| {
             s.set_disabled(self.disabled, cx);
+            let hint = Some(s.presentation().placeholder().clone()).filter(|p| !p.is_empty());
             s.set_accessibility(
-                InputAccessibility::new(Some(role)).with_label(Some(self.name.clone())),
+                InputAccessibility::new(Some(role))
+                    .with_label(Some(self.name.clone()))
+                    .with_placeholder(hint),
             );
         });
         let focused = self

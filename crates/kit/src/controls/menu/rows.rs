@@ -22,10 +22,6 @@ impl Menu {
         (0..self.0.len()).filter(|n| self.at(*n).is_some()).count() > LONG
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.0.len()
-    }
-
     pub(crate) fn at(&self, n: usize) -> Option<&Item> {
         match self.0.get(n) {
             Some(Row::Item(item)) => Some(item),
