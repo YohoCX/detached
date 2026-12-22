@@ -579,6 +579,16 @@ pub(super) fn host_tools(
                     _ = said.send(result);
                 })
             }
+            Call::Act(Act::AskLead(ask)) => {
+                who.may(&Act::AskLead(ask.clone()))?;
+                Box::new(move |cx| {
+                    let result = me
+                        .upgrade()
+                        .ok_or_else(|| "The session is gone.".to_string())
+                        .and_then(|me| me.update(cx, |s, cx| plan::ask_lead(s, cx, ask)));
+                    _ = said.send(result);
+                })
+            }
             Call::Act(Act::Mission(proposal)) => {
                 who.may(&Act::Mission(proposal.clone()))?;
                 Box::new(move |cx| {

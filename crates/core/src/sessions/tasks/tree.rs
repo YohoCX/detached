@@ -11,7 +11,7 @@ use crate::council::tree::check_prefix;
 use crate::docs::Docs;
 use crate::env::Env;
 use crate::error::{Error, Result};
-use crate::git::runner::{self, Kind, Opts, out};
+use crate::git::runner::{Kind, out};
 use crate::git::worktree::{self, Steps, all_linked, hookless};
 use crate::git::{arg, diff, locked, status};
 use crate::processes::{self, Agents, gate};
@@ -45,20 +45,30 @@ pub fn open(
     let recipe = worktree::checked_recipe(core, &home)?;
     let tree = trees(core, session).join(task.id.to_string());
     let branch = format!("{PREFIX}/{session}/{}", task.id);
-    let head = locked(core, &home, || {
+    let base = locked(core, &home, || {
         let (_, head) = on_branch(&status::status(&env, &home)?, &run.home)?;
-        hookless(&env, &home, &["worktree", "prune"])?;
         let path = tree.to_string_lossy();
+        if tree.exists() {
+            hookless(&env, &home, &["worktree", "remove", "--force", &path])?;
+        }
+        hookless(&env, &home, &["worktree", "prune"])?;
         let mut args = vec!["worktree", "add", "-q"];
-        match worktree::sha(&env, &home, &format!("refs/heads/{branch}")) {
-            Ok(_) => args.extend([&*path, &branch]),
-            Err(_) => args.extend(["--no-track", "-b", &branch, &*path, &head]),
+        let kept = worktree::sha(&env, &home, &format!("refs/heads/{branch}")).ok();
+        match &kept {
+            Some(_) => args.extend([&*path, &branch]),
+            None => args.extend(["--no-track", "-b", &branch, &*path, &head]),
         }
         hookless(&env, &home, &args)?;
-        Ok(head)
+        match kept {
+            Some(kept) => out(&env, &home, &["merge-base", &kept, &head], Kind::Read),
+            None => Ok(head),
+        }
     })?;
     run.tree = crate::os::real(&tree).display().to_string();
-    (run.branch, run.base) = (branch, head);
+    if run.base.is_empty() {
+        run.base = base.trim().into();
+    }
+    run.branch = branch;
     let steps = Steps {
         cancel,
         progress: &|_| {},
@@ -363,22 +373,90 @@ fn forward(env: &Env, tree: &Path, from: &str, sha: &str) -> Result<Landed> {
     }
 }
 
+pub enum Delivery {
+    /// In the mission's branch; its report in words for a person.
+    Done(String),
+    /// What the worker has to put right.
+    Again(String),
+    /// Edits nobody committed stand in the way.
+    Blocked(String),
+}
+
+/// Joins a reported task with the mission's branch, checks the result and moves the branch to it.
+/// One at a time for a repository.
+pub fn deliver(
+    core: &AppState,
+    task: &Task,
+    run: &Run,
+    report: &StepReport,
+    cancel: &Cancel,
+) -> Result<Delivery> {
+    let summary = report.summary.trim().to_owned();
+    loop {
+        worktree::cancelled(cancel)?;
+        let sha = match join(core, run, &task.title, report) {
+            Ok(Joined::Nothing) => return Ok(Delivery::Done(summary)),
+            Ok(Joined::At(sha)) => sha,
+            Ok(Joined::Conflict(with, files)) => {
+                return Ok(Delivery::Again(format!(
+                    "Others changed the same lines in {}. Merge {with} into your branch, resolve \
+                     the conflicts so that both changes hold, check, commit and report again.",
+                    files.join(", ")
+                )));
+            }
+            Err(Error::Other(why)) => return Ok(Delivery::Again(why)),
+            Err(e) => return Err(e),
+        };
+        let attempt = format!("t{}a{}s{sha}", task.id, run.attempts);
+        let checked = check(core, run, &sha, &attempt, cancel)?;
+        if let Check::Failed { summary, log } = checked {
+            return Ok(Delivery::Again(format!(
+                "The check failed on your work joined with the mission's branch.\n{summary}\n\
+                 The full log: {log}"
+            )));
+        }
+        match land(core, run, &sha)? {
+            Landed::Yes if checked == Check::None => {
+                return Ok(Delivery::Done(format!(
+                    "{summary}\nNot checked: the repository has no check that agents may start."
+                )));
+            }
+            Landed::Yes => return Ok(Delivery::Done(summary)),
+            Landed::Moved => {}
+            Landed::Blocked(why) => return Ok(Delivery::Blocked(why)),
+        }
+    }
+}
+
 /// Removes a task's worktree, and its branch once nothing on it is missing from the mission's.
 pub fn remove(core: &AppState, run: &Run) -> Result<()> {
     if run.tree.is_empty() {
         return Ok(());
     }
-    let (env, home) = (core.env(), Path::new(&run.home));
-    let repo = match home.exists() {
-        true => home.to_path_buf(),
-        false => crate::git::git_common_dir(&env, Path::new(&run.tree))?,
+    let (env, home, tree) = (core.env(), Path::new(&run.home), Path::new(&run.tree));
+    let repo = match (home.exists(), tree.exists()) {
+        (true, _) => home.to_path_buf(),
+        (false, true) => crate::git::git_common_dir(&env, tree)?,
+        _ => return Ok(()),
     };
     let branch = format!("refs/heads/{}", run.branch);
     locked(core, &repo, || {
-        if Path::new(&run.tree).exists() {
+        if tree.exists() {
+            if !status::status(&env, tree)?.changes.is_empty() {
+                hookless(&env, tree, &["add", "-A"])?;
+                let args = [
+                    "commit",
+                    "--no-gpg-sign",
+                    "-qm",
+                    "Unfinished work of a task",
+                ];
+                hookless(&env, tree, &args)?;
+            }
             hookless(&env, &repo, &["worktree", "remove", "--force", &run.tree])?;
         }
-        let head = worktree::sha(&env, &repo, &branch)?;
+        let Ok(head) = worktree::sha(&env, &repo, &branch) else {
+            return Ok(());
+        };
         let landed = head == run.base
             || worktree::sha(&env, &repo, "HEAD")
                 .and_then(|to| ancestor(&env, &repo, &head, &to))
@@ -392,27 +470,11 @@ pub fn remove(core: &AppState, run: &Run) -> Result<()> {
 
 /// Removes the worktrees of every task of a mission that goes.
 pub fn remove_all(core: &AppState, workspace: &str, session: &str) -> Result<()> {
-    for run in list(core, workspace, session)?
-        .tasks
-        .iter()
-        .filter_map(|t| t.run.as_ref())
-    {
-        if Path::new(&run.tree).exists() {
-            remove(core, run)?;
-        }
+    let list = list(core, workspace, session)?;
+    let open = list.tasks.iter().filter_map(|t| t.run.as_ref());
+    for run in open.chain(&list.over) {
+        remove(core, run)?;
     }
     _ = std::fs::remove_dir(trees(core, session));
     Ok(())
-}
-
-/// Whether git at `run`'s worktree still answers; false once someone removed it.
-pub fn present(core: &AppState, run: &Run) -> bool {
-    runner::run(
-        &core.env(),
-        Path::new(&run.tree),
-        &["rev-parse", "HEAD"],
-        Kind::Read,
-        Opts::default(),
-    )
-    .is_ok_and(|o| o.code == 0)
 }

@@ -1,6 +1,6 @@
 //! A scripted `claude` on the stream-json frames, for the tests. A prompt is steps split by `;`:
 //! - `say <text>` streams the text in three chunks; `write <path> <text>` writes under the cwd;
-//!   `commit <message>` commits every change in the cwd with git, and `report-step <summary>` reports HEAD;
+//!   `commit <message>` commits every change in the cwd with git, `merge <branch>` merges one, and `report-step <summary>` reports HEAD;
 //! - `stall` runs a command until `interrupt`; `hang` ignores `interrupt` and stdin's EOF;
 //! - `die` exits with code 3 mid-turn;
 //! - `ask [<tool> <json input>]` asks for the tool (Write notes.txt), offering a rule, and says
@@ -837,6 +837,13 @@ impl Turn<'_> {
                 let ok =
                     git(&["add", "-A"])? && git(&[&id[..], &["commit", "-qm", rest]].concat())?;
                 self.say(&format!("commit {ok} "));
+            }
+            "merge" => {
+                let id = ["-c", "user.name=Fake", "-c", "user.email=fake@example.com"];
+                let mut git = Command::new("git");
+                git.args(id).args(["merge", "-q", rest]).current_dir(&cwd);
+                let ok = git.output().map_err(err)?.status.success();
+                self.say(&format!("merge {ok} "));
             }
             "report-step" => {
                 let head = Command::new("git")

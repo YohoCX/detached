@@ -1081,6 +1081,7 @@ pub(crate) fn stop_for_finish(cx: &mut App, entity: &Entity<Session>) {
             None,
         )
         .detach();
+        session::plan::halt(cx, std::slice::from_ref(&id));
         for worker in session::plan_loop::stop(cx, &[id]) {
             if worker != *entity {
                 worker.update(cx, |run, cx| run.cancel_and_end(cx));
@@ -1106,6 +1107,7 @@ pub fn stop(cx: &mut App, s: &Entity<Session>) {
         }));
         let mut stopped = mates;
         stopped.push(id);
+        session::plan::halt(cx, &stopped);
         for worker in session::plan_loop::stop(cx, &stopped) {
             if !all.contains(&worker) {
                 all.push(worker);

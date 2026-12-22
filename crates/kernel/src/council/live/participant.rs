@@ -462,6 +462,7 @@ impl Council {
             | Act::ResumeLoop(_)
             | Act::StopLoop(_)
             | Act::ReportStep(_)
+            | Act::AskLead(_)
             | Act::Track(_)
             | Act::Name(_)
             | Act::Title(_)

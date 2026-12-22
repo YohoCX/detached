@@ -8,7 +8,7 @@ use gpui::{App, Context, Entity};
 use serde_json::Value;
 
 use super::recovery::wake_target;
-use super::{Answer, Session, State, plan_loop};
+use super::{Answer, Session, State, plan, plan_loop};
 use crate::inbox::{self, Messages};
 
 /// How long the conductor has before the owner is asked.
@@ -36,7 +36,8 @@ impl Session {
             let sent = cx.update(|cx| {
                 let conductor = inbox::dispatch_info(cx, &me)
                     .map(|d| d.conductor)
-                    .or_else(|| plan_loop::conductor_of(cx, this.entity_id()))?;
+                    .or_else(|| plan_loop::conductor_of(cx, this.entity_id()))
+                    .or_else(|| plan::lead_of(cx, this.entity_id()))?;
                 answers(&conductor, cx)
                     .then(|| inbox::report_as(cx, &me, &conductor, key(&id), request(&id, &tool)))
             });

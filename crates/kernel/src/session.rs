@@ -46,7 +46,7 @@ use events::{record, wake};
 pub mod limits;
 mod mission;
 mod open;
-mod plan;
+pub(crate) mod plan;
 pub mod plan_loop;
 pub mod probe;
 mod prompt_rows;
@@ -259,6 +259,8 @@ struct Steering {
 
 struct PreparedTurn {
     trees: Vec<(Result<String>, String)>,
+    /// What the lead of a mission has not heard of its list.
+    news: String,
 }
 
 pub struct Session {
@@ -405,6 +407,7 @@ struct Sessions {
     all: Vec<WeakEntity<Session>>,
     loops: HashMap<String, plan_loop::Control>,
     recovering_plans: bool,
+    plans: plan::Plans,
 }
 
 impl Global for Sessions {}
@@ -421,6 +424,7 @@ pub(crate) fn init(cx: &mut App) {
         all: vec![],
         loops: HashMap::new(),
         recovering_plans: false,
+        plans: plan::Plans::default(),
     });
     crate::spawn(cx, async move |cx| {
         while let Some(first) = rx.next().await {

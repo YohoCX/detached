@@ -46,6 +46,7 @@ pub(super) fn act_text(act: &Act, cx: &App) -> String {
         Act::ReportStep(report) => {
             format!("Reported step at {}\n{}", report.sha, report.summary)
         }
+        Act::AskLead(ask) => format!("Asked the lead: {}", ask.question),
         Act::Send(m) => format!("To {}: {}", crate::chat::name_of(&m.to, cx), m.text),
         Act::Watch(w) => match &w.process {
             Some(p) => format!(

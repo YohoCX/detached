@@ -99,7 +99,9 @@ pub(super) fn refresh(cx: &App) {
     }
     let want = match KeepAwake::read(Settings::get(cx)) {
         KeepAwake::Auto => {
-            !state.active.is_empty() || crate::session::plan_loop::local_plans(cx).next().is_some()
+            !state.active.is_empty()
+                || crate::session::plan_loop::local_plans(cx).next().is_some()
+                || crate::session::plan::any(cx)
         }
         KeepAwake::On => true,
         KeepAwake::Off => false,

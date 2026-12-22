@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-pub use claim::{claim, idle_news};
+pub use claim::{claim, idle_news, short};
 pub use edit::{Edit, Item, edit, edit_as_lead, log};
 pub use goes::Goes;
 
@@ -179,6 +179,9 @@ pub struct List {
     /// What happened since the lead last ran.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub news: Vec<String>,
+    /// Runs of tasks that ended or went, until their worktrees are gone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub over: Vec<Run>,
     /// The lead was told that nothing is left in `Next`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     told_idle: bool,
@@ -217,8 +220,18 @@ impl List {
         }
         (self.lead, self.told_idle) = (None, false);
         self.news.clear();
+        self.over.clear();
         self.receipts.clear();
         self
+    }
+
+    /// Ends a task with `state`: what its worker made goes once it is in the mission's branch.
+    pub fn close(&mut self, id: u32, state: State) -> Result<()> {
+        let task = self.task_mut(id)?;
+        (task.state, task.why, task.at_once) = (state, None, false);
+        let run = task.run.take();
+        self.over.extend(run.filter(|r| !r.tree.is_empty()));
+        Ok(())
     }
 
     pub fn running(&self) -> impl Iterator<Item = &Task> {

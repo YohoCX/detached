@@ -92,7 +92,16 @@ pub(super) struct Room {
 #[derive(Clone)]
 pub(super) enum Worker {
     Brief,
-    Step(String),
+    Step(Step),
+}
+
+/// A worker whose turns Detached runs: a plan's step, or a task in a worktree of its own.
+#[derive(Clone)]
+pub(super) struct Step {
+    /// The trust key its checkout has to keep.
+    pub(super) trust: String,
+    /// The mission's checkout a task's worktree comes from.
+    pub(super) home: Option<String>,
 }
 
 #[derive(Default)]
@@ -277,7 +286,13 @@ pub(super) fn access(
         worker: Some(worker),
     }) = room
     {
-        sessions::worker_checkout(core, ws, id, &spec.repo)?;
+        let home = match worker {
+            Worker::Step(Step {
+                home: Some(home), ..
+            }) => home,
+            _ => &spec.repo,
+        };
+        sessions::worker_checkout(core, ws, id, home)?;
         if matches!(worker, Worker::Step(_)) {
             let project = trust::project(&env, Path::new(&spec.repo))?;
             if let Some(why) = project.refuses(spec.provider.trust) {
@@ -370,7 +385,7 @@ pub(super) fn start(
         worker: Some(Worker::Step(expected)),
         ..
     }) = &room
-        && access.trees[0].key != *expected
+        && access.trees[0].key != expected.trust
     {
         return Err(Error::Other(
             "The stage checkout's agent settings changed.".into(),

@@ -69,13 +69,17 @@ pub(crate) fn apply(
 ) -> Task<Result<List>> {
     let core = crate::core(cx).clone();
     let scope = ScopeId::local(ws.clone());
+    let owner = (ws.clone(), session.clone());
     let done = blocking::run(cx, move || f(&core, &ws, &session));
     crate::spawn_or(
         cx,
         || Err(crate::app_closed()),
         async move |cx| {
             let list = done.await?;
-            cx.update(|cx| invalidate::publish(cx, &scope, [On::Tasks].into()));
+            cx.update(|cx| {
+                invalidate::publish(cx, &scope, [On::Tasks].into());
+                crate::session::plan::look(cx, owner);
+            });
             Ok(list)
         },
     )

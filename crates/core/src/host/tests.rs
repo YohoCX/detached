@@ -263,7 +263,7 @@ fn only_the_step_worker_lists_the_typed_step_report() {
     assert_eq!(tools[0]["name"], ACT);
     assert_eq!(
         tools[0]["inputSchema"]["properties"]["action"]["enum"],
-        json!(["proc", "report_step"]),
+        json!(["proc", "report_step", "ask_lead"]),
     );
     let mission = server_as(Role::Mission, |_| Ok(Value::Null));
     let schema = mission(list);
@@ -898,7 +898,7 @@ fn step_role_exposes_scoped_plugin_tools_and_keeps_step_restrictions() {
         blocked_act["content"][0]["text"]
             .as_str()
             .unwrap()
-            .contains("proc or report_step")
+            .contains("proc, report_step or ask_lead")
     );
 
     let step_ok = call(

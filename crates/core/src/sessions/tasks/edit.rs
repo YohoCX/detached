@@ -231,6 +231,7 @@ fn apply(list: &mut List, edit: &Edit, fresh: State) -> Result<()> {
         let task = list.task_mut(id)?;
         define(task, item)?;
         match item.state().or(item.id.is_none().then_some(fresh)) {
+            Some(State::Done) => list.close(id, State::Done)?,
             Some(state) => enter(task, state),
             None if item.note.is_some() && matches!(task.state, State::Stuck | State::Waiting) => {
                 enter(task, State::Next)
@@ -238,7 +239,7 @@ fn apply(list: &mut List, edit: &Edit, fresh: State) -> Result<()> {
             None => {}
         }
         if let Some(why) = trimmed(&item.why) {
-            task.why = Some(why);
+            list.task_mut(id)?.why = Some(why);
         }
     }
     for (item, id) in edit.items.iter().zip(&ids) {
@@ -247,7 +248,7 @@ fn apply(list: &mut List, edit: &Edit, fresh: State) -> Result<()> {
         }
     }
     for id in &edit.remove {
-        list.task_mut(*id)?;
+        list.close(*id, State::Done)?;
         list.tasks.retain(|t| t.id != *id);
         for task in &mut list.tasks {
             task.after.retain(|a| a != id);
@@ -310,7 +311,12 @@ fn define(task: &mut Task, item: &Item) -> Result<()> {
     }
     if let Some(note) = trimmed(&item.note) {
         match &mut task.run {
-            Some(run) => run.notes.push(note),
+            Some(run) => {
+                run.notes.push(note);
+                if run.question.take().is_some() {
+                    task.why = None;
+                }
+            }
             None if task.brief.is_empty() => task.brief = note,
             None => task.brief = format!("{}\n\n{note}", task.brief),
         }
@@ -330,7 +336,7 @@ fn enter(task: &mut Task, state: State) {
     };
     task.why = None;
     if was == State::Done {
-        (task.run, task.report, task.by) = (None, None, None);
+        (task.report, task.by) = (None, None);
     }
     if let Some(run) = &mut task.run {
         (run.attempts, run.question) = (0, None);

@@ -38,6 +38,7 @@ pub enum Act {
     ResumeLoop(ResumeLoop),
     StopLoop(StopLoop),
     ReportStep(StepReport),
+    AskLead(AskLeadAct),
     Track(Edit),
     Name(NameAct),
     Title(TitleAct),
@@ -73,6 +74,7 @@ impl Act {
             Act::ResumeLoop(_) => "resume_loop",
             Act::StopLoop(_) => "stop_loop",
             Act::ReportStep(_) => "report_step",
+            Act::AskLead(_) => "ask_lead",
             Act::Track(_) => "track",
             Act::Name(_) => "name",
             Act::Title(_) => "title",
@@ -304,6 +306,12 @@ pub struct WorkAct {
 #[serde(deny_unknown_fields)]
 pub struct NameAct {
     pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskLeadAct {
+    pub question: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

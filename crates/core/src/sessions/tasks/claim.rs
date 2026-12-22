@@ -4,8 +4,27 @@ use std::path::Path;
 
 use super::{List, State, Task, change};
 use crate::error::Result;
+use crate::limits::{self, Snapshot};
+use crate::os::{self, Memory};
 use crate::sessions::{Member, Stage, get};
 use crate::state::AppState;
+
+/// Why no new work of `provider` starts on this machine now. Low memory still lets one task run.
+pub fn short(core: &AppState, provider: &str, running: bool, machine: bool) -> Option<String> {
+    match os::memory() {
+        _ if !machine => {}
+        Memory::Out => return Some("Waits for memory".into()),
+        Memory::Low if running => return Some("Waits for memory".into()),
+        _ => {}
+    }
+    let now = u64::try_from(crate::council::record::now()).ok()?;
+    let limits = Snapshot::load(core).ok()?;
+    let at = limits::reset(limits.current(provider), now)?;
+    Some(format!(
+        "Waits for the usage limit, until {}",
+        limits::reset_time(at)
+    ))
+}
 
 /// Moves every task that can start to `Now` and returns those; the rest of `Next` says what it
 /// waits for. `held` is why nothing new of a task's agent starts at the moment.

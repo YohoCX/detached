@@ -128,6 +128,7 @@ pub fn delete_preview(core: &AppState, ws: &str, ids: &[String]) -> Result<Vec<P
 /// Removes the clean worktrees, then the merged branches whose worktree is gone; returns what is left.
 pub fn delete_checkouts(core: &AppState, ws: &str, id: &str, cancel: &Cancel) -> Result<Plan> {
     worktree::cancelled(cancel)?;
+    super::tasks::tree::remove_all(core, ws, id)?;
     let plan = delete_preview(core, ws, &[id.into()])?.remove(0);
     for row in plan.rows.iter().filter(|r| r.tree == Tree::Clean) {
         worktree::cancelled(cancel)?;

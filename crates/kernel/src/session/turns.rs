@@ -17,7 +17,7 @@ use super::access::access;
 use super::events::name;
 use super::{
     ActiveTurn, End, Item, PreparedTurn, PromptState, SendMode, Session, Sessions, State, Steering,
-    Submission, prompt_rows,
+    Submission, plan, prompt_rows,
 };
 use crate::blocking;
 use crate::inbox::{self, Wake};
@@ -145,6 +145,12 @@ impl Session {
             let outcome = rx.await.unwrap_or(backend::SteerOutcome::Unknown);
             this.update(cx, |s, cx| s.steered(outcome, cx)).ok();
         });
+    }
+
+    /// Puts `text` into the running turn of a worker.
+    pub(super) fn steer(&mut self, text: String, cx: &mut Context<Self>) {
+        self.queue.push_back(Prompt::from(text).into());
+        self.steer_next(cx);
     }
 
     fn steered(&mut self, outcome: backend::SteerOutcome, cx: &mut Context<Self>) {
@@ -439,6 +445,7 @@ impl Session {
         };
         let (accept, room) = (self.accept(), self.room());
         let ws = self.workspace.workspace.clone();
+        let command = prompt.prompt.text.starts_with('/');
         let ready = blocking::run(cx, move || {
             let moved = match access(&core, &spec, accept.as_deref(), room.as_ref()) {
                 Ok(found) => found != was,
@@ -460,7 +467,8 @@ impl Session {
                     .filter(|r| !knowledge::is_read_only_in(&settings, &ws, Path::new(r), None))
                     .filter_map(snap)
                     .collect();
-                PreparedTurn { trees }
+                let news = plan::news(&core, room.filter(|_| !command));
+                PreparedTurn { trees, news }
             })
         });
         self.task(cx, async move |this, cx| {
@@ -575,7 +583,8 @@ impl Session {
         assembly: bool,
         cx: &mut Context<Self>,
     ) {
-        let prompt = &submission.prompt;
+        let mut prompt = submission.prompt.clone();
+        prompt.text.push_str(&ready.news);
         let Some(o) = self.open.as_ref().filter(|_| self.state == State::Running) else {
             if submission.receipt.is_some() {
                 self.retract(&submission);
@@ -586,9 +595,9 @@ impl Session {
         let began = cx.background_executor().now();
         let scope = self.worker_scope.take();
         let sent = if self.woken {
-            o.prompt_in_mode(prompt, self.wake_mode())
+            o.prompt_in_mode(&prompt, self.wake_mode())
         } else {
-            o.prompt(prompt)
+            o.prompt(&prompt)
         };
         if sent.is_ok() && self.cancelled {
             o.cancel();

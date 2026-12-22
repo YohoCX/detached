@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use detached_core::adapters::{self, CouncilStart};
+use detached_core::adapters::{self, CouncilStart, Provider};
 use detached_core::backend::{AgentChoice, Answer, Kind, Model, Reply, Spec, StopReason, Tool};
 use detached_core::error::Error;
 use detached_core::host::{Act, WorkAct};
@@ -33,20 +33,23 @@ pub(super) fn policy(cx: &App) -> Result<CouncilStart, String> {
     }
 }
 
+pub(super) fn provider(id: &str, cx: &App) -> Result<&'static Provider, String> {
+    let mut known = adapters::PROVIDERS.iter();
+    let provider = known
+        .find(|p| p.id == id)
+        .ok_or_else(|| format!("No provider {id}."))?;
+    let config: adapters::Config = Settings::get(cx).block(adapters::BLOCK).unwrap_or_default();
+    match config.shows(provider) {
+        true => Ok(provider),
+        false => Err(format!("{} is off in Settings › Agents.", provider.name)),
+    }
+}
+
 /// The worker's spec: `agent`'s choices, the rest from the conductor's chat. Another provider
 /// starts on its own default model and effort.
 pub(super) fn spec(s: &Session, repo: &str, agent: &AgentChoice, cx: &App) -> Result<Spec, String> {
-    let provider = match agent.provider.as_deref() {
-        None => s.spec.provider,
-        Some(id) => *adapters::PROVIDERS
-            .iter()
-            .find(|p| p.id == id)
-            .ok_or_else(|| format!("No provider {id}."))?,
-    };
-    let config: adapters::Config = Settings::get(cx).block(adapters::BLOCK).unwrap_or_default();
-    if !config.shows(provider) {
-        return Err(format!("{} is off in Settings › Agents.", provider.name));
-    }
+    let id = agent.provider.as_deref().unwrap_or(s.spec.provider.id);
+    let provider = provider(id, cx)?;
     let own = |id| (provider.id == s.spec.provider.id).then(|| s.option(id).map(String::from));
     let mut spec = Spec::new(provider, repo, Kind::Chat);
     spec.model = agent.model.clone().or_else(|| own("model").flatten());

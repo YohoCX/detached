@@ -1,12 +1,70 @@
-//! The list that runs itself.
+//! The list that runs itself: starts a worker for each task that is ready, and wakes the lead for
+//! what needs it.
 
-use detached_core::sessions::tasks::{self, Edit, Lead, List};
-use gpui::{App, Entity, Task};
+mod run;
+mod worker;
 
-use super::Session;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use detached_core::error::Result;
+use detached_core::host::{Act, AskLeadAct};
+use detached_core::sessions::tasks::{self, Edit, Lead, List, State as TaskState, Task as Entry};
+use detached_core::state::AppState;
+use futures::channel::{mpsc, oneshot};
+use futures::lock::Mutex;
+use gpui::{App, AsyncApp, Entity, EntityId, Task, WeakEntity};
+use serde_json::Value;
+
+use super::access::Room;
+use super::{SendMode, Session, Sessions, work};
+use crate::calls::ScopeId;
+use crate::inbox::{self, DETACHED};
+use crate::invalidate;
+use crate::resource::On;
 use crate::{blocking, workset};
 
+/// How soon a task that waits for memory, a limit or the owner's edits is looked at again.
+const LOOK: Duration = Duration::from_secs(20);
+
 type Owner = (String, String);
+type Key = (String, u32);
+
+#[derive(Default)]
+pub(super) struct Plans {
+    runs: HashMap<Key, Control>,
+    /// The missions whose list is being looked at, and whether to look once more.
+    passes: HashMap<Owner, bool>,
+    /// The missions looked at again after `LOOK`.
+    held: HashSet<Owner>,
+    /// A repository takes one finished task at a time.
+    lands: HashMap<String, Arc<Mutex<()>>>,
+}
+
+struct Control {
+    owner: Owner,
+    title: String,
+    home: String,
+    lead: Option<String>,
+    /// Its worktree, once made.
+    tree: Option<String>,
+    stop: Option<oneshot::Sender<()>>,
+    /// The owner stopped its worker or its lead.
+    halted: bool,
+    poke: mpsc::UnboundedSender<()>,
+    worker: Option<WeakEntity<Session>>,
+    op: Option<blocking::QueryId>,
+    _run: Task<()>,
+}
+
+fn plans(cx: &App) -> &Plans {
+    &cx.global::<Sessions>().plans
+}
+
+fn plans_mut(cx: &mut App) -> &mut Plans {
+    &mut cx.global_mut::<Sessions>().plans
+}
 
 /// The lead's `track`: changes the list, or only reads it.
 pub(super) fn track(
@@ -14,7 +72,7 @@ pub(super) fn track(
     me: Entity<Session>,
     (ws, id): Owner,
     edit: Edit,
-) -> Task<detached_core::error::Result<List>> {
+) -> Task<Result<List>> {
     if edit.is_read() {
         let core = crate::core(cx).clone();
         return blocking::run(cx, move || Ok(tasks::list(&core, &ws, &id)?.for_lead()));
@@ -37,3 +95,360 @@ fn lead(s: &Session) -> Option<Lead> {
         plugins: s.plugin_filter(),
     })
 }
+
+/// What to add to the lead's prompt.
+pub(super) fn news(core: &AppState, room: Option<Room>) -> String {
+    let Some(Room {
+        owner: (ws, id),
+        worker: None,
+    }) = room
+    else {
+        return String::new();
+    };
+    let news = tasks::take_news(core, &ws, &id).unwrap_or_default();
+    match news.is_empty() {
+        true => String::new(),
+        false => format!(
+            "\n\nIn the task list since your last turn:\n- {}",
+            news.join("\n- ")
+        ),
+    }
+}
+
+/// A task's worker has a question for the lead.
+pub(super) fn ask_lead(
+    s: &mut Session,
+    cx: &mut gpui::Context<Session>,
+    ask: AskLeadAct,
+) -> std::result::Result<Value, String> {
+    if ask.question.trim().is_empty() {
+        return Err("Ask one question.".into());
+    }
+    if !s.step_active() {
+        return Err("The task is no longer running.".into());
+    }
+    s.acted(Act::AskLead(ask), cx);
+    Ok("The lead was asked. End your turn; the answer comes as a message.".into())
+}
+
+/// Goes on with every list after a start of the app.
+pub(crate) fn recover(cx: &mut App) {
+    let core = crate::core(cx).clone();
+    let found = blocking::run(cx, move || {
+        let mut owners = vec![];
+        for ws in core.get_settings().workspaces {
+            for (id, list) in tasks::all(&core, &ws.id).unwrap_or_default() {
+                let open = |t: &Entry| matches!(t.state, TaskState::Now | TaskState::Next);
+                if !list.over.is_empty() || list.tasks.iter().any(open) {
+                    owners.push((ws.id.clone(), id));
+                }
+            }
+        }
+        owners
+    });
+    crate::spawn(cx, async move |cx| {
+        for owner in found.await {
+            cx.update(|cx| look(cx, owner));
+        }
+    })
+    .detach();
+}
+
+/// Starts what can start in the mission's list and stops what no longer should run.
+pub(crate) fn look(cx: &mut App, owner: Owner) {
+    if let Some(again) = plans_mut(cx).passes.get_mut(&owner) {
+        *again = true;
+        return;
+    }
+    plans_mut(cx).passes.insert(owner.clone(), false);
+    crate::spawn(cx, async move |cx| {
+        loop {
+            if let Err(e) = pass(cx, &owner).await {
+                cx.update(|cx| {
+                    crate::activity::say(format!("The task list stopped. {e}"), true, cx)
+                });
+            }
+            let again = cx.update(|cx| {
+                let passes = &mut plans_mut(cx).passes;
+                let again = passes.get_mut(&owner).is_some_and(std::mem::take);
+                if !again {
+                    passes.remove(&owner);
+                }
+                again
+            });
+            if !again {
+                return;
+            }
+        }
+    })
+    .detach();
+}
+
+struct Seen {
+    list: List,
+    changed: bool,
+    /// Something waits for memory, a limit or a setting.
+    held: bool,
+    idle: Option<String>,
+}
+
+async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
+    let seen = cx.update(|cx| {
+        let core = crate::core(cx).clone();
+        let policy = work::policy(cx).err();
+        // The machine a test runs on may be short of memory.
+        let machine = !cx.is_test();
+        let led = super::all(cx).find_map(|s| {
+            let s = s.read(cx);
+            let mine = s.spec.session_chat && s.who.workset.as_ref() == Some(owner);
+            mine.then(|| s.free())
+        });
+        let open: HashSet<String> = (plans(cx).runs.values())
+            .filter_map(|c| c.tree.clone())
+            .collect();
+        let (ws, id) = owner.clone();
+        blocking::run(cx, move || {
+            let before = tasks::list(&core, &ws, &id)?;
+            let held = std::cell::Cell::new(false);
+            let hold = |list: &List, task: &Entry| {
+                let why = policy
+                    .clone()
+                    .or_else(|| (!task.at_once).then(|| step_by_step(list, led)).flatten());
+                let why = why.or_else(|| {
+                    let provider = worker::provider_of(&core, list, task);
+                    let running = list.running().next().is_some();
+                    (!task.at_once).then(|| tasks::short(&core, &provider, running, machine))?
+                });
+                held.set(held.get() || why.is_some());
+                why
+            };
+            let (list, _) = tasks::claim(&core, &ws, &id, hold)?;
+            let idle = tasks::idle_news(&core, &ws, &id)?;
+            let gone: Vec<_> = (list.over.iter())
+                .filter(|run| !open.contains(&run.tree))
+                .filter(|run| tasks::tree::remove(&core, run).is_ok())
+                .cloned()
+                .collect();
+            if !gone.is_empty() {
+                tasks::change(&core, &ws, &id, |list| {
+                    list.over.retain(|run| !gone.contains(run));
+                    Ok(())
+                })?;
+            }
+            Ok(Seen {
+                changed: list != before,
+                list,
+                held: held.get(),
+                idle,
+            })
+        })
+    });
+    let seen: Seen = Result::from(seen.await)?;
+    cx.update(|cx| {
+        if seen.changed {
+            changed(cx, owner);
+        }
+        let now: HashMap<u32, &Entry> = seen.list.running().map(|t| (t.id, t)).collect();
+        let gone: Vec<Key> = (plans(cx).runs.iter())
+            .filter(|((_, id), c)| c.owner == *owner && !now.contains_key(id))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in gone {
+            stop(cx, &key);
+        }
+        for task in now.values() {
+            let key = (owner.1.clone(), task.id);
+            match plans(cx).runs.get(&key) {
+                Some(c) => _ = c.poke.unbounded_send(()),
+                None => run::start(cx, owner.clone(), task, seen.list.lead.as_ref()),
+            }
+        }
+        if let (Some(text), Some(lead)) = (seen.idle, &seen.list.lead) {
+            wake(cx, owner, &lead.id, text);
+        }
+        if seen.held {
+            look_later(cx, owner.clone());
+        }
+    });
+    for task in seen.list.running() {
+        tell(cx, owner, task).await?;
+    }
+    Ok(())
+}
+
+/// A mission that goes step by step starts nothing without the owner.
+fn step_by_step(list: &List, led: Option<bool>) -> Option<String> {
+    let lead = list.lead.as_ref()?;
+    let own = led.unwrap_or_else(|| {
+        let provider = detached_core::adapters::PROVIDERS
+            .iter()
+            .find(|p| p.id == lead.provider);
+        let mode = provider.and_then(|p| p.parse_mode(&lead.mode));
+        matches!(mode, Some(super::Mode::Auto | super::Mode::Full))
+    });
+    (!own).then(|| "The mission goes step by step: start it yourself".into())
+}
+
+fn look_later(cx: &mut App, owner: Owner) {
+    if !plans_mut(cx).held.insert(owner.clone()) {
+        return;
+    }
+    crate::spawn(cx, async move |cx| {
+        cx.background_executor().timer(LOOK).await;
+        cx.update(|cx| {
+            plans_mut(cx).held.remove(&owner);
+            look(cx, owner);
+        });
+    })
+    .detach();
+}
+
+/// Steers a task's new notes into its running worker; one between turns reads them itself.
+async fn tell(cx: &mut AsyncApp, owner: &Owner, task: &Entry) -> Result<()> {
+    let notes = task.run.as_ref().map_or(&[][..], |r| &r.notes);
+    if notes.is_empty() {
+        return Ok(());
+    }
+    let told = cx.update(|cx| {
+        let run = plans(cx).runs.get(&(owner.1.clone(), task.id));
+        let worker = run.and_then(|c| c.worker.as_ref()?.upgrade())?;
+        (worker.read(cx).send_mode() == SendMode::Steer).then(|| {
+            worker.update(cx, |s, cx| s.steer(notes.join("\n\n"), cx));
+        })
+    });
+    if told.is_none() {
+        return Ok(());
+    }
+    let (n, id) = (notes.len(), task.id);
+    let done = cx.update(|cx| {
+        change(cx, owner, move |list| {
+            let run = list.tasks.iter_mut().find(|t| t.id == id)?.run.as_mut()?;
+            run.notes.drain(..n.min(run.notes.len()));
+            Some(())
+        })
+    });
+    done.await.map(|_| ())
+}
+
+/// Changes the list in the runner's name and shows it.
+fn change<T: Send + 'static>(
+    cx: &mut App,
+    owner: &Owner,
+    f: impl FnOnce(&mut List) -> T + Send + 'static,
+) -> Task<Result<T>> {
+    let (core, (ws, id)) = (crate::core(cx).clone(), owner.clone());
+    let owner = owner.clone();
+    let done = blocking::run(cx, move || {
+        tasks::change(&core, &ws, &id, |list| Ok(f(list)))
+    });
+    crate::spawn_or(
+        cx,
+        || Err(crate::app_closed()),
+        async move |cx| {
+            let (_, out) = done.await?;
+            cx.update(|cx| changed(cx, &owner));
+            Ok(out)
+        },
+    )
+}
+
+fn changed(cx: &mut App, (ws, _): &Owner) {
+    invalidate::publish(cx, &ScopeId::local(ws.clone()), [On::Tasks].into());
+}
+
+fn wake(cx: &mut App, owner: &Owner, lead: &str, text: String) {
+    let id = format!("tasks:{}:{}", owner.1, detached_core::backend::random());
+    let sent = inbox::report_as(cx, DETACHED, lead, id, text);
+    crate::spawn(cx, async move |cx| {
+        if let Err(e) = sent.await {
+            let text = format!("The mission's chat was not told about its tasks. {e}");
+            cx.update(|cx| crate::activity::say(text, true, cx));
+        }
+    })
+    .detach();
+}
+
+fn stop(cx: &mut App, key: &Key) {
+    let Some(c) = plans_mut(cx).runs.get_mut(key) else {
+        return;
+    };
+    if let Some(stop) = c.stop.take() {
+        _ = stop.send(());
+    }
+    end(cx, key);
+}
+
+/// Ends what the task runs at the moment.
+fn end(cx: &mut App, key: &Key) {
+    let Some(c) = plans(cx).runs.get(key) else {
+        return;
+    };
+    if let Some(op) = &c.op {
+        op.cancel();
+    }
+    _ = c.poke.unbounded_send(());
+    if let Some(worker) = c.worker.as_ref().and_then(WeakEntity::upgrade) {
+        worker.update(cx, |s, cx| s.cancel_and_end(cx));
+    }
+}
+
+/// The owner stopped these conversations: the tasks they lead or do go back to `Next`, and the
+/// list pauses.
+pub(crate) fn halt(cx: &mut App, ids: &[String]) {
+    let named = |id: &Option<String>| id.as_ref().is_some_and(|id| ids.contains(id));
+    let hit: Vec<Key> = (plans(cx).runs.iter())
+        .filter(|(_, c)| {
+            let worker = c.worker.as_ref().and_then(WeakEntity::upgrade);
+            named(&c.lead) || worker.is_some_and(|w| named(&w.read(cx).id))
+        })
+        .map(|(key, _)| key.clone())
+        .collect();
+    for key in hit {
+        if let Some(c) = plans_mut(cx).runs.get_mut(&key) {
+            c.halted = true;
+        }
+        end(cx, &key);
+    }
+}
+
+/// Stops the tasks of a mission that goes.
+pub(crate) fn stop_mission(cx: &mut App, session: &str) {
+    let hit: Vec<Key> = (plans(cx).runs.keys())
+        .filter(|(id, _)| id == session)
+        .cloned()
+        .collect();
+    for key in hit {
+        stop(cx, &key);
+    }
+}
+
+/// The chat that leads the task `worker` does.
+pub(super) fn lead_of(cx: &App, worker: EntityId) -> Option<String> {
+    let mut runs = plans(cx).runs.values();
+    let does = |c: &&Control| c.worker.as_ref().is_some_and(|w| w.entity_id() == worker);
+    runs.find(does)?.lead.clone()
+}
+
+/// The title of a task at work in one of `homes`, or in any of the mission's.
+pub(crate) fn at_work(cx: &App, session: &str, homes: Option<&[&str]>) -> Option<String> {
+    let hit = |((id, _), c): &(&Key, &Control)| match homes {
+        Some(homes) => homes.contains(&c.home.as_str()),
+        None => id == session,
+    };
+    plans(cx)
+        .runs
+        .iter()
+        .find(hit)
+        .map(|(_, c)| c.title.clone())
+}
+
+pub(crate) fn any(cx: &App) -> bool {
+    !plans(cx).runs.is_empty()
+}
+
+pub(crate) fn titles(cx: &App) -> impl Iterator<Item = &str> {
+    plans(cx).runs.values().map(|c| c.title.as_str())
+}
+
+#[cfg(test)]
+mod tests;
