@@ -941,7 +941,7 @@ fn status_pill_clears_when_the_last_run_ends_between_ticks(cx: &mut TestAppConte
         cx.find("council.form.trust").is_some() && ready(cx, "council.form.start")
     });
     app.click("council.form.start");
-    open_tab(&mut app, "tab.repos");
+    open_tab(&mut app, "tab.docs");
     wait_until(&mut app, |cx| {
         cx.update(|_, cx| {
             let runs = live::all(cx);

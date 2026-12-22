@@ -1,5 +1,7 @@
 //! A row of a list: what it is, a short line under it, and what can be done with it.
 
+use std::rc::Rc;
+
 use gpui_kit::base::Button as Base;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement,
@@ -9,7 +11,7 @@ use gpui_kit::{
 
 use crate::Tone;
 use crate::basis::{Icon, On, column, fills, ring_inside, row, small, tiny, unfocused};
-use crate::controls::Button;
+use crate::controls::{Button, Menu, Shared, context_menu, icon_button, tip};
 use crate::theme::colors;
 use crate::tokens::{CHEVRON, height, radius, space};
 
@@ -35,9 +37,12 @@ struct Branch {
 pub struct ListRow {
     id: ElementId,
     title: SharedString,
+    tone: Tone,
     under: Option<SharedString>,
     folder: Option<SharedString>,
+    tip: Option<SharedString>,
     leading: Option<AnyElement>,
+    facts: Option<AnyElement>,
     aside: Option<SharedString>,
     trailing: Option<AnyElement>,
     actions: Vec<Button>,
@@ -46,6 +51,8 @@ pub struct ListRow {
     on: On,
     branch: Option<Branch>,
     hold: Hold,
+    menu: Option<Rc<dyn Fn(&mut App) -> Menu>>,
+    more: bool,
     on_click: Option<Click>,
     beside_text: bool,
 }
@@ -54,9 +61,12 @@ pub fn list_row(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Lis
     ListRow {
         id: id.into(),
         title: title.into(),
+        tone: Tone::Ink,
         under: None,
         folder: None,
+        tip: None,
         leading: None,
+        facts: None,
         aside: None,
         trailing: None,
         actions: Vec::new(),
@@ -65,12 +75,20 @@ pub fn list_row(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Lis
         on: On::Sheet,
         branch: None,
         hold: Hold::Own,
+        menu: None,
+        more: false,
         on_click: None,
         beside_text: false,
     }
 }
 
 impl ListRow {
+    /// What the title's color says, such as that a file is new.
+    pub fn tone(mut self, tone: Tone) -> Self {
+        self.tone = tone;
+        self
+    }
+
     /// A short line under the title.
     pub fn under(mut self, line: impl Into<SharedString>) -> Self {
         self.under = Some(line.into());
@@ -83,8 +101,20 @@ impl ListRow {
         self
     }
 
+    /// The whole of what the row has in short, such as a path.
+    pub fn tip(mut self, tip: impl Into<SharedString>) -> Self {
+        self.tip = Some(tip.into());
+        self
+    }
+
     pub fn leading(mut self, mark: impl IntoElement) -> Self {
         self.leading = Some(mark.into_any_element());
+        self
+    }
+
+    /// What stays in sight when the actions take the place of the row's end.
+    pub fn facts(mut self, facts: impl IntoElement) -> Self {
+        self.facts = Some(facts.into_any_element());
         self
     }
 
@@ -132,6 +162,20 @@ impl ListRow {
         self
     }
 
+    /// What can be done with it: on a right click, on Shift+F10 and behind the last action.
+    pub fn menu(self, make: impl Fn(&mut App) -> Menu + 'static) -> Self {
+        Self {
+            more: true,
+            ..self.right_click(make)
+        }
+    }
+
+    /// The menu without an action that opens it.
+    pub(super) fn right_click(mut self, make: impl Fn(&mut App) -> Menu + 'static) -> Self {
+        self.menu = Some(Rc::new(make));
+        self
+    }
+
     pub(super) fn is_picked(&self) -> bool {
         self.picked
     }
@@ -160,7 +204,28 @@ fn fold(branch: &Branch) -> impl IntoElement + use<> {
 }
 
 impl RenderOnce for ListRow {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Some(make) = self.menu.take() else {
+            return self.draw(window, cx).into_any_element();
+        };
+        let id = self.id.clone();
+        let shared = Shared::of(id.clone(), make.clone(), window, cx);
+        if self.more {
+            let show = shared.clone();
+            let more = icon_button("more", Icon::More, "More");
+            let more = more.on_click(move |e, window, cx| show.at(e.position(), window, cx));
+            self.actions.push(more);
+        }
+        let row = self.draw(window, cx);
+        context_menu(id, row, move |cx| make(cx))
+            .shared(&shared)
+            .w_full()
+            .into_any_element()
+    }
+}
+
+impl ListRow {
+    fn draw(self, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
         let c = colors(cx);
         let acts = self.on_click.is_some();
         let (focus, ringed) = match self.hold {
@@ -182,7 +247,10 @@ impl RenderOnce for ListRow {
         let unread = if self.unread { ", unread" } else { "" };
         let name = format!("{place}{}{unread}", self.title);
         let quiet = self.on == On::Ground && !self.picked && !self.unread;
-        let title = small(self.title).tone(if quiet { Tone::Dim } else { Tone::Ink });
+        let title = small(self.title).tone(match self.tone {
+            Tone::Ink if quiet => Tone::Dim,
+            tone => tone,
+        });
         let title = match self.unread && self.on != On::Ground {
             true => title.strong(),
             false => title,
@@ -241,7 +309,11 @@ impl RenderOnce for ListRow {
             })
             .accessibility_label(name)
             .aria_selected(self.picked)
-            .when_some(self.under, |b, u| b.py(space::XS).aria_description(u))
+            .when(self.under.is_some(), |b| b.py(space::XS))
+            .when_some(self.tip.clone().or(self.under), |b, d| {
+                b.aria_description(d)
+            })
+            .when_some(self.tip, |b, t| b.tooltip(tip(t)))
             .when_some(self.branch.as_ref(), |b, at| {
                 b.aria_level(at.depth + 1)
                     .when_some(at.open, |b, open| b.aria_expanded(open))
@@ -268,6 +340,7 @@ impl RenderOnce for ListRow {
                     .map(|l| div().flex_none().text_color(c.t3).child(l)),
             )
             .child(words)
+            .children(self.facts)
             .child(end)
             .when(self.beside_text, unfocused)
             .when_some(self.on_click, |b, f| b.on_click(f))

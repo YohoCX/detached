@@ -672,6 +672,41 @@ pub fn open_tab(cx: &mut VisualTestContext, id: &str) {
     settle(cx);
 }
 
+/// Opens the page of repositories.
+pub fn open_repositories(cx: &mut VisualTestContext) {
+    cx.update(|w, cx| detached_app::pages::open(detached_app::pages::REPOSITORIES, w, cx));
+    settle(cx);
+}
+
+/// The path, name and id of each repository on the page.
+pub fn listed_repos(cx: &mut VisualTestContext) -> Vec<(String, String, ElementId)> {
+    let row = |w: &mut gpui_kit::Window, i: usize| {
+        let id = ElementId::from(("repository", i));
+        let row = w.try_find(id.clone())?;
+        let path = row.description().unwrap_or_default().to_owned();
+        Some((path, row.label().unwrap_or_default().to_owned(), id))
+    };
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        // A folded section draws no rows and leaves a hole in the numbers.
+        (0..60).filter_map(|i| row(w, i)).collect()
+    })
+}
+
+/// Opens the menu of the repository at `path` on the page and picks `item`.
+pub fn pick_for_repo(cx: &mut VisualTestContext, path: &str, item: &'static str) {
+    repo_menu(cx, path);
+    cx.click(item);
+    settle(cx);
+}
+
+pub fn repo_menu(cx: &mut VisualTestContext, path: &str) {
+    let row = listed_repos(cx).into_iter().find(|r| r.0 == path);
+    let (_, _, id) = row.unwrap_or_else(|| panic!("no row for {path}"));
+    cx.update(|w, cx| w.right_click(id, cx));
+    settle(cx);
+}
+
 pub fn new_session_form(cx: &mut VisualTestContext) {
     cx.update(|w, cx| actions::dispatch(w, cx, "session.new"));
     settle(cx);

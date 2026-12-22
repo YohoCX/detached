@@ -1,0 +1,430 @@
+//! The window that adds repositories: those found in a folder, or one cloned from a link.
+
+use std::collections::BTreeSet;
+
+use detached_core::types::RepoInfo;
+use gpui_kit::{
+    AppContext, Context, Entity, Focusable, IntoElement, ParentElement, PathPromptOptions, Render,
+    Styled, Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder,
+};
+use kernel::activity::Activity;
+use kernel::calls::{CLONE, Scope, WorkspaceEdit, clone_path};
+use kernel::settings::Settings;
+use kernel::workspace::Workspace;
+use kit::Tone;
+use kit::basis::{Icon, column, row, small};
+use kit::controls::{
+    Button, FieldEvent, FieldState, button, checkbox, field, icon_button, segmented, toggle,
+};
+use kit::patterns::{list_row, sheet};
+use kit::tokens::space;
+
+use super::Repositories;
+use crate::repos::{repository, select_workspace};
+use crate::util::folder_name;
+
+/// The folders inside the one that is written, to walk through a host's disk.
+#[derive(Default)]
+struct Walk {
+    parent: Option<String>,
+    children: Vec<String>,
+}
+
+pub(super) struct Add {
+    page: WeakEntity<Repositories>,
+    scope: Scope,
+    by_link: bool,
+    folder: Entity<FieldState>,
+    link: Entity<FieldState>,
+    parent: Entity<FieldState>,
+    /// The folder `found` is about.
+    looked: String,
+    found: Vec<RepoInfo>,
+    /// The paths not to add.
+    left: BTreeSet<String>,
+    walk: Walk,
+    read_only: bool,
+    fault: Option<String>,
+    looking: Option<Task<()>>,
+    work: Option<Task<()>>,
+    _subs: Vec<Subscription>,
+}
+
+impl Add {
+    pub fn new(
+        page: WeakEntity<Repositories>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut input = |hint: &'static str, text: String, cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                let mut state = FieldState::new(window, cx).placeholder(hint);
+                state.set_value(text, window, cx);
+                state
+            })
+        };
+        let scope = Workspace::get(cx).scope().clone();
+        let folder = input("/path/to/folder", String::new(), cx);
+        let link = input("https://… or git@…", String::new(), cx);
+        let parent = input("/path/to/folder", beside_the_others(&scope, cx), cx);
+        folder.read(cx).focus_handle(cx).focus(window, cx);
+        let on_folder = |this: &mut Self, _, e: &FieldEvent, cx: &mut Context<Self>| match e {
+            FieldEvent::PressEnter { .. } => this.look(cx),
+            _ => cx.notify(),
+        };
+        let mut this = Self {
+            page,
+            by_link: false,
+            looked: String::new(),
+            found: vec![],
+            left: BTreeSet::new(),
+            walk: Walk::default(),
+            read_only: false,
+            fault: None,
+            looking: None,
+            work: None,
+            _subs: vec![
+                cx.subscribe(&folder, on_folder),
+                cx.subscribe(&link, |_, _, _: &FieldEvent, cx| cx.notify()),
+                cx.subscribe(&parent, |_, _, _: &FieldEvent, cx| cx.notify()),
+                cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
+            ],
+            scope,
+            folder,
+            link,
+            parent,
+        };
+        if !this.scope.id().is_local() {
+            this.walk_to(None, cx);
+        }
+        this
+    }
+
+    fn written(state: &Entity<FieldState>, cx: &Context<Self>) -> String {
+        state.read(cx).value().trim().to_owned()
+    }
+
+    fn choose(&mut self, to: Entity<FieldState>, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
+            let path = match picked.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                _ => None,
+            };
+            let Some(path) = path else { return };
+            _ = this.update_in(cx, |this, window, cx| {
+                let path = path.to_string_lossy().into_owned();
+                to.update(cx, |s, cx| s.set_value(path, window, cx));
+                if to == this.folder {
+                    this.look(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Finds the repositories in the written folder.
+    fn look(&mut self, cx: &mut Context<Self>) {
+        let folder = Self::written(&self.folder, cx);
+        let folder = folder.trim_end_matches(['/', '\\']).to_owned();
+        if folder.is_empty() {
+            return;
+        }
+        self.fault = None;
+        let done = self.scope.find_repos(cx, folder.clone());
+        self.looking = Some(cx.spawn(async move |this, cx| {
+            let found = done.await;
+            _ = this.update(cx, |this, cx| {
+                this.looking = None;
+                this.left.clear();
+                match found {
+                    Ok(found) => (this.looked, this.found) = (folder, found),
+                    Err(e) => {
+                        (this.looked, this.found) = (String::new(), vec![]);
+                        this.fault = Some(e.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn walk_to(&mut self, folder: Option<String>, cx: &mut Context<Self>) {
+        let done = self.scope.folders(cx, folder);
+        cx.spawn(async move |this, cx| {
+            let folders = done.await;
+            _ = this.update(cx, |this, cx| {
+                match folders {
+                    Ok(f) => {
+                        this.walk = Walk {
+                            parent: f.parent,
+                            children: f.children,
+                        }
+                    }
+                    Err(e) => this.fault = Some(e.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn go(&mut self, folder: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.folder
+            .update(cx, |s, cx| s.set_value(folder.clone(), window, cx));
+        self.walk_to(Some(folder), cx);
+        self.look(cx);
+    }
+
+    fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = self.looked.clone();
+        let edit = match self.read_only {
+            true => WorkspaceEdit::AddKnowledgeFolder(folder),
+            false => WorkspaceEdit::AddFolder(folder),
+        };
+        let mut scope = self.scope.clone();
+        let left = std::mem::take(&mut self.left);
+        let added = scope.edit_workspace(cx, edit);
+        self.work = Some(crate::spawn_entity_in(window, cx, async move |this, cx| {
+            let done = async {
+                if let Some(id) = added.await? {
+                    if scope.id().is_local() {
+                        scope = Scope::local(id);
+                    } else {
+                        _ = this.update(cx, |_, cx| select_workspace(&scope, id, cx));
+                    }
+                }
+                for path in left {
+                    let left = WorkspaceEdit::ExcludeRepo(path);
+                    let left = this.update(cx, |_, cx| scope.edit_workspace(cx, left));
+                    if let Ok(left) = left {
+                        left.await?;
+                    }
+                }
+                detached_core::error::Result::Ok(())
+            };
+            let done = done.await;
+            _ = this.update(cx, |this, cx| this.finish(done, cx));
+        }));
+        cx.notify();
+    }
+
+    fn clone_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let url = Self::written(&self.link, cx);
+        let parent = Self::written(&self.parent, cx);
+        let path = clone_path(&url, &parent);
+        let done = (self.scope).edit_workspace(cx, WorkspaceEdit::Clone { url, parent });
+        self.fault = None;
+        self.work = Some(crate::spawn_entity_in(window, cx, async move |this, cx| {
+            let done = done.await.map(|_| ());
+            let cloned = done.is_ok();
+            _ = this.update_in(cx, |this, window, cx| {
+                this.finish(done, cx);
+                if cloned {
+                    window.defer(cx, move |w, cx| repository::open(&path, w, cx));
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    fn finish(&mut self, done: detached_core::error::Result<()>, cx: &mut Context<Self>) {
+        self.work = None;
+        match done {
+            Ok(()) => _ = self.page.update(cx, |page, cx| page.close_add(cx)),
+            Err(e) => self.fault = Some(e.to_string()),
+        }
+        cx.notify();
+    }
+
+    fn places(&self, cx: &mut Context<Self>) -> Vec<kit::patterns::ListRow> {
+        let up = self.walk.parent.iter().map(|p| (p, "Up one folder"));
+        let inside = self.walk.children.iter().map(|p| (p, folder_name(p)));
+        up.chain(inside)
+            .enumerate()
+            .map(|(n, (path, name))| {
+                let path = path.clone();
+                list_row(("place", n), name.to_owned())
+                    .leading(Icon::Folder)
+                    .on_click(cx.listener(move |this, _, w, cx| this.go(path.clone(), w, cx)))
+            })
+            .collect()
+    }
+
+    fn folder_part(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let local = self.scope.id().is_local();
+        let choose = cx.listener(|this, _, w, cx| this.choose(this.folder.clone(), w, cx));
+        let fault = self.fault.clone();
+        let written = row()
+            .items_start()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(field("add.folder", &self.folder, "Folder").fault(fault)),
+            )
+            .child(match local {
+                true => button("add.choose", "Choose…").on_click(choose),
+                false => button("add.look", "Look here")
+                    .on_click(cx.listener(|this, _, _, cx| this.look(cx))),
+            });
+        let folder = format!("{}/", self.looked);
+        let found = self.found.iter().enumerate().map(|(n, repo)| {
+            let path = repo.path.clone();
+            let name = match repo.path.strip_prefix(&folder) {
+                Some(inside) => inside.to_owned(),
+                None => repo.name.clone(),
+            };
+            checkbox(("found", n), name)
+                .checked(!self.left.contains(&repo.path))
+                .on_change(cx.processor(move |this, on, _, cx| {
+                    match on {
+                        true => this.left.remove(&path),
+                        false => this.left.insert(path.clone()),
+                    };
+                    cx.notify();
+                }))
+        });
+        let found = column().gap(space::SM).children(found);
+        let said = match (self.looking.is_some(), self.looked.is_empty()) {
+            (true, _) => Some("Looking for repositories…"),
+            (_, true) => None,
+            _ if self.found.is_empty() => Some("No repositories in this folder yet."),
+            _ => None,
+        };
+        column()
+            .gap(space::MD)
+            .child(written)
+            .when(!local, |d| d.children(self.places(cx)))
+            .children(said.map(|s| small(s).dim()))
+            .child(found)
+            .child(
+                toggle("add.read-only", "Agents read them and never write there")
+                    .on(self.read_only)
+                    .on_change(cx.processor(|this, on, _, cx| {
+                        this.read_only = on;
+                        cx.notify();
+                    })),
+            )
+    }
+
+    fn link_part(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let to = clone_path(
+            &Self::written(&self.link, cx),
+            &Self::written(&self.parent, cx),
+        );
+        let ops = Activity::global(cx);
+        let ops = ops.read(cx);
+        let mut ops = ops.ops_in(self.scope.id());
+        let op = ops.find(|op| op.label == CLONE && op.repo == to);
+        let line = op.map(|op| match op.line.is_empty() {
+            true => "Cloning…".to_owned(),
+            false => op.line.clone(),
+        });
+        let choose = icon_button("add.choose-parent", Icon::Folder, "Choose a folder")
+            .on_click(cx.listener(|this, _, w, cx| this.choose(this.parent.clone(), w, cx)));
+        let parent = field("add.parent", &self.parent, "Where to clone").disabled(line.is_some());
+        let part = |name: &'static str, field| {
+            let name = small(name).dim();
+            column().gap(space::XS).child(name).child(field)
+        };
+        column()
+            .gap(space::MD)
+            .child(part(
+                "Link",
+                field("add.link", &self.link, "Link")
+                    .fault(self.fault.clone())
+                    .disabled(line.is_some())
+                    .into_any_element(),
+            ))
+            .child(part(
+                "Where to clone",
+                match self.scope.id().is_local() {
+                    true => parent.trail(choose).into_any_element(),
+                    false => parent.into_any_element(),
+                },
+            ))
+            .children(line.map(|line| small(line).dim()))
+    }
+
+    fn main_act(&self, cx: &mut Context<Self>) -> Button {
+        let busy = self.work.is_some();
+        let ready = match self.by_link {
+            true => [&self.link, &self.parent]
+                .into_iter()
+                .all(|s| !Self::written(s, cx).is_empty()),
+            false => {
+                let all_left = !self.found.is_empty() && self.left.len() == self.found.len();
+                let written = Self::written(&self.folder, cx);
+                let same = written.trim_end_matches(['/', '\\']) == self.looked;
+                same && !self.looked.is_empty() && !all_left
+            }
+        };
+        let label = match (self.by_link, self.found.len() - self.left.len()) {
+            (true, _) => "Clone".into(),
+            (_, 0) => "Add".into(),
+            (_, n) => format!("Add {n}"),
+        };
+        button("add.go", label)
+            .main()
+            .busy(busy)
+            .disabled(!ready || busy)
+            .on_click(cx.listener(|this, _, w, cx| match this.by_link {
+                true => this.clone_link(w, cx),
+                false => this.add(w, cx),
+            }))
+    }
+}
+
+/// The folder new clones go to: an added one, or the one the first repository is in.
+fn beside_the_others(scope: &Scope, cx: &Context<Add>) -> String {
+    let w = Workspace::get(cx);
+    let settings = Settings::in_scope(cx, scope.id());
+    let folders = settings
+        .and_then(|s| s.workspaces.iter().find(|x| Some(x.id.as_str()) == w.id()))
+        .map_or(&[][..], |x| &x.folders);
+    let is_repo = |f: &&String| w.repos().iter().any(|r| r.path == **f);
+    if let Some(folder) = folders.iter().find(|f| !is_repo(f)) {
+        return folder.clone();
+    }
+    if let Some(repo) = folders.first() {
+        let up = std::path::Path::new(repo).parent();
+        return up.unwrap_or(repo.as_ref()).to_string_lossy().into_owned();
+    }
+    let home = scope.id().is_local().then(std::env::home_dir).flatten();
+    home.map_or_else(String::new, |h| h.to_string_lossy().into_owned())
+}
+
+impl Render for Add {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = self.page.clone();
+        let body = match self.by_link {
+            true => self.link_part(cx),
+            false => self.folder_part(cx),
+        };
+        sheet("add.sheet", "Add repositories", move |_, cx| {
+            _ = page.update(cx, |page, cx| page.close_add(cx));
+        })
+        .first(&self.folder.focus_handle(cx))
+        .child(
+            segmented("add.from", "From", ["A folder", "A link"])
+                .picked(self.by_link as usize)
+                .disabled(self.work.is_some())
+                .on_pick(cx.processor(|this, n, _, cx| {
+                    (this.by_link, this.fault) = (n == 1, None);
+                    cx.notify();
+                })),
+        )
+        .child(body)
+        .when(self.work.is_some() && self.by_link, |s| {
+            s.child(small("It goes on when this window is closed.").tone(Tone::Faint))
+        })
+        .act(self.main_act(cx))
+    }
+}

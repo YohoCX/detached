@@ -7,16 +7,35 @@ use gpui_kit::{App, Task, Window};
 
 pub use detached_core::types::CheckoutTarget;
 
+pub(crate) use super::list::open_add;
 pub use super::picker::{RepoScope, apply_repo_scope, repo_picker};
 pub(crate) use super::places::LOCAL_NAME;
+pub use super::repository::{RepoTab, open, open_tab, register_tab, shown};
 pub(crate) use super::sync::pull as pull_repo;
 
-use super::{GlobalState, State, add_folders, places};
+use super::{GlobalState, State, places};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::calls::{BranchEdit, BranchResult, Scope, ScopeId, WorkspaceEdit};
 use kernel::invalidate;
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
+
+type StartMission = fn(String, &mut Window, &mut App);
+
+struct Starter(StartMission);
+
+impl gpui_kit::Global for Starter {}
+
+/// Says how a mission in one repository is started.
+pub(crate) fn register_start_mission(cx: &mut App, start: StartMission) {
+    cx.set_global(Starter(start));
+}
+
+pub(super) fn start_mission(repo: String, window: &mut Window, cx: &mut App) {
+    if let Some(start) = cx.try_global::<Starter>().map(|s| s.0) {
+        start(repo, window, cx);
+    }
+}
 
 /// Smart checkout with its dialogs and notices; the task ends after the repo's status refresh.
 pub fn checkout(cx: &mut App, repo: &str, target: CheckoutTarget) -> Task<()> {
@@ -163,17 +182,6 @@ fn checkout_notice(repo: &str, name: &str, r: CheckoutResult) -> (Notice, Option
             Some(error),
         ),
     }
-}
-
-pub(crate) fn add_folder_items(menu: ui::DrawnMenu) -> ui::DrawnMenu {
-    menu.item("Add folder…", |w, cx| add_folders(false, w, cx))
-        .item("Add knowledge base folder…", |w, cx| {
-            add_folders(true, w, cx)
-        })
-}
-
-pub(crate) fn add_folder_menu() -> ui::DrawnMenu {
-    add_folder_items(ui::DrawnMenu::default())
 }
 
 pub(crate) fn workspace_then(

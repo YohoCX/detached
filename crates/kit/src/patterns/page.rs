@@ -7,14 +7,13 @@ use gpui_kit::{
 };
 
 use crate::basis::{column, row, scroll, title};
-use crate::controls::Button;
 use crate::tokens::{space, width};
 
 #[derive(IntoElement)]
 pub struct Page {
     id: ElementId,
     title: SharedString,
-    actions: Vec<Button>,
+    actions: Vec<AnyElement>,
     body: Vec<AnyElement>,
 }
 
@@ -29,8 +28,9 @@ pub fn page(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Page {
 }
 
 impl Page {
-    pub fn action(mut self, action: Button) -> Self {
-        self.actions.push(action);
+    /// A button, or one with a menu. The main one comes last.
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.actions.push(action.into_any_element());
         self
     }
 }

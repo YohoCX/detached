@@ -207,7 +207,7 @@ fn new_terminal_opened_from_a_focused_terminal_starts_in_its_live_cwd(cx: &mut T
     fs::create_dir_all(&sub).unwrap();
     let sub = sub.canonicalize().unwrap();
     app.workspace(|w, cx| w.set_current(Some(solo.display().to_string()), cx));
-    open_tab(&mut app, "tab.repos");
+    open_tab(&mut app, "tab.docs");
     app.press("secondary-t");
     wait_until(&mut app, |cx| {
         cx.update(|_, cx| Terminals::global(cx).read(cx).docked.len() == 1)

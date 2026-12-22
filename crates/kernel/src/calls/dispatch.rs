@@ -389,6 +389,7 @@ fn dispatch_repo_read(
             Ok(Reply::AvailableFiles(files))
         }
         Call::Folders { path } => api::browse_folders(core, path).map(Reply::Folders),
+        Call::FindRepos { folder } => api::find_repos(&folder).map(Reply::FoundRepos),
         Call::Branches { repo } => {
             detached_core::git::if_present(Path::new(&repo), || api::list_branches(core, &repo))?
                 .map(Reply::Branches)
@@ -546,6 +547,7 @@ fn run_read(
         | Call::ResolveFiles { .. }
         | Call::AvailableFiles(_)
         | Call::Folders { .. }
+        | Call::FindRepos { .. }
         | Call::Branches { .. }
         | Call::WorktreeRecipe { .. }) => dispatch_repo_read(&ctx.core, ctx.id, call, tx, stop),
         call @ (Call::Plugins

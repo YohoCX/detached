@@ -12,9 +12,7 @@ use detached_core::types::{AccountInput, Provider};
 use detached_forge_fake::{Forge, Seed};
 use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{
-    ElementId, Pixels, Role, ScrollDelta, TestAppContext, VisualTestContext, point, px, size,
-};
+use gpui_kit::{ElementId, ScrollDelta, TestAppContext, VisualTestContext, point, px, size};
 use kernel::activity::{Activity, Level, Message, Notice};
 use kernel::doc::Doc;
 use kernel::remote::{LinkState, Remote};
@@ -23,66 +21,17 @@ use kernel::ui_state;
 use kernel::workspace::Workspace;
 use ui::menu;
 
-/// A sidebar row as drawn: a repo's path (None for a header or folder), its label, its branch and
-/// where its name starts.
-#[derive(Debug)]
-struct Row {
-    id: ElementId,
-    path: Option<String>,
-    label: String,
-    status: String,
-    x: Pixels,
-}
-
-fn rows(cx: &mut VisualTestContext) -> Vec<Row> {
-    cx.update(|w, cx| {
-        w.render_frame(cx);
-        (0usize..)
-            .map_while(|i| {
-                let id = ElementId::from(("sidebar.row", i));
-                let row = w.try_find(id.clone())?;
-                let repo = row.role() == Some(Role::ListItem);
-                let path = repo.then(|| {
-                    row.description()
-                        .and_then(|d| d.lines().next())
-                        .unwrap_or_default()
-                        .into()
-                });
-                let status = repo
-                    .then(|| w.within(id.clone()).try_find("status"))
-                    .flatten();
-                let name = w.within(id.clone()).try_find("name");
-                Some(Row {
-                    id,
-                    path,
-                    label: row.label().unwrap_or_default().into(),
-                    status: status
-                        .and_then(|s| s.label().map(String::from))
-                        .unwrap_or_default(),
-                    x: name.map_or(row.bounds().origin.x, |n| n.bounds().origin.x),
-                })
-            })
-            .collect()
-    })
-}
-
-fn open_repositories(cx: &mut VisualTestContext) {
-    open_tab(cx, "tab.repos");
-}
-
 fn path(p: impl AsRef<Path>) -> String {
     p.as_ref().display().to_string()
 }
 
 fn paths(cx: &mut VisualTestContext) -> Vec<String> {
-    rows(cx).into_iter().filter_map(|r| r.path).collect()
+    listed_repos(cx).into_iter().map(|r| r.0).collect()
 }
 
-fn row(cx: &mut VisualTestContext, repo: &str) -> Row {
-    rows(cx)
-        .into_iter()
-        .find(|r| r.path.as_deref() == Some(repo))
-        .unwrap_or_else(|| panic!("no row for {repo}"))
+fn row(cx: &mut VisualTestContext, repo: &str) -> ElementId {
+    let row = listed_repos(cx).into_iter().find(|r| r.0 == repo);
+    row.unwrap_or_else(|| panic!("no row for {repo}")).2
 }
 
 fn click_in(cx: &mut VisualTestContext, row: &ElementId, id: &'static str) {
@@ -91,6 +40,35 @@ fn click_in(cx: &mut VisualTestContext, row: &ElementId, id: &'static str) {
         w.within(row.clone()).click(id, cx)
     });
     settle(cx);
+}
+
+/// What a row says at its end: the branch, commits to push and pull, changes.
+fn facts(cx: &mut VisualTestContext, repo: &str) -> Vec<String> {
+    let row = row(cx, repo);
+    let ElementId::NamedInteger(_, n) = row.clone() else {
+        panic!("{row:?}")
+    };
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        let row = w.within(row);
+        let said = |id: &'static str| row.try_find((id, n as usize))?.label().map(String::from);
+        let facts = ["branch", "commits", "changes"]
+            .into_iter()
+            .filter_map(said);
+        facts.filter(|f| !f.is_empty()).collect()
+    })
+}
+
+/// Types a folder in the window that adds repositories and looks in it.
+fn look_in(cx: &mut VisualTestContext, folder: &str) {
+    cx.click("add.folder");
+    cx.press("secondary-a");
+    cx.input(folder);
+    cx.press("enter");
+    wait_until(cx, |cx| {
+        cx.find("add.go")
+            .is_some_and(|b| b.disabled() != Some(true))
+    });
 }
 
 fn menu_items(cx: &mut VisualTestContext) -> Vec<String> {
@@ -109,45 +87,46 @@ fn pick_menu_item(cx: &mut VisualTestContext, label: &str) {
 }
 
 #[gpui_kit::test]
-fn adding_a_folder_lists_nested_repos_worktrees_under_their_repo_and_branch_state(
-    cx: &mut TestAppContext,
-) {
-    let cx = &mut open_app_with(cx, layout);
+fn the_page_lists_repositories_by_folder_with_their_state(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        layout(sb);
+        write(&sb.repo("lib"), [("new.txt", "a"), ("b.txt", "b")]);
+    });
     open_repositories(cx);
     let [app, wt, api, web, lib] =
         ["app", "app-wt", "group/api", "group/web", "lib"].map(|n| path(cx.sb.repo(n)));
     let solo = path(cx.sb.solo());
-    assert_eq!(paths(cx), [api.as_str(), &web, &app, &wt, &lib, &solo]);
-    let rows_now = rows(cx);
-    let headers: Vec<_> = rows_now.iter().filter(|r| r.path.is_none()).collect();
-    let headers: Vec<_> = headers.iter().map(|r| &r.label).collect();
-    assert_eq!(headers, ["ws", "group"]);
-    assert_eq!(row(cx, &api).label, "api");
-    assert_eq!(row(cx, &web).label, "web");
     // Git for Windows may spell the worktree's linked path differently.
     if cfg!(unix) {
-        let names: Vec<_> = rows_now
-            .iter()
-            .filter(|r| r.path.is_some())
-            .map(|r| &r.label)
-            .collect();
-        assert_eq!(names, ["api", "web", "app", "app-wt", "lib", "solo"]);
-        assert!(row(cx, &wt).x > row(cx, &app).x, "the worktree is indented");
+        assert_eq!(paths(cx), [api.as_str(), &web, &app, &wt, &lib, &solo]);
     }
-    assert_eq!(row(cx, &api).status, "main ↓1");
-    assert_eq!(row(cx, &web).status, "main ↑1 ↓1");
-    assert_eq!(row(cx, &lib).status, "feature");
+    assert_eq!(facts(cx, &api), ["main", "1 commit to pull"]);
+    assert_eq!(
+        facts(cx, &web),
+        ["main", "1 commit to push, 1 commit to pull"]
+    );
+    assert_eq!(facts(cx, &lib), ["feature", "2 changes"]);
+    let said = cx.update(|w, _| {
+        let texts = texts(w);
+        let mut texts = texts.iter().map(|t| t.text());
+        texts.any(|t| t.starts_with("This branch and the server"))
+    });
+    assert!(said, "trouble is said in words");
+}
 
-    if cfg!(unix) {
-        let app_row = row(cx, &app).id;
-        let toggle = cx.update(|w, _| w.within(app_row.clone()).find("worktrees"));
-        assert_eq!(toggle.label(), Some("Hide 1 worktree"));
-        cx.update(|w, cx| w.within(app_row.clone()).click("worktrees", cx));
-        assert_eq!(paths(cx), [api.as_str(), &web, &app, &lib, &solo]);
-    }
-    let ws = rows(cx).into_iter().find(|r| r.path.is_none()).unwrap();
-    cx.click(ws.id);
-    assert_eq!(paths(cx), [solo]);
+#[gpui_kit::test]
+fn a_click_opens_the_page_of_that_repository(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, layout);
+    open_repositories(cx);
+    let lib = path(cx.sb.repo("lib"));
+    let id = row(cx, &lib);
+    cx.click(id);
+    assert!(cx.find("repository.page").is_some());
+    assert_eq!(label(cx, "repository.branch"), "feature");
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(lib)
+    );
 }
 
 #[gpui_kit::test]
@@ -196,49 +175,89 @@ fn a_worktree_deleted_on_disk_drops_out_when_the_window_gets_focus(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn the_empty_state_adds_folders_and_creates_default(cx: &mut TestAppContext) {
+fn the_first_folder_makes_a_workspace_and_unticked_repositories_stay_out(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         layout(sb);
         let id = api::get_settings(&sb.state).workspaces[0].id.clone();
         api::remove_workspace(&sb.state, id).unwrap();
     });
     assert!(cx.settings(|s| s.workspaces.is_empty()));
-    assert!(cx.workspace(|w, _| w.session_repos().is_empty()));
-    cx.click("overview.main");
-    cx.click("overview.addFolder");
-    pick_menu_item(cx, "Add folder…");
-    let picked = vec![cx.sb.ws(), cx.sb.solo()];
+    open_repositories(cx);
+    assert!(paths(cx).is_empty());
+    cx.click("add");
+    cx.click("add.choose");
+    let picked = vec![cx.sb.ws()];
     cx.simulate_path_prompt_response(|o| {
-        assert!(o.directories && o.multiple && !o.files);
+        assert!(o.directories && !o.multiple && !o.files);
         Some(picked)
     });
-    wait_until(cx, |cx| cx.workspace(|w, _| w.session_repos().len() == 5));
-    let (ws, solo) = (path(cx.sb.ws()), path(cx.sb.solo()));
-    // The settings snapshot reloads after the workspace takes the folders.
+    wait_until(cx, |cx| cx.find(("found", 3usize)).is_some());
+    let lib = path(cx.sb.repo("lib"));
+    let found = (0usize..9).filter_map(|n| Some((n, cx.find(("found", n))?.label()?.to_owned())));
+    let (n, _) = found
+        .collect::<Vec<_>>()
+        .into_iter()
+        .find(|(_, l)| l == "lib")
+        .unwrap();
+    cx.click(("found", n));
+    cx.click("add.go");
     wait_until(cx, |cx| {
-        cx.settings(|s| s.workspaces.first().is_some_and(|w| w.folders.len() == 2))
+        cx.settings(|s| {
+            let w = s.workspaces.first();
+            w.is_some_and(|w| w.name == "Default" && w.excluded_repos == [lib.as_str()])
+        })
     });
-    let w = cx.settings(|s| s.workspaces.clone());
-    assert_eq!(w.len(), 1);
-    assert_eq!((w[0].name.as_str(), w[0].active), ("Default", true));
-    assert_eq!(w[0].folders, [ws, solo]);
+    let ws = path(cx.sb.ws());
+    assert_eq!(cx.settings(|s| s.workspaces[0].folders.clone()), [ws]);
 }
 
 #[gpui_kit::test]
-fn the_main_checkouts_menu_adds_a_folder(cx: &mut TestAppContext) {
+fn a_link_is_cloned_into_the_chosen_folder_and_its_page_opens(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         repo(sb, "app");
         sb.clone_pair("extra");
     });
+    open_repositories(cx);
+    cx.click("add");
+    cx.click(("option", 1usize));
+    assert_eq!(cx.find("add.go").unwrap().disabled(), Some(true));
+    cx.click("add.link");
+    let link = format!("file://{}", path(cx.sb.path("extra")));
+    cx.input(&link);
+    cx.click("add.go");
+    let cloned = path(cx.sb.path("repos").join("extra"));
+    wait_until(cx, |cx| cx.find("repository.page").is_some());
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(cloned)
+    );
+    assert!(cx.find("add.sheet").is_none());
+
+    open_repositories(cx);
+    cx.click("add");
+    cx.click(("option", 1usize));
+    cx.click("add.link");
+    cx.input(&link);
+    cx.click("add.go");
+    wait_until(cx, |cx| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            texts(w)
+                .iter()
+                .any(|t| t.text().contains("is there already"))
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn the_main_checkouts_menu_opens_the_window_that_adds(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        repo(sb, "app");
+    });
     cx.click("sessions.row.main");
     cx.click("session.more");
-    pick_menu_item(cx, "Add folder…");
-    let extra = cx.sb.path("extra");
-    cx.simulate_path_prompt_response(|o| {
-        assert!(o.directories && o.multiple && !o.files);
-        Some(vec![extra])
-    });
-    wait_until(cx, |cx| cx.workspace(|w, _| w.session_repos().len() == 2));
+    pick_menu_item(cx, "Add repositories…");
+    assert!(cx.find("add.sheet").is_some());
 }
 
 #[gpui_kit::test]
@@ -255,143 +274,55 @@ fn forge_repos_listed_with_the_seeded_upstreams(cx: &mut TestAppContext) {
     assert!(reply.ends_with(r#"{"projects":2}"#), "{reply}");
     for (dir, p) in [("gitlab", &seed.projects[0]), ("github", &seed.projects[1])] {
         let repo = cx.sb.forge_dir().join(dir);
-        let id = row(cx, &path(&repo)).id;
+        let id = row(cx, &path(&repo));
         assert!(cx.find(id).unwrap().visible());
         assert_eq!(cx.sb.git(&repo, &["rev-parse", "@{u}"]), p.mrs[0].head_sha);
     }
 }
 
 #[gpui_kit::test]
-fn collapsing_persists_in_ui_json(cx: &mut TestAppContext) {
+fn a_folded_folder_counts_its_repositories_and_stays_folded(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
     open_repositories(cx);
     let ws = path(cx.sb.ws());
-    let header = rows(cx).into_iter().find(|r| r.path.is_none()).unwrap();
-    cx.click(header.id);
-    let saved = cx.update(|_, cx| ui_state::get::<Vec<String>>("sidebar.collapsed", cx));
-    assert_eq!(saved, Some(vec![ws.clone()]));
+    let solo = path(cx.sb.solo());
+    cx.update(|w, cx| w.within(ws.clone()).click("fold", cx));
+    settle(cx);
+    assert_eq!(paths(cx), [solo.as_str()]);
     cx.update(|_, cx| ui_state::flush(cx));
     let file = std::fs::read_to_string(cx.sb.state.config_dir.join("ui.json")).unwrap();
-    assert!(file.contains("sidebar.collapsed"), "{file}");
-    cx.click("doc.session-overview");
-    open_repositories(cx);
-    assert_eq!(
-        paths(cx),
-        [path(cx.sb.solo())],
-        "a new sidebar keeps it collapsed"
-    );
-}
-
-fn row_named(cx: &mut VisualTestContext, label: &str) -> Row {
-    rows(cx)
-        .into_iter()
-        .find(|r| r.label == label)
-        .unwrap_or_else(|| panic!("no row {label}"))
-}
-
-#[gpui_kit::test]
-fn repos_nest_under_their_folders_and_a_folder_of_one_folder_shares_its_row(
-    cx: &mut TestAppContext,
-) {
-    let cx = &mut open_app_with(cx, |sb| {
-        for n in ["console/api", "console/web", "deep/er/x", "top"] {
-            repo(sb, n);
-        }
-    });
-    open_repositories(cx);
-    let labels: Vec<_> = rows(cx).into_iter().map(|r| r.label).collect();
-    let tree = ["repos", "console", "api", "web", "deep/er", "x", "top"];
-    assert_eq!(labels, tree);
-    let deep = path(cx.sb.path("repos").join("deep").join("er"));
-    let id = row_named(cx, "deep/er").id;
-    assert_eq!(cx.find(id).unwrap().description(), Some(deep.as_str()));
-    let x = |cx: &mut VisualTestContext, label| row_named(cx, label).x;
-    assert!(x(cx, "api") > x(cx, "console"), "a repo sits in its folder");
-    assert_eq!(x(cx, "console"), x(cx, "top"));
-}
-
-#[gpui_kit::test]
-fn a_folded_folder_sums_its_changes_and_stays_folded_after_a_reopen(cx: &mut TestAppContext) {
-    let cx = &mut open_app_with(cx, |sb| {
-        layout(sb);
-        write(&sb.repo("group/api"), [("a.txt", "a"), ("b.txt", "b")]);
-        write(&sb.repo("group/web"), [("c.txt", "c")]);
-        api::add_folder(&sb.state, None, path(sb.repo("group/../group/api"))).unwrap();
-    });
-    open_repositories(cx);
-    let [api, lib, group] = ["group/api", "lib", "group"].map(|n| path(cx.sb.repo(n)));
-    let alias = path(cx.sb.repo("group/../group/api"));
-    cx.workspace(|w, _| {
-        assert!(w.repos().iter().any(|r| r.path == alias));
-        assert_eq!(w.repo(&alias), w.repo(&api));
-    });
-    let id = row_named(cx, "group").id;
-    let inside = |cx: &mut VisualTestContext, el: &'static str| {
-        cx.update(|w, cx| {
-            w.render_frame(cx);
-            let e = w.within(id.clone()).try_find(el);
-            e.and_then(|e| e.label().map(String::from))
-        })
-    };
-    assert_eq!(inside(cx, "dirty"), None, "open, its repos show their own");
-    cx.click(id.clone());
-    assert!(!paths(cx).contains(&api));
-    assert_eq!(inside(cx, "dirty").as_deref(), Some("3"));
-    let saved = cx.update(|_, cx| ui_state::get::<Vec<String>>("sidebar.collapsed", cx));
-    assert_eq!(saved, Some(vec![group]));
-
+    assert!(file.contains("repositories.folded"), "{file}");
     cx.update(|w, _| w.remove_window());
     settle(cx);
     let w = cx.cx.cx.update(shell::open).unwrap();
     let again = &mut VisualTestContext::from_window(w, &cx.cx.cx);
     open_repositories(again);
-    wait_until(again, |cx| paths(cx).contains(&lib));
-    assert!(!paths(again).contains(&api), "still folded");
+    wait_until(again, |cx| paths(cx) == [solo.as_str()]);
 }
 
 #[gpui_kit::test]
-fn new_chat_here_on_a_folder_or_a_repo_and_a_folder_s_hover_button_open_a_chat_on_it(
-    cx: &mut TestAppContext,
-) {
+fn a_mission_starts_from_the_menu_of_a_repository_and_from_its_page(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
     let lib = path(cx.sb.repo("lib"));
     let shown = |cx: &mut VisualTestContext| match cx.workspace(|w, _| w.shown().cloned()) {
         Some(Doc::Chat { repo, .. }) => Some(repo),
         _ => None,
     };
-    for (label, folder) in [("group", cx.sb.repo("group")), ("ws", cx.sb.ws())] {
-        open_repositories(cx);
-        let id = row_named(cx, label).id;
-        cx.update(|w, cx| w.right_click(id, cx));
-        cx.update(|w, cx| assert!(menu::pick("New chat here", w, cx)));
-        settle(cx);
-        assert_eq!(shown(cx), Some(path(folder)));
-    }
     open_repositories(cx);
-    let id = row(cx, &lib).id;
-    cx.update(|w, cx| w.right_click(id, cx));
-    cx.update(|w, cx| assert!(menu::pick("New chat here", w, cx)));
-    settle(cx);
+    pick_for_repo(cx, &lib, "new-mission");
     assert_eq!(shown(cx), Some(lib));
     open_repositories(cx);
-    let ws = row_named(cx, "ws").id;
-    click_in(cx, &ws, "newChat");
-    assert_eq!(shown(cx), Some(path(cx.sb.ws())));
+    let api = path(cx.sb.repo("group/api"));
+    let id = row(cx, &api);
+    cx.click(id);
+    cx.click("repository.mission");
+    assert_eq!(shown(cx), Some(api));
 }
 
 #[gpui_kit::test]
-fn a_repo_menu_has_no_open_in_zed(cx: &mut TestAppContext) {
-    let cx = &mut open_app_with(cx, layout);
-    open_repositories(cx);
-    let lib = path(cx.sb.repo("lib"));
-    let id = row(cx, &lib).id;
-    cx.update(|w, cx| w.right_click(id, cx));
-    cx.update(|w, cx| assert!(!menu::pick("Open in Zed", w, cx)));
-    cx.update(|w, cx| assert!(menu::pick("Copy Path", w, cx)));
-}
-
-#[gpui_kit::test]
-fn the_hover_x_excludes_a_nested_repo_and_removes_a_solo_folder(cx: &mut TestAppContext) {
+fn a_removed_repository_can_be_put_back_and_a_solo_one_goes_with_its_folder(
+    cx: &mut TestAppContext,
+) {
     let cx = &mut open_app_with(cx, layout);
     open_repositories(cx);
     let (lib, solo, ws) = (
@@ -399,22 +330,15 @@ fn the_hover_x_excludes_a_nested_repo_and_removes_a_solo_folder(cx: &mut TestApp
         path(cx.sb.solo()),
         path(cx.sb.ws()),
     );
-    let id = row(cx, &lib).id;
-    let x = cx.update(|w, _| w.within(id.clone()).find("remove"));
-    assert!(!x.visible(), "shown only on hover");
-    // The rows change with the listing, before the workspaces load.
-    click_in(cx, &id, "remove");
-    wait_until(cx, |cx| {
-        cx.settings(|s| {
-            s.workspaces
-                .first()
-                .is_some_and(|w| w.excluded_repos == [lib.as_str()])
-        })
-    });
+    let current = cx.workspace(|w, _| w.current().map(String::from));
+    pick_for_repo(cx, &lib, "remove");
+    let excluded = |cx: &mut VisualTestContext| {
+        cx.settings(|s| s.workspaces.first().map(|w| w.excluded_repos.clone()))
+    };
+    wait_until(cx, |cx| excluded(cx) == Some(vec![lib.clone()]));
     wait_until(cx, |cx| !paths(cx).contains(&lib));
 
-    let id = row(cx, &solo).id;
-    click_in(cx, &id, "remove");
+    pick_for_repo(cx, &solo, "remove");
     wait_until(cx, |cx| {
         cx.settings(|s| {
             s.workspaces
@@ -423,16 +347,40 @@ fn the_hover_x_excludes_a_nested_repo_and_removes_a_solo_folder(cx: &mut TestApp
         })
     });
     wait_until(cx, |cx| !paths(cx).contains(&solo));
+    assert_eq!(cx.workspace(|w, _| w.current().map(String::from)), current);
 
-    let current_before = cx.workspace(|w, _| w.current().map(String::from));
+    cx.update(|w, cx| w.within("removed").click("fold", cx));
+    settle(cx);
+    let id = row(cx, &lib);
+    let ElementId::NamedInteger(_, n) = id.clone() else {
+        panic!()
+    };
+    cx.update(|w, cx| {
+        w.hover(id.clone(), cx);
+        w.within(id.clone()).click(("put-back", n as usize), cx)
+    });
+    wait_until(cx, |cx| excluded(cx) == Some(vec![]));
+    wait_until(cx, |cx| facts(cx, &lib) == ["feature"]);
+}
+
+#[gpui_kit::test]
+fn pull_all_pulls_only_the_ones_behind_and_goes_when_none_is(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        layout(sb);
+        api::exclude_repo(
+            &sb.state,
+            api::get_settings(&sb.state).workspaces[0].id.clone(),
+            path(sb.repo("group/web")),
+        )
+        .unwrap();
+    });
+    open_repositories(cx);
     let api = path(cx.sb.repo("group/api"));
-    let id = row(cx, &api).id;
-    cx.update(|w, cx| w.right_click(id, cx));
-    assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
-        current_before,
-        "right click leaves Workspace::current() unchanged"
-    );
+    assert_eq!(facts(cx, &api), ["main", "1 commit to pull"]);
+    cx.click("pull-all");
+    says(cx, "Pulled 1 of 1 repositories", false);
+    wait_until(cx, |cx| facts(cx, &api) == ["main"]);
+    wait_until(cx, |cx| cx.find("pull-all").is_none());
 }
 
 fn said(cx: &mut VisualTestContext) -> Option<Message> {
@@ -542,12 +490,8 @@ fn fetch_reports_a_short_red_failure_and_keeps_the_git_details_in_events(cx: &mu
         assert!(entries[0].text.contains(missing));
     });
     open_repositories(cx);
-    let id = rows(cx)
-        .into_iter()
-        .find(|r| r.label == "repo-1")
-        .unwrap()
-        .id;
-    cx.click(id);
+    let broken = listed_repos(cx).into_iter().find(|r| r.1 == "repo-1");
+    cx.click(broken.unwrap().2);
     assert!(cx.update(|w, cx| actions::run(w, cx, "vcs.fetch")));
     let title = "Fetch failed for repo-1: the remote is unreachable";
     says(cx, title, true);
@@ -572,7 +516,7 @@ fn fetch_update_and_prune_run_on_the_current_repo_and_say_how_it_went(cx: &mut T
     let cx = &mut open_app_with(cx, layout);
     open_repositories(cx);
     let app = path(cx.sb.repo("app"));
-    let id = row(cx, &app).id;
+    let id = row(cx, &app);
     cx.click(id);
     assert!(cx.update(|w, cx| actions::run(w, cx, "vcs.fetch")));
     says(cx, "app: Fetched", false);
@@ -715,7 +659,7 @@ fn the_switcher_swaps_the_sidebar_a_rename_keeps_the_id_and_a_delete_leaves_the_
     let cx = &mut open_app_with(cx, layout);
     open_repositories(cx);
     let (lib, solo) = (path(cx.sb.repo("lib")), path(cx.sb.solo()));
-    let id = row(cx, &solo).id;
+    let id = row(cx, &solo);
     cx.click(id);
     assert_eq!(label(cx, "workspaces"), local_pill("Default"));
     cx.press("secondary-o");
@@ -734,12 +678,9 @@ fn the_switcher_swaps_the_sidebar_a_rename_keeps_the_id_and_a_delete_leaves_the_
     );
     open_repositories(cx);
     wait_until(cx, |cx| paths(cx).is_empty());
-    assert_eq!(label(cx, "sidebar.empty"), "No repositories yet.");
-
-    cx.click("sidebar.add");
-    pick_menu_item(cx, "Add folder…");
-    let picked = vec![cx.sb.repo("lib")];
-    cx.simulate_path_prompt_response(|_| Some(picked));
+    cx.click("add");
+    look_in(cx, &lib);
+    cx.click("add.go");
     wait_until(cx, |cx| paths(cx) == [lib.as_str()]);
     let home = id_of(cx, "Home");
     let folders = cx.settings(|s| {
@@ -1008,6 +949,12 @@ fn current_branch(cx: &mut VisualTestContext) -> Option<String> {
     cx.update(|_, cx| Repo::current(cx)?.status()?.branch.clone())
 }
 
+/// The row of a folder to walk into.
+fn place(cx: &mut VisualTestContext, name: &str) -> Option<ElementId> {
+    let mut ids = (0usize..20).map(|n| ElementId::from(("place", n)));
+    ids.find(|id| cx.find(id.clone()).is_some_and(|p| p.label() == Some(name)))
+}
+
 #[gpui_kit::test]
 fn a_host_folder_and_checkout_change_only_the_host_and_show_a_notice(cx: &mut TestAppContext) {
     let host = cx.new_app();
@@ -1044,43 +991,32 @@ fn a_host_folder_and_checkout_change_only_the_host_and_show_a_notice(cx: &mut Te
     let work = cx.workspace(|w, _| w.id().unwrap().to_owned());
 
     open_repositories(cx);
-    cx.click("sidebar.add");
-    pick_menu_item(cx, "Add folder…");
+    cx.click("add");
     let host_path = path(&host_repo);
-    wait_until(cx, |cx| cx.find(host_path.clone()).is_some());
-    cx.click(host_path.clone());
+    wait_until(cx, |cx| place(cx, "project").is_some());
+    let project = place(cx, "project").unwrap();
+    cx.click(project);
+    wait_until(cx, |cx| cx.find("add.go").unwrap().disabled() != Some(true));
+    cx.click("add.folder");
+    cx.input("/does-not-exist");
+    assert_eq!(cx.find("add.go").unwrap().disabled(), Some(true));
+    cx.press("enter");
     wait_until(cx, |cx| {
-        cx.find("repos.addHostFolder").is_some_and(|button| {
-            button.disabled().is_none()
-                && button
-                    .label()
-                    .is_some_and(|label| label.ends_with(&host_path))
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            let texts = texts(w);
+            texts
+                .iter()
+                .any(|t| t.text().starts_with("There is no folder"))
         })
     });
-    cx.update(|w, cx| w.click_at("repos.folderPath", point(px(20.), px(15.)), cx));
-    cx.press("secondary-a");
-    cx.input(&format!("{host_path}/does-not-exist"));
-    assert_eq!(
-        cx.find("repos.addHostFolder").unwrap().disabled(),
-        Some(true)
-    );
-    cx.click("repos.addHostFolder");
-    assert!(api::list_repos(&core, &work).is_empty());
-    cx.click("repos.browseHostFolder");
-    assert!(cx.find("repos.addHostFolder").is_none());
+    assert_eq!(cx.find("add.go").unwrap().disabled(), Some(true));
     assert!(api::list_repos(&core, &work).is_empty());
 
-    cx.update(|w, cx| w.click_at("repos.folderPath", point(px(20.), px(15.)), cx));
-    cx.press("secondary-a");
-    cx.input(&host_path);
-    cx.click("repos.browseHostFolder");
-    wait_until(cx, |cx| {
-        cx.find("repos.addHostFolder")
-            .is_some_and(|button| button.disabled().is_none())
-    });
-    cx.click("repos.addHostFolder");
+    look_in(cx, &host_path);
+    cx.click("add.go");
     wait_until(cx, |cx| paths(cx) == [host_path.as_str()]);
-    let project = row(cx, &host_path).id;
+    let project = row(cx, &host_path);
     cx.click(project);
 
     cx.update(|window, cx| actions::dispatch(window, cx, "vcs.checkout"));
@@ -1832,7 +1768,7 @@ fn an_applied_git_path_shows_its_env_and_settings_load_what_they_can_with_it_bro
     let cx = &mut open_app_with(cx, layout);
     open_repositories(cx);
     let lib = path(cx.sb.repo("lib"));
-    let id = row(cx, &lib).id;
+    let id = row(cx, &lib);
     click_in(cx, &id, "remove");
     wait_until(cx, |cx| !paths(cx).contains(&lib));
     select(cx, "app");
@@ -1901,8 +1837,7 @@ fn a_repo_removed_from_the_list_is_restored_from_settings(cx: &mut TestAppContex
     let cx = &mut open_app_with(cx, layout);
     open_repositories(cx);
     let api = path(cx.sb.repo("group/api"));
-    let id = row(cx, &api).id;
-    click_in(cx, &id, "remove");
+    pick_for_repo(cx, &api, "remove");
     wait_until(cx, |cx| !paths(cx).contains(&api));
     cx.press("secondary-,");
     cx.click("settings.nav.workspace");
@@ -1982,27 +1917,34 @@ fn the_settings_nav_shows_one_page_and_keymap_lists_each_action_with_its_chord(
 }
 
 #[gpui_kit::test]
-fn the_sidebar_filter_keeps_matching_repos_in_their_folders_and_escape_clears_it(
-    cx: &mut TestAppContext,
-) {
+fn many_repositories_are_found_by_name_and_escape_clears_it(cx: &mut TestAppContext) {
+    let names = [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e",
+        "f",
+        "g",
+        "console/api",
+        "console/web",
+    ];
     let cx = &mut open_app_with(cx, |sb| {
-        for n in ["console/api", "console/web", "top"] {
+        for n in names {
             repo(sb, n);
         }
     });
     open_repositories(cx);
     let shown = |cx: &mut VisualTestContext| -> Vec<String> {
-        rows(cx).into_iter().map(|r| r.label).collect()
+        listed_repos(cx).into_iter().map(|r| r.1).collect()
     };
-    let all = ["repos", "console", "api", "web", "top"];
-    assert_eq!(shown(cx), all);
-    type_into(cx, "sidebar.filter", "WEB");
-    assert_eq!(shown(cx), ["repos", "console", "web"]);
+    assert_eq!(shown(cx).len(), names.len());
+    type_into(cx, "repositories.find", "CONSOLE/W");
+    assert_eq!(shown(cx), ["web"]);
     cx.input("x");
     assert!(shown(cx).is_empty());
-    assert_eq!(label(cx, "sidebar.empty"), "No repository matches.");
     cx.press("escape");
-    assert_eq!(shown(cx), all);
+    assert_eq!(shown(cx).len(), names.len());
 }
 
 #[gpui_kit::test]
@@ -2250,16 +2192,9 @@ fn branches_picker_open_for_top_bar_prefix_and_sidebar_menu_keep_current_repo(
         Some(api.clone())
     );
 
-    // Right-clicking `web` in Repositories and opening Branches… targets `web` without switching `current()`.
+    // The menu of `web` opens its branches without making it the current one.
     open_repositories(cx);
-    let id = row(cx, &web).id;
-    cx.update(|w, cx| w.right_click(id, cx));
-    settle(cx);
-    assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
-        Some(api.clone())
-    );
-    cx.update(|w, cx| assert!(menu::pick("Branches…", w, cx)));
+    pick_for_repo(cx, &web, "branches");
     wait_until_or(cx, |cx| cx.find("branches.repo").is_some(), picker_state);
     assert_eq!(cx.find("branches.repo").unwrap().label(), Some("web"));
     assert_eq!(
@@ -2353,10 +2288,9 @@ fn host_folders_and_branches_not_merged_pin_actions_at_720x480_with_large_text(
     let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
     cx.workspace(|w, cx| w.switch_scope(&scope, cx));
     open_repositories(cx);
-    cx.click("sidebar.add");
-    pick_menu_item(cx, "Add folder…");
-    wait_until(cx, |cx| cx.find("repos.addHostFolder").is_some());
-    assert_reachable(cx, "repos.addHostFolder");
+    cx.click("add");
+    wait_until(cx, |cx| cx.find(("place", 19usize)).is_some());
+    assert_reachable(cx, "add.go");
 }
 
 #[gpui_kit::test]
@@ -2613,106 +2547,6 @@ fn workspaces_detail_inspect_and_rail_count_exclude_worktrees(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn sidebar_uses_dense_rows_slim_toolbar_and_relative_branch_width(cx: &mut TestAppContext) {
-    let medium = "feature/wider-branch-label-display";
-    let huge = "feature/extremely-long-branch-name-that-exceeds-forty-percent-of-even-a-very-wide-repositories-tab-1234567890";
-    let cx = &mut open_app_with(cx, |sb| {
-        let a = repo(sb, "a-medium");
-        sb.git(&a, &["checkout", "-q", "-b", medium]);
-        let b = repo(sb, "b-huge");
-        sb.git(&b, &["checkout", "-q", "-b", huge]);
-        repo(sb, "c-short");
-    });
-    cx.simulate_resize(size(px(1400.), px(900.)));
-    open_repositories(cx);
-    let a = path(cx.sb.path("repos/a-medium"));
-    let b = path(cx.sb.path("repos/b-huge"));
-    let c = path(cx.sb.path("repos/c-short"));
-    wait_until(cx, |cx| row(cx, &a).status == medium);
-
-    assert_eq!(
-        cx.find("sidebar.toolbar").unwrap().bounds().size.height,
-        ui::theme::repos::toolbar()
-    );
-    let row_a = row(cx, &a).id;
-    let row_b = row(cx, &b).id;
-    let row_c = row(cx, &c).id;
-    let (a_bounds, a_status, b_bounds, b_status) = cx.update(|w, cx| {
-        w.render_frame(cx);
-        (
-            w.find(row_a.clone()).bounds(),
-            w.within(row_a.clone()).find("status").bounds(),
-            w.find(row_b.clone()).bounds(),
-            w.within(row_b.clone()).find("status").bounds(),
-        )
-    });
-    assert_eq!(a_bounds.size.height, ui::theme::repos::row());
-    assert!(
-        a_status.size.width > px(96.),
-        "wide tab must not cap branch label at 96px: {a_status:?}"
-    );
-    assert!(
-        b_status.size.width <= b_bounds.size.width * ui::theme::repos::STATUS_MAX_FRAC + px(2.),
-        "huge branch must stay within 40% of row: {b_status:?} vs {b_bounds:?}"
-    );
-
-    cx.update(|w, cx| w.hover(row_c.clone(), cx));
-    settle(cx);
-    assert!(
-        cx.update(|w, _| w.within(row_c.clone()).find("remove").visible()),
-        "hover actions stay visible on a short-branch row"
-    );
-}
-
-#[gpui_kit::test]
-fn knowledge_row_moves_read_only_to_tooltip_without_badge(cx: &mut TestAppContext) {
-    let cx = &mut open_app_with(cx, |sb| {
-        repo(sb, "docs");
-    });
-    let docs = path(cx.sb.path("repos/docs"));
-    open_repositories(cx);
-    let docs_row = row(cx, &docs).id;
-    cx.update(|w, cx| w.right_click(docs_row, cx));
-    cx.update(|w, cx| assert!(menu::pick("Use as knowledge base", w, cx)));
-    wait_until(cx, |cx| cx.find("sidebar.knowledge").is_some());
-
-    let docs_row = row(cx, &docs).id;
-    let desc = cx
-        .find(docs_row.clone())
-        .and_then(|e| e.description().map(String::from))
-        .unwrap_or_default();
-    assert_eq!(desc.lines().next(), Some(docs.as_str()));
-    assert!(desc.contains("Read-only knowledge base"), "{desc}");
-    cx.update(|w, cx| {
-        w.render_frame(cx);
-        assert!(
-            !texts(w)
-                .iter()
-                .any(|t| t.visible() && t.path().contains(&docs_row) && t.text() == "Read only"),
-            "knowledge row must not repeat a Read only badge"
-        );
-    });
-    cx.update(|w, cx| w.hover("sidebar.knowledge", cx));
-    settle(cx);
-    cx.update(|w, cx| w.hover(docs_row.clone(), cx));
-    settle(cx);
-    cx.executor().advance_clock(Duration::from_secs(1));
-    settle(cx);
-    cx.update(|w, cx| {
-        w.render_frame(cx);
-        let visible: Vec<_> = texts(w)
-            .into_iter()
-            .filter(|t| t.visible())
-            .map(|t| t.text().to_string())
-            .collect();
-        assert!(
-            visible.iter().any(|t| t.contains("Read-only knowledge base")),
-            "hovering the knowledge row must show Read-only knowledge base in its tooltip; got {visible:?}"
-        );
-    });
-}
-
-#[gpui_kit::test]
 fn branches_picker_hides_empty_recent_and_moves_current_to_signal_tooltip(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         let app = repo(sb, "app");
@@ -2773,60 +2607,18 @@ fn branches_picker_hides_empty_recent_and_moves_current_to_signal_tooltip(cx: &m
 }
 
 #[gpui_kit::test]
-fn add_folder_menu_offers_knowledge_base_and_adds_read_only(cx: &mut TestAppContext) {
-    const MENU: [&str; 2] = ["Add folder…", "Add knowledge base folder…"];
+fn a_folder_added_for_agents_to_read_is_read_only(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
-        let id = api::get_settings(&sb.state).workspaces[0].id.clone();
-        api::remove_workspace(&sb.state, id).unwrap();
-        sb.clone_pair("kb_one/docs");
-        sb.clone_pair("kb_two/specs");
+        repo(sb, "app");
+        sb.clone_pair("kb/docs");
     });
-    let docs = path(cx.sb.path("kb_one/docs"));
-    let specs = path(cx.sb.path("kb_two/specs"));
-
-    cx.click("overview.main");
-    cx.click("overview.addFolder");
-    assert_eq!(menu_items(cx), MENU);
-    cx.press("escape");
-
-    cx.click("session.more");
-    let more = menu_items(cx);
-    for item in MENU {
-        assert!(more.iter().any(|l| l == item), "{more:?}");
-    }
-    cx.press("escape");
-
+    let docs = path(cx.sb.path("kb/docs"));
+    let kb = path(cx.sb.path("kb"));
     open_repositories(cx);
-    assert!(cx.find("sidebar.addKnowledge").is_none());
-    let kb_one = cx.sb.path("kb_one");
-    let kb_two = cx.sb.path("kb_two");
-    cx.click("sidebar.addFolder");
-    assert_eq!(menu_items(cx), MENU);
-    pick_menu_item(cx, "Add knowledge base folder…");
-    cx.simulate_path_prompt_response(|o| {
-        assert!(o.directories && o.multiple && !o.files);
-        Some(vec![kb_one])
-    });
-    // The first folder makes a workspace and switches to it, which resets the dock.
-    let state = cx.update(|_, cx| kernel::core(cx).clone());
-    wait_until(cx, |cx| {
-        let made = api::get_settings(&state)
-            .workspaces
-            .first()
-            .map(|w| w.id.clone());
-        cx.workspace(|w, _| {
-            w.is_read_only(&docs) && Some(&w.scope().id().workspace) == made.as_ref()
-        })
-    });
-    settle(cx);
-
-    open_repositories(cx);
-    cx.click("sidebar.add");
-    assert_eq!(menu_items(cx), MENU);
-    pick_menu_item(cx, "Add knowledge base folder…");
-    cx.simulate_path_prompt_response(|o| {
-        assert!(o.directories && o.multiple && !o.files);
-        Some(vec![kb_two])
-    });
-    wait_until(cx, |cx| cx.workspace(|w, _| w.is_read_only(&specs)));
+    cx.click("add");
+    look_in(cx, &kb);
+    cx.click("add.read-only");
+    cx.click("add.go");
+    wait_until(cx, |cx| cx.workspace(|w, _| w.is_read_only(&docs)));
+    wait_until(cx, |cx| paths(cx).contains(&docs));
 }

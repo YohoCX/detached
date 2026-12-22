@@ -262,11 +262,7 @@ pub(super) fn main_acts() -> Menu {
             sessions::select(MAIN, window, cx);
             dock::open_doc(Doc::SessionOverview, true, window, cx);
         }))
-        .item(item("folder", "Add a folder…").on_click(|w, cx| repos::add_folders(false, w, cx)))
-        .item(
-            item("knowledge", "Add a knowledge base folder…")
-                .on_click(|w, cx| repos::add_folders(true, w, cx)),
-        )
+        .item(item("add-repositories", "Add repositories…").on_click(repos::open_add))
 }
 
 /// What is done with a whole mission, for its row and for the `…` of its head.

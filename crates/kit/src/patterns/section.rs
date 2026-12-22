@@ -4,15 +4,14 @@ use std::rc::Rc;
 
 use gpui_kit::base::{Button as Base, TestSupportExt};
 use gpui_kit::{
-    App, Axis, Context, ElementId, FocusHandle, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder,
+    AnyElement, App, Axis, Context, ElementId, FocusHandle, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, prelude::FluentBuilder,
 };
 
 use super::ListRow;
 use super::list_row::Hold;
 use crate::basis::{Icon, column, ring_inside, row, small, tiny, walks};
-use crate::controls::Button;
 use crate::theme::colors;
 use crate::tokens::{CHEVRON, ICON_SMALL, height, radius, space};
 
@@ -24,7 +23,7 @@ pub struct Section {
     title: SharedString,
     icon: Option<Icon>,
     count: Option<usize>,
-    action: Option<Button>,
+    action: Option<AnyElement>,
     rows: Vec<ListRow>,
     folded: bool,
     on_fold: Option<Fold>,
@@ -56,8 +55,8 @@ impl Section {
         self
     }
 
-    pub fn action(mut self, action: Button) -> Self {
-        self.action = Some(action);
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.action = Some(action.into_any_element());
         self
     }
 
@@ -187,7 +186,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt;
 
     use super::*;
-    use crate::controls::icon_button;
+    use crate::controls::{icon_button, item, menu};
     use crate::patterns::list_row;
     use crate::stage::{press, settle, stage};
 
@@ -252,5 +251,31 @@ mod tests {
             assert!(w.try_find("one").is_none());
             assert_eq!(w.find("fold").expanded(), Some(false));
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_row_opens_its_menu_by_its_last_action_and_a_right_click(cx: &mut TestAppContext) {
+        let ran = Rc::new(Cell::new(0));
+        let count = ran.clone();
+        let mut cx = stage(cx, move |_, _| {
+            let count = count.clone();
+            let row = list_row("repo", "shop").menu(move |_| {
+                let count = count.clone();
+                menu().item(item("fetch", "Fetch").on_click(move |_, _| count.set(count.get() + 1)))
+            });
+            section("repos", "Repositories").rows([row])
+        });
+        cx.update(|w, cx| w.click("more", cx));
+        settle(&mut cx);
+        cx.update(|w, cx| w.click("fetch", cx));
+        settle(&mut cx);
+        assert_eq!(ran.get(), 1);
+        cx.update(|w, cx| {
+            assert!(w.try_find("fetch").is_none());
+            w.right_click("repo", cx);
+        });
+        settle(&mut cx);
+        cx.update(|w, cx| w.click("fetch", cx));
+        assert_eq!(ran.get(), 2);
     }
 }

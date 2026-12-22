@@ -7,9 +7,9 @@ use std::rc::Rc;
 
 use gpui_kit::base::actions::SelectDown;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, Refineable, RenderOnce, SharedString,
-    StyleRefinement, Styled, Window, div, prelude::FluentBuilder,
+    AnyElement, App, ClickEvent, Div, ElementId, Entity, FocusHandle, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Point, Refineable, RenderOnce,
+    SharedString, StyleRefinement, Styled, Window, div, prelude::FluentBuilder,
 };
 
 use super::Button;
@@ -206,6 +206,7 @@ pub fn context_menu(
         id: id.into(),
         place: place.into_any_element(),
         make: Rc::new(make),
+        opener: None,
         focus: None,
         style: StyleRefinement::default(),
     }
@@ -216,6 +217,7 @@ pub struct ContextMenu {
     id: ElementId,
     place: AnyElement,
     make: Make,
+    opener: Option<Entity<Opener>>,
     focus: Option<FocusHandle>,
     style: StyleRefinement,
 }
@@ -224,6 +226,12 @@ impl ContextMenu {
     /// Holds the keyboard inside it while the menu is open.
     pub(super) fn focus(mut self, focus: FocusHandle) -> Self {
         self.focus = Some(focus);
+        self
+    }
+
+    /// Shares its menu with a button inside its place.
+    pub(crate) fn shared(mut self, with: &Shared) -> Self {
+        self.opener = Some(with.opener.clone());
         self
     }
 }
@@ -236,7 +244,8 @@ impl Styled for ContextMenu {
 
 impl RenderOnce for ContextMenu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let opener = Opener::of(self.id, window, cx);
+        let opener = self.opener;
+        let opener = opener.unwrap_or_else(|| Opener::of(self.id, window, cx));
         let (at_pointer, by_key) = (opener.clone(), opener.clone());
         let (make, make_by_key) = (self.make.clone(), self.make);
         let drawn = Opener::drawn(&opener, window, cx);
@@ -260,6 +269,27 @@ impl RenderOnce for ContextMenu {
                 .when_some(self.focus, |d, f| d.track_focus(&f))
                 .child(menu)
         }))
+    }
+}
+
+/// The menu of a `context_menu`, for a button inside its place.
+#[derive(Clone)]
+pub(crate) struct Shared {
+    opener: Entity<Opener>,
+    make: Make,
+}
+
+impl Shared {
+    pub fn of(id: ElementId, make: Make, window: &mut Window, cx: &mut App) -> Self {
+        Self {
+            opener: Opener::of(id, window, cx),
+            make,
+        }
+    }
+
+    pub fn at(&self, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
+        let menu = (self.make)(cx);
+        (self.opener).update(cx, |o, cx| o.show(menu, Place::At(at), window, cx));
     }
 }
 

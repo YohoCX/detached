@@ -432,23 +432,12 @@ fn global_vcs_and_panel_chords_target_focused_view_repo_without_changing_current
         })
     });
 
-    // Switch back to Main and verify sidebar "Prune Remote Branches" on `web` keeps `current == api`.
+    // Switch back to Main and verify pruning `web` from its menu keeps `current == api`.
     app.workspace(|w, cx| w.switch_session(sessions::MAIN, cx));
     settle(app);
     app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
-    open_tab(app, "tab.repos");
-    let web_row = app.update(|w, cx| {
-        w.render_frame(cx);
-        (0usize..10)
-            .find(|&i| {
-                w.try_find(("sidebar.row", i))
-                    .and_then(|e| e.description().map(str::to_owned))
-                    .is_some_and(|d| d.lines().next() == Some(web.as_str()))
-            })
-            .expect("web row in sidebar")
-    });
-    app.update(|w, cx| w.right_click(("sidebar.row", web_row), cx));
-    app.update(|w, cx| assert!(ui::menu::pick("Prune Remote Branches", w, cx)));
+    open_repositories(app);
+    pick_for_repo(app, &web, "prune");
     wait_until(app, |cx| {
         cx.activity(|a, _| {
             a.message

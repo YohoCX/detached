@@ -13,13 +13,16 @@ use gpui_kit::{
 use super::lines::Lines;
 use super::list_row;
 use super::list_row::Hold;
+use crate::Tone;
 use crate::basis::{Icon, column, list};
+use crate::controls::Menu;
 
 /// One line of a tree.
 pub struct Node {
     name: SharedString,
     depth: usize,
     icon: Option<Icon>,
+    tone: Tone,
     open: Option<bool>,
     trailing: Option<AnyElement>,
 }
@@ -29,6 +32,7 @@ pub fn node(name: impl Into<SharedString>) -> Node {
         name: name.into(),
         depth: 0,
         icon: None,
+        tone: Tone::Ink,
         open: None,
         trailing: None,
     }
@@ -42,6 +46,12 @@ impl Node {
 
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// What the name's color says, such as that a file is new.
+    pub fn tone(mut self, tone: Tone) -> Self {
+        self.tone = tone;
         self
     }
 
@@ -60,6 +70,7 @@ impl Node {
 type Draw = Rc<dyn Fn(usize, &mut App) -> Node>;
 type Pick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 type Fold = Rc<dyn Fn(usize, bool, &mut Window, &mut App)>;
+type Acts = Rc<dyn Fn(usize, &mut App) -> Menu>;
 
 #[derive(IntoElement)]
 pub struct Tree {
@@ -70,6 +81,7 @@ pub struct Tree {
     picked: Option<usize>,
     on_pick: Pick,
     on_fold: Fold,
+    menu: Option<Acts>,
 }
 
 /// The label is read out. Its lines are `("line", n)`.
@@ -87,6 +99,7 @@ pub fn tree(
         picked: None,
         on_pick: Rc::new(|_, _, _| {}),
         on_fold: Rc::new(|_, _, _, _| {}),
+        menu: None,
     }
 }
 
@@ -107,6 +120,12 @@ impl Tree {
         self.on_fold = Rc::new(f);
         self
     }
+
+    /// What can be done with a line, on a right click.
+    pub fn menu(mut self, make: impl Fn(usize, &mut App) -> Menu + 'static) -> Self {
+        self.menu = Some(Rc::new(make));
+        self
+    }
 }
 
 impl RenderOnce for Tree {
@@ -124,16 +143,21 @@ impl RenderOnce for Tree {
         };
         let rows = {
             let (lines, node, act) = (lines.clone(), node.clone(), act.clone());
+            let menu = self.menu;
             move |ix, window: &mut Window, cx: &mut App| {
                 let line = node(ix, cx);
                 let ringed = lines.read(cx).ringed(window) == Some(ix);
                 let (lines, act) = (lines.clone(), act.clone());
                 list_row(("line", ix), line.name)
                     .branch(line.depth, line.open)
+                    .tone(line.tone)
                     .picked(self.picked == Some(ix))
                     .hold(Hold::Ringed(ringed))
                     .when_some(line.icon, |r, icon| r.leading(icon))
                     .when_some(line.trailing, |r, end| r.trailing(end))
+                    .when_some(menu.clone(), |r, menu| {
+                        r.right_click(move |cx| menu(ix, cx))
+                    })
                     .on_click(move |_, window, cx| {
                         Lines::go(&lines, ix, cx);
                         act(ix, window, cx);
@@ -179,7 +203,8 @@ mod tests {
     use gpui_kit::{TestAppContext, div, px};
 
     use super::*;
-    use crate::stage::{press, stage};
+    use crate::controls::{item, menu};
+    use crate::stage::{press, settle, stage};
 
     #[gpui_kit::test]
     fn left_and_right_fold_and_go_in_and_out(cx: &mut TestAppContext) {
@@ -227,5 +252,23 @@ mod tests {
             assert!(last.bounds().bottom() <= list.bounds().bottom());
             assert!(w.try_find(("line", 0_usize)).is_none());
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_right_click_on_a_line_opens_the_menu_of_that_line(cx: &mut TestAppContext) {
+        let ran = Rc::new(RefCell::new(Vec::new()));
+        let log = ran.clone();
+        let mut cx = stage(cx, move |_, _| {
+            let log = log.clone();
+            let files = tree("files", "Files", 3, |ix, _| node(format!("{ix}.rs")));
+            files.menu(move |ix, _| {
+                let log = log.clone();
+                menu().item(item("copy", "Copy").on_click(move |_, _| log.borrow_mut().push(ix)))
+            })
+        });
+        cx.update(|w, cx| w.right_click(("line", 1_usize), cx));
+        settle(&mut cx);
+        cx.update(|w, cx| w.click("copy", cx));
+        assert_eq!(*ran.borrow(), [1]);
     }
 }

@@ -154,7 +154,7 @@ pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Res
     }
     cmd.arg("-C").arg(repo);
     match args {
-        [sub @ ("fetch" | "push"), rest @ ..] if kind == Kind::Network => {
+        [sub @ ("fetch" | "push" | "clone"), rest @ ..] if kind == Kind::Network => {
             cmd.arg(sub).arg("--progress").args(rest)
         }
         _ => cmd.args(args),

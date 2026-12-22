@@ -109,19 +109,12 @@ impl Overview {
             .collect();
         let listing = listing_note(cx);
         let action = (focuses.is_empty() && listing.is_none()).then(|| {
-            repos::add_folder_menu()
-                .button(
-                    "overview.addFolder.menu",
-                    button(
-                        ui::primary_button("overview.addFolder", "Add folder", cx)
-                            .gap(space::XS)
-                            .child(Icon::Down.size(theme::control::CHEVRON)),
-                        "Add folder",
-                    ),
-                    window,
-                    cx,
-                )
-                .flex_none()
+            button(
+                ui::primary_button("overview.addFolder", "Add repositories", cx),
+                "Add repositories",
+            )
+            .on_click(|_, w, cx| repos::open_add(w, cx))
+            .flex_none()
         });
         let workspace = Workspace::get(cx);
         let activity = Activity::global(cx);

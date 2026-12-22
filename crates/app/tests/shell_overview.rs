@@ -1248,7 +1248,7 @@ fn slim_rail_scrolls_many_sessions_with_pinned_footer_and_repos_entry(cx: &mut T
     app.simulate_resize(size(px(1400.), px(700.)));
     assert!(app.find("rail.repos").is_some_and(|e| e.visible()));
     app.click("rail.repos");
-    wait_until(app, |cx| cx.find("tab.repos").is_some());
+    wait_until(app, |cx| cx.find("repositories.page").is_some());
 
     assert!(app.find("shell.rail").is_some());
     assert!(app.find("rail.sessions").is_some());

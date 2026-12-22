@@ -882,7 +882,7 @@ pub(super) fn new_menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoE
     menu = run(menu, "Find in session", "find.inFiles");
     menu = open(menu, "Project", "project");
     menu = open(menu, "Docs", "docs");
-    menu = open(menu, "Repositories", "repos");
+    menu = run(menu, "Repositories", "panel.repositories");
     menu = menu_items(open(menu, "Events", "events").separator(), node, cx);
     let trigger = ui::titled(
         ui::icon_button("pane.new", ui::Icon::Plus, cx)

@@ -22,7 +22,7 @@ fn open(cx: &mut TestAppContext) -> TestApp {
     let mut app = open_app_with(cx, solo_layout);
     let solo = app.sb.solo().display().to_string();
     app.workspace(|w, cx| w.set_current(Some(solo), cx));
-    open_tab(&mut app, "tab.repos");
+    open_tab(&mut app, "tab.docs");
     app.press("secondary-t");
     wait_until(&mut app, |cx| cx.find("terminal").is_some());
     app
@@ -242,7 +242,7 @@ fn navigation_hints_open_visible_terminal_links(cx: &mut TestAppContext) {
     wait_for_line(cx, "visit https://example.invalid/hint");
 
     // Leave terminal focus while keeping the bottom terminal visible on screen.
-    cx.click("tab.repos");
+    cx.click("tab.docs");
     settle(cx);
     assert!(cx.find("terminal").is_some());
 

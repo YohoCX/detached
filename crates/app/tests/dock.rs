@@ -251,7 +251,6 @@ fn former_zone_apps_open_as_center_tabs_from_new_tab_and_the_palette(cx: &mut Te
             "process",
         ),
         ("Docs", Some("Docs"), "tab.docs", "tool"),
-        ("Repositories", Some("Repositories"), "tab.repos", "tool"),
     ];
     let assert_center = |app: &mut VisualTestContext, label, id: &str, kind| {
         let shown = app.workspace(|w, _| w.shown().cloned()).unwrap();

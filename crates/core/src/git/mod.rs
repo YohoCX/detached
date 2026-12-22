@@ -1,5 +1,6 @@
 pub mod branches;
 pub mod checkout;
+pub mod clone;
 #[cfg(test)]
 mod cred_tests;
 pub mod diff;

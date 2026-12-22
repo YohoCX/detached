@@ -30,6 +30,7 @@ pub struct Split {
     size: Pixels,
     least: (Pixels, Pixels),
     below: bool,
+    first: bool,
     on_resize: Resize,
 }
 
@@ -49,6 +50,7 @@ pub fn split(
         size,
         least: (Pixels::ZERO, Pixels::ZERO),
         below: false,
+        first: false,
         on_resize: Rc::new(on_resize),
     }
 }
@@ -57,6 +59,12 @@ impl Split {
     /// `side` stands under `main`, and `size` is its height.
     pub fn below(mut self) -> Self {
         self.below = true;
+        self
+    }
+
+    /// `side` stands at the left of `main`.
+    pub fn first(mut self) -> Self {
+        self.first = true;
         self
     }
 
@@ -71,6 +79,7 @@ impl RenderOnce for Split {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = colors(cx);
         let (id, below, least, resize) = (self.id.clone(), self.below, self.least, self.on_resize);
+        let first = self.first;
         let line = div()
             .rounded_full()
             .group_hover("grip", |s| s.bg(c.t3))
@@ -90,7 +99,9 @@ impl RenderOnce for Split {
             .justify_center()
             .map(|d| match below {
                 true => (d.w_full().h(space::SM).top(half)).cursor_row_resize(),
-                false => (d.h_full().w(space::SM).left(half)).cursor_col_resize(),
+                false => (d.h_full().w(space::SM))
+                    .map(|d| if first { d.right(half) } else { d.left(half) })
+                    .cursor_col_resize(),
             })
             .on_drag(Edge(id.clone()), |edge, _, _, cx| cx.new(|_| edge.clone()))
             .child(line);
@@ -103,12 +114,14 @@ impl RenderOnce for Split {
             .min_w_0()
             .min_h_0()
             .when(below, |d| d.flex_col())
+            .when(first, |d| d.flex_row_reverse())
             .on_drag_move(move |e: &DragMoveEvent<Edge>, window, cx| {
                 if e.drag(cx).0 != id {
                     return;
                 }
                 let (whole, at) = match below {
                     true => (e.bounds.size.height, e.bounds.bottom() - e.event.position.y),
+                    false if first => (e.bounds.size.width, e.event.position.x - e.bounds.left()),
                     false => (e.bounds.size.width, e.bounds.right() - e.event.position.x),
                 };
                 let most = (whole - least.0).max(least.1);
@@ -130,7 +143,13 @@ impl RenderOnce for Split {
                     .border_color(c.line)
                     .map(|d| match below {
                         true => d.h(self.size).min_h(least.1).border_t(HAIR),
-                        false => d.w(self.size).min_w(least.1).border_l(HAIR),
+                        false => (d.w(self.size).min_w(least.1)).map(|d| {
+                            if first {
+                                d.border_r(HAIR)
+                            } else {
+                                d.border_l(HAIR)
+                            }
+                        }),
                     })
                     .child(self.side)
                     .child(grip),
@@ -173,5 +192,28 @@ mod tests {
             assert_eq!(drag(400.), px(100.));
             assert_eq!(drag(-700.), px(500.));
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_first_side_stands_at_the_left_and_grows_to_the_right(cx: &mut TestAppContext) {
+        let size = Rc::new(Cell::new(px(200.)));
+        let kept = size.clone();
+        let mut cx = stage(cx, move |_, _| {
+            let to = kept.clone();
+            div().w(px(800.)).h(px(300.)).child(
+                split("split", kept.get(), div(), div(), move |s, window, _| {
+                    to.set(s);
+                    window.refresh();
+                })
+                .first()
+                .least(px(300.), px(100.)),
+            )
+        });
+        cx.update(|w, cx| {
+            let (whole, from) = (w.find("split").bounds(), w.find("grip").bounds().center());
+            assert!(from.x < whole.center().x);
+            w.drag(from, point(from.x + px(50.), from.y), cx);
+        });
+        assert_eq!(size.get(), px(250.));
     }
 }
