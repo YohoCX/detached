@@ -33,13 +33,15 @@ enum Kind {
 }
 
 pub(super) fn register(cx: &mut App) {
-    register_page(cx, "accounts", "Accounts", Group::Git, |w, cx| {
+    register_page(cx, "accounts", "Accounts", Group::Connections, |w, cx| {
         page(Kind::Accounts, w, cx)
     });
-    register_page(cx, "repository", "Repository", Group::Repo, |w, cx| {
+    register_page(cx, "repository", "Repository", Group::Section, |w, cx| {
         page(Kind::Repository, w, cx)
     });
-    register_page(cx, "git", "Git", Group::Git, |w, cx| page(Kind::Git, w, cx));
+    register_page(cx, "git", "Git", Group::Connections, |w, cx| {
+        page(Kind::Git, w, cx)
+    });
 }
 
 #[derive(Default)]

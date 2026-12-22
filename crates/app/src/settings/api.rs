@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use gpui_kit::{AnyView, App, AppContext, Context, EntityId, Subscription, Window};
+use gpui_kit::{AnyView, App, AppContext, Context, EntityId, Global, Subscription, Window};
 use kernel::workspace::Workspace;
 
 use super::{Close, GlobalOpener, GlobalPinnedRepo, Open, OpenTarget, Page, Pages, RepoTarget};
@@ -14,22 +14,21 @@ pub use super::remote::open_network_check as open_remote_network_check;
 pub enum Group {
     General,
     Agents,
-    Git,
-    Tools,
-    Workspace,
-    /// Sections of a project's page.
-    Repo,
+    Connections,
+    Repositories,
+    Plugins,
+    /// A section of a repository's page, not listed itself.
+    Section,
 }
 
 impl Group {
     pub(super) fn title(self) -> &'static str {
         match self {
             Group::General => "General",
-            Group::Agents => "Agents & chat",
-            Group::Git => "Git & accounts",
-            Group::Tools => "Devices & tools",
-            Group::Workspace => "Workspace & projects",
-            Group::Repo => "Projects",
+            Group::Agents => "Agents",
+            Group::Connections => "Connections",
+            Group::Repositories | Group::Section => "Repositories",
+            Group::Plugins => "Plugins",
         }
     }
 }
@@ -85,6 +84,23 @@ pub(crate) fn page_view(id: &str, window: &mut Window, cx: &mut App) -> AnyView 
         Some(view) => view(window, cx),
         None => cx.new(|_| gpui_kit::Empty).into(),
     }
+}
+
+type Why = fn(&App) -> Option<&'static str>;
+
+#[derive(Default)]
+struct Waits(Vec<(&'static str, Why)>);
+
+impl Global for Waits {}
+
+/// Marks page `id` in the menu while `why` says that something on it waits for the owner.
+pub fn mark_page(cx: &mut App, id: &'static str, why: Why) {
+    cx.default_global::<Waits>().0.push((id, why));
+}
+
+pub(super) fn waits(cx: &App, id: &str) -> Option<&'static str> {
+    let marks = &cx.try_global::<Waits>()?.0;
+    (marks.iter().filter(|(page, _)| *page == id)).find_map(|(_, why)| why(cx))
 }
 
 /// Opens Settings at page `id`, or shows that page when it is open.

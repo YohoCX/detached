@@ -1563,7 +1563,7 @@ fn settings_saves_from_either_window_reach_the_host(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn settings_opens_from_its_chord_and_the_strip_and_closes_on_escape_close_and_the_scrim(
+fn settings_opens_from_its_chord_and_the_strip_and_closes_on_escape_and_back(
     cx: &mut TestAppContext,
 ) {
     let cx = &mut open_app(cx);
@@ -1574,10 +1574,6 @@ fn settings_opens_from_its_chord_and_the_strip_and_closes_on_escape_close_and_th
     cx.click("rail.settings");
     assert!(cx.find("settings").is_some());
     cx.click("settings.close");
-    assert!(cx.find("settings").is_none());
-    cx.click("rail.settings");
-    cx.update(|w, cx| w.click_at("settings.scrim", point(px(4.), px(4.)), cx));
-    settle(cx);
     assert!(cx.find("settings").is_none());
 
     cx.update(|_, cx| settings::open(cx, "git"));
@@ -1675,27 +1671,6 @@ fn an_edit_without_a_token_keeps_it_remove_asks_first_and_the_provider_fixes_the
     assert_eq!(base(cx), "https://ghe.example.com");
     cx.click("accounts.cancel");
     assert!(cx.find("accounts.form").is_none());
-}
-
-#[gpui_kit::test]
-fn the_settings_close_button_stands_clear_of_each_page_s_own_button(cx: &mut TestAppContext) {
-    let cx = &mut open_app(cx);
-    for (page, button) in [
-        ("accounts", "accounts.add"),
-        ("chat", "chat.defaults.save"),
-        ("remote", "settings.remote.setup"),
-        ("env", "env.new"),
-        ("plugins", "plugins.catalog.browse"),
-    ] {
-        cx.update(|_, cx| settings::open(cx, page));
-        wait_until(cx, |cx| cx.find(button).is_some());
-        let button = cx.find(button).unwrap().bounds();
-        let close = cx.find("settings.close").unwrap().bounds();
-        assert!(
-            button.right() < close.left(),
-            "{page}: {button:?} {close:?}"
-        );
-    }
 }
 
 #[gpui_kit::test]

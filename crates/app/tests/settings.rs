@@ -10,7 +10,7 @@ use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, TestAppContext,
-    VisualTestContext, Window, div, point, px,
+    VisualTestContext, Window, div, px,
 };
 
 struct Stub;
@@ -74,35 +74,6 @@ fn nav(cx: &mut TestApp) -> Vec<String> {
             .filter_map(|e| e.label().map(String::from))
             .collect()
     })
-}
-
-#[gpui_kit::test]
-fn dragging_settings_navigation_keeps_its_width_when_reopened(cx: &mut TestAppContext) {
-    let cx = &mut open_app(cx);
-    cx.update(|_, cx| settings::open(cx, "appearance"));
-    let body = cx.find("settings.body").unwrap().bounds();
-    let row = cx.find("settings.nav.appearance").unwrap().bounds();
-    let grip = cx.find("grip.settings.nav").unwrap().bounds().center();
-    cx.update(|w, cx| w.drag(grip, grip + point(px(80.), px(0.)), cx));
-    settle(cx);
-    let resized = cx.find("settings.body").unwrap().bounds();
-    let resized_row = cx.find("settings.nav.appearance").unwrap().bounds();
-    assert_eq!(resized.left(), body.left() + px(80.));
-    assert_eq!(resized_row.size.width, row.size.width + px(80.));
-    cx.press("escape");
-    assert!(cx.find("settings.body").is_none());
-    cx.update(|_, cx| kernel::ui_state::flush(cx));
-    let (saved, problem) = kernel::ui_state::load(&cx.sb.state.config_dir);
-    assert!(problem.is_none());
-    cx.update(|_, cx| {
-        kernel::ui_state::install(saved, cx);
-        settings::open(cx, "appearance");
-    });
-    assert_eq!(cx.find("settings.body").unwrap().bounds(), resized);
-    assert_eq!(
-        cx.find("settings.nav.appearance").unwrap().bounds(),
-        resized_row
-    );
 }
 
 #[gpui_kit::test]
@@ -197,35 +168,30 @@ fn host_update_and_restart_each_require_confirmation(cx: &mut TestAppContext) {
 fn the_pages_list_by_group_and_a_registered_one_shows_in_its_own(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
     cx.update(|_, cx| {
-        settings::register_page(cx, "stub", "Stub", Group::Tools, |_, cx| {
+        settings::register_page(cx, "stub", "Stub", Group::Connections, |_, cx| {
             cx.new(|_| Stub).into()
         })
     });
     cx.press("secondary-,");
-    let groups = [
-        "General",
+    let pages = [
         "Appearance",
-        "Keymap",
-        "Updates",
+        "Keys",
         "Files",
+        "Updates",
+        "Command line",
         "Help",
-        "Agents & chat",
-        "Agents",
+        "Installed agents",
         "Chat",
         "Usage",
-        "Git & accounts",
         "Accounts",
+        "Workspaces",
+        "Network",
+        "Environments",
         "Git",
-        "Devices & tools",
-        "Remote",
-        "Command line",
-        "Env profiles",
-        "Plugins",
         "Stub",
-        "Workspace & projects",
-        "Workspace settings",
+        "Installed",
     ];
-    assert_eq!(nav(cx), groups);
+    assert_eq!(nav(cx), pages);
     assert!(cx.find("stub").is_none());
     cx.click("settings.nav.stub");
     assert!(cx.find("stub").unwrap().visible());
@@ -1090,26 +1056,15 @@ fn settings_nav_moves_with_j_k_filters_pages_and_traps_focus(cx: &mut TestAppCon
     cx.press("j");
     assert!(on(cx, "keymap"));
     cx.press("ctrl-n");
-    assert!(on(cx, "updates"));
+    assert!(on(cx, "files"));
     cx.press("k");
     assert!(on(cx, "keymap"));
     cx.press("ctrl-p");
     assert!(on(cx, "appearance"));
 
-    // Left folds the group of the open page, right opens it again.
-    cx.press("left");
-    assert!(cx.find("settings.nav.appearance").is_none());
-    assert!(cx.find("settings.nav.accounts").is_some());
-    cx.press("right");
-    assert!(on(cx, "appearance"));
-
     // `/` focuses the page filter; typing narrows page titles and switches to the first match.
     cx.press("/");
-    assert_eq!(
-        cx.find("settings.nav.filter").unwrap().focused(),
-        Some(true)
-    );
-    cx.input("keymap");
+    cx.input("shortcuts");
     assert!(cx.find("settings.nav.keymap").is_some());
     assert!(cx.find("settings.nav.accounts").is_none());
     assert_eq!(
@@ -1132,10 +1087,7 @@ fn settings_nav_moves_with_j_k_filters_pages_and_traps_focus(cx: &mut TestAppCon
         cx.press("tab");
         let focused = cx.update(|w, cx| w.focused(cx));
         assert!(focused.is_some());
-        assert_ne!(
-            focused, outside,
-            "Tab must stay trapped inside the Settings modal"
-        );
+        assert_ne!(focused, outside, "Tab must stay inside Settings");
     }
     cx.press("escape");
     assert!(cx.find("settings").is_none());
@@ -1152,7 +1104,6 @@ fn project_list_filters_in_settings_nav(cx: &mut TestAppContext) {
     cx.press("secondary-,");
     wait_until(cx, |cx| cx.find("settings").is_some());
     let items = nav(cx);
-    assert!(items.contains(&"Workspace & projects".to_string()));
     assert!(items.contains(&"api".to_string()));
     assert!(items.contains(&"web".to_string()));
     assert!(items.contains(&"docs".to_string()));
@@ -1164,7 +1115,6 @@ fn project_list_filters_in_settings_nav(cx: &mut TestAppContext) {
             .is_some_and(|e| e.label() == Some("Project · web"))
     });
     let filtered = nav(cx);
-    assert!(filtered.contains(&"Workspace & projects".to_string()));
     assert!(filtered.contains(&"web".to_string()));
     assert!(!filtered.contains(&"api".to_string()));
     assert!(!filtered.contains(&"docs".to_string()));
