@@ -18,9 +18,10 @@ use kit::controls::{Menu, icon_button, item, menu, menu_button, search, select, 
 use kit::patterns::{Sort, col, empty, table};
 use kit::theme::Tone;
 use kit::tokens::space;
+use ui::fmt::tokens;
 
 use super::Archive;
-use crate::usage::{cost, cost_source, tokens};
+use crate::usage::{cost, cost_source};
 
 const AGES: [(&str, i64); 3] = [
     ("Older than 30 days…", 30),

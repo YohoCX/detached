@@ -16,9 +16,9 @@ const APP_ORDER: &[&str] = &[
     // frame
     "util",
     "actions",
+    "pages",
     "tour",
     "keymap",
-    "pages",
     "panel",
     "dock",
     "notices",

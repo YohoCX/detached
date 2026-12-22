@@ -13,10 +13,10 @@ use kit::basis::{column, row, small, tiny};
 use kit::controls::{segmented, tip};
 use kit::patterns::{Sort, col, empty, table};
 use kit::tokens::{height, space};
+use ui::fmt::tokens;
 
 use super::format::{
     cache, cache_cell, cache_tip, cost, cost_source, footnote, input_cell, input_tip, spent, time,
-    tokens,
 };
 use super::view::UsageView;
 

@@ -13,13 +13,14 @@ use kit::controls::{Button, button, select, tip};
 use kit::patterns::{empty, list_row, section};
 use kit::theme::Tone;
 use kit::tokens::space;
+use ui::fmt::tokens;
 use ui::menu::ContextMenu;
 
 use super::chats::{Chats, earlier};
 use super::missions::{Entry, State, enter};
 use super::{Archive, reach, transcript};
 use crate::dock;
-use crate::usage::{cost, cost_source, tokens};
+use crate::usage::{cost, cost_source};
 
 /// What is read in place of the list of missions.
 pub(super) struct Open {
