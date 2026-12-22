@@ -10,7 +10,7 @@ use kit::basis::{column, divider, row};
 use kit::tokens::{HAIR, space, window as size};
 
 use super::{Shell, head};
-use crate::{dock, sessions};
+use crate::dock;
 
 /// The parts of the page the window lays out.
 pub(super) struct Parts {
@@ -32,13 +32,6 @@ pub(super) fn parts(
     cx: &mut Context<Shell>,
 ) -> Parts {
     let area = dock::area(window, cx);
-    if sessions::provision::page(cx).is_some() {
-        let page = column().size_full().gap_0().children(band).child(area);
-        return Parts {
-            page: page.into_any_element(),
-            panel: None,
-        };
-    }
     let columns = dock::columns(room(menu, window), cx);
     let chat = dock::chat(cx);
     let tools = columns.panel.is_some().then(|| {

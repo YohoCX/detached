@@ -56,7 +56,7 @@ pub(crate) fn visibility(shown: &[(String, u32)], cx: &mut App) {
             }
         }
         if seen {
-            crate::shell::popups::waiting_hud::refresh(cx);
+            crate::shell::popups::alerts::refresh(cx);
         }
     });
 }

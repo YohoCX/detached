@@ -337,7 +337,7 @@ pub fn watch_window_close(keep_running: bool, cx: &mut App) {
                 cx.quit();
             }
         } else if crate::shell::main_window(cx).is_none() {
-            crate::shell::dismiss_waiting_hud(cx);
+            crate::shell::dismiss_alerts(cx);
         } else {
             cx.global_mut::<Closing>().stay = false;
         }

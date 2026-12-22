@@ -20,21 +20,15 @@ use kernel::invalidate;
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
 
-type StartMission = fn(String, &mut Window, &mut App);
+use crate::pages::{self, Work};
 
-struct Starter(StartMission);
-
-impl gpui_kit::Global for Starter {}
-
-/// Says how a mission in one repository is started.
-pub(crate) fn register_start_mission(cx: &mut App, start: StartMission) {
-    cx.set_global(Starter(start));
-}
-
+/// Today, with `repo` picked for the new mission.
 pub(super) fn start_mission(repo: String, window: &mut Window, cx: &mut App) {
-    if let Some(start) = cx.try_global::<Starter>().map(|s| s.0) {
-        start(repo, window, cx);
-    }
+    let work = Work {
+        repos: vec![repo],
+        ..Work::default()
+    };
+    pages::new_work(work, window, cx);
 }
 
 /// Smart checkout with its dialogs and notices; the task ends after the repo's status refresh.

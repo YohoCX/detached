@@ -9,61 +9,14 @@ use detached_core::types::{Pipeline, PipelineStatus};
 use gpui_kit::{App, Global};
 use kernel::activity::{Activity, Level, Logged};
 use kernel::repo::Repo;
-use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::waiting::Waiting;
 use kernel::workspace::Workspace;
 
 use crate::repos::status::{CheckoutStatus, listing_note};
 pub(crate) use crate::today::{LiveTurn, has_commits_ahead, live_turns, session_work};
-pub(crate) use crate::waiting::{act_on_fix, answer, answer_questions, ask_item, council_blocked};
-use crate::{chat, sessions, util};
+use crate::{sessions, util};
 use ui::Signal;
-
-pub(crate) fn workspace_label_in(
-    scope: Option<&kernel::calls::ScopeId>,
-    id: Option<&str>,
-    cx: &App,
-) -> String {
-    let settings = match scope {
-        Some(scope) => Settings::in_scope(cx, scope),
-        None => Some(Settings::get(cx)),
-    };
-    settings
-        .and_then(|s| s.workspaces.iter().find(|ws| Some(ws.id.as_str()) == id))
-        .map_or_else(|| "Default".into(), |ws| ws.name.clone())
-}
-
-pub(crate) fn checkout_label_in(
-    scope: Option<&kernel::calls::ScopeId>,
-    cwd: &str,
-    cx: &App,
-) -> String {
-    let (repo, branch) = if let Some(scope) = scope {
-        let w = Workspace::get(cx);
-        let name = w.name_of_in(scope, cwd);
-        let repo = if name == cwd {
-            util::folder_name(name).to_string()
-        } else {
-            name.to_string()
-        };
-        let branch = w
-            .repo_in(scope, cwd)
-            .and_then(|r| r.read(cx).status())
-            .and_then(|s| s.branch.as_deref());
-        (repo, branch)
-    } else {
-        let repo = chat::label(cwd, cx);
-        let branch = Repo::get(cx, cwd)
-            .and_then(Repo::status)
-            .and_then(|s| s.branch.as_deref());
-        (repo, branch)
-    };
-    match branch {
-        Some(branch) => format!("{repo} · {branch}"),
-        None => repo,
-    }
-}
 
 pub(crate) fn workspace_repos(cx: &App) -> Vec<(String, String, String, String)> {
     let w = Workspace::get(cx);

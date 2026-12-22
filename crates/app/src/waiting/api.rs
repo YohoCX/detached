@@ -1,11 +1,6 @@
 //! What other verticals call on `waiting`.
 
-use gpui_kit::base::TestSupportExt;
-use gpui_kit::{
-    AnyElement, App, ElementId, Entity, EntityId, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
-    px,
-};
+use gpui_kit::{App, Entity, EntityId};
 use kernel::calls::{CommitComparison, Machine, Scope, ScopeId};
 use kernel::council::{fixes, live};
 use kernel::doc::{DiffDoc, Doc};
@@ -13,8 +8,7 @@ use kernel::waiting::{Entry, Kind, Waiting};
 use kernel::workspace::Workspace;
 
 use crate::{chat, council};
-use ui::theme::mono;
-use ui::{self, Signal, radius, space, text, theme};
+use ui::Signal;
 
 pub(crate) const LOCAL_MACHINE: &str = if cfg!(target_os = "macos") {
     "Mac · local"
@@ -27,18 +21,6 @@ pub(crate) const LOCAL_FILTER: &str = if cfg!(target_os = "macos") {
 } else {
     "This machine"
 };
-
-pub(crate) fn has_remote(cx: &App) -> bool {
-    !crate::remote::hosts(cx).is_empty()
-}
-
-pub(crate) fn matches_machine(entry: &Entry, filter: Option<&Machine>) -> bool {
-    filter.is_none_or(|machine| match (&entry.scope, machine) {
-        (None, Machine::Local) => true,
-        (Some(scope), machine) => &scope.machine == machine,
-        _ => false,
-    })
-}
 
 pub(crate) fn machine_name(scope: Option<&ScopeId>, cx: &App) -> String {
     match scope {
@@ -61,44 +43,6 @@ pub(crate) fn machine_label(machine: &Machine, cx: &App) -> String {
             .map(|h| h.name)
             .unwrap_or_else(|| id.clone()),
     }
-}
-
-pub(crate) fn machine_signal(scope: Option<&ScopeId>, cx: &App) -> Option<Signal> {
-    let scope = scope?;
-    if scope.is_local() {
-        return None;
-    }
-    crate::remote::host_for(scope, cx).map(|h| h.signal())
-}
-
-pub(crate) fn machine_pill(id: impl Into<ElementId>, entry: &Entry, cx: &App) -> AnyElement {
-    let t = theme(cx);
-    let name: SharedString = machine_name(entry.scope.as_ref(), cx).into();
-    let signal = machine_signal(entry.scope.as_ref(), cx);
-    div()
-        .id(id)
-        .test_support()
-        .aria_label(name.clone())
-        .tooltip(ui::tooltip::for_text(name.clone()))
-        .flex()
-        .flex_none()
-        .min_w_0()
-        .max_w(theme::control::machine_pill_max())
-        .overflow_hidden()
-        .items_center()
-        .gap(space::XS)
-        .h(theme::scale(px(20.)))
-        .px(space::SM)
-        .rounded(radius::PILL)
-        .bg(t.card_inset)
-        .font_family(mono(cx))
-        .text_size(text::label())
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(if signal.is_some() { t.fg } else { t.muted })
-        .whitespace_nowrap()
-        .when_some(signal, |d, sig| d.child(ui::signal_dot(sig, cx)))
-        .child(div().min_w_0().truncate().child(name))
-        .into_any_element()
 }
 
 pub(crate) fn checkout_name(entry: &Entry, cx: &App) -> String {
@@ -403,66 +347,4 @@ pub(crate) fn open(entry: &Entry, cx: &mut App) {
         }
     };
     show_doc(entry, doc, cx);
-}
-
-#[cfg(test)]
-mod tests {
-    use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{
-        AppContext, Context, Render, TestAppContext, VisualTestContext, Window, WindowBounds,
-        WindowOptions, size as win_size,
-    };
-
-    use super::*;
-
-    #[gpui_kit::test]
-    fn machine_pill_caps_width_for_long_host_names(cx: &mut TestAppContext) {
-        struct Probe;
-
-        impl Render for Probe {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                let long = "a-very-long-host-name-that-must-truncate-cleanly-without-overflowing-the-pill-1234567890";
-                let entry = Entry {
-                    repo: String::new(),
-                    kind: Kind::Fix {
-                        task: String::new(),
-                        round: String::new(),
-                        finding: String::new(),
-                        title: String::new(),
-                        review: kernel::waiting::FixReview {
-                            branch: String::new(),
-                            head: String::new(),
-                            mergeable: true,
-                            oldest: None,
-                            file: None,
-                        },
-                    },
-                    scope: Some(ScopeId {
-                        machine: Machine::Host(long.into()),
-                        workspace: String::new(),
-                    }),
-                    worksets: Vec::new(),
-                };
-                div().child(machine_pill("pill.machine", &entry, cx))
-            }
-        }
-
-        cx.update(gpui_kit::init);
-        let options = cx.update(|cx| WindowOptions {
-            window_bounds: Some(WindowBounds::centered(win_size(px(400.), px(200.)), cx)),
-            ..WindowOptions::default()
-        });
-        let (window, _) = cx
-            .update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Probe)))
-            .unwrap();
-        let cx = &mut VisualTestContext::from_window(window, cx);
-        let bounds = cx.update(|w, cx| {
-            w.render_frame(cx);
-            w.find("pill.machine").bounds()
-        });
-        assert!(
-            bounds.size.width <= theme::control::machine_pill_max() + px(1.),
-            "machine_pill must cap at machine_pill_max: {bounds:?}"
-        );
-    }
 }

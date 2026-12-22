@@ -23,7 +23,7 @@ use ui::theme::{Mode, Theme, space};
 use ui::{radius, segmented, text, theme};
 
 use crate::actions::{self, Group, Registration};
-use crate::shell::popups::waiting_hud;
+use crate::shell::popups::alerts;
 
 #[derive(Default)]
 struct TextSizeSave(Option<Task<()>>);
@@ -362,7 +362,7 @@ impl Render for Appearance {
                 .detach();
             },
         ));
-        let alerts = waiting_hud::enabled(cx);
+        let alerts = alerts::enabled(cx);
         let needs_you = item(
             "Background Needs you alerts",
             Some("Show waiting items while Detached is in the background.".into()),
@@ -377,7 +377,7 @@ impl Render for Appearance {
                 cx,
             )
             .on_hint_click(move |_, w, cx| {
-                waiting_hud::set_enabled(!alerts, cx);
+                alerts::set_enabled(!alerts, cx);
                 w.refresh();
             }),
         );

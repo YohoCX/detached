@@ -7,6 +7,7 @@ mod find;
 mod format;
 mod layout;
 mod outgoing;
+mod preparing;
 mod queue;
 #[cfg(test)]
 mod tests;
@@ -33,13 +34,12 @@ use kernel::inbox::Messages;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
+use kit::basis::column;
 use kit::find::{Find, findable};
 use ui::theme::chat as size;
 use ui::{space, theme};
 
-pub(crate) use format::{
-    ask_diff_in, ask_input, diff_text, render_diff, tool_summary_in, tool_title_in,
-};
+pub(crate) use format::{ask_diff_in, ask_input, diff_text, tool_summary_in, tool_title_in};
 pub(super) use outgoing::Outgoing;
 
 use super::Chat;
@@ -437,9 +437,15 @@ impl Render for ChatView {
         .size_full();
         let fresh = row_count == 0;
         let composer = self.foot(panel_h, inset, window, cx);
-        let body = match fresh {
-            true => self.welcome(composer, inset, cx),
-            false => div()
+        let preparing = self.session.read(cx).preparing().cloned();
+        let body = match (preparing, fresh) {
+            (Some(preparing), _) => column()
+                .gap_0()
+                .size_full()
+                .child(self.preparing(&preparing, inset, cx))
+                .child(composer),
+            (None, true) => self.welcome(composer, inset, cx),
+            (None, false) => div()
                 .flex()
                 .flex_col()
                 .size_full()

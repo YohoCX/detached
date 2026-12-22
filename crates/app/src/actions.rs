@@ -75,7 +75,6 @@ pub const ACTIONS: &[Action] = &[
     a("panel.processes", "Processes", Group::View),
     a("tabs.next", "Next Tab", Group::View),
     a("tabs.prev", "Previous Tab", Group::View),
-    a("session.new", "New Session…", Group::View),
     a("session.adopt", "Adopt Worktrees…", Group::View),
     a(
         "session.addRepo",
@@ -142,7 +141,7 @@ pub const ACTIONS: &[Action] = &[
     a("chat.stop", "Stop Agent", Group::View),
     a("file.reveal", crate::files::REVEAL_LABEL, Group::Navigate),
     a("app.quit", "Quit", Group::View),
-    a("agent.chatInRepo", "New Mission Here…", Group::View),
+    a("agent.chatInRepo", "New Mission Here", Group::View),
     a("room.ci", "Checks", Group::View),
     a("tour.welcome", "Show welcome tour", Group::View),
     a("tour.whatsNew", "What's new", Group::View),

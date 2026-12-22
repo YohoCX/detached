@@ -222,21 +222,16 @@ impl Palette {
             ),
             ("Archived", hits(&archived, query)),
         ];
-        let acts: Vec<_> = [
-            "mission.new",
-            "session.new",
-            "session.addRepo",
-            "session.archive",
-        ]
-        .into_iter()
-        .filter(|id| *id != "session.addRepo" || w.session_id() != MAIN)
-        .filter_map(|id| actions::find(id).map(|a| Item::Action(*a, None)))
-        // An untitled mission's chat already reads "New mission"; one row is enough.
-        .filter(|a| {
-            let mut shown = groups.iter().flat_map(|(_, rows)| rows);
-            !shown.any(|r| r.item.text() == a.text())
-        })
-        .collect();
+        let acts: Vec<_> = ["mission.new", "session.addRepo", "session.archive"]
+            .into_iter()
+            .filter(|id| *id != "session.addRepo" || w.session_id() != MAIN)
+            .filter_map(|id| actions::find(id).map(|a| Item::Action(*a, None)))
+            // An untitled mission's chat already reads "New mission"; one row is enough.
+            .filter(|a| {
+                let mut shown = groups.iter().flat_map(|(_, rows)| rows);
+                !shown.any(|r| r.item.text() == a.text())
+            })
+            .collect();
         groups.push(("Actions", hits(&acts, query)));
         let rows = listed(groups);
         match rows.is_empty() {
@@ -391,7 +386,11 @@ impl Palette {
                 }
             }
             Item::NewSession { name, .. } => {
-                crate::sessions::provision::new_named(&name, window, cx)
+                let work = crate::pages::Work {
+                    text: name,
+                    ..Default::default()
+                };
+                crate::pages::new_work(work, window, cx)
             }
             Item::Chat(_, _, chat) => {
                 if let Some((_, id)) = &chat.tab.owner {
@@ -635,7 +634,7 @@ fn new_session(name: &str, cx: &App) -> Vec<Row> {
     }
     vec![Row {
         item: Item::NewSession {
-            title: format!("New Session “{name}”"),
+            title: format!("New mission “{name}”"),
             name: name.to_owned(),
         },
         indices: vec![],

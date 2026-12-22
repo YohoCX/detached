@@ -215,21 +215,6 @@ fn new_chat_menu(this: WeakEntity<ChatList>, cx: &App) -> DrawnMenu {
             menu.hint_text(hint)
         }
     });
-    let menu = if session
-        .iter()
-        .any(|r| !r.read_only && super::worktree_repo(&r.path, cx).is_some())
-    {
-        menu.item("In a new worktree…", |w, cx| {
-            crate::search::choose_writable_checkout(
-                "Choose repository for worktree chat",
-                super::new_worktree_chat,
-                w,
-                cx,
-            );
-        })
-    } else {
-        menu
-    };
     refresh(menu)
 }
 

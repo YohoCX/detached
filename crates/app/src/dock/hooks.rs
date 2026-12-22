@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui_kit::base::dock::NodeId;
-use gpui_kit::{AnyElement, AnyView, AnyWindowHandle, App, FocusHandle, Global, Window};
+use gpui_kit::{AnyElement, AnyWindowHandle, App, FocusHandle, Global, Window};
 use ui::DrawnMenu;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -50,7 +50,6 @@ pub(crate) struct TerminalBelow {
 pub(crate) type CheckoutCallback = Box<dyn FnOnce(String, &mut Window, &mut App)>;
 pub(crate) type CheckoutPicker = fn(&'static str, bool, CheckoutCallback, &mut Window, &mut App);
 pub(crate) type NewTabBuilder = fn(DrawnMenu, PaneTarget, &App) -> DrawnMenu;
-pub(crate) type CenterPage = fn(&App) -> Option<AnyView>;
 pub(crate) type ChatVisibilityFn = fn(&[(String, u32)], &mut App);
 pub(crate) type LiveWorkFn = fn(&App) -> Vec<String>;
 pub(crate) type FocusBlockerFn = fn(&App) -> bool;
@@ -88,7 +87,6 @@ struct Hooks {
     close_policy: Option<ClosePolicy>,
     path_reveal: Option<PathReveal>,
     strip_ends: Option<StripEnds>,
-    center_page: Option<CenterPage>,
     terminal_below: Option<TerminalBelow>,
     checkout_picker: Option<CheckoutPicker>,
     chat_visibility: Option<ChatVisibilityFn>,
@@ -114,10 +112,6 @@ pub(crate) fn register_path_reveal(cx: &mut App, reveal: PathReveal) {
 
 pub(crate) fn register_strip_ends(cx: &mut App, ends: StripEnds) {
     cx.default_global::<Hooks>().strip_ends = Some(ends);
-}
-
-pub(crate) fn register_center_page(cx: &mut App, page: CenterPage) {
-    cx.default_global::<Hooks>().center_page = Some(page);
 }
 
 pub(crate) fn register_terminal_below(cx: &mut App, below: TerminalBelow) {
@@ -206,10 +200,6 @@ pub(super) fn strip_ends(cx: &App) -> Option<StripEnds> {
     cx.try_global::<Hooks>()?.strip_ends
 }
 
-pub(super) fn center_page(cx: &App) -> Option<AnyView> {
-    cx.try_global::<Hooks>()?.center_page?(cx)
-}
-
 pub(super) fn local_shell_folder(cwd: Option<String>, cx: &mut App) -> Option<String> {
     let below = cx.try_global::<Hooks>()?.terminal_below?;
     (below.local_shell_folder)(cwd, cx)
@@ -275,7 +265,6 @@ pub(crate) fn missing_hooks(cx: &App) -> Vec<&'static str> {
         close_policy,
         path_reveal,
         strip_ends,
-        center_page,
         terminal_below,
         checkout_picker,
         chat_visibility,
@@ -292,7 +281,6 @@ pub(crate) fn missing_hooks(cx: &App) -> Vec<&'static str> {
         ("close_policy", close_policy.is_some()),
         ("path_reveal", path_reveal.is_some()),
         ("strip_ends", strip_ends.is_some()),
-        ("center_page", center_page.is_some()),
         ("terminal_below", terminal_below.is_some()),
         ("checkout_picker", checkout_picker.is_some()),
         ("chat_visibility", chat_visibility.is_some()),

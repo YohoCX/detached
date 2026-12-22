@@ -28,27 +28,6 @@ pub(crate) fn ask_item<'a>(
     })
 }
 
-pub(crate) fn single_choice(questions: &[Question]) -> Option<&Question> {
-    let [q] = questions else { return None };
-    (!q.multi && !q.options.is_empty()).then_some(q)
-}
-
-pub(crate) fn answer_question(entry: &Entry, choice: &str, cx: &mut App) -> bool {
-    let Kind::Ask { id, session, .. } = &entry.kind else {
-        return false;
-    };
-    let Some(session) = session.upgrade() else {
-        return false;
-    };
-    let Some(q) =
-        ask_item(session.read(cx), id).and_then(|(_, _, questions)| single_choice(questions))
-    else {
-        return false;
-    };
-    let answers = BTreeMap::from([(q.question.clone(), choice.to_owned())]);
-    answer_questions(entry, answers, cx)
-}
-
 pub(crate) fn answer_questions(
     entry: &Entry,
     answers: BTreeMap<String, String>,

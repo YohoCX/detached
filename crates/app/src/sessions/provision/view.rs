@@ -8,7 +8,7 @@ use gpui_kit::{
 };
 use kernel::doc::Doc;
 
-use ui::{self, GAP, segmented, text, theme};
+use ui::{self, GAP, text, theme};
 
 use super::*;
 use ui::key_hints::{HintChange, HintClick};
@@ -19,18 +19,15 @@ impl Render for Sheet {
             return div().into_any_element();
         };
         let title = match dialog {
-            Dialog::Form(f) => f.set.as_ref().map_or_else(
-                || "New session".into(),
-                |s| format!("Add a repository to {}", s.name),
-            ),
+            Dialog::Form(f) => format!("Add a repository to {}", f.set.name),
             Dialog::Manage(m) => match m.mode {
                 Manage::Archive => format!("Archive {}?", m.set.name),
                 Manage::Resume(_) => format!("Resume {}?", m.set.name),
                 Manage::Cleanup(Some(_)) => "Remove from session".into(),
                 Manage::Cleanup(None) => "Remove worktrees".into(),
             },
-            Dialog::Result(_, set, _) if self.busy => format!("Preparing {}", set.name),
-            Dialog::Result(_, set, _) => set.name.clone(),
+            Dialog::Result(_, set) if self.busy => format!("Preparing {}", set.name),
+            Dialog::Result(_, set) => set.name.clone(),
         };
         let body = div()
             .id("sessions.provision.fields")
@@ -40,7 +37,7 @@ impl Render for Sheet {
             .map(|d| match dialog {
                 Dialog::Form(form) => self.render_form(d, form, cx),
                 Dialog::Manage(m) => self.render_management(d, m, cx),
-                Dialog::Result(ws, set, _) => self.render_result(d, ws, set, cx),
+                Dialog::Result(ws, set) => self.render_result(d, ws, set, cx),
             })
             .when_some(self.error.clone(), |d, error| {
                 d.child(warning("sessions.provision.error", error, cx))
@@ -91,58 +88,6 @@ impl Render for Sheet {
                     cx.stop_propagation();
                 }
             }));
-        if let Dialog::Form(form) = dialog
-            && form.set.is_none()
-        {
-            let cancel = self.action(
-                "sessions.provision.cancel",
-                "Cancel",
-                Kind::Quiet,
-                true,
-                |s, _, cx| s.close(cx),
-                cx,
-            );
-            let t = theme(cx);
-            return frame
-                .size_full()
-                .items_center()
-                .child(
-                    div()
-                        .size_full()
-                        .max_w(px(760.))
-                        .flex()
-                        .flex_col()
-                        .min_h_0()
-                        .child(
-                            header
-                                .px(GAP * 2.)
-                                .h(ui::theme::scale(px(46.)))
-                                .border_b_1()
-                                .border_color(t.line)
-                                .child(cancel),
-                        )
-                        .child(
-                            body.test_support()
-                                .p(GAP * 2.)
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scroll(),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_none()
-                                .flex_wrap()
-                                .justify_end()
-                                .px(GAP * 2.)
-                                .py(GAP)
-                                .border_t_1()
-                                .border_color(t.line)
-                                .child(self.form_button(form, cx)),
-                        ),
-                )
-                .into_any_element();
-        }
         let footer = self
             .dialog_footer(dialog, cx)
             .map(|f| div().px(GAP * 2.).py(GAP).child(f).into_any_element());
@@ -156,15 +101,6 @@ impl Render for Sheet {
                 footer,
                 cx,
             ));
-        if self.page_mode() {
-            return div()
-                .size_full()
-                .flex()
-                .justify_center()
-                .min_h_0()
-                .child(content.max_w(px(760.)).w_full().max_h_full())
-                .into_any_element();
-        }
         let handle = cx.weak_entity();
         ui::modal(
             px(560.),
@@ -192,61 +128,13 @@ impl Sheet {
             .cloned()
     }
 
-    pub(super) fn page_mode(&self) -> bool {
-        matches!(
-            &self.dialog,
-            Some(Dialog::Form(Form { set: None, .. }) | Dialog::Result(_, _, true))
-        )
-    }
-
     fn render_form(
         &self,
         mut d: gpui_kit::Stateful<gpui_kit::Div>,
         f: &Form,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Stateful<gpui_kit::Div> {
-        let adding = f.set.is_some();
-        let name = self.name.read(cx).value();
         let branch = self.branch.read(cx).value();
-        if !adding {
-            let busy = self.busy;
-            let name_arrow = name.to_string();
-            let adopt = segmented::on_arrows(
-                segmented::label(
-                    "sessions.mode.adopt",
-                    "Worktrees I already have…",
-                    false,
-                    cx,
-                )
-                .when(busy, |b| b.opacity(0.5))
-                .when(!busy, |b| {
-                    b.on_hint_click(move |_, window, cx| {
-                        crate::sessions::sheet::adopt_from_new(name.to_string(), window, cx)
-                    })
-                }),
-                1,
-                2,
-                |_, _, _| {},
-            );
-            let branch_mode = segmented::on_arrows(
-                segmented::label("sessions.mode.branch", "A new branch", true, cx).test_support(),
-                0,
-                2,
-                move |next, window, cx| {
-                    if !busy && next == 1 {
-                        crate::sessions::sheet::adopt_from_new(name_arrow.clone(), window, cx);
-                    }
-                },
-            );
-            d = d
-                .child(
-                    segmented::group("sessions.mode", cx)
-                        .self_start()
-                        .child(branch_mode)
-                        .child(ui::disabled(adopt, self.busy).test_support()),
-                )
-                .child(field("Session name", "sessions.new.name", &self.name, cx));
-        }
         d = d
             .child(
                 div()
@@ -263,7 +151,7 @@ impl Sheet {
                             .min_w_0()
                             .truncate()
                             .child(if branch.is_empty() {
-                                detail("From the session name", cx)
+                                detail("No branch", cx)
                             } else {
                                 mono(branch.clone(), cx)
                             }),
@@ -295,13 +183,7 @@ impl Sheet {
                     &self.branch,
                     cx,
                 ))
-            })
-            .when_some(
-                f.shared_preview
-                    .as_ref()
-                    .and_then(|result| result.as_ref().err()),
-                |d, error| d.child(warning("sessions.branch.error", error.to_string(), cx)),
-            );
+            });
         d.child(
             div()
                 .font_weight(FontWeight::SEMIBOLD)
@@ -364,11 +246,9 @@ impl Sheet {
                                         !self.busy,
                                         cx.listener(move |s, checked: &bool, _, cx| {
                                             if let Some(Dialog::Form(f)) = &mut s.dialog {
-                                                if f.set.is_some() {
-                                                    for row in &mut f.rows {
-                                                        row.checked = false;
-                                                        row.adopt = false;
-                                                    }
+                                                for row in &mut f.rows {
+                                                    row.checked = false;
+                                                    row.adopt = false;
                                                 }
                                                 f.rows[i].checked = *checked;
                                             }
@@ -543,30 +423,16 @@ impl Sheet {
     }
 
     fn form_button(&self, f: &Form, cx: &Context<Self>) -> AnyElement {
-        let mut selected = f.rows.iter().filter(|r| r.checked);
-        let label = if f.set.is_some() {
-            selected.next().map_or_else(
-                || "Add repository".into(),
-                |r| format!("Add {}", r.repo.name),
-            )
-        } else {
-            match selected.count() {
-                0 => "Create worktrees".into(),
-                1 => "Create 1 worktree".into(),
-                n => format!("Create {n} worktrees"),
-            }
-        };
+        let label = f.rows.iter().find(|r| r.checked).map_or_else(
+            || "Add repository".into(),
+            |r| format!("Add {}", r.repo.name),
+        );
         button_capped(
             "sessions.create.submit",
             label,
             Kind::Primary,
             ui::theme::control::action_button_max(),
-            !self.busy
-                && valid(
-                    f,
-                    &self.name.read(cx).value(),
-                    &self.branch.read(cx).value(),
-                ),
+            !self.busy && valid(f),
             self.command(Self::submit, cx),
             cx,
         )
@@ -856,57 +722,26 @@ impl Sheet {
                     }
                 }
             }
-            Dialog::Result(scope, set, open) => {
-                let count = set.members.iter().filter(|m| m.state.usable()).count();
-                let enabled = !self.busy && *open && count > 0;
-                let (id, scope) = (set.id.clone(), scope.clone());
-                let open_btn = button_capped(
-                    "sessions.openCreated",
-                    format!("Open {}", set.name),
-                    Kind::Primary,
-                    ui::theme::control::action_button_max(),
-                    enabled,
-                    {
-                        let handle = cx.weak_entity();
-                        move |window, cx| {
-                            select(&scope, &id, cx);
-                            _ = handle.update(cx, |s, cx| s.close(cx));
-                            crate::sessions::api::open_bare(&id, window, cx);
-                            crate::files::choose_explorer(
-                                crate::files::ExplorerMode::Files,
-                                window,
-                                cx,
-                            );
-                        }
+            Dialog::Result(_, set) => {
+                if set.archived.is_some() || set.members.iter().all(|m| m.state.usable()) {
+                    return Some(self.footer(None, cx));
+                }
+                let id = set.id.clone();
+                let handle = cx.weak_entity();
+                button(
+                    "sessions.result.archive",
+                    "Archive the mission",
+                    Kind::Quiet,
+                    !self.busy,
+                    move |_, cx| {
+                        _ = handle.update(cx, |s, cx| s.close(cx));
+                        archive_now(id.clone(), cx);
                     },
                     cx,
-                );
-                if set.archived.is_none() && set.members.iter().any(|m| !m.state.usable()) {
-                    let archive_id = set.id.clone();
-                    let handle = cx.weak_entity();
-                    let archive_btn = button(
-                        "sessions.result.archive",
-                        "Archive session",
-                        Kind::Quiet,
-                        !self.busy,
-                        move |_, cx| {
-                            _ = handle.update(cx, |s, cx| s.close(cx));
-                            archive_now(archive_id.clone(), cx);
-                        },
-                        cx,
-                    );
-                    div()
-                        .flex()
-                        .gap(GAP)
-                        .child(archive_btn)
-                        .child(open_btn)
-                        .into_any_element()
-                } else {
-                    open_btn
-                }
+                )
             }
         };
-        Some(self.footer(primary, cx))
+        Some(self.footer(Some(primary), cx))
     }
 
     fn render_result(
@@ -1123,7 +958,7 @@ impl Sheet {
         d
     }
 
-    fn footer(&self, button: AnyElement, cx: &Context<Self>) -> gpui_kit::Div {
+    fn footer(&self, button: Option<AnyElement>, cx: &Context<Self>) -> gpui_kit::Div {
         div()
             .flex()
             .flex_wrap()
@@ -1138,7 +973,7 @@ impl Sheet {
                 |s, _, cx| s.close(cx),
                 cx,
             ))
-            .child(button)
+            .children(button)
     }
 
     fn command(

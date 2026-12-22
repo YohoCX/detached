@@ -41,7 +41,6 @@ fn register_dock(cx: &mut App) {
     window::overlay(cx, provision::overlay);
     window::overlay(cx, finish::overlay);
     dock::register_doc(cx, "past-chat", archive::PastChats);
-    dock::register_center_page(cx, provision::page);
 }
 
 fn guides() -> [Guide; 3] {
@@ -82,7 +81,6 @@ fn guides() -> [Guide; 3] {
 }
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
-    crate::repos::register_start_mission(cx, provision::new_chat);
     kernel::workset::register_shell_blocker(cx, crate::terminal::live_in);
     finish::watch(cx);
     register_dock(cx);
@@ -100,14 +98,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             .iter()
             .any(|set| set.id == workspace.session_id())
     };
-    let new_session = actions::register_when(
-        cx,
-        "session.new",
-        "New Session…",
-        Group::View,
-        |cx| Workspace::get(cx).id().is_some(),
-        provision::new,
-    );
     let session_actions = [
         (
             "work.finish",
@@ -135,14 +125,8 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             "Adopt Worktrees…",
             sheet::adopt as fn(&mut Window, &mut App),
         ),
-        ("session.archive", "History", |w, cx| {
-            provision::dismiss_new(cx);
-            open_archive(w, cx);
-        }),
-        ("panel.usage", "Usage", |w, cx| {
-            provision::dismiss_new(cx);
-            open_usage(w, cx);
-        }),
+        ("session.archive", "History", open_archive),
+        ("panel.usage", "Usage", open_usage),
         ("work.history", "Finished Work", finish::history),
         ("room.processes", "Processes", |w, cx| {
             panel::open_tool("processes", w, cx)
@@ -152,7 +136,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     ]
     .into_iter()
     .map(|(id, title, f)| actions::register(cx, id, title, Group::View, f))
-    .chain([new_session])
     .chain(session_actions)
     .collect()
 }

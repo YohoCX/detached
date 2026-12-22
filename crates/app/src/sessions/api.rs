@@ -5,7 +5,6 @@ use gpui_kit::{AnyView, App, AppContext, Window};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
-use super::provision;
 use crate::dock;
 
 pub(crate) fn archive_view(window: &mut Window, cx: &mut App) -> AnyView {
@@ -44,7 +43,6 @@ pub(crate) fn set_expanded(id: &str, open: bool, cx: &mut App) {
 }
 
 pub(crate) fn select(id: &str, window: &mut Window, cx: &mut App) {
-    provision::dismiss_new(cx);
     set_expanded(id, true, cx);
     crate::window::enter_session(window, cx);
     Workspace::global(cx).update(cx, |w, cx| w.switch_session(id, cx));

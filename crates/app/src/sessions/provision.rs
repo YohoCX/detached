@@ -23,18 +23,7 @@ impl Global for Controller {}
 
 pub fn overlay(window: &mut Window, cx: &mut App) -> AnyView {
     let sheet = cx.new(|cx| {
-        let name = cx.new(|cx| InputState::new(window, cx));
         let branch = cx.new(|cx| InputState::new(window, cx));
-        cx.subscribe_in(
-            &name,
-            window,
-            |s: &mut Sheet, _, e: &InputEvent, window, cx| {
-                if matches!(e, InputEvent::Change) {
-                    s.name_changed(window, cx);
-                }
-            },
-        )
-        .detach();
         cx.subscribe(&branch, |s: &mut Sheet, _, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
                 s.preview(cx);
@@ -49,7 +38,6 @@ pub fn overlay(window: &mut Window, cx: &mut App) -> AnyView {
         .detach();
         Sheet {
             focus: cx.focus_handle(),
-            name,
             branch,
             dialog: None,
             loading: None,
@@ -59,108 +47,14 @@ pub fn overlay(window: &mut Window, cx: &mut App) -> AnyView {
             stop: false,
             error: None,
             retries: HashMap::new(),
-            chat_repo: None,
         }
     });
     cx.set_global(Controller(sheet.downgrade()));
-    cx.new(|_| Overlay(sheet)).into()
-}
-
-struct Overlay(Entity<Sheet>);
-
-impl Render for Overlay {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.0.read(cx).page_mode() {
-            gpui_kit::Empty.into_any_element()
-        } else {
-            self.0.clone().into_any_element()
-        }
-    }
-}
-
-pub(crate) fn page(cx: &App) -> Option<AnyView> {
-    let sheet = sheet(cx)?;
-    (sheet.read(cx).page_mode() && sheet.read(cx).in_scope(cx)).then(|| sheet.into())
-}
-
-pub(crate) fn new_page(cx: &App) -> Option<(String, Option<String>)> {
-    let sheet = sheet(cx)?;
-    let s = sheet.read(cx);
-    if !s.in_scope(cx) {
-        return None;
-    }
-    match &s.dialog {
-        Some(Dialog::Form(Form { set: None, .. })) => {
-            let name = s.name.read(cx).value();
-            Some((
-                if name.trim().is_empty() {
-                    "New session".into()
-                } else {
-                    name.trim().to_owned()
-                },
-                None,
-            ))
-        }
-        Some(Dialog::Result(_, set, true)) => Some((set.name.clone(), Some(set.id.clone()))),
-        _ => None,
-    }
+    sheet.into()
 }
 
 fn sheet(cx: &App) -> Option<Entity<Sheet>> {
     cx.try_global::<Controller>().and_then(|c| c.0.upgrade())
-}
-
-pub fn new(window: &mut Window, cx: &mut App) {
-    new_named("", window, cx);
-}
-
-pub(crate) fn new_for_issue(name: &str, branch: &str, window: &mut Window, cx: &mut App) {
-    crate::shell::enter_session(window, cx);
-    form(None, name, Some(branch), None, window, cx);
-}
-
-pub(crate) fn new_named(name: &str, window: &mut Window, cx: &mut App) {
-    crate::shell::enter_session(window, cx);
-    if let Some(sheet) = sheet(cx)
-        && sheet.read(cx).new_form()
-        && sheet.read(cx).in_scope(cx)
-    {
-        if !name.is_empty() && !sheet.read(cx).busy {
-            let input = sheet.read(cx).name.clone();
-            input.update(cx, |input, cx| {
-                input.set_value(name, window, cx);
-                input.focus(window, cx);
-            });
-        }
-        return;
-    }
-    form(None, name, None, None, window, cx);
-}
-
-pub(crate) fn dismiss_new(cx: &mut App) -> bool {
-    if let Some(sheet) = sheet(cx)
-        && sheet.read(cx).page_mode()
-        && sheet.read(cx).in_scope(cx)
-    {
-        return sheet.update(cx, |s, cx| {
-            if s.busy {
-                return false;
-            }
-            s.close(cx);
-            true
-        });
-    }
-    true
-}
-
-pub(super) fn focus_new(window: &mut Window, cx: &mut App) {
-    if let Some(sheet) = sheet(cx)
-        && sheet.read(cx).new_form()
-        && sheet.read(cx).in_scope(cx)
-    {
-        let name = sheet.read(cx).name.clone();
-        name.update(cx, |input, cx| input.focus(window, cx));
-    }
 }
 
 pub(crate) fn recipe_accepted(scope: &ScopeId, repo: &str, cx: &mut App) {
@@ -177,7 +71,7 @@ pub(crate) fn recipe_accepted(scope: &ScopeId, repo: &str, cx: &mut App) {
 
 pub fn add(window: &mut Window, cx: &mut App) {
     if let Some(set) = selected(cx) {
-        form(Some(set), "", None, None, window, cx);
+        form(set, window, cx);
     }
 }
 
@@ -189,19 +83,7 @@ fn selected(cx: &App) -> Option<Workset> {
         .cloned()
 }
 
-pub(crate) fn new_chat(repo: String, window: &mut Window, cx: &mut App) {
-    crate::shell::enter_session(window, cx);
-    form(None, "", None, Some(repo), window, cx);
-}
-
-fn form(
-    set: Option<Workset>,
-    name: &str,
-    branch_override: Option<&str>,
-    chat_repo: Option<String>,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn form(set: Workset, window: &mut Window, cx: &mut App) {
     let w = Workspace::get(cx);
     if w.id().is_none() {
         return;
@@ -211,12 +93,7 @@ fn form(
         .repos()
         .iter()
         .filter(|r| {
-            r.worktree_of.is_none()
-                && !r.read_only
-                && chat_repo.as_ref().is_none_or(|p| *p == r.path)
-                && !set
-                    .as_ref()
-                    .is_some_and(|s| s.members.iter().any(|m| m.repo == r.path))
+            r.worktree_of.is_none() && !r.read_only && !set.members.iter().any(|m| m.repo == r.path)
         })
         .cloned()
         .collect();
@@ -227,18 +104,9 @@ fn form(
             }
             s.dialog = None;
             s.candidates = None;
-            s.chat_repo = chat_repo.clone();
-            let branch = branch_override
-                .or_else(|| set.as_ref().and_then(Workset::default_branch))
-                .unwrap_or("");
+            let branch = set.default_branch().unwrap_or("");
             s.branch
                 .update(cx, |input, cx| input.set_value(branch, window, cx));
-            s.name.update(cx, |input, cx| {
-                input.set_value(name, window, cx);
-                if set.is_none() {
-                    input.focus(window, cx);
-                }
-            });
             let rows = repos
                 .into_iter()
                 .enumerate()
@@ -258,53 +126,42 @@ fn form(
                         i,
                         branch,
                         base,
-                        checked: chat_repo.is_some(),
+                        checked: false,
                         customize: false,
                         preview: None,
                         adopt: false,
                     }
                 })
                 .collect();
-            if set.is_some() {
-                window.focus(&s.focus, cx);
-            }
+            window.focus(&s.focus, cx);
             s.error = None;
             s.loading = None;
-            let adding = set.as_ref().map(|s| s.id.clone());
+            let id = set.id.clone();
             s.dialog = Some(Dialog::Form(Form {
                 scope: scope.clone(),
                 set,
                 rows,
-                generated: branch_override.unwrap_or("").to_string(),
-                edit_branch: branch_override.is_some(),
-                shared_preview: None,
+                edit_branch: false,
                 existing: vec![],
                 failures: HashMap::new(),
             }));
-            if branch_override.is_some() {
-                s.preview(cx);
-            } else if !name.is_empty() {
-                s.name_changed(window, cx);
-            }
-            if let Some(id) = adding {
-                let task = scope.worktree_candidates(cx);
-                s.candidates = Some(cx.spawn(async move |this, cx| {
-                    let result = task.await;
-                    _ = this.update(cx, |s, cx| {
-                        if let Some(Dialog::Form(f)) = &mut s.dialog
-                            && f.scope.id() == scope.id()
-                            && f.set.as_ref().is_some_and(|s| s.id == id)
-                        {
-                            match result {
-                                Ok(rows) => f.existing = rows,
-                                Err(e) => s.error = Some(e.to_string()),
-                            }
-                            cx.notify();
+            let task = scope.worktree_candidates(cx);
+            s.candidates = Some(cx.spawn(async move |this, cx| {
+                let result = task.await;
+                _ = this.update(cx, |s, cx| {
+                    if let Some(Dialog::Form(f)) = &mut s.dialog
+                        && f.scope.id() == scope.id()
+                        && f.set.id == id
+                    {
+                        match result {
+                            Ok(rows) => f.existing = rows,
+                            Err(e) => s.error = Some(e.to_string()),
                         }
-                        s.candidates = None;
-                    });
-                }));
-            }
+                        cx.notify();
+                    }
+                    s.candidates = None;
+                });
+            }));
             cx.refresh_windows();
         });
     }
@@ -319,7 +176,6 @@ fn manage(scope: Scope, set: Workset, mode: Manage, window: &mut Window, cx: &mu
             s.loading = None;
             s.candidates = None;
             s.error = None;
-            s.chat_repo = None;
             window.focus(&s.focus, cx);
             s.dialog = Some(Dialog::Manage(Management {
                 scope,
@@ -414,12 +270,10 @@ pub(crate) fn recover(set: Workset, window: &mut Window, cx: &mut App) {
         let scope = Workspace::get(cx).scope().clone();
         sheet.update(cx, |s, cx| {
             if !s.busy {
-                s.chat_repo = None;
-                let open = set.draft;
                 s.error = None;
                 s.loading = None;
                 s.candidates = None;
-                s.result(scope, set, open, window, cx);
+                s.result(scope, set, window, cx);
                 cx.refresh_windows();
             }
         });
@@ -429,16 +283,14 @@ pub(crate) fn recover(set: Workset, window: &mut Window, cx: &mut App) {
 enum Dialog {
     Form(Form),
     Manage(Management),
-    Result(Scope, Workset, bool),
+    Result(Scope, Workset),
 }
 
 struct Form {
     scope: Scope,
-    set: Option<Workset>,
+    set: Workset,
     rows: Vec<Row>,
-    generated: String,
     edit_branch: bool,
-    shared_preview: Option<Result<(), String>>,
     existing: Vec<Candidate>,
     failures: HashMap<String, String>,
 }
@@ -487,7 +339,6 @@ struct Management {
 
 struct Sheet {
     focus: FocusHandle,
-    name: Entity<InputState>,
     branch: Entity<InputState>,
     dialog: Option<Dialog>,
     loading: Option<Task<()>>,
@@ -497,7 +348,6 @@ struct Sheet {
     stop: bool,
     error: Option<String>,
     retries: HashMap<String, Entity<InputState>>,
-    chat_repo: Option<String>,
 }
 
 impl Sheet {
@@ -509,27 +359,6 @@ impl Sheet {
             None => return true,
         };
         scope.id() == Workspace::get(cx).scope().id()
-    }
-
-    fn new_form(&self) -> bool {
-        matches!(&self.dialog, Some(Dialog::Form(Form { set: None, .. })))
-    }
-
-    fn name_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(Dialog::Form(form)) = &mut self.dialog
-            && !self.busy
-            && form.set.is_none()
-        {
-            let name = self.name.read(cx).value();
-            let generated = suggested_branch(&name);
-            if self.branch.read(cx).value().as_ref() == form.generated {
-                self.branch
-                    .update(cx, |input, cx| input.set_value(&generated, window, cx));
-            }
-            form.generated = generated;
-            self.preview(cx);
-            cx.refresh_windows();
-        }
     }
 
     fn preview(&mut self, cx: &mut Context<Self>) {
@@ -558,24 +387,16 @@ impl Sheet {
                 (!request.branch.trim().is_empty()).then_some((row.i, request))
             })
             .collect();
-        form.shared_preview = None;
         self.loading = None;
-        if let Some((_, first)) = requests.first() {
-            let shared = (form.set.is_none()
-                && !branch.trim().is_empty()
-                && !requests
-                    .iter()
-                    .any(|(_, r)| r.branch.as_str() == branch.as_ref()))
-            .then(|| (first.repo.clone(), branch.to_string()));
+        if !requests.is_empty() {
             let (indices, requests): (Vec<_>, _) = requests.into_iter().unzip();
-            let task = form.scope.preview_provision(cx, shared, requests);
+            let task = form.scope.preview_provision(cx, None, requests);
             self.loading = Some(cx.spawn(async move |this, cx| {
                 let result = task.await;
                 _ = this.update(cx, |s, cx| {
                     if let Some(Dialog::Form(f)) = &mut s.dialog {
                         match result {
                             Ok(preview) => {
-                                f.shared_preview = Some(preview.shared);
                                 for (i, p) in indices.into_iter().zip(preview.rows) {
                                     f.rows[i].preview = Some(p);
                                 }
@@ -595,9 +416,8 @@ impl Sheet {
         let Some(Dialog::Form(f)) = &self.dialog else {
             return;
         };
-        let name = self.name.read(cx).value().trim().to_owned();
         let branch = self.branch.read(cx).value().to_string();
-        if self.busy || !valid(f, &name, &branch) {
+        if self.busy || !valid(f) {
             return;
         }
         let scope = f.scope.clone();
@@ -605,35 +425,13 @@ impl Sheet {
         let adopt = selected.first().filter(|r| r.adopt).and_then(|r| {
             existing(f, &r.repo.path, &r.request(&branch, cx).branch).map(|c| c.path.clone())
         });
-        let requests: Vec<_> = selected.iter().map(|r| r.request(&branch, cx)).collect();
-        let run = if let Some(set) = &f.set {
-            if let Some(path) = adopt {
-                self.commit(
-                    scope,
-                    EditSession::AddExisting {
-                        id: set.id.clone(),
-                        path,
-                    },
-                    window,
-                    cx,
-                );
-                return;
-            }
-            let Some(request) = requests.into_iter().next() else {
-                return;
-            };
-            RunWorkset::Add {
-                id: set.id.clone(),
-                request,
-            }
-        } else {
-            RunWorkset::Create {
-                name,
-                branch,
-                requests,
-            }
-        };
-        self.run(scope, run, window, cx);
+        let request = selected.first().map(|r| r.request(&branch, cx));
+        let id = f.set.id.clone();
+        if let Some(path) = adopt {
+            self.commit(scope, EditSession::AddExisting { id, path }, window, cx);
+        } else if let Some(request) = request {
+            self.run(scope, RunWorkset::Add { id, request }, window, cx);
+        }
     }
 
     fn load_cleanup(&mut self, cx: &mut Context<Self>) {
@@ -797,13 +595,10 @@ impl Sheet {
         self.stop = false;
         self.error = None;
         let reopening = matches!(run, RunWorkset::Resume(_))
-            || matches!(&self.dialog, Some(Dialog::Result(_, set, _)) if set.archived.is_some());
+            || matches!(&self.dialog, Some(Dialog::Result(_, set)) if set.archived.is_some());
         let changed: Vec<_> = match &run {
-            RunWorkset::Create { requests, .. } => {
-                requests.iter().map(|r| r.repo.clone()).collect()
-            }
             RunWorkset::Add { request, .. } => vec![request.repo.clone()],
-            RunWorkset::Resume(_) => vec![],
+            RunWorkset::Create { .. } | RunWorkset::Resume(_) => vec![],
             RunWorkset::Change { repos, .. } => repos.clone(),
         };
         let tag = detached_core::backend::random();
@@ -840,11 +635,11 @@ impl Sheet {
                     }
                     return;
                 }
-                if let Some(Dialog::Form(form)) = &s.dialog {
-                    let open = form.set.is_none();
-                    s.result(scope.clone(), set.clone(), open, window, cx);
-                } else if matches!(&s.dialog, Some(Dialog::Manage(m)) if matches!(m.mode, Manage::Resume(_))) {
-                    s.result(scope.clone(), set.clone(), false, window, cx);
+                let resumes = |m: &Management| matches!(m.mode, Manage::Resume(_));
+                if matches!(&s.dialog, Some(Dialog::Form(_)))
+                    || matches!(&s.dialog, Some(Dialog::Manage(m)) if resumes(m))
+                {
+                    s.result(scope.clone(), set.clone(), window, cx);
                 } else {
                     s.replace(set.clone());
                     s.sync_retry_inputs(&set, window, cx);
@@ -855,21 +650,6 @@ impl Sheet {
                 }
                 if stopped {
                     s.error = Some("Cancelled. No further worktrees were changed.".into());
-                }
-                if !stopped
-                    && scope.id().is_local()
-                    && Workspace::get(cx).scope().id() == scope.id()
-                    && let Some(repo) = &s.chat_repo
-                    && let Some(member) = set
-                        .members
-                        .iter()
-                        .find(|m| &m.repo == repo && m.stage == Stage::Ready)
-                {
-                    let path = member.path.clone();
-                    select(&scope, &set.id, cx);
-                    s.close(cx);
-                    crate::chat::new_chat(path, cx);
-                    return;
                 }
                 if reopening && set.archived.is_none() {
                     s.close(cx);
@@ -888,10 +668,12 @@ impl Sheet {
                             s.load_cleanup(cx);
                         }
                     }
-                    Some(Dialog::Result(_, _, false))
+                    Some(Dialog::Result(..))
                         if !reopening
                             && !stopped
-                            && set.members.iter()
+                            && set
+                                .members
+                                .iter()
                                 .all(|m| !changed.contains(&m.repo) || m.stage == Stage::Ready) =>
                     {
                         s.close(cx);
@@ -905,17 +687,10 @@ impl Sheet {
         cx.notify();
     }
 
-    fn result(
-        &mut self,
-        scope: Scope,
-        set: Workset,
-        open: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn result(&mut self, scope: Scope, set: Workset, window: &mut Window, cx: &mut Context<Self>) {
         self.retries.clear();
         self.sync_retry_inputs(&set, window, cx);
-        self.dialog = Some(Dialog::Result(scope, set, open));
+        self.dialog = Some(Dialog::Result(scope, set));
     }
 
     fn sync_retry_inputs(&mut self, set: &Workset, window: &mut Window, cx: &mut Context<Self>) {
@@ -931,7 +706,7 @@ impl Sheet {
 
     fn replace(&mut self, value: Workset) {
         match &mut self.dialog {
-            Some(Dialog::Result(_, set, _)) => *set = value,
+            Some(Dialog::Result(_, set)) => *set = value,
             Some(Dialog::Manage(m)) => m.set = value,
             _ => {}
         }
@@ -945,7 +720,6 @@ impl Sheet {
             self.loading = None;
             self.candidates = None;
             self.dialog = None;
-            self.chat_repo = None;
         }
         cx.refresh_windows();
     }
@@ -979,52 +753,8 @@ fn existing<'a>(f: &'a Form, repo: &str, branch: &str) -> Option<&'a Candidate> 
         .find(|c| c.repo == repo && c.branch.as_deref() == Some(branch) && c.refusal.is_none())
 }
 
-fn suggested_branch(name: &str) -> String {
-    let name = name.trim();
-    if name.contains('/')
-        && !name.starts_with('-')
-        && !name.ends_with('.')
-        && !name.contains("..")
-        && !name.contains("@{")
-        && !name
-            .chars()
-            .any(|c| c.is_ascii_control() || c.is_whitespace() || "~^:?*[\\".contains(c))
-        && name
-            .split('/')
-            .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"))
-    {
-        return name.to_owned();
-    }
-    let lower = name.to_lowercase();
-    let slug = lower
-        .split(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_' | '.'))
-        .map(|part| part.trim_matches(['-', '.']))
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("-");
-    let slug = slug
-        .split('.')
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(".");
-    if slug.is_empty() {
-        return String::new();
-    }
-    if let Some(base) = slug.strip_suffix(".lock") {
-        return format!("feature/{base}-lock");
-    }
-    format!("feature/{slug}")
-}
-
-fn valid(f: &Form, name: &str, branch: &str) -> bool {
-    let name = name.trim();
-    (f.set.is_some()
-        || !name.is_empty()
-            && !name.eq_ignore_ascii_case("Main checkouts")
-            && !name.chars().any(char::is_control)
-            && !branch.trim().is_empty()
-            && f.shared_preview.as_ref().is_some_and(Result::is_ok))
-        && f.rows.iter().any(|r| r.checked)
+fn valid(f: &Form) -> bool {
+    f.rows.iter().any(|r| r.checked)
         && f.rows
             .iter()
             .filter(|r| r.checked)
@@ -1044,29 +774,4 @@ fn resumed(scope: &Scope, set: &Workset, window: &mut Window, cx: &mut App) {
 
 fn select(scope: &Scope, id: &str, cx: &mut App) {
     Workspace::global(cx).update(cx, |w, cx| w.select_saved_session(scope.id(), id, cx));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::suggested_branch;
-
-    #[test]
-    fn branch_suggestions_keep_refs_and_make_valid_slugs_from_titles() {
-        for (name, expected) in [
-            ("", ""),
-            (" ? ... ", ""),
-            ("App maintenance", "feature/app-maintenance"),
-            (
-                "APP-123: Показать статус?",
-                "feature/app-123-показать-статус",
-            ),
-            ("Release 0.6.1", "feature/release-0.6.1"),
-            ("..Ship..0.6.lock...", "feature/ship.0.6-lock"),
-            ("feature/foo.lock", "feature/feature-foo-lock"),
-            ("feature/.hidden", "feature/feature-hidden"),
-            ("Feature/App-maintenance", "Feature/App-maintenance"),
-        ] {
-            assert_eq!(suggested_branch(name), expected, "{name}");
-        }
-    }
 }

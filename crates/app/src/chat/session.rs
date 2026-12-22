@@ -41,7 +41,7 @@ pub(super) fn track(chat: &Entity<Chat>, cx: &mut App) {
         let failed = was != State::Failed && state == State::Failed;
         was = state;
         if state == State::Idle && mark_seen(&chat, cx) {
-            cx.defer(crate::shell::popups::waiting_hud::refresh);
+            cx.defer(crate::shell::popups::alerts::refresh);
         }
         if !completed && !failed {
             return;
@@ -51,7 +51,7 @@ pub(super) fn track(chat: &Entity<Chat>, cx: &mut App) {
             && let Some(composer) = cx.global_mut::<Composers>().0.get_mut(&id)
         {
             composer.unseen = true;
-            cx.defer(crate::shell::popups::waiting_hud::refresh);
+            cx.defer(crate::shell::popups::alerts::refresh);
             if !focused {
                 super::tabs::alert_completion(&chat, failed, cx);
             }
@@ -62,7 +62,7 @@ pub(super) fn track(chat: &Entity<Chat>, cx: &mut App) {
         if let Some(composer) = cx.global_mut::<Composers>().0.remove(&id)
             && composer.unseen
         {
-            cx.defer(crate::shell::popups::waiting_hud::refresh);
+            cx.defer(crate::shell::popups::alerts::refresh);
         }
     })
     .detach();

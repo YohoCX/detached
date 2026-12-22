@@ -17,10 +17,9 @@ use gpui_kit::base::dock::{
 };
 use gpui_kit::base::{ElementExt, ResizeHandleContext, ResizeHandleState, TestSupportExt};
 use gpui_kit::{
-    AnyElement, AnyView, App, Context, Div, Empty, Entity, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render, Role, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder,
-    px,
+    AnyElement, AnyView, App, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement, Pixels, Render, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
 use ui::key_hints::HintClick;
 use ui::{self, TAB_TITLE, radius, space, text, theme};
@@ -122,22 +121,8 @@ impl DockAreaRenderer for Skin {
         div().id("dock").size_full()
     }
 
-    fn center_frame(&self, _: &mut Window, cx: &mut App) -> Stateful<Div> {
-        div()
-            .id("dock.center")
-            .when_some(hooks::center_page(cx), |d, page| {
-                d.child(
-                    div()
-                        .id("sessions.new.page")
-                        .min_h_0()
-                        .overflow_hidden()
-                        .map(|mut d| {
-                            d.style().flex_grow = Some(1e4);
-                            d
-                        })
-                        .child(page),
-                )
-            })
+    fn center_frame(&self, _: &mut Window, _: &mut App) -> Stateful<Div> {
+        div().id("dock.center")
     }
 
     fn render_split_handle(
@@ -280,9 +265,6 @@ impl TabGroupRenderer for Group {
     ) -> AnyElement {
         let labels = labels(group, cx);
         let t = theme(cx);
-        if hooks::center_page(cx).is_some() {
-            return Empty.into_any_element();
-        }
         let active = group.active_ix();
         let count = group.panels().len();
         let mut meta = tab_bar::collect_meta(group, &labels, cx);
@@ -368,9 +350,6 @@ impl TabGroupRenderer for Group {
         _: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        if hooks::center_page(cx).is_some() {
-            return Empty.into_any_element();
-        }
         let node = group.node();
         let highlight = self
             .1
