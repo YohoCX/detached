@@ -84,6 +84,68 @@ fn files_and_fences_name_their_language() {
 }
 
 #[test]
+fn queries_of_our_own_name_the_parts() {
+    let check = |tag: &str, text: &str, parts: &[(&str, &str)]| {
+        let syntax = syntax(tag, text);
+        for (part, name) in parts {
+            assert_named(&syntax, part, name);
+        }
+    };
+    let tsx = "const App = (p: Props) => <div className=\"a\">{p.size + 12}</div>;";
+    check(
+        "tsx",
+        tsx,
+        &[
+            ("const", "keyword"),
+            ("Props", "type"),
+            ("div", "tag"),
+            ("className", "attribute"),
+            ("12", "number"),
+        ],
+    );
+    let csharp = "// note\nclass Box { string Name = \"a\"; int Size() { return 12; } }";
+    check(
+        "c#",
+        csharp,
+        &[
+            ("// note", "comment"),
+            ("class", "keyword"),
+            ("Box", "type"),
+            ("\"a\"", "string"),
+            ("Size", "function"),
+            ("12", "number"),
+        ],
+    );
+    let graphql = "# note\ntype User { age(min: Int = 12): Int! @old(why: \"a\") }";
+    check(
+        "gql",
+        graphql,
+        &[
+            ("# note", "comment"),
+            ("type", "keyword"),
+            ("User", "type"),
+            ("Int", "type"),
+            ("12", "number"),
+            ("old", "attribute"),
+            ("\"a\"", "string"),
+        ],
+    );
+    let proto = "syntax = \"proto3\";\n// note\nmessage User { repeated Item items = 12; }";
+    check(
+        "protobuf",
+        proto,
+        &[
+            ("\"proto3\"", "string"),
+            ("message", "keyword"),
+            ("// note", "comment"),
+            ("User", "type"),
+            ("Item", "type"),
+            ("12", "number"),
+        ],
+    );
+}
+
+#[test]
 fn plain_text_is_one_run_without_a_style() {
     let syntax = Syntax::of(Language::plain(), "hello {\"a\": 1}");
     assert_eq!(

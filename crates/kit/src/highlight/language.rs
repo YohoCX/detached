@@ -133,9 +133,13 @@ static LANGUAGES: [Language; 23] = [
     )
     .aliases(&["c++"])
     .extensions(&["cpp", "cc", "cxx", "hpp", "hh", "hxx"]),
-    Language::new("csharp", tree_sitter_c_sharp::LANGUAGE, "")
-        .aliases(&["c#"])
-        .extensions(&["cs", "csx", "cake"]),
+    Language::new(
+        "csharp",
+        tree_sitter_c_sharp::LANGUAGE,
+        tree_sitter_c_sharp::HIGHLIGHTS_QUERY,
+    )
+    .aliases(&["c#"])
+    .extensions(&["cs", "csx", "cake"]),
     Language::new(
         "css",
         tree_sitter_css::LANGUAGE,
@@ -155,7 +159,12 @@ static LANGUAGES: [Language; 23] = [
         include_str!("languages/go/highlights.scm"),
     )
     .extensions(&["go"]),
-    Language::new("graphql", tree_sitter_graphql::LANGUAGE, "").extensions(&["graphql", "gql"]),
+    Language::new(
+        "graphql",
+        tree_sitter_graphql::LANGUAGE,
+        include_str!("languages/graphql/highlights.scm"),
+    )
+    .extensions(&["graphql", "gql"]),
     Language::new(
         "html",
         tree_sitter_html::LANGUAGE,
@@ -218,9 +227,13 @@ static LANGUAGES: [Language; 23] = [
     .aliases(&["php3"])
     .extensions(&["php", "php4", "php5", "phtml", "ctp"])
     .injections(include_str!("languages/php/injections.scm")),
-    Language::new("proto", tree_sitter_proto::LANGUAGE, "")
-        .aliases(&["protobuf"])
-        .extensions(&["proto"]),
+    Language::new(
+        "proto",
+        tree_sitter_proto::LANGUAGE,
+        include_str!("languages/proto/highlights.scm"),
+    )
+    .aliases(&["protobuf"])
+    .extensions(&["proto"]),
     Language::new(
         "python",
         tree_sitter_python::LANGUAGE,
@@ -243,9 +256,13 @@ static LANGUAGES: [Language; 23] = [
     Language::new(
         "tsx",
         tree_sitter_typescript::LANGUAGE_TSX,
-        tree_sitter_typescript::HIGHLIGHTS_QUERY,
+        concat!(
+            include_str!("languages/tsx/jsx.scm"),
+            include_str!("languages/typescript/highlights.scm"),
+        ),
     )
-    .extensions(&["tsx"]),
+    .extensions(&["tsx"])
+    .injections(include_str!("languages/javascript/injections.scm")),
     Language::new(
         "typescript",
         tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
