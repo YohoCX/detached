@@ -86,4 +86,15 @@ pub fn draw(out: &Path) {
     click(&mut cx, window, "mission.panel.wide");
     (0..40).for_each(|_| common::tick(&mut cx));
     save(&mut cx, window, out, "changes-wide");
+    click(&mut cx, window, "mission.panel.wide");
+    open(&mut cx, window, "mission");
+    cx.update_window(window, |_, w, cx| {
+        detached_app::actions::dispatch(w, cx, "work.finish")
+    })
+    .unwrap();
+    wait_until(&mut cx, |cx| {
+        shows(cx, window, ("work.finish.left", 0usize).into(), "")
+    });
+    (0..40).for_each(|_| common::tick(&mut cx));
+    save(&mut cx, window, out, "finish");
 }
