@@ -3,16 +3,18 @@
 use detached_core::ext_docs::ExternalDoc;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Task, Window,
-    div,
+    AnyView, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div,
 };
 use kernel::calls::{Scope, ScopeId};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
+use kit::Tone;
+use kit::basis::{Icon, column, row, small};
+use kit::controls::{button, icon_button, tip};
 use kit::markdown::{Markdown, Options, is_web};
-use ui::key_hints::HintClick;
-use ui::{self, Icon, space, text, theme};
+use kit::patterns::{banner, empty};
+use kit::tokens::{ICON_SMALL, height, space};
 
 use crate::actions::{self, Group, Registration};
 use crate::dock::DocKind;
@@ -204,110 +206,66 @@ impl View {
 }
 
 impl Render for View {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
-        let title = self
-            .doc
-            .as_ref()
-            .filter(|d| !d.title.is_empty())
-            .map_or(self.fallback_title.as_str(), |d| d.title.as_str())
-            .to_owned();
-        let meta = match &self.doc {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let title = match &self.doc {
+            Some(doc) if !doc.title.is_empty() => doc.title.clone(),
+            _ => self.fallback_title.clone(),
+        };
+        let from = match &self.doc {
             Some(doc) => match doc.collection.as_deref().filter(|c| !c.is_empty()) {
-                Some(col) => format!("{} · {col}", doc.provider_name),
+                Some(collection) => format!("{} · {collection}", doc.provider_name),
                 None => doc.provider_name.clone(),
             },
             None => self.provider.clone(),
         };
-        let attach = self.doc.clone().map(|doc| {
-            ui::button("ext_doc.attach", "Attach to chat", cx)
-                .test_support()
-                .role(Role::Button)
-                .aria_label("Attach to chat")
-                .tab_index(0)
-                .on_hint_click(move |_, window, cx| {
-                    crate::chat::attach_external_doc(doc.clone(), window, cx);
-                })
+        let words = |id: &'static str, said: &str| {
+            let said = SharedString::from(said.to_owned());
+            div().id(id).test_support().min_w_0().aria_label(said)
+        };
+        let named = row()
+            .flex_1()
+            .child(Icon::Book.size(ICON_SMALL))
+            .child(
+                words("ext_doc.title", &title)
+                    .tooltip(tip(title.clone()))
+                    .child(small(title).strong()),
+            )
+            .child(words("ext_doc.meta", &from).child(small(from).faint()));
+        let url = self.doc.as_ref().and_then(|d| d.url.clone());
+        let open = url.filter(|u| is_web(u)).map(|url| {
+            icon_button("ext_doc.openUrl", Icon::External, "Open in browser")
+                .on_click(move |_, _, cx| crate::util::open_link(&url, cx))
         });
-        let open_btn = self
-            .doc
-            .as_ref()
-            .and_then(|d| d.url.as_ref())
-            .filter(|u| is_web(u))
-            .cloned()
-            .map(|url| {
-                ui::titled(
-                    ui::icon_button(
-                        "ext_doc.openUrl",
-                        Icon::External.size(theme::control::SMALL_ICON),
-                        cx,
-                    ),
-                    "Open in browser",
-                )
-                .test_support()
-                .on_hint_click(move |_, _, cx| crate::util::open_link(&url, cx))
-            });
-        let header = ui::band(
-            div()
-                .flex()
-                .items_center()
-                .gap(space::MD)
-                .px(space::LG)
-                .py(space::SM)
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .text_color(t.muted)
-                        .child(Icon::Book.size(theme::control::SMALL_ICON)),
-                )
-                .child(
-                    div()
-                        .id("ext_doc.title")
-                        .test_support()
-                        .aria_label(title.clone())
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .id("ext_doc.meta")
-                        .test_support()
-                        .aria_label(meta.clone())
-                        .flex_none()
-                        .text_size(text::small())
-                        .text_color(t.muted)
-                        .child(meta),
-                )
-                .children(open_btn)
-                .children(attach),
-            cx,
-        );
+        let attach = self.doc.clone().map(|doc| {
+            button("ext_doc.attach", "Attach to chat").on_click(move |_, window, cx| {
+                crate::chat::attach_external_doc(doc.clone(), window, cx);
+            })
+        });
+        let head = row()
+            .flex_none()
+            .w_full()
+            .min_h(height::control())
+            .px(space::XS)
+            .child(named)
+            .children(open)
+            .children(attach);
         let body = match &self.state {
-            State::Loading => ui::loading(cx).id("ext_doc.loading").into_any_element(),
-            State::Loaded(md) => div()
+            State::Loading => empty("Reading the document…")
+                .id("ext_doc.loading")
+                .into_any_element(),
+            State::Loaded(text) => column()
                 .id("ext_doc.body")
                 .test_support()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .child(md.clone())
+                .size_full()
+                .child(text.clone())
                 .into_any_element(),
-            State::Error(msg) => ui::placeholder(msg.clone(), cx)
-                .id("ext_doc.error")
-                .test_support()
-                .aria_label(msg.clone())
+            State::Error(error) => banner("ext_doc.error", error.clone())
+                .tone(Tone::Bad)
                 .into_any_element(),
         };
-        div()
-            .flex()
-            .flex_col()
+        column()
             .size_full()
-            .child(header)
-            .child(div().flex().flex_col().flex_1().min_h_0().child(body))
+            .child(head)
+            .child(column().flex_1().min_h_0().child(body))
     }
 }
