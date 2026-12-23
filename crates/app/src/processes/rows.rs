@@ -14,9 +14,9 @@ use kernel::repo::Repo;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, code, column, raised, row, small, tiny};
-use kit::controls::{Menu, button, dot, item, menu, menu_button, segmented, tip};
+use kit::controls::{Menu, button, dot, item, menu, menu_button, segmented};
 use kit::patterns::list_row;
-use kit::tokens::{ICON_SMALL, space, width};
+use kit::tokens::{ICON_SMALL, space};
 
 use super::{Processes, Row, tracked};
 use crate::repos::RepoScope;

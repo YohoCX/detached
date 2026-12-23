@@ -67,6 +67,11 @@ fn core(cx: &mut VisualTestContext) -> std::sync::Arc<detached_core::state::AppS
     cx.update(|_, cx| kernel::core(cx).clone())
 }
 
+fn open_form(cx: &mut VisualTestContext) {
+    wait_until(cx, |cx| cx.find("processes.new").is_some());
+    cx.click("processes.new");
+}
+
 fn type_in(cx: &mut VisualTestContext, id: &str, text: &str) {
     cx.click(id.to_string());
     cx.input(text);
@@ -273,7 +278,7 @@ fn a_duplicate_process_keeps_the_draft_for_a_different_name(cx: &mut TestAppCont
     let state = core(cx);
     let main = cx.sb.path("repos/main");
     wait_row(cx, "dev", "Stopped");
-    cx.click("processes.new");
+    open_form(cx);
     type_in(cx, "processes.name", "dev");
     type_in(cx, "processes.command", "make watch");
     type_in(cx, "processes.folder", "client");
@@ -325,7 +330,7 @@ fn edit_existing_opens_the_process_created_while_new_was_open(cx: &mut TestAppCo
     let cx = &mut open(cx, |_, _| {});
     let state = core(cx);
     let main = cx.sb.path("repos/main");
-    cx.click("processes.new");
+    open_form(cx);
     type_in(cx, "processes.name", "dev");
     type_in(cx, "processes.command", "make watch");
     let original = dev_process();
@@ -367,7 +372,7 @@ fn a_defined_process_runs_to_ready_stops_and_another_shows_its_exit_and_error(
     } else {
         "echo listening on 3000 && sleep 60"
     };
-    cx.click("processes.new");
+    open_form(cx);
     type_in(cx, "processes.name", "web");
     type_in(cx, "processes.command", serve);
     type_in(cx, "processes.ready", "listening on \\d+");
@@ -380,7 +385,7 @@ fn a_defined_process_runs_to_ready_stops_and_another_shows_its_exit_and_error(
     assert_eq!(label(cx, "processes.log").trim(), "listening on 3000");
     cx.click("processes.stop.web");
     wait_until(cx, |cx| !row_has(cx, "processes.row.web", "Running"));
-    cx.click("processes.new");
+    open_form(cx);
     settle(cx);
     type_in(cx, "processes.name", "fail");
     type_in(
@@ -434,7 +439,7 @@ fn the_process_panel_uses_the_selected_host_for_edits_controls_and_logs(cx: &mut
     });
     open_tab(cx, "bottom.Processes");
     assert!(cx.find("processes.row.local").is_none());
-    cx.click("processes.new");
+    open_form(cx);
     type_in(cx, "processes.name", "web");
     type_in(cx, "processes.command", "echo from-host; exec sleep 60");
     type_in(cx, "processes.ready", "from-host");
@@ -768,7 +773,7 @@ fn processes_form_and_check_setup_pin_actions_at_720x480_with_large_text(cx: &mu
     assert_reachable(cx, "processes.check.cancel");
 
     reveal(cx, "processes.body", "processes.new");
-    cx.click("processes.new");
+    open_form(cx);
     wait_until(cx, |cx| cx.find("processes.save").is_some());
     assert_reachable(cx, "processes.save");
     assert_reachable(cx, "processes.cancel");
