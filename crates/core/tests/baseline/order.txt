@@ -21,7 +21,6 @@ owner shell 5
 plugins chat 3
 plugins shell 3
 plugins terminal 1
-remote shell 2
 repos jira 2
 repos remote 3
 repos shell 1
