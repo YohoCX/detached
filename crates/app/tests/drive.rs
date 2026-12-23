@@ -9,6 +9,7 @@ mod chat_shots;
 mod common;
 mod council_shots;
 mod mission_shots;
+mod mr_shots;
 mod shots;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

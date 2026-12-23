@@ -8,6 +8,7 @@ mod diff;
 mod file;
 mod goto;
 mod head;
+mod lines;
 mod loose;
 mod markdown;
 mod open;

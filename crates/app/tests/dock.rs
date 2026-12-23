@@ -337,9 +337,7 @@ fn files_share_the_preview_tab_until_one_is_kept_and_f7_steps_the_diff_on_screen
     // The notes diff came last, so its keys were on top until the README tab came back.
     cx.click("doc.diff.README.md");
     show_diff(cx, &readme);
-    wait_until(cx, |cx| {
-        cx.find("diff-body").and_then(|e| e.focused()) == Some(true)
-    });
+    wait_until(cx, |cx| diff_focused(cx) == Some(true));
     // Showing it again reloads it, and an F7 before the load lands is lost; press until it moves.
     wait_until(cx, |cx| {
         if current_line(cx) == "line 5 changed" {
@@ -362,7 +360,7 @@ fn open_documents_come_back_after_a_restart_and_close_on_their_button(cx: &mut T
     let typing = cx.update(|w, cx| w.focused(cx).unwrap());
     // Complete the background diff load while the palette owns the keyboard.
     release.send(()).unwrap();
-    wait_until(cx, |cx| cx.find("diff-body").is_some());
+    wait_until(cx, |cx| diff_focused(cx).is_some());
     assert_eq!(
         cx.update(|w, cx| w.focused(cx)),
         Some(typing),

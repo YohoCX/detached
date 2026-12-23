@@ -2,72 +2,96 @@
 
 use detached_core::types::{MergeRequest, MrAction, MrState};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::input::Textarea;
 use gpui_kit::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use kernel::ui_state;
-use ui::page::button;
-use ui::{self, radius, text, theme};
+use kit::basis::{Icon, column, row, scroll, small};
+use kit::controls::{Button, button, field, icon_button, item, menu, menu_button, tag};
+use kit::tokens::{space, width};
 
-use super::super::labelled;
 use super::super::mr::is_gitlab;
+use super::MrPage;
 use super::review::PendingReview;
-use super::{MrPage, muted};
+
+type Press = Box<dyn Fn(&ClickEvent, &mut Window, &mut gpui_kit::App)>;
 
 impl MrPage {
     /// Labels, Reviewers and Approved by, each when there are some.
-    fn facts(&self, m: &MergeRequest, cx: &Context<Self>) -> Vec<AnyElement> {
-        let t = theme(cx);
-        let pill = |(i, l): (usize, &String)| {
-            let tip = l.clone();
-            div()
-                .id(("mr.label", i))
-                .max_w(theme::control::tag_max())
-                .min_w_0()
-                .truncate()
-                .px(ui::space::SM)
-                .rounded(radius::PILL)
-                .bg(t.hover)
-                .text_size(text::label())
-                .font_weight(FontWeight::SEMIBOLD)
-                .tooltip(ui::tooltip::for_text(tip))
-                .child(l.clone())
-        };
+    fn facts(m: &MergeRequest) -> impl Iterator<Item = AnyElement> + use<> {
+        let labels = m.labels.iter().map(|label| tag(label.clone()));
+        let labels = row().flex_wrap().gap(space::XS).children(labels);
+        let names = |all: &[String]| small(all.join(", ")).wraps().into_any_element();
         let facts = [
-            ("mr.labels", "Labels", &m.labels, true),
-            ("mr.reviewers", "Reviewers", &m.reviewers, false),
-            ("mr.approved", "Approved by", &m.approved_by, false),
+            (
+                "mr.labels",
+                "Labels",
+                m.labels.join(", "),
+                labels.into_any_element(),
+            ),
+            (
+                "mr.reviewers",
+                "Reviewers",
+                m.reviewers.join(", "),
+                names(&m.reviewers),
+            ),
+            (
+                "mr.approved",
+                "Approved by",
+                m.approved_by.join(", "),
+                names(&m.approved_by),
+            ),
         ];
-        let facts = facts.into_iter().filter(|f| !f.2.is_empty());
-        let fact = |(id, dt, all, pills): (&'static str, &'static str, &Vec<String>, bool)| {
-            let dd = match pills {
-                true => div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .flex_wrap()
-                    .gap(ui::space::XS)
-                    .children(all.iter().enumerate().map(pill)),
-                false => div().flex_1().min_w_0().child(all.join(", ")),
-            };
-            labelled(id, format!("{dt} {}", all.join(", ")))
-                .flex()
+        let facts = facts.into_iter().filter(|(_, _, all, _)| !all.is_empty());
+        facts.map(|(id, name, all, shown)| {
+            row()
+                .id(id)
+                .test_support()
+                .aria_label(format!("{name} {all}"))
                 .min_w_0()
-                .gap(ui::space::LG)
-                .text_size(text::small())
+                .items_start()
                 .child(
                     div()
                         .flex_none()
-                        .w(theme::forge::fact_label())
-                        .text_color(t.muted)
-                        .child(dt),
+                        .w(width::letters(12))
+                        .child(small(name).dim()),
                 )
-                .child(dd)
+                .child(div().flex_1().min_w_0().child(shown))
                 .into_any_element()
-        };
-        facts.map(fact).collect()
+        })
+    }
+
+    fn has_review(&self, m: &MergeRequest) -> bool {
+        let open = m.state == MrState::Open;
+        !is_gitlab(m) && !self.read_only && (open || self.pending_review.is_some())
+    }
+
+    /// The words of a review and the line comments that go with it.
+    fn review(&self, m: &MergeRequest) -> impl IntoElement + use<> {
+        let open = m.state == MrState::Open;
+        let pending = self.pending_review.as_ref().map(|pending| {
+            let count = pending.comments.len();
+            let comments = pending.comments.iter();
+            let warn = |words: &'static str| small(words).wraps().tone(kit::Tone::Waits);
+            column()
+                .gap(space::XS)
+                .child(small(format!("Inline comments in this review ({count})")))
+                .children(
+                    comments.map(|c| small(format!("{}:{} · {}", c.path, c.line, c.body)).dim()),
+                )
+                .when(pending.attempted && !self.busy, |d| {
+                    d.child(warn("Check the pull request for the submitted review before starting a new one."))
+                })
+                .when(!pending.matches(m), |d| {
+                    d.child(warn("These comments are on an earlier revision."))
+                })
+        });
+        column()
+            .gap(space::SM)
+            .child(small("Your review").strong())
+            .child(field("mr.review", &self.review, "Review summary").disabled(!open))
+            .children(pending)
     }
 
     pub(super) fn overview(
@@ -75,233 +99,204 @@ impl MrPage {
         m: &MergeRequest,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let t = theme(cx);
-        let (busy, gitlab) = (self.busy, is_gitlab(m));
-        let act = |a: MrAction| {
-            move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
-                this.act(a.clone(), cx).detach()
-            }
-        };
-        let row = || div().flex().flex_wrap().justify_start().gap(ui::space::MD);
         let open = m.state == MrState::Open;
-        let blank = self.review.read(cx).value().trim().is_empty();
-        let has_review = !gitlab && !self.read_only && (open || self.pending_review.is_some());
-        let review_body = has_review.then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(ui::space::MD)
-                .child(
-                    div()
-                        .id("mr.review")
-                        .test_support()
-                        .child(Textarea::new(&self.review).disabled(!open)),
-                )
-                .when_some(self.pending_review.as_ref(), |d, pending| {
-                    let stale = !pending.matches(m);
-                    let count = pending.comments.len();
-                    d.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(ui::space::SM)
-                            .child(format!("Inline comments in this review ({count})"))
-                            .children(pending.comments.iter().map(|c| {
-                                muted(format!("{}:{} · {}", c.path, c.line, c.body), cx)
-                            }))
-                            .when(pending.attempted && !busy, |d| {
-                                d.child("Check the pull request for the submitted review before starting a new one.")
-                            })
-                            .when(stale, |d| {
-                                d.child("These comments are on an earlier revision.")
-                            }),
-                    )
-                })
-        });
-        let action_row = row()
-            .when(open, |d| d.children(self.merge.submit(m, busy, cx)))
-            .when(open && gitlab, |d| {
-                let (label, a) = match m.approved {
-                    true => ("Unapprove", MrAction::Unapprove),
-                    false => (
-                        "Approve",
-                        MrAction::Approve {
-                            head_sha: m.head_sha.clone(),
-                        },
-                    ),
-                };
-                d.child(button("mr.approve", label, !busy, cx, act(a)))
-                    .child(button(
-                        "mr.request_changes",
-                        "Request changes",
-                        !busy,
-                        cx,
-                        act(MrAction::RequestChanges {
-                            body: String::new(),
-                        }),
-                    ))
-            })
-            .when(has_review && open, |d| {
-                d.when(!m.approved, |d| {
-                    d.child(button(
-                        "mr.approve",
-                        "Approve",
-                        !busy,
-                        cx,
-                        act(MrAction::Approve {
-                            head_sha: m.head_sha.clone(),
-                        }),
-                    ))
-                })
-                .child(button(
-                    "mr.request_changes",
-                    "Request changes",
-                    !busy && !blank,
-                    cx,
-                    |this, window, cx| this.request_changes(window, cx),
-                ))
-            })
-            .when(has_review, |d| {
-                d.when_some(self.pending_review.as_ref(), |d, pending| {
-                    let stale = !pending.matches(m);
-                    d.child(button(
-                        "mr.review.discard",
-                        "Discard review",
-                        !busy,
-                        cx,
-                        |this, window, cx| {
-                            if ui_state::get::<PendingReview>(&this.review_key, cx)
-                                == this.pending_review
-                            {
-                                ui_state::set(&this.review_key, None::<PendingReview>, cx);
-                                this.review.update(cx, |s, cx| s.set_value("", window, cx));
-                            }
-                            this.pending_review = ui_state::get(&this.review_key, cx);
-                            cx.notify();
-                        },
-                    ))
-                    .child(button(
-                        "mr.review.submit",
-                        "Submit review",
-                        open && !busy && !blank && !stale && !pending.attempted,
-                        cx,
-                        |this, window, cx| this.submit_review(window, cx),
-                    ))
-                })
-            })
-            .when(open, |d| {
-                d.child(button(
-                    "mr.set_draft",
-                    if m.draft {
-                        "Mark as ready"
-                    } else {
-                        "Mark as draft"
-                    },
-                    !busy,
-                    cx,
-                    act(MrAction::SetDraft { draft: !m.draft }),
-                ))
-                .map(|d| match self.closing {
-                    false => d.child(button("mr.close", "Close", !busy, cx, |this, _, cx| {
-                        this.closing = true;
-                        cx.notify();
-                    })),
-                    true => d
-                        .child(button(
-                            "mr.close.cancel",
-                            "Cancel",
-                            true,
-                            cx,
-                            |this, _, cx| {
-                                this.closing = false;
-                                cx.notify();
-                            },
-                        ))
-                        .child(ui::page::danger(
-                            "mr.close.confirm",
-                            "Close MR",
-                            cx,
-                            |this, _, cx| {
-                                this.closing = false;
-                                this.act(MrAction::Close, cx).detach()
-                            },
-                        )),
-                })
-            })
-            .when(m.state == MrState::Closed, |d| {
-                d.child(button(
-                    "mr.reopen",
-                    "Reopen",
-                    !busy,
-                    cx,
-                    act(MrAction::Reopen),
-                ))
-            });
         let threads = self.threads.iter().enumerate();
         let threads: Vec<_> = threads
-            .map(|(i, v)| div().id(("thread", i)).child(v.clone()).into_any_element())
+            .map(|(i, v)| div().id(("thread", i)).child(v.clone()))
             .collect();
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(ui::space::LG)
-            .max_w(px(960.))
-            .px(ui::space::XL)
-            .pt(ui::space::XL)
-            .pb(ui::space::XXL)
-            .children(self.facts(m, cx))
-            .when_some(self.description.clone(), |d, md| {
-                d.child(
-                    labelled("mr.description", m.description.clone())
-                        .px(ui::space::LG)
-                        .py(ui::space::LG)
-                        .border_1()
-                        .border_color(t.line)
-                        .rounded(radius::FIELD)
-                        .child(md),
-                )
-            })
-            .when(open && !self.read_only, |d| {
-                d.child(self.merge.render(m, busy, cx))
-            })
-            .children(review_body)
-            .when(!threads.is_empty(), |d| {
-                d.child(
+        let description = self.description.clone().map(|words| {
+            div()
+                .id("mr.description")
+                .test_support()
+                .aria_label(m.description.clone())
+                .child(words)
+        });
+        let activity = (!threads.is_empty()).then(|| {
+            column()
+                .gap(space::LG)
+                .child(
                     div()
                         .id("mr.activity")
                         .test_support()
-                        .mt(ui::space::SM)
-                        .text_size(text::label())
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.muted)
-                        .child("ACTIVITY"),
+                        .child(small("Activity").strong()),
                 )
                 .children(threads)
-            })
+        });
+        let body = column()
+            .max_w(width::page())
+            .gap(space::LG)
+            .px(space::SM)
+            .pt(space::SM)
+            .pb(space::XL)
+            .children(Self::facts(m))
+            .children(description)
+            .when(open && !self.read_only, |d| d.child(self.merge.status(m)))
+            .when(self.has_review(m), |d| d.child(self.review(m)))
+            .children(activity)
             .when(!self.read_only, |d| {
                 d.child(div().id("mr.comment").child(self.comment.clone()))
             });
-        let has_footer = !self.read_only && (open || m.state == MrState::Closed || has_review);
-        let footer = has_footer.then(|| {
-            div()
-                .id("mr.bar")
-                .test_support()
-                .flex()
-                .flex_col()
-                .gap(ui::space::SM)
-                .max_w(px(960.))
-                .px(ui::space::XL)
-                .py(ui::space::MD)
-                .child(action_row)
-                .into_any_element()
-        });
-        div()
+        column()
             .id("mr.overview")
-            .flex()
-            .flex_col()
             .size_full()
             .min_h_0()
-            .overflow_hidden()
-            .child(ui::pinned(body, footer, cx))
+            .gap_0()
+            .child(
+                div()
+                    .id("mr.body")
+                    .test_support()
+                    .flex_1()
+                    .min_h_0()
+                    .child(scroll("mr.scroll", body)),
+            )
+            .children(self.bar(m, cx))
+    }
+
+    fn run(&self, action: MrAction, cx: &Context<Self>) -> Press {
+        Box::new(cx.listener(move |this, _, _, cx| this.act(action.clone(), cx).detach()))
+    }
+
+    /// What can be done with the request, always in sight under it.
+    fn bar(&self, m: &MergeRequest, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (open, has_review) = (m.state == MrState::Open, self.has_review(m));
+        if self.read_only || !(open || m.state == MrState::Closed || has_review) {
+            return None;
+        }
+        let acts = match self.closing && open {
+            true => self.sure(cx),
+            false => {
+                let merge = open.then(|| self.merge.button(m, self.busy, cx)).flatten();
+                let verdict = open.then(|| self.verdict(m, cx));
+                let review = has_review.then(|| self.review_acts(m, cx));
+                let reopen = (m.state == MrState::Closed).then(|| {
+                    button("mr.reopen", "Reopen")
+                        .disabled(self.busy)
+                        .on_click(self.run(MrAction::Reopen, cx))
+                });
+                let all = merge.into_iter().chain(verdict.into_iter().flatten());
+                let all = all.chain(review.into_iter().flatten()).chain(reopen);
+                all.collect()
+            }
+        };
+        Some(
+            row()
+                .id("mr.bar")
+                .test_support()
+                .flex_none()
+                .flex_wrap()
+                .gap(space::XS)
+                .p(space::SM)
+                .children(acts)
+                .when(open && !self.closing, |d| d.child(self.more(m, cx))),
+        )
+    }
+
+    fn verdict(&self, m: &MergeRequest, cx: &Context<Self>) -> Vec<Button> {
+        let approve = MrAction::Approve {
+            head_sha: m.head_sha.clone(),
+        };
+        let approve = match (m.approved, is_gitlab(m)) {
+            (true, true) => Some(("Unapprove", MrAction::Unapprove)),
+            (true, false) => None,
+            (false, _) => Some(("Approve", approve)),
+        };
+        let approve = approve.map(|(words, action)| {
+            button("mr.approve", words)
+                .disabled(self.busy)
+                .on_click(self.run(action, cx))
+        });
+        let changes = button("mr.request_changes", "Request changes").quiet();
+        let changes = match is_gitlab(m) {
+            true => {
+                let action = MrAction::RequestChanges {
+                    body: String::new(),
+                };
+                changes.disabled(self.busy).on_click(self.run(action, cx))
+            }
+            false => {
+                let blank = self.review.read(cx).value().trim().is_empty();
+                (changes.disabled(self.busy || blank))
+                    .on_click(cx.listener(|this, _, window, cx| this.request_changes(window, cx)))
+            }
+        };
+        approve.into_iter().chain([changes]).collect()
+    }
+
+    /// Submit and Discard of the comments that wait to go as one review.
+    fn review_acts(&self, m: &MergeRequest, cx: &Context<Self>) -> Vec<Button> {
+        let Some(pending) = &self.pending_review else {
+            return vec![];
+        };
+        let blank = self.review.read(cx).value().trim().is_empty();
+        let ready = m.state == MrState::Open && !blank && pending.matches(m) && !pending.attempted;
+        let submit = button("mr.review.submit", "Submit review")
+            .disabled(self.busy || !ready)
+            .on_click(cx.listener(|this, _, window, cx| this.submit_review(window, cx)));
+        let discard = button("mr.review.discard", "Discard review")
+            .quiet()
+            .disabled(self.busy)
+            .on_click(cx.listener(|this, _, window, cx| this.discard_review(window, cx)));
+        vec![submit, discard]
+    }
+
+    fn discard_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if ui_state::get::<PendingReview>(&self.review_key, cx) == self.pending_review {
+            ui_state::set(&self.review_key, None::<PendingReview>, cx);
+            self.review.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        self.pending_review = ui_state::get(&self.review_key, cx);
+        cx.notify();
+    }
+
+    /// Close waits for its confirm.
+    fn sure(&self, cx: &Context<Self>) -> Vec<Button> {
+        let close = |on: bool| {
+            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.closing = false;
+                if on {
+                    this.act(MrAction::Close, cx).detach();
+                }
+                cx.notify();
+            })
+        };
+        vec![
+            button("mr.close.confirm", "Close the merge request")
+                .bad()
+                .on_click(close(true)),
+            button("mr.close.cancel", "Cancel").on_click(close(false)),
+        ]
+    }
+
+    fn more(&self, m: &MergeRequest, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let (page, draft, busy) = (cx.entity(), m.draft, self.busy);
+        menu_button(icon_button("mr.more", Icon::More, "More"), move |_| {
+            let words = if draft {
+                "Mark as ready"
+            } else {
+                "Mark as draft"
+            };
+            let (set, close) = (page.clone(), page.clone());
+            menu()
+                .item(
+                    item("mr.set_draft", words)
+                        .disabled(busy)
+                        .on_click(move |_, cx| {
+                            let action = MrAction::SetDraft { draft: !draft };
+                            set.update(cx, |p, cx| p.act(action, cx).detach());
+                        }),
+                )
+                .line()
+                .item(
+                    item("mr.close", "Close…")
+                        .danger()
+                        .disabled(busy)
+                        .on_click(move |_, cx| {
+                            close.update(cx, |p, cx| {
+                                p.closing = true;
+                                cx.notify();
+                            });
+                        }),
+                )
+        })
     }
 }

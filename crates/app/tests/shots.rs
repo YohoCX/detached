@@ -232,6 +232,9 @@ pub fn main() {
     if wanted("council") {
         crate::council_shots::draw(&out);
     }
+    if wanted("mr") {
+        crate::mr_shots::draw(&out);
+    }
     if wanted("notices") {
         let notices = [
             (Level::Info, "Fetched 3 of 3 repositories", None),

@@ -1,107 +1,65 @@
-//! One file between two sides, from core's whole-file patch.
+//! One file between two sides, in a tab, in Quick look or in a merge request, with its keys.
 
 use std::rc::Rc;
 
 use detached_core::git::patch::FilePatch;
 use detached_core::types::{Content, FileDiff};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::diff::{
-    Diff, DiffAnnotation, DiffEvent, DiffFile, DiffGutterMarker, DiffHunkSeparator,
-    DiffLinePosition, DiffMode, DiffState,
-};
 use gpui_kit::{
-    App, AppContext, Context, Div, ElementId, Entity, EntityId, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, RenderOnce, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Context, Div, Entity, EntityId, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, prelude::FluentBuilder,
 };
-
-use super::api::{Annotation, DiffDoc, DiffOptions, DiffSide, OnAdd, Side};
-use super::code::Code;
-use super::content::file_input;
-use super::goto::{Goto, GotoLine};
-use super::viewer;
-use crate::actions::{self, Group, Registration};
-use crate::keymap;
-use kernel::blocking;
 use kernel::calls::Scope;
-use kernel::resource::{self, Interest, On, Policy};
 use kernel::ui_state;
 use kernel::workspace::Workspace;
-use ui::key_hints::HintClick;
-use ui::{self, Icon, radius, text, theme};
+use kit::Tone;
+use kit::basis::{Icon, small};
+use kit::controls::{dot, icon_button, segmented, tip};
+use kit::diff::{Line, Pressed, Side as Half, State, diff};
+use kit::patterns::empty;
+use kit::tokens::{space, width};
 
-/// A run of changed lines as Monaco reports it: a side without lines has end 0 and the line
-/// before the change as start.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct LineChange {
-    orig_start: u32,
-    orig_end: u32,
-    new_start: u32,
-    new_end: u32,
-}
+use super::api::{Annotation, DiffDoc, DiffOptions, OnAdd, Side};
+use super::code::Code;
+use super::goto::{Goto, GotoLine};
+use super::lines::{order, other_line, starts};
+use super::patch::{Landed, Patch, Shown};
+use super::{head, viewer};
+use crate::actions::{self, Group, Registration};
+use crate::keymap;
 
-enum Body {
-    Loading,
-    Diff,
-    /// The right side's working text with its conflict markers, in an editor.
-    Conflict,
-    Text(SharedString),
-}
-
-enum Loaded {
-    Diff(Vec<DiffFile>, Vec<LineChange>),
-    Conflict(String),
-    Text(String),
-}
+const SPLIT: &str = "viewer.sideBySide";
 
 pub struct DiffView {
     doc: DiffDoc,
     scope: Scope,
-    side_by_side: Option<bool>,
-    hide_header: bool,
+    patch: Entity<Patch>,
+    /// Which column mode the place asks for; None follows the choice in the head.
+    split: Option<bool>,
     annotations: Vec<Annotation>,
     on_add: Option<OnAdd>,
-    commentable: Option<Rc<dyn Fn(DiffSide, u32) -> bool>>,
-    state: Entity<DiffState>,
-    body: Body,
-    /// Made on the first render that has a conflict to show, since the editor needs the window.
+    commentable: Option<Rc<dyn Fn(Line) -> bool>>,
+    /// The text with its conflict markers, in an editor made once the window is known.
     code: Option<Entity<Code>>,
-    /// Conflict text for the next render, and whether the view stays where it is.
-    conflict: Option<(String, bool)>,
+    /// Whether the editor still has to take the conflict that landed.
+    conflict: bool,
     goto: Option<(Entity<GotoLine>, Subscription)>,
-    changes: Rc<Vec<LineChange>>,
-    /// What the shown files came from; an equal reload changes nothing.
-    last: Option<Result<FilePatch, String>>,
-    /// The cursor when no lines are selected: a gutter bar, so the change keeps its colors.
-    at: Option<(DiffSide, u32)>,
-    /// Put the cursor on the first change once loaded.
+    /// The line F7 steps from when none is selected.
+    at: Option<Line>,
+    /// The next text that lands puts the cursor on its first change.
     reveal: bool,
-    target: Option<u32>,
+    target: Option<Line>,
     /// The dock viewer that requested keyboard focus when this diff is ready.
     pub(super) focus_viewer: Option<EntityId>,
-    hover: Option<DiffLinePosition>,
-    /// Made on the first render, since on_add needs the window.
+    hovered: Option<Line>,
+    /// Made on the first render, since `on_add` needs the window.
     _numbers: Option<Subscription>,
-    _load: Task<()>,
     _actions: Vec<Registration>,
-    _patch: Option<(Interest<FilePatch>, Subscription)>,
+    _patch: [Subscription; 2],
 }
 
 impl DiffView {
-    pub fn reveal_line(&mut self, line: u32, cx: &mut Context<Self>) {
-        self.target = Some(line);
-        if matches!(self.body, Body::Diff) {
-            self.target = None;
-            self.reveal = false;
-            self.move_to((DiffSide::Modified, line), cx);
-        }
-        cx.notify();
-    }
-
-    pub fn raise(&self, cx: &App) {
-        actions::raise(&self._actions, cx);
-    }
-
     pub fn new(doc: DiffDoc, options: DiffOptions, cx: &mut Context<Self>) -> Self {
         Self::in_scope(Workspace::get(cx).scope().clone(), doc, options, cx)
     }
@@ -112,14 +70,7 @@ impl DiffView {
         options: DiffOptions,
         cx: &mut Context<Self>,
     ) -> Self {
-        let split = options
-            .side_by_side
-            .unwrap_or_else(|| ui_state::get("viewer.sideBySide", cx).unwrap_or(true));
-        let state = cx.new(|cx| {
-            DiffState::new([], cx)
-                .with_context_lines(None)
-                .with_mode(mode(split))
-        });
+        let patch = cx.new(|cx| Patch::new(scope.clone(), cx));
         let this = cx.weak_entity();
         let step = move |forward| {
             let this = this.clone();
@@ -137,207 +88,157 @@ impl DiffView {
             actions::register(cx, "editor.gotoLine", "Go to Line", Group::Navigate, goto),
         ];
         let mut view = DiffView {
-            doc,
+            _patch: [
+                cx.observe(&patch, |_, _, cx| cx.notify()),
+                cx.subscribe(&patch, |this, _, _: &Landed, cx| this.landed(cx)),
+            ],
+            doc: doc.clone(),
             scope,
-            side_by_side: options.side_by_side,
-            hide_header: options.hide_header,
+            patch,
+            split: options.side_by_side,
             annotations: options.annotations,
             on_add: options.on_add,
             commentable: options.commentable,
-            state,
-            body: Body::Loading,
             code: None,
-            conflict: None,
+            conflict: false,
             goto: None,
-            changes: Rc::default(),
-            last: None,
             at: None,
             reveal: true,
             target: None,
             focus_viewer: None,
-            hover: None,
+            hovered: None,
             _numbers: None,
-            _load: Task::ready(()),
             _actions: actions,
-            _patch: None,
         };
-        view.load(cx);
+        view.show(doc, cx);
         view
     }
 
-    /// Replaces the views under lines without reloading the diff.
+    pub fn reveal_line(&mut self, line: u32, cx: &mut Context<Self>) {
+        let line = Line::new(Half::New, line as usize);
+        self.target = Some(line);
+        if self.is_diff(cx) && self.patch.read(cx).of.is_some() {
+            self.target = None;
+            self.move_to(line, cx);
+        }
+    }
+
+    pub fn raise(&self, cx: &App) {
+        actions::raise(&self._actions, cx);
+    }
+
+    /// Replaces the views under lines without reading the diff again.
     pub fn set_annotations(&mut self, annotations: Vec<Annotation>, cx: &mut Context<Self>) {
         self.annotations = annotations;
         cx.notify();
     }
 
-    /// A fresh show: loads `doc` and puts the cursor on its first change.
+    /// Shows `doc` with the cursor on its first change.
     pub(crate) fn show(&mut self, doc: DiffDoc, cx: &mut Context<Self>) {
-        if doc != self.doc {
-            self.doc = doc;
-            self.last = None;
-            self.focus_viewer = None;
-            (self.hover, self.at) = (None, None);
-        }
         self.reveal = true;
-        self.load(cx);
+        if doc != self.doc {
+            self.focus_viewer = None;
+            (self.hovered, self.at, self.target) = (None, None, None);
+            self.doc = doc.clone();
+        }
+        let fresh = self.patch.read(cx).doc.as_ref() != Some(&doc);
+        self.patch
+            .update(cx, |patch, cx| patch.show(Some(doc), None, cx));
+        if !fresh && self.patch.read(cx).of.is_some() {
+            self.reveal = false;
+            self.start(cx);
+        }
     }
 
-    fn load(&mut self, cx: &mut Context<Self>) {
-        let doc = self.doc.clone();
-        let mut on = vec![On::Refs(doc.repo.clone()), On::Head(doc.repo.clone())];
-        if [&doc.left, &doc.right]
-            .iter()
-            .any(|side| matches!(side, Side::Worktree | Side::Index))
-        {
-            on.push(On::Status(doc.repo.clone()));
-        }
-        if doc.left == Side::Worktree {
-            on.push(file_input(
-                &doc.repo,
-                doc.orig_path.as_deref().unwrap_or(&doc.path),
-            ));
-        }
-        if doc.right == Side::Worktree {
-            on.push(file_input(&doc.repo, &doc.path));
-        }
-        let resource = resource::named_for_view(
-            cx,
-            self.scope.clone(),
-            format!("file.patch\0{doc:?}"),
-            Policy {
-                fresh_for: None,
-                poll: None,
-            },
-            on,
-            move |scope, cx| scope.file_patch(cx, doc.clone()),
-        );
-        let sub = cx.observe(&resource, |this, resource, cx| {
-            let r = resource.read(cx);
-            if r.loading() {
-                return;
-            }
-            let patch = match &r.error {
-                Some(error) if r.value.is_none() || this.scope.is_connected() => Err(error.clone()),
-                _ => match &r.value {
-                    Some(patch) => Ok(patch.clone()),
-                    None => return,
-                },
-            };
-            if this.reveal || this.last.as_ref() != Some(&patch) {
-                this.parse(patch, cx);
-            }
-        });
-        self._load = Task::ready(());
-        self._patch = Some((Interest::new(resource, cx), sub));
-    }
-
-    fn parse(&mut self, patch: Result<FilePatch, String>, cx: &mut Context<Self>) {
-        let doc = self.doc.clone();
-        let job = blocking::run(cx, move || {
-            let loaded = parse(&doc, &patch);
-            (patch, loaded)
-        });
-        self._load = cx.spawn(async move |this, cx| {
-            let (patch, loaded) = job.await;
-            this.update(cx, |v, cx| v.loaded(patch, loaded, cx)).ok();
-        });
-    }
-
-    fn loaded(&mut self, patch: Result<FilePatch, String>, loaded: Loaded, cx: &mut Context<Self>) {
-        if self.last.as_ref() != Some(&patch) {
-            let cursor = self.cursor(cx);
-            match loaded {
-                Loaded::Diff(files, changes) => {
-                    self.state.update(cx, |s, cx| s.set_files(files, cx));
-                    self.changes = Rc::new(changes);
-                    self.body = Body::Diff;
-                    // set_files resets the viewport and the kit cannot restore one (#3670).
-                    if let Some(c) = cursor.filter(|_| !self.reveal) {
-                        self.move_to(c, cx);
-                    }
-                }
-                Loaded::Conflict(text) => {
-                    self.conflict = Some((text, !self.reveal));
-                    self.body = Body::Conflict;
-                }
-                Loaded::Text(msg) => self.body = Body::Text(msg.into()),
-            }
-            if !matches!(self.body, Body::Diff | Body::Conflict) {
+    fn landed(&mut self, cx: &mut Context<Self>) {
+        self.conflict = self.conflicted(cx).is_some();
+        if !self.is_diff(cx) {
+            if !self.conflict {
                 self.goto = None;
             }
-            self.last = Some(patch);
+            return cx.notify();
         }
-        if std::mem::take(&mut self.reveal)
-            && let Some(&first) = starts(&self.changes).first()
-        {
-            self.move_to(first, cx);
+        let first = std::mem::take(&mut self.reveal);
+        match self.target.take() {
+            Some(line) => self.move_to(line, cx),
+            None if first || self.at.is_none() => self.start(cx),
+            None => cx.notify(),
         }
-        if matches!(self.body, Body::Diff)
-            && let Some(line) = self.target.take()
-        {
-            self.move_to((DiffSide::Modified, line), cx);
-        }
-        cx.notify();
     }
 
-    /// The selected line, else the current change's, which F7 and Shift+F7 step from.
-    fn cursor(&self, cx: &App) -> Option<(DiffSide, u32)> {
-        let r = self.state.read(cx).selected_lines();
-        r.map(|r| (r.side(), r.start() as u32)).or(self.at)
+    fn start(&mut self, cx: &mut Context<Self>) {
+        if let Some(line) = self.patch.read(cx).first_change() {
+            self.move_to(line, cx);
+        }
+    }
+
+    fn is_diff(&self, cx: &App) -> bool {
+        matches!(self.patch.read(cx).shown, Shown::Diff)
+    }
+
+    /// The working text with its conflict markers.
+    fn conflicted<'a>(&self, cx: &'a App) -> Option<&'a String> {
+        match self.patch.read(cx).of.as_ref()? {
+            FilePatch::Sides(FileDiff {
+                right: Content::Conflicted { text },
+                ..
+            }) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// The selected line, else the present change's.
+    fn cursor(&self, cx: &App) -> Option<Line> {
+        let selected = self.lines(cx).read(cx).selected_lines();
+        selected.map(|(from, _)| from).or(self.at)
+    }
+
+    fn lines<'a>(&self, cx: &'a App) -> &'a Entity<State> {
+        &self.patch.read(cx).state
     }
 
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if !matches!(self.body, Body::Diff) {
+        if !self.is_diff(cx) {
             return;
         }
-        // A step wins over the first-change reveal of a reload still pending for this doc.
-        if self.last.is_some() {
-            self.reveal = false;
-        }
-        let changes = &self.changes;
-        let at = self.cursor(cx).map(|(s, l)| order(changes, s, l));
-        let key = |&&(s, l): &&(DiffSide, u32)| order(changes, s, l);
-        let all = starts(changes);
-        let target = if forward {
-            let next = all.iter().find(|p| at.is_none_or(|a| key(p) > a));
-            next.or(all.first())
-        } else {
-            let prev = all.iter().rev().find(|p| at.is_none_or(|a| key(p) < a));
-            prev.or(all.last())
+        let changes = self.patch.read(cx).changes.clone();
+        let at = self.cursor(cx).map(|line| order(&changes, line));
+        let all = starts(&changes);
+        let key = |line: &&Line| order(&changes, **line);
+        let to = match forward {
+            true => {
+                let mut after = all.iter().filter(|line| at.is_none_or(|at| key(line) > at));
+                after.next().or(all.first())
+            }
+            false => {
+                let mut before = all.iter().filter(|line| at.is_none_or(|at| key(line) < at));
+                before.next_back().or(all.last())
+            }
         };
-        if let Some(&t) = target {
-            self.move_to(t, cx);
+        if let Some(line) = to {
+            self.move_to(*line, cx);
         }
     }
 
-    fn move_to(&mut self, (side, line): (DiffSide, u32), cx: &mut Context<Self>) {
-        let Some(path) = self.path(cx) else { return };
-        self.at = Some((side, line));
-        let line = line as usize;
-        self.state.update(cx, |s, cx| {
-            s.set_selected_lines(None, cx);
-            // A few lines above the change stay in view.
-            s.scroll_to_line(
-                DiffLinePosition::new(path, side, line.saturating_sub(3)),
-                cx,
-            );
+    fn move_to(&mut self, line: Line, cx: &mut Context<Self>) {
+        self.at = Some(line);
+        self.patch.update(cx, |patch, cx| {
+            patch
+                .state
+                .update(cx, |state, cx| state.clear_selection(cx));
+            patch.scroll_to(line, cx);
         });
         cx.notify();
     }
 
-    fn path(&self, cx: &App) -> Option<SharedString> {
-        Some(self.state.read(cx).files().first()?.path().clone())
+    fn can_add(&self, line: Line) -> bool {
+        self.commentable.as_ref().is_none_or(|can| can(line))
     }
 
-    fn can_add(&self, side: DiffSide, line: u32) -> bool {
-        self.commentable.as_ref().is_none_or(|f| f(side, line))
-    }
-
-    fn set_hover(&mut self, p: Option<DiffLinePosition>, cx: &mut Context<Self>) {
-        let p = p.filter(|p| self.can_add(p.side(), p.line() as u32));
-        if self.hover != p {
-            self.hover = p;
+    fn hover(&mut self, line: Option<Line>, cx: &mut Context<Self>) {
+        let line = line.filter(|line| self.can_add(*line));
+        if self.hovered != line {
+            self.hovered = line;
             cx.notify();
         }
     }
@@ -345,180 +246,104 @@ impl DiffView {
     /// A press on a line's number adds there, as the "+" does.
     fn number_pressed(
         &mut self,
-        _: &Entity<DiffState>,
-        e: &DiffEvent,
+        _: &Entity<State>,
+        Pressed(line): &Pressed,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (DiffEvent::SelectionStarted(r), Some(on_add)) = (e, self.on_add.clone()) else {
-            return;
-        };
-        let (side, line) = (r.side(), r.start() as u32);
-        if r.end_side() == side && r.end() == r.start() && self.can_add(side, line) {
-            on_add(
-                side,
-                line,
-                other_line(&self.changes, side, line),
-                window,
-                cx,
-            );
+        if let Some(on_add) = self.on_add.clone().filter(|_| self.can_add(*line)) {
+            let other = other_line(&self.patch.read(cx).changes, *line);
+            on_add(*line, other, window, cx);
         }
     }
 
-    fn split(&self, cx: &App) -> bool {
-        self.state.read(cx).mode() == DiffMode::Split
+    /// "2 of 5" where the cursor is on a change, else how many there are.
+    fn count(&self, cx: &App) -> String {
+        let patch = self.patch.read(cx);
+        if patch.of.is_none() {
+            return "Loading…".into();
+        }
+        let all = starts(&patch.changes);
+        let on = self.at.and_then(|at| all.iter().position(|l| *l == at));
+        match (all.len(), on) {
+            (0, _) => "No changes".into(),
+            (n, Some(ix)) => format!("{} of {n}", ix + 1),
+            (n, None) => ui::fmt::count(n, "change", "changes"),
+        }
     }
 
-    pub(crate) fn controls(&self, weak: WeakEntity<Self>, compact: bool, cx: &App) -> Option<Div> {
-        if !matches!(self.body, Body::Diff | Body::Loading) {
-            return None;
-        }
-        let t = theme(cx);
-        let positions = starts(&self.changes);
-        let n = positions.len();
-        let loading = matches!(self.body, Body::Loading);
-        let can_step = !loading && n > 0;
-        let button = |id: &'static str, icon, label, forward| {
-            let weak = weak.clone();
-            let button = ui::titled_action(ui::icon_button(id, icon, cx), label, id)
-                .when(compact, |b| {
-                    b.h(ui::theme::segment::height())
-                        .min_w(ui::theme::segment::height())
-                        .px(ui::space::XS)
-                })
-                .when(can_step, |button| {
-                    button.tab_index(0).on_hint_click(move |_, _, cx| {
-                        weak.update(cx, |this, cx| this.step(forward, cx)).ok();
-                    })
-                })
-                .when(!can_step, |button| button.opacity(0.5));
-            ui::disabled(button, !can_step).test_support()
-        };
-        let seg = self.side_by_side.is_none().then(|| {
-            let weak = weak.clone();
-            let options = [(true, "Split"), (false, "Unified")];
-            ui::segmented(
-                "diff.mode",
-                &options,
-                self.split(cx),
-                move |on, _, cx| {
-                    weak.update(cx, |v, cx| {
-                        ui_state::set("viewer.sideBySide", on, cx);
-                        v.state.update(cx, |s, cx| s.set_mode(mode(on), cx));
-                        cx.notify();
-                    })
-                    .ok();
-                },
-                cx,
-            )
-            .flex_none()
-        });
-        let current = self
-            .at
-            .and_then(|at| positions.iter().position(|p| *p == at));
-        let (full, short): (String, String) = match (loading, n, current) {
-            (true, _, _) => ("Loading…".into(), "…".into()),
-            (false, 0, _) => ("No changes".into(), "0".into()),
-            (false, _, Some(i)) => (format!("{} of {n}", i + 1), format!("{}/{n}", i + 1)),
-            (false, 1, _) => ("1 change".into(), "1".into()),
-            (false, _, _) => (format!("{n} changes"), format!("{n}")),
-        };
-        let count = if compact {
-            let tip: SharedString = full.clone().into();
-            div()
-                .id("diff.count")
-                .test_support()
-                .aria_label(SharedString::from(full))
-                .flex_none()
-                .font_family(ui::theme::mono(cx))
-                .whitespace_nowrap()
-                .text_size(text::label())
-                .text_color(t.muted)
-                .tooltip(ui::tooltip::for_text(tip))
-                .child(short)
-                .into_any_element()
-        } else {
-            ui::metric(full.clone(), ui::theme::files::diff_count_min(), cx)
-                .id("diff.count")
-                .test_support()
-                .aria_label(SharedString::from(full))
-                .text_right()
-                .text_size(text::small())
-                .text_color(t.muted)
-                .into_any_element()
-        };
-        Some(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(if compact {
-                    ui::space::XS
-                } else {
-                    ui::space::SM
-                })
-                .child(count)
-                .child(button("diff.prev", Icon::Up, "Previous change", false))
-                .child(button("diff.next", Icon::Next, "Next change", true))
-                .children(seg),
-        )
-    }
-
-    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = theme(cx);
-        let d = &self.doc;
-        let pill: SharedString = format!("{} ↔ {}", side_name(&d.left), side_name(&d.right)).into();
-        let name = Workspace::get(cx).name_of_in(self.scope.id(), &d.repo);
-        // A checkout outside the scope's list would show its absolute path.
-        let repo = match name == d.repo {
-            true => std::path::Path::new(name)
-                .file_name()
-                .map_or(name.into(), |n| n.to_string_lossy()),
-            false => name.into(),
-        }
-        .to_string();
-        let pill_tip = pill.clone();
-        let pill = div()
+    fn head(&self, cx: &mut Context<Self>) -> Div {
+        let doc = &self.doc;
+        let (workspace, scope) = (Workspace::get(cx), self.scope.id());
+        let place = (!viewer::is_single_repo(scope, &doc.repo, cx))
+            // One outside the scope's list has its whole path for a name.
+            .then(|| crate::util::base_name(workspace.name_of_in(scope, &doc.repo)).to_owned());
+        let sides: SharedString =
+            format!("{} ↔ {}", side_name(&doc.left), side_name(&doc.right)).into();
+        let sides = div()
             .id("diff.pill")
             .test_support()
-            .aria_label(pill.clone())
+            .aria_label(sides.clone())
             .min_w_0()
-            .max_w(gpui_kit::relative(0.4))
-            .map(|mut d| {
-                d.style().flex_shrink = Some(2.);
-                d
-            })
-            .truncate()
-            .px(ui::space::MD)
-            .py(ui::space::XXS)
-            .rounded(radius::PILL)
-            .bg(t.hover)
-            .text_size(text::small())
-            .text_color(t.muted)
-            .tooltip(ui::tooltip::for_text(pill_tip))
-            .child(pill)
-            .into_any_element();
-        let show_repo = !viewer::is_single_repo(self.scope.id(), &d.repo, cx);
-        viewer::header(&d.path, repo, show_repo, Some(pill), cx).children(self.controls(
-            cx.weak_entity(),
-            false,
-            cx,
-        ))
+            .max_w(width::letters(30))
+            .tooltip(tip(sides.clone()))
+            .child(small(sides).faint());
+        let head = head::head(&doc.path, place.as_deref(), false).child(sides);
+        let steps = match &self.patch.read(cx).shown {
+            Shown::Words(_) => return head,
+            _ => !self.patch.read(cx).changes.is_empty(),
+        };
+        let count = self.count(cx);
+        let step = |id: &'static str, icon, name: &'static str, forward| {
+            icon_button(id, icon, name)
+                .disabled(!steps)
+                .on_click(cx.listener(move |this, _, _, cx| this.step(forward, cx)))
+        };
+        let this = cx.weak_entity();
+        let split = self.is_split(cx);
+        let mode = self.split.is_none().then(|| {
+            segmented("diff.mode", "Columns", ["Split", "Unified"])
+                .picked(usize::from(!split))
+                .on_pick(move |n, _, cx| {
+                    ui_state::set(SPLIT, n == 0, cx);
+                    this.update(cx, |_, cx| cx.notify()).ok();
+                })
+        });
+        head.child(
+            div()
+                .id("diff.count")
+                .test_support()
+                .aria_label(count.clone())
+                .flex_none()
+                .min_w(width::letters(9))
+                .flex()
+                .justify_end()
+                .child(small(count).faint()),
+        )
+        .child(step("diff.prev", Icon::Up, "Previous change", false))
+        .child(step("diff.next", Icon::Next, "Next change", true))
+        .children(mode)
+    }
+
+    fn is_split(&self, cx: &App) -> bool {
+        self.split
+            .unwrap_or_else(|| ui_state::get(SPLIT, cx).unwrap_or(true))
     }
 
     fn open_goto(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.body, Body::Diff | Body::Conflict) {
+        if !self.is_diff(cx) && self.conflicted(cx).is_none() {
             return;
         }
         let goto = cx.new(|cx| GotoLine::new(window, cx));
         let events = cx.subscribe_in(&goto, window, |this: &mut Self, _, e, window, cx| {
             this.goto = None;
-            match (*e, &this.code) {
-                (Goto::To(line, col), Some(code)) if matches!(this.body, Body::Conflict) => {
+            let code = this.code.clone().filter(|_| this.conflicted(cx).is_some());
+            match (*e, code) {
+                (Goto::To(line, col), Some(code)) => {
                     code.update(cx, |c, cx| c.reveal(line, col, true, window, cx));
                 }
-                (Goto::To(line, _), _) => {
-                    this.move_to((DiffSide::Modified, line), cx);
+                (Goto::To(line, _), None) => {
+                    this.move_to(Line::new(Half::New, line as usize), cx);
                     this.focus_body(window, cx);
                 }
                 (Goto::Back, _) => this.focus_body(window, cx),
@@ -531,140 +356,111 @@ impl DiffView {
     }
 
     fn focus_body(&self, window: &mut Window, cx: &mut App) {
-        match (&self.body, &self.code) {
-            (Body::Conflict, Some(code)) => code.update(cx, |c, cx| c.focus(window, cx)),
-            _ => window.focus(&self.state.focus_handle(cx), cx),
+        match self.code.as_ref().filter(|_| self.conflicted(cx).is_some()) {
+            Some(code) => code.update(cx, |c, cx| c.focus(window, cx)),
+            None => window.focus(&self.lines(cx).focus_handle(cx), cx),
         }
     }
 
-    fn diff(&self, cx: &mut Context<Self>) -> Diff {
-        let t = theme(cx);
-        let path = self.path(cx).unwrap_or_default();
-        let annotations = self.annotations.iter();
-        let notes = annotations.clone().map(|a| {
-            let at = DiffLinePosition::new(path.clone(), a.side, a.line as usize);
-            DiffAnnotation::line(ElementId::View(a.view.entity_id()), at)
-        });
-        let views: Vec<_> = annotations.map(|a| a.view.clone()).collect();
-        let diff = Diff::new(&self.state)
-            .header_visible(false)
-            // Split columns scroll as one strip, so a long line pushes the right one off screen (kit #3819).
-            .soft_wrap(self.split(cx))
-            // One hunk from line 1: nothing hidden, so no separator either.
-            .hunk_separator(DiffHunkSeparator::LineInfo)
-            .bg(t.code)
-            .border_0()
-            .annotations(notes)
-            .render_annotation(move |a, _, _| {
-                let view = views
-                    .iter()
-                    .find(|v| ElementId::View(v.entity_id()) == *a.id());
-                div().children(view.cloned())
-            });
-        let current = self.at.map(|(side, line)| {
-            let at = DiffLinePosition::new(path.clone(), side, line as usize);
-            DiffGutterMarker::new("current", at)
-        });
-        // The first marker of a line shows, so the hover's "+" goes over the bar.
-        let add = self.on_add.as_ref().map(|_| {
-            let at = self.hover.clone();
-            DiffGutterMarker::new(
-                "add",
-                at.unwrap_or_else(|| DiffLinePosition::new("", DiffSide::Modified, 1)),
-            )
-        });
-        let changes = self.changes.clone();
-        let on_add = self.on_add.clone();
-        let diff = diff
-            .gutter_markers(add.into_iter().chain(current))
-            .render_gutter_marker(move |m, _, cx| {
-                let t = theme(cx);
-                let (side, line) = (m.position().side(), m.position().line() as u32);
-                let other = other_line(&changes, side, line);
-                match on_add.clone().filter(|_| *m.id() == "add".into()) {
-                    Some(on_add) => ui::pressable("diff.add")
-                        .test_support()
-                        .justify_center()
-                        .size(px(16.))
-                        .rounded(radius::LETTER)
-                        .bg(t.accent)
-                        .text_color(t.accent_fg)
-                        .cursor_pointer()
-                        .on_hint_click(move |_, window, cx| on_add(side, line, other, window, cx))
-                        .child(Icon::Plus.size(theme::control::SMALL_ICON)),
-                    None => div()
-                        .id("diff.current")
-                        .test_support()
-                        .w(px(3.))
-                        .h_full()
-                        .rounded(radius::BADGE)
-                        .bg(t.accent),
-                }
-            });
-        if self.on_add.is_none() {
-            return diff;
+    fn body(&self, cx: &Context<Self>) -> AnyElement {
+        if let Some(code) = self.code.as_ref().filter(|_| self.conflicted(cx).is_some()) {
+            return code.clone().into_any_element();
         }
+        match &self.patch.read(cx).shown {
+            Shown::Reading => div()
+                .id("diff.loading")
+                .test_support()
+                .child(empty("Reading the file…"))
+                .into_any_element(),
+            Shown::Words(words) => div()
+                .id("diff.placeholder")
+                .test_support()
+                .aria_label(words.clone())
+                .size_full()
+                .child(empty(words.clone()))
+                .into_any_element(),
+            Shown::Diff => self.drawn(cx).into_any_element(),
+        }
+    }
+
+    fn drawn(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let patch = self.patch.read(cx);
+        let mut view = diff(self.doc.path.clone(), &patch.state);
+        for Annotation { line, view: note } in &self.annotations {
+            let note = note.clone();
+            view = view.note(*line, move |_, _| note.clone());
+        }
+        let (at, hovered) = (self.at, self.hovered);
+        let (on_add, changes) = (self.on_add.clone(), patch.changes.clone());
+        let adds = on_add.is_some();
         let this = cx.weak_entity();
-        diff.on_line_hover(move |p, _, cx| {
-            // Leaving a line can be reported after entering the next, so only leaving the body clears it.
-            if let Some(p) = p {
-                this.update(cx, |v, cx| v.set_hover(Some(p.clone()), cx))
-                    .ok();
+        view.marker(move |line, _, _| {
+            let add = on_add.clone().filter(|_| hovered == Some(line));
+            if let Some(add) = add {
+                let other = other_line(&changes, line);
+                let button = icon_button("diff.add", Icon::Plus, "Comment on this line")
+                    .on_click(move |_, window, cx| add(line, other, window, cx));
+                return Some(button.into_any_element());
             }
+            let mark = div()
+                .id("diff.current")
+                .test_support()
+                .child(dot(Tone::Ink, "Here"));
+            (at == Some(line)).then(|| mark.into_any_element())
+        })
+        .when(adds, |view| {
+            view.on_hover(move |line, _, cx| {
+                this.update(cx, |this, cx| this.hover(line, cx)).ok();
+            })
         })
     }
-}
 
-impl Render for DiffView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some((text, keep)) = self.conflict.take() {
+    /// What needs the window: the editor of a conflict, presses on numbers and the keyboard.
+    fn prepare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.conflict)
+            && let Some(text) = self.conflicted(cx).cloned()
+        {
             let code = self
                 .code
-                .get_or_insert_with(|| cx.new(|cx| Code::new(window, cx)));
+                .get_or_insert_with(|| cx.new(|cx| Code::new(window, cx)))
+                .clone();
+            let keep = !std::mem::take(&mut self.reveal);
+            let target = self.target.take();
             code.update(cx, |c, cx| {
-                c.set(&self.doc.path, Some(&text), keep, window, cx)
+                c.set(&self.doc.path, Some(&text), keep, window, cx);
+                if let Some(line) = target {
+                    c.reveal(line.number as u32, 1, true, window, cx);
+                }
             });
         }
-        if matches!(self.body, Body::Conflict)
-            && let Some(code) = &self.code
-            && let Some(line) = self.target.take()
-        {
-            code.update(cx, |c, cx| c.reveal(line, 1, true, window, cx));
-        }
         if self._numbers.is_none() {
-            self._numbers = Some(cx.subscribe_in(&self.state, window, Self::number_pressed));
+            let state = self.lines(cx).clone();
+            self._numbers = Some(cx.subscribe_in(&state, window, Self::number_pressed));
         }
-        if matches!(self.body, Body::Diff | Body::Conflict)
+        let ready = self.patch.read(cx).of.is_some();
+        if (ready && (self.is_diff(cx) || self.conflicted(cx).is_some()))
             && let Some(viewer) = self.focus_viewer.take()
             && crate::dock::can_focus_doc_view(viewer, window, cx)
         {
             self.focus_body(window, cx);
         }
-        let body = match &self.body {
-            Body::Loading => ui::loading(cx).id("diff.loading").into_any_element(),
-            Body::Conflict => div()
-                .size_full()
-                .children(self.code.clone())
-                .into_any_element(),
-            Body::Text(msg) => ui::placeholder(msg.clone(), cx)
-                .id("diff.placeholder")
-                .test_support()
-                .aria_label(msg.clone())
-                .into_any_element(),
-            // The kit multiplies its monospace size by rem / 16.
-            Body::Diff => window.with_rem_size(Some(text::body()), |window| {
-                self.diff(cx).render(window, cx).into_any_element()
-            }),
-        };
+        let split = self.is_split(cx);
+        self.patch.update(cx, |patch, cx| patch.split(split, cx));
+    }
+}
+
+impl Render for DiffView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.prepare(window, cx);
+        let conflicted = self.conflicted(cx).is_some();
         div()
             .key_context(keymap::DIFF)
             .flex()
             .flex_col()
             .size_full()
-            .when(!self.hide_header, |d| d.child(self.header(cx)))
-            .when(matches!(self.body, Body::Conflict), |d| {
-                d.child(super::head::conflicts())
-            })
+            .gap(space::SM)
+            .child(self.head(cx))
+            .children(conflicted.then(head::conflicts))
             .child(
                 div()
                     .id("diff.body")
@@ -673,167 +469,14 @@ impl Render for DiffView {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                        if !hovered {
-                            this.set_hover(None, cx);
-                        }
-                    }))
-                    .child(body)
-                    .children(self.goto.as_ref().map(|g| g.0.clone())),
+                    .child(self.body(cx))
+                    .children(self.goto.as_ref().map(|(goto, _)| goto.clone())),
             )
     }
 }
 
-fn mode(split: bool) -> DiffMode {
-    if split {
-        DiffMode::Split
-    } else {
-        DiffMode::Unified
-    }
-}
-
-/// Off the UI thread: what the view shows for `patch`.
-fn parse(d: &DiffDoc, patch: &Result<FilePatch, String>) -> Loaded {
-    let lang = render::language_for(&d.path);
-    match patch {
-        Ok(FilePatch::Patch(p)) => match DiffFile::parse(p) {
-            Ok(files) => {
-                let files = files.into_iter().map(|f| f.with_language(lang));
-                Loaded::Diff(files.collect(), line_changes(p))
-            }
-            Err(e) => Loaded::Text(e.message().to_string()),
-        },
-        Ok(FilePatch::Unchanged(text)) if d.orig_path.is_none() && !text.is_empty() => {
-            // The kit's unchanged constructor forces one column even in Split mode.
-            let lines: Vec<_> = text.split_inclusive('\n').collect();
-            let count = lines.len();
-            let mut patch = format!(
-                "--- a/{0}\n+++ b/{0}\n@@ -1,{count} +1,{count} @@\n",
-                d.path
-            );
-            for line in lines {
-                patch.push(' ');
-                patch.push_str(line);
-            }
-            if !text.ends_with('\n') {
-                patch.push_str("\n\\ No newline at end of file\n");
-            }
-            match DiffFile::parse(&patch) {
-                Ok(files) => Loaded::Diff(
-                    files.into_iter().map(|f| f.with_language(lang)).collect(),
-                    vec![],
-                ),
-                Err(e) => Loaded::Text(e.message().to_string()),
-            }
-        }
-        Ok(FilePatch::Unchanged(text)) => {
-            let file = DiffFile::unchanged(d.path.clone(), text).with_language(lang);
-            Loaded::Diff(vec![file], vec![])
-        }
-        Ok(FilePatch::Sides(FileDiff {
-            right: Content::Conflicted { text },
-            ..
-        })) => Loaded::Conflict(text.clone()),
-        Ok(FilePatch::Sides(s)) => Loaded::Text(format!(
-            "{}: {}. {}: {}.",
-            side_name(&d.left),
-            describe(&s.left),
-            side_name(&d.right),
-            describe(&s.right)
-        )),
-        Err(e) => Loaded::Text(e.clone()),
-    }
-}
-
-/// The changes of core's patch, which is the whole file as one hunk.
-fn line_changes(patch: &str) -> Vec<LineChange> {
-    let (mut out, mut hunk) = (vec![], false);
-    let (mut o, mut n) = (1, 1);
-    // The start of the run being read and its deleted and added counts.
-    let mut run: Option<(u32, u32, u32, u32)> = None;
-    let mut close = |run: &mut Option<(u32, u32, u32, u32)>| {
-        if let Some((o0, n0, del, add)) = run.take() {
-            out.push(LineChange {
-                orig_start: if del > 0 { o0 } else { o0 - 1 },
-                orig_end: if del > 0 { o0 + del - 1 } else { 0 },
-                new_start: if add > 0 { n0 } else { n0 - 1 },
-                new_end: if add > 0 { n0 + add - 1 } else { 0 },
-            });
-        }
-    };
-    for line in patch.lines() {
-        match line.as_bytes().first() {
-            _ if line.starts_with("@@") => hunk = true,
-            Some(b'-') if hunk => {
-                run.get_or_insert((o, n, 0, 0)).2 += 1;
-                o += 1;
-            }
-            Some(b'+') if hunk => {
-                run.get_or_insert((o, n, 0, 0)).3 += 1;
-                n += 1;
-            }
-            Some(b' ') if hunk => {
-                close(&mut run);
-                (o, n) = (o + 1, n + 1);
-            }
-            _ => {}
-        }
-    }
-    close(&mut run);
-    out
-}
-
-/// The other side's line for an unchanged `line`; None inside a change.
-fn other_line(changes: &[LineChange], side: DiffSide, line: u32) -> Option<u32> {
-    let mut delta = 0i64;
-    for c in changes {
-        let (o, m) = ((c.orig_start, c.orig_end), (c.new_start, c.new_end));
-        let ((s, e), (os, oe)) = if side == DiffSide::Modified {
-            (m, o)
-        } else {
-            (o, m)
-        };
-        let n = if e > 0 { e - s + 1 } else { 0 };
-        if n > 0 && line >= s && line <= e {
-            return None;
-        }
-        // A side without lines (end 0) has the change after its start line.
-        if (if n > 0 { e } else { s }) < line {
-            delta += i64::from(if oe > 0 { oe - os + 1 } else { 0 }) - i64::from(n);
-        }
-    }
-    Some((i64::from(line) + delta) as u32)
-}
-
-/// Where each change starts: its first new line, or its first old line when it only deletes.
-fn starts(changes: &[LineChange]) -> Vec<(DiffSide, u32)> {
-    changes
-        .iter()
-        .map(|c| match c.new_end {
-            0 => (DiffSide::Original, c.orig_start),
-            _ => (DiffSide::Modified, c.new_start),
-        })
-        .collect()
-}
-
-/// A line's place in the patch: by its new line, a deleted line just before the new lines after it.
-fn order(changes: &[LineChange], side: DiffSide, line: u32) -> (u32, bool) {
-    if side == DiffSide::Modified {
-        return (line, true);
-    }
-    if let Some(new) = other_line(changes, side, line) {
-        return (new, true);
-    }
-    let c = changes
-        .iter()
-        .find(|c| (c.orig_start..=c.orig_end).contains(&line));
-    c.map_or((line, true), |c| {
-        (c.new_start + u32::from(c.new_end == 0), false)
-    })
-}
-
-fn side_name(s: &Side) -> String {
-    match s {
+fn side_name(side: &Side) -> String {
+    match side {
         Side::Head => "HEAD".into(),
         Side::Index => "Staged".into(),
         Side::Worktree => "Working tree".into(),
@@ -846,75 +489,12 @@ fn side_name(s: &Side) -> String {
     }
 }
 
-pub(super) fn describe(c: &Content) -> String {
-    match c {
-        Content::Binary => "Binary file".into(),
-        Content::TooLarge { size } => {
-            format!("File too large to show ({:.1} MB)", *size as f64 / 1048576.)
-        }
-        Content::Missing => "No file here".into(),
-        Content::Submodule { commit } => {
-            format!("Submodule at {}", ui::fmt::short_sha(commit, 10))
-        }
-        _ => "Text".into(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn lc(orig_start: u32, orig_end: u32, new_start: u32, new_end: u32) -> LineChange {
-        LineChange {
-            orig_start,
-            orig_end,
-            new_start,
-            new_end,
-        }
-    }
-
     #[test]
-    fn pairs_unchanged_lines_across_the_diff() {
-        // Old 3 changed into new 3; old 6–7 removed; new 9–10 added after old 10.
-        let changes = [lc(3, 3, 3, 3), lc(6, 7, 5, 0), lc(10, 0, 9, 10)];
-        let new = [1, 3, 5, 6, 8, 9, 11].map(|l| other_line(&changes, DiffSide::Modified, l));
-        let old = [3, 5, 6, 8, 10, 11].map(|l| other_line(&changes, DiffSide::Original, l));
-        assert_eq!(
-            new,
-            [Some(1), None, Some(5), Some(8), Some(10), None, Some(11)]
-        );
-        assert_eq!(old, [None, Some(5), None, Some(6), Some(8), Some(11)]);
-    }
-
-    #[test]
-    fn reads_the_changes_of_a_whole_file_patch() {
-        let patch = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,11 +1,11 @@\n 1\n 2\n-3\n+3x\n 4\n-6\n-7\n 8\n 9\n 10\n+9\n+10\n 11\n\\ No newline at end of file\n";
-        let changes = [lc(3, 3, 3, 3), lc(5, 6, 4, 0), lc(9, 0, 8, 9)];
-        assert_eq!(line_changes(patch), changes);
-        assert_eq!(
-            starts(&changes),
-            [
-                (DiffSide::Modified, 3),
-                (DiffSide::Original, 5),
-                (DiffSide::Modified, 8)
-            ]
-        );
-        let added = "--- /dev/null\n+++ b/f\n@@ -0,0 +1,2 @@\n+a\n+b\n";
-        assert_eq!(line_changes(added), [lc(0, 0, 1, 2)]);
-    }
-
-    #[test]
-    fn orders_deleted_lines_before_the_new_lines_after_them() {
-        let changes = [lc(3, 3, 3, 3), lc(6, 7, 5, 0)];
-        let at = |side, line| order(&changes, side, line);
-        assert!(at(DiffSide::Original, 3) < at(DiffSide::Modified, 3));
-        assert!(at(DiffSide::Modified, 5) < at(DiffSide::Original, 6));
-        assert!(at(DiffSide::Original, 7) < at(DiffSide::Modified, 6));
-        assert_eq!(at(DiffSide::Original, 8), at(DiffSide::Modified, 6));
-    }
-
-    #[test]
-    fn names_sides_and_contents() {
+    fn names_the_sides() {
         let rev = |r: &str| side_name(&Side::Rev { rev: r.into() });
         assert_eq!(side_name(&Side::Head), "HEAD");
         assert_eq!(side_name(&Side::Index), "Staged");
@@ -922,15 +502,5 @@ mod tests {
         assert_eq!(rev(&"ab12".repeat(10)), "ab12ab12ab");
         assert_eq!(rev(&"AB12".repeat(10)), "AB12".repeat(10));
         assert_eq!(rev("main"), "main");
-        assert_eq!(describe(&Content::Binary), "Binary file");
-        let large = Content::TooLarge {
-            size: 6 * 1048576 + 104858,
-        };
-        assert_eq!(describe(&large), "File too large to show (6.1 MB)");
-        assert_eq!(describe(&Content::Missing), "No file here");
-        let sub = Content::Submodule {
-            commit: "0123456789abcdef".into(),
-        };
-        assert_eq!(describe(&sub), "Submodule at 0123456789");
     }
 }

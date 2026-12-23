@@ -9,6 +9,7 @@ use gpui_kit::{
     Window, div,
 };
 use kernel::doc::{DiffDoc, Doc, Location};
+use kernel::workspace::Workspace;
 use kit::basis::{Icon, column, row, small};
 use kit::controls::{AreaState, FieldEvent, button, field, icon_button};
 use kit::diff::{Line, Side, diff};
@@ -35,7 +36,7 @@ pub(super) struct Pane {
 
 impl Pane {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let patch = cx.new(Patch::new);
+        let patch = cx.new(|cx| Patch::new(Workspace::get(cx).scope().clone(), cx));
         Self {
             _patch: cx.observe(&patch, |_, _, cx| cx.notify()),
             patch,

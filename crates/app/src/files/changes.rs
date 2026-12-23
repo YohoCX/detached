@@ -4,14 +4,18 @@ use std::collections::HashMap;
 
 use detached_core::git::patch::FilePatch;
 use detached_core::types::{CompareBase, FileChange};
-use gpui_kit::{App, Entity, Global, Window};
+use gpui_kit::{App, ElementId, Entity, Global, Window};
 
 use super::api::{DiffDoc, Side};
 use super::content::file_input;
-use kernel::calls::ScopeId;
+use crate::util::{Status, status_of};
+use kernel::calls::{Scope, ScopeId};
 use kernel::doc::Doc;
 use kernel::resource::{self, On, Policy, Resource};
 use kernel::workspace::Workspace;
+use kit::Tone;
+use kit::basis::tiny;
+use kit::patterns::{ListRow, list_row};
 
 /// Around the tool; Show Diff takes the selected change while focus is inside.
 const CONTEXT: &str = "Changes";
@@ -66,7 +70,7 @@ pub(crate) fn compared(cx: &mut App, repo: &str, base: &str) -> Entity<Resource<
 }
 
 /// The two sides of `doc` as one patch; reads them again when either changes.
-pub(crate) fn patch(cx: &mut App, doc: &DiffDoc) -> Entity<Resource<FilePatch>> {
+pub(super) fn patch(scope: Scope, doc: &DiffDoc, cx: &mut App) -> Entity<Resource<FilePatch>> {
     let mut on = vec![
         On::Refs(doc.repo.clone()),
         On::Head(doc.repo.clone()),
@@ -75,7 +79,6 @@ pub(crate) fn patch(cx: &mut App, doc: &DiffDoc) -> Entity<Resource<FilePatch>> 
     if doc.right == Side::Worktree {
         on.push(file_input(&doc.repo, &doc.path));
     }
-    let scope = Workspace::get(cx).scope().clone();
     let of = doc.clone();
     resource::named_for_view(
         cx,
@@ -88,4 +91,21 @@ pub(crate) fn patch(cx: &mut App, doc: &DiffDoc) -> Entity<Resource<FilePatch>> 
         on,
         move |scope, cx| scope.file_patch(cx, of.clone()),
     )
+}
+
+/// The row of a changed file: where it is, its name, and what became of it if it is not only edited.
+pub(crate) fn changed_row(id: impl Into<ElementId>, path: &str, change: &FileChange) -> ListRow {
+    let (folder, name) = path.split_at(path.rfind('/').map_or(0, |at| at + 1));
+    let (word, tone) = match status_of(change) {
+        Status::Modified => ("", Tone::Faint),
+        Status::Conflict => ("conflict", Tone::Bad),
+        Status::Untracked | Status::Added => ("new", Tone::Faint),
+        Status::Deleted => ("deleted", Tone::Bad),
+        Status::Renamed => ("renamed", Tone::Faint),
+    };
+    let row = list_row(id, name.to_owned()).facts(tiny(word).tone(tone));
+    match folder {
+        "" => row,
+        folder => row.folder(folder.to_owned()),
+    }
 }

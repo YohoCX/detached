@@ -8,9 +8,8 @@ use detached_core::error::Result as CoreResult;
 use gpui_kit::{AnyView, App, FocusHandle, Global, WeakEntity, Window};
 
 pub use detached_core::types::Side;
-pub use gpui_kit::component::diff::DiffSide;
 
-pub(crate) use super::changes::{Compared, compared, select_change};
+pub(crate) use super::changes::{Compared, changed_row, compared, select_change};
 pub(crate) use super::content::format as image_format;
 pub use super::diff::DiffView;
 pub use super::markdown::web::ImageFetch;
@@ -30,6 +29,7 @@ pub use kernel::doc::{DiffDoc, DocRef, Location};
 use kernel::nav;
 use kernel::workspace::Workspace;
 use kit::controls::{Item, Menu, item};
+use kit::diff::Line;
 use kit::markdown::Markdown;
 use ui::menu::copy_path;
 
@@ -163,13 +163,12 @@ pub(super) fn open_plan_council(
     }
 }
 
-/// Gets a line's side, its number and, when it is unchanged, its number on the other side.
-pub type OnAdd = Rc<dyn Fn(DiffSide, u32, Option<u32>, &mut Window, &mut App)>;
+/// Gets a line and, when it is unchanged, its number on the other side.
+pub type OnAdd = Rc<dyn Fn(Line, Option<usize>, &mut Window, &mut App)>;
 
 /// A view under one line of a diff: an MR thread or the comment draft.
 pub struct Annotation {
-    pub side: DiffSide,
-    pub line: u32,
+    pub line: Line,
     pub view: AnyView,
 }
 
@@ -181,9 +180,7 @@ pub struct DiffOptions {
     /// Clicking the "+" beside a line; None shows no "+".
     pub on_add: Option<OnAdd>,
     /// The lines that get a "+"; None allows every line.
-    pub commentable: Option<Rc<dyn Fn(DiffSide, u32) -> bool>>,
-    /// Omit `viewer.header`; the caller embeds `DiffView::controls` in its own bar.
-    pub hide_header: bool,
+    pub commentable: Option<Rc<dyn Fn(Line) -> bool>>,
 }
 
 /// Where a markdown text's relative links and images resolve.

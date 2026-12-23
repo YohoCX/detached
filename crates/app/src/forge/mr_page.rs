@@ -13,19 +13,12 @@ use std::rc::Rc;
 
 use detached_core::error::Result;
 use detached_core::types::{self, FileChange, Hunk, MergeRequest, MrAction, MrState};
-use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::input::{InputEvent, TextareaState};
+use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::{
-    App, AppContext, Context, Div, Entity, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
+    div, px, relative,
 };
-
-use super::merge::MergeWidget;
-use super::mr::{bare_title, links};
-use super::thread::{DraftKey, Thread};
-use super::{Pipelines, action_notice, labeled, labelled, note};
-use crate::files::{DiffSide, DiffView, Links, markdown_options};
-use crate::history::CommitDetails;
 use kernel::activity::{Activity, Level};
 use kernel::calls::{ForgeEdit, MrComparison, MrDetail, Scope};
 use kernel::forge;
@@ -33,11 +26,25 @@ use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
+use kit::Tone;
+use kit::basis::{Icon, column, scroll};
+use kit::controls::{AreaState, FieldEvent, button};
+use kit::diff::Line;
+use kit::frame::split;
 use kit::markdown::Markdown;
+use kit::patterns::{banner, empty};
+use kit::tokens::{height, space, width};
+
+use super::merge::MergeWidget;
+use super::mr::{bare_title, links};
+use super::thread::{DraftKey, Thread};
+use super::{Pipelines, action_notice};
+use crate::files::{DiffView, Links, markdown_options};
+use crate::history::CommitDetails;
 use review::PendingReview;
-use ui::key_hints::HintClick;
-use ui::page::{self};
-use ui::{self, Icon, text, theme, theme::control::SMALL_ICON};
+
+/// How wide the list of files or commits was left.
+const LIST: &str = "size.mr.list";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -83,7 +90,7 @@ pub struct MrPage {
     description: Option<Entity<Markdown>>,
     threads: Vec<Entity<Thread>>,
     comment: Entity<Thread>,
-    review: Entity<TextareaState>,
+    review: Entity<AreaState>,
     pending_review: Option<PendingReview>,
     review_key: String,
     pub(super) merge: MergeWidget,
@@ -97,9 +104,11 @@ pub struct MrPage {
     diff: Option<Entity<DiffView>>,
     /// The file's threads under their lines.
     zones: Vec<Entity<Thread>>,
-    draft: Option<(DiffSide, u32, Entity<Thread>)>,
+    draft: Option<(Line, Entity<Thread>)>,
     pub(super) discussion_drafts: HashMap<DraftKey, String>,
     jira: crate::jira::JiraKeyCache,
+    /// Of the page: a narrow one has the list over what is picked.
+    width: Pixels,
     _hunks: Task<()>,
     _review: Subscription,
 }
@@ -141,15 +150,15 @@ impl MrPage {
             ui_state::get(&review_key, cx)
         };
         let review = cx.new(|cx| {
-            let mut text = TextareaState::new(window, cx)
-                .rows(2)
+            let mut text = AreaState::new(window, cx)
+                .auto_grow(2, 8)
                 .placeholder("Review summary");
             if let Some(pending) = &pending_review {
                 text.set_value(&pending.summary, window, cx);
             }
             text
         });
-        let typed = cx.subscribe(&review, |_, _, _: &InputEvent, cx| cx.notify());
+        let typed = cx.subscribe(&review, |_, _, _: &FieldEvent, cx| cx.notify());
         let remote = Settings::in_scope(cx, scope.id())
             .and_then(|s| s.mr_remotes.get(&repo))
             .cloned();
@@ -207,6 +216,7 @@ impl MrPage {
             draft: None,
             discussion_drafts: HashMap::new(),
             jira: crate::jira::JiraKeyCache::default(),
+            width: Pixels::ZERO,
             _hunks: Task::ready(()),
             _review: typed,
         }
@@ -361,83 +371,120 @@ impl MrPage {
     }
 }
 
-impl Render for MrPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
-        let body = match (&self.error, &self.mr, self.tab, &self.refs) {
-            (Some(e), ..) => note("mr.error", e.clone(), t.error),
-            (_, None, ..) => note("mr.loading", "Loading…", t.muted),
+impl MrPage {
+    /// A list and how many rows it has, with what is picked in it: at its right when there is room, else under it.
+    fn beside(
+        &self,
+        id: &'static str,
+        (list, rows): (impl IntoElement, usize),
+        picked: impl IntoElement,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let wide = self.width >= width::letters(90);
+        let list = scroll(id, list);
+        if !wide {
+            return column()
+                .size_full()
+                .gap(space::SM)
+                .child(
+                    div()
+                        .flex_none()
+                        .h(height::control() * rows as f32)
+                        .max_h(relative(0.35))
+                        .child(list),
+                )
+                .child(div().flex_1().min_h_0().child(picked))
+                .into_any_element();
+        }
+        let size = ui_state::get::<f32>(LIST, cx).map_or(width::letters(34), px);
+        let page = cx.weak_entity();
+        split("mr.split", size, picked, list, move |size, _, cx| {
+            ui_state::set(LIST, f32::from(size), cx);
+            page.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .first()
+        .least(width::letters(40), width::letters(20))
+        .into_any_element()
+    }
+
+    fn body(&self, cx: &mut Context<Self>) -> AnyElement {
+        match (&self.error, &self.mr, self.tab, &self.refs) {
+            (Some(e), ..) => words("mr.error", e.clone()),
+            (_, None, ..) => words("mr.loading", "Loading…"),
             (_, Some(m), Tab::Overview, _) => self.overview(m, cx).into_any_element(),
             (_, Some(_), Tab::Pipelines, _) => div()
                 .size_full()
                 .children(self.pipelines.clone())
                 .into_any_element(),
-            (.., Refs::Failed(e)) => note("mr.refs", e.clone(), t.error),
-            (_, _, Tab::Commits, Refs::Ready(r)) => self.commits(r, cx).into_any_element(),
-            (.., Refs::Ready(r)) => self.changes(r, cx).into_any_element(),
-            _ => note("mr.refs", "Loading…", t.muted),
-        };
-        let moved = matches!(&self.refs, Refs::Ready(r) if r.moved) && self.tab != Tab::Overview;
-        let moved = moved.then(|| {
-            labelled("mr.moved", MOVED)
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(ui::space::MD)
-                .px(ui::space::XL)
-                .py(ui::space::SM)
-                .border_b_1()
-                .border_color(t.line)
-                .bg(t.warning.opacity(0.12))
-                .child(MOVED)
-                .child(
-                    ui::button("mr.moved_refresh", "Refresh", cx)
-                        .on_hint_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                )
-        });
-        let failure = self.failure.clone().map(|f| {
-            let tip = f.clone();
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_between()
-                .gap(ui::space::MD)
-                .px(ui::space::XL)
-                .py(ui::space::SM)
-                .border_b_1()
-                .border_color(t.line)
-                .bg(t.error.opacity(0.1))
-                .text_color(t.error)
-                .child(
-                    labeled("mr.failure", f)
-                        .min_w_0()
-                        .truncate()
-                        .tooltip(ui::tooltip::for_text(tip)),
-                )
-                .child(
-                    ui::icon_button("mr.dismiss", Icon::Close.size(SMALL_ICON), cx)
-                        .test_support()
-                        .tooltip(ui::tooltip::for_text("Dismiss"))
-                        .on_hint_click(cx.listener(|this, _, _, cx| {
-                            this.failure = None;
-                            cx.notify();
-                        })),
-                )
-        });
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .child(self.header(window, cx))
-            .children(failure)
-            .children(moved)
-            .child(div().flex_1().min_h_0().overflow_hidden().child(body))
+            (.., Refs::Failed(e)) => words("mr.refs", e.clone()),
+            (_, _, Tab::Commits, Refs::Ready(r)) => self.commits(r, cx),
+            (.., Refs::Ready(r)) => self.changes(r, cx),
+            _ => words("mr.refs", "Loading…"),
+        }
     }
 }
 
-fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
-    page::muted(text, cx).flex_none().text_size(text::small())
+impl Render for MrPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let moved = matches!(&self.refs, Refs::Ready(r) if r.moved) && self.tab != Tab::Overview;
+        let moved = moved.then(|| {
+            let again = button("mr.moved_refresh", "Refresh")
+                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+            banner("mr.moved", MOVED).tone(Tone::Waits).button(again)
+        });
+        let failure = self.failure.clone().map(|why| {
+            let dismiss = button("mr.dismiss", "Dismiss")
+                .icon(Icon::Close)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.failure = None;
+                    cx.notify();
+                }));
+            banner("mr.failure", why).tone(Tone::Bad).button(dismiss)
+        });
+        let sheet = self.mr.as_ref().filter(|_| !self.read_only);
+        let sheet = sheet.and_then(|m| self.merge.sheet(m, self.busy, cx));
+        let page = cx.entity();
+        column()
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .gap_0()
+            .px(space::XS)
+            .on_prepaint(move |bounds, _, cx| {
+                if page.read(cx).width != bounds.size.width {
+                    let page = page.clone();
+                    cx.defer(move |cx| {
+                        page.update(cx, |page, cx| {
+                            page.width = bounds.size.width;
+                            cx.notify();
+                        });
+                    });
+                }
+            })
+            .child(self.header(window, cx))
+            .children(failure)
+            .children(moved)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(self.body(cx)),
+            )
+            .children(sheet)
+    }
+}
+
+/// What stands where there is nothing else to show.
+fn words(id: &'static str, words: impl Into<SharedString>) -> AnyElement {
+    let words = words.into();
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(words.clone())
+        .size_full()
+        .child(empty(words))
+        .into_any_element()
 }
 
 /// Views of `threads`, each kept from `old` when it shows the same thread, so an open reply

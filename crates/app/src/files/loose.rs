@@ -13,7 +13,6 @@ use gpui_kit::{
 use super::api::{Links, markdown_options_in};
 use super::code::Code;
 use super::content::{self, Loaded, TabContent};
-use super::diff::describe;
 use super::head;
 use super::open::{OpenFrom, open_in};
 use crate::actions::{self, Group, Registration};
@@ -122,7 +121,7 @@ impl Loose {
             _ if draft.is_some() => None,
             Ok(Loaded::Image(image)) => return self.show_body(Body::Image(image), cx),
             Ok(Loaded::File(c)) => {
-                return self.show_body(Body::Placeholder(describe(&c).into()), cx);
+                return self.show_body(Body::Placeholder(content::describe(&c).into()), cx);
             }
             Err(e) => return self.show_body(Body::Placeholder(e.into()), cx),
         };

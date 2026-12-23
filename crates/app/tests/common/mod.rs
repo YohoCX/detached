@@ -1154,24 +1154,44 @@ fn wait_for(
     }
 }
 
-/// The text of the line the diff's current-change bar marks; empty without one.
+/// The text of the line the diff marks as the current change; empty without one.
 pub fn current_line(cx: &mut VisualTestContext) -> String {
     cx.update(|w, cx| {
         w.render_frame(cx);
         let Some(bar) = w.try_find("diff.current") else {
             return String::new();
         };
-        let is_cell = |id: &&ElementId| {
-            matches!(id, ElementId::NamedInteger(side, _) if side == "old" || side == "new")
-        };
-        let Some(cell) = bar.path().iter().find(is_cell).cloned() else {
+        let line = bar.path().iter().find_map(|id| match id {
+            ElementId::NamedChild(at, side) => match &**at {
+                ElementId::NamedInteger(name, n) if name == "line" => Some((*n, side.clone())),
+                _ => None,
+            },
+            _ => None,
+        });
+        let Some((n, side)) = line else {
             return String::new();
         };
-        let line = w.find_all("source").into_iter();
-        line.filter(|e| e.path().contains(&cell))
-            .find_map(|e| e.label().map(String::from))
+        let text = ElementId::NamedChild(ElementId::from(("text", n as usize)).into(), side);
+        let text = w.try_find(text);
+        text.and_then(|e| e.label().map(String::from))
             .unwrap_or_default()
     })
+}
+
+/// Whether the diff on the screen has the keyboard; None without a diff.
+pub fn diff_focused(cx: &mut VisualTestContext) -> Option<bool> {
+    let all = cx.update(|w, cx| {
+        w.render_frame(cx);
+        w.find_all_by_role(gpui_kit::Role::Document)
+    });
+    let is_diff = |id: Option<&ElementId>| matches!(id, Some(ElementId::NamedInteger(name, _)) if name == "diff");
+    let diffs = all.iter().filter(|e| is_diff(e.path().last()));
+    diffs.filter_map(|e| e.focused()).max()
+}
+
+/// The element of line `n` on `side` ("old" or "new") in a diff.
+pub fn diff_line(side: &'static str, n: usize) -> ElementId {
+    (ElementId::from(("text", n)), side).into()
 }
 
 /// What the kit's select `id` offers, in its order; its menu is closed again.

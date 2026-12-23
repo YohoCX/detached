@@ -1,12 +1,18 @@
 //! What the kit's diff shows of a file, followed while the file changes.
 
+use std::rc::Rc;
+
 use detached_core::git::patch::FilePatch;
 use detached_core::types::{Content, FileDiff};
-use gpui_kit::{App, AppContext, Context, Entity, SharedString};
+use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, SharedString, Task};
+use kernel::blocking;
+use kernel::calls::Scope;
 use kernel::doc::DiffDoc;
 use kernel::resource::Interest;
-use kit::diff::{File, Line, Mode, Side, State};
+use kit::diff::{File, Line, Mode, State};
 use kit::highlight::Language;
+
+use super::lines::{LineChange, line_changes, starts};
 
 pub(crate) enum Shown {
     Reading,
@@ -15,33 +21,27 @@ pub(crate) enum Shown {
     Words(SharedString),
 }
 
+/// Another text was put in the diff.
+pub(crate) struct Landed;
+
 pub(crate) struct Patch {
+    scope: Scope,
     pub(crate) doc: Option<DiffDoc>,
     patch: Option<Interest<FilePatch>>,
     /// What `state` shows, by the patch it came from.
     pub(crate) of: Option<FilePatch>,
     pub(crate) shown: Shown,
     pub(crate) state: Entity<State>,
+    pub(crate) changes: Rc<Vec<LineChange>>,
     /// The line to open at in place of the first change.
     at: Option<Line>,
+    _read: Task<()>,
 }
+
+impl EventEmitter<Landed> for Patch {}
 
 fn landed(this: &mut Patch, cx: &mut Context<Patch>) {
     this.landed(cx);
-}
-
-/// The first line that differs.
-fn first_change(patch: &str) -> Option<Line> {
-    let (mut old, mut new) = (1, 1);
-    let body = patch.lines().skip_while(|l| !l.starts_with("@@")).skip(1);
-    for line in body {
-        match line.as_bytes().first() {
-            Some(b'-') => return Some(Line::new(Side::Old, old)),
-            Some(b'+') => return Some(Line::new(Side::New, new)),
-            _ => (old, new) = (old + 1, new + 1),
-        }
-    }
-    None
 }
 
 fn content(side: &Content) -> &'static str {
@@ -54,29 +54,57 @@ fn content(side: &Content) -> &'static str {
     }
 }
 
+/// Off the UI thread: the text of `patch` as the diff draws it, or why it cannot.
+fn read(path: &str, patch: &FilePatch) -> (Result<File, String>, Vec<LineChange>) {
+    let language = Language::of_path(path);
+    let changes = match patch {
+        FilePatch::Patch(text) => line_changes(text),
+        _ => vec![],
+    };
+    let file = match patch {
+        FilePatch::Patch(text) => File::parse(text, language).map_err(|e| e.to_string()),
+        FilePatch::Unchanged(text) => Ok(File::unchanged(text, language)),
+        FilePatch::Sides(FileDiff {
+            right: Content::Conflicted { .. },
+            ..
+        }) => Err("It has conflicts to resolve.".into()),
+        FilePatch::Sides(sides) => {
+            let (left, right) = (content(&sides.left), content(&sides.right));
+            Err(format!("Before it was {left}, now it is {right}."))
+        }
+    };
+    (file, changes)
+}
+
 impl Patch {
-    pub(crate) fn new(cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(scope: Scope, cx: &mut Context<Self>) -> Self {
         Self {
+            scope,
             doc: None,
             patch: None,
             of: None,
             shown: Shown::Reading,
             state: cx.new(|cx| State::new(Mode::Unified, cx)),
+            changes: Rc::default(),
             at: None,
+            _read: Task::ready(()),
         }
     }
 
-    /// Shows `doc` from `at`, or from its first change.
+    /// Shows `doc` from `at`, or from its first change. The last one stays until this one is read.
     pub(crate) fn show(&mut self, doc: Option<DiffDoc>, at: Option<Line>, cx: &mut Context<Self>) {
         if self.doc == doc && self.at == at {
             return;
         }
-        self.patch = (doc.as_ref())
-            .map(|doc| Interest::observe_view(super::changes::patch(cx, doc), true, landed, cx));
+        self.patch = doc.as_ref().map(|doc| {
+            let patch = super::changes::patch(self.scope.clone(), doc, cx);
+            Interest::observe_view(patch, true, landed, cx)
+        });
         self.doc = doc;
         self.at = at;
         self.of = None;
-        self.shown = Shown::Reading;
+        self.changes = Rc::default();
+        self._read = Task::ready(());
         self.landed(cx);
     }
 
@@ -89,10 +117,7 @@ impl Patch {
 
     /// The first line that differs.
     pub(crate) fn first_change(&self) -> Option<Line> {
-        match self.of.as_ref()? {
-            FilePatch::Patch(text) => first_change(text),
-            _ => None,
-        }
+        starts(&self.changes).first().copied()
     }
 
     fn landed(&mut self, cx: &mut Context<Self>) {
@@ -112,49 +137,51 @@ impl Patch {
         if self.of.as_ref() == Some(&patch) {
             return;
         }
+        let path = doc.path.clone();
+        let job = blocking::run(cx, move || {
+            let read = read(&path, &patch);
+            (patch, read)
+        });
+        self._read = cx.spawn(async move |this, cx| {
+            let (patch, (file, changes)) = job.await;
+            this.update(cx, |this, cx| this.put(patch, file, changes, cx))
+                .ok();
+        });
+    }
+
+    fn put(
+        &mut self,
+        patch: FilePatch,
+        file: Result<File, String>,
+        changes: Vec<LineChange>,
+        cx: &mut Context<Self>,
+    ) {
         let first = self.of.is_none();
-        let language = Language::of_path(&doc.path);
-        let file = match &patch {
-            FilePatch::Patch(text) => File::parse(text, language).map_err(|e| e.to_string()),
-            FilePatch::Unchanged(text) => Ok(File::unchanged(text, language)),
-            FilePatch::Sides(FileDiff {
-                right: Content::Conflicted { .. },
-                ..
-            }) => Err("It has conflicts to resolve.".into()),
-            FilePatch::Sides(sides) => {
-                let (left, right) = (content(&sides.left), content(&sides.right));
-                Err(format!("Before it was {left}, now it is {right}."))
-            }
-        };
         self.of = Some(patch);
+        self.changes = Rc::new(changes);
         self.shown = match file {
             Ok(file) => {
-                let to = self.at.or_else(|| self.first_change()).filter(|_| first);
-                self.state.update(cx, |state, cx| {
-                    state.set_file(file, cx);
-                    if let Some(line) = to {
-                        // Some of what is before the line shows too.
-                        let from = Line::new(line.side, line.number.saturating_sub(4).max(1));
-                        state.scroll_to(from, cx);
-                    }
-                });
+                let top = self.state.read(cx).top();
+                self.state.update(cx, |state, cx| state.set_file(file, cx));
+                match self.at.or_else(|| self.first_change()) {
+                    Some(line) if first => self.scroll_to(line, cx),
+                    _ => self.state.update(cx, |state, cx| {
+                        if let Some(top) = top.filter(|_| !first) {
+                            state.scroll_to(top, cx);
+                        }
+                    }),
+                }
                 Shown::Diff
             }
             Err(why) => Shown::Words(why.into()),
         };
+        cx.emit(Landed);
+        cx.notify();
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_file_opens_at_its_first_change() {
-        let at = |patch: &str| first_change(patch).map(|l| (l.side, l.number));
-        let head = "--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n";
-        assert_eq!(at(&format!("{head} a\n-b\n+c\n")), Some((Side::Old, 2)));
-        assert_eq!(at(&format!("{head} a\n b\n+c\n")), Some((Side::New, 3)));
-        assert_eq!(at(&format!("{head} a\n")), None);
+    /// Brings `line` near the top, with some of what is before it.
+    pub(super) fn scroll_to(&self, line: Line, cx: &mut Context<Self>) {
+        let from = Line::new(line.side, line.number.saturating_sub(4).max(1));
+        self.state.update(cx, |state, cx| state.scroll_to(from, cx));
     }
 }

@@ -16,13 +16,8 @@ px_literal crates/app/src/chat/view.rs 1
 px_literal crates/app/src/chat/view/transcript/status.rs 1
 px_literal crates/app/src/dock/panes.rs 1
 px_literal crates/app/src/dock/skin.rs 1
-px_literal crates/app/src/files/diff.rs 2
 px_literal crates/app/src/files/report.rs 1
 px_literal crates/app/src/forge/job_log.rs 4
-px_literal crates/app/src/forge/mr_page/changes.rs 1
-px_literal crates/app/src/forge/mr_page/commits.rs 1
-px_literal crates/app/src/forge/mr_page/head.rs 1
-px_literal crates/app/src/forge/mr_page/overview.rs 2
 px_literal crates/app/src/remote/pair.rs 2
 px_literal crates/app/src/sessions/changes.rs 2
 px_literal crates/app/src/sessions/provision/view.rs 1

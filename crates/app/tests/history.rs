@@ -1129,10 +1129,6 @@ fn files_focused(cx: &mut VisualTestContext) -> Option<bool> {
     cx.find("details.files").and_then(|e| e.focused())
 }
 
-fn diff_focused(cx: &mut VisualTestContext) -> Option<bool> {
-    cx.find("diff-body").and_then(|e| e.focused())
-}
-
 /// The file name the viewer shows.
 fn name(cx: &mut VisualTestContext) -> Option<String> {
     label(cx, "viewer.name")
