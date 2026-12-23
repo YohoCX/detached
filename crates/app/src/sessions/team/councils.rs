@@ -1,6 +1,7 @@
 //! What Councils found in the mission's repositories and nobody closed yet.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use detached_core::council::track::Fate;
 use gpui_kit::{App, Context, SharedString};
@@ -24,9 +25,9 @@ impl Councils {
             .collect();
         self.0.retain(|path, _| repos.contains(path));
         for path in repos {
-            if !self.0.contains_key(&path) {
-                let all = Interest::shared_view(rounds::rounds(cx, &path), cx);
-                self.0.insert(path, all);
+            if let Entry::Vacant(slot) = self.0.entry(path) {
+                let all = rounds::rounds(cx, slot.key());
+                slot.insert(Interest::shared_view(all, cx));
             }
         }
     }

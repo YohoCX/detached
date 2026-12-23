@@ -69,7 +69,7 @@ fn sent_at(s: &Session, i: usize) -> Option<i64> {
     match ends.find(|it| matches!(it, Item::End { .. })) {
         Some(Item::End { ms, record, .. }) => {
             let at = record.as_ref()?.finished_at_ms;
-            Some(at as i64 - *ms as i64)
+            Some(at - *ms as i64)
         }
         _ if s.items[i + 1..]
             .iter()
@@ -211,7 +211,7 @@ impl ChatView {
             .collect::<Vec<_>>()
             .join("\n\n");
         let (full, short) = self.turn_words(at, &turn, cx);
-        let time = turn.record.map(|r| clock(r.finished_at_ms as i64));
+        let time = turn.record.map(|r| clock(r.finished_at_ms));
         let shown = time.into_iter().chain(short).collect::<Vec<_>>().join(", ");
         let full = SharedString::from(full.join(" · "));
         row()

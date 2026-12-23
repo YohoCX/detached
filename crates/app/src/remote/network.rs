@@ -113,7 +113,7 @@ impl Network {
                 }
             }
             // Reads who is let in for `devices::snapshot`.
-            None => drop(self.run(devices::local(cx, Command::List), |_, _| {}, cx)),
+            None => self.run(devices::local(cx, Command::List), |_, _| {}, cx),
         }
         cx.notify();
     }

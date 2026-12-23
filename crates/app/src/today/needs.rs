@@ -10,7 +10,7 @@ use crate::sessions::attention::{self, Attention, MissionAttention};
 use crate::{chat, pages, sessions, waiting};
 
 pub(super) enum What {
-    Entry(Entry),
+    Entry(Box<Entry>),
     Stuck(Attention),
 }
 
@@ -29,7 +29,7 @@ pub(super) fn needs(cx: &App) -> Vec<Need> {
             let scope = entry.scope.clone();
             (scope.unwrap_or_else(|| ScopeId::local(ws)), id)
         }),
-        what: What::Entry(entry.clone()),
+        what: What::Entry(Box::new(entry.clone())),
     });
     // A plan that waits for a limit goes on by itself.
     let sleeps = |a: &MissionAttention| matches!(&a.item, Attention::Plan(p) if matches!(p.state, StepState::Sleeping(_)));

@@ -6,7 +6,6 @@ use detached_app::keymap;
 use detached_core::api;
 use detached_core::types::{FileChange, VerifyResult};
 use detached_forge_fake::Seed;
-use gpui_kit::base::test_support::{TextSnapshot, texts};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, TestAppContext, VisualTestContext, px, size};
 use kernel::invalidate;

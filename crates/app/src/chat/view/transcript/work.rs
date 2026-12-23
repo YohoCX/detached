@@ -100,8 +100,10 @@ impl ChatView {
         }
         let since = |from: i64| {
             let ms = detached_core::os::now_ms() as i64 - from;
-            let long = ms >= 1000;
-            long.then(|| duration(ms as u64)).unwrap_or_default().into()
+            match ms {
+                1000.. => duration(ms as u64).into(),
+                _ => SharedString::default(),
+            }
         };
         let turn = s.turn_began_ms().map(since).unwrap_or_default();
         if s.state == State::Starting {

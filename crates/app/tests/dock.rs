@@ -35,20 +35,6 @@ const ANSWER: &str = if cfg!(windows) {
     "echo answer-$((6*7))"
 };
 
-/// Drags tab `id` onto tab `onto`, as a hand would.
-fn drag_tab(
-    cx: &mut VisualTestContext,
-    id: impl Into<gpui_kit::ElementId>,
-    onto: impl Into<gpui_kit::ElementId>,
-) {
-    // By its left padding: the center of a short tab can fall on its close button.
-    let tab = cx.find(id).unwrap().bounds();
-    let from = point(tab.left() + px(4.), tab.center().y);
-    let to = cx.find(onto).unwrap().bounds().center();
-    cx.update(|w, cx| w.drag(from, to, cx));
-    settle(cx);
-}
-
 /// Closes the window and opens another over the same app state, as a restart would.
 fn reopen(cx: &mut VisualTestContext) -> AnyWindowHandle {
     cx.update(|w, _| w.remove_window());

@@ -260,7 +260,7 @@ fn repositories_on_one_branch_do_not_repeat_it(cx: &mut TestAppContext) {
             .id;
     });
     app.workspace(|w, cx| w.switch_session(&id, cx));
-    settle(&mut app);
+    settle(&app);
     wide_files(&mut app);
     let api = root(&mut app, "health-application/api");
     root(&mut app, "health-application/web");

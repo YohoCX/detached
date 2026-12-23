@@ -84,7 +84,7 @@ pub fn seed(sb: &Sandbox, claude: &Path) {
             &main,
             &["worktree", "add", "-q", "-b", &format!("work-{n}"), &path],
         );
-        let set = sessions::adopt(&sb.state, &ws, name, &[path.clone()]).unwrap();
+        let set = sessions::adopt(&sb.state, &ws, name, std::slice::from_ref(&path)).unwrap();
         let at = now_ms() as i64 - days * DAY_MS;
         for part in 0..3 {
             let turn = TurnRecord {

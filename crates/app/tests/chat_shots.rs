@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use crate::common::{self, mission};
+use crate::common;
 use crate::shots::{save, shows, wait_until};
 
 use detached_app::chat;

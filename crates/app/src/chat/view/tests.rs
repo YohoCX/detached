@@ -78,7 +78,7 @@ fn opened(
             cx.new(|cx| ChatView::new(chat.clone(), window, cx))
         })
         .unwrap();
-        (window.into(), view, session)
+        (window, view, session)
     })
 }
 

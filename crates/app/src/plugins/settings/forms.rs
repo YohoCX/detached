@@ -192,7 +192,7 @@ impl Page {
                     .children(lines('+', Tone::Good, &d.added))
                     .children(lines('~', Tone::Waits, &d.changed))
             });
-        let note = diff.is_empty().then(|| match next.files_changed {
+        let note = diff.is_empty().then_some(match next.files_changed {
             true => "Its files changed: you look at it once more after the update",
             false => "Its files are the same",
         });

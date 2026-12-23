@@ -66,8 +66,11 @@ fn press(app: &mut VisualTestContext, button: &'static str) {
     app.click(button);
 }
 
-/// The mission of `names`, each with a merge request and its checks.
-fn asked(sb: &Sandbox, of: &[(&str, u64, &[(&str, Status)])]) -> Topic {
+/// A repository, the number of its merge request and its checks.
+type Asked<'a> = (&'a str, u64, &'a [(&'a str, Status)]);
+
+/// The mission over them, each merge request open.
+fn asked(sb: &Sandbox, of: &[Asked]) -> Topic {
     let names: Vec<_> = of.iter().map(|(name, ..)| *name).collect();
     let mut topic = topic(sb, &names);
     for (at, (_, number, jobs)) in of.iter().enumerate() {

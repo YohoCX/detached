@@ -118,13 +118,13 @@ impl Sheet {
                 match done {
                     Ok(set) => {
                         s.form = None;
-                        if Workspace::get(cx).scope().id() == scope.id() {
-                            if let Some(set) = set {
-                                Workspace::global(cx).update(cx, |w, cx| {
-                                    w.select_saved_session(scope.id(), &set.id, cx)
-                                });
-                                crate::files::show_tree(window, cx);
-                            }
+                        if Workspace::get(cx).scope().id() == scope.id()
+                            && let Some(set) = set
+                        {
+                            Workspace::global(cx).update(cx, |w, cx| {
+                                w.select_saved_session(scope.id(), &set.id, cx)
+                            });
+                            crate::files::show_tree(window, cx);
                         }
                     }
                     Err(e) => {

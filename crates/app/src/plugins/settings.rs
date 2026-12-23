@@ -185,7 +185,7 @@ impl Page {
         let rev = form.rev.read(cx).value().trim().to_string();
         let subdir = form.subdir.read(cx).value().trim().to_string();
         let subdir = (!subdir.is_empty()).then_some(subdir);
-        let install_scope = self.into_scope();
+        let install_scope = self.chosen_scope();
         if url.is_empty() {
             self.error = Some("Give the address of its repository".into());
             cx.notify();

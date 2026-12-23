@@ -13,7 +13,7 @@ use kit::patterns::{said, setting, settings};
 use super::{Change, Page};
 
 impl Page {
-    pub(super) fn into_scope(&self) -> Scope {
+    pub(super) fn chosen_scope(&self) -> Scope {
         match &self.ws {
             Some(ws) if !self.into_all => Scope::Workspace(ws.clone()),
             _ => Scope::Global,
@@ -25,7 +25,7 @@ impl Page {
             button(id, label)
                 .disabled(self.busy)
                 .on_click(cx.listener(move |page, _, w, cx| {
-                    let into = page.into_scope();
+                    let into = page.chosen_scope();
                     page.change(change(into), w, cx);
                 }))
         };

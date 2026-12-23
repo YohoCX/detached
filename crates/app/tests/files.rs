@@ -179,11 +179,6 @@ fn open_changes(cx: &mut VisualTestContext) {
     open_tab(cx, "tool.Changes");
 }
 
-fn double_click(cx: &mut VisualTestContext, id: impl Into<ElementId>) {
-    cx.update(|w, cx| w.double_click(id, cx));
-    settle(cx);
-}
-
 /// The lines of the files in the tree; those of the repositories over them have a path as tip.
 fn tree_lines(cx: &mut VisualTestContext) -> Vec<(usize, ElementSnapshot)> {
     let is_file = |e: &ElementSnapshot| {

@@ -8,7 +8,7 @@ use detached_core::processes::{Definition, Entry, gate, scripts::Candidate};
 use detached_core::secrets::{self, Profiles};
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, ClickEvent, Context, Div, ElementId, EntityId, Global,
+    AnyElement, AnyView, App, AppContext, ClickEvent, Context, Div, ElementId, EntityId,
     InteractiveElement, IntoElement, ParentElement, PromptLevel, Render, Role, SharedString,
     Stateful, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window,
     div, prelude::FluentBuilder,
@@ -83,11 +83,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
 
 struct ProcessDoc;
 
-#[derive(Default)]
-struct RevealRun(Option<(ScopeId, String, String)>);
-
-impl Global for RevealRun {}
-
 impl DocKind for ProcessDoc {
     fn category(&self, _: &Doc) -> &'static str {
         "code"
@@ -120,21 +115,6 @@ impl DocKind for ProcessDoc {
             .map_or(Workspace::get(cx).scope(), |v| &v.read(cx).scope);
         let names = running(scope.id(), doc.repo()?, cx);
         (!names.is_empty()).then(|| format!("Running: {}", names.join(", ")))
-    }
-
-    fn activated(&self, view: &AnyView, _: &mut Window, cx: &mut App) {
-        if let Ok(view) = view.clone().downcast::<Processes>()
-            && let Some((scope, repo, name)) =
-                cx.try_global::<RevealRun>().and_then(|r| r.0.clone())
-            && view.read(cx).scope.id() == &scope
-            && view.read(cx).fixed.as_ref() == Some(&repo)
-        {
-            cx.default_global::<RevealRun>().0 = None;
-            view.update(cx, |v, cx| {
-                (v.selected, v.form) = (Some(name), None);
-                cx.notify();
-            });
-        }
     }
 
     fn closing(&self, doc: &Doc, id: &ScopeId, _: &str, cx: &mut App) {

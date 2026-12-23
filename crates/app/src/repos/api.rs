@@ -220,6 +220,16 @@ pub(crate) fn open_places_sessions(query: String, window: &mut Window, cx: &mut 
     places::open_sessions(query, window, cx);
 }
 
+/// Goes to a workspace of any machine, and there to `session` if given.
+pub(crate) fn open_place(
+    target: ScopeId,
+    session: Option<String>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    places::open(target, session, window, cx);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,14 +312,4 @@ mod tests {
             ["a", "b", "1", "2", "3", "4"]
         );
     }
-}
-
-/// Goes to a workspace of any machine, and there to `session` if given.
-pub(crate) fn open_place(
-    target: ScopeId,
-    session: Option<String>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    places::open(target, session, window, cx);
 }

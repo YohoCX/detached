@@ -64,8 +64,10 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         (
             "work.finish",
             "Finish the Mission…",
-            (|w, cx| open_finish(&Workspace::get(cx).session_id().to_owned(), w, cx))
-                as fn(&mut Window, &mut App),
+            (|w, cx| {
+                let id = Workspace::get(cx).session_id().to_string();
+                open_finish(&id, w, cx)
+            }) as fn(&mut Window, &mut App),
         ),
         (
             "session.addRepo",
