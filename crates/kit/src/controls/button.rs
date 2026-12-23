@@ -4,12 +4,12 @@
 use gpui_kit::base::Button as Base;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Toggled, Window,
+    Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Toggled, Window, div,
     prelude::FluentBuilder, transparent_black,
 };
 
 use super::tip;
-use crate::basis::{Icon, edged, focus_of, ring, row, small, spinner, target, unfocused};
+use crate::basis::{Icon, edged, focus_of, ring, row, small, spinner, target, tiny, unfocused};
 use crate::theme::{Colors, colors};
 use crate::tokens::{CHEVRON, HAIR, ICON, ICON_SMALL, height, radius, space};
 
@@ -48,6 +48,7 @@ pub struct Button {
     label: SharedString,
     icon: Option<Icon>,
     opens: bool,
+    aside: Option<SharedString>,
     bare: bool,
     most: Option<Pixels>,
     toggled: Option<Toggled>,
@@ -68,6 +69,7 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Butto
         label: label.into(),
         icon: None,
         opens: false,
+        aside: None,
         bare: false,
         most: None,
         toggled: None,
@@ -127,6 +129,12 @@ impl Button {
     /// It opens a menu, and a chevron says so.
     pub fn opens(mut self) -> Self {
         self.opens = true;
+        self
+    }
+
+    /// A fainter word after its own, which is never cut.
+    pub fn aside(mut self, word: impl Into<SharedString>) -> Self {
+        self.aside = Some(word.into());
         self
     }
 
@@ -237,10 +245,16 @@ impl RenderOnce for Button {
         let lead = self.lead(ink);
         // The edge takes a pixel of the room beside the words.
         let beside = space::WORDS - if edge { HAIR } else { Pixels::ZERO };
+        let name = match &self.aside {
+            Some(aside) => format!("{} {aside}", self.label).into(),
+            None => self.label.clone(),
+        };
         let reached = !off && self.on_click.is_some();
-        let reached = reached.then(|| target(None, Some(self.label.clone())));
+        let reached = reached.then(|| target(None, Some(name.clone())));
+        let says = self.tip.clone().filter(|tip| *tip != name);
         unfocused(Base::new(self.id))
-            .accessibility_label(self.label.clone())
+            .accessibility_label(name)
+            .when_some(says, |b, says| b.aria_description(says))
             .disabled(off)
             .selected(self.picked)
             .tab_stop(self.tab_stop)
@@ -275,6 +289,10 @@ impl RenderOnce for Button {
             .children(reached)
             .children(lead)
             .when(!self.bare, |b| b.child(small(self.label).strong()))
+            .children(
+                self.aside
+                    .map(|word| div().flex_none().child(tiny(word).faint())),
+            )
             .when(self.opens, |b| b.child(Icon::Down.size(CHEVRON)))
             .when_some(self.tip, |b, t| b.tooltip(tip(t)))
             .when_some(self.on_click, |b, f| b.on_click(f))

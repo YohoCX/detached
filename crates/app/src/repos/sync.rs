@@ -6,10 +6,9 @@ use detached_core::error::{Error, Result as CoreResult};
 use detached_core::git::error_summary;
 use detached_core::types::{PullResult, RepoStatus};
 use futures::{FutureExt, StreamExt, stream};
-use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, Role,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
+    AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Subscription,
+    Task, Window, div,
 };
 
 use super::State;
@@ -17,9 +16,9 @@ use kernel::activity::{Activity, Level, Notice};
 use kernel::calls::{Scope, ScopeId, SyncOp};
 use kernel::repo::{Outcome, Repo};
 use kernel::workspace::Workspace;
-use ui::key_hints::HintClick;
-use ui::theme::control;
-use ui::{self, Icon, theme};
+use kit::basis::{Icon, row};
+use kit::controls::icon_button;
+use kit::tokens::space;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -441,47 +440,27 @@ impl Render for SyncButtons {
             return div().into_any_element();
         }
         let target = w.session_name().to_owned();
-        let idle = bulk.is_none();
-        let t = theme(cx);
+        let repos = ui::fmt::count(count, "repository", "repositories");
         let button = |kind, id: &'static str, icon: Icon, verb: &str| {
             let progress = bulk.filter(|b| b.kind == kind);
             let title = match progress {
                 Some(b) => format!("{verb}: {} of {} repositories", b.done, b.total),
-                None => {
-                    let noun = if count == 1 {
-                        "repository"
-                    } else {
-                        "repositories"
-                    };
-                    format!("{verb} {count} {noun} in {target}")
-                }
+                None => format!("{verb} {repos} in {target}"),
             };
             let label = match progress {
                 Some(b) => format!("{}/{}", b.done, b.total),
                 None if kind == Kind::Pull => "Pull…".into(),
                 None => verb.into(),
             };
-            let face = match progress {
-                Some(_) => ui::spinner(t.accent).into_any_element(),
-                None => icon.size(control::ICON).into_any_element(),
-            };
-            let btn = ui::icon_button(id, face, cx)
-                .w(control::height())
-                .role(Role::Button)
-                .aria_label(label)
-                .aria_description(title.clone())
-                .tooltip(ui::tooltip::for_text(title))
-                .when(idle, |b| {
-                    b.on_hint_click(move |_, w, cx| sync_repos(kind, w, cx))
-                })
-                .when(!idle && progress.is_none(), |b| b.opacity(0.5));
-            ui::disabled(btn, !idle).test_support()
+            icon_button(id, icon, label)
+                .tip(title)
+                .busy(progress.is_some())
+                .disabled(bulk.is_some() && progress.is_none())
+                .on_click(move |_, w, cx| sync_repos(kind, w, cx))
         };
-        div()
-            .flex()
+        row()
             .flex_none()
-            .items_center()
-            .gap(control::GAP)
+            .gap(space::XS)
             .child(button(Kind::Fetch, "sync.fetch", Icon::Fetch, "Fetch"))
             .child(button(Kind::Pull, "sync.pull", Icon::Pull, "Pull"))
             .into_any_element()

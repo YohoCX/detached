@@ -11,11 +11,7 @@ mod sync;
 
 use std::collections::HashMap;
 
-use gpui_kit::{
-    App, AppContext, Div, Entity, FontWeight, Global, InteractiveElement, ParentElement, Role,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder,
-};
+use gpui_kit::{App, AppContext, Entity, Global, Subscription, Window};
 
 pub use api::*;
 use branches::branches;
@@ -31,7 +27,6 @@ use kernel::calls::{Scope, ScopeId};
 use kernel::remote::Remote;
 use kernel::workspace::Workspace;
 use sync::{Bulk, Kind};
-use ui::{self, Icon, radius, theme};
 
 struct State {
     sync: HashMap<ScopeId, Bulk>,
@@ -209,7 +204,7 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
             |_, cx| sync::prune_repos(cx),
         ),
         register(cx, "app.settings", "Settings…", View, |w, cx| {
-            ui::overlay::close(w, cx);
+            window::close_overlay(w, cx);
             settings::open(cx, "appearance");
         }),
         register(
@@ -244,40 +239,4 @@ fn feedback_name<'a>(workspace: &'a Workspace, scope: &ScopeId, repo: &'a str) -
     } else {
         name
     }
-}
-
-/// A top bar widget that reads `label`; `title` is its tooltip.
-fn widget(
-    id: &'static str,
-    title: &'static str,
-    label: impl Into<SharedString>,
-    open: bool,
-    cx: &App,
-) -> Stateful<Div> {
-    let t = theme(cx);
-    let label = label.into();
-    let tip = SharedString::from(format!("{label} — {title}"));
-    ui::pressable_shrink(id)
-        .gap(ui::space::SM)
-        .h(ui::theme::control::height())
-        .px(ui::space::MD)
-        .rounded(radius::WIDGET)
-        .font_weight(FontWeight::MEDIUM)
-        .hover(|s| s.bg(t.hover))
-        .active(|s| s.bg(t.selected_inactive))
-        .role(Role::Button)
-        .aria_label(label)
-        .aria_description(title)
-        .when(open, |b| b.bg(t.selected_inactive))
-        // The tooltip would cover the open popup.
-        .when(!open, |b| b.tooltip(ui::tooltip::for_text(tip)))
-}
-
-/// A widget's muted chevron.
-fn caret(cx: &App) -> Div {
-    div()
-        .flex()
-        .flex_none()
-        .text_color(theme(cx).muted)
-        .child(Icon::Down.size(theme::control::SMALL_ICON))
 }

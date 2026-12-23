@@ -62,6 +62,15 @@ pub(super) const SECTIONS: &[Section] = &[
                 draw: |_, _| button("b.opens", "main").opens().into_any_element(),
             },
             Cell {
+                state: "With a fainter word",
+                draw: |_, _| {
+                    (button("b.aside", "main").icon(Icon::Branch).opens())
+                        .quiet()
+                        .aside("↑1")
+                        .into_any_element()
+                },
+            },
+            Cell {
                 state: "Split",
                 draw: |_, _| {
                     split_button(
