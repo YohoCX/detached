@@ -9,12 +9,13 @@ use gpui_kit::{
     Pixels, Render, Role, StatefulInteractiveElement, Styled, Window, canvas, div,
     prelude::FluentBuilder, px,
 };
+use kernel::ui_state;
 use kernel::workspace::Workspace;
+use kit::Tone;
 use kit::basis::{Icon, column, list, row, tiny};
 use kit::controls::{button, field, icon_button, select, tip};
+use kit::frame::split;
 use kit::tokens::{space, width};
-use kit::{Tone, colors};
-use ui::Edge;
 
 use super::Log;
 use super::filters::{FIELDS, choices};
@@ -23,6 +24,10 @@ use crate::repos;
 use crate::shell::popups::{QuickLookItem, open_quick_look};
 
 const TRUNCATED: &str = "History truncated at 100,000 commits";
+
+/// The most a commit's details take, and the least they leave to the list.
+const MOST: f32 = 1000.;
+const LIST_LEAST: f32 = 120.;
 
 /// Commits Quick Look can step to on each side.
 const AROUND: usize = 50;
@@ -244,21 +249,34 @@ impl Log {
         open_quick_look(items, at - start, Some(Rc::new(step)), window, cx);
     }
 
-    /// The commit's details, beside the list or under it.
-    fn side(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        let (_, _, view) = self.details.as_ref()?;
-        let line = colors(cx).line;
-        let pane = match self.wide() {
-            true => ui::pane("log.side", Edge::Left, 420., 260., 1000.).border_l_1(),
-            false => ui::pane("log.under", Edge::Top, 360., 160., 1000.).border_t_1(),
+    /// The list, and a picked commit's details beside it or under it.
+    fn parts(&self, list: AnyElement, cx: &App) -> AnyElement {
+        let list = div().flex().size_full().min_h_0().child(list);
+        let Some((_, _, details)) = &self.details else {
+            return list.into_any_element();
         };
-        let pane = pane.named("Commit details divider");
-        Some(
-            pane.flex()
-                .flex_col()
-                .border_color(line)
-                .child(view.clone()),
+        let wide = self.wide();
+        let (id, key, usual, least) = match wide {
+            true => ("log.side", "size.log.side", 420., 260.),
+            false => ("log.under", "size.log.under", 360., 160.),
+        };
+        let size: f32 = ui_state::get(key, cx).unwrap_or(usual);
+        let resize = move |to: Pixels, _: &mut Window, cx: &mut App| {
+            let to = f32::from(to).round().clamp(least, MOST);
+            ui_state::set(key, to, cx);
+            cx.refresh_windows();
+        };
+        split(
+            id,
+            px(size.clamp(least, MOST)),
+            list,
+            details.clone(),
+            resize,
         )
+        .least(px(LIST_LEAST), px(least))
+        .usual(px(usual))
+        .map(|s| if wide { s } else { s.below() })
+        .into_any_element()
     }
 }
 
@@ -271,13 +289,7 @@ impl Render for Log {
         let bar = self.bar(window, cx);
         let branch = self.branch.as_ref().map(|b| self.branch_bar(b, cx));
         let body = self.instead(cx).unwrap_or_else(|| self.list(cx));
-        let parts = div()
-            .flex()
-            .flex_1()
-            .min_h_0()
-            .when(!self.wide(), |d| d.flex_col())
-            .child(body)
-            .children(self.side(cx));
+        let parts = div().flex_1().min_h_0().child(self.parts(body, cx));
         column()
             .relative()
             .size_full()

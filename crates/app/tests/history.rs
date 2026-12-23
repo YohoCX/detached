@@ -235,7 +235,7 @@ fn a_narrow_log_keeps_the_subject_over_long_refs_and_drops_the_author(cx: &mut T
     );
 
     click_row(cx, 0, Modifiers::none());
-    let grip = cx.find("grip.log.side").unwrap().bounds().center();
+    let grip = cx.find("grip").unwrap().bounds().center();
     let list = cx.find("log.list").unwrap().bounds();
     let to = point(list.left() + px(380.), grip.y);
     cx.update(|w, cx| w.drag(grip, to, cx));
@@ -278,7 +278,7 @@ fn rows_take_the_lists_width_so_their_columns_line_up(cx: &mut TestAppContext) {
 
     click_row(cx, 0, Modifiers::none());
     let split = rows(cx);
-    let side = cx.find("grip.log.side").unwrap().bounds();
+    let side = cx.find("details").unwrap().bounds();
     let gap = side.left() - split[0].right();
     assert!(
         gap >= px(0.) && gap < px(10.),
@@ -640,7 +640,7 @@ fn field(cx: &mut VisualTestContext, name: &'static str) -> Option<String> {
 
 /// Whether the commit details side pane is currently mounted.
 fn side_open(cx: &mut VisualTestContext) -> bool {
-    cx.find("details").is_some() || cx.find("grip.log.side").is_some()
+    cx.find("details").is_some() || cx.find("log.side").is_some()
 }
 
 /// Hovers `id` inside `details` and returns the words that come up.
@@ -859,7 +859,7 @@ fn the_side_panel_resizes_within_its_range_and_keeps_its_width(cx: &mut TestAppC
     toggle_log(cx);
     wait_for_status(cx, "3 commits");
     click_row(cx, 0, Modifiers::none());
-    let grip = |cx: &mut VisualTestContext| cx.find("grip.log.side").unwrap().bounds().center();
+    let grip = |cx: &mut VisualTestContext| cx.find("grip").unwrap().bounds().center();
     let stored =
         |cx: &mut VisualTestContext| cx.update(|_, cx| ui_state::get::<f32>("size.log.side", cx));
     let drag = |cx: &mut VisualTestContext, dx: f32| {
