@@ -502,7 +502,8 @@ fn a_popup_keeps_tab_inside_and_gives_the_focus_back(cx: &mut TestAppContext) {
     let app = &mut open_app(cx);
     app.simulate_resize(size(px(1400.), px(900.)));
     let trigger_focus = app.update(|w, cx| w.focused(cx));
-    act(app, "ports.open");
+    app.update(|w, cx| detached_app::remote::open_connect(w, cx));
+    wait_until(app, |cx| cx.find("overlay.panel").is_some());
     for key in ["tab", "tab", "tab", "tab", "tab", "shift-tab", "shift-tab"] {
         app.press(key);
         let (focus, in_overlay) = app.update(|w, cx| {
@@ -518,7 +519,7 @@ fn a_popup_keeps_tab_inside_and_gives_the_focus_back(cx: &mut TestAppContext) {
 
     // Closing via Escape returns focus to the trigger.
     app.press("escape");
-    assert!(app.find("ports").is_none());
+    assert!(app.find("overlay.panel").is_none());
     assert_eq!(app.update(|w, cx| w.focused(cx)), trigger_focus);
 }
 

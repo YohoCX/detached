@@ -22,6 +22,8 @@ pub const PIPELINES: &str = "pipelines";
 pub const EVENTS: &str = "events";
 pub const DOCS: &str = "docs";
 pub const PROCESSES: &str = "processes";
+/// Of a machine; `Page::of` is its id, empty for this one.
+pub const PORTS: &str = "ports";
 pub const SETTINGS: &str = "settings";
 /// The chat of the current mission with its panel; the window draws it itself.
 pub const MISSION: &str = "mission";

@@ -1,11 +1,12 @@
 //! Pictures of the window over a seeded sandbox, for a look by eye:
 //! `SHOTS=<dir> cargo test -p detached-app --test drive` writes `main.png` (a diff), `notices.png`,
-//! `chat.png`, `history.png` with its parts, the panel's tools (`PAGES=mission`), a mission's chat (`PAGES=mission-chat`), Council (`PAGES=council`) and each Settings page as `<dir>/<page id>.png` (Chat's as `chat-settings.png`), and
+//! `chat.png`, `history.png` with its parts, the panel's tools (`PAGES=mission`), a mission's chat (`PAGES=mission-chat`), a plugin's tabs (`PAGES=plugin`), Council (`PAGES=council`) and each Settings page as `<dir>/<page id>.png` (Chat's as `chat-settings.png`), and
 //! `<id>-end.png` scrolled down when the page is taller; `PAGES=main,skills` draws only those ids,
 //! `MODE=light|dark` in that mode, `THEME=<name>` in that theme.
 //! macOS only, on the main thread its platform needs (shares the `drive` test binary).
 
 mod history;
+mod plugins;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -22,7 +23,7 @@ use detached_core::git::worktree::RECIPE;
 use detached_core::store::{Files, Kind, RepoStore};
 use detached_core::types::{AccountInput, Provider};
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{AnyWindowHandle, ElementId, HeadlessAppContext, ScrollDelta, point, px};
+use gpui_kit::{AnyWindowHandle, ElementId, HeadlessAppContext, ScrollDelta, point, px, size};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::ui_state;
 use kernel::workspace::Workspace;
@@ -140,6 +141,17 @@ pub fn save(cx: &mut HeadlessAppContext, window: AnyWindowHandle, out: &Path, na
     img.save(out.join(format!("{name}.png"))).unwrap();
 }
 
+/// Draws the window `width` wide, and lets it settle.
+fn widen(cx: &mut HeadlessAppContext, window: AnyWindowHandle, width: f32) {
+    cx.update_window(window, |_, w, cx| {
+        w.resize(size(px(width), px(900.)));
+        w.bounds_changed(cx);
+        w.refresh();
+    })
+    .unwrap();
+    (0..20).for_each(|_| common::tick(cx));
+}
+
 /// Whether the element `id` is drawn with `text` in its label.
 pub fn shows(
     cx: &mut HeadlessAppContext,
@@ -171,6 +183,9 @@ pub fn main() {
             .is_none_or(|o| o.split(',').any(|p| p == page))
     };
     let repo = seed(&sb, wanted("history"));
+    if wanted("plugin") {
+        plugins::seed(&sb);
+    }
     let (mut cx, window) = common::headless(&sb, |cx| {
         if let Ok(mode) = std::env::var("MODE") {
             ui_state::set("theme.mode", mode, cx);
@@ -268,13 +283,20 @@ pub fn main() {
     for (name, page, ready) in [
         ("machines", pages::MACHINES, "machine.row"),
         ("first", pages::FIRST, "first.start"),
+        ("ports", pages::PORTS, "ports.detail"),
     ] {
         if wanted(name) {
             cx.update_window(window, |_, w, cx| pages::open(page, w, cx))
                 .unwrap();
             wait_until(&mut cx, |cx| shows(cx, window, ready.into(), ""));
-            save(&mut cx, window, &out, name);
+            for width in [800., 1400.] {
+                widen(&mut cx, window, width);
+                save(&mut cx, window, &out, &format!("{name}-{width}"));
+            }
         }
+    }
+    if wanted("plugin") {
+        plugins::draw(&mut cx, window, &out, &repo);
     }
     for (page, ready, text) in PAGES {
         if !wanted(page) {

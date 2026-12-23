@@ -131,7 +131,7 @@ scrolling or a focus change dismisses the labels.
 | `pane.resizeDown` | Shorter lower half | Ctrl+Cmd+Down / Alt+Shift+Down on Linux | Sessions | F |
 | `workspace.switch` | Workspaces of every machine, what is in them | Cmd+O, Cmd+Shift+Space H | 0.8.0 | RM31 |
 | `remote.connect` | Connect to a host… | — | 0.8.0 | RM31 |
-| `ports.open` | Ports screen | Cmd+Shift+Space P | 0.9.0 | RM31 |
+| `ports.open` | Ports page; once more goes back | Cmd+Shift+Space P | 0.9.0 | RM31 |
 | `tour.welcome` | Show welcome tour | — | 0.9.3 | tour |
 | `tour.whatsNew` | What's new | — | 0.9.3 | tour |
 | `panel.jira` | Issues (Jira and tracker plugins) | Cmd+Shift+Space L | 0.9.3 | Jira |
@@ -171,9 +171,15 @@ In a list (missions and tabs, workspaces, branches, Find Action, Git operations,
 through Mod+9 pick the visible rows. Tab in the list of missions takes the query over to the
 workspaces.
 
+## Ports
+
+On the page's list: ↑ ↓ or j / k walk it, Enter opens or forwards the picked port, C copies its URL, E asks for another
+local port, X stops forwarding, R looks again, / goes to the filter and Enter there back to the list. The buttons under
+the picked port do the same.
+
 ## Popup screens
 
-Popup screens (such as Ports) and pickers share one fixed key contract. A picker is a list that is
+Popup screens and pickers share one fixed key contract. A picker is a list that is
 filtered from the first letter: branches, workspaces, shortcuts, the palette. These keys are not
 rebindable. Esc always closes the whole overlay layer; leaving a screen's filter is Backspace, not Esc.
 What else can be done with a row of a picker is one step inside it, on →: a branch has its acts there,
