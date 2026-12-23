@@ -291,7 +291,7 @@ impl Agents {
     }
 
     pub fn ensure_loaded(&mut self, cx: &mut Context<Self>) {
-        if !self.loaded {
+        if !self.loaded && !self.loading {
             self.load(cx);
         }
     }
@@ -303,7 +303,8 @@ impl Agents {
 
     fn load_with(&mut self, fresh: bool, cx: &mut Context<Self>) {
         if self.loading {
-            self.again |= fresh;
+            // The scan that runs may have looked before what this one is asked for.
+            self.again = true;
             return;
         }
         self.loading = true;

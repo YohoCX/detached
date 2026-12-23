@@ -771,7 +771,8 @@ fn an_agent_gone_since_gives_the_message_back_and_goes_on_once_it_is_there(
     });
     set_cli(cx, Path::new("/nowhere/claude"));
     say(cx, "hello");
-    wait_until(cx, |cx| cx.find("chat.missing").is_some());
+    let missing = |cx: &mut VisualTestContext| cx.find("chat.missing").is_some();
+    wait_until_or(cx, missing, |cx| format!("{:?}", items(cx)));
     wait_until(cx, |cx| {
         try_composer(cx).is_some_and(|c| c.value() == Some("hello"))
     });

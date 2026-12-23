@@ -178,3 +178,31 @@ fn a_remote_install_and_its_progress_belong_to_the_host(cx: &mut TestAppContext)
     assert_eq!(host.read(installed), Some(version));
     assert!(cx.read(installed).is_none());
 }
+
+#[gpui::test]
+fn a_scan_asked_for_while_one_runs_is_not_lost(cx: &mut TestAppContext) {
+    let dir = crate::boot(cx);
+    let cli = dir.path().join("claude");
+    std::fs::write(&cli, "").unwrap();
+    let set = |cli: &std::path::Path, cx: &mut TestAppContext| {
+        let config = Config {
+            cli: [(CLAUDE.id.into(), cli.to_string_lossy().into())].into(),
+            ..Config::default()
+        };
+        cx.read(|cx| crate::core(cx).set_block(BLOCK, config))
+            .unwrap();
+    };
+    set(&cli, cx);
+    let agents = cx.read(Agents::global);
+    agents.update(cx, |a, cx| a.load(cx));
+    set(&dir.path().join("gone"), cx);
+    agents.update(cx, |a, cx| a.load(cx));
+    wait_until(cx, |cx| {
+        let a = Agents::global(cx).read(cx);
+        a.loaded() && !a.loading
+    });
+    cx.read(|cx| {
+        let a = Agents::global(cx).read(cx);
+        assert_eq!(a.row(CLAUDE.id).unwrap().cli, None);
+    });
+}
