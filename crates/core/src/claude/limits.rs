@@ -1,0 +1,35 @@
+use serde_json::Value;
+
+use super::text;
+use crate::backend::Limit;
+
+/// The plan's windows, as `/usage` shows them; one without a figure or turned off is left out.
+pub(super) fn limits(r: &Value) -> Vec<Limit> {
+    let read_at = crate::os::now_ms();
+    let window = |name: String, of: Vec<String>, w: &Value| {
+        if name.is_empty() || w["disabled"] == true {
+            return None;
+        }
+        let resets = w["resets_at"].as_str().and_then(crate::utc::rfc3339_ms);
+        Some(Limit {
+            name,
+            used: w["utilization"].as_f64()?,
+            resets: resets.map(|ms| ms as u64),
+            read_at,
+            of,
+        })
+    };
+    let all = [("5h", "five_hour"), ("Week", "seven_day")]
+        .map(|(name, key)| window(name.into(), vec![], &r[key]));
+    let of_model = |name: String, w| {
+        let of = vec![name.to_ascii_lowercase()];
+        window(name, of, w)
+    };
+    let named = [("Opus", "seven_day_opus"), ("Sonnet", "seven_day_sonnet")]
+        .map(|(name, key)| of_model(name.into(), &r[key]));
+    let scoped = r["model_scoped"].as_array().into_iter().flatten();
+    let scoped = scoped.map(|m| of_model(text(&m["display_name"]), m));
+    (all.into_iter().chain(named).chain(scoped))
+        .flatten()
+        .collect()
+}

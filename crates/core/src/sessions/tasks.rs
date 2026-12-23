@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-pub use claim::{claim, idle_news, short};
+pub use claim::{LIMIT, claim, idle_news, short, waits_for_limit};
 pub use edit::{Edit, Item, edit, edit_as_lead, log};
 pub use goes::Goes;
 

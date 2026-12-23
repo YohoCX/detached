@@ -524,12 +524,10 @@ impl Adapter {
                         let mut turn = turn;
                         let limits = usage.after_turn(LIMITS_WAIT);
                         if let Some(windows) = &limits
-                            && let Err(ref mut f) = turn
-                            && f.cause == Some(Cause::UsageLimitExceeded)
-                            && let Some(resets) =
-                                detached_core::limits::reset(windows, detached_core::os::now_ms())
+                            && let Err(failure) = &mut turn
                         {
-                            f.cause = Some(Cause::RateLimited { resets });
+                            let model = config.model.as_deref();
+                            detached_core::limits::date(failure, windows, model);
                         }
                         ended(Event::TurnDone {
                             id,

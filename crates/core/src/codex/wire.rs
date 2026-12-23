@@ -428,7 +428,11 @@ pub(super) fn limits(v: &Value) -> Vec<Limit> {
         .into_iter()
         .flat_map(|(id, snapshot)| {
             let id = snapshot["limitId"].as_str().or(id);
-            let name = snapshot["limitName"].as_str().or(id);
+            // A limit beside the main one is named after the model it counts.
+            let name = snapshot["limitName"].as_str();
+            let of = name.filter(|_| id.is_some_and(|id| id != "codex"));
+            let of = Vec::from_iter(of.map(str::to_ascii_lowercase));
+            let name = name.or(id);
             ["primary", "secondary"].into_iter().filter_map(move |key| {
                 let w = &snapshot[key];
                 let mins = w["windowDurationMins"].as_u64();
@@ -449,6 +453,7 @@ pub(super) fn limits(v: &Value) -> Vec<Limit> {
                     used: w["usedPercent"].as_f64()?,
                     resets: w["resetsAt"].as_u64().and_then(|s| s.checked_mul(1000)),
                     read_at,
+                    of: of.clone(),
                 })
             })
         })

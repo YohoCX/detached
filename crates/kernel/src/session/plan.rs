@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use detached_core::chat_settings::Preset;
 use detached_core::error::Result;
 use detached_core::host::{Act, AskLeadAct};
 use detached_core::sessions::tasks::{self, Edit, Lead, List, State as TaskState, Task as Entry};
@@ -193,6 +194,8 @@ struct Seen {
     /// Something waits for memory, a limit or a setting.
     held: bool,
     idle: Option<String>,
+    /// What to tell the lead of tasks that wait for a limit now.
+    limited: Option<String>,
 }
 
 async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
@@ -219,13 +222,18 @@ async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
                     .or_else(|| (!task.at_once).then(|| step_by_step(list, led)).flatten());
                 let why = why.or_else(|| {
                     let provider = worker::provider_of(&core, list, task);
+                    let preset = Preset::read(&core.get_settings());
+                    let model = worker::model_of(list, task, &provider, &preset);
+                    let model = preset.resolve(&provider, model.as_deref());
                     let running = list.running().next().is_some();
-                    (!task.at_once).then(|| tasks::short(&core, &provider, running, machine))?
+                    (!task.at_once)
+                        .then(|| tasks::short(&core, &provider, model, running, machine))?
                 });
                 held.set(held.get() || why.is_some());
                 why
             };
             let (list, _) = tasks::claim(&core, &ws, &id, hold)?;
+            let limited = limit_waits(&before, &list);
             let idle = tasks::idle_news(&core, &ws, &id)?;
             let gone: Vec<_> = (list.over.iter())
                 .filter(|run| !open.contains(&run.tree))
@@ -243,6 +251,7 @@ async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
                 list,
                 held: held.get(),
                 idle,
+                limited,
             })
         })
     });
@@ -266,8 +275,10 @@ async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
                 None => run::start(cx, owner.clone(), task, seen.list.lead.as_ref()),
             }
         }
-        if let (Some(text), Some(lead)) = (seen.idle, &seen.list.lead) {
-            wake(cx, owner, &lead.id, text);
+        if let Some(lead) = &seen.list.lead {
+            for text in seen.limited.into_iter().chain(seen.idle) {
+                wake(cx, owner, &lead.id, text);
+            }
         }
         if seen.held {
             look_later(cx, owner.clone());
@@ -277,6 +288,24 @@ async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
         tell(cx, owner, task).await?;
     }
     Ok(())
+}
+
+/// What to tell the lead of the tasks that began to wait for a usage limit.
+fn limit_waits(before: &List, list: &List) -> Option<String> {
+    fn why(t: &Entry) -> Option<&str> {
+        let why = t.why.as_deref()?;
+        (t.state == TaskState::Next && why.starts_with(tasks::LIMIT)).then_some(why)
+    }
+    let new = |t: &&Entry| before.task(t.id).and_then(why).is_none();
+    let lines: Vec<_> = (list.tasks.iter().filter(new))
+        .filter_map(|t| Some(format!("Task {}, {}: {}.", t.id, t.title, why(t)?)))
+        .collect();
+    (!lines.is_empty()).then(|| {
+        format!(
+            "{}\n\nWait, or give another agent or model with `track`.",
+            lines.join("\n")
+        )
+    })
 }
 
 /// A mission that goes step by step starts nothing without the owner.

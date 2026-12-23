@@ -3,9 +3,9 @@ crates/app/src/owner.rs src 847
 crates/app/src/remote.rs src 868
 crates/app/src/terminal/ghostty.rs src 969
 crates/core/src/adapters.rs src 1252
-crates/core/src/backend.rs src 852
-crates/core/src/claude.rs src 1740
-crates/core/src/codex/session.rs src 879
+crates/core/src/backend.rs src 840
+crates/core/src/claude.rs src 1715
+crates/core/src/codex/session.rs src 875
 crates/core/src/council/record.rs src 1015
 crates/core/src/council/run.rs src 1487
 crates/core/src/git/diff.rs src 1185

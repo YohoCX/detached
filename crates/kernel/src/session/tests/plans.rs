@@ -639,6 +639,7 @@ fn a_plan_sleeps_to_a_reset_reported_by_an_earlier_chat(cx: &mut TestAppContext)
             used: 100.,
             resets: Some(reset),
             read_at: now,
+            of: vec![],
         }],
     )
     .unwrap();

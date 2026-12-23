@@ -65,6 +65,38 @@ pub(crate) fn format_utc(dt: OffsetDateTime) -> String {
     )
 }
 
+fn stamp(year: i32, month: i32, day: i32, hour: i32, min: i32) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let month = MONTHS[month.clamp(0, 11) as usize];
+    let (h12, pm) = ((hour + 11) % 12 + 1, hour >= 12);
+    let ampm = if pm { "PM" } else { "AM" };
+    format!("{month} {day}, {year}, {h12}:{min:02} {ampm}")
+}
+
+/// Unix seconds as local "Nov 4, 2026, 3:05 PM".
+pub fn when(t: i64) -> String {
+    let tm = crate::os::local(t);
+    stamp(
+        tm.tm_year + 1900,
+        tm.tm_mon,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min,
+    )
+}
+
+/// Unix seconds as local "3:05 PM", with the date when it is not today's.
+pub fn at(t: i64, now: i64) -> String {
+    let said = when(t);
+    let today = when(now);
+    match (said.rsplit_once(", "), today.rsplit_once(", ")) {
+        (Some((day, time)), Some((now_day, _))) if day == now_day => time.into(),
+        _ => said,
+    }
+}
+
 pub(crate) fn format_rfc3339_millis(ms: i64) -> String {
     let dt = from_millis(ms).unwrap_or(OffsetDateTime::UNIX_EPOCH);
     format!(
@@ -157,6 +189,17 @@ mod tests {
         assert_eq!(rfc3339_ms("1969-12-31T23:59:59.500Z"), Some(-500));
         assert_eq!(rfc3339_ms("1969-12-31T23:59:59.500100Z"), Some(-500));
         assert_eq!(rfc3339_ms("invalid"), None);
+    }
+
+    #[test]
+    fn formats_local_times_with_the_date_of_another_day() {
+        assert_eq!(stamp(2026, 10, 4, 15, 5), "Nov 4, 2026, 3:05 PM");
+        assert_eq!(stamp(2026, 0, 1, 0, 30), "Jan 1, 2026, 12:30 AM");
+        assert_eq!(stamp(2026, 0, 1, 12, 0), "Jan 1, 2026, 12:00 PM");
+        assert!(when(0).contains("19"));
+        let now = crate::os::now();
+        assert!(!at(now, now).contains(','));
+        assert_eq!(at(now + 2 * 86_400, now), when(now + 2 * 86_400));
     }
 
     #[test]

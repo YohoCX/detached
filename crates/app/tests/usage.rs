@@ -101,6 +101,7 @@ fn quota_line_opens_usage_screen_filters_periods_and_exports_csv(cx: &mut TestAp
             used: 72.,
             resets: None,
             read_at: detached_core::os::now_ms(),
+            of: vec![],
         };
         limits::record(&sb.state, CLAUDE.id, None, std::slice::from_ref(&window)).unwrap();
     });
@@ -194,57 +195,78 @@ fn settings_lists_seen_models_with_builtin_prices_and_overrides_change_report_co
         label(app, "usage.total.cost").as_deref() == Some("Cost: ~$7.00")
     });
 
-    // Open Settings › Usage: seen models appear with built-in price and unpriced status.
+    // Open Settings › Usage: seen models appear in a table with built-in prices and unpriced status.
     app.click("usage.pricing");
     wait_until(&mut app, |app| {
         label(app, ("usage.price.row", 0usize)).as_deref() == Some("codex-auto-review")
             && label(app, ("usage.price.row", 1usize)).as_deref() == Some("gpt-6.2-sol")
     });
     let unk_desc = app
-        .find(("usage.price.about", 0usize))
+        .find(("usage.price.row", 0usize))
         .unwrap()
-        .label()
+        .description()
         .unwrap()
         .to_owned();
     assert!(unk_desc.contains("No price"), "{unk_desc}");
+    assert!(
+        label(&mut app, ("usage.price.input", 0usize))
+            .unwrap()
+            .contains('—')
+    );
     let sol_desc = app
-        .find(("usage.price.about", 1usize))
+        .find(("usage.price.row", 1usize))
         .unwrap()
-        .label()
+        .description()
         .unwrap()
         .to_owned();
+    assert!(sol_desc.contains("built-in"), "{sol_desc}");
     assert!(
-        sol_desc.contains("in $2.00")
-            && sol_desc.contains("out $10.00")
-            && sol_desc.contains("built-in"),
-        "{sol_desc}"
+        label(&mut app, ("usage.price.input", 1usize))
+            .unwrap()
+            .contains("$2.00")
+    );
+    assert!(
+        label(&mut app, ("usage.price.output", 1usize))
+            .unwrap()
+            .contains("$10.00")
     );
 
-    // Inline Override on gpt-6.2-sol (row 1): $20/M in + $40/M out -> $40.00 estimated.
-    app.click(("usage.price.override", 1usize));
-    wait_until(&mut app, |app| {
-        app.find("usage.price.inline.input").is_some()
-    });
-    app.click("usage.price.inline.input");
-    app.press("secondary-a");
+    // Click price cells in place on gpt-6.2-sol (row 1): $20/M in + $40/M out -> $40.00 estimated.
+    let height_before = app
+        .find(("usage.price.row", 1usize))
+        .unwrap()
+        .bounds()
+        .size
+        .height;
+    app.click(("usage.price.input", 1usize));
+    wait_until(&mut app, |app| app.find("usage.price.edit").is_some());
+    let height_editing = app
+        .find(("usage.price.row", 1usize))
+        .unwrap()
+        .bounds()
+        .size
+        .height;
+    assert_eq!(height_before, height_editing);
     app.input("20");
-    app.click("usage.price.inline.output");
-    app.press("secondary-a");
-    app.input("40");
-    app.click("usage.price.inline.save");
+    app.press("enter");
     wait_until(&mut app, |app| {
         app.find(("usage.price.reset", 1usize)).is_some()
+            && label(app, ("usage.price.input", 1usize)).is_some_and(|l| l.contains("$20.00"))
+    });
+    app.click(("usage.price.output", 1usize));
+    wait_until(&mut app, |app| app.find("usage.price.edit").is_some());
+    app.input("40");
+    app.press("enter");
+    wait_until(&mut app, |app| {
+        label(app, ("usage.price.output", 1usize)).is_some_and(|l| l.contains("$40.00"))
     });
     let overridden_desc = app
-        .find(("usage.price.about", 1usize))
+        .find(("usage.price.row", 1usize))
         .unwrap()
-        .label()
+        .description()
         .unwrap()
         .to_owned();
-    assert!(
-        overridden_desc.contains("in $20.00") && overridden_desc.contains("yours"),
-        "{overridden_desc}"
-    );
+    assert!(overridden_desc.contains("yours"), "{overridden_desc}");
 
     // Close Settings, reopen Usage, and check the report reflects the overridden cost.
     app.press("escape");
@@ -271,11 +293,80 @@ fn settings_lists_seen_models_with_builtin_prices_and_overrides_change_report_co
 }
 
 #[gpui_kit::test]
+fn prices_are_edited_from_the_keyboard_and_nonsense_keeps_the_old_one(cx: &mut TestAppContext) {
+    let now = detached_core::os::now_ms() as i64;
+    let mut app = open_app_with(cx, |sb| {
+        let store = Store::open_global(&sb.state).unwrap();
+        let mut turn = seed_turn("sol", "codex", now, 1_000, 100, None);
+        turn.metrics.model = Some("gpt-6.2-sol".into());
+        store.save_turn(&turn).unwrap();
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    open_usage(&mut app);
+    wait_until(&mut app, |app| app.find("usage.pricing").is_some());
+    app.click("usage.pricing");
+    let (input, output) = (
+        ("usage.price.input", 0usize),
+        ("usage.price.output", 0usize),
+    );
+    wait_until(&mut app, |app| app.find(input).is_some());
+    // Only a field of an active window says that the keyboard left it.
+    app.update(|w, _| w.activate_window());
+    let core = app.update(|_, cx| kernel::core(cx).clone());
+    let own = || core.usage_pricing().models.get("gpt-6.2-sol").copied();
+
+    // Enter saves and goes on to the next price, which Enter opens too.
+    app.click(input);
+    app.input("20");
+    app.press("enter");
+    app.press("enter");
+    wait_until(&mut app, |app| app.find("usage.price.edit").is_some());
+    app.input("40");
+    app.press("tab");
+    wait_until(&mut app, |_| {
+        own().is_some_and(|p| (p.input, p.output) == (20., 40.))
+    });
+    assert_eq!(own().unwrap().cache_read, 0.1);
+
+    for wrong in ["abc", "-1", "nan", "1e999"] {
+        app.click(output);
+        app.input(wrong);
+        app.press("enter");
+        assert!(app.find("usage.price.error").is_some(), "{wrong}");
+        assert!(app.find("usage.price.edit").is_some(), "{wrong}");
+        app.press("tab");
+        assert!(app.find("usage.price.edit").is_none(), "{wrong}");
+        assert_eq!(
+            label(&mut app, output).as_deref(),
+            Some("$40.00"),
+            "{wrong}"
+        );
+    }
+
+    // An emptied field and Escape change nothing, and Settings stays.
+    app.click(output);
+    app.press("backspace");
+    app.press("enter");
+    assert_eq!(label(&mut app, output).as_deref(), Some("$40.00"));
+    app.click(output);
+    app.input("7");
+    app.press("escape");
+    assert!(app.find("settings").is_some());
+    assert_eq!(label(&mut app, output).as_deref(), Some("$40.00"));
+    assert_eq!(own().unwrap().output, 40.);
+}
+
+#[gpui_kit::test]
 fn an_alias_row_shows_the_override_of_its_base_id(cx: &mut TestAppContext) {
     let now = detached_core::os::now_ms() as i64;
     let mut app = open_app_with(cx, |sb| {
         let store = Store::open_global(&sb.state).unwrap();
-        for model in ["claude-opus-5-5", "opus"] {
+        for model in [
+            "claude-opus-5-6",
+            "claude-opus-5-7",
+            "claude-sonnet-5-7",
+            "opus",
+        ] {
             let mut turn = seed_turn(model, "claude", now, 1_000, 100, None);
             turn.metrics.model = Some(model.into());
             store.save_turn(&turn).unwrap();
@@ -286,9 +377,9 @@ fn an_alias_row_shows_the_override_of_its_base_id(cx: &mut TestAppContext) {
             cache_read: 0.5,
             cache_write: 0.5,
         };
-        let models = [("claude-opus-5-5".to_string(), rate)].into();
+        let models = [("claude-opus-5-6".to_string(), rate)].into();
         (sb.state)
-            .set_usage_pricing(detached_core::usage::Pricing { models })
+            .edit_usage_pricing(|p| p.models = models)
             .unwrap();
     });
     app.simulate_resize(size(px(1400.), px(900.)));
@@ -296,17 +387,52 @@ fn an_alias_row_shows_the_override_of_its_base_id(cx: &mut TestAppContext) {
     wait_until(&mut app, |app| app.find("usage.pricing").is_some());
     app.click("usage.pricing");
     wait_until(&mut app, |app| {
-        label(app, ("usage.price.row", 1usize)).as_deref() == Some("opus")
+        label(app, ("usage.price.row", 3usize)).as_deref() == Some("opus")
     });
-    let desc = app
-        .find(("usage.price.about", 1usize))
+    let opus_next = app
+        .find(("usage.price.row", 1usize))
         .unwrap()
-        .label()
+        .description()
         .unwrap()
         .to_owned();
     assert!(
-        desc.contains("in $3.00") && desc.contains("yours (claude-opus-5-5)"),
-        "{desc}"
+        opus_next.contains("as claude-opus-5-6 · yours"),
+        "{opus_next}"
+    );
+    assert!(
+        label(&mut app, ("usage.price.input", 1usize))
+            .unwrap()
+            .contains("$3.00")
+    );
+    let sonnet_next = app
+        .find(("usage.price.row", 2usize))
+        .unwrap()
+        .description()
+        .unwrap()
+        .to_owned();
+    assert!(
+        sonnet_next.contains("as claude-sonnet-5-6"),
+        "{sonnet_next}"
+    );
+    assert!(
+        label(&mut app, ("usage.price.input", 2usize))
+            .unwrap()
+            .contains("$2.00")
+    );
+    let alias_desc = app
+        .find(("usage.price.row", 3usize))
+        .unwrap()
+        .description()
+        .unwrap()
+        .to_owned();
+    assert!(
+        alias_desc.contains("as claude-opus-5-6 · yours"),
+        "{alias_desc}"
+    );
+    assert!(
+        label(&mut app, ("usage.price.input", 3usize))
+            .unwrap()
+            .contains("$3.00")
     );
 }
 

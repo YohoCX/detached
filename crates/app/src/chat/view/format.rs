@@ -442,13 +442,6 @@ pub(super) fn mission_layout(b: &Brief) -> MissionLayout {
     }
 }
 
-pub(super) fn capitalize(s: &str) -> String {
-    let mut chars = s.chars();
-    chars
-        .next()
-        .map_or(String::new(), |f| f.to_uppercase().chain(chars).collect())
-}
-
 /// Folds long non-command ask inputs into a preview and expand label.
 pub(super) fn fold_input(text: &str) -> Option<(String, String)> {
     let lines: Vec<&str> = text.lines().collect();

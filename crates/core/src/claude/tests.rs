@@ -1549,3 +1549,37 @@ fn list_changed_sends_mcp_reconnect_after_initialize_and_tools_list_response() {
         read_log().lines().filter(|l| *l == want).count() == 3
     });
 }
+
+#[test]
+fn a_full_fable_window_holds_fable_and_not_opus() {
+    let windows = limits(&json!({
+        "five_hour": {"utilization": 25.0, "resets_at": "2099-01-01T05:00:00Z"},
+        "seven_day": {"utilization": 40.0, "resets_at": "2099-01-07T00:00:00Z"},
+        "seven_day_opus": {"utilization": 50.0, "resets_at": "2099-01-07T00:00:00Z"},
+        "model_scoped": [
+            {"display_name": "Fable", "utilization": 100.0, "resets_at": "2099-01-07T00:00:00Z"},
+            {"display_name": "Disabled", "disabled": true, "utilization": 100.0}
+        ]
+    }));
+    let names: Vec<_> = windows.iter().map(|w| w.name.as_str()).collect();
+    assert_eq!(names, ["5h", "Week", "Opus", "Fable"]);
+    assert!(windows[0].of.is_empty());
+    assert!(windows[1].of.is_empty());
+    assert_eq!(windows[2].of, ["opus"]);
+    assert_eq!(windows[3].of, ["fable"]);
+
+    let now = 1_700_000_000_000;
+    assert!(crate::limits::used_up(
+        &windows,
+        Some("claude-fable-5-2"),
+        now
+    ));
+    assert!(crate::limits::used_up(&windows, Some("fable"), now));
+    assert!(!crate::limits::used_up(
+        &windows,
+        Some("claude-opus-5-6"),
+        now
+    ));
+    assert!(!crate::limits::used_up(&windows, Some("opus"), now));
+    assert!(!crate::limits::used_up(&windows, None, now));
+}

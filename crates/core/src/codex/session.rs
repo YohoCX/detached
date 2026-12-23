@@ -595,12 +595,8 @@ impl Live {
                 match result {
                     Ok(value) => {
                         let windows = wire::limits(value);
-                        if let Some((Err(f), _)) = &mut ended
-                            && f.cause == Some(Cause::UsageLimitExceeded)
-                            && let Some(resets) =
-                                crate::limits::reset(&windows, crate::os::now_ms())
-                        {
-                            f.cause = Some(Cause::RateLimited { resets });
+                        if let Some((Err(failure), config)) = &mut ended {
+                            crate::limits::date(failure, &windows, config.model.as_deref());
                         }
                         self.update(Update::Limits {
                             windows,

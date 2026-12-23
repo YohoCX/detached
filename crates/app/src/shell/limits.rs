@@ -2,10 +2,14 @@
 
 use detached_core::adapters::{Provider, QUOTA_PROVIDERS};
 use detached_core::backend::Limit;
+use detached_core::chat_settings::Preset;
+use detached_core::limits::covers;
 use gpui_kit::{App, IntoElement, Pixels, SharedString, Window};
+use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::On;
+use kit::fmt::capitalize;
 use kit::patterns::{ListRow, list_row, meter};
 use kit::tokens::{HAIR, space, text, window as width};
 
@@ -27,21 +31,32 @@ fn age(limit: &Limit, now: i64) -> Option<i64> {
     Some(now - limit.read_at as i64 / 1000).filter(|age| *age > OLD)
 }
 
-/// The most used one; one whose reset has passed only when there is no other.
-fn nearest(limits: &[Limit], now: i64) -> Option<&Limit> {
-    let most = |live: bool| {
-        let shown = limits.iter().filter(|l| !live || !ended(l, now));
-        shown.max_by(|a, b| a.used.total_cmp(&b.used))
-    };
-    most(true).or_else(|| most(false))
+/// The most used one that counts `model`; another, or one whose reset has passed, only when there
+/// is no better.
+fn nearest<'a>(limits: &'a [Limit], model: Option<&str>, now: i64) -> Option<&'a Limit> {
+    let fits = |l: &Limit| (covers(l, model), !ended(l, now));
+    limits.iter().max_by(|a, b| {
+        let by_use = a.used.total_cmp(&b.used);
+        fits(a).cmp(&fits(b)).then(by_use)
+    })
 }
 
-/// All that is known of a limit, in a line.
-fn told(agent: &str, limit: &Limit, now: i64) -> String {
+/// A limit's name, with its models' when it is not of those in use.
+fn label(limit: &Limit, in_use: bool) -> String {
     let name = match limit.name.as_str() {
         "5h" => "5-hour",
         name => name,
     };
+    if in_use || !matches!(name, "5-hour" | "Week") {
+        return name.into();
+    }
+    let of: Vec<_> = limit.of.iter().map(|f| capitalize(f)).collect();
+    format!("{} {name}", of.join(" and "))
+}
+
+/// All that is known of a limit, in a line.
+fn told(agent: &str, limit: &Limit, in_use: bool, now: i64) -> String {
+    let name = label(limit, in_use);
     let (ended, used) = (ended(limit, now), limit.used.clamp(0., 100.));
     let stale = if ended { ", stale ·" } else { "," };
     let left = 100. - used;
@@ -70,11 +85,12 @@ fn text_width(words: &str, size: Pixels, window: &Window, cx: &App) -> Pixels {
 fn row(
     provider: &Provider,
     limits: &[Limit],
+    model: Option<&str>,
     now: i64,
     window: &Window,
     cx: &App,
 ) -> Option<ListRow> {
-    let limit = nearest(limits, now)?;
+    let limit = nearest(limits, model, now)?;
     let (id, name) = (provider.id, provider.short_name);
     let left = 100. - limit.used.clamp(0., 100.);
     let word = format!("{left:.0}% left");
@@ -83,7 +99,10 @@ fn row(
         true => Tone::Waits,
         false => Tone::Dim,
     };
-    let lines: Vec<_> = limits.iter().map(|l| told(name, l, now)).collect();
+    let lines: Vec<_> = limits
+        .iter()
+        .map(|l| told(name, l, covers(l, model), now))
+        .collect();
     let inner = width::rail() - space::SM * 4.;
     let name_w = text_width(name, text::small(), window, cx);
     let word_w = text_width(&word, text::tiny(), window, cx);
@@ -111,13 +130,18 @@ impl Shell {
             return vec![];
         };
         let (scope, now) = (Workspace::get(cx).scope().id().clone(), now());
+        let preset = Settings::in_scope(cx, &scope)
+            .map(Preset::read)
+            .unwrap_or_default();
         QUOTA_PROVIDERS
             .into_iter()
             .filter(|p| kernel::session::limits::supported(p, &scope, cx))
             .filter_map(|provider| {
                 let limits = all.current(provider.id);
                 let near = |l: &Limit| l.used >= SHOWN && !ended(l, now);
-                (limits.iter().any(near)).then(|| row(provider, limits, now, window, cx))?
+                let model = preset.model(provider.id);
+                nearest(limits, model, now).filter(|l| near(l))?;
+                row(provider, limits, model, now, window, cx)
             })
             .collect()
     }
@@ -133,6 +157,7 @@ mod tests {
             used,
             resets,
             read_at: 1_000_000,
+            of: vec![],
         }
     }
 
@@ -146,23 +171,48 @@ mod tests {
 
     #[test]
     fn the_limit_that_ends_first_is_shown_and_a_passed_one_only_alone() {
-        assert!(nearest(&[], 0).is_none());
+        assert!(nearest(&[], None, 0).is_none());
         let (day, week) = (limit("5h", 41., None), limit("Week", 83., Some(50_000)));
         let both = [day, week];
-        assert_eq!(nearest(&both, 10).unwrap().name, "Week");
-        assert_eq!(nearest(&both, 60).unwrap().name, "5h");
-        assert_eq!(nearest(&both[1..], 60).unwrap().name, "Week");
+        assert_eq!(nearest(&both, None, 10).unwrap().name, "Week");
+        assert_eq!(nearest(&both, None, 60).unwrap().name, "5h");
+        assert_eq!(nearest(&both[1..], None, 60).unwrap().name, "Week");
+    }
+
+    #[test]
+    fn nearest_follows_the_model_in_use_and_tip_names_other_groups() {
+        let mut gemini = limit("Week", 69., Some(4_600_000));
+        gemini.of = vec!["gemini".into()];
+        let mut claude = limit("Claude and GPT models", 100., Some(4_600_000));
+        claude.of = vec!["claude".into(), "gpt".into()];
+        let both = [gemini, claude];
+        assert_eq!(nearest(&both, None, 1000).unwrap().name, "Week");
+        assert_eq!(
+            nearest(&both, Some("gemini-4-neon"), 1000).unwrap().name,
+            "Week"
+        );
+        assert_eq!(
+            nearest(&both, Some("claude-opus-5-6"), 1000).unwrap().name,
+            "Claude and GPT models"
+        );
+        assert!(
+            told("Antigravity", &both[0], false, 1000).starts_with("Antigravity · Gemini Week,")
+        );
+        assert!(
+            told("Antigravity", &both[1], false, 1000)
+                .starts_with("Antigravity · Claude and GPT models,")
+        );
     }
 
     #[test]
     fn a_limit_is_told_in_a_line() {
         let week = limit("Week", 90., Some(4_600_000));
         assert_eq!(
-            told("Claude", &week, 1000),
+            told("Claude", &week, true, 1000),
             "Claude · Week, 10% left · 90% used · Resets in 1 h 0 min"
         );
         assert_eq!(
-            told("Codex", &week, 1000 + 14 * 86_400),
+            told("Codex", &week, true, 1000 + 14 * 86_400),
             "Codex · Week, stale · 10% left · 90% used · Reset time passed · Data from 14 d 0 h ago"
         );
     }

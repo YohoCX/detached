@@ -1,10 +1,12 @@
 use std::time::Duration;
 
 use detached_core::adapters::{self, Provider};
-use detached_core::backend::{Account, Cause, Failure};
+use detached_core::backend::{Cause, Failure};
+use detached_core::chat_settings::Preset;
 use detached_core::limits::{self, Snapshot};
 use gpui::{App, Entity, Task};
 
+use super::Session;
 use crate::calls::{Call, Reply, Scope, ScopeId, invalid};
 use crate::resource::{self, On, Policy, Resource};
 use crate::settings::Settings;
@@ -46,25 +48,27 @@ pub(crate) fn limited(failure: &Failure) -> bool {
     ) || detached_core::backend::quota_limited(&failure.text)
 }
 
-/// When the limit that failed a turn resets: the one reported, else from the saved windows.
-pub(crate) fn reset_after(
-    failure: &Failure,
-    provider: &'static str,
-    account: Option<Account>,
-    cx: &App,
-) -> Task<Option<u64>> {
+/// When the limit that failed the last turn of `s` resets: as reported, else by the saved windows.
+pub(crate) fn reset_after(s: &Session, failure: &Failure, cx: &App) -> Task<Option<u64>> {
     let now = detached_core::council::record::now().max(0) as u64;
     if let Some(Cause::RateLimited { resets }) = failure.cause {
         return Task::ready((resets > now).then_some(resets));
     }
-    let core = crate::core(cx).clone();
+    let (core, provider, account) = (
+        crate::core(cx).clone(),
+        s.spec.provider.id,
+        s.account.clone(),
+    );
+    let metrics = s.turn_metrics().or(s.last_run().map(|run| &run.metrics));
+    let model = metrics.and_then(|m| m.model.as_deref());
+    let model = model.or(s.option("model")).map(String::from);
     crate::blocking::run(cx, move || {
-        limits::reset(
-            Snapshot::load(&core)
-                .ok()?
-                .windows(provider, account.as_ref()),
-            now,
-        )
+        let (saved, preset) = (
+            Snapshot::load(&core).ok()?,
+            Preset::read(&core.get_settings()),
+        );
+        let model = preset.resolve(provider, model.as_deref());
+        limits::reset(saved.windows(provider, account.as_ref()), model, now)
     })
 }
 
@@ -95,6 +99,7 @@ mod tests {
                     used,
                     read_at,
                     resets: None,
+                    of: vec![],
                 }],
             )
             .unwrap();

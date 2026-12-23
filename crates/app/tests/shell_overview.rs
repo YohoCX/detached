@@ -29,6 +29,7 @@ fn the_menu_shows_a_saved_limit_near_its_end_and_hides_an_unsupported_backend(
         used: 90.,
         resets: Some(now + 3_600_000),
         read_at: now - 2_100_000,
+        of: vec![],
     };
     let app = &mut open_app_with(cx, |sb| {
         for provider in [CLAUDE.id, CODEX.id] {
@@ -135,6 +136,7 @@ fn the_menu_shows_a_row_a_provider_whose_limit_is_near_with_all_of_them_on_hover
         used,
         resets: Some(now + reset_h * 3_600_000),
         read_at: now,
+        of: vec![],
     };
     let app = &mut open_app_with(cx, |sb| {
         limits::record(
@@ -153,7 +155,7 @@ fn the_menu_shows_a_row_a_provider_whose_limit_is_near_with_all_of_them_on_hover
             ANTIGRAVITY.id,
             None,
             &[
-                fresh("Week", 0., 72),
+                fresh("Week", 60., 72),
                 fresh("5h", 0., 4),
                 fresh("Claude and GPT models", 40.84, 72),
                 fresh("Claude and GPT models 5h", 81.69, 3),
@@ -169,6 +171,7 @@ fn the_menu_shows_a_row_a_provider_whose_limit_is_near_with_all_of_them_on_hover
                 used: 88.,
                 resets: Some(now - 7 * 86_400_000),
                 read_at: now - 14 * 86_400_000,
+                of: vec![],
             }],
         )
         .unwrap();
@@ -192,7 +195,8 @@ fn the_menu_shows_a_row_a_provider_whose_limit_is_near_with_all_of_them_on_hover
     );
     assert_eq!(
         label(app, "rail.limit.antigravity").as_deref(),
-        Some("Antigravity 18% left")
+        Some("Antigravity 40% left"),
+        "its default is a Gemini"
     );
     assert!(
         app.find("rail.limit.codex").is_none(),
@@ -260,7 +264,7 @@ fn the_menu_shows_a_row_a_provider_whose_limit_is_near_with_all_of_them_on_hover
 
     let agy_tip = hover_tip(app, "rail.limit.antigravity");
     assert!(
-        agy_tip.contains("Antigravity · Week, 100% left"),
+        agy_tip.contains("Antigravity · Week, 40% left"),
         "{agy_tip}"
     );
     assert!(
@@ -278,6 +282,54 @@ fn the_menu_shows_a_row_a_provider_whose_limit_is_near_with_all_of_them_on_hover
 
     app.click("rail.limit.antigravity");
     assert!(app.find("usage").is_some_and(|e| e.visible()));
+}
+
+#[gpui_kit::test]
+fn the_menu_shows_the_active_models_limit_when_another_group_is_used_up(cx: &mut TestAppContext) {
+    use detached_core::adapters::ANTIGRAVITY;
+    let now = detached_core::os::now() as u64 * 1000;
+    let bucket = |name: &str, used, of: &[&str]| Limit {
+        name: name.into(),
+        used,
+        resets: Some(now + 3_600_000),
+        read_at: now,
+        of: of.iter().map(|&s| s.into()).collect(),
+    };
+    let app = &mut open_app_with(cx, |sb| {
+        limits::record(
+            &sb.state,
+            ANTIGRAVITY.id,
+            None,
+            &[
+                bucket("Week", 69., &["gemini"]),
+                bucket("5h", 1., &["gemini"]),
+                bucket("Claude and GPT models", 100., &["claude", "gpt"]),
+            ],
+        )
+        .unwrap();
+        let config = Config {
+            antigravity: true,
+            ..Config::default()
+        };
+        sb.state.set_block(BLOCK, config).unwrap();
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    wait_until(app, |app| label(app, "rail.limit.antigravity").is_some());
+    assert_eq!(
+        label(app, "rail.limit.antigravity").as_deref(),
+        Some("Antigravity 31% left")
+    );
+    let tip = app
+        .find("rail.limit.antigravity")
+        .unwrap()
+        .description()
+        .unwrap()
+        .to_owned();
+    assert!(tip.contains("Antigravity · Week, 31% left"), "{tip}");
+    assert!(
+        tip.contains("Antigravity · Claude and GPT models, 0% left"),
+        "{tip}"
+    );
 }
 
 #[gpui_kit::test]

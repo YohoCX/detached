@@ -359,13 +359,12 @@ impl Session {
     ) {
         self.drop_replies(cx);
         self.failure = r.as_ref().err().cloned();
-        let reset = match &r {
-            Err(f) if self.unattended() && limits::limited(f) => {
-                let account = self.account.clone();
-                Some(limits::reset_after(f, self.spec.provider.id, account, cx))
-            }
-            _ => None,
-        };
+        if let Some(turn) = &mut self.turn {
+            let ran = &mut turn.metrics.model;
+            *ran = ran.take().or_else(|| config.model.clone());
+        }
+        let limited = (r.as_ref().err()).filter(|f| self.unattended() && limits::limited(f));
+        let reset = limited.map(|f| limits::reset_after(self, f, cx));
         let tokens = r.as_ref().ok().and_then(|t| t.tokens);
         let cache_read = r.as_ref().ok().and_then(|t| t.cache_read);
         let cache_write = r.as_ref().ok().and_then(|t| t.cache_write);
@@ -387,7 +386,6 @@ impl Session {
                 turn.metrics.tokens = tokens.or(turn.metrics.tokens);
                 turn.metrics.cache_read = cache_read.or(turn.metrics.cache_read);
                 turn.metrics.cache_write = cache_write.or(turn.metrics.cache_write);
-                turn.metrics.model = turn.metrics.model.or_else(|| config.model.clone());
                 let outcome = stop.map_or(TurnOutcome::Failed, TurnOutcome::Stopped);
                 (
                     Some(self.finish_run(turn, outcome, config.effort.clone(), cx)),

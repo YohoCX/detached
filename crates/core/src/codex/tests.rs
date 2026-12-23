@@ -37,6 +37,8 @@ fn quota_windows_keep_the_reported_duration_or_weekly_name() {
         windows.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
         ["5h", "Week", "Spark"]
     );
+    assert!(windows[..2].iter().all(|l| l.of.is_empty()));
+    assert_eq!(windows[2].of, ["spark"]);
     assert_eq!(windows[2].used, 90.);
     assert_eq!(windows[2].resets, Some(1_800_000_000_000));
     assert!(windows[0].read_at != 0 && windows[0].read_at == windows[2].read_at);

@@ -11,6 +11,7 @@ use serde_json::Value;
 use crate::adapters::Provider;
 use crate::base64 as b64;
 use crate::error::{Error, Result};
+pub use crate::limits::Limit;
 use crate::state::AppState;
 
 mod ask;
@@ -699,19 +700,6 @@ pub struct SlashCommand {
     pub name: String,
     pub description: String,
     pub hint: String,
-}
-
-/// A plan limit's window, as `/usage` shows it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Limit {
-    /// "5h", "Week", or a model's weekly window by its name.
-    pub name: String,
-    /// Percent of the window used.
-    pub used: f64,
-    /// Milliseconds since the epoch.
-    pub resets: Option<u64>,
-    /// Milliseconds since the epoch when the provider reported this window.
-    pub read_at: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

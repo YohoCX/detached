@@ -108,6 +108,7 @@ fn an_agent_whose_limit_is_out_too_does_not_go_on(cx: &mut TestAppContext) {
             used: 100.,
             resets: None,
             read_at: detached_core::os::now_ms(),
+            of: vec![],
         };
         detached_core::limits::record(&sb.state, "codex", None, &[week]).unwrap();
     });

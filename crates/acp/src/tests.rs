@@ -1785,6 +1785,7 @@ fn turn_done_for_closed_session_does_not_leak_into_early() {
             used: 20.0,
             resets: None,
             read_at: 1,
+            of: vec![],
         }]),
         turn: Ok(Turn {
             stop: StopReason::EndTurn,

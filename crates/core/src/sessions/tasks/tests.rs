@@ -422,14 +422,64 @@ fn nothing_starts_while_the_limit_is_out() {
         used,
         resets: Some(now + 3_600_000),
         read_at: now,
+        of: vec![],
     };
     limits::record(core, "claude", None, &[window(99.)]).unwrap();
-    assert_eq!(short(core, "claude", false, false), None);
+    assert_eq!(short(core, "claude", None, false, false), None);
     limits::record(core, "claude", None, &[window(100.)]).unwrap();
-    let why = short(core, "claude", false, false).unwrap();
+    let why = short(core, "claude", None, false, false).unwrap();
     assert!(
         why.starts_with("Waits for the usage limit, until "),
         "{why}"
     );
-    assert_eq!(short(core, "codex", false, false), None);
+    assert!(!why.ends_with(" UTC"), "{why}");
+    assert_eq!(short(core, "codex", None, false, false), None);
+}
+
+#[test]
+fn antigravity_1_6_3_and_claude_fable_only_hold_their_own_models() {
+    let sb = Sandbox::new();
+    let core = &sb.state;
+    let raw = br#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.3,"reset_time":"2026-12-25T09:31:08Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.99,"reset_time":"2026-12-23T23:34:43Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":0,"reset_time":"2026-12-25T09:03:16Z"},{"id":"3p-5h","window":"5h","disabled":true,"remaining_fraction":1}]}]}}}"#;
+    let now = u64::try_from(crate::council::record::now()).unwrap();
+    let mut agy = crate::adapters::parse_antigravity_limits(raw, now).unwrap();
+    assert_eq!(agy.len(), 3);
+    for w in &mut agy {
+        w.resets = Some(now + 3_600_000);
+    }
+    limits::record(core, "antigravity", None, &agy).unwrap();
+    assert_eq!(
+        short(core, "antigravity", Some("gemini-4-neon"), false, false),
+        None
+    );
+    assert_eq!(short(core, "antigravity", None, false, false), None);
+    let why = short(core, "antigravity", Some("claude-opus-5-6"), false, false).unwrap();
+    assert!(
+        why.starts_with("Waits for the usage limit, until "),
+        "{why}"
+    );
+    assert!(!why.ends_with(" UTC"), "{why}");
+
+    let claude = [
+        Limit {
+            name: "5h".into(),
+            used: 30.,
+            resets: Some(now + 3_600_000),
+            read_at: now,
+            of: vec![],
+        },
+        Limit {
+            name: "Fable".into(),
+            used: 100.,
+            resets: Some(now + 7_200_000),
+            read_at: now,
+            of: vec!["fable".into()],
+        },
+    ];
+    limits::record(core, "claude", None, &claude).unwrap();
+    assert_eq!(
+        short(core, "claude", Some("claude-opus-5-6"), false, false),
+        None
+    );
+    assert!(short(core, "claude", Some("claude-fable-5-2"), false, false).is_some());
 }

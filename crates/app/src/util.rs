@@ -54,28 +54,7 @@ pub(crate) fn repo_counts(repos: &[RepoInfo]) -> (usize, usize) {
 
 pub(crate) use kit::fmt::count as count_label;
 
-/// Unix seconds as local "Nov 4, 2026, 3:05 PM".
-pub fn when(t: i64) -> String {
-    let tm = detached_core::os::local(t);
-    stamp(
-        tm.tm_year + 1900,
-        tm.tm_mon,
-        tm.tm_mday,
-        tm.tm_hour,
-        tm.tm_min,
-    )
-}
-
-/// Unix seconds as "3:05 PM", with the date when it is not today's.
-pub fn at(t: i64, now: i64) -> String {
-    let said = when(t);
-    let today = when(now);
-    let day = |s: &str| s.rsplit_once(", ").map(|(day, _)| day.to_owned());
-    match said.rsplit_once(", ") {
-        Some((_, time)) if day(&said) == day(&today) => time.into(),
-        _ => said,
-    }
-}
+pub use detached_core::utc::{at, when};
 
 /// "now", "5m", "3h" or "12d"; None from 30 days on.
 fn short(s: i64) -> Option<String> {
@@ -127,16 +106,6 @@ pub fn ago_text(t: i64, now: i64) -> String {
 /// `short` for a slot too narrow for a date: months from 30 days on.
 pub fn age(s: i64) -> String {
     short(s).unwrap_or_else(|| format!("{}mo", s / 2_592_000))
-}
-
-fn stamp(year: i32, month: i32, day: i32, hour: i32, min: i32) -> String {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let month = MONTHS[month.clamp(0, 11) as usize];
-    let (h12, pm) = ((hour + 11) % 12 + 1, hour >= 12);
-    let ampm = if pm { "PM" } else { "AM" };
-    format!("{month} {day}, {year}, {h12}:{min:02} {ampm}")
 }
 
 /// Displays a path relative to `checkout`, else `~/…` under home, else absolute; never `..`.
@@ -612,14 +581,6 @@ mod tests {
         assert_eq!(repo_counts(&list), (2, 3));
         assert_eq!(count_label(1, "repo", "repos"), "1 repo");
         assert_eq!(count_label(2, "repo", "repos"), "2 repos");
-    }
-
-    #[test]
-    fn formats_times() {
-        assert_eq!(stamp(2026, 10, 4, 15, 5), "Nov 4, 2026, 3:05 PM");
-        assert_eq!(stamp(2026, 0, 1, 0, 30), "Jan 1, 2026, 12:30 AM");
-        assert_eq!(stamp(2026, 0, 1, 12, 0), "Jan 1, 2026, 12:00 PM");
-        assert!(when(0).contains("19"));
     }
 
     #[test]

@@ -152,6 +152,18 @@ impl Preset {
         self.providers.get(provider).map_or(&[], |c| &c.models)
     }
 
+    /// The id behind `model` of `provider`, as its last list of models says; `None` is its default.
+    pub fn resolve<'a>(&'a self, provider: &str, model: Option<&'a str>) -> Option<&'a str> {
+        let model = model.filter(|m| !m.is_empty()).unwrap_or("default");
+        let known = Model::find(self.models(provider), model).and_then(|m| m.resolved.as_deref());
+        known.or((model != "default").then_some(model))
+    }
+
+    /// The id of the model new chats of `provider` start with.
+    pub fn model(&self, provider: &str) -> Option<&str> {
+        self.resolve(provider, self.providers.get(provider)?.model.as_deref())
+    }
+
     pub fn efforts(&self, provider: &str) -> &[String] {
         self.providers.get(provider).map_or(&[], |c| &c.efforts)
     }
@@ -249,6 +261,32 @@ mod tests {
     use super::*;
     use crate::git::testutil::Sandbox;
     use serde_json::json;
+
+    #[test]
+    fn a_model_is_resolved_by_the_agents_last_list() {
+        let mut preset = Preset::default();
+        assert_eq!(preset.model("claude"), None);
+        let model = |value: &str, resolved: &str| Model {
+            value: value.into(),
+            resolved: Some(resolved.into()),
+            ..Model::default()
+        };
+        preset.choices("claude").models = vec![
+            model("default", "claude-fable-5-2"),
+            model("opus", "claude-opus-5-6"),
+        ];
+        for (asked, runs) in [
+            (None, "claude-fable-5-2"),
+            (Some("default"), "claude-fable-5-2"),
+            (Some("opus"), "claude-opus-5-6"),
+            (Some("claude-sonnet-5-6"), "claude-sonnet-5-6"),
+        ] {
+            assert_eq!(preset.resolve("claude", asked), Some(runs), "{asked:?}");
+            preset.choices("claude").model = asked.map(Into::into);
+            assert_eq!(preset.model("claude"), Some(runs), "{asked:?}");
+        }
+        assert_eq!(preset.resolve("codex", None), None);
+    }
 
     #[test]
     fn the_chat_block_keeps_unknown_settings_and_provider_choices() {

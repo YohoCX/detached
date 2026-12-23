@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use detached_core::adapters::{self, Catalog, Cli, Config, Entry, Installed, PROVIDERS, Provider};
 use detached_core::adapters::{BLOCK, CouncilStart, LoginStatus, Version};
+use detached_core::chat_settings::Preset;
 use detached_core::error::{Error, Result};
 use detached_core::limits::{self, Snapshot};
 use detached_core::state::AppState;
@@ -242,6 +243,7 @@ impl Agents {
         &self,
         provider: &Provider,
         config: &Config,
+        preset: &Preset,
         limits: &Snapshot,
     ) -> Option<&'static Provider> {
         let now = detached_core::os::now_ms();
@@ -251,7 +253,7 @@ impl Agents {
                 && config.shows(p)
                 && r.cli.as_ref().map(|c| c.login) == Some(LoginStatus::LoggedIn)
                 && self.usable(p, config).is_some()
-                && !limits::used_up(limits.current(p.id), now)
+                && !limits::used_up(limits.current(p.id), preset.model(p.id), now)
         };
         self.rows.iter().find(ready).map(|r| r.provider)
     }

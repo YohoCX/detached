@@ -59,5 +59,5 @@ pub mod trust;
 pub mod types;
 pub mod update;
 pub mod usage;
-pub(crate) mod utc;
+pub mod utc;
 pub mod watch;

@@ -42,27 +42,34 @@ pub(super) fn provider_of(core: &AppState, list: &List, task: &Entry) -> String 
         .unwrap_or_else(|| Preset::read(&core.get_settings()).provider)
 }
 
+/// The model a task asks for: its own, the lead's when the agent is the same, else the preset's.
+pub(super) fn model_of(
+    list: &List,
+    task: &Entry,
+    provider: &str,
+    preset: &Preset,
+) -> Option<String> {
+    let lead = list.lead.as_ref().filter(|l| l.provider == provider);
+    let usual = || match lead {
+        Some(lead) => lead.model.clone(),
+        None => preset.providers.get(provider)?.model.clone(),
+    };
+    task.agent.model.clone().or_else(usual)
+}
+
 fn spec(list: &List, task: &Entry, tree: &str, cx: &App) -> Result<Spec, String> {
     let core = crate::core(cx);
     let id = provider_of(core, list, task);
     let provider: &'static Provider = work::provider(&id, cx)?;
     let lead = list.lead.as_ref().filter(|l| l.provider == id);
     let preset = Preset::read(Settings::get(cx));
-    let usual = preset.providers.get(&id).filter(|_| lead.is_none());
     let mut spec = Spec::new(provider, tree, Kind::Chat);
-    let or = |own: &Option<String>, lead: Option<String>, usual: Option<String>| {
-        own.clone().or(lead).or(usual)
-    };
-    spec.model = or(
-        &task.agent.model,
-        lead.and_then(|l| l.model.clone()),
-        usual.and_then(|u| u.model.clone()),
-    );
-    spec.effort = or(
-        &task.agent.effort,
-        lead.and_then(|l| l.effort.clone()),
-        usual.and_then(|u| u.effort.clone()),
-    );
+    spec.model = model_of(list, task, &id, &preset);
+    let effort = task.agent.effort.clone();
+    spec.effort = effort.or_else(|| match lead {
+        Some(lead) => lead.effort.clone(),
+        None => preset.providers.get(&id)?.effort.clone(),
+    });
     spec.validate_choices = true;
     spec.mode = Mode::Full.as_str().into();
     spec.local_git = true;
@@ -187,7 +194,7 @@ impl Run {
             let failure = s.failure.as_ref().filter(|f| limits::limited(f))?;
             Some(match failure.cause {
                 Some(Cause::RateLimited { resets }) => gpui::Task::ready(Some(resets)),
-                _ => limits::reset_after(failure, s.spec.provider.id, s.account.clone(), cx),
+                _ => limits::reset_after(s, failure, cx),
             })
         });
         if let Some(reset) = reset {

@@ -2,9 +2,11 @@
 //! or has a newer version, a limit that is out.
 
 use detached_core::adapters::Provider;
+use detached_core::chat_settings::Preset;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{AnyElement, App, Context, IntoElement};
 use kernel::calls::ChatAction;
+use kernel::settings::Settings;
 use kit::Tone;
 use kit::controls::{Button, button};
 use kit::patterns::{banner, happened};
@@ -99,9 +101,13 @@ impl ChatView {
         if !chat.current()?.read(cx).can_hand_over(cx) {
             return None;
         }
-        let config = kernel::chat::provider_config_in(chat.scope(), cx);
+        let scope = chat.scope();
+        let config = kernel::chat::provider_config_in(scope, cx);
+        let preset = Settings::in_scope(cx, scope)
+            .map(Preset::read)
+            .unwrap_or_default();
         let limits = self.quota.as_ref()?.read(cx).value.as_ref()?;
-        (self.agents.read(cx)).stand_in(chat.provider, &config, limits)
+        (self.agents.read(cx)).stand_in(chat.provider, &config, &preset, limits)
     }
 
     fn go_on_with(&self, p: &'static Provider, cuts: bool, cx: &Context<Self>) -> Button {

@@ -1,5 +1,12 @@
 //! Shared display-text formatting helpers.
 
+pub fn capitalize(s: &str) -> String {
+    let mut chars = s.chars();
+    chars
+        .next()
+        .map_or(String::new(), |f| f.to_uppercase().chain(chars).collect())
+}
+
 /// Formats a token count compactly: `500`, `1.2k`, `1.5M`.
 pub fn tokens(n: u64) -> String {
     match n {

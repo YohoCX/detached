@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::run_record::Metrics;
 
 /// Date of the official provider price lists in `BUILTIN_PRICES`.
-pub const BUILTIN_PRICES_AS_OF: &str = "2026-12-18";
+pub const BUILTIN_PRICES_AS_OF: &str = "2026-12-23";
 
 /// USD per million tokens.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -74,12 +74,14 @@ pub const BUILTIN_PRICES: &[BuiltinPrice] = &[
     flat("claude-fable-5-1", 10.0, 50.0, 0.25, 12.50),
     flat("claude-mythos-5-1", 10.0, 50.0, 0.25, 12.50),
     flat("claude-fable-5", 10.0, 50.0, 1.0, 12.50),
+    flat("claude-opus-5-6", 4.0, 20.0, 0.20, 5.0),
     flat("claude-opus-5-5", 4.0, 20.0, 0.20, 5.0),
     flat("claude-opus-5", 5.0, 25.0, 0.50, 6.25),
     flat("claude-opus-4-8", 5.0, 25.0, 0.50, 6.25),
     flat("claude-opus-4-7", 5.0, 25.0, 0.50, 6.25),
     flat("claude-opus-4-6", 5.0, 25.0, 0.50, 6.25),
     flat("claude-opus-4-5", 5.0, 25.0, 0.50, 6.25),
+    flat("claude-sonnet-5-6", 2.0, 10.0, 0.10, 2.50),
     flat("claude-sonnet-5-5", 2.0, 10.0, 0.10, 2.50),
     flat("claude-sonnet-5", 2.0, 10.0, 0.20, 2.50),
     flat("claude-sonnet-4-6", 3.0, 15.0, 0.30, 3.75),
@@ -113,6 +115,8 @@ pub const BUILTIN_PRICES: &[BuiltinPrice] = &[
     flat("gemini-4-carbon", 4.0, 20.0, 0.20, 0.0),
     flat("gemini-4-neon", 3.0, 15.0, 0.15, 0.0),
     flat("gemini-4-hydrogen", 1.50, 7.50, 0.075, 0.0),
+    flat("gemini-pro-orchestrator-neon", 3.0, 15.0, 0.15, 0.0),
+    flat("gemini-pro-orchestrator", 4.0, 20.0, 0.20, 0.0),
 ];
 
 pub fn lookup_builtin(model: &str) -> Option<&'static BuiltinPrice> {
@@ -132,20 +136,45 @@ pub fn lookup_builtin(model: &str) -> Option<&'static BuiltinPrice> {
         if let Some(found) = find_builtin_exact(cur) {
             return Some(found);
         }
-        cur = strip_model_suffix(cur)?;
+        match strip_model_suffix(cur) {
+            Some(next) => cur = next,
+            None => return find_builtin_older(cur),
+        }
     }
 }
 
 fn find_builtin_exact(id: &str) -> Option<&'static BuiltinPrice> {
     let canonical = match id {
-        "opus" => "claude-opus-5-5",
-        "sonnet" => "claude-sonnet-5-5",
+        "opus" => "claude-opus-5-6",
+        "sonnet" => "claude-sonnet-5-6",
         "haiku" => "claude-haiku-5-5",
         "fable" => "claude-fable-5-2",
         "mythos" => "claude-mythos-5-2",
         _ => id,
     };
     BUILTIN_PRICES.iter().find(|p| p.id == canonical)
+}
+
+/// An id without its version, and the version: `gpt-6.2-sol` is `gpt sol` and 6, 2.
+fn family(id: &str) -> (Vec<&str>, Vec<u32>) {
+    let (version, name): (Vec<_>, Vec<_>) = id
+        .split(['-', '.'])
+        .partition(|part| part.bytes().all(|b| b.is_ascii_digit()));
+    (
+        name,
+        version.iter().filter_map(|n| n.parse().ok()).collect(),
+    )
+}
+
+/// The newest model of the same family that is older than `id`.
+fn find_builtin_older(id: &str) -> Option<&'static BuiltinPrice> {
+    let (name, version) = family(id);
+    BUILTIN_PRICES
+        .iter()
+        .map(|p| (family(p.id), p))
+        .filter(|((n, v), _)| *n == name && *v < version)
+        .max_by(|((_, a), _), ((_, b), _)| a.cmp(b))
+        .map(|(_, p)| p)
 }
 
 fn strip_model_suffix(s: &str) -> Option<&str> {

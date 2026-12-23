@@ -305,6 +305,9 @@ fn define(task: &mut Task, item: &Item) -> Result<()> {
     }
     if let Some(agent) = &item.agent {
         task.agent.clone_from(agent);
+        if task.state == State::Next {
+            task.why = None;
+        }
     }
     if item.by.is_some() {
         task.by = trimmed(&item.by);

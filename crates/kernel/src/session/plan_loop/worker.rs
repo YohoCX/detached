@@ -161,12 +161,7 @@ impl Run {
                         None | Some(Cause::UsageLimitExceeded)
                             if attempt.quota && s.supports_limits() =>
                         {
-                            cached_reset = Some(limits::reset_after(
-                                failure,
-                                s.spec.provider.id,
-                                s.account.clone(),
-                                cx,
-                            ));
+                            cached_reset = Some(limits::reset_after(s, failure, cx));
                         }
                         _ => {}
                     }

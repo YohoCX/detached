@@ -238,7 +238,7 @@ fn costs_separate_reported_estimated_and_unpriced_models() {
             cache_write: 3.75,
         },
     );
-    sb.state.set_usage_pricing(pricing).unwrap();
+    sb.state.edit_usage_pricing(|p| *p = pricing).unwrap();
 
     let after = report_at(&sb.state, Period::All, at).unwrap();
     assert_eq!(after.totals.reported_cost, Some(1.25));
@@ -335,6 +335,7 @@ fn sources_deduplicates_linked_worktrees_to_main_repo() {
 
 #[test]
 fn builtin_matching_handles_exact_aliases_suffixes_and_unknown() {
+    assert_eq!(BUILTIN_PRICES_AS_OF, "2026-12-23");
     // Exact ids, including fable-5's $1 cache read vs fable-5-1's $0.25.
     assert_eq!(
         lookup_builtin("claude-fable-5").unwrap().base.cache_read,
@@ -344,41 +345,80 @@ fn builtin_matching_handles_exact_aliases_suffixes_and_unknown() {
         lookup_builtin("claude-fable-5-1").unwrap().base.cache_read,
         0.25
     );
+    assert_eq!(
+        lookup_builtin("claude-opus-5-6").unwrap().base,
+        mp(4.0, 20.0, 0.20, 5.0)
+    );
+    assert_eq!(
+        lookup_builtin("claude-sonnet-5-6").unwrap().base,
+        mp(2.0, 10.0, 0.10, 2.50)
+    );
+    assert_eq!(
+        lookup_builtin("gemini-pro-orchestrator-neon").unwrap().base,
+        lookup_builtin("gemini-4-neon").unwrap().base
+    );
+    assert_eq!(
+        lookup_builtin("gemini-pro-orchestrator").unwrap().base,
+        lookup_builtin("gemini-4-carbon").unwrap().base
+    );
     assert_eq!(lookup_builtin("gpt-5.3-codex").unwrap().base.input, 1.75);
     assert_eq!(
         lookup_builtin("gemini-4-hydrogen").unwrap().base.output,
         7.5
     );
 
-    // CLI aliases.
+    // CLI aliases resolve to the newest of each family.
     for (alias, want) in [
-        ("opus", "claude-opus-5-5"),
-        ("sonnet", "claude-sonnet-5-5"),
+        ("opus", "claude-opus-5-6"),
+        ("sonnet", "claude-sonnet-5-6"),
         ("haiku", "claude-haiku-5-5"),
         ("fable", "claude-fable-5-2"),
         ("mythos", "claude-mythos-5-2"),
-        ("OPUS", "claude-opus-5-5"),
+        ("OPUS", "claude-opus-5-6"),
     ] {
         assert_eq!(lookup_builtin(alias).map(|b| b.id), Some(want), "{alias}");
     }
 
-    // Dated, [1m] context, and effort suffixes.
+    // Dated, [1m] context, effort suffixes, and newer-in-family fallback.
     for (raw, want) in [
         ("claude-opus-5-5-20261101", "claude-opus-5-5"),
         ("claude-opus-5-5[1m]", "claude-opus-5-5"),
         ("claude-opus-5-5-20261101[1m]", "claude-opus-5-5"),
-        ("opus[1m]", "claude-opus-5-5"),
+        ("opus[1m]", "claude-opus-5-6"),
         ("claude-sonnet-4-6 [1m]", "claude-sonnet-4-6"),
         ("gemini-4-neon-high", "gemini-4-neon"),
         ("gemini-4-neon-low", "gemini-4-neon"),
         ("gemini-4-neon-medium", "gemini-4-neon"),
+        (
+            "gemini-pro-orchestrator-neon-high",
+            "gemini-pro-orchestrator-neon",
+        ),
         ("gpt-5.3-codex-2026-01-15", "gpt-5.3-codex"),
+        ("claude-opus-5-7", "claude-opus-5-6"),
+        ("claude-opus-5-7-20270101[1m]", "claude-opus-5-6"),
+        ("claude-opus-5-6-20261120", "claude-opus-5-6"),
+        ("claude-opus-6", "claude-opus-5-6"),
+        ("claude-opus-5-1", "claude-opus-5"),
+        ("claude-opus-5-0", "claude-opus-5"),
+        ("claude-sonnet-5-7", "claude-sonnet-5-6"),
+        ("gpt-6.4-astra", "gpt-6.3-astra"),
+        ("gemini-5-neon-high", "gemini-4-neon"),
     ] {
         assert_eq!(lookup_builtin(raw).map(|b| b.id), Some(want), "{raw}");
     }
 
-    // Synthetic and unknown stay unpriced.
-    for unknown in ["", "<synthetic>", "codex-auto-review", "unknown-model"] {
+    // Synthetic, unknown, and older-than-list models stay unpriced.
+    for unknown in [
+        "",
+        "<synthetic>",
+        "codex-auto-review",
+        "unknown-model",
+        "claude-opus-4-4",
+        "claude-nova-6",
+        "gpt-7-luna",
+        "claude-sonnet-4",
+        "gpt-5",
+    ] {
         assert!(lookup_builtin(unknown).is_none(), "{unknown}");
     }
 }
@@ -447,9 +487,14 @@ fn builtin_tiers_switch_on_request_prompt_while_turn_estimate_uses_base() {
 fn an_override_of_a_base_id_prices_its_aliases_and_suffixed_ids() {
     let rate = mp(1.0, 2.0, 0.5, 0.25);
     let pricing = Pricing {
-        models: BTreeMap::from([("claude-opus-5-5".to_string(), rate)]),
+        models: BTreeMap::from([("claude-opus-5-6".to_string(), rate)]),
     };
-    for model in ["opus", "claude-opus-5-5-20261101", "claude-opus-5-5[1m]"] {
+    for model in [
+        "opus",
+        "claude-opus-5-6-20261223",
+        "claude-opus-5-6[1m]",
+        "claude-opus-5-7",
+    ] {
         assert_eq!(
             pricing.price_for(model, Some(1_000_000)),
             Some(rate),
@@ -458,7 +503,7 @@ fn an_override_of_a_base_id_prices_its_aliases_and_suffixed_ids() {
     }
     let own = mp(9.0, 9.0, 9.0, 9.0);
     let pricing = Pricing {
-        models: BTreeMap::from([("claude-opus-5-5".to_string(), rate), ("opus".into(), own)]),
+        models: BTreeMap::from([("claude-opus-5-6".to_string(), rate), ("opus".into(), own)]),
     };
     assert_eq!(pricing.price_for("opus", None), Some(own));
 }
@@ -537,7 +582,7 @@ fn reported_cost_wins_over_estimate_and_override_wins_over_builtin() {
     pricing
         .models
         .insert("claude-opus-5-5".into(), mp(99.0, 99.0, 0.0, 0.0));
-    sb.state.set_usage_pricing(pricing).unwrap();
+    sb.state.edit_usage_pricing(|p| *p = pricing).unwrap();
 
     let after = report_at(&sb.state, Period::All, at).unwrap();
     assert_eq!(after.totals.reported_cost, Some(1.50));

@@ -4,9 +4,30 @@ use std::io::ErrorKind;
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend::{Account, Limit};
+use crate::backend::{Account, Cause, Failure};
 use crate::error::Result;
 use crate::state::AppState;
+
+/// A plan limit's window, as `/usage` shows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Limit {
+    /// "5h", "Week", or a model's weekly window by its name.
+    pub name: String,
+    /// Percent of the window used.
+    pub used: f64,
+    /// Milliseconds since the epoch.
+    pub resets: Option<u64>,
+    /// Milliseconds since the epoch when the provider reported this window.
+    pub read_at: u64,
+    /// Lower-case parts of the ids of the models it counts; empty for all models.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub of: Vec<String>,
+}
+
+/// Names of model groups that a limit saved without `of` may carry.
+const FAMILIES: [&str; 7] = [
+    "claude", "gpt", "gemini", "fable", "opus", "sonnet", "haiku",
+];
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(transparent)]
@@ -101,31 +122,53 @@ pub fn record(
     Ok(previous)
 }
 
-fn full(limit: &Limit, now: u64) -> bool {
-    limit.used >= 100. && limit.resets.is_none_or(|reset| reset > now)
+/// Whether `limit` counts `model`; `None` is an agent's default one that is not known by name.
+pub fn covers(limit: &Limit, model: Option<&str>) -> bool {
+    let name = limit.name.to_ascii_lowercase();
+    let model = model.unwrap_or_default().trim().to_ascii_lowercase();
+    let counts = |part: &str| match model.as_str() {
+        "" | "default" => matches!(name.as_str(), "5h" | "week"),
+        model => model.contains(part),
+    };
+    if !limit.of.is_empty() {
+        return limit.of.iter().any(|part| counts(part));
+    }
+    let mut named = FAMILIES.into_iter().filter(|f| name.contains(f)).peekable();
+    named.peek().is_none() || named.any(counts)
 }
 
-pub fn used_up(windows: &[Limit], now: u64) -> bool {
-    windows.iter().any(|l| full(l, now))
+fn full(limit: &Limit, model: Option<&str>, now: u64) -> bool {
+    covers(limit, model) && limit.used >= 100. && limit.resets.is_none_or(|reset| reset > now)
 }
 
-/// When the full windows reset: the latest reset, while each full one has one after `now`.
-pub fn reset(windows: &[Limit], now: u64) -> Option<u64> {
+pub fn used_up(windows: &[Limit], model: Option<&str>, now: u64) -> bool {
+    windows.iter().any(|l| full(l, model, now))
+}
+
+/// When the full windows that count `model` reset: the latest reset, while each has one after `now`.
+pub fn reset(windows: &[Limit], model: Option<&str>, now: u64) -> Option<u64> {
     windows
         .iter()
-        .filter(|l| full(l, now))
+        .filter(|l| full(l, model, now))
         .try_fold(0, |latest, limit| Some(latest.max(limit.resets?)))
         .filter(|&latest| latest != 0)
 }
 
+/// Says on a failure when the used up limit that caused it resets, if `windows` tell.
+pub fn date(failure: &mut Failure, windows: &[Limit], model: Option<&str>) {
+    if failure.cause == Some(Cause::UsageLimitExceeded)
+        && let Some(resets) = reset(windows, model, crate::os::now_ms())
+    {
+        failure.cause = Some(Cause::RateLimited { resets });
+    }
+}
+
+/// Local time, for a person.
 pub fn reset_time(at: u64) -> String {
-    i64::try_from(at)
-        .ok()
-        .and_then(crate::utc::from_millis)
-        .map_or_else(
-            || format!("{at} ms since the epoch"),
-            crate::utc::format_utc,
-        )
+    match i64::try_from(at / 1_000) {
+        Ok(secs) => crate::utc::at(secs, crate::os::now()),
+        Err(_) => format!("{at} ms since the epoch"),
+    }
 }
 
 pub fn merge(saved: &mut Vec<Limit>, windows: &[Limit]) -> bool {
@@ -162,6 +205,7 @@ mod tests {
             used,
             resets: Some(500),
             read_at,
+            of: vec![],
         };
         let (hour, week) = (sample("5h", 12., 100), sample("Week", 90., 200));
         let core = &sb.state;
@@ -183,5 +227,73 @@ mod tests {
         assert_eq!(snapshot.current("claude"), [hour]);
         assert_eq!(snapshot.windows("claude", Some(&one)), [next, week.clone()]);
         assert_eq!(snapshot.windows("codex", Some(&one)), [week]);
+    }
+
+    #[test]
+    fn covers_and_reset_scope_limits_by_model_and_default() {
+        let limit = |name: &str, used, of: &[&str], resets| Limit {
+            name: name.into(),
+            used,
+            resets,
+            read_at: 10,
+            of: of.iter().map(|&s| s.into()).collect(),
+        };
+        let agy = [
+            limit("Week", 70., &["gemini"], Some(1000)),
+            limit("5h", 1., &["gemini"], Some(500)),
+            limit(
+                "Claude and GPT models",
+                100.,
+                &["claude", "gpt"],
+                Some(2000),
+            ),
+        ];
+        assert!(covers(&agy[0], Some("gemini-4-neon")));
+        assert!(covers(&agy[0], None));
+        assert!(!covers(&agy[0], Some("claude-opus-5-6")));
+        assert!(covers(&agy[2], Some("claude-opus-5-6")));
+        assert!(covers(&agy[2], Some("gpt-6.2-sol")));
+        assert!(!covers(&agy[2], None));
+        assert!(!used_up(&agy, Some("gemini-4-neon"), 100));
+        assert!(!used_up(&agy, None, 100));
+        assert_eq!(reset(&agy, Some("gemini-4-neon"), 100), None);
+        assert!(used_up(&agy, Some("claude-opus-5-6"), 100));
+        assert_eq!(reset(&agy, Some("claude-opus-5-6"), 100), Some(2000));
+
+        let claude = [
+            limit("5h", 20., &[], Some(500)),
+            limit("Week", 40., &[], Some(1000)),
+            limit("Fable", 100., &["fable"], Some(3000)),
+        ];
+        assert!(used_up(&claude, Some("claude-fable-5-2"), 100));
+        assert_eq!(reset(&claude, Some("fable"), 100), Some(3000));
+        assert!(!used_up(&claude, Some("claude-opus-5-6"), 100));
+        assert!(!used_up(&claude, Some("opus"), 100));
+        assert!(!used_up(&claude, None, 100));
+        assert_eq!(reset(&claude, Some("claude-opus-5-6"), 100), None);
+    }
+
+    #[test]
+    fn a_limit_saved_without_its_models_goes_by_its_name() {
+        let limit: Limit =
+            serde_json::from_str(r#"{"name":"5h","used":100.0,"resets":null,"read_at":1}"#)
+                .unwrap();
+        let named = |name: &str| Limit {
+            name: name.into(),
+            ..limit.clone()
+        };
+        for (name, model, counts) in [
+            ("5h", "claude-opus-5-6", true),
+            ("Week", "", true),
+            ("Claude and GPT models", "gemini-4-neon", false),
+            ("Claude and GPT models 5h", "Claude Opus 5.6", true),
+            ("Claude and GPT models", "default", false),
+            ("Fable", "claude-opus-5-6", false),
+            ("Fable", "Claude-Fable-5-2[1m]", true),
+            ("Fable", "", false),
+            ("Something new", "claude-opus-5-6", true),
+        ] {
+            assert_eq!(covers(&named(name), Some(model)), counts, "{name} {model}");
+        }
     }
 }

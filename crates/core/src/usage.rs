@@ -624,8 +624,8 @@ impl AppState {
         self.get_settings().block(BLOCK).unwrap_or_default()
     }
 
-    pub fn set_usage_pricing(&self, pricing: Pricing) -> Result<()> {
-        self.set_block(BLOCK, pricing).map(drop)
+    pub fn edit_usage_pricing(&self, edit: impl FnOnce(&mut Pricing)) -> Result<()> {
+        self.change_block(BLOCK, edit).map(drop)
     }
 }
 

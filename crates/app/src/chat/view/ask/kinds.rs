@@ -4,9 +4,10 @@ use detached_core::backend::{Question, Tool, ToolKind};
 use kernel::council::launch;
 use kernel::session::Answer;
 
-use super::super::format::{capitalize, kind, title};
+use super::super::format::{kind, title};
 use super::Asked;
 use crate::util::folder_name;
+use kit::fmt::capitalize;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {

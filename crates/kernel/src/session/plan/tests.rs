@@ -327,6 +327,13 @@ fn stop_pauses_the_list_and_a_limit_is_waited_out(cx: &mut TestAppContext) {
             .is_some_and(|w| w.starts_with("Waits for the usage limit"))
     });
     assert_eq!(m.task(1).run.unwrap().attempts, 0);
+    wait_until(cx, |cx| m.woken("Waits for the usage limit", cx) == 1);
+    cx.executor().advance_clock(Duration::from_secs(601));
+    let before = m.task(1).by;
+    wait_until(cx, |_| m.task(1).why.is_none());
+    wait_until(cx, |_| m.task(1).why.is_some());
+    assert_eq!(m.task(1).by, before);
+    assert_eq!(cx.update(|cx| m.woken("Waits for the usage limit", cx)), 1);
     m.edit(Edit::tell(1, "fake: commit a; report-step Done".into()), cx);
     m.until(1, TaskState::Done, cx);
     assert!(m.has("a.txt"));
@@ -408,4 +415,118 @@ fn a_full_conversation_goes_on_as_a_new_one_with_the_mission_s_memory(cx: &mut T
         assert!(messages.inbox(&second)[0].text.contains("Task 7 is stuck"));
     });
     assert_eq!(sent("fake: say Goes on", cx), new);
+}
+
+#[gpui::test]
+fn a_task_waiting_on_a_limit_tells_the_lead_with_local_time(cx: &mut TestAppContext) {
+    let m = mission("true", cx);
+    let now = u64::try_from(detached_core::council::record::now()).unwrap();
+    let reset = now + 3_600_000;
+    let account = m.chat.read_with(cx, |s, _| s.account.clone());
+    detached_core::limits::record(
+        &m.f.core,
+        CLAUDE.id,
+        account.as_ref(),
+        &[
+            detached_core::backend::Limit {
+                name: "5h".into(),
+                used: 20.,
+                resets: Some(reset),
+                read_at: now,
+                of: vec![],
+            },
+            detached_core::backend::Limit {
+                name: "Fable".into(),
+                used: 100.,
+                resets: Some(reset),
+                read_at: now,
+                of: vec!["fable".into()],
+            },
+        ],
+    )
+    .unwrap();
+    let mut held = item(
+        "Fable work",
+        "f.txt",
+        "write f.txt f; commit f; report-step F",
+    );
+    held["agent"] = json!({"provider": "claude", "model": "claude-fable-5-2"});
+    let mut runs = item(
+        "Opus work",
+        "o.txt",
+        "write o.txt o; commit o; report-step O",
+    );
+    runs["agent"] = json!({"provider": "claude", "model": "opus"});
+    m.track(json!({"items": [held, runs]}), cx);
+    m.until(2, TaskState::Done, cx);
+    assert!(m.has("o.txt") && !m.has("f.txt"));
+    let expected = format!(
+        "Waits for the usage limit, until {}",
+        detached_core::limits::reset_time(reset)
+    );
+    assert_eq!(m.task(1).state, TaskState::Next);
+    assert_eq!(m.task(1).why.as_deref(), Some(expected.as_str()));
+    assert!(!expected.ends_with(" UTC"), "{expected}");
+    wait_until(cx, |cx| m.woken(&expected, cx) == 1);
+}
+
+#[test]
+fn the_lead_hears_of_a_limit_once_whatever_its_time_reads() {
+    let next = |why: &str| {
+        let mut list = List::default();
+        list.tasks.push(Entry {
+            id: 1,
+            title: "Work".into(),
+            state: TaskState::Next,
+            why: Some(why.into()),
+            ..Entry::default()
+        });
+        list
+    };
+    let limited = next("Waits for the usage limit, until 3:05 PM");
+    let said = limit_waits(&next("After 2"), &limited).unwrap();
+    assert!(said.starts_with("Task 1, Work: Waits for the usage limit, until 3:05 PM.\n"));
+    let later = next("Waits for the usage limit, until 3:06 PM");
+    assert_eq!(limit_waits(&limited, &later), None);
+    assert_eq!(limit_waits(&limited, &next("After 2")), None);
+}
+
+#[test]
+fn a_task_asks_for_its_own_model_the_leads_or_the_presets() {
+    use detached_core::backend::AgentChoice;
+    let mut preset = Preset::default();
+    preset.choices("claude").model = Some("claude-fable-5-2".into());
+    preset.choices("codex").model = Some("gpt-6.2-sol".into());
+    let lead = |model: Option<&str>| {
+        let mut list = List::default();
+        list.lead = Some(Lead {
+            provider: "claude".into(),
+            model: model.map(Into::into),
+            ..Lead::default()
+        });
+        list
+    };
+    let task = |model: Option<&str>| Entry {
+        agent: AgentChoice {
+            model: model.map(Into::into),
+            ..AgentChoice::default()
+        },
+        ..Entry::default()
+    };
+    let asks = |list: List, own, provider| worker::model_of(&list, &task(own), provider, &preset);
+    let opus = Some("opus");
+    assert_eq!(
+        asks(lead(opus), Some("haiku"), "claude").as_deref(),
+        Some("haiku")
+    );
+    assert_eq!(asks(lead(opus), None, "claude").as_deref(), opus);
+    assert_eq!(asks(lead(None), None, "claude"), None);
+    assert_eq!(
+        asks(lead(opus), None, "codex").as_deref(),
+        Some("gpt-6.2-sol")
+    );
+    assert_eq!(
+        asks(List::default(), None, "claude").as_deref(),
+        Some("claude-fable-5-2")
+    );
 }

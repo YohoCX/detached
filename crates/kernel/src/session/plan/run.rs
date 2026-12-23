@@ -23,6 +23,8 @@ pub(super) struct Run {
     pub(super) id: u32,
     pub(super) stopped: Shared<oneshot::Receiver<()>>,
     pokes: mpsc::UnboundedReceiver<()>,
+    /// The lead was told that the last turn met a limit.
+    told_limit: bool,
 }
 
 pub(super) struct Open {
@@ -39,6 +41,7 @@ pub(super) fn start(cx: &mut App, owner: Owner, task: &Entry, lead: Option<&Lead
         id: task.id,
         stopped: stopped.shared(),
         pokes,
+        told_limit: false,
     };
     let key = run.key();
     let home = task.run.as_ref().map(|r| r.home.clone());
@@ -201,6 +204,7 @@ impl Run {
         if self.stopping() {
             return Ok(true);
         }
+        let told = std::mem::take(&mut self.told_limit);
         match turn {
             Turn::Reported(report) => {
                 self.save(cx, |_, run| run.reported = Some(report)).await?;
@@ -224,13 +228,19 @@ impl Run {
             }
             Turn::Limited(resets) => {
                 let why = match resets {
-                    Some(at) => format!(
-                        "Waits for the usage limit, until {}",
-                        detached_core::limits::reset_time(at)
-                    ),
-                    None => "Waits for the usage limit".into(),
+                    Some(at) => tasks::waits_for_limit(at),
+                    None => tasks::LIMIT.into(),
                 };
-                self.save(cx, |task, _| task.why = Some(why)).await?;
+                let text = format!(
+                    "Task {}, {}: {why}.\n\nWait, or put it in `later` with `track` and then give \
+                     it another agent or model.",
+                    self.id, open.task.title,
+                );
+                let saved = self.save(cx, |task, _| task.why = Some(why)).await?;
+                if saved && !told {
+                    self.wake(cx, &open.list, text);
+                }
+                self.told_limit = true;
                 let now = detached_core::council::record::now().max(0) as u64;
                 let after = resets.map(|at| Duration::from_millis(at.saturating_sub(now)));
                 self.wait(cx, Some(after.unwrap_or(LIMIT))).await;

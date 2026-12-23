@@ -19,7 +19,7 @@ use crate::adapters::{self, Cli, Provider, Version};
 use crate::asks::{Act, Guard};
 use crate::backend::{
     self, Account, Answer, Ask, Backend, Caps, Choice, Config, ContextPart, Event, Events, Exit,
-    Failure, Kind, Limit, Model, Opened, Part, Past, Piece, Prompt, Question, Reply, Setting,
+    Failure, Kind, Model, Opened, Part, Past, Piece, Prompt, Question, Reply, Setting,
     SlashCommand, Spec, SteerAck, SteerOutcome, StopReason, Task, Tool, Turn, TurnConfig, Update,
 };
 use crate::error::{Error, Result};
@@ -31,11 +31,13 @@ use crate::state::AppState;
 mod asks;
 mod error;
 pub(crate) mod history;
+mod limits;
 mod probe;
 pub(crate) mod responder;
 pub(crate) mod tool;
 mod wsl;
 use history::Place;
+use limits::limits;
 use tool::tool;
 #[cfg(test)]
 mod tests;
@@ -1670,33 +1672,6 @@ fn result_usage(usage: &Value) -> (Option<(u64, u64)>, Option<u64>, Option<u64>)
     let cache_read = usage["cache_read_input_tokens"].as_u64();
     let cache_write = usage["cache_creation_input_tokens"].as_u64();
     (tokens, cache_read, cache_write)
-}
-
-/// The plan's windows, as `/usage` shows them; one without a figure is left out.
-fn limits(r: &Value) -> Vec<Limit> {
-    let read_at = crate::os::now_ms();
-    let window = |name: String, w: &Value| {
-        if name.is_empty() {
-            return None;
-        }
-        let resets = w["resets_at"].as_str().and_then(crate::utc::rfc3339_ms);
-        Some(Limit {
-            name,
-            used: w["utilization"].as_f64()?,
-            resets: resets.map(|ms| ms as u64),
-            read_at,
-        })
-    };
-    let named = [
-        ("5h", "five_hour"),
-        ("Week", "seven_day"),
-        ("Opus", "seven_day_opus"),
-        ("Sonnet", "seven_day_sonnet"),
-    ];
-    let named = named.map(|(n, k)| window(n.into(), &r[k]));
-    let models = r["model_scoped"].as_array().into_iter().flatten();
-    let models = models.map(|m| window(text(&m["display_name"]), m));
-    named.into_iter().chain(models).flatten().collect()
 }
 
 /// A tool call's result: its status, and the end of what it printed for a command.
