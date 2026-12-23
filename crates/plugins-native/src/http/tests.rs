@@ -346,7 +346,7 @@ fn stops_with_words_before_it_sends() {
     );
     assert_eq!(
         stop("GET http://{{host}}", Value::Null),
-        "Line 1: Unknown variable `host`\nNo environment is chosen: dev, prod"
+        "Line 1: Unknown variable `host`\nChoose an environment: dev, prod"
     );
     assert_eq!(
         stop("GET http://a.test", json!("x")),

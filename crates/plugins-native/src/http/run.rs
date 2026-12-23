@@ -143,7 +143,7 @@ fn unfilled(
         && !envs.is_empty()
     {
         let names: Vec<_> = envs.into_iter().map(|env| env.name).collect();
-        words.push(format!("No environment is chosen: {}", names.join(", ")));
+        words.push(format!("Choose an environment: {}", names.join(", ")));
     }
     words.join("\n")
 }
