@@ -1,17 +1,17 @@
 ---
-checked: 2026-12-09
+checked: 2026-12-23
 covers:
   - crates/kernel/src/forge.rs
   - crates/kernel/src/calls/forge.rs
   - crates/app/src/forge
-  - crates/app/src/shell/popups/event_popover.rs
+  - crates/app/src/shell/news.rs
 ---
 # Forge resources and calls
 
 ## Purpose
 
 The MR, pipeline and job-log views read and edit forge data through scoped resources and typed
-calls, resolved with the serving kernel's repos and accounts. The CI event popover uses the same
+calls, resolved with the serving kernel's repos and accounts. The Events page uses the same
 calls for failed jobs and their logs.
 
 ## Public API
@@ -57,7 +57,7 @@ calls for failed jobs and their logs.
   `mr_comparison_fetches_missing_objects_on_the_host`.
 - `crates/app/tests/forge.rs`: pipelines, jobs, logs, MR actions, `a_head_missing_here_is_fetched_and_its_failure_shows`,
   `loopback_forge_routes_actions_and_resumes_a_live_job_log`.
-- `crates/app/tests/popups.rs`: `event_popover_anchors_to_ci_failure_and_council_finding`.
+- `crates/app/tests/events.rs`: the failed pipelines over the log of the Events page.
 - `draft_close_and_reopen` and `gitlab_reviewer_can_request_changes_without_posting_a_note`
   exercise the review actions through the MR page.
 - `crates/core/src/forge/tests.rs`: stale creation form, log paging and UTF-8 splits.

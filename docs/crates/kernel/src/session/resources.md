@@ -1,22 +1,20 @@
 ---
-checked: 2026-12-07
+checked: 2026-12-23
 covers:
   - crates/kernel/src/session/resources.rs
   - crates/core/src/os/process.rs
   - crates/ui/src/agent_resources.rs
-  - crates/app/src/sessions/overview/activity.rs
-  - crates/app/src/shell/rails.rs
+  - crates/app/src/sessions/team.rs
 ---
 # crates/kernel/src/session/resources.rs
 
 ## Purpose
 
-Sample CPU and memory of working agents' process trees and publish them to the session room and
-Working now.
+Sample CPU and memory of working agents' process trees and publish them to the mission's Team.
 
 ## Public API
 
-- `Resources::global(cx)` is the entity the room, the right rail and the host feed observe.
+- `Resources::global(cx)` is the entity Team and the host feed observe.
 - `Session::resources(cx)` is the `Usage` of a working session (mirrored for a remote one);
   `shared` says several open sessions use the same process tree. A `partial` reading means
   an attributable process or CPU delta was unavailable.
@@ -29,8 +27,7 @@ Working now.
    on `blocking::run`, at once and then every three seconds. It stops and clears when none work.
 3. Linux reads `/proc/<pid>/stat` once per pass. macOS walks each tree with `proc_listchildpids`,
    reads CPU and physical footprint with `proc_pid_rusage` and scales ticks by the Mach timebase.
-4. `ui::agent_resources` draws the reading on room cards (`overview/activity.rs`) and the Working
-   now turn card (`shell/rails.rs`). Host subscriptions carry readings in session snapshots,
+4. A row of Team says the reading (`ui::format_usage`). Host subscriptions carry readings in session snapshots,
    including workers without an open chat.
 
 ## Gotchas

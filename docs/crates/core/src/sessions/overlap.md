@@ -1,14 +1,14 @@
 ---
-checked: 2026-12-21
+checked: 2026-12-23
 covers:
   - crates/core/src/sessions/overlap.rs
   - crates/kernel/src/workset.rs
-  - crates/app/src/sessions/overview.rs
+  - crates/app/src/sessions/mission.rs
 ---
 # Session worktree overlap
 
 ## Purpose
-The session room warns when worktrees of two live sessions of one local repository would conflict
+The mission's first tab warns when worktrees of two live sessions of one local repository would conflict
 on merge, naming the repository, the other session, the colliding files and their hunks.
 
 ## Public API
@@ -16,10 +16,10 @@ on merge, naming the repository, the other session, the colliding files and thei
   saved workspace; `repos` are the main checkouts of its usable members.
 - `Overlap` holds the main checkout path, the peer session's name, the sorted paths, the
   `conflicts` (file and 1-based hunk lines) and a suggested `merge_order`, cleanest first.
-- `kernel::workset::overlaps(cx, session)` is the resource for the room's workspace scope.
+- `kernel::workset::overlaps(cx, session)` is the resource for the mission's workspace scope.
 
 ## Flow
-1. The room holds an interest while the selected named session has repos.
+1. The tab holds an interest while the selected named session has repos.
 2. Core reads all manifests, validating worktree registrations, and pairs usable members of the
    same main checkout (by real path).
 3. A member's changed paths are its Git status plus the committed diff from the merge base of the

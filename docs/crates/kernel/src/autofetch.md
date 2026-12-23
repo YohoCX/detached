@@ -1,9 +1,9 @@
 ---
-checked: 2026-12-07
+checked: 2026-12-23
 covers:
   - crates/kernel/src/autofetch.rs
   - crates/core/src/git/pull.rs
-  - crates/app/src/repos/pages.rs
+  - crates/app/src/repos/sync.rs
 ---
 # Automatic fetch
 

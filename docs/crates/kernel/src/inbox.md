@@ -1,9 +1,9 @@
 ---
-checked: 2026-12-07
+checked: 2026-12-23
 covers:
   - crates/kernel/src/inbox.rs
   - crates/kernel/src/inbox
-  - crates/app/src/sessions/overview/room.rs
+  - crates/app/src/sessions/team/messages.rs
 ---
 # kernel::inbox
 
