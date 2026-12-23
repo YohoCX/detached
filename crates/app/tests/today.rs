@@ -87,8 +87,10 @@ fn new_work_starts_in_the_chat_with_the_picked_repositories(cx: &mut TestAppCont
             })
         })
     });
-    app.click("page.today");
+    app.press("secondary-n");
     assert!(off(app, "today.start"), "the sent words are gone");
+    app.input("Next");
+    assert!(!off(app, "today.start"), "the keyboard is in the field");
 }
 
 #[gpui_kit::test]

@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
+use detached_core::sessions::acceptance::Merge;
 use detached_core::sessions::{MAIN, MemberState, Workset};
 use gpui_kit::{App, Entity, IntoElement, SharedString, Window};
 use kernel::council::{fixes, live};
@@ -25,6 +26,15 @@ pub(crate) fn has_commits_ahead(set: &Workset, cx: &App) -> bool {
         .any(|m| m.state.usable() && kernel::workset::has_commits_ahead(cx, m))
 }
 
+/// All of it is in the main branches of this machine, which the remote's may not have yet.
+fn landed(set: &Workset, cx: &App) -> bool {
+    let rows = kernel::workset::acceptance::loaded_preview(cx, set);
+    rows.is_some_and(|rows| {
+        rows.iter()
+            .all(|row| matches!(row.merge, Ok(Merge::AlreadyMerged | Merge::NoCommits)))
+    })
+}
+
 /// Its work is committed and nothing of it runs, waits or is broken.
 pub(crate) fn is_ready(set: &Workset, cx: &App) -> bool {
     let calm = |m: &detached_core::sessions::Member| {
@@ -36,6 +46,7 @@ pub(crate) fn is_ready(set: &Workset, cx: &App) -> bool {
         && !set.worktrees_gone()
         && set.members.iter().all(calm)
         && has_commits_ahead(set, cx)
+        && !landed(set, cx)
         && session_work(&set.id, cx).is_none()
 }
 

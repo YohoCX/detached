@@ -305,8 +305,7 @@ pub fn has_commits_ahead(cx: &App, member: &Member) -> bool {
     let scope = Workspace::get(cx).scope();
     resource::find_named::<SessionBase>(cx, scope.id(), &base_key(member)).is_some_and(|r| {
         let r = r.read(cx);
-        !r.loading()
-            && r.error.is_none()
+        r.error.is_none()
             && r.value
                 .as_ref()
                 .and_then(|b| b.comparison.as_ref().ok())
