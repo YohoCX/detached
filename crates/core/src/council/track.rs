@@ -422,7 +422,7 @@ impl Track {
         }));
     }
 
-    /// "Against <round>: 1 new, 2 still open, …" for every round but the first.
+    /// "Against <round>: 1 new, 2 still open" for every round but the first, omitting zeroes.
     pub fn compare(&self, run: &str) -> Option<String> {
         let i = self
             .rounds
@@ -433,19 +433,20 @@ impl Track {
             let at = |t: &&Thread| t.marks[i].as_ref().is_some_and(|m| m.text() == text);
             self.threads.iter().filter(at).count()
         };
-        let parts = [
+        let parts: Vec<String> = [
             "new",
             "still open",
             "dismissed before",
             "fixed",
             "not raised",
-        ];
-        let parts: Vec<String> = parts.iter().map(|p| format!("{} {p}", count(p))).collect();
-        Some(format!(
-            "Against {}: {}",
-            self.rounds[i - 1],
-            parts.join(", ")
-        ))
+        ]
+        .into_iter()
+        .filter_map(|p| {
+            let n = count(p);
+            (n > 0).then(|| format!("{n} {p}"))
+        })
+        .collect();
+        (!parts.is_empty()).then(|| format!("Against {}: {}", self.rounds[i - 1], parts.join(", ")))
     }
 }
 

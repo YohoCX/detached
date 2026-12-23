@@ -2,10 +2,11 @@ use std::collections::{BTreeMap, HashSet};
 
 use detached_core::council::record::End as CouncilEnd;
 use detached_core::inbox::WorkerOutcome;
-use detached_core::sessions::{MAIN, Workset};
+use detached_core::sessions::Workset;
 use gpui_kit::App;
 use kernel::calls::ScopeId;
 use kernel::council::live as council;
+use kernel::council::owner::council_mission;
 use kernel::inbox::View as InboxView;
 use kernel::session::plan_loop::{StepState, plans};
 use kernel::session::{Answer, Item, Session, State};
@@ -13,6 +14,7 @@ use kernel::workset::{self, AssignmentKind, MissionStage};
 use kernel::workspace::Workspace;
 
 use super::SessionChat;
+use crate::council::{council_paused, council_progress};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lane {
@@ -213,7 +215,7 @@ fn worker_cards(
         let worker = worker_entity.read(cx);
         let dispatch = messages.and_then(|m| m.saved.dispatches.get(&id));
         let repo_path = dispatch.map_or(worker.spec.repo.as_str(), |d| d.checkout.as_str());
-        let (lane, status, ask, ask_shown, outcome) = if worker.is_waiting() {
+        let (lane, status, ask, why_shown, outcome) = if worker.is_waiting() {
             let (full, shown) = waiting_reason(worker, repo_path);
             (
                 Lane::NeedsYou,
@@ -228,16 +230,19 @@ fn worker_cards(
             let raw = worker
                 .failure
                 .as_ref()
-                .map_or("Waiting to resume", |failure| failure.text.as_str());
+                .map_or("Goes on by itself", |failure| failure.text.as_str());
             let (full, shown) = shorten_pair(raw, repo_path);
-            (Lane::NeedsYou, full, None, Some(shown), None)
+            (Lane::Working, full, None, Some(shown), None)
         } else if worker.busy() {
             (Lane::Working, "Working".into(), None, None, None)
         } else {
             let out = worker.worker_outcome();
             (Lane::Done, outcome_label(out).into(), None, None, Some(out))
         };
-        let (step, step_shown) = match last_tool_title(worker, repo_path).or_else(|| {
+        let held = why_shown.clone().filter(|_| lane == Lane::Working);
+        let held = held.map(|shown| (status.clone(), shown));
+        let did = || last_tool_title(worker, repo_path);
+        let (step, step_shown) = match held.or_else(did).or_else(|| {
             dispatch
                 .and_then(|d| d.activity.as_ref().map(|a| a.title.trim()))
                 .filter(|t| !t.is_empty())
@@ -247,7 +252,7 @@ fn worker_cards(
             None => (None, None),
         };
         let detail_shown = match lane {
-            Lane::NeedsYou => ask_shown,
+            Lane::NeedsYou => why_shown,
             Lane::Working => step_shown,
             Lane::Planned | Lane::Done => None,
         };
@@ -300,9 +305,9 @@ fn apply_plan_cards(
                 Some((Lane::NeedsYou, full.clone(), Some(full), Some(shown)))
             }
             StepState::Sleeping(_) => Some((
-                Lane::NeedsYou,
-                "Waiting to retry".into(),
-                Some("Waiting to retry".into()),
+                Lane::Working,
+                "Waits for a limit".into(),
+                Some("Waits for a limit".into()),
                 None,
             )),
             StepState::Checking => Some((
@@ -455,19 +460,11 @@ fn council_cards(
     chat_keys: &HashSet<String>,
     cx: &App,
 ) -> Vec<Card> {
-    let w = Workspace::get(cx);
-    let member_repos: HashSet<&str> = ctx
-        .set
-        .map(|s| s.members.iter().map(|m| m.path.as_str()).collect())
-        .unwrap_or_default();
     let mut councils: Vec<Card> = council::all_in(ctx.scope, cx)
         .into_iter()
         .filter_map(|run| {
             let c = run.read(cx);
-            let belongs = c.askers.iter().any(|a| chat_keys.contains(a))
-                || member_repos.contains(c.repo.as_str())
-                || (workset == MAIN && w.repos_in(ctx.scope).iter().any(|r| r.path == c.repo));
-            if !belongs {
+            if council_mission(ctx.scope, c, cx).0 != workset {
                 return None;
             }
             let total = c.live.len();
@@ -476,48 +473,49 @@ fn council_cards(
                 .iter()
                 .filter(|l| matches!(l.status, council::Status::Running))
                 .count();
-            let (lane, status, ask, detail_shown, outcome) = if let Some(reason) = &c.state.paused {
-                let (full, shown) = shorten_pair(reason, &c.repo);
-                (
-                    Lane::NeedsYou,
-                    full.clone(),
-                    Some(full),
-                    Some(format!("\"{shown}\"")),
-                    None,
-                )
-            } else if let council::Phase::Failed(err) = &c.phase {
-                (
-                    Lane::Done,
-                    err.clone(),
-                    None,
-                    None,
-                    Some(WorkerOutcome::Failed),
-                )
-            } else if matches!(c.phase, council::Phase::Ended) {
-                let status = c
-                    .state
-                    .ended
-                    .as_ref()
-                    .map(council::ended)
-                    .unwrap_or_else(|| "Ended".into());
-                let outcome = match c.state.ended.as_ref() {
-                    Some(CouncilEnd::Done { .. }) => WorkerOutcome::Completed,
-                    Some(CouncilEnd::Cancelled) => WorkerOutcome::Cancelled,
-                    Some(CouncilEnd::Failed { .. } | CouncilEnd::Interrupted) | None => {
-                        WorkerOutcome::Failed
-                    }
+            let (lane, status, ask, detail_shown, outcome) =
+                if let Some(reason) = c.state.paused.as_ref().filter(|_| council_paused(c)) {
+                    let (full, shown) = shorten_pair(reason, &c.repo);
+                    (
+                        Lane::NeedsYou,
+                        full.clone(),
+                        Some(full),
+                        Some(format!("\"{shown}\"")),
+                        None,
+                    )
+                } else if let council::Phase::Failed(err) = &c.phase {
+                    (
+                        Lane::Done,
+                        err.clone(),
+                        None,
+                        None,
+                        Some(WorkerOutcome::Failed),
+                    )
+                } else if matches!(c.phase, council::Phase::Ended) {
+                    let status = c
+                        .state
+                        .ended
+                        .as_ref()
+                        .map(council::ended)
+                        .unwrap_or_else(|| "Ended".into());
+                    let outcome = match c.state.ended.as_ref() {
+                        Some(CouncilEnd::Done { .. }) => WorkerOutcome::Completed,
+                        Some(CouncilEnd::Cancelled) => WorkerOutcome::Cancelled,
+                        Some(CouncilEnd::Failed { .. } | CouncilEnd::Interrupted) | None => {
+                            WorkerOutcome::Failed
+                        }
+                    };
+                    (Lane::Done, status, None, None, Some(outcome))
+                } else {
+                    let status = c.state.paused.clone();
+                    let status = status.unwrap_or_else(|| "Running".into());
+                    (Lane::Working, status, None, None, None)
                 };
-                (Lane::Done, status, None, None, Some(outcome))
-            } else {
-                (Lane::Working, "Running".into(), None, None, None)
+            let (done, all) = council_progress(c);
+            let step = match all {
+                0 => "Preparing".into(),
+                _ => format!("{done} of {all} done"),
             };
-            let step = c.state.stage.map_or_else(
-                || "Preparing".into(),
-                |s| match crate::council::live::stage_counts(c, s) {
-                    (_, 0) => format!("{s:?}"),
-                    (done, all) => format!("{s:?} {done}/{all}"),
-                },
-            );
             let conductor = c
                 .askers
                 .iter()

@@ -363,10 +363,7 @@ fn a_council_act_names_its_subject() {
         branch: "feat/x".into(),
         base: None,
     };
-    assert_eq!(
-        (c.over.clone(), c.budget, c.repo.clone()),
-        (over, Some(9), None)
-    );
+    assert_eq!((c.over.clone(), c.repo.clone()), (over, None));
     assert_eq!(Act::Council(c).name(), "council");
     let mr = act(json!({"mode": "triage", "over": {"mr": 7}, "repo": "/r"}));
     assert!(matches!(mr, Ok(Act::Council(c)) if c.over == CouncilOver::Mr(7)));
@@ -391,6 +388,7 @@ fn a_council_act_names_its_subject() {
         council["required"],
         json!(["mode", "over", "intent", "focus"])
     );
+    assert!(council["properties"].get("budget").is_none());
 }
 
 #[test]

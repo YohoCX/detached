@@ -6,26 +6,14 @@ use gpui_kit::{App, Context, IntoElement, Pixels, Point, Window};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 use kit::basis::Icon;
-use kit::controls::{State, dot, icon_button, mark, show_menu};
+use kit::controls::{dot, icon_button, mark, show_menu};
 use kit::patterns::{Found, found, found_group};
 
+use super::super::api::mission_mark;
 use super::items::{action_icon, session_name};
 use super::{Item, Mode, Palette, Row, at_rev, close};
-use crate::chat::{self, SessionChat};
+use crate::chat::SessionChat;
 use crate::keymap;
-
-/// How a mission is, by its chats.
-fn mission_state(id: &str, cx: &App) -> State {
-    let chats = chat::chats_of(Workspace::get(cx).scope().id(), id, cx);
-    let any = |state| chats.iter().any(|c| c.state(cx) == state);
-    if any(chat::State::Waiting) {
-        State::Waiting
-    } else if any(chat::State::Working) {
-        State::Running
-    } else {
-        State::Quiet
-    }
-}
 
 fn icon(item: &Item) -> Option<Icon> {
     Some(match item {
@@ -111,7 +99,7 @@ impl Palette {
     fn dressed(&self, row: Found, i: usize, item: &Item, cx: &mut Context<Self>) -> Found {
         let row = match item {
             Item::Session(id, _) if id != detached_core::sessions::MAIN => {
-                row.lead(mark(mission_state(id, cx)))
+                row.lead(mark(mission_mark(id, cx)))
             }
             Item::Waiting(_, entry) => {
                 let (_, _, tone) = crate::waiting::label(entry, cx);

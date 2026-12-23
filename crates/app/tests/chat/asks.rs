@@ -42,11 +42,6 @@ fn council_shown(cx: &mut VisualTestContext) -> bool {
     cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Council { .. })))
 }
 
-fn back_to_the_chat(cx: &mut TestApp) {
-    let repo = cx.sb.solo().display().to_string();
-    cx.workspace(|w, cx| w.show(Doc::Chat { repo, n: 0 }, cx));
-}
-
 /// Every start waits for an answer: by the setting, and by the chat's own mode.
 fn asking(sb: &Sandbox) {
     step_by_step(sb);
@@ -1112,9 +1107,8 @@ fn an_agent_s_council_asks_first_and_starts_declines_or_stops_asking(cx: &mut Te
     say(cx, &format!("act {COUNCIL}"));
     let i = index_of(cx, "waiting");
     cx.click(("chat.council.start", i));
-    wait_until(cx, council_shown);
-    back_to_the_chat(cx);
     wait_for_item(cx, r#""run":"dialectic-"#);
+    assert!(!council_shown(cx), "agent Council leaves chat shown");
     assert!(items(cx)[i].ends_with("started"));
     idle(cx);
     let setting =
@@ -1122,16 +1116,22 @@ fn an_agent_s_council_asks_first_and_starts_declines_or_stops_asking(cx: &mut Te
     assert_eq!(setting(cx), CouncilStart::Ask);
 
     // Another question each time: a repeat of a started one reuses its run.
+    let runs_before = cx.update(|_, cx| kernel::council::live::all(cx).len());
     say(cx, &format!("act {}", COUNCIL.replace("Why?", "Why not?")));
     let i = index_of(cx, "waiting");
     cx.click(("chat.council.always", i));
     wait_until(cx, |cx| {
-        council_shown(cx) && setting(cx) == CouncilStart::Free
+        setting(cx) == CouncilStart::Free
+            && cx.update(|_, cx| kernel::council::live::all(cx).len() > runs_before)
     });
-    back_to_the_chat(cx);
+    assert!(!council_shown(cx));
     idle(cx);
+    let runs_before = cx.update(|_, cx| kernel::council::live::all(cx).len());
     say(cx, &format!("act {}", COUNCIL.replace("Why?", "How?")));
-    wait_until(cx, council_shown);
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| kernel::council::live::all(cx).len() > runs_before)
+    });
+    assert!(!council_shown(cx));
     assert!(!items(cx).iter().any(|i| i.ends_with("waiting")));
 }
 
@@ -1141,9 +1141,9 @@ fn an_agent_s_council_starts_at_once_without_asking_and_never_where_it_is_off(
 ) {
     let cx = &mut open_seeded(cx, councils_per(CouncilStart::Free));
     say(cx, &format!("act {COUNCIL}"));
-    wait_until(cx, council_shown);
-    back_to_the_chat(cx);
     wait_for_item(cx, r#""run":"dialectic-"#);
+    assert!(!council_shown(cx));
+    assert!(!cx.update(|_, cx| kernel::council::live::all(cx).is_empty()));
     assert!(!items(cx).iter().any(|i| i.contains("Start Council")));
 }
 
@@ -1151,9 +1151,8 @@ fn an_agent_s_council_starts_at_once_without_asking_and_never_where_it_is_off(
 fn an_auto_mode_chat_starts_a_council_at_once_and_keeps_its_card(cx: &mut TestAppContext) {
     let cx = &mut super::open_seeded(cx, councils_per(CouncilStart::Ask));
     say(cx, &format!("act {COUNCIL}"));
-    wait_until(cx, council_shown);
-    back_to_the_chat(cx);
     wait_for_item(cx, r#""run":"dialectic-"#);
+    assert!(!council_shown(cx));
     let i = index_of(cx, "Start Council");
     assert!(items(cx)[i].ends_with("allowed automatically"));
 }
@@ -1177,11 +1176,9 @@ fn a_council_ask_shows_the_repo_the_whole_subject_and_the_budget(cx: &mut TestAp
     say(cx, &format!("act {act}"));
     let i = index_of(cx, "waiting");
     let card = items(cx)[i].clone();
-    for want in [&format!("Question: {q}"), "Budget: 5.0k tokens"] {
-        assert!(card.contains(want), "{want}: {card}");
-    }
+    assert!(card.contains(&format!("Question: {q}")), "{card}");
     assert!(
-        !card.contains("Repo: ") && !card.contains("No estimate"),
+        !card.contains("Budget:") && !card.contains("Repo: ") && !card.contains("No estimate"),
         "{card}"
     );
     assert!(label(cx, ("chat.ask.place", i)).is_some_and(|p| p.contains("solo")));

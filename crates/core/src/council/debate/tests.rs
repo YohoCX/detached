@@ -593,7 +593,6 @@ fn start_of_accepts_dialectic_and_self_check_on_same_question_task() {
         mode: mode.into(),
         over: CouncilOver::Question("Cache in memory?".into()),
         repo: None,
-        budget: None,
         intent: Some("choose cache".into()),
         focus: Some("memory".into()),
         criteria: None,

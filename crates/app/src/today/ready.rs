@@ -16,7 +16,7 @@ use kit::tokens::space;
 
 use super::page::Today;
 use super::readiness::{can_merge, next_steps};
-use super::work::is_ready;
+use super::state::is_ready;
 use crate::sessions::{self, Step};
 
 fn repos(set: &Workset, cx: &App) -> String {

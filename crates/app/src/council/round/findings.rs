@@ -293,8 +293,8 @@ impl RunView {
                 .test_support()
                 .child(empty("No matching findings"))
         });
-        let clean = (run.findings.is_empty() && run.set_aside.is_empty())
-            .then(|| empty("Nothing found in this round."));
+        let clean =
+            (run.findings.is_empty() && run.set_aside.is_empty()).then(|| empty(self.nothing(cx)));
         let aside = (!run.set_aside.is_empty()).then(|| {
             let fold = if self.show_aside {
                 Icon::Down

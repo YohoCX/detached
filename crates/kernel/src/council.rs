@@ -18,6 +18,7 @@ use crate::workspace::Workspace;
 pub mod fixes;
 pub mod launch;
 pub mod live;
+pub mod owner;
 
 #[derive(Serialize, Deserialize)]
 pub struct Rounds {
@@ -160,9 +161,8 @@ impl Rounds {
         })
     }
 
-    /// The next round of a live task: a gate on its subject, the roster re-reviews default to, with
-    /// the owner's trust choice, budget and "Codex verifies" of the round before.
-    /// None for an issue, a document or a question, which have no diff to gate.
+    /// The next round of a live task: a gate on its subject, carrying the owner's trust choice,
+    /// person-set budget and "Codex verifies" from the round before.
     pub fn next(&self, task: &str) -> Option<Start> {
         let runs = self.records.iter().filter(|((t, _), _)| t == task);
         let last = runs.max_by_key(|((_, run), s)| (s.at, run.clone()))?.1;
@@ -177,7 +177,7 @@ impl Rounds {
         Some(Start {
             mode: "gate".into(),
             untrusted: started.untrusted,
-            budget: started.budget,
+            budget: started.budget.filter(|_| started.ask.is_none()),
             codex: started.codex,
             ..run::again(s)
         })
@@ -511,6 +511,30 @@ mod scoping_tests {
         let legacy = rounds_with("/wt/archived/api", None);
         assert!(legacy.belongs_to_with("t", "r1", "/wt/archived/api", Some("s-old"), |p| p));
         assert!(!legacy.belongs_to_with("t", "r1", "/wt/live/api", Some("s-live"), |p| p));
+    }
+
+    #[test]
+    fn next_round_keeps_budget_only_when_the_person_set_it() {
+        let with = |budget: Option<u64>, ask: Option<detached_core::council::run::Ask>| {
+            let mut r = rounds_with("/wt/api", None);
+            let s = r.records.get_mut(&("t".into(), "r1".into())).unwrap();
+            let started = s.started.as_mut().unwrap();
+            started.budget = budget;
+            started.ask = ask;
+            r
+        };
+        let person = with(Some(500_000), None);
+        assert_eq!(person.next("t").unwrap().budget, Some(500_000));
+        let agent = with(
+            Some(1_500_000),
+            Some(detached_core::council::run::Ask {
+                intent: "gate".into(),
+                focus: "bugs".into(),
+                criteria: None,
+                paths: vec![],
+            }),
+        );
+        assert_eq!(agent.next("t").unwrap().budget, None);
     }
 }
 

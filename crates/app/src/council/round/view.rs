@@ -21,7 +21,10 @@ impl RunView {
     /// What there is to know before the findings: how a live run goes, what waits, what came out.
     fn about(&self, run: &Run, record: Option<&State>, cx: &mut Context<Self>) -> AnyElement {
         let error = self.rounds.read(cx).error.clone();
-        let compare = self.track(cx).and_then(|t| t.compare(&self.round));
+        let ended = !self.is_running(cx) && record.is_none_or(|s| s.ended.is_some());
+        let compare = ended
+            .then(|| self.track(cx).and_then(|t| t.compare(&self.round)))
+            .flatten();
         let live = self.live.as_ref().map(|(p, ..)| p.clone());
         let record_actions = record.and_then(|state| {
             let edit = (!self.read_only).then(|| (&self.scope, cx.weak_entity()));
@@ -72,11 +75,16 @@ impl RunView {
                 super::super::live::participants(p, self.who_folded, fold, cx)
             }))
             .child(column().gap_0().children(troubled))
-            .children(run.warnings.iter().map(|w| {
-                div()
-                    .px(space::SM)
-                    .child(tiny(w.clone()).tone(Tone::Waits).wraps())
-            }))
+            .children(
+                run.warnings
+                    .iter()
+                    .filter(|w| !super::head::is_trust_note(w))
+                    .map(|w| {
+                        div()
+                            .px(space::SM)
+                            .child(tiny(w.clone()).tone(Tone::Waits).wraps())
+                    }),
+            )
             .children(outcome);
         parts.pb(space::SM).into_any_element()
     }

@@ -18,11 +18,9 @@ use serde_json::{Value, json};
 
 use super::live::{self, Phase, Status as LiveStatus};
 use crate::blocking::{self, FRAME};
-use crate::doc::Doc;
 use crate::resource::Interest;
 use crate::session::Session;
 use crate::settings::Settings;
-use crate::workspace::Workspace;
 
 /// The `kind` of the ask's tool, for the chat to draw as a Council's card.
 pub const KIND: &str = "council";
@@ -239,6 +237,7 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
         async move |cx| {
             let (mut s, seats) = made.await.map_err(|e| e.to_string())?;
             s.codex = codex;
+            s.session = cx.update(|cx| me.read(cx).who.workset.as_ref().map(|(_, id)| id.clone()));
             let pv = cx.update(|cx| live::preview_in(scope.clone(), s.clone(), cx));
             let pv = pv.await.map_err(|e| e.to_string())?;
             s.head = Some(pv.subject.head_sha.clone());
@@ -348,20 +347,7 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
             if let Some(a) = &sid {
                 crate::inbox::set_wake(cx, a, true);
             }
-            let asker = me.read(cx).spec.repo.clone();
-            let w = Workspace::global(cx);
-            if w.read(cx).scope().id() == &scope
-                && matches!(w.read(cx).shown(), Some(Doc::Chat { repo, .. }) if *repo == asker)
-            {
-                let doc = Doc::Council {
-                    repo: repo.clone(),
-                    task: task.clone(),
-                    round: run.clone(),
-                };
-                w.update(cx, |w, cx| w.show(doc, cx));
-            } else {
-                crate::activity::say(format!("Council started: {title}"), false, cx);
-            }
+            crate::activity::say(format!("Council started: {title}"), false, cx);
             Ok(json!({"started": title, "repo": repo, "task": task, "run": run,
                 "next": "Its result arrives in your inbox when the run ends. Do not poll `councils`."}))
         })

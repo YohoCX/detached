@@ -28,6 +28,10 @@ struct Snapshot {
     phase: Phase,
     graph: Vec<Stage>,
     offline: Option<i64>,
+    #[serde(default)]
+    waiting_until: bool,
+    #[serde(default)]
+    askers: Vec<String>,
     live: Vec<Participant>,
     tokens: u64,
     notes: Vec<String>,
@@ -69,6 +73,8 @@ impl Projection {
                         phase: p.phase.clone(),
                         graph: p.graph.clone(),
                         offline: p.offline,
+                        waiting_until: p.until.is_some(),
+                        askers: p.askers.clone(),
                         live: p
                             .live
                             .iter()
@@ -205,8 +211,10 @@ impl Patch {
                 p.phase = value.phase;
                 p.graph = value.graph;
                 p.offline = value.offline;
+                p.askers = value.askers;
                 p.mirror_tokens = value.tokens;
                 let now = Council::now(cx);
+                p.until = value.waiting_until.then_some((now, 0));
                 p.live = value
                     .live
                     .into_iter()

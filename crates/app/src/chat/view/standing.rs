@@ -3,15 +3,20 @@
 
 use detached_core::adapters::Provider;
 use detached_core::chat_settings::Preset;
+use detached_core::sessions::MAIN;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{AnyElement, App, Context, IntoElement};
-use kernel::calls::ChatAction;
+use kernel::calls::{ChatAction, CouncilAction};
+use kernel::council::live;
+use kernel::council::owner::council_mission;
 use kernel::settings::Settings;
+use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::controls::{Button, button};
 use kit::patterns::{banner, happened};
 
 use super::ChatView;
+use crate::council::council_paused;
 
 impl ChatView {
     pub(super) fn standing(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -66,6 +71,9 @@ impl ChatView {
                     .into_any_element(),
             );
         }
+        if let Some(el) = self.paused_council(cx) {
+            return Some(el);
+        }
         let s = chat.current()?.read(cx);
         if let Some(until) = s.limited_until() {
             let until = crate::util::at(until as i64 / 1000, crate::util::now());
@@ -93,6 +101,44 @@ impl ChatView {
                 .action(restart("chat.renew", cx))
                 .into_any_element(),
         })
+    }
+
+    fn paused_council(&self, cx: &App) -> Option<AnyElement> {
+        let chat = self.session.read(cx);
+        let scope = chat.scope();
+        let mission = chat.owner().map_or(MAIN, |(_, id)| id);
+        let run = live::all_in(scope, cx).into_iter().find(|run| {
+            let c = run.read(cx);
+            council_paused(c) && council_mission(scope, c, cx).0 == mission
+        })?;
+        let c = run.read(cx);
+        let reason = c
+            .state
+            .paused
+            .clone()
+            .unwrap_or_else(|| format!("{} is paused", c.title()));
+        let target = c.id();
+        let scope = scope.clone();
+        let online = crate::chat::connected(chat, cx);
+        let go = button("chat.council.goOn", "Go on")
+            .disabled(!online)
+            .on_click(move |_, _, cx| {
+                if let Some(scope) = Workspace::get(cx).scope_in(&scope) {
+                    let done = scope.council_action(cx, target.clone(), CouncilAction::Resume);
+                    kernel::spawn(cx, async move |cx| {
+                        if let Err(e) = done.await {
+                            cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
+                        }
+                    })
+                    .detach();
+                }
+            });
+        Some(
+            banner("chat.council.paused", reason)
+                .tone(Tone::Waits)
+                .button(go)
+                .into_any_element(),
+        )
     }
 
     /// Who can go on while the limit of the chat's own agent is out.

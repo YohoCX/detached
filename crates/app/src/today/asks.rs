@@ -3,9 +3,11 @@
 use gpui_kit::{
     AnyElement, App, Context, Entity, IntoElement, ParentElement, SharedString, Styled, Window, div,
 };
-use kernel::calls::ChatAction;
+use kernel::calls::{ChatAction, CouncilAction};
+use kernel::council::live;
 use kernel::session::plan_loop::{StepState, StepView};
 use kernel::waiting::{Entry, Kind};
+use kernel::workspace::Workspace;
 use kit::basis::row;
 use kit::controls::{Button, State, button, mark};
 use kit::patterns::{Ask, ask};
@@ -53,6 +55,17 @@ impl Today {
                 let of = need.of.as_ref();
                 let lead = of.and_then(|(scope, _)| lead(scope, &step.conductor, cx));
                 Some(paused(i, step, lead, open("open", "Open".into())))
+            }
+            What::Stuck(Attention::Council(council)) => {
+                Some(paused_council(i, council, open("open", "Open".into()), cx))
+            }
+            What::Stuck(Attention::Task(task)) => {
+                let card = ask(id("task", i), task.title.clone());
+                let card = match &task.why {
+                    Some(why) => card.why(why.clone()),
+                    None => card,
+                };
+                Some(card.answer(open("open", "Answer".into()).main()))
             }
         };
         let card = card.map(|card| card.into_any_element());
@@ -161,4 +174,34 @@ fn paused(i: usize, step: &StepView, lead: Option<Entity<chat::Chat>>, open: But
     let stop = button(id("plan.stop", i), "Stop")
         .on_click(move |_, window, cx| chat::stop(&stop, window, cx));
     card.answer(go).answer(stop).answer(open)
+}
+
+fn paused_council(i: usize, council: &Entity<live::Council>, open: Button, cx: &App) -> Ask {
+    let c = council.read(cx);
+    let reason = c.state.paused.clone().unwrap_or_default();
+    let card = ask(
+        SharedString::from(format!("today.council.{}", c.run)),
+        format!("{} is paused", c.title()),
+    )
+    .why(reason);
+    let scope = c.scope().clone();
+    let target = c.id();
+    let online = Workspace::get(cx)
+        .scope_in(&scope)
+        .is_some_and(|s| s.is_connected());
+    let go = button(id("council.go", i), "Go on")
+        .main()
+        .disabled(!online)
+        .on_click(move |_, _, cx| {
+            if let Some(scope) = Workspace::get(cx).scope_in(&scope) {
+                let done = scope.council_action(cx, target.clone(), CouncilAction::Resume);
+                kernel::spawn(cx, async move |cx| {
+                    if let Err(e) = done.await {
+                        cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
+                    }
+                })
+                .detach();
+            }
+        });
+    card.answer(go).answer(open)
 }

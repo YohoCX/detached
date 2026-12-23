@@ -10,7 +10,7 @@ pub(super) use docs::CouncilDocs;
 
 use std::collections::HashMap;
 
-use detached_core::council::record::State;
+use detached_core::council::record::{End, Participant, State, Status};
 use detached_core::council::track::{Fate, Track};
 use detached_core::council::{Finding, Run};
 use gpui_kit::{AnyElement, FocusHandle, Pixels, ScrollHandle, Task};
@@ -161,6 +161,33 @@ impl RunView {
         }
         let rounds = self.rounds.read(cx).value.as_ref()?;
         rounds.records.get(&(self.task.clone(), self.round.clone()))
+    }
+
+    pub(super) fn is_running(&self, cx: &App) -> bool {
+        self.live.as_ref().is_some_and(|(p, ..)| {
+            !matches!(
+                p.read(cx).phase,
+                live::Phase::Ended | live::Phase::Failed(_)
+            )
+        })
+    }
+
+    /// Why no finding stands here.
+    fn nothing(&self, cx: &App) -> String {
+        if let Some((p, ..)) = self.live.as_ref().filter(|_| self.is_running(cx)) {
+            return super::live::rail(p.read(cx));
+        }
+        let Some(record) = self.record(cx) else {
+            return "Nothing found in this round.".into();
+        };
+        let failed = |p: &Participant| p.status == Status::Degraded;
+        match record.ended {
+            Some(End::Done { .. }) if record.participants.iter().any(failed) => {
+                "Nothing found, but not every reviewer finished.".into()
+            }
+            Some(End::Done { .. }) => "Nothing found in this round.".into(),
+            _ => "The round did not finish. Nothing was found before that.".into(),
+        }
     }
 
     /// "new · open": the finding's mark in this round and where its thread stands.

@@ -151,7 +151,6 @@ pub(super) fn council() -> Value {
                 (triage), {\"document\": \"PLAN.md\"} (plan-review), {\"question\": \"...\"} (dialectic, \
                 brainstorm, self-check)"},
             "repo": text("The repo's path; this session's when left out"),
-            "budget": {"type": "integer", "description": "Tokens after which the run pauses and asks"},
             "intent": text("The decision the run informs, e.g. \"gate before opening the MR for step 2\""),
             "focus": text("What to look for"),
             "criteria": text("Acceptance criteria to check the subject against"),

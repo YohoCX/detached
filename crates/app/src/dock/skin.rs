@@ -66,32 +66,128 @@ fn measured<K: Eq + Hash>(
 
 const TAB_GAP: f32 = 4.;
 
-/// The tabs of `widths` that fit in `room`, leaving `more` room for the overflow button when some
-/// do not; the active one stays, in the last slot if need be.
-fn fit(widths: &[f32], active: Option<usize>, room: f32, more: f32) -> Vec<usize> {
-    let w = |i: usize| widths[i] + TAB_GAP;
-    let all = 0..widths.len();
-    if all.clone().map(w).sum::<f32>() <= room {
-        return all.collect();
+#[derive(Debug, PartialEq)]
+struct Fitted {
+    kept: Vec<usize>,
+    /// Unpicked standing tabs show as icons with a tip.
+    icons: bool,
+    /// Opened tabs shrink to at most this width.
+    open_max: Option<f32>,
+}
+
+/// Largest uniform width cap `>= floor` so `indices` fit in `room`.
+fn cap_for(widths: &[f32], indices: &[usize], room: f32, floor: f32) -> f32 {
+    if indices.is_empty() {
+        return floor;
     }
-    let room = room - more;
+    let mut sorted: Vec<f32> = indices.iter().map(|&i| widths[i]).collect();
+    sorted.sort_by(f32::total_cmp);
+    let mut rem = room;
+    let mut left = sorted.len();
+    for w in sorted {
+        let share = rem / left as f32 - TAB_GAP;
+        if w <= share {
+            rem -= w + TAB_GAP;
+            left -= 1;
+        } else {
+            return share.max(floor);
+        }
+    }
+    floor
+}
+
+/// Fits tabs in `room`: standing tabs never leave the strip; unpicked ones become icons first,
+/// then opened tabs shrink to `min_open`, then opened tabs go to `…` (keeping the active one).
+fn fit(
+    widths: &[f32],
+    standing: &[bool],
+    active: Option<usize>,
+    room: f32,
+    icon_w: f32,
+    min_open: f32,
+    more: f32,
+) -> Fitted {
+    let slot = |w: f32| w + TAB_GAP;
+    let all: Vec<usize> = (0..widths.len()).collect();
+    if all.iter().map(|&i| slot(widths[i])).sum::<f32>() <= room {
+        return Fitted {
+            kept: all,
+            icons: false,
+            open_max: None,
+        };
+    }
+    let eff = |i: usize| {
+        if standing[i] && active != Some(i) {
+            icon_w.min(widths[i])
+        } else {
+            widths[i]
+        }
+    };
+    if all.iter().map(|&i| slot(eff(i))).sum::<f32>() <= room {
+        return Fitted {
+            kept: all,
+            icons: true,
+            open_max: None,
+        };
+    }
+    let standing_used: f32 = all
+        .iter()
+        .filter(|&&i| standing[i])
+        .map(|&i| slot(eff(i)))
+        .sum();
+    let opened: Vec<usize> = all.iter().copied().filter(|&i| !standing[i]).collect();
+    if opened.is_empty() {
+        return Fitted {
+            kept: all,
+            icons: true,
+            open_max: None,
+        };
+    }
+    let open_min = |i: usize| slot(widths[i].min(min_open));
+    let opened_min: f32 = opened.iter().map(|&i| open_min(i)).sum();
+    if standing_used + opened_min <= room {
+        let cap = cap_for(widths, &opened, room - standing_used, min_open);
+        return Fitted {
+            kept: all,
+            icons: true,
+            open_max: Some(cap),
+        };
+    }
+    let avail = (room - more - standing_used).max(0.);
     let mut used = 0.;
-    let mut kept: Vec<usize> = all
+    let mut kept_open: Vec<usize> = opened
+        .iter()
+        .copied()
         .take_while(|&i| {
-            used += w(i);
-            used <= room
+            let w = open_min(i);
+            if used + w <= avail {
+                used += w;
+                true
+            } else {
+                false
+            }
         })
         .collect();
-    if let Some(a) = active.filter(|a| !kept.contains(a)) {
-        let mut used = kept.iter().map(|&i| w(i)).sum::<f32>() + w(a);
-        while used > room
-            && let Some(i) = kept.pop()
+    if let Some(a) = active.filter(|&a| !standing[a] && !kept_open.contains(&a)) {
+        let mut used: f32 = kept_open.iter().map(|&i| open_min(i)).sum::<f32>() + open_min(a);
+        while used > avail
+            && let Some(i) = kept_open.pop()
         {
-            used -= w(i);
+            used -= open_min(i);
         }
-        kept.push(a);
+        kept_open.push(a);
     }
-    kept
+    let cap = (!kept_open.is_empty()).then(|| cap_for(widths, &kept_open, avail, min_open));
+    let mut kept: Vec<usize> = all
+        .into_iter()
+        .filter(|&i| standing[i] || kept_open.contains(&i))
+        .collect();
+    kept.sort_unstable();
+    Fitted {
+        kept,
+        icons: true,
+        open_max: cap,
+    }
 }
 
 /// A tab's width before it was first painted.
@@ -250,6 +346,27 @@ fn labels(group: &TabGroupContext, cx: &App) -> Vec<Label> {
     group.panels().iter().enumerate().map(label).collect()
 }
 
+/// The empty end of a strip of tabs: takes a dropped tab, and moves the window when it is its top.
+fn strip_end(
+    node: NodeId,
+    count: usize,
+    grabs: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let end = match grabs {
+        true => kit::frame::grab(("tabs.grab", node.as_u64() as usize), window, cx).h_full(),
+        false => div().id("tabs.end").h(height::control()),
+    };
+    end.test_support()
+        .flex_1()
+        .min_w_0()
+        .on_drop(move |drag: &panes::Drag, w, cx| {
+            panes::drop_tab(drag, node, Some(count), None, w, cx)
+        })
+        .into_any_element()
+}
+
 impl TabGroupRenderer for Group {
     fn frame(&self, group: &TabGroupContext, _: &mut Window, _: &mut App) -> Stateful<Div> {
         let node = group.node();
@@ -283,13 +400,29 @@ impl TabGroupRenderer for Group {
             .upgrade()
             .is_none_or(|a| panes::is_focused(a.read(cx), node, cx));
         let widths = self.tab_widths(&labels, &meta, active, window, cx);
+        let standing: Vec<bool> = meta.can_close.iter().map(|c| !c).collect();
         let at = (active < count).then_some(active);
         let room = self.1.room.borrow().get(&node).copied();
+        let icon_w = height::control().as_f32();
+        let min_open = width::letters(8).as_f32();
         let more_w = (height::control() + space::XS).as_f32();
-        let kept: Vec<usize> = match room {
-            Some(room) => fit(&widths, at, room.as_f32(), more_w),
-            None => (0..count).collect(),
+        let fitted = match room {
+            Some(room) => fit(
+                &widths,
+                &standing,
+                at,
+                room.as_f32(),
+                icon_w,
+                min_open,
+                more_w,
+            ),
+            None => Fitted {
+                kept: (0..count).collect(),
+                icons: false,
+                open_max: None,
+            },
         };
+        let kept = fitted.kept;
         let hidden: Vec<usize> = (0..count).filter(|ix| !kept.contains(ix)).collect();
         let strip_ctx = tab_bar::TabStrip {
             group,
@@ -299,6 +432,8 @@ impl TabGroupRenderer for Group {
             active,
             focused,
             sole: kept.len() == 1,
+            icons: fitted.icons,
+            open_max: fitted.open_max,
         };
         let tabs: Vec<_> = kept
             .into_iter()
@@ -324,27 +459,7 @@ impl TabGroupRenderer for Group {
         let controls = top_right
             .then(|| kit::frame::window_buttons(window, cx))
             .flatten();
-        let end = if top_left || top_right {
-            kit::frame::grab(("tabs.grab", node.as_u64() as usize), window, cx)
-                .test_support()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .on_drop(move |drag: &panes::Drag, w, cx| {
-                    panes::drop_tab(drag, node, Some(count), None, w, cx)
-                })
-                .into_any_element()
-        } else {
-            div()
-                .id("tabs.end")
-                .flex_1()
-                .min_w_0()
-                .h(height::control())
-                .on_drop(move |drag: &panes::Drag, w, cx| {
-                    panes::drop_tab(drag, node, Some(count), None, w, cx)
-                })
-                .into_any_element()
-        };
+        let end = strip_end(node, count, top_left || top_right, window, cx);
         let strip = self.tab_strip(node, tabs, end, more);
         div()
             .id(("tabs", node.as_u64() as usize))
@@ -505,22 +620,66 @@ mod tests {
     #[test]
     fn tabs_that_do_not_fit_leave_from_the_end_and_the_active_one_stays() {
         let w = [96.; 5];
-        assert_eq!(fit(&w, Some(4), 500., 32.), [0, 1, 2, 3, 4], "all fit");
+        let open = [false; 5];
         assert_eq!(
-            fit(&w, Some(0), 400., 32.),
+            fit(&w, &open, Some(4), 500., 28., 96., 32.).kept,
+            [0, 1, 2, 3, 4],
+            "all fit"
+        );
+        assert_eq!(
+            fit(&w, &open, Some(0), 400., 28., 96., 32.).kept,
             [0, 1, 2],
             "room for the button"
         );
         assert_eq!(
-            fit(&w, Some(4), 400., 32.),
+            fit(&w, &open, Some(4), 400., 28., 96., 32.).kept,
             [0, 1, 4],
             "the active one takes the last slot"
         );
-        assert_eq!(fit(&w, Some(4), 50., 32.), [4]);
+        assert_eq!(fit(&w, &open, Some(4), 50., 28., 96., 32.).kept, [4]);
         assert_eq!(
-            fit(&[180., 180., 180.], Some(0), 404., 40.4),
+            fit(
+                &[180., 180., 180.],
+                &[false; 3],
+                Some(0),
+                404.,
+                28.,
+                180.,
+                40.4
+            )
+            .kept,
             [0],
             "scaled more button reserves its full width"
         );
+    }
+
+    #[test]
+    fn standing_tabs_iconify_then_opened_tabs_shrink_then_overflow() {
+        // 3 standing (Mission, Changes, Files) + 4 opened tabs.
+        let w = [80., 80., 70., 110., 110., 110., 110.];
+        let s = [true, true, true, false, false, false, false];
+        // Plenty of room: everything full.
+        let full = fit(&w, &s, Some(0), 800., 28., 64., 32.);
+        assert_eq!(
+            (&full.kept[..], full.icons, full.open_max),
+            (&[0, 1, 2, 3, 4, 5, 6][..], false, None)
+        );
+        // Short of room: unpicked standing tabs become icons, opened tabs still full.
+        let icons = fit(&w, &s, Some(0), 620., 28., 64., 32.);
+        assert_eq!(
+            (&icons.kept[..], icons.icons, icons.open_max),
+            (&[0, 1, 2, 3, 4, 5, 6][..], true, None)
+        );
+        // Tighter: opened tabs shrink, none overflow yet.
+        let shrunk = fit(&w, &s, Some(0), 440., 28., 64., 32.);
+        assert_eq!(&shrunk.kept[..], &[0, 1, 2, 3, 4, 5, 6]);
+        assert!(shrunk.icons);
+        assert!(shrunk.open_max.is_some_and(|c| (64.0..110.0).contains(&c)));
+        // Narrowest panel width: standing tabs still stay, opened tabs overflow to `…`.
+        let narrow = fit(&w, &s, Some(6), 280., 28., 64., 32.);
+        assert!(narrow.icons);
+        assert!(narrow.kept.contains(&0) && narrow.kept.contains(&1) && narrow.kept.contains(&2));
+        assert!(narrow.kept.contains(&6), "active opened tab stays");
+        assert!(narrow.kept.len() < 7, "some opened tabs go to overflow");
     }
 }

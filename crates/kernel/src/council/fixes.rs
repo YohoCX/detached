@@ -79,6 +79,14 @@ pub fn all(cx: &App) -> impl Iterator<Item = Entity<Fix>> + '_ {
         .cloned()
 }
 
+pub fn all_in<'a>(scope: &'a ScopeId, cx: &'a App) -> impl Iterator<Item = Entity<Fix>> + 'a {
+    cx.try_global::<Fixes>()
+        .into_iter()
+        .flat_map(|f| &f.runs)
+        .filter(move |f| &f.read(cx).scope == scope)
+        .cloned()
+}
+
 pub fn observe_runs<V: 'static>(cx: &mut Context<V>) -> Subscription {
     cx.observe_global::<Fixes>(|_, cx| cx.notify())
 }

@@ -2,12 +2,13 @@
 
 use gpui_kit::{App, Global, Window};
 use kernel::calls::{ChatAction, ScopeId};
+use kernel::doc::Doc;
 use kernel::session::plan_loop::StepState;
 use kernel::waiting::{Entry, Waiting};
 use kernel::workspace::Workspace;
 
 use crate::sessions::attention::{self, Attention, MissionAttention};
-use crate::{chat, pages, sessions, waiting};
+use crate::{chat, pages, panel, sessions, waiting};
 
 pub(super) enum What {
     Entry(Box<Entry>),
@@ -91,6 +92,29 @@ impl Need {
                         kernel::activity::say(gone, true, cx);
                     }
                 }
+            }
+            What::Stuck(Attention::Task(_)) => {
+                let Some((scope, id)) = &self.of else { return };
+                if Workspace::get(cx).scope().id() == scope {
+                    sessions::resume(id, window, cx);
+                    sessions::open_mission(window, cx);
+                }
+            }
+            What::Stuck(Attention::Council(council)) => {
+                let Some((scope, id)) = &self.of else { return };
+                if Workspace::get(cx).scope().id() != scope {
+                    let gone = "The mission's machine cannot be reached";
+                    kernel::activity::say(gone, true, cx);
+                    return;
+                }
+                let c = council.read(cx);
+                let doc = Doc::Council {
+                    repo: c.repo.clone(),
+                    task: c.task.clone(),
+                    round: c.run.clone(),
+                };
+                sessions::resume(id, window, cx);
+                panel::open_doc(doc, window, cx);
             }
         }
     }

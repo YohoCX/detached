@@ -169,9 +169,30 @@ fn worker(group: &'static str, card: &Card, acts: bool, cx: &App) -> ListRow {
         Lane::Planned | Lane::Done => (Tone::Dim, "Done"),
     };
     let id = gpui_kit::SharedString::from(format!("{group}.{}", card.key));
-    let row = list_row(id, util::first_line(&card.title))
+    let (title, aside_text) = match (&card.kind, acts) {
+        (
+            CardKind::Council {
+                repo, task, run, ..
+            },
+            false,
+        ) => {
+            let progress = (card.lane == Lane::Working).then(|| {
+                let scope = Workspace::get(cx).scope().id();
+                live::find_in(scope, cx, repo, task, run).map(|c| {
+                    match crate::council::council_progress(c.read(cx)) {
+                        (_, 0) => "preparing".into(),
+                        (done, all) => format!("{done} of {all} done"),
+                    }
+                })
+            });
+            let right = progress.flatten().unwrap_or_else(|| aside(card, cx));
+            ("Council".into(), right)
+        }
+        _ => (util::first_line(&card.title), aside(card, cx)),
+    };
+    let row = list_row(id, title)
         .leading(dot(tone, word))
-        .aside(aside(card, cx));
+        .aside(aside_text);
     let act = match card.lane {
         Lane::NeedsYou => card.ask.as_ref().or(Some(&card.status)),
         Lane::Working => card.step.as_ref().or(Some(&card.status)),
@@ -311,27 +332,31 @@ fn halt(scope: &Scope, chat: Option<Entity<chat::Chat>>, session: &Entity<Sessio
 /// Agents that repair what a Council found.
 fn fixers(group: &'static str, cx: &App) -> Vec<ListRow> {
     let w = Workspace::get(cx);
-    let here = |repo: &str| w.session_repos().iter().any(|r| r.path == repo);
-    let works = |f: &fixes::Fix| matches!(f.phase, fixes::Phase::Making | fixes::Phase::Working);
-    let rows = fixes::all(cx).map(|fix| fix.read(cx));
-    rows.filter(|f| here(&f.repo) && works(f))
-        .enumerate()
-        .map(|(i, f)| {
-            let at = (
-                f.repo.clone(),
-                f.task.clone(),
-                f.run.clone(),
-                f.finding.clone(),
-            );
-            list_row((group, i), f.task.clone())
-                .leading(dot(Tone::Runs, "Works"))
-                .aside("repairs")
-                .on_click(move |_, _, cx| {
-                    let (repo, task, round, id) = &at;
-                    council::show_finding(repo, task, round, Some(id), cx);
-                })
-        })
-        .collect()
+    let scope = w.scope().id();
+    let session = w.session_id();
+    let rows = fixes::all_in(scope, cx);
+    rows.filter(|fix| {
+        let f = fix.read(cx);
+        f.phase.active() && kernel::council::owner::fix_mission(scope, f, cx).0 == session
+    })
+    .enumerate()
+    .map(|(i, fix)| {
+        let f = fix.read(cx);
+        let at = (
+            f.repo.clone(),
+            f.task.clone(),
+            f.run.clone(),
+            f.finding.clone(),
+        );
+        list_row((group, i), f.task.clone())
+            .leading(dot(Tone::Runs, "Works"))
+            .aside("repairs")
+            .on_click(move |_, _, cx| {
+                let (repo, task, round, id) = &at;
+                council::show_finding(repo, task, round, Some(id), cx);
+            })
+    })
+    .collect()
 }
 
 struct Team {

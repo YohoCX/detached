@@ -166,13 +166,20 @@ fn who(run: &Run) -> String {
 
 impl TaskView {
     /// Whether the loop stops, and Next round while it goes on.
-    fn looping(&self, track: &Track, rounds: &Rounds) -> impl IntoElement + use<> {
+    fn looping(&self, track: &Track, rounds: &Rounds, cx: &App) -> impl IntoElement + use<> {
         let open = track.gating().count();
         let due = rounds.tasks.get(&self.task).is_some_and(|t| t.due);
+        let last = track.rounds.last();
+        let runs = last.is_some_and(|run| {
+            kernel::council::live::find_in(self.scope.id(), cx, &self.repo, &self.task, run)
+                .is_some_and(|c| c.read(cx).state.ended.is_none())
+        });
         let (words, next) = match () {
-            _ if track.running => ("Loop: the latest round is running".to_string(), false),
+            _ if track.running && runs => ("Loop: the latest round is running".to_string(), false),
             _ if due => ("Loop goes on: re-check due, the subject moved".into(), true),
-            _ if !track.complete => ("Loop goes on: the latest round did not finish".into(), true),
+            _ if track.running || !track.complete => {
+                ("Loop goes on: the latest round did not finish".into(), true)
+            }
             _ if open == 0 => ("Loop stops: no major or critical is open".into(), false),
             _ => (format!("Loop goes on: {open} major or critical open"), true),
         };
@@ -213,7 +220,12 @@ impl TaskView {
             .children(start)
     }
 
-    fn head(&self, task: &kernel::council::Task, rounds: &Rounds) -> impl IntoElement + use<> {
+    fn head(
+        &self,
+        task: &kernel::council::Task,
+        rounds: &Rounds,
+        cx: &App,
+    ) -> impl IntoElement + use<> {
         let major = |c: Option<&Counts>| c.map_or(0, |c| c.major);
         let facts = format!(
             "{} · majors {} → {}",
@@ -241,7 +253,7 @@ impl TaskView {
                     .child(heading(self.task.clone()))
                     .child(tiny(facts).faint()),
             )
-            .children(track.map(|track| self.looping(track, rounds)))
+            .children(track.map(|track| self.looping(track, rounds, cx)))
     }
 
     fn fold_key(&self, round: &str) -> String {
@@ -367,7 +379,7 @@ impl Render for TaskView {
                 let shown: Vec<_> = shown.collect();
                 column()
                     .gap(space::XS)
-                    .child(self.head(task, rounds))
+                    .child(self.head(task, rounds, cx))
                     .children(shown)
                     .into_any_element()
             }

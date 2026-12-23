@@ -11,7 +11,6 @@ fn act(repo: Option<&str>) -> CouncilAct {
         mode: "dialectic".into(),
         over: CouncilOver::Question("Why?".into()),
         repo: repo.map(Into::into),
-        budget: None,
         intent: Some("pick a cache".into()),
         focus: Some("costs".into()),
         criteria: None,

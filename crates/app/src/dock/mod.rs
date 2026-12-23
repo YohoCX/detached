@@ -65,7 +65,12 @@ const VERSION: usize = 2;
 pub fn register(cx: &mut App) -> Vec<Registration> {
     register_doc(cx, "tool", ToolDocs);
     let doc = |doc, w: &mut Window, cx: &mut App| open_doc(doc, true, w, cx);
-    panel::set_opener(cx, panel::Opener { tool: open, doc });
+    let opener = panel::Opener {
+        tool: open,
+        doc,
+        open_count: tabs::open_count,
+    };
+    panel::set_opener(cx, opener);
     let mut all = tabs::register(cx);
     all.extend(panes::register(cx).into_iter().chain([skin::register(cx)]));
     cx.on_window_closed(|cx, id| {

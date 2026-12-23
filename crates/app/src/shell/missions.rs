@@ -130,6 +130,11 @@ fn state(signal: Tone) -> State {
     }
 }
 
+pub(super) fn mark_of(id: &str, cx: &App) -> State {
+    let sets = Workspace::get(cx).sessions();
+    state(data::session_signal(cx, sets.iter().find(|set| set.id == id)).signal)
+}
+
 pub(super) fn groups(
     shell: &Shell,
     window: &mut Window,

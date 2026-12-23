@@ -868,3 +868,113 @@ fn the_menu_of_an_open_file_copies_its_path_and_closes_the_others(cx: &mut TestA
     assert!(cx.find("doc.file.a.txt").is_some());
     assert!(cx.find("doc.file.b.txt").is_none());
 }
+
+#[gpui_kit::test]
+fn strip_at_panel_least_width_keeps_standing_tabs_with_four_opened_tabs(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        claude(sb, &detached_core::testutil::claude::fake());
+        let r = repo(sb, "only");
+        sb.commit_files(
+            &r,
+            "files",
+            [
+                ("alpha.txt", "a\n"),
+                ("beta.txt", "b\n"),
+                ("gamma.txt", "g\n"),
+                ("delta.txt", "d\n"),
+            ],
+        );
+    });
+    let root = cx.sb.root().join("repos/only");
+    cx.click("sessions.row.main");
+    cx.update(|_, cx| chat::new_chat(root.display().to_string(), cx));
+    settle(cx);
+    // Menu (250) + margins (10) + chat least (420) + panel least (320) = 1000.
+    cx.simulate_resize(gpui_kit::size(px(1004.), px(900.)));
+    settle(cx);
+    for name in ["alpha.txt", "beta.txt", "gamma.txt", "delta.txt"] {
+        let doc = Doc::Diff(DiffDoc {
+            repo: root.display().to_string(),
+            path: name.into(),
+            orig_path: None,
+            left: Side::Head,
+            right: Side::Worktree,
+        });
+        cx.workspace(|w, cx| {
+            let scope = w.scope().id().clone();
+            let session = w.session_id().to_owned();
+            w.show_in_scope(scope, session, doc, true, cx);
+        });
+        settle(cx);
+    }
+    let pane_id = cx.update(|_, cx| {
+        let area = dock::current_area(cx).unwrap();
+        let mut node = None;
+        area.read(cx)
+            .layout(DockPlacement::Center)
+            .unwrap()
+            .root()
+            .walk(&mut |n| {
+                if matches!(n.kind(), PaneRef::Tabs { .. }) {
+                    node = Some(n.id().as_u64() as usize);
+                }
+            });
+        node.unwrap()
+    });
+    wait_until_or(
+        cx,
+        |cx| cx.find(("tabs.more", pane_id)).is_some(),
+        |cx| {
+            let panel = cx.find("mission.panel.sheet").map(|e| e.bounds());
+            let tabs = cx.update(|_, cx| {
+                dock::current_area(cx)
+                    .map(|a| {
+                        dock::docs(a.read(cx))
+                            .into_iter()
+                            .map(|(_, t)| t.read(cx).id().to_string())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            });
+            format!("pane={pane_id} panel={panel:?} tabs={tabs:?}")
+        },
+    );
+    assert!(
+        cx.find("mission.panel.sheet").unwrap().bounds().size.width <= px(330.),
+        "panel is at its least width"
+    );
+    // Standing tabs never leave the strip and carry tips when iconified.
+    for standing in ["doc.session-overview", "tool.Changes", "tool.Project"] {
+        let tab = cx
+            .find(standing)
+            .unwrap_or_else(|| panic!("missing {standing}"));
+        assert!(tab.visible(), "{standing} should stay visible");
+        assert!(
+            tab.description().is_some_and(|d| !d.is_empty()),
+            "{standing} should have a tip"
+        );
+    }
+    assert!(
+        cx.find("doc.diff.delta.txt").is_some_and(|t| t.visible()),
+        "active opened tab stays visible"
+    );
+    // Overflow menu contains only opened tabs, never standing ones.
+    cx.click(("tabs.more", pane_id));
+    settle(cx);
+    let mut hidden_labels = Vec::new();
+    for i in 0usize..10 {
+        let Some(item) = cx.find(("tabs.hidden", i)) else {
+            break;
+        };
+        if let Some(l) = item.label() {
+            hidden_labels.push(l.to_owned());
+        }
+    }
+    assert!(!hidden_labels.is_empty());
+    for standing_name in ["Checkouts", "Mission", "Changes", "Files"] {
+        assert!(
+            !hidden_labels.iter().any(|l| l == standing_name),
+            "standing tab {standing_name} must not overflow: {hidden_labels:?}"
+        );
+    }
+}

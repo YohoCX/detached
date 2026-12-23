@@ -244,7 +244,7 @@ pub fn start_of(core: &AppState, a: &CouncilAct, repo: &str) -> Result<Start> {
         branch,
         base,
         mode: a.mode.clone(),
-        budget: a.budget,
+        budget: None,
         over,
         ask: Some(Ask {
             intent,
@@ -1026,15 +1026,8 @@ mod tests {
         let s = Start {
             repo: repo.display().to_string(),
             branch: "main".into(),
-            remote: false,
             base: "main".into(),
             mode: "review".into(),
-            untrusted: false,
-            budget: None,
-            codex: false,
-            roles: vec![],
-            over: Default::default(),
-            head: None,
             ..Default::default()
         };
         let pv = preview(&sb.state, &s, &Default::default()).unwrap();
@@ -1062,7 +1055,6 @@ mod tests {
             mode: mode.into(),
             over,
             repo: None,
-            budget: Some(5),
             intent: Some("gate the MR".into()),
             focus: Some("races".into()),
             criteria: None,
@@ -1071,10 +1063,18 @@ mod tests {
             lenses: vec![],
         };
         let at = repo.display().to_string();
-        let q = act("dialectic", CouncilOver::Question("why".into()));
-        let s = start_of(&sb.state, &q, &at).unwrap();
-        assert_eq!((s.branch.as_str(), s.budget), ("trunk", Some(5)));
+        let legacy: CouncilAct = serde_json::from_value(json!({
+            "mode": "dialectic",
+            "over": {"question": "why"},
+            "intent": "gate the MR",
+            "focus": "races",
+            "budget": 1500000
+        }))
+        .unwrap();
+        let s = start_of(&sb.state, &legacy, &at).unwrap();
+        assert_eq!((s.branch.as_str(), s.budget), ("trunk", None));
         assert_eq!(s.over, Over::Question("why".into()));
+        let q = act("dialectic", CouncilOver::Question("why".into()));
         let b = CouncilOver::Branch {
             branch: "f".into(),
             base: None,
@@ -1409,15 +1409,8 @@ mod tests {
         let s = Start {
             repo: repo.display().to_string(),
             branch: "main".into(),
-            remote: false,
             base: "main".into(),
             mode: "review".into(),
-            untrusted: false,
-            budget: None,
-            codex: false,
-            roles: vec![],
-            over: Default::default(),
-            head: None,
             ..Default::default()
         };
         let shown = preview(&sb.state, &s, &Default::default()).unwrap();
@@ -1457,15 +1450,8 @@ mod tests {
         let s = Start {
             repo: path,
             branch: "main".into(),
-            remote: false,
             base: "main".into(),
             mode: "review".into(),
-            untrusted: false,
-            budget: None,
-            codex: false,
-            roles: vec![],
-            over: Default::default(),
-            head: None,
             ..Default::default()
         };
         let stop = Arc::new(AtomicBool::new(false));

@@ -208,7 +208,7 @@ the owner in every mode. `intent` and `focus` are required.
 ```
 Other subjects: `{"mr": 7}` (review, gate, triage), `{"issue": 3}` (triage), `{"document":
 "PLAN.md"}` (plan-review), `{"question": "..."}` (dialectic, brainstorm, self-check). Optional: `criteria`,
-`paths`, `depth` (`quick`, `standard`, `deep`), `lenses`, `budget`.
+`paths`, `depth` (`quick`, `standard`, `deep`), `lenses`.
 
 ### Weigh a decision
 ```json
@@ -280,7 +280,7 @@ the worker's id; its final report arrives in `inbox` with `report: true`.
 { playbook(name: "loop") }
 ```
 ```json
-{"action": "loop", "args": {"repo": "<stage worktree path>", "branch": "<stage branch>", "steps": [{"item": "Add the parser", "check": "Its tests pass", "paths": ["src/parse.rs"]}], "budget": 2000000}}
+{"action": "loop", "args": {"repo": "<stage worktree path>", "branch": "<stage branch>", "steps": [{"item": "Add the parser", "check": "Its tests pass", "paths": ["src/parse.rs"]}]}}
 ```
 Auto or Full skips the launch confirmation. Returns the plan id; progress and pauses
 arrive as inbox reports.

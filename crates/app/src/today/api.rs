@@ -6,7 +6,7 @@ use kit::basis::Icon;
 pub use super::first::welcome;
 pub(crate) use super::needs::{count, next};
 use super::page::Today;
-pub(crate) use super::work::{has_commits_ahead, session_work};
+pub(crate) use super::state::{MissionState, mission_state};
 use crate::pages::{self, Badge, PageSpec, Place, Work};
 
 pub(super) fn page() -> PageSpec {

@@ -45,6 +45,7 @@ pub struct ToolSpec {
 pub struct Opener {
     pub tool: fn(&str, &mut Window, &mut App),
     pub doc: fn(Doc, &mut Window, &mut App),
+    pub open_count: fn(&str, &App) -> usize,
 }
 
 #[derive(Default)]
@@ -107,6 +108,13 @@ pub fn open_doc(doc: Doc, window: &mut Window, cx: &mut App) {
     if let Some(opener) = cx.try_global::<Tools>().and_then(|t| t.opener) {
         (opener.doc)(doc, window, cx);
     }
+}
+
+/// How many tabs of document `kind` are open in the current mission's panel.
+pub(crate) fn open_count(kind: &str, cx: &App) -> usize {
+    cx.try_global::<Tools>()
+        .and_then(|t| t.opener)
+        .map_or(0, |opener| (opener.open_count)(kind, cx))
 }
 
 /// A tool's view in a place of its own, outside of the panel.

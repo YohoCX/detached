@@ -201,9 +201,7 @@ fn a_live_finding_defers_reopens_and_is_dismissed_and_the_loop_runs_its_next_rou
     app.click("council.task.next");
     wait_watched(&mut app, |cx| cx.find("council.ended").is_some());
     wait_until(&mut app, |cx| {
-        label(cx, "council.compare").is_some_and(|c| {
-            c.ends_with(": 0 new, 1 still open, 0 dismissed before, 0 fixed, 0 not raised")
-        })
+        label(cx, "council.compare").is_some_and(|c| c.ends_with(": 1 still open"))
     });
     app.click("council.finding.f1-1");
     app.click("council.dismiss");
@@ -1022,7 +1020,8 @@ fn status_pill_shows_full_verifier_total_paused_and_offline_states(cx: &mut Test
     });
 
     let rail = label(&mut app, "council.rail").unwrap();
-    assert!(rail.contains("verify 0/4"), "expected 0/4 in rail: {rail}");
+    assert_eq!(rail, "3 reviewers at work, 1 waits for a turn");
+    assert!(!rail.contains("verify") && !rail.contains("find") && !rail.contains("merge"));
     let board_step = |app: &mut TestApp| {
         app.update(|_, cx| {
             let scope = kernel::workspace::Workspace::get(cx).scope().id().clone();
@@ -1032,7 +1031,7 @@ fn status_pill_shows_full_verifier_total_paused_and_offline_states(cx: &mut Test
                 .and_then(|c| c.step)
         })
     };
-    assert_eq!(board_step(&mut app).as_deref(), Some("Verify 0/4"));
+    assert_eq!(board_step(&mut app).as_deref(), Some("0 of 4 done"));
 
     app.update(|w, cx| {
         council.update(cx, |c, cx| {
@@ -1044,6 +1043,9 @@ fn status_pill_shows_full_verifier_total_paused_and_offline_states(cx: &mut Test
     let paused = label(&mut app, "council.paused").unwrap();
     assert!(paused.contains("The budget of 50 tokens"), "{paused}");
     assert!(app.find("council.resume").is_some());
+    let rail = label(&mut app, "council.rail");
+    assert_eq!(rail.as_deref(), Some("Paused until you resume it"));
+    assert_eq!(label(&mut app, "council.state").as_deref(), Some("Paused"));
 
     app.update(|w, cx| {
         council.update(cx, |c, cx| {
@@ -1053,6 +1055,8 @@ fn status_pill_shows_full_verifier_total_paused_and_offline_states(cx: &mut Test
         w.render_frame(cx);
     });
     assert!(app.find("council.resume").is_none());
+    let rail = label(&mut app, "council.rail");
+    assert_eq!(rail.as_deref(), Some("Goes on by itself"));
 
     // A stage with 0 participants omits the 0/0 fraction.
     app.update(|w, cx| {
@@ -1065,8 +1069,11 @@ fn status_pill_shows_full_verifier_total_paused_and_offline_states(cx: &mut Test
         w.render_frame(cx);
     });
     let empty_stage = label(&mut app, "council.rail").unwrap();
-    assert!(!empty_stage.contains("0/0"), "{empty_stage}");
-    assert_eq!(board_step(&mut app).as_deref(), Some("Merge"));
+    assert!(
+        !empty_stage.contains("0/0") && !empty_stage.contains("merge"),
+        "{empty_stage}"
+    );
+    assert_eq!(board_step(&mut app).as_deref(), Some("Preparing"));
 
     fs::write(app.sb.path("claude/go"), "").unwrap();
     app.update(|_, cx| council.update(cx, |c, cx| c.cancel(cx)));
@@ -1480,5 +1487,258 @@ fn dialectic_summary_shows_changed_mind_open_disagreements_and_stats_compare(
         Some(
             "question_cache · debate 2 (1 unique, 300.0k) vs single 1 (0 unique, 100.0k) · 1 shared"
         )
+    );
+}
+
+#[gpui_kit::test]
+fn agent_council_keeps_picked_tab_while_person_council_opens_and_shows_truthful_screen(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::adapters::{BLOCK as ADAPTERS, CLAUDE, Config, CouncilStart};
+    use detached_core::backend::{Kind as ChatKind, Spec};
+    use detached_core::host::{CouncilAct, CouncilOver};
+    use kernel::council::{
+        launch,
+        live::{self, Phase},
+    };
+    use kernel::session::{Session, State as RunState};
+
+    let mut app = open_app_with(cx, |sb| {
+        claude(sb, &detached_core::testutil::claude::fake());
+        let r = repo(sb, "reviewed");
+        sb.git(&r, &["switch", "-qc", "feat"]);
+        sb.commit(&r, "a.txt", "let x = 1\n", "feat");
+        mark_trusted(sb, &r);
+        sb.state
+            .change_block(ADAPTERS, |c: &mut Config| c.council = CouncilStart::Free)
+            .unwrap();
+        let dir = &sb.state.config_dir;
+        let mode = "+++\ngraph = [\"find\"]\n[[seat]]\nrole = \"f1\"\nmodel = \"opus\"\n[[seat]]\nrole = \"f2\"\nmodel = \"sonnet\"\n+++\nReview it.\n";
+        write(&dir.join("modes"), [("review.md", mode)]);
+        let role = format!("+++\nlenses = [\"bugs\"]\n+++\nfake: wait go;act {DONE}\n");
+        write(
+            &dir.join("roles"),
+            [("f1.md", role.clone()), ("f2.md", role)],
+        );
+    });
+
+    let repo_path = app.sb.path("repos/reviewed").display().to_string();
+    open_tab(&mut app, "tool.Changes");
+    let tabs = |app: &mut TestApp| {
+        app.update(|_, cx| {
+            let area = detached_app::dock::current_area(cx).unwrap();
+            let docs = detached_app::dock::docs(area.read(cx)).into_iter();
+            let docs: Vec<_> = docs.map(|(_, tab)| tab.read(cx).id()).collect();
+            docs
+        })
+    };
+    let stood = tabs(&mut app);
+    let before = app.workspace(|w, _| w.shown().cloned());
+    assert!(matches!(before, Some(Doc::Tool { ref name, .. }) if name == "changes"));
+
+    let session =
+        app.update(|_, cx| Session::open(Spec::new(&CLAUDE, &repo_path, ChatKind::Chat), None, cx));
+    wait_until(&mut app, |cx| {
+        cx.update(|_, cx| session.read(cx).state == RunState::Idle)
+    });
+    let act = CouncilAct {
+        mode: "review".into(),
+        over: CouncilOver::Branch {
+            branch: "feat".into(),
+            base: Some("main".into()),
+        },
+        repo: Some(repo_path),
+        intent: Some("check feat".into()),
+        focus: Some("bugs".into()),
+        criteria: None,
+        paths: vec![],
+        depth: None,
+        lenses: vec![],
+    };
+    let started = app.update(|_, cx| launch::start(cx, session.clone(), act));
+    app.foreground_executor().block_test(started).unwrap();
+    wait_until(&mut app, |cx| {
+        cx.update(|_, cx| {
+            live::all(cx)
+                .iter()
+                .any(|c| c.read(cx).phase == Phase::Running)
+        })
+    });
+    assert_eq!(app.workspace(|w, _| w.shown().cloned()), before);
+    assert_eq!(tabs(&mut app), stood);
+
+    let agent_run = app.update(|_, cx| live::all(cx).into_iter().next().unwrap());
+    app.update(|_, cx| agent_run.update(cx, |c, cx| c.cancel(cx)));
+    wait_until(&mut app, |cx| {
+        cx.update(|_, cx| agent_run.read(cx).phase == Phase::Ended)
+    });
+
+    // Let the transient "Council started" toast expire before clicking Start at the bottom right.
+    app.executor()
+        .advance_clock(std::time::Duration::from_secs(20));
+    settle(&app);
+
+    // Person-started Council opens at once and reports truthful live state.
+    open_tab(&mut app, "tab.council");
+    app.click("council.new");
+    wait_until(&mut app, |cx| {
+        cx.find("council.form.trust").is_some() && ready(cx, "council.form.start")
+    });
+    app.click("council.form.start");
+    wait_until_or(
+        &mut app,
+        |cx| {
+            cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Council { .. })))
+                && label(cx, "council.reported").as_deref() == Some("0/2 reported")
+        },
+        |cx| {
+            let shown = cx.workspace(|w, _| w.shown().cloned());
+            let reported = label(cx, "council.reported");
+            let rail = label(cx, "council.rail");
+            let failed = label(cx, "council.failed");
+            let err = label(cx, "council.form.error");
+            let runs = cx.update(|_, cx| {
+                live::all(cx)
+                    .into_iter()
+                    .map(|c| {
+                        let c = c.read(cx);
+                        (c.run.clone(), c.phase.clone(), c.state.participants.len())
+                    })
+                    .collect::<Vec<_>>()
+            });
+            format!(
+                "shown={shown:?} reported={reported:?} rail={rail:?} failed={failed:?} err={err:?} runs={runs:?}"
+            )
+        },
+    );
+    assert_eq!(
+        label(&mut app, "council.rail").as_deref(),
+        Some("2 reviewers at work")
+    );
+    let has_text = |app: &mut VisualTestContext, needle: &str| {
+        app.update(|w, cx| {
+            w.render_frame(cx);
+            texts(w)
+                .iter()
+                .any(|t| t.visible() && t.text().contains(needle))
+        })
+    };
+    assert!(has_text(&mut app, "2 reviewers at work"));
+    assert!(!has_text(&mut app, "Nothing found in this round."));
+    assert!(!has_text(
+        &mut app,
+        "participants run unsandboxed in orchestrator mode"
+    ));
+
+    app.click("council.more");
+    wait_until(&mut app, |cx| cx.find("council.more.trust").is_some());
+    assert!(
+        label(&mut app, "council.more.trust")
+            .unwrap()
+            .contains("participants run unsandboxed in orchestrator mode")
+    );
+    app.press("escape");
+
+    let Some(Doc::Council { repo, task, round }) = app.workspace(|w, _| w.shown().cloned()) else {
+        panic!("expected Doc::Council")
+    };
+    let tab = app
+        .find(format!("doc.council.{repo}.{task}.{round}"))
+        .unwrap();
+    assert_eq!(tab.label(), Some("Council"));
+    let tab_tip = tab.description().unwrap_or_default().to_string();
+    assert!(
+        tab_tip.contains("feat") && tab_tip.contains(&round),
+        "{tab_tip}"
+    );
+
+    fs::write(app.sb.path("claude/go"), "").unwrap();
+    wait_watched(&mut app, |cx| cx.find("council.ended").is_some());
+    wait_until(&mut app, |cx| {
+        label(cx, "council.reported").as_deref() == Some("2/2 reported")
+    });
+    assert!(has_text(&mut app, "Nothing found in this round."));
+}
+
+#[gpui_kit::test]
+fn a_round_the_app_left_in_the_middle_does_not_run_on(cx: &mut TestAppContext) {
+    use detached_core::council::mode::Stage;
+    use detached_core::council::record::{Event, Record, Started, Subject, now};
+
+    let mut app = open_app_with(cx, |sb| {
+        let r = repo(sb, "reviewed");
+        sb.commit(&r, "a.txt", "one\n", "init");
+        let head = sb.git(&r, &["rev-parse", "HEAD"]);
+        let dir = detached_core::council::run::dir(&sb.state, &r, "main", "01-review").unwrap();
+        let rec = Record::create(&dir).unwrap();
+        let hour_ago = now() - 3_600_000;
+        let started = Started {
+            subject: Subject {
+                repo: r.display().to_string(),
+                branch: "main".into(),
+                remote: false,
+                base: "main".into(),
+                base_sha: head.clone(),
+                head_sha: head,
+                of: Default::default(),
+            },
+            mode: "review".into(),
+            trusted: true,
+            seats: vec![],
+            prompts: Default::default(),
+            cli: None,
+            schema: 1,
+            limits: vec![],
+            priors: vec![],
+            untrusted: false,
+            budget: None,
+            codex: false,
+            ask: None,
+            depth: Default::default(),
+            lenses: vec![],
+            session: None,
+        };
+        rec.append(hour_ago, &Event::RunStarted(Box::new(started)))
+            .unwrap();
+        let finder = Event::ParticipantStarted {
+            participant: "f1".into(),
+            role: "f1".into(),
+            lenses: vec![],
+            stage: Stage::Find,
+            model: "opus".into(),
+            actual: None,
+            attempt: 1,
+            session: None,
+        };
+        rec.append(hour_ago + 90_000, &finder).unwrap();
+    });
+
+    open_tab(&mut app, "tab.council");
+    open_round(&mut app, "main", "01-review");
+    wait_until(&mut app, |cx| cx.find("council.interrupted").is_some());
+    assert_eq!(
+        label(&mut app, "council.state").as_deref(),
+        Some("Interrupted")
+    );
+    let who = description(&mut app, "council.reported");
+    assert!(who.contains("f1 · did not finish"), "{who}");
+    let words = app.update(|w, cx| {
+        w.render_frame(cx);
+        let shown = texts(w).into_iter().filter(|t| t.visible());
+        shown.map(|t| t.text().to_string()).collect::<Vec<_>>()
+    });
+    let has = |words: &[String], what: &str| words.iter().any(|w| w.contains(what));
+    assert!(has(&words, "The round did not finish."), "{words:?}");
+    assert!(has(&words, "1m 30s"), "{words:?}");
+
+    app.workspace(|w, cx| {
+        let repo = w.repos()[0].path.clone();
+        let task = "main".into();
+        w.show(Doc::CouncilTask { repo, task }, cx)
+    });
+    wait_until(&mut app, |cx| cx.find("council.task.loop").is_some());
+    assert_eq!(
+        label(&mut app, "council.task.loop").as_deref(),
+        Some("Loop goes on: the latest round did not finish")
     );
 }

@@ -21,7 +21,7 @@ use kit::tokens::space;
 
 use super::needs::{self, Need};
 use super::start::Field;
-use super::{away, reviews, work};
+use super::{away, reviews, state, work};
 use crate::chat::AskPicks;
 use crate::pages;
 use crate::sessions::NextStep;
@@ -39,6 +39,10 @@ pub(super) struct Today {
     /// By the mission's id.
     pub(super) steps: HashMap<String, NextStep>,
     bases: HashMap<String, Interest<SessionBase>>,
+    tasks: Option<(
+        kernel::calls::ScopeId,
+        Interest<kernel::workset::tasks::Tasks>,
+    )>,
     /// Runs while the page is on screen.
     shown: Option<Task<()>>,
     _watch: Vec<Subscription>,
@@ -72,6 +76,7 @@ impl Today {
             previews: HashMap::new(),
             steps: HashMap::new(),
             bases: HashMap::new(),
+            tasks: None,
             shown: None,
             _watch: watch,
         }
@@ -103,6 +108,13 @@ impl Today {
             .filter(|s| s.visible())
             .cloned()
             .collect();
+        if self.tasks.as_ref().is_none_or(|(id, _)| id != scope.id()) {
+            let tasks = kernel::workset::tasks::get(cx, scope.clone());
+            self.tasks = Some((
+                scope.id().clone(),
+                Interest::observe_view(tasks, false, |this, cx| this.changed(cx), cx),
+            ));
+        }
         self.reviews.retain(|repo, _| main.contains(repo));
         for repo in main {
             self.reviews.entry(repo).or_insert_with_key(|repo| {
@@ -122,7 +134,7 @@ impl Today {
             });
         }
         let mut ahead = HashSet::new();
-        let sets = sets.iter().filter(|s| work::has_commits_ahead(s, cx));
+        let sets = sets.iter().filter(|s| state::has_commits_ahead(s, cx));
         let sets: Vec<_> = sets.collect();
         self.steps
             .retain(|id, _| sets.iter().any(|set| set.id == *id));
@@ -148,12 +160,13 @@ impl Today {
                         this.previews.clear();
                         this.steps.clear();
                         this.bases.clear();
+                        this.tasks = None;
                         this.shown = None;
                         return None;
                     }
                     this.follow(cx);
                     cx.notify();
-                    let works = !work::live_turns(cx).is_empty();
+                    let works = work::any_working(cx);
                     Some(if works { SECOND } else { CALM })
                 });
                 let Ok(Some(pause)) = pause else { return };

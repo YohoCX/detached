@@ -2,6 +2,7 @@
 
 use gpui_kit::{App, Entity};
 use kernel::calls::{CommitComparison, Machine, Scope, ScopeId};
+use kernel::council::owner::run_mission;
 use kernel::doc::{DiffDoc, Doc};
 pub(crate) use kernel::waiting::asks_in;
 use kernel::waiting::{Entry, Kind, Waiting, council_doc, owning_chat};
@@ -155,7 +156,7 @@ pub(crate) fn owner(entry: &Entry, cx: &App) -> Option<(String, String)> {
             .or_else(|| entry.worksets.first())?;
         return Some((scope.workspace.clone(), workset.clone()));
     }
-    let repo = if let Kind::Ask { session, .. } = &entry.kind {
+    if let Kind::Ask { session, .. } = &entry.kind {
         let id = session.entity_id();
         if let Some(chat) = owning_chat(entry, id, cx)
             && let Some((ws, sid)) = chat.read(cx).owner()
@@ -167,14 +168,12 @@ pub(crate) fn owner(entry: &Entry, cx: &App) -> Option<(String, String)> {
         {
             return Some(place.clone());
         }
-        council_doc(id, cx)
-            .and_then(|doc| doc.repo().map(String::from))
-            .unwrap_or_else(|| entry.repo.clone())
-    } else {
-        entry.repo.clone()
-    };
+        if let Some(mission) = run_mission(id, cx) {
+            return Some(mission);
+        }
+    }
     let w = Workspace::get(cx);
-    let places = Waiting::get(cx).places(&repo);
+    let places = Waiting::get(cx).places(&entry.repo);
     places
         .iter()
         .find(|(ws, session)| w.id() == Some(ws) && w.session_id() == session)

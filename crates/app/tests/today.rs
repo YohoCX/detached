@@ -497,3 +497,372 @@ fn a_long_ask_stays_in_the_page_at_800_with_large_text(cx: &mut TestAppContext) 
         );
     }
 }
+
+fn seed_fix_round(sb: &Sandbox, tree: &Path, session: &str) {
+    use detached_core::council::record::{
+        End as CouncilEnd, Event as CouncilEvent, Record, Started, Subject,
+    };
+    use detached_core::council::run as council_run;
+    use detached_core::host::{Class, Finding as HostFinding, Judged, Severity, Verdict};
+    use std::collections::BTreeMap;
+
+    let head = sb.git(tree, &["rev-parse", "HEAD"]);
+    let base = sb.git(tree, &["rev-parse", "main"]);
+    let rec =
+        Record::create(&council_run::dir(&sb.state, tree, "retry", "r-fix").unwrap()).unwrap();
+    let now = detached_core::council::record::now();
+    let started = Started {
+        subject: Subject {
+            repo: tree.display().to_string(),
+            branch: "retry".into(),
+            remote: false,
+            base: "main".into(),
+            base_sha: base,
+            head_sha: head,
+            of: Default::default(),
+        },
+        mode: "review".into(),
+        trusted: true,
+        seats: vec![],
+        prompts: BTreeMap::new(),
+        cli: None,
+        schema: 1,
+        limits: vec![],
+        priors: vec![],
+        untrusted: false,
+        budget: None,
+        codex: false,
+        ask: None,
+        depth: Default::default(),
+        lenses: vec![],
+        session: Some(session.into()),
+    };
+    rec.append(now, &CouncilEvent::RunStarted(Box::new(started)))
+        .unwrap();
+    rec.append(
+        now + 1,
+        &CouncilEvent::Finding {
+            participant: "f1".into(),
+            id: "f1-1".into(),
+            finding: HostFinding {
+                severity: Severity::Major,
+                class: Class::Correctness,
+                title: "Fix retry".into(),
+                body: "Detail".into(),
+                fix: None,
+                file: "src/retry.rs".into(),
+                line: 2,
+                end_line: None,
+                quote: "100 << attempt.min(6)".into(),
+                lenses: vec!["bugs".into()],
+            },
+            unverified: None,
+        },
+    )
+    .unwrap();
+    rec.append(
+        now + 2,
+        &CouncilEvent::Verdict {
+            participant: "v1".into(),
+            model: "sonnet".into(),
+            verdict: Verdict {
+                finding: "f1-1".into(),
+                verdict: Judged::Confirmed,
+                quote: "100 << attempt.min(6)".into(),
+                body: None,
+                same_as: None,
+            },
+            earlier: vec![],
+        },
+    )
+    .unwrap();
+    rec.append(
+        now + 3,
+        &CouncilEvent::RunEnded(CouncilEnd::Done { gate: None }),
+    )
+    .unwrap();
+}
+
+fn working_fixture(cx: &mut TestAppContext) -> (TestApp, Topic) {
+    use detached_core::adapters::CouncilStart;
+    use detached_core::council::marks::{BLOCK as COUNCIL_BLOCK, Council as CouncilMarks, Mark};
+    use detached_core::processes::{self, Agents, Definition};
+
+    let mut made = None;
+    let app = open_app_with(cx, |sb| {
+        let t = topic(sb, &["api"]);
+        let tree = t.trees[0].display().to_string();
+        Goes::Main
+            .set(&sb.state, t.repos[0].display().to_string())
+            .unwrap();
+        claude(sb, &fake());
+        sb.state
+            .change_block(BLOCK, |c: &mut Config| c.council = CouncilStart::Free)
+            .unwrap();
+        sb.state
+            .set_block(
+                COUNCIL_BLOCK,
+                CouncilMarks {
+                    repos: vec![Mark {
+                        name: tree,
+                        ..Mark::default()
+                    }],
+                    ..CouncilMarks::default()
+                },
+            )
+            .unwrap();
+        let dir = &sb.state.config_dir;
+        let done = r#"{"action": "done", "args": {"nothing_found": false}}"#;
+        let mode = "+++\ngraph = [\"find\"]\n[[seat]]\nrole = \"f1\"\nmodel = \"opus\"\n[[seat]]\nrole = \"f2\"\nmodel = \"sonnet\"\n+++\nReview it.\n";
+        write(&dir.join("modes"), [("review.md", mode)]);
+        let role = format!("+++\nlenses = [\"bugs\"]\n+++\nfake: wait cgo;act {done}\n");
+        write(
+            &dir.join("roles"),
+            [("f1.md", role.clone()), ("f2.md", role)],
+        );
+        seed_fix_round(sb, &t.trees[0], &t.set.id);
+        processes::create(
+            &sb.state,
+            &t.trees[0],
+            &Definition {
+                name: "dev".into(),
+                command: "sleep 30".into(),
+                agents: Agents::Start,
+                ..Definition::default()
+            },
+        )
+        .unwrap();
+        made = Some(t);
+    });
+    app.simulate_resize(size(px(1600.), px(1000.)));
+    (app, made.unwrap())
+}
+
+fn mission_lead(
+    app: &mut VisualTestContext,
+    ws: &str,
+    id: &str,
+    tree: &str,
+) -> gpui_kit::Entity<kernel::session::Session> {
+    use detached_core::backend::{Kind as ChatKind, Spec};
+    use kernel::session::{Session, State as RunState};
+
+    let lead = app.update(|_, cx| {
+        let repos = Workspace::get(cx)
+            .sessions()
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| {
+                s.members
+                    .iter()
+                    .map(|m| detached_core::types::RepoInfo {
+                        name: "api".into(),
+                        path: m.path.clone(),
+                        folder: String::new(),
+                        worktree_of: Some(m.repo.clone()),
+                        read_only: false,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut spec = Spec::new(&CLAUDE, tree, ChatKind::Chat);
+        spec.mode = "auto".into();
+        Session::open_in_workset(spec, None, repos, (ws.into(), id.into()), cx)
+    });
+    wait_until(app, |app| {
+        app.update(|_, cx| lead.read(cx).state == RunState::Idle)
+    });
+    lead
+}
+
+#[gpui_kit::test]
+fn a_worker_and_a_council_with_the_lead_at_rest_show_working_and_paused_council_needs_you(
+    cx: &mut TestAppContext,
+) {
+    use kernel::council::live;
+    use kernel::session::State as RunState;
+
+    let (mut app, topic) = working_fixture(cx);
+    let app = &mut app;
+    let id = topic.set.id.clone();
+    let tree = topic.trees[0].display().to_string();
+    let ready_id = SharedString::from(format!("today.ready.{id}"));
+    let working_id = SharedString::from(format!("today.working.{id}"));
+    let about_id = SharedString::from(format!("sessions.about.{id}"));
+
+    wait_until(app, |app| app.find(ready_id.clone()).is_some());
+    let lead = mission_lead(app, &topic.ws, &id, &tree);
+
+    // Worker alone (lead at rest).
+    let work_call = serde_json::json!({
+        "action": "work",
+        "args": {"repo": tree, "brief": "\nfake: wait wgo"}
+    });
+    app.update(|_, cx| lead.update(cx, |s, cx| s.prompt(format!("act {work_call}"), cx)));
+    wait_until(app, |app| {
+        app.update(|_, cx| lead.read(cx).state == RunState::Idle)
+            && app.find(working_id.clone()).is_some()
+    });
+    assert!(app.find(ready_id.clone()).is_none());
+    assert!(
+        label(app, about_id.clone())
+            .unwrap_or_default()
+            .contains("1 agent")
+    );
+    std::fs::write(app.sb.path("claude/wgo"), "").unwrap();
+    wait_until(app, |app| {
+        app.find(ready_id.clone()).is_some() && app.find(working_id.clone()).is_none()
+    });
+
+    // Council alone (lead at rest).
+    let council_call = serde_json::json!({
+        "action": "council",
+        "args": {
+            "mode": "review",
+            "repo": tree,
+            "over": {"branch": {"branch": "retry", "base": "main"}},
+            "intent": "gate before merge",
+            "focus": "bugs"
+        }
+    });
+    app.update(|_, cx| lead.update(cx, |s, cx| s.prompt(format!("act {council_call}"), cx)));
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            lead.read(cx).state == RunState::Idle
+                && live::all(cx)
+                    .iter()
+                    .any(|c| c.read(cx).phase == live::Phase::Running)
+        }) && app.find(working_id.clone()).is_some()
+    });
+    assert!(app.find(ready_id.clone()).is_none());
+    assert!(
+        label(app, about_id.clone())
+            .unwrap_or_default()
+            .contains("Council")
+    );
+
+    // Paused Council puts mission in Needs you with Go on that resumes it.
+    let council = app.update(|_, cx| live::all(cx).into_iter().next().unwrap());
+    app.update(|w, cx| {
+        council.update(cx, |c, cx| {
+            c.state.paused = Some("Paused for owner".into());
+            cx.notify();
+        });
+        w.render_frame(cx);
+    });
+    wait_until(app, |app| app.find("today.council.go.0").is_some());
+    assert_eq!(label(app, "today.council.go.0").as_deref(), Some("Go on"));
+    assert!(app.find(ready_id.clone()).is_none() && app.find(working_id.clone()).is_none());
+    assert!(
+        label(app, about_id)
+            .unwrap_or_default()
+            .contains("Council paused")
+    );
+    app.click("today.council.go.0");
+    wait_until(app, |app| {
+        app.update(|_, cx| council.read(cx).state.paused.is_none())
+            && app.find(working_id.clone()).is_some()
+    });
+    std::fs::write(app.sb.path("claude/cgo"), "").unwrap();
+    wait_until(app, |app| {
+        app.update(|_, cx| council.read(cx).phase == live::Phase::Ended)
+            && app.find(ready_id.clone()).is_some()
+    });
+}
+
+#[gpui_kit::test]
+fn a_fix_and_a_now_task_show_working_while_a_kept_server_stays_ready(cx: &mut TestAppContext) {
+    use detached_core::sessions::tasks::{Edit as TaskEdit, Item as TaskItem, State as TaskState};
+    use kernel::calls::{FindingRef, FixAction};
+    use kernel::council::fixes;
+
+    let (mut app, topic) = working_fixture(cx);
+    let app = &mut app;
+    let id = topic.set.id.clone();
+    let tree = topic.trees[0].display().to_string();
+    let ready_id = SharedString::from(format!("today.ready.{id}"));
+    let working_id = SharedString::from(format!("today.working.{id}"));
+    let about_id = SharedString::from(format!("sessions.about.{id}"));
+    wait_until(app, |app| app.find(ready_id.clone()).is_some());
+
+    // Fix alone (lead at rest).
+    let finding = FindingRef::from([tree.as_str(), "retry", "r-fix", "f1-1"]);
+    let pv_task = app.update(|_, cx| Workspace::get(cx).scope().preview_fix(cx, finding.clone()));
+    let (pv, _) = app.foreground_executor().block_test(pv_task).unwrap();
+    let start_fix = app.update(|_, cx| {
+        Workspace::get(cx).scope().fix_action(
+            cx,
+            finding.clone(),
+            FixAction::Start {
+                preview: Box::new(pv),
+                brief: "fake: wait fgo; say Fixed".into(),
+            },
+        )
+    });
+    app.foreground_executor().block_test(start_fix).unwrap();
+    wait_until(app, |app| {
+        app.find(working_id.clone()).is_some()
+            && label(app, about_id.clone())
+                .unwrap_or_default()
+                .contains("Fix")
+    });
+    assert!(app.find(ready_id.clone()).is_none());
+    std::fs::write(app.sb.path("claude/fgo"), "").unwrap();
+    wait_until(app, |app| {
+        app.update(|_, cx| fixes::all(cx).all(|f| !f.read(cx).phase.active()))
+            && app.find(ready_id.clone()).is_some()
+    });
+
+    // Task in Now is work.
+    let add_now = TaskEdit {
+        items: vec![TaskItem {
+            title: Some("Finish check".into()),
+            state: Some(TaskState::Now),
+            by: Some("owner".into()),
+            ..TaskItem::default()
+        }],
+        ..TaskEdit::default()
+    };
+    let added = app.update(|_, cx| {
+        let scope = Workspace::get(cx).scope().clone();
+        kernel::workset::tasks::edit(cx, scope, id.clone(), add_now)
+    });
+    app.foreground_executor().block_test(added).unwrap();
+    wait_until(app, |app| app.find(working_id.clone()).is_some());
+    assert!(app.find(ready_id.clone()).is_none());
+
+    let put = |app: &mut VisualTestContext, state| {
+        let done = app.update(|_, cx| {
+            let scope = Workspace::get(cx).scope().clone();
+            kernel::workset::tasks::edit(cx, scope, id.clone(), TaskEdit::set_state(1, state))
+        });
+        app.foreground_executor().block_test(done).unwrap();
+    };
+    put(app, TaskState::Waiting);
+    wait_until(app, |app| app.find("today.open.0").is_some());
+    assert!(app.find(working_id.clone()).is_none() && app.find(ready_id.clone()).is_none());
+    let about = label(app, about_id.clone()).unwrap_or_default();
+    assert!(about.contains("1 task waits for you"), "{about}");
+    put(app, TaskState::Stuck);
+    wait_until(app, |app| app.find("today.open.0").is_none());
+    assert!(app.find(ready_id.clone()).is_none(), "work is left");
+    put(app, TaskState::Done);
+    wait_until(app, |app| {
+        app.find(ready_id.clone()).is_some() && app.find(working_id.clone()).is_none()
+    });
+
+    // A kept server is no work.
+    let started = app.update(|_, cx| kernel::proc::start(cx, &tree, "dev", false));
+    app.foreground_executor().block_test(started).unwrap();
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            kernel::proc::get(cx, &tree, "dev")
+                .is_some_and(|p| p.read(cx).state == kernel::proc::State::Running)
+        })
+    });
+    settle(app);
+    assert!(app.find(ready_id).is_some(), "kept server is not work");
+    assert!(app.find(working_id).is_none(), "kept server is not work");
+    let stopped = app.update(|_, cx| kernel::proc::stop(cx, &tree, "dev", false));
+    app.foreground_executor().block_test(stopped).unwrap();
+}

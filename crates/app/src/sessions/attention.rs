@@ -1,14 +1,21 @@
 use detached_core::sessions::MAIN;
+use detached_core::sessions::tasks::{State, Task};
 use gpui_kit::{App, Entity};
 use kernel::calls::ScopeId;
+use kernel::council::live;
+use kernel::council::owner::council_mission;
 use kernel::session::plan_loop::{self, StepState, StepView};
 use kernel::workspace::Workspace;
 
 use crate::chat;
+use crate::council::council_paused;
 
 pub(crate) enum Attention {
     Failed(Entity<chat::Chat>),
     Plan(Box<StepView>),
+    Council(Entity<live::Council>),
+    /// A task that waits for a decision.
+    Task(Box<Task>),
 }
 
 pub(crate) struct MissionAttention {
@@ -52,6 +59,31 @@ pub(crate) fn pending(cx: &App) -> Vec<MissionAttention> {
                 item: Attention::Plan(Box::new(p.clone())),
             });
         }
+        for run in live::all_in(&scope, cx) {
+            let c = run.read(cx);
+            if council_paused(c) {
+                let (session, _) = council_mission(&scope, c, cx);
+                rows.push(MissionAttention {
+                    scope: scope.clone(),
+                    session,
+                    item: Attention::Council(run.clone()),
+                });
+            }
+        }
+        let sets = w.sessions_in(&scope).iter().filter(|s| s.visible());
+        for id in sets.map(|s| s.id.as_str()).chain([MAIN]) {
+            let list = kernel::workset::tasks::loaded(cx, &scope, id);
+            let tasks = list.into_iter().flat_map(|list| &list.tasks);
+            rows.extend(
+                tasks
+                    .filter(|t| t.state == State::Waiting)
+                    .map(|task| MissionAttention {
+                        scope: scope.clone(),
+                        session: id.into(),
+                        item: Attention::Task(Box::new(task.clone())),
+                    }),
+            );
+        }
     }
     rows.sort_by_cached_key(|r| {
         (
@@ -60,6 +92,8 @@ pub(crate) fn pending(cx: &App) -> Vec<MissionAttention> {
             match &r.item {
                 Attention::Failed(c) => c.read(cx).id().to_owned(),
                 Attention::Plan(p) => p.step.plan.clone(),
+                Attention::Council(c) => c.read(cx).run.clone(),
+                Attention::Task(t) => t.id.to_string(),
             },
         )
     });
@@ -96,6 +130,15 @@ impl MissionAttention {
         match &self.item {
             Attention::Failed(c) => self.scope.ui_key("needs.failed", &[c.read(cx).id()]),
             Attention::Plan(p) => self.scope.ui_key("room.plan", &[&p.step.plan]),
+            Attention::Council(c) => {
+                let c = c.read(cx);
+                self.scope
+                    .ui_key("needs.council", &[&c.repo, &c.task, &c.run])
+            }
+            Attention::Task(t) => {
+                let id = t.id.to_string();
+                self.scope.ui_key("needs.task", &[&self.session, &id])
+            }
         }
     }
 }

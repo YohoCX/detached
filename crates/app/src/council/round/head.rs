@@ -1,11 +1,40 @@
 //! The head of a round: its mode, subject, state and counts, then what it shows.
 
 use detached_core::council::Participant;
-use detached_core::council::record::{End, Gate, Of};
+use detached_core::council::record::{End, Gate, Of, Participant as RecordParticipant, Status};
 use kit::basis::{heading, tiny};
 use kit::controls::{dot, icon_button, item, menu, menu_button, segmented, select, tip};
 
 use super::*;
+
+pub(super) fn is_trust_note(w: &str) -> bool {
+    w.contains("participants run unsandboxed in orchestrator mode")
+}
+
+fn record_participant_label(p: &RecordParticipant, runs: bool) -> String {
+    let state = match p.status {
+        Status::Queued | Status::Running if !runs => "did not finish",
+        Status::Queued => "queued",
+        Status::Running => "running",
+        Status::Done => "done",
+        Status::Degraded => "degraded",
+    };
+    let model = match p.actual.as_deref().unwrap_or(&p.model) {
+        "" => "model unavailable",
+        model => model,
+    };
+    let mut label = format!("{} · {state} · {model}", p.name);
+    if let Some(actual) = &p.actual
+        && actual != &p.model
+        && !p.model.is_empty()
+    {
+        label.push_str(&format!(" (actual; requested {})", p.model));
+    }
+    if !p.cause.is_empty() {
+        label.push_str(&format!(" · {}", p.cause));
+    }
+    label
+}
 
 const MODES: [(usize, &str); 3] = [
     (FINDINGS, "Findings"),
@@ -48,12 +77,12 @@ fn ended(end: Option<&End>) -> (&'static str, Tone) {
     }
 }
 
-fn lasted(run: &Run, record: Option<&State>) -> Option<String> {
+fn lasted(run: &Run, record: Option<&State>, runs: bool) -> Option<String> {
     let ms = match record.filter(|s| s.at > 0) {
         Some(s) => {
-            let to = match s.ended {
-                Some(_) => s.last,
-                None => detached_core::council::record::now(),
+            let to = match runs {
+                true => detached_core::council::record::now(),
+                false => s.last,
             };
             (to - s.at).max(0) as u64
         }
@@ -67,6 +96,7 @@ impl RunView {
         use live::Phase;
         match (self.live.as_ref().map(|(p, ..)| &p.read(cx).phase), record) {
             (Some(Phase::Failed(_)), _) => ("Failed", Tone::Bad),
+            (Some(Phase::Running), Some(s)) if s.paused.is_some() => ("Paused", Tone::Waits),
             (Some(Phase::Preparing | Phase::Running | Phase::Ending), _) => ("Running", Tone::Runs),
             (_, Some(s)) => ended(s.ended.as_ref()),
             (_, None) => ("Done", Tone::Good),
@@ -105,7 +135,12 @@ impl RunView {
             .gap(space::XS)
             .px(space::SM)
             .py(space::SM)
-            .child(row().justify_between().child(name).child(self.more(cx)))
+            .child(
+                row()
+                    .justify_between()
+                    .child(name)
+                    .child(self.more(run, cx)),
+            )
             .children(subject.map(|s| {
                 let end = |id: &'static str, branch: &str| {
                     div()
@@ -131,21 +166,37 @@ impl RunView {
         let started = record.and_then(|s| s.started.as_ref());
         let at = started.map(|s| format!("at {}", kit::fmt::short_sha(&s.subject.head_sha, 8)));
         let live = self.live.as_ref().map(|(p, ..)| p.read(cx));
+        let runs = self.is_running(cx);
         let tokens = live.map_or(run.tokens, |p| p.tokens(cx));
         let facts = [
             Some(super::super::finding::counted(run.counts())),
             Some(run.round.clone()),
             at,
             (!run.profile.is_empty()).then(|| run.profile.clone()),
-            lasted(run, record),
+            lasted(run, record, runs),
             Some(format!("{} tokens", kit::fmt::tokens(tokens))),
         ];
         let facts = facts.into_iter().flatten().collect::<Vec<_>>().join(" · ");
-        let all = run.participants.len();
+        let (done, all, who) = match record {
+            Some(s) => (
+                s.participants
+                    .iter()
+                    .filter(|p| p.status == Status::Done)
+                    .count(),
+                s.participants.len(),
+                s.participants
+                    .iter()
+                    .map(|p| record_participant_label(p, runs))
+                    .collect::<Vec<_>>(),
+            ),
+            None => (
+                run.participants.iter().filter(|p| !p.degraded).count(),
+                run.participants.len(),
+                run.participants.iter().map(participant_label).collect(),
+            ),
+        };
         let reported = (all > 0).then(|| {
-            let done = run.participants.iter().filter(|p| !p.degraded).count();
             let words = SharedString::from(format!("{done}/{all} reported"));
-            let who: Vec<_> = run.participants.iter().map(participant_label).collect();
             let who = SharedString::from(who.join("\n"));
             div()
                 .id("council.reported")
@@ -191,14 +242,15 @@ impl RunView {
             .children(filter)
     }
 
-    /// The other rounds of the task, and the statistics.
-    fn more(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    /// The other rounds of the task, the statistics, and any trust note.
+    fn more(&self, run: &Run, cx: &Context<Self>) -> impl IntoElement + use<> {
         let view = cx.entity();
         let repo = self.repo.clone();
+        let trust = run.warnings.iter().find(|w| is_trust_note(w)).cloned();
         let more = icon_button("council.more", Icon::More, "More of this Council");
         menu_button(more, move |_| {
             let (view, repo) = (view.clone(), repo.clone());
-            menu()
+            let mut m = menu()
                 .item(item("council.more.rounds", "Rounds of this task").on_click(
                     move |window, cx| {
                         let v = view.read(cx);
@@ -213,7 +265,13 @@ impl RunView {
                     move |window, cx| {
                         crate::usage::open_council(repo.clone(), window, cx);
                     },
-                ))
+                ));
+            if let Some(note) = &trust {
+                m = m
+                    .line()
+                    .item(item("council.more.trust", note.clone()).disabled(true));
+            }
+            m
         })
     }
 }

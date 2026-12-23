@@ -102,10 +102,9 @@ Arguments:
 - `depth`: `quick` (one finder on Sonnet), `standard` (two finders), `deep` (the full panel).
 - `lenses`: which finders sit. `bugs` and `adversarial` fit most changes; add `architecture` only
   for new modules or interfaces and `docs` only when docs or user-facing behavior changed.
-- `budget`: tokens after which it pauses, e.g. 500000 for quick, 1500000 for standard.
 
 ```json
-{"action": "council", "args": {"mode": "review", "repo": "<checkout path>", "over": {"branch": {"branch": "<branch>", "base": "main"}}, "intent": "gate before the MR", "focus": "error handling of the new retry loop", "criteria": "<the mission's goal>", "paths": ["src/retry.rs"], "depth": "standard", "lenses": ["bugs", "adversarial"], "budget": 1500000}}
+{"action": "council", "args": {"mode": "review", "repo": "<checkout path>", "over": {"branch": {"branch": "<branch>", "base": "main"}}, "intent": "gate before the MR", "focus": "error handling of the new retry loop", "criteria": "<the mission's goal>", "paths": ["src/retry.rs"], "depth": "standard", "lenses": ["bugs", "adversarial"]}}
 ```
 
 The result arrives in your inbox and Detached wakes you; do not poll `councils`. Its confirmed and

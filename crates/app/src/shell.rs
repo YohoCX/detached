@@ -99,6 +99,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         },
     );
     stubs::register(cx);
+    crate::search::register_mission_mark(cx, missions::mark_of);
     let view = |cx: &mut App, id: &'static str, title: &'static str, run: Act| {
         actions::register(cx, id, title, Group::View, run)
     };

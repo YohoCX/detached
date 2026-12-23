@@ -313,7 +313,7 @@ pub struct Council {
     pub start: Start,
     /// Subject and effective finder roles from launch preview, before `RunStarted` is emitted.
     pub(crate) preview: Option<record::Subject>,
-    pub(crate) seats: Vec<String>,
+    pub seats: Vec<String>,
     /// The agent sessions told when it ends.
     pub askers: Vec<String>,
     told_paused: bool,
@@ -418,8 +418,13 @@ impl Council {
         self.cancelled.load(Ordering::SeqCst)
     }
 
-    pub(crate) fn paused_for_owner(&self) -> bool {
+    pub fn paused_for_owner(&self) -> bool {
         self.state.paused.is_some() && self.until.is_none() && self.offline.is_none()
+    }
+
+    /// When a run that waits for a limit goes on by itself, in ms; a host does not say.
+    pub fn resumes_at(&self) -> Option<i64> {
+        self.until.map(|(_, at)| at).filter(|at| *at > 0)
     }
 
     pub(crate) fn add_asker(&mut self, session: String, cx: &mut Context<Self>) {

@@ -458,8 +458,6 @@ pub struct CouncilAct {
     pub over: CouncilOver,
     /// The repo's path; the asking session's when left out.
     pub repo: Option<String>,
-    /// Tokens after which the run pauses and asks.
-    pub budget: Option<u64>,
     /// The decision the run informs; refused when missing.
     pub intent: Option<String>,
     /// What to look for; refused when missing.

@@ -10,7 +10,7 @@ use gpui_kit::base::{ElementExt, ObservedElement, TestSupportExt};
 use gpui_kit::{
     AnyElement, App, AppContext, Div, Entity, FocusHandle, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder,
+    Window, div, prelude::FluentBuilder, px,
 };
 use kit::basis::{Icon, ring_inside, row, small, target};
 use kit::colors;
@@ -36,6 +36,16 @@ pub(super) struct TabStrip<'a> {
     pub active: usize,
     pub focused: bool,
     pub sole: bool,
+    pub icons: bool,
+    pub open_max: Option<f32>,
+}
+
+struct TabLook {
+    on: bool,
+    inline_close: bool,
+    preview: bool,
+    icon_only: bool,
+    max_w: Option<f32>,
 }
 
 struct CloseTargets {
@@ -126,6 +136,10 @@ impl Group {
     ) -> impl IntoElement + use<> {
         let l = &strip.labels[ix];
         let (on, id, closable) = (strip.active == ix, strip.ids[ix], strip.can_close[ix]);
+        let icon_only = strip.icons && !closable && !on;
+        let max_w = (closable && !strip.sole)
+            .then_some(strip.open_max)
+            .flatten();
         let node = strip.group.node();
         let preview = l.doc.as_ref().is_some_and(|d| !d.read(cx).keep);
         let (select, closed) = tab_actions(ix, strip);
@@ -151,15 +165,17 @@ impl Group {
             .as_ref()
             .and_then(|tab| addable(&tab.read(cx).doc, cx));
         let ring = colors(cx).run;
-        // A busy chat's state stands in its icon's place.
-        let icon = l
-            .doc
-            .as_ref()
-            .map(|tab| &tab.read(cx).doc)
-            .filter(|doc| badge.is_none() || !matches!(doc, kernel::doc::Doc::Chat { .. }))
-            .and_then(doc_icon);
+        let icon = tab_icon(l, badge.is_some(), icon_only, cx);
+        let max_w = max_w.filter(|_| !is_renaming);
+        let look = TabLook {
+            on,
+            inline_close,
+            preview,
+            icon_only,
+            max_w,
+        };
 
-        let face = tab_shell(l, strip, on, inline_close, preview, cx)
+        let face = tab_shell(l, strip, look, cx)
             .track_focus(&tab_focus)
             .when(!is_renaming, |d| {
                 d
@@ -191,33 +207,28 @@ impl Group {
             })
             .children(badge)
             .children(icon.map(|icon| div().flex_none().child(icon.size(ICON_SMALL))))
-            .child(match renaming {
-                Some(input) => super::rename::render_input(&input),
-                None => div()
-                    .min_w_0()
-                    .max_w(width::tag())
-                    .child(small(l.title.clone()).strong())
-                    .into_any_element(),
-            })
-            .children(says.map(|says| {
-                match says {
-                    Badge::Count(n) => small(n.to_string()).faint().into_any_element(),
-                    Badge::State(tone, words) => div()
-                        .id("tab.state")
-                        .test_support()
-                        .aria_label(words.clone())
-                        .flex_none()
-                        .child(dot(tone, words))
+            .when(!icon_only, |d| {
+                d.child(match renaming {
+                    Some(input) => super::rename::render_input(&input),
+                    None => div()
+                        .min_w_0()
+                        .when(max_w.is_some(), |d| d.flex_1().overflow_hidden())
+                        .max_w(width::tag())
+                        .child(small(l.title.clone()).strong())
                         .into_any_element(),
-                }
-            }))
+                })
+            })
+            .children(tab_says(says, icon_only))
             .when(!closable && l.unsaved, |d| d.child(dirty(cx)))
             .children(trailing)
-            .when(!strip.sole && !is_renaming, |d| {
-                d.on_prepaint(move |b, window, _| {
-                    measured(&fit.tabs, cache_key.clone(), b.size.width, window);
-                })
-            });
+            .when(
+                !strip.sole && !is_renaming && !icon_only && max_w.is_none(),
+                |d| {
+                    d.on_prepaint(move |b, window, _| {
+                        measured(&fit.tabs, cache_key.clone(), b.size.width, window);
+                    })
+                },
+            );
         let make = move |cx: &mut App| {
             tab_context_menu(
                 &targets,
@@ -281,12 +292,21 @@ fn tab_actions(ix: usize, strip: &TabStrip<'_>) -> (TabAction, TabAction) {
 fn tab_shell(
     l: &Label,
     strip: &TabStrip<'_>,
-    on: bool,
-    inline_close: bool,
-    preview: bool,
+    look: TabLook,
     cx: &App,
 ) -> ObservedElement<Stateful<Div>> {
+    let TabLook {
+        on,
+        inline_close,
+        preview,
+        icon_only,
+        max_w,
+    } = look;
     let c = colors(cx);
+    let hover_tip = l
+        .tip
+        .clone()
+        .or_else(|| (icon_only || max_w.is_some()).then(|| l.title.clone()));
     row()
         .id(l.id.clone())
         .test_support()
@@ -296,15 +316,22 @@ fn tab_shell(
         .aria_label(l.marked())
         .focus_visible(|s| ring_inside(s, c))
         .group("tab")
-        .when(strip.sole, |d| d.overflow_hidden())
+        .when(strip.sole || max_w.is_some(), |d| d.overflow_hidden())
+        .when_some(max_w, |d, w| d.max_w(px(w)))
         .relative()
         .gap(space::ICON)
-        .pl(space::TAB)
-        .pr(if inline_close { space::XS } else { space::TAB })
+        .map(|d| {
+            if icon_only {
+                d.justify_center().px(space::XS).min_w(height::control())
+            } else {
+                d.pl(space::TAB)
+                    .pr(if inline_close { space::XS } else { space::TAB })
+            }
+        })
         .h(height::control())
         .rounded_full()
         .when(preview, |d| d.italic())
-        .when_some(l.tip.clone(), |d, words| {
+        .when_some(hover_tip, |d, words| {
             d.aria_description(words.clone()).tooltip(tip(words))
         })
         .map(|d| match (on, strip.focused) {
@@ -489,6 +516,49 @@ fn tab_context_menu(
     match copy_path {
         Some(path) => hooks::path_items(all.line(), path, cx),
         None => all,
+    }
+}
+
+fn tab_icon(l: &Label, has_badge: bool, icon_only: bool, cx: &App) -> Option<Icon> {
+    // A busy chat's state stands in its icon's place.
+    let icon = l
+        .doc
+        .as_ref()
+        .map(|tab| &tab.read(cx).doc)
+        .filter(|doc| !has_badge || !matches!(doc, kernel::doc::Doc::Chat { .. }))
+        .and_then(|doc| match icon_only {
+            true => standing_icon(doc, cx).or_else(|| doc_icon(doc)),
+            false => doc_icon(doc),
+        });
+    if icon_only {
+        icon.or(Some(Icon::PanelRight))
+    } else {
+        icon
+    }
+}
+
+fn tab_says(says: Option<Badge>, icon_only: bool) -> Option<AnyElement> {
+    says.filter(|s| !icon_only || matches!(s, Badge::State(..)))
+        .map(|says| match says {
+            Badge::Count(n) => small(n.to_string()).faint().into_any_element(),
+            Badge::State(tone, words) => div()
+                .id("tab.state")
+                .test_support()
+                .aria_label(words.clone())
+                .flex_none()
+                .child(dot(tone, words))
+                .into_any_element(),
+        })
+}
+
+fn standing_icon(doc: &kernel::doc::Doc, cx: &App) -> Option<Icon> {
+    match doc {
+        kernel::doc::Doc::SessionOverview => Some(Icon::Overview),
+        kernel::doc::Doc::Tool { name, .. } => panel::tools(cx)
+            .into_iter()
+            .find(|t| t.name == *name)
+            .map(|t| t.icon),
+        _ => None,
     }
 }
 

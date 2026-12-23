@@ -236,6 +236,14 @@ impl ToolState {
     }
 }
 
+fn is_work(it: &Item) -> bool {
+    match it {
+        Item::Tool(t) => t.status.as_deref() != Some("denied") && work::council_doc(t).is_none(),
+        Item::Thought(_) => true,
+        _ => false,
+    }
+}
+
 impl ChatView {
     fn markdown(&mut self, at: At, cx: &mut Context<Self>) {
         let mut update = None;
@@ -347,11 +355,6 @@ impl ChatView {
                 .is_some_and(|s| matches!(s.read(cx).items.get(*i), Some(Item::Thought(_))))
         });
         let feed: Vec<_> = chat.feed(cx).collect();
-        let is_work = |it: &Item| match it {
-            Item::Tool(t) => t.status.as_deref() != Some("denied"),
-            Item::Thought(_) => true,
-            _ => false,
-        };
         // The end of the turn whose last words are at `i`: only what it changed stands between.
         let end_of = |i: usize| {
             let ((session, _), Item::Text(_)) = feed[i] else {

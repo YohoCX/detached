@@ -236,10 +236,7 @@ fn a_dismissed_minor_returns_reworded_shifted_on_another_lens_and_is_set_aside()
         run.set_aside[0].verdict.as_deref(),
         Some("dismissed before")
     );
-    assert_eq!(
-        k.compare(&r2).unwrap(),
-        "Against r1: 0 new, 0 still open, 1 dismissed before, 0 fixed, 0 not raised"
-    );
+    assert_eq!(k.compare(&r2).unwrap(), "Against r1: 1 dismissed before");
 }
 
 #[test]
@@ -337,10 +334,7 @@ fn the_loop_stops_without_a_major_and_not_when_a_round_omits_an_open_one() {
         k.threads[0].marks,
         [Some(Mark::New("f1-1".into())), Some(Mark::NotRaised)]
     );
-    assert_eq!(
-        k.compare(&r2).unwrap(),
-        "Against r1: 0 new, 0 still open, 0 dismissed before, 0 fixed, 2 not raised"
-    );
+    assert_eq!(k.compare(&r2).unwrap(), "Against r1: 2 not raised");
     t.dispose(&r1, "f1-1", Disposition::Deferred, None);
     assert!(t.track().stops(), "a deferred major does not gate");
     t.dispose(&r1, "f1-1", Disposition::Open, None);

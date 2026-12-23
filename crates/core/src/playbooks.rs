@@ -361,6 +361,20 @@ mod tests {
     }
 
     #[test]
+    fn built_in_playbooks_name_no_budget_number() {
+        for (name, text) in BUILTINS {
+            for line in text.lines() {
+                if line.to_ascii_lowercase().contains("budget") {
+                    assert!(
+                        !line.chars().any(|c| c.is_ascii_digit()),
+                        "{name} names a budget number: {line}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn repo_playbooks_use_accepted_contents_and_local_precedence() {
         let sb = Sandbox::new();
         let repo = sb.path("repo");

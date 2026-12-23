@@ -7,7 +7,7 @@ crates/core/src/backend.rs src 840
 crates/core/src/claude.rs src 1715
 crates/core/src/codex/session.rs src 875
 crates/core/src/council/record.rs src 1015
-crates/core/src/council/run.rs src 1487
+crates/core/src/council/run.rs src 1473
 crates/core/src/git/diff.rs src 1185
 crates/core/src/git/worktree.rs src 1216
 crates/core/src/jira/markup.rs src 813

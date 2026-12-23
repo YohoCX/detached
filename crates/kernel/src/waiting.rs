@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::calls::ScopeId;
 use crate::chat;
+use crate::council::owner::{round_mission, run_mission};
 use crate::council::{self, Rounds, fixes, live};
 use crate::doc::Doc;
 use crate::invalidate::RepoList;
@@ -260,9 +261,14 @@ fn in_session(entry: &Entry, workspace: &str, session_id: &str, cx: &App) -> boo
         {
             return ws == workspace && sid == session_id;
         }
-        if let Some(doc) = council_doc(id, cx) {
-            return doc.repo().is_some_and(contains);
+        if let Some((ws, sid)) = run_mission(id, cx) {
+            return ws == workspace && sid == session_id;
         }
+    }
+    if let Kind::Council { task, round, .. } = &entry.kind
+        && let Some((id, _)) = round_mission(w.scope().id(), &entry.repo, task, round, cx)
+    {
+        return w.id() == Some(workspace) && id == session_id;
     }
     contains(&entry.repo)
 }

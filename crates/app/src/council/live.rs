@@ -74,23 +74,48 @@ fn remote_stale(p: &Council, cx: &App) -> bool {
             .is_none_or(|r| r.read(cx).state() != &kernel::remote::LinkState::Online)
 }
 
-/// "find 2/2 · merge · verify 1/3": each stage of the mode, with who reported.
-fn rail(p: &Council) -> String {
-    let now = p.state.stage;
-    let part = |s: Stage| {
-        let name = format!("{s:?}").to_lowercase();
-        let (done, all) = stage_counts(p, s);
-        let mark = if Some(s) == now { "▸ " } else { "" };
-        match all {
-            0 => format!("{mark}{name}"),
-            _ => format!("{mark}{name} {done}/{all}"),
-        }
+/// What a run is at, in words.
+pub(super) fn rail(p: &Council) -> String {
+    match &p.phase {
+        Phase::Preparing => "Preparing…".into(),
+        Phase::Running => at_work(p),
+        Phase::Ending => "Finishing…".into(),
+        Phase::Ended => p
+            .state
+            .ended
+            .as_ref()
+            .map(live::ended)
+            .unwrap_or_else(|| "Ended".into()),
+        Phase::Failed(_) => "Failed".into(),
+    }
+}
+
+/// Who works in a running Council, who waits, and what comes after.
+fn at_work(p: &Council) -> String {
+    if council_paused(p) {
+        return "Paused until you resume it".into();
+    }
+    if p.state.paused.is_some() {
+        return match p.resumes_at() {
+            Some(at) => format!("Goes on by itself · {}", crate::util::when(at / 1000)),
+            None => "Goes on by itself".into(),
+        };
+    }
+    let count = |of: fn(&Status) -> bool| p.live.iter().filter(|l| of(&l.status)).count();
+    let works = count(|s| *s == Status::Running);
+    let waits = count(|s| matches!(s, Status::Queued | Status::Retrying));
+    let turn = |n| if n == 1 { "waits" } else { "wait" };
+    let reviewers = |n| kit::fmt::count(n, "reviewer", "reviewers");
+    let mut words = match (works, waits) {
+        (0, 0) => return "Putting the results together".into(),
+        (0, n) => format!("{} {} for a turn", reviewers(n), turn(n)),
+        (n, 0) => format!("{} at work", reviewers(n)),
+        (n, m) => format!("{} at work, {m} {} for a turn", reviewers(n), turn(m)),
     };
-    p.graph
-        .iter()
-        .map(|s| part(*s))
-        .collect::<Vec<_>>()
-        .join(" · ")
+    if p.state.stage == Some(Stage::Find) && p.graph.contains(&Stage::Verify) {
+        words.push_str(", then others check what they found");
+    }
+    words
 }
 
 /// A live run's stages with Cancel, its limits, and Resume or how it ended.
@@ -128,7 +153,8 @@ pub(super) fn header(council: &Entity<Council>, cx: &App) -> AnyElement {
         Phase::Failed(e) => Some(banner("council.failed", e.clone()).tone(Tone::Bad)),
         _ => None,
     };
-    let paused = p.state.paused.as_ref().map(|reason| {
+    let paused = p.state.paused.as_ref();
+    let paused = paused.filter(|_| p.phase == Phase::Running).map(|reason| {
         let asks = banner("council.paused", reason.clone()).tone(Tone::Waits);
         match p.offline {
             Some(_) => asks,
@@ -183,7 +209,13 @@ fn participant(council: &Entity<Council>, i: usize, l: &Live, cx: &App) -> ListR
     let recorded = p.state.participants.iter().find(|x| x.name == l.name);
     let now = cx.background_executor().now();
     let quiet = now.saturating_duration_since(l.last).as_secs();
-    let (state, tone) = standing(l, recorded, quiet);
+    let over = matches!(p.phase, Phase::Ended | Phase::Failed(_));
+    let (state, tone) = match l.status {
+        Status::Queued | Status::Running | Status::Retrying if over => {
+            ("stopped".into(), Tone::Dim)
+        }
+        _ => standing(l, recorded, quiet),
+    };
     let raised = recorded.map_or(0, |r| r.raised);
     let tokens = recorded.map_or(0, |r| r.tokens);
     let actual = recorded
@@ -214,7 +246,9 @@ fn participant(council: &Entity<Council>, i: usize, l: &Live, cx: &App) -> ListR
         _ => state.clone(),
     };
     let word = tiny(word).tone(if tone == Tone::Good { Tone::Dim } else { tone });
-    let did = activity.map_or(did, String::from);
+    let cause = recorded.map(|r| r.cause.as_str());
+    let cause = cause.filter(|c| l.status == Status::Degraded && !c.is_empty());
+    let did = cause.or(activity).map_or(did, String::from);
     let facts = row()
         .flex_1()
         .min_w_0()

@@ -8,6 +8,7 @@ use gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
+use kernel::doc::Doc;
 use kernel::session::{Item, State};
 use kit::Tone;
 use kit::basis::{Icon, column, row, small, spinner, spinner_in};
@@ -65,6 +66,30 @@ impl<'a> Sum<'a> {
         .collect::<Vec<_>>()
         .join(", ")
     }
+}
+
+/// The Council document started or reused by a `council` tool call, with its title.
+pub(super) fn council_doc(tool: &Tool) -> Option<(Doc, String)> {
+    let is_council = tool.kind.as_deref() == Some(kernel::council::launch::KIND)
+        || tool
+            .input
+            .as_ref()
+            .and_then(|v| v.get("action").and_then(|a| a.as_str()))
+            == Some("council");
+    if !is_council {
+        return None;
+    }
+    let out = output(tool);
+    let v: serde_json::Value = serde_json::from_str(out.trim()).ok()?;
+    let repo = v.get("repo")?.as_str()?.to_owned();
+    let task = v.get("task")?.as_str()?.to_owned();
+    let round = v.get("run")?.as_str()?.to_owned();
+    let title = v
+        .get("started")
+        .and_then(|s| s.as_str())
+        .map(str::to_owned)
+        .unwrap_or_else(|| "Council".into());
+    Some((Doc::Council { repo, task, round }, title))
 }
 
 /// `tool` as something that goes on.
@@ -286,6 +311,21 @@ impl ChatView {
         cx: &App,
     ) -> AnyElement {
         let chat = self.session.read(cx);
+        let state = self.tool_state(at, tool, cx);
+        if let Some((doc, label)) = council_doc(tool) {
+            let line = match label == "Council" {
+                true => "Council".into(),
+                false => format!("Council · {label}"),
+            };
+            let head = list_row(("chat.step", i), line.clone())
+                .beside_text()
+                .leading(mark(state, cx))
+                .on_click(move |_, window, cx| crate::panel::open_doc(doc.clone(), window, cx));
+            return self
+                .row(i, format!("{line} {}", state.label()))
+                .child(head)
+                .into_any_element();
+        }
         let local = chat.scope().is_local();
         let (name, raw, output) = (kind(tool), title(tool), output(tool));
         let file = self.file_of(tool, cx);
@@ -306,7 +346,6 @@ impl ChatView {
             true => short(Some(STEP)),
             false => full.clone(),
         };
-        let state = self.tool_state(at, tool, cx);
         let open = self.outputs.contains(&tool.id) && !output.is_empty();
         let mut head = list_row(("chat.step", i), format!("{name} {shown}"))
             .beside_text()

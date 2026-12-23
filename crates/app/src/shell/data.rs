@@ -9,7 +9,7 @@ use kernel::workspace::Workspace;
 use kit::Tone;
 
 use crate::repos::status::{CheckoutStatus, listing_note};
-pub(crate) use crate::today::{has_commits_ahead, session_work};
+use crate::today::{MissionState, mission_state};
 use crate::{sessions, util};
 
 pub(crate) fn workspace_repos(cx: &App) -> Vec<(String, String, String, String)> {
@@ -51,16 +51,8 @@ pub struct SessionRowMeta {
 
 pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta {
     let w = Workspace::get(cx);
-    let session_id = set.map_or(MAIN, |s| s.id.as_str());
-    let work = session_work(session_id, cx).map(|(tone, label)| {
-        if tone == Tone::Waits
-            && let Some(what) = waiting_summary(session_id, cx)
-        {
-            (tone, format!("{label} · {what}"))
-        } else {
-            (tone, label)
-        }
-    });
+    let id = set.map_or(MAIN, |s| &s.id);
+    let at = mission_state(set, id, cx);
     let main = if set.is_none() { w.repos() } else { &[] };
     let main = main
         .iter()
@@ -122,19 +114,23 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
         ("Loading status…".into(), Tone::Dim)
     } else if changed > 0 {
         (format!("{changed} changed"), Tone::Dim)
-    } else if set.is_some_and(|s| has_commits_ahead(s, cx)) {
+    } else if at == MissionState::Ready {
         ("Ready for review".into(), Tone::Good)
     } else {
         ("clean".into(), Tone::Dim)
     };
-    let (work_signal, work) = work.unzip();
+    let signal = if gone || problems || at == MissionState::Quiet {
+        repo_signal
+    } else {
+        at.signal()
+    };
     SessionRowMeta {
         // A broken checkout is said over what its agents are at.
-        signal: match gone || problems {
-            true => repo_signal,
-            false => work_signal.unwrap_or(repo_signal),
-        },
-        work,
+        signal,
+        work: at.words().map(|words| match waiting_summary(id, cx) {
+            Some(what) => format!("{words} · {what}"),
+            None => words,
+        }),
         repositories: [place, state]
             .into_iter()
             .filter(|part| !part.is_empty())

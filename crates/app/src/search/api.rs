@@ -1,7 +1,8 @@
 //! What other verticals call on `search`.
 
-use gpui_kit::{App, Window};
+use gpui_kit::{App, Global, Window};
 use kernel::workspace::Workspace;
+use kit::controls::State;
 
 use super::{Mode, Search};
 
@@ -46,6 +47,20 @@ pub(crate) fn choose_checkout_in(
             run(repo, window, cx);
         }
     }));
+}
+
+struct MissionMark(fn(&str, &App) -> State);
+
+impl Global for MissionMark {}
+
+/// Says how a mission of the current workspace is marked.
+pub(crate) fn register_mission_mark(cx: &mut App, mark: fn(&str, &App) -> State) {
+    cx.set_global(MissionMark(mark));
+}
+
+pub(super) fn mission_mark(id: &str, cx: &App) -> State {
+    let mark = cx.try_global::<MissionMark>();
+    mark.map_or(State::Quiet, |mark| (mark.0)(id, cx))
 }
 
 pub(crate) fn overlay_open(cx: &App) -> bool {
