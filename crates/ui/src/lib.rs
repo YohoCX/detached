@@ -1,7 +1,6 @@
 //! Shared widgets and theme; buttons stop mouse down so top-bar clicks don't move the window.
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
-mod agent_resources;
 mod chat_title;
 pub mod chip;
 mod copy;
@@ -14,16 +13,12 @@ pub mod menu;
 pub mod overlay;
 pub mod page;
 pub mod popup;
-mod quota_meter;
-pub mod repo_picker;
 pub mod segmented;
-mod signal;
 pub mod step;
 pub mod suggest;
 pub mod theme;
 pub mod tooltip;
 pub mod tree;
-pub mod util;
 
 use std::time::Duration;
 
@@ -36,7 +31,6 @@ use gpui_kit::{
     div, ease_out_quint, prelude::FluentBuilder, px, relative, transparent_black,
 };
 
-pub use agent_resources::format_usage;
 pub use anchors::anchor;
 pub use chat_title::chat_title;
 pub use chip::chip;
@@ -52,14 +46,10 @@ pub use kit::{fmt, fuzzy};
 pub use menu::Menu;
 pub use overlay::{Layer, Overlay, pinned};
 pub use popup::{DrawnMenu, menu_open, popup};
-pub use quota_meter::{QuotaLayout, QuotaWindow, quota_meter, quota_summary};
-pub use repo_picker::{RepoOption, RepoPickerOptions, repo_chip, repo_picker};
 pub use segmented::{segmented, segmented_fill, segmented_tips};
-pub use signal::{Signal, signal_dot, signal_pill};
 pub use step::step;
 pub use suggest::Suggest;
 pub use theme::{GAP, TAB_TITLE, radius, space, text, theme};
-pub use util::Status;
 
 use key_hints::HintClick;
 use theme::control;
@@ -634,71 +624,6 @@ pub fn list_row(
     row(id, selected, cx).when(selected && !focused, |r| r.bg(t.selected_inactive))
 }
 
-/// A change's status letter in its color.
-pub fn status(s: Status, cx: &App) -> Div {
-    let c = theme(cx).status(s);
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(theme::scale(px(18.)))
-        .text_color(c)
-        .font_family(theme::mono(cx))
-        .text_size(text::small())
-        .child(util::letter(s))
-}
-
-pub fn change_tip(path: &str, orig_path: Option<&str>) -> SharedString {
-    match orig_path {
-        Some(orig) => format!("{orig} → {path}").into(),
-        None => path.to_owned().into(),
-    }
-}
-
-/// A changed file's non-shrinking filename followed by its muted, truncating directory.
-pub fn change_label(path: &str, orig_path: Option<&str>, status: Status, cx: &App) -> Div {
-    let t = theme(cx);
-    let name = util::base_name(path).to_owned();
-    let dir = util::dir_name(path);
-    let detail = match (dir.is_empty(), orig_path) {
-        (true, None) => String::new(),
-        (false, None) => dir.to_owned(),
-        (true, Some(orig)) => format!("← {orig}"),
-        (false, Some(orig)) => format!("{dir} ← {orig}"),
-    };
-    div()
-        .flex()
-        .flex_1()
-        .min_w_0()
-        .items_center()
-        .gap(space::SM)
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .child(
-            div()
-                .flex_none()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(t.fg)
-                .when(status == Status::Deleted, |d| {
-                    d.line_through().text_color(t.muted)
-                })
-                .when(status == Status::Conflict, |d| d.text_color(t.conflict))
-                .child(name),
-        )
-        .when(!detail.is_empty(), |d| {
-            d.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(text::small())
-                    .text_color(t.muted)
-                    .child(detail),
-            )
-        })
-}
-
 /// A text field on the kit's input state, as wide as its parent and as high as a button.
 pub fn input(state: &Entity<InputState>, cx: &App) -> Input {
     // `Input::h` sizes only multi-line inputs.
@@ -901,19 +826,6 @@ mod tests {
                     "100% left"
                 };
                 let choice_label = format!("Long sentence option: {long}");
-                let now = util::now();
-                let limit = QuotaWindow {
-                    name: "Weekly quota window",
-                    used: 85.,
-                    resets: Some((now + 3 * 86400 + 7200) as u64 * 1000),
-                    read_at: (now - 3 * 86400 - 3600) as u64 * 1000,
-                };
-                let inline_limit = QuotaWindow {
-                    name: "5h",
-                    used: if self.spinning { 91. } else { 0. },
-                    resets: None,
-                    read_at: now as u64 * 1000,
-                };
                 div()
                     .flex()
                     .flex_col()
@@ -951,7 +863,6 @@ mod tests {
                                 cx,
                             )),
                     )
-                    .child(signal_pill("pill.signal", Signal::Wait, long, cx).test_support())
                     .child(pill_capped("pill.capped", long, px(140.)).test_support())
                     .child(
                         div()
@@ -1031,44 +942,6 @@ mod tests {
                                 cx,
                             )),
                     )
-                    .child(
-                        div()
-                            .id("quota.menu.box")
-                            .test_support()
-                            .w(px(170.))
-                            .text_size(text::small())
-                            .flex()
-                            .flex_col()
-                            .child(quota_meter(
-                                limit,
-                                QuotaLayout::Menu {
-                                    shown_inline: false,
-                                },
-                                cx,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .id("quota.rail.box")
-                            .test_support()
-                            .w(px(170.))
-                            .flex()
-                            .flex_col()
-                            .children(quota_summary(
-                                "claude",
-                                "Claude",
-                                std::slice::from_ref(&limit),
-                                cx,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::XS)
-                            .child(quota_meter(inline_limit, QuotaLayout::Inline, cx))
-                            .child(div().id("inline.next").test_support().child("after")),
-                    )
             }
         }
 
@@ -1094,7 +967,6 @@ mod tests {
         let chip_long = bounds(cx, "chip.long");
         let chip_remove = bounds(cx, "chip.long.remove");
         let chip_short = bounds(cx, "chip.short");
-        let sig_pill = bounds(cx, "pill.signal");
         let capped = bounds(cx, "pill.capped");
         let opt_box = bounds(cx, "option.box");
         let opt_long = bounds(cx, "option.long");
@@ -1113,13 +985,6 @@ mod tests {
         let tag_b = bounds(cx, "page.tag");
         let page_box = bounds(cx, "page.box");
         let page_act = bounds(cx, "page.act");
-        let quota_menu_box = bounds(cx, "quota.menu.box");
-        let quota_menu = bounds(cx, "chat.limit.Weekly quota window");
-        let quota_menu_age = bounds(cx, "chat.limit.Weekly quota window.age");
-        let quota_rail_box = bounds(cx, "quota.rail.box");
-        let quota_rail = bounds(cx, "rail.limit.claude");
-        let inline_a = bounds(cx, "chat.limit.5h");
-        let inline_next_a = bounds(cx, "inline.next");
 
         assert!(
             chip_remove.right() <= chip_box.right() + px(1.),
@@ -1133,10 +998,6 @@ mod tests {
         assert!(
             chip_short.size.width > px(20.),
             "short chip must keep natural label width: {chip_short:?}"
-        );
-        assert!(
-            sig_pill.size.width <= control::signal_pill_max() + px(1.),
-            "signal_pill must cap at signal_pill_max: {sig_pill:?}"
         );
         assert!(
             capped.size.width <= px(141.),
@@ -1163,26 +1024,6 @@ mod tests {
             page_act.left() >= page_box.left() + px(130.),
             "page::layout action must not crush title: {page_act:?} vs {page_box:?}"
         );
-        assert!(
-            quota_menu.right() <= quota_menu_box.right() + px(1.),
-            "quota Menu fits narrow box: {quota_menu:?} vs {quota_menu_box:?}"
-        );
-        assert!(
-            quota_menu_age.right() <= quota_menu_box.right() + px(1.),
-            "quota Menu data_age truncates inside box: {quota_menu_age:?} vs {quota_menu_box:?}"
-        );
-        assert!(
-            quota_menu.size.height <= quota_menu_age.size.height * 2.5 + space::XXS,
-            "quota Menu stays 2 rows without ragged wrapping: {quota_menu:?} vs age {quota_menu_age:?}"
-        );
-        assert!(
-            quota_rail.right() <= quota_rail_box.right() + px(1.),
-            "quota Rail fits narrow box: {quota_rail:?} vs {quota_rail_box:?}"
-        );
-        assert!(
-            quota_rail.size.height <= theme::rail::meta_row() + px(1.),
-            "quota Rail stays one line: {quota_rail:?}"
-        );
 
         // Swap spinner -> icon and "9% left" -> "100% left": neighbors must not move.
         cx.update(|_, cx| {
@@ -1195,8 +1036,6 @@ mod tests {
         let slot_next_b = bounds(cx, "slot.next");
         let metric_b = bounds(cx, "metric.val");
         let metric_next_b = bounds(cx, "metric.next");
-        let inline_b = bounds(cx, "chat.limit.5h");
-        let inline_next_b = bounds(cx, "inline.next");
         assert_eq!(slot_a.size, slot_b.size, "icon_slot keeps stable size");
         assert_eq!(
             slot_next_a.left(),
@@ -1211,15 +1050,6 @@ mod tests {
             metric_next_a.left(),
             metric_next_b.left(),
             "metric prevents neighbor shift"
-        );
-        assert_eq!(
-            inline_a.size.width, inline_b.size.width,
-            "QuotaLayout::Inline holds width across digit counts"
-        );
-        assert_eq!(
-            inline_next_a.left(),
-            inline_next_b.left(),
-            "QuotaLayout::Inline prevents neighbor shift"
         );
     }
 

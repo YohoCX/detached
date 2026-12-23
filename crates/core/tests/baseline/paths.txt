@@ -45,7 +45,6 @@ path_base crates/app/src/files/report.rs 1
 path_base crates/app/src/files/tree.rs 1
 path_base crates/app/src/files/tree/at.rs 1
 path_base crates/app/src/files/view.rs 1
-path_base crates/app/src/forge/chip.rs 1
 path_base crates/app/src/forge/chip/form.rs 2
 path_base crates/app/src/forge/job_log.rs 1
 path_base crates/app/src/forge/merge.rs 1
@@ -84,7 +83,6 @@ path_base crates/app/src/remote/ports/page.rs 1
 path_base crates/app/src/repos/branches/sheets.rs 1
 path_base crates/app/src/repos/branches/tab.rs 1
 path_base crates/app/src/repos/list.rs 1
-path_base crates/app/src/repos/picker.rs 1
 path_base crates/app/src/repos/repository.rs 1
 path_base crates/app/src/search/find.rs 2
 path_base crates/app/src/search/palette.rs 1
@@ -127,7 +125,6 @@ path_base crates/app/src/usage/chart.rs 1
 path_base crates/app/src/usage/council.rs 1
 path_base crates/app/src/usage/table.rs 1
 path_base crates/app/src/usage/view.rs 1
-path_base crates/app/src/util/widgets.rs 1
 path_base crates/app/src/window.rs 1
 path_component crates/app/src/chat/open/rename.rs 1
 path_component crates/app/src/chat/view.rs 1
@@ -167,8 +164,6 @@ path_dock crates/app/src/dock/saved.rs 1
 path_dock crates/app/src/dock/skin.rs 1
 path_dock crates/app/src/dock/skin/tab_bar.rs 3
 path_dock crates/app/src/dock/tools.rs 1
-path_dock crates/app/src/docs.rs 2
-path_dock crates/app/src/docs/api.rs 1
 path_dock crates/app/src/files/api.rs 2
 path_dock crates/app/src/files/code.rs 1
 path_dock crates/app/src/files/content.rs 1

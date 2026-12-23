@@ -5,7 +5,6 @@ use serde_json::{Map, Value};
 
 use super::DEFAULT;
 use super::bundled::current;
-use crate::util::Status;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Syntax {
@@ -194,16 +193,6 @@ impl Theme {
         self.popover_selected = self.popover_bg.blend(self.selected);
         (self.user_bg, self.code_block_bg) = (self.bubble, self.code);
         self
-    }
-
-    pub fn status(&self, s: Status) -> Hsla {
-        match s {
-            Status::Modified | Status::Renamed => self.modified,
-            Status::Added => self.added,
-            Status::Deleted => self.deleted,
-            Status::Untracked => self.untracked,
-            Status::Conflict => self.conflict,
-        }
     }
 
     /// A log graph lane's color.

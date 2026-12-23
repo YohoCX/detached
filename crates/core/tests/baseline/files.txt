@@ -1,4 +1,4 @@
-crates/app/src/files/markdown.rs src 1196
+crates/app/src/files/markdown.rs src 1195
 crates/app/src/owner.rs src 847
 crates/app/src/remote.rs src 868
 crates/app/src/terminal/ghostty.rs src 972
@@ -33,5 +33,5 @@ crates/kernel/src/proc.rs src 900
 crates/kernel/src/pty.rs src 1465
 crates/kernel/src/remote/devices.rs src 961
 crates/kernel/src/resource.rs src 843
-crates/ui/src/lib.rs src 1290
-crates/ui/src/overlay.rs src 1367
+crates/ui/src/lib.rs src 1120
+crates/ui/src/overlay.rs src 1360

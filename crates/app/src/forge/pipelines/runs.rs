@@ -2,11 +2,12 @@
 
 use std::ops::Range;
 
-use gpui_kit::{ListAlignment, ListState, px};
+use gpui_kit::{ListAlignment, ListState};
+use kit::tokens::width;
 
 /// A top-aligned variable-height list state with standard overdraw.
 pub fn top_list() -> ListState {
-    ListState::new(0, ListAlignment::Top, px(200.))
+    ListState::new(0, ListAlignment::Top, width::menu())
 }
 
 /// Minimal `(replaced_range, inserted_count)` splice turning `prev` into `next`.
