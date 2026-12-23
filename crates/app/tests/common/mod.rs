@@ -999,6 +999,20 @@ pub fn wait_until_or(
     wait_for(cx, Duration::from_secs(30), done, why);
 }
 
+/// `id` below `scope` in a fresh frame.
+pub fn find_in(
+    cx: &mut VisualTestContext,
+    scope: impl Into<ElementId>,
+    id: impl Into<ElementId>,
+) -> Option<ElementSnapshot> {
+    let (scope, id) = (scope.into(), id.into());
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        let mut all = w.find_all(id).into_iter();
+        all.find(|e| e.path().contains(&scope))
+    })
+}
+
 pub fn reveal_setting(cx: &mut VisualTestContext, id: &'static str) {
     reveal(cx, "settings.body", id);
 }
