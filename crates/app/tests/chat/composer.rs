@@ -142,7 +142,7 @@ fn the_composer_stays_with_its_content_in_empty_and_active_chats(cx: &mut TestAp
     cx.simulate_resize(size(px(2000.), px(900.)));
     wait_until(cx, |cx| {
         cx.find("chat")
-            .is_some_and(|e| e.bounds().size.width > px(900.))
+            .is_some_and(|e| e.bounds().size.width >= kit::tokens::width::input())
     });
     let pane = cx.find("chat").unwrap().bounds();
     let new_input = cx.find("chat.composer").unwrap().bounds();

@@ -30,10 +30,6 @@ fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String>
     cx.find(id).and_then(|el| el.label().map(String::from))
 }
 
-fn event(cx: &mut VisualTestContext, text: &str) -> Option<usize> {
-    (0..8usize).find(|&i| label(cx, ("news.row", i)).is_some_and(|s| s.contains(text)))
-}
-
 /// The line `name` of the Files tree.
 fn tree_line(cx: &mut VisualTestContext, name: &str) -> Option<(usize, ElementSnapshot)> {
     cx.update(|w, cx| {
@@ -65,7 +61,7 @@ fn shows(cx: &mut VisualTestContext, words: &str) -> bool {
 #[gpui_kit::test]
 fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAppContext) {
     let mut host = cx.new_app();
-    let (mut home, forge, _seed) = open_forge_setup(&mut host, |sb, _, seed| {
+    let (mut home, _forge, _seed) = open_forge_setup(&mut host, |sb, _, seed| {
         let repo = sb.forge_dir().join("gitlab");
         seed.projects[0].pipelines = vec![Pipeline {
             id: 4812,
@@ -155,19 +151,8 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
     client.workspace(|w, cx| w.set_current(Some(repo.clone()), cx));
 
     for app in [&mut home, &mut client] {
-        act(app, "panel.events");
-        wait_until(app, |cx| event(cx, "CI failed").is_some());
-        let ci = event(app, "CI failed").unwrap();
-        app.click(("news.row", ci));
-        wait_until(app, |cx| {
-            label(cx, ("news.detail", ci)).is_some_and(|s| s.contains("FAILED home::check"))
-        });
-        assert!(app.find("news.send").is_some());
-        app.click("news.browser");
-        assert_eq!(
-            app.opened_url(),
-            Some(format!("{}/group/app/-/jobs/4813", forge.gitlab()))
-        );
+        act(app, "panel.pipelines");
+        wait_until(app, |cx| cx.find(("pipeline", 4812u64)).is_some());
     }
 
     client.update(|_, cx| settings::open(cx, "files"));

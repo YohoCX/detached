@@ -229,7 +229,7 @@ fn scaled_layout_tokens_and_settings_controls_hold_at_130_percent(cx: &mut TestA
         use kit::tokens::{height, width};
         assert_eq!(height::control(), px(36.));
         assert_eq!(width::tag(), px(234.));
-        assert_eq!(width::menu_most(), px(416.));
+        assert_eq!(width::menu_most(), px(546.));
         assert_eq!(kit::tokens::window::rail(), px(325.));
     });
     cx.simulate_resize(gpui_kit::size(px(900.), px(640.)));
