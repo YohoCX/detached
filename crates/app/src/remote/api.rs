@@ -14,7 +14,6 @@ use kernel::settings::Settings;
 use kernel::waiting::Waiting;
 use kernel::workspace::Workspace;
 use kernel::{blocking, core};
-use ui::Signal;
 
 pub use detached_core::remote::fingerprint_for;
 
@@ -69,20 +68,6 @@ pub struct HostView {
 }
 
 impl HostView {
-    pub fn signal(&self) -> Signal {
-        match &self.state {
-            LinkState::Online => match self.path.as_ref().map(|p| p.kind) {
-                Some(PathKind::Relayed) => Signal::Neutral,
-                _ => Signal::Ready,
-            },
-            LinkState::Connecting => Signal::Pulse,
-            LinkState::Reconnecting => Signal::Wait,
-            LinkState::Down | LinkState::Refused(_) | LinkState::Incompatible { .. } => {
-                Signal::Fail
-            }
-        }
-    }
-
     pub fn chip_meta(&self) -> String {
         match &self.state {
             LinkState::Online => match &self.path {
@@ -107,22 +92,6 @@ impl HostView {
             LinkState::Refused(Access::Off) => "remote off".into(),
             LinkState::Refused(Access::Unknown) => "not paired".into(),
             LinkState::Incompatible { .. } => "version mismatch".into(),
-        }
-    }
-
-    pub fn state_tag(&self) -> &'static str {
-        match &self.state {
-            LinkState::Online => match self.path.as_ref().map(|p| p.kind) {
-                Some(PathKind::Relayed) => "relayed",
-                _ => "direct",
-            },
-            LinkState::Connecting => "connecting",
-            LinkState::Reconnecting => "reconnecting",
-            LinkState::Down => "down",
-            LinkState::Refused(Access::Revoked) => "revoked",
-            LinkState::Refused(Access::Off) => "off",
-            LinkState::Refused(Access::Unknown) => "unknown",
-            LinkState::Incompatible { .. } => "incompatible",
         }
     }
 

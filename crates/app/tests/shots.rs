@@ -1,6 +1,6 @@
 //! Pictures of the window over a seeded sandbox, for a look by eye:
 //! `SHOTS=<dir> cargo test -p detached-app --test drive` writes `main.png` (a diff), `notices.png`,
-//! `chat.png`, `history.png` with its parts, the panel's tools (`PAGES=mission`), a mission's chat (`PAGES=mission-chat`), Council (`PAGES=council`) and each Settings page as `<dir>/<page id>.png` (Chat's as `chat-settings.png`), and
+//! `chat.png`, `history.png` with its parts, the panel's tools (`PAGES=mission`), a mission's chat (`PAGES=mission-chat`), Council (`PAGES=council`), a machine that is away (`PAGES=away`) and each Settings page as `<dir>/<page id>.png` (Chat's as `chat-settings.png`), and
 //! `<id>-end.png` scrolled down when the page is taller; `PAGES=main,skills` draws only those ids,
 //! `MODE=light|dark` in that mode, `THEME=<name>` in that theme.
 //! macOS only, on the main thread its platform needs (shares the `drive` test binary).
@@ -14,8 +14,9 @@ use std::time::Duration;
 use crate::common;
 
 use detached_app::files::{self, DiffDoc, Side};
-use detached_app::{pages, settings};
+use detached_app::{pages, remote, settings};
 use detached_core::api;
+use detached_core::error::Error;
 use detached_core::git::files::TreeSettings;
 use detached_core::git::testutil::Sandbox;
 use detached_core::git::worktree::RECIPE;
@@ -24,6 +25,7 @@ use detached_core::types::{AccountInput, Provider};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AnyWindowHandle, ElementId, HeadlessAppContext, ScrollDelta, point, px};
 use kernel::activity::{Activity, Level, Notice};
+use kernel::remote::{LinkState, Remote};
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 
@@ -155,6 +157,31 @@ pub fn shows(
     label.ok().flatten().is_some_and(|l| l.contains(text))
 }
 
+/// A machine that does not answer: the band while it is tried, the page once it is given up.
+fn away(cx: &mut HeadlessAppContext, window: AnyWindowHandle, out: &Path) {
+    let gone = || std::future::ready(Err(Error::Other("no answer".into())));
+    let machine = cx.update(|cx| {
+        let machine = Remote::connect("home".into(), "ws".into(), gone, cx);
+        remote::register_host("Home".into(), machine.clone(), cx);
+        remote::switch_to_host(machine.clone(), cx);
+        machine
+    });
+    let band = "shell.linkBanner";
+    wait_until(cx, |cx| shows(cx, window, band.into(), "Connecting"));
+    save(cx, window, out, "away-band");
+    cx.background_executor()
+        .advance_clock(Duration::from_secs(30));
+    wait_until(cx, |cx| shows(cx, window, "shell.hostDown".into(), ""));
+    save(cx, window, out, "away");
+    cx.update(|cx| {
+        remote::set_browse_cached("home", true, cx);
+        assert_eq!(machine.read(cx).state(), &LinkState::Down);
+    });
+    wait_until(cx, |cx| shows(cx, window, band.into(), "unreachable"));
+    save(cx, window, out, "away-saved");
+    cx.update(remote::switch_to_local);
+}
+
 pub fn main() {
     let Some(out) = std::env::var_os("SHOTS").filter(|_| cfg!(target_os = "macos")) else {
         return;
@@ -275,6 +302,9 @@ pub fn main() {
             wait_until(&mut cx, |cx| shows(cx, window, ready.into(), ""));
             save(&mut cx, window, &out, name);
         }
+    }
+    if wanted("away") {
+        away(&mut cx, window, &out);
     }
     for (page, ready, text) in PAGES {
         if !wanted(page) {
