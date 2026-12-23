@@ -5,12 +5,10 @@ use std::time::Duration;
 
 use detached_core::sessions::{MAIN, MemberState, Workset};
 use gpui_kit::{App, Entity, IntoElement, SharedString, Window};
-use kernel::calls::ScopeId;
 use kernel::council::{fixes, live};
 use kernel::doc::Doc;
 use kernel::repo::Repo;
 use kernel::session::plan_loop::StepState;
-use kernel::session::resources::Usage;
 use kernel::session::{Item, Session, State as RunState};
 use kernel::waiting::{Entry, Kind, Waiting};
 use kernel::workspace::Workspace;
@@ -42,53 +40,28 @@ pub(crate) fn is_ready(set: &Workset, cx: &App) -> bool {
 }
 
 #[derive(Clone)]
-pub enum TurnTarget {
+enum TurnTarget {
     Chat(Entity<chat::Chat>),
     Worker(Entity<Session>),
     Council {
         repo: String,
         task: String,
         round: String,
-        scope: ScopeId,
-        entry: String,
     },
     Fix {
         repo: String,
         task: String,
         round: String,
         finding: String,
-        session: Entity<Session>,
     },
 }
 
 impl TurnTarget {
-    pub fn stop(&self, window: &mut Window, cx: &mut App) {
-        match self {
-            TurnTarget::Chat(chat) => chat::stop(chat, window, cx),
-            TurnTarget::Worker(session) => {
-                let run = session.read(cx);
-                let (scope, entry) = (run.workspace().clone(), run.entry_id().to_string());
-                chat::confirm_stop(session.clone(), window, cx, move |cx| {
-                    stop_agent(&scope, &entry, cx)
-                });
-            }
-            TurnTarget::Fix { session, .. } => {
-                let run = session.read(cx);
-                stop_agent(run.workspace(), run.entry_id(), cx);
-            }
-            TurnTarget::Council { scope, entry, .. } => {
-                stop_agent(scope, entry, cx);
-            }
-        }
-    }
-
-    pub fn open(&self, window: &mut Window, cx: &mut App) {
+    fn open(&self, window: &mut Window, cx: &mut App) {
         match self {
             TurnTarget::Chat(chat) => chat::show_chat(chat, cx),
             TurnTarget::Worker(session) => chat::foreground_worker(session.clone(), cx),
-            TurnTarget::Council {
-                repo, task, round, ..
-            } => {
+            TurnTarget::Council { repo, task, round } => {
                 crate::window::enter_session(window, cx);
                 dock::open_doc(
                     Doc::Council {
@@ -106,60 +79,34 @@ impl TurnTarget {
                 task,
                 round,
                 finding,
-                ..
             } => {
                 crate::window::enter_session(window, cx);
                 crate::council::show_finding(repo, task, round, Some(finding), cx);
             }
         }
     }
-
-    pub fn focus_key(&self) -> String {
-        match self {
-            TurnTarget::Chat(chat) => format!("chat:{}", chat.entity_id().as_u64()),
-            TurnTarget::Worker(session) => format!("worker:{}", session.entity_id().as_u64()),
-            TurnTarget::Council { entry, .. } => format!("council:{entry}"),
-            TurnTarget::Fix { session, .. } => format!("fix:{}", session.entity_id().as_u64()),
-        }
-    }
-}
-
-fn stop_agent(scope: &ScopeId, entry: &str, cx: &App) {
-    let Some(scope) = chat::route(scope, cx) else {
-        return;
-    };
-    let done = scope.stop_agent(cx, entry.into());
-    kernel::spawn(cx, async move |cx| {
-        if let Err(error) = done.await {
-            cx.update(|cx| kernel::activity::say(error.to_string(), true, cx));
-        }
-    })
-    .detach();
 }
 
 #[derive(Clone)]
-pub struct LiveTurn {
+pub(super) struct LiveTurn {
     /// The id of its mission.
-    pub mission: String,
+    mission: String,
     /// The name of its mission.
-    pub place: String,
-    pub title: String,
-    pub detail: String,
-    pub elapsed: Option<String>,
-    pub meta: String,
-    pub resources: Option<Usage>,
-    pub waiting: bool,
-    pub target: TurnTarget,
+    place: String,
+    detail: String,
+    elapsed: Option<String>,
+    waiting: bool,
+    target: TurnTarget,
 }
 
 /// The name of the session a chat belongs to, else its place.
-pub(crate) fn chat_session(c: &chat::Chat, cx: &App) -> String {
+pub(super) fn chat_session(c: &chat::Chat, cx: &App) -> String {
     c.owner()
         .and_then(|(_, id)| session_name(Workspace::get(cx), id))
         .unwrap_or_else(|| chat::label(&c.repo, cx))
 }
 
-pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
+pub(super) fn live_turns(cx: &App) -> Vec<LiveTurn> {
     let w = Workspace::get(cx);
     let mut out = Vec::new();
     let mut chats = HashSet::new();
@@ -174,19 +121,14 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
             continue;
         }
         chats.insert(s.entry_id());
-        let title = c.topic(cx).map_or_else(|| "Chat".into(), util::first_line);
         let detail = active_detail(s).unwrap_or_else(|| chat::label(&repo, cx));
         let elapsed = turn_elapsed(s, cx);
-        let session_label = chat_session(c, cx);
-        let model = turn_model(s);
+        let place = chat_session(c, cx);
         out.push(LiveTurn {
             mission: c.owner().map_or(MAIN, |(_, id)| id).into(),
-            place: session_label.clone(),
-            title,
+            place,
             detail,
             elapsed,
-            meta: format!("{session_label} · {model}"),
-            resources: s.resources(cx),
             waiting: s.is_waiting(),
             target: TurnTarget::Chat(chat_entity),
         });
@@ -197,17 +139,14 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
         if !s.is_working() || chats.contains(s.entry_id()) || s.workspace() != w.scope().id() {
             continue;
         }
-        let session_label = (s.who.workset.as_ref())
+        let place = (s.who.workset.as_ref())
             .and_then(|(_, sid)| session_name(w, sid))
             .unwrap_or_else(|| chat::label(&s.spec.repo, cx));
         out.push(LiveTurn {
             mission: (s.who.workset.as_ref()).map_or(MAIN, |(_, id)| id).into(),
-            place: session_label.clone(),
-            title: format!("{} worker", s.spec.provider.name),
+            place,
             detail: active_detail(s).unwrap_or_else(|| chat::label(&s.spec.repo, cx)),
             elapsed: turn_elapsed(s, cx),
-            meta: format!("{session_label} · {}", turn_model(s)),
-            resources: s.resources(cx),
             waiting: s.is_waiting(),
             target: TurnTarget::Worker(worker),
         });
@@ -218,15 +157,14 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
         if !matches!(c.phase, live::Phase::Preparing | live::Phase::Running) {
             continue;
         }
-        let (mission, session_label) = repo_session(w, &c.repo);
+        let (mission, place) = repo_session(w, &c.repo);
         for m in c.live.iter().filter(|m| m.status == live::Status::Running) {
-            let Some((entry, resources)) = m.activity(cx) else {
+            let Some((entry, _)) = m.activity(cx) else {
                 continue;
             };
             let session = m.session.as_ref().map(|s| s.read(cx));
             let detail = session.and_then(active_detail).unwrap_or_else(|| c.title());
             let elapsed = session.and_then(|s| turn_elapsed(s, cx));
-            let model = session.map_or(m.model.as_str(), turn_model);
             let waiting = session.map_or_else(
                 || {
                     Waiting::get(cx).entries().any(|e| {
@@ -241,19 +179,14 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
             );
             out.push(LiveTurn {
                 mission: mission.clone(),
-                place: session_label.clone(),
-                title: m.name.clone(),
+                place: place.clone(),
                 detail,
                 elapsed,
-                meta: format!("{session_label} · {model}"),
-                resources,
                 waiting,
                 target: TurnTarget::Council {
                     repo: c.repo.clone(),
                     task: c.task.clone(),
                     round: c.run.clone(),
-                    scope: c.scope().clone(),
-                    entry: entry.into(),
                 },
             });
         }
@@ -271,24 +204,20 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
         if s.state != RunState::Running || s.workspace() != w.scope().id() {
             continue;
         }
-        let (mission, session_label) = repo_session(w, &f.repo);
+        let (mission, place) = repo_session(w, &f.repo);
         let detail = active_detail(s).unwrap_or_else(|| f.task.clone());
         let elapsed = turn_elapsed(s, cx);
         out.push(LiveTurn {
             mission,
-            place: session_label.clone(),
-            title: format!("fix · {}", f.finding),
+            place,
             detail,
             elapsed,
-            meta: format!("{session_label} · {}", turn_model(s)),
-            resources: s.resources(cx),
             waiting: s.is_waiting(),
             target: TurnTarget::Fix {
                 repo: f.repo.clone(),
                 task: f.task.clone(),
                 round: f.run.clone(),
                 finding: f.finding.clone(),
-                session: sess_entity,
             },
         });
     }
@@ -310,13 +239,7 @@ fn active_detail(s: &Session) -> Option<String> {
     })
 }
 
-pub(crate) fn turn_model(s: &Session) -> &str {
-    s.turn_metrics()
-        .and_then(|metrics| metrics.model.as_deref())
-        .unwrap_or(s.spec.provider.name)
-}
-
-pub(crate) fn turn_elapsed(s: &Session, cx: &App) -> Option<String> {
+fn turn_elapsed(s: &Session, cx: &App) -> Option<String> {
     let began = s.turn_at()?;
     Some(format_duration(
         cx.background_executor()
@@ -369,7 +292,7 @@ pub(crate) fn session_work(id: &str, cx: &App) -> Option<(Signal, String)> {
     .then(|| (Signal::Pulse, "Working".into()))
 }
 
-pub(crate) fn session_asks<'a>(
+fn session_asks<'a>(
     workspace: Option<&'a str>,
     session: &'a str,
     cx: &'a App,
@@ -399,7 +322,7 @@ fn repo_session(w: &Workspace, repo: &str) -> (String, String) {
     (MAIN.into(), "Main checkouts".into())
 }
 
-pub(crate) fn format_duration(d: Duration) -> String {
+fn format_duration(d: Duration) -> String {
     let secs = d.as_secs();
     let mins = secs / 60;
     let rem = secs % 60;

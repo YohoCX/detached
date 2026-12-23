@@ -73,7 +73,7 @@ pub(crate) fn stop(chat: &Entity<Chat>, window: &mut Window, cx: &mut App) {
     });
 }
 
-pub(crate) fn confirm_stop(
+fn confirm_stop(
     session: Entity<Session>,
     window: &mut Window,
     cx: &mut App,
