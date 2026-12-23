@@ -2,7 +2,7 @@
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use kit::Tone;
@@ -14,17 +14,14 @@ use kit::tokens::{height, space};
 use crate::util::{base_name, dir_name};
 
 /// Where the file is, dim, and its name; what is put in after them stands at the right.
-pub(super) fn head(
-    path: &str,
-    place: Option<&str>,
-    read_only: bool,
-) -> impl ParentElement + IntoElement + use<> {
+pub(super) fn head(path: &str, place: Option<&str>, read_only: bool) -> Div {
     let name: SharedString = base_name(path).to_owned().into();
     let folder = dir_name(path);
     let place = [place.unwrap_or_default(), folder].join(" / ");
     let place = place.trim_matches([' ', '/']).to_owned();
     let words = row()
-        .id("viewer.path")
+        .id("viewer.header")
+        .test_support()
         .flex_1()
         .min_w_0()
         .overflow_hidden()
@@ -61,8 +58,6 @@ pub(super) fn head(
             )
         });
     row()
-        .id("viewer.header")
-        .test_support()
         .flex_none()
         .w_full()
         .min_w_0()
