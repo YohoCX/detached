@@ -622,7 +622,8 @@ fn a_mission_takes_a_repository_and_comes_back_from_history_with_its_file(cx: &m
     });
     app.click("sessions.archive.confirm");
     wait_until(&mut app, |cx| {
-        cx.find("sessions.provision").is_none() && archive::row(cx, "Banner copy").is_some()
+        cx.find("sessions.provision").is_none()
+            && archive::row(cx, "Banner copy · Archived").is_some()
     });
     archive::act(&mut app, "Banner copy", "history.removeTrees");
     wait_until(&mut app, |cx| {
@@ -1301,6 +1302,7 @@ fn a_mission_on_a_host_takes_a_repository_is_renamed_and_archived_there(cx: &mut
     app.click("sessions.archive.confirm");
     let name = "Remote fix renamed";
     wait_until(app, |app| archive::row(app, name).is_some());
+    assert_eq!(app.find("page.history").unwrap().selected(), Some(true));
     assert!(app.find("history.machine").is_some());
     assert!(sessions::get(&core, &home, &id).unwrap().archived.is_some());
     assert!(tree.is_dir());
