@@ -277,7 +277,7 @@ pub(crate) fn mr_link_chip(
                 .hover(move |s| s.bg(c.sel))
                 .tooltip(tip(tip_text))
                 .on_click(move |_, w, cx| {
-                    crate::window::close_overlay(w, cx);
+                    crate::window::sink(w, cx);
                     crate::forge::show_mr(cx, w, repo.clone(), number);
                 })
                 .child(Icon::Mr.size(ICON_SMALL))

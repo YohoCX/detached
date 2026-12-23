@@ -2,8 +2,8 @@ use std::time::{Duration, Instant};
 
 use detached_core::error::{Error, Result};
 use gpui_kit::{
-    AnyElement, App, Context, IntoElement, ParentElement, Render, Styled, Subscription, Task,
-    Window,
+    App, Context, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Styled,
+    Subscription, Task, Window, div,
 };
 use kernel::calls::WriteOutcome;
 use kernel::remote::devices::{self, Command, Devices, Knock, Reply};
@@ -14,8 +14,7 @@ use kit::patterns::{said, setting, settings};
 use kit::tokens::space;
 
 use super::{
-    InviteTarget, countdown, deadline_from, open_invite_for, sheet_header, sheet_page, shell,
-    words_shown,
+    InviteTarget, countdown, deadline_from, open_invite_for, sheet_page, window, words_shown,
 };
 
 enum Status {
@@ -141,7 +140,7 @@ impl ConfirmSheet {
         };
         kernel::activity::say(line, false, cx);
         self.status = Status::Over("");
-        shell::close_overlay(window, cx);
+        window::sink(window, cx);
     }
 
     pub(super) fn decide(&mut self, same: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -182,19 +181,14 @@ impl ConfirmSheet {
         cx.notify();
     }
 
-    pub(super) fn render_header(&self, cx: &App) -> AnyElement {
+    fn stands(&self, cx: &App) -> String {
         let left = self
             .deadline
             .saturating_duration_since(cx.background_executor().now());
-        let sub = match &self.status {
+        match &self.status {
             Status::Asks | Status::Said => countdown(left),
             Status::Over(_) | Status::Error(_) => "Nothing waits here any more".into(),
-        };
-        sheet_header(
-            format!("{} wants in", self.knock.name),
-            sub,
-            Some("remote.confirm.expiry"),
-        )
+        }
     }
 }
 
@@ -242,7 +236,7 @@ impl Render for ConfirmSheet {
                 }))
         };
         let close = button("remote.confirm.close", "Close")
-            .on_click(|_, window, cx| shell::close_overlay(window, cx));
+            .on_click(|_, window, cx| window::sink(window, cx));
         let acts: Vec<Button> = match self.status {
             Status::Asks => vec![
                 say("remote.confirm.deny", "They differ", false),
@@ -257,6 +251,15 @@ impl Render for ConfirmSheet {
                 vec![close, again]
             }
         };
-        sheet_page("remote.confirm.sheet", body, acts)
+        let title = format!("{name} wants in");
+        let sub = said("remote.confirm.expiry", self.stands(cx), Tone::Dim);
+        div()
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if e.keystroke.modifiers.secondary(cx) && e.keystroke.key == "enter" {
+                    cx.stop_propagation();
+                    this.decide(true, window, cx);
+                }
+            }))
+            .child(sheet_page("remote.confirm.sheet", title, sub, body, acts))
     }
 }

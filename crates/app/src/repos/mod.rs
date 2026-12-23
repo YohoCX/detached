@@ -214,7 +214,7 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
             |_, cx| sync::prune_repos(cx),
         ),
         register(cx, "app.settings", "Settings…", View, |w, cx| {
-            window::close_overlay(w, cx);
+            window::sink(w, cx);
             settings::open(cx, "appearance");
         }),
         register(

@@ -499,7 +499,7 @@ fn invite_sheet_copies_code_renders_quad_qr_and_replaces_with_confirm_on_knock(
 
     let qr_bounds = app.find("remote.invite.qr").unwrap().bounds();
     let qr_quads = app.update(|w, cx| {
-        let fg = ui::theme(cx).fg;
+        let fg = kit::colors(cx).t1;
         let qr_bounds = qr_bounds.scale(w.scale_factor());
         w.painted_quads()
             .iter()
@@ -534,7 +534,6 @@ fn invite_sheet_copies_code_renders_quad_qr_and_replaces_with_confirm_on_knock(
 
     wait_until(&mut app, |cx| cx.find("remote.confirm.sheet").is_some());
     assert!(app.find("remote.invite.sheet").is_none());
-    assert!(app.find("overlay.back").is_none());
     assert_eq!(
         label(&mut app, "remote.confirm.fingerprint").as_deref(),
         Some(joiner_fp.as_str())
@@ -646,7 +645,6 @@ fn paired_remote_client_can_invite_and_approve_a_new_device(cx: &mut TestAppCont
 
     wait_until(&mut app, |cx| cx.find("remote.confirm.sheet").is_some());
     assert!(app.find("remote.invite.sheet").is_none());
-    assert!(app.find("overlay.back").is_none());
     app.click("remote.confirm.approve");
     wait_until(&mut app, |cx| cx.find("remote.confirm.sheet").is_none());
     app.foreground_executor()
@@ -960,7 +958,6 @@ fn escape_closes_pairing_sheets_with_one_sheet_even_when_inputs_are_focused(
 
     wait_until(&mut app, |cx| cx.find("remote.confirm.sheet").is_some());
     assert!(app.find("remote.invite.sheet").is_none());
-    assert!(app.find("overlay.back").is_none());
 
     app.press("escape");
     assert!(app.find("remote.confirm.sheet").is_none());

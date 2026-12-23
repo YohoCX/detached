@@ -3,14 +3,12 @@
 use std::collections::HashMap;
 
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, Global, IntoElement, ParentElement, Render,
-    Subscription, Window, WindowId, div,
+    AnyView, App, AppContext, Context, Entity, Global, IntoElement, ParentElement, Render, Window,
+    WindowId, div,
 };
 
 struct Float {
     shown: Option<(&'static str, AnyView)>,
-    /// An old sheet that opens takes its place.
-    _sheets: Option<Subscription>,
 }
 
 #[derive(Default)]
@@ -25,18 +23,7 @@ pub(crate) fn register(cx: &mut App) {
     crate::dock::register_focus_blocker(cx, "window.float", any_afloat);
     super::overlay(cx, kit::controls::menu_layer);
     super::overlay(cx, |window, cx| {
-        let sheets = ui::overlay::of(window, cx);
-        let float = cx.new(|cx| Float {
-            shown: None,
-            _sheets: sheets.map(|sheets| {
-                cx.observe(&sheets, |this: &mut Float, sheets, cx| {
-                    if this.shown.is_some() && sheets.read(cx).active().is_some() {
-                        this.shown = None;
-                        cx.notify();
-                    }
-                })
-            }),
-        });
+        let float = cx.new(|_| Float { shown: None });
         let id = window.window_handle().window_id();
         let floats = cx.default_global::<Floats>();
         floats.windows.insert(id, float.clone());
@@ -76,7 +63,6 @@ pub(crate) fn float(
     window: &mut Window,
     cx: &mut App,
 ) {
-    ui::overlay::close(window, cx);
     for close in cx.default_global::<Floats>().others.clone() {
         close(cx);
     }

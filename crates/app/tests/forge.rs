@@ -1463,7 +1463,6 @@ fn mrs_and_pipelines_open_their_pages_on_the_leader(cx: &mut TestAppContext) {
         cx.press(key);
         settle(cx);
         assert!(cx.update(|w, cx| pages::is_open(page, w, cx)), "{page}");
-        assert!(cx.find("overlay.panel").is_none());
     };
 
     leader(cx, "m", pages::MERGE_REQUESTS);

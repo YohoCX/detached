@@ -40,7 +40,7 @@ use crate::{dock, keymap, pages, window};
 use ui::key_hints::Labels;
 
 pub use crate::window::{Foot, ShellView, foot, main_window, overlay};
-pub(crate) use crate::window::{active_view, close_overlay, main_active, overlay_active};
+pub(crate) use crate::window::{active_view, main_active};
 pub(crate) use controls::{
     current_view, enter_session, label_key, menu_shown, set_menu, show_labels_after_palette,
     show_overview,
@@ -194,7 +194,6 @@ pub struct Shell {
     right: Vec<AnyView>,
     beside_machine: Vec<AnyView>,
     overlays: Vec<AnyView>,
-    overlay_layer: Entity<ui::Overlay>,
     review_bases: HashMap<EntityId, Interest<detached_core::api::SessionBase>>,
     plugins: (kernel::calls::ScopeId, Interest<Vec<Plugin>>),
     quota: Interest<Snapshot>,
@@ -227,8 +226,6 @@ impl Shell {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         dock::new_window(window, cx);
-        let overlay_layer = cx.new(ui::Overlay::new);
-        ui::overlay::bind_window(window, &overlay_layer, cx);
         let scope = workspace.read(cx).scope().clone();
         let plugin_scope = scope.id().clone();
         let plugins_interest = Interest::observe_view(
@@ -372,7 +369,6 @@ impl Shell {
             right: bar(Foot::Right),
             beside_machine: bar(Foot::Machine),
             overlays: overlays.iter().map(|view| view(window, cx)).collect(),
-            overlay_layer,
             review_bases: HashMap::new(),
             plugins: (plugin_scope, plugins_interest),
             quota,

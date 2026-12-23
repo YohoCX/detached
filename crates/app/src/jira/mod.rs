@@ -14,7 +14,6 @@ use kernel::activity::{Level, Notice};
 use kernel::calls::{BranchEdit, BranchResult};
 use kernel::invalidate;
 use kernel::workspace::Workspace;
-use ui::{self, overlay};
 
 use crate::actions::{self, Group, Registration};
 use crate::pages;
@@ -60,7 +59,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
 
 /// Shows the Issues page with the keyboard in its list.
 fn show_page(window: &mut Window, cx: &mut App) {
-    overlay::close(window, cx);
+    window::sink(window, cx);
     pages::open(pages::ISSUES, window, cx);
     if let Some(Ok(view)) = pages::view(window, cx).map(|v| v.downcast::<JiraView>()) {
         let focus = view.read(cx).focus_handle();
@@ -80,7 +79,7 @@ fn copy_issue_key(key: String, cx: &mut App) {
 fn create_branch_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
     let name = branch_name(&issue.key, &issue.summary);
     let scope = Workspace::get(cx).scope().clone();
-    overlay::close(window, cx);
+    window::sink(window, cx);
     crate::search::choose_checkout(
         "Create branch for issue",
         move |repo, _, cx| {
@@ -125,7 +124,7 @@ fn create_branch_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
 }
 
 fn ask_agent_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
-    overlay::close(window, cx);
+    window::sink(window, cx);
     let brief = issue_brief(&issue);
     let w = Workspace::get(cx);
     if w.session_repos().is_empty() {
@@ -147,6 +146,6 @@ fn ask_agent_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
 }
 
 fn start_mission_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
-    overlay::close(window, cx);
+    window::sink(window, cx);
     pages::new_work(new_work(&issue), window, cx);
 }

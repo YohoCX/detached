@@ -7,14 +7,13 @@ use detached_core::remote::shared_words;
 use detached_remote::{EndpointId, OwnedRelay, RelayGrant, RelayUrl};
 use futures::channel::oneshot;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::{AnyElement, AppContext, AsyncApp, Context, Entity, Subscription, Task, Window};
+use gpui_kit::{AppContext, AsyncApp, Context, Entity, Subscription, Task, Window};
 use kernel::calls::Pipe;
 use kernel::remote::{LinkState, Remote, knock};
 
 use super::super::{client, client_fingerprint, client_id, connect, open, remember_host};
 use super::{
     Invitation, PipeOpener, deadline_from, default_device_name, endpoint_addr, pipe_opener,
-    sheet_header,
 };
 
 enum ConnectStep {
@@ -415,8 +414,9 @@ impl ConnectSheet {
         }));
     }
 
-    pub(super) fn render_header(&self) -> AnyElement {
-        let (title, sub) = match &self.step {
+    /// The name of the sheet at this step, and what is under it.
+    fn head(&self) -> (&'static str, String) {
+        match &self.step {
             ConnectStep::Choose => ("Connect a machine", "What do you want to connect?".into()),
             ConnectStep::Paste(Way::Computer) => (
                 "A computer with Detached",
@@ -450,8 +450,7 @@ impl ConnectSheet {
                 "Connected",
                 format!("{device_name} and {}", invitation.name),
             ),
-        };
-        sheet_header(title, sub, None)
+        }
     }
 }
 

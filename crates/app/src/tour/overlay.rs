@@ -223,7 +223,7 @@ impl TourOverlay {
         };
         record_finished(active.guide, active.store_version.as_deref(), cx);
         settings::close(cx);
-        shell::close_overlay(window, cx);
+        crate::window::sink(window, cx);
         if let Some((page, menu)) = self.began.take() {
             if page != pages::current(window, cx) {
                 pages::open_page(page, window, cx);

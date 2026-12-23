@@ -308,7 +308,7 @@ fn with(
     cx: &mut App,
     f: impl FnOnce(&mut Archive, &mut Window, &mut Context<Archive>),
 ) {
-    crate::window::close_overlay(window, cx);
+    crate::window::sink(window, cx);
     pages::open(pages::HISTORY, window, cx);
     if let Some(view) = pages::view(window, cx)
         && let Ok(view) = view.downcast::<Archive>()
