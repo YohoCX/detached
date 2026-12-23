@@ -19,11 +19,11 @@ use super::{BranchFilter, Pipelines, StatusFilter};
 use crate::settings;
 
 pub(super) struct CachedPipeline {
-    repo: String,
+    pub(super) repo: String,
     repo_name: Option<String>,
     row_id: ElementId,
     jobs_id: ElementId,
-    pipeline: Pipeline,
+    pub(super) pipeline: Pipeline,
 }
 
 #[derive(PartialEq, Eq)]
@@ -122,6 +122,7 @@ impl Pipelines {
 
     pub(super) fn render_all(
         &mut self,
+        ringed: bool,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<String>, bool) {
         let mut any_loading = false;
@@ -162,7 +163,7 @@ impl Pipelines {
         let rows = self.cached_rows(cx);
         if !rows.is_empty() {
             let bar = self.note.clone().or(stale_error).or(first_error);
-            return (self.render_list(rows, cx), bar, false);
+            return (self.render_list(rows, ringed, cx), bar, false);
         }
         ui::util::sync_list(&self.list, &mut self.list_keys, Vec::new());
         let (state, setup_off) = if !any_list && any_loading {
@@ -187,6 +188,7 @@ impl Pipelines {
 
     pub(super) fn render_single(
         &mut self,
+        ringed: bool,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<String>, bool) {
         let repo = self.active_repos[0].clone();
@@ -210,7 +212,7 @@ impl Pipelines {
         let rows = (has_list && !list_empty).then(|| self.cached_rows(cx));
         if let Some(rows) = rows.filter(|r| !r.is_empty()) {
             let bar_note = self.note.clone().or(error);
-            return (self.render_list(rows, cx), bar_note, false);
+            return (self.render_list(rows, ringed, cx), bar_note, false);
         }
         ui::util::sync_list(&self.list, &mut self.list_keys, Vec::new());
         let can_setup = !self.read_only && self.scope.id().is_local();
@@ -255,12 +257,8 @@ impl Pipelines {
                 }));
             empty("No pipelines").button(all)
         } else if self.mr.is_none() && !self.read_only {
-            let run = button("pipelines.empty.run", "Run…").on_click(cx.listener(
-                |this, _, window, cx| {
-                    let target = this.picked_repo(cx);
-                    this.open_run_for(target, window, cx);
-                },
-            ));
+            let run = button("pipelines.empty.run", "Run…")
+                .on_click(cx.listener(|this, _, window, cx| this.open_run_for(None, window, cx)));
             empty("No pipelines").button(run)
         } else {
             empty("No pipelines")
@@ -285,7 +283,12 @@ impl Pipelines {
             .button(clear)
     }
 
-    fn render_list(&mut self, rows: Rc<Vec<CachedPipeline>>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_list(
+        &mut self,
+        rows: Rc<Vec<CachedPipeline>>,
+        ringed: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let keys: Vec<PipelineListKey> = rows
             .iter()
             .map(|item| {
@@ -320,6 +323,7 @@ impl Pipelines {
             })
             .collect();
         ui::util::sync_list(&self.list, &mut self.list_keys, keys);
+        let held = self.held(&rows, ringed, cx);
         let me = cx.weak_entity();
         let rows_list = list(self.list.clone(), move |ix, _, cx| {
             let Some(item) = rows.get(ix) else {
@@ -328,15 +332,14 @@ impl Pipelines {
             me.upgrade()
                 .map(|me| {
                     me.update(cx, |this, cx| {
-                        let row = this
-                            .row(
-                                &item.repo,
-                                item.repo_name.clone(),
-                                item.row_id.clone(),
-                                &item.pipeline,
-                                cx,
-                            )
-                            .into_any_element();
+                        let row = this.row(
+                            &item.repo,
+                            item.repo_name.clone(),
+                            item.row_id.clone(),
+                            &item.pipeline,
+                            cx,
+                        );
+                        let row = held.row(row, &item.repo, item.pipeline.id, None);
                         let key = (item.repo.clone(), item.pipeline.id);
                         let jobs = this
                             .expanded
@@ -349,6 +352,7 @@ impl Pipelines {
                                     item.jobs_id.clone(),
                                     &item.pipeline,
                                     j.read(cx),
+                                    &held,
                                     cx,
                                 )
                                 .into_any_element()

@@ -18,8 +18,8 @@ pub use api::*;
 use detached_core::error::Result;
 use detached_core::types::PipelineStatus;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, Div, Hsla, IntoElement, ParentElement, SharedString,
-    Styled, Window, div,
+    AnyElement, AnyView, App, AppContext, Div, Focusable, Hsla, IntoElement, ParentElement,
+    SharedString, Styled, Window, div,
 };
 use kit::Tone;
 use kit::basis::row;
@@ -79,15 +79,10 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             "panel.mergeRequests",
             "Merge Requests",
             Group::View,
-            |w, cx| {
-                pages::open(pages::MERGE_REQUESTS, w, cx);
-                if let Some(Ok(list)) = pages::view(w, cx).map(|v| v.downcast::<MrList>()) {
-                    list.update(cx, |list, cx| list.focus(w, cx));
-                }
-            },
+            |w, cx| open_list::<MrList>(pages::MERGE_REQUESTS, w, cx),
         ),
         actions::register(cx, "panel.pipelines", "Pipelines", Group::View, |w, cx| {
-            pages::open(pages::PIPELINES, w, cx)
+            open_list::<Pipelines>(pages::PIPELINES, w, cx)
         }),
         actions::register(
             cx,
@@ -97,6 +92,14 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             |w, cx| dock::with_active_repo("Run Pipeline", run_pipeline, w, cx),
         ),
     ]
+}
+
+/// Opens the page `id` with the keyboard in its list.
+fn open_list<V: Focusable>(id: &'static str, window: &mut Window, cx: &mut App) {
+    pages::open(id, window, cx);
+    if let Some(Ok(list)) = pages::view(window, cx).map(|v| v.downcast::<V>()) {
+        window.focus(&list.focus_handle(cx), cx);
+    }
 }
 
 fn mrs_repo(view: &AnyView, cx: &App) -> Option<String> {

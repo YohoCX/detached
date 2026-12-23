@@ -37,10 +37,7 @@ impl Pipelines {
             button("pipelines.run", "Run…")
                 .main()
                 .disabled(off || self.busy)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    let target = this.picked_repo(cx);
-                    this.open_run_for(target, window, cx);
-                }))
+                .on_click(cx.listener(|this, _, window, cx| this.open_run_for(None, window, cx)))
         });
         row()
             .gap(space::MD)

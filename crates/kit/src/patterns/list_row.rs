@@ -199,6 +199,11 @@ impl ListRow {
         self.picked
     }
 
+    /// For a list that keeps the keyboard itself, whether it is at this row.
+    pub fn ringed(self, ringed: bool) -> Self {
+        self.hold(Hold::Ringed(ringed))
+    }
+
     pub(super) fn hold(mut self, hold: Hold) -> Self {
         self.hold = hold;
         self

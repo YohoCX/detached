@@ -7,8 +7,9 @@ use detached_core::types::{
 };
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, Context, Entity, InteractiveElement, IntoElement, ListState, ParentElement, Render, Role,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
+    App, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ListState, ParentElement,
+    Render, Role, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder,
 };
 use kit::Tone;
 use kit::basis::{column, scroll};
@@ -24,6 +25,7 @@ use kernel::resource::{Interest, Resource};
 use kernel::workspace::Workspace;
 
 mod item;
+mod keys;
 mod rows;
 mod run;
 mod toolbar;
@@ -107,6 +109,11 @@ pub struct Pipelines {
     list: ListState,
     list_keys: Vec<rows::PipelineListKey>,
     cache: Option<Rc<Vec<rows::CachedPipeline>>>,
+    focus: FocusHandle,
+    /// Where the keyboard is in the list.
+    at: Option<keys::At>,
+    /// The next frame scrolls there.
+    reveal: bool,
     /// The last action's error.
     note: Option<String>,
     busy: bool,
@@ -120,10 +127,15 @@ impl Pipelines {
         repo: Option<(Scope, String)>,
         mr: Option<u64>,
         read_only: bool,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let subscriptions = vec![Workspace::observe(cx, |this, cx| this.sync(cx))];
+        let focus = cx.focus_handle().tab_stop(true);
+        let subscriptions = vec![
+            Workspace::observe(cx, |this, cx| this.sync(cx)),
+            cx.on_focus(&focus, window, |_, _, cx| cx.notify()),
+            cx.on_blur(&focus, window, |_, _, cx| cx.notify()),
+        ];
         let mut this = Pipelines {
             read_only,
             fixed: repo,
@@ -144,6 +156,9 @@ impl Pipelines {
             list: ui::util::top_list(),
             list_keys: Vec::new(),
             cache: None,
+            focus,
+            at: None,
+            reveal: false,
             note: None,
             busy: false,
             run: None,
@@ -152,10 +167,6 @@ impl Pipelines {
         };
         this.sync(cx);
         this
-    }
-
-    pub fn embedded(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::new(None, None, false, window, cx)
     }
 
     /// The single repo this view targets, or `None` when it shows several.
@@ -568,7 +579,8 @@ impl Pipelines {
 }
 
 impl Render for Pipelines {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ringed = self.focus.contains_focused(window, cx) && window.last_input_was_keyboard();
         let (body, bar_note, setup_off) = if self.active_repos.is_empty() {
             let add = button("pipelines.addRepo", "Add a repository")
                 .on_click(|_, window, cx| repos::open_add(window, cx));
@@ -579,9 +591,9 @@ impl Render for Pipelines {
                 true,
             )
         } else if self.is_all() {
-            self.render_all(cx)
+            self.render_all(ringed, cx)
         } else {
-            self.render_single(cx)
+            self.render_single(ringed, cx)
         };
 
         let show_controls = self.mr.is_none() && !self.active_repos.is_empty() && !setup_off;
@@ -612,7 +624,7 @@ impl Render for Pipelines {
                 d.child(middle(self.controls(cx)).flex_none().pb(space::MD))
             })
             .children(stale)
-            .child(body)
+            .child(self.walked(cx).child(body))
             .children(self.run.as_ref().map(|f| {
                 // Marks the floating sheet boundary for modal reachability checks.
                 div().id("modal.panel").child(self.run_sheet(f, cx))

@@ -77,6 +77,10 @@ pub(super) const SECTIONS: &[Section] = &[
                 draw: |_, _| usual(list_row("r.picked", "Retry failed payments").picked(true)),
             },
             Cell {
+                state: "With the keyboard",
+                draw: |_, _| usual(list_row("r.ringed", "Name the currency").ringed(true)),
+            },
+            Cell {
                 state: "Unread",
                 draw: |_, _| {
                     usual(

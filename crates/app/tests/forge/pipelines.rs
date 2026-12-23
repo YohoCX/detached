@@ -227,6 +227,77 @@ fn pipeline_run_on_the_page_is_for_the_project_picked_there(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn the_keyboard_walks_the_runs_and_the_jobs_of_an_open_one(cx: &mut TestAppContext) {
+    use detached_forge_fake::Job as FakeJob;
+
+    let (mut app, forge, _) = open_forge_setup(cx, |_, _, seed| {
+        let runs = &mut seed.projects[0].pipelines;
+        let sha = runs[0].sha.clone();
+        let job = |id| FakeJob {
+            id,
+            name: format!("test {id}"),
+            stage: "test".into(),
+            status: Status::Success,
+            log: "done\n".into(),
+        };
+        runs.push(Pipeline {
+            id: 50,
+            r#ref: "feature".into(),
+            sha,
+            status: Status::Success,
+            jobs: (51..100).map(job).collect(),
+            source: None,
+        });
+    });
+    let cx = &mut app;
+    let in_view = |cx: &mut VisualTestContext, id: (&'static str, u64)| {
+        cx.find(id).is_some_and(|e| e.visible())
+    };
+    show(cx, "gitlab");
+    act(cx, "panel.pipelines");
+    wait_until(cx, |cx| cx.find(("pipeline", 50u64)).is_some());
+
+    // Enter unfolds the last run, the arrows go on into its jobs.
+    cx.press("end");
+    cx.press("enter");
+    wait_until(cx, |cx| cx.find(("job", 51u64)).is_some());
+    cx.press("end");
+    settle(cx);
+    assert!(in_view(cx, ("job", 99u64)));
+    assert!(!in_view(cx, ("pipeline", 50u64)));
+    cx.press("up");
+    cx.press("enter");
+    wait_until(cx, |cx| {
+        cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Job { id: 98, .. })))
+    });
+
+    // Back at the first run, which Enter folds again.
+    act(cx, "panel.pipelines");
+    cx.press("home");
+    settle(cx);
+    assert!(in_view(cx, ("pipeline", 100u64)));
+    cx.press("enter");
+    wait_until(cx, |cx| cx.find(("job", 101u64)).is_some());
+    cx.press("enter");
+    assert!(cx.find(("job", 101u64)).is_none());
+
+    let before = requested(&forge, "/gitlab/api/v4/projects/group/app/pipelines");
+    cx.press("r");
+    wait_until(cx, |_| {
+        requested(&forge, "/gitlab/api/v4/projects/group/app/pipelines") > before
+    });
+    cx.press("n");
+    wait_until(cx, |cx| cx.find("run.form").is_some());
+
+    // In a field they are letters.
+    cx.click("run.add");
+    cx.click(("run.key", 0usize));
+    cx.press("n");
+    cx.press("r");
+    assert_eq!(value(cx, ("run.key", 0usize)).as_deref(), Some("nr"));
+}
+
+#[gpui_kit::test]
 fn a_running_pipeline_polls_every_5_s_while_shown(cx: &mut TestAppContext) {
     let (mut app, forge, mut seed) = open_forge_setup(cx, |_, _, seed| {
         seed.projects[0].pipelines[0].status = Status::Running;

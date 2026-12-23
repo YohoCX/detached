@@ -1,8 +1,8 @@
 use detached_core::types::{Job, JobAction, Pipeline, PipelineAction, PipelineStatus, Stage};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, Context, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
+    AnyElement, App, Context, ElementId, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use kernel::doc::{DocRef, Location};
 use kernel::nav;
@@ -15,6 +15,7 @@ use kit::patterns::{ListRow, list_row};
 use kit::tokens::{ICON_SMALL, height, space};
 
 use super::super::{name, now, pipeline_tone, took};
+use super::keys::Held;
 use super::{Pipelines, status_word};
 use crate::util::{ago, when};
 
@@ -72,7 +73,7 @@ impl Pipelines {
         row_id: ElementId,
         p: &Pipeline,
         cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> ListRow {
         let sha = ui::fmt::short_sha(&p.sha, 8).to_string();
         let end = p.finished.unwrap_or_else(now);
         let dur_text = p.started.map(|s| took(Some((end - s).max(0) as u64)));
@@ -194,6 +195,35 @@ impl Pipelines {
         item_row
     }
 
+    /// Shows the log of the job `j`.
+    pub(super) fn opens(
+        &self,
+        repo: &str,
+        p: &Pipeline,
+        j: &Job,
+    ) -> impl Fn(&mut Window, &mut App) + 'static + use<> {
+        let loc = Location {
+            repo: repo.to_string(),
+            rev: None,
+            path: String::new(),
+            line: None,
+            doc: Some(DocRef::Job {
+                repo: repo.to_string(),
+                project: p.project.clone(),
+                pipeline: Some(p.id),
+                id: j.id,
+                name: j.name.clone(),
+            }),
+        };
+        let scope = self.scope.id().clone();
+        move |window, cx| {
+            if Workspace::get(cx).scope().id() == &scope {
+                nav::visit(cx, &loc);
+                crate::dock::open_beside(loc.clone().into(), true, window, cx);
+            }
+        }
+    }
+
     fn job(
         &self,
         repo: &str,
@@ -201,23 +231,9 @@ impl Pipelines {
         j: &Job,
         inline_stage: Option<(usize, &Stage)>,
         cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> ListRow {
         let duration = took(j.duration);
-        let doc = DocRef::Job {
-            repo: repo.to_string(),
-            project: p.project.clone(),
-            pipeline: Some(p.id),
-            id: j.id,
-            name: j.name.clone(),
-        };
-        let loc = Location {
-            repo: repo.to_string(),
-            rev: None,
-            path: String::new(),
-            line: None,
-            doc: Some(doc),
-        };
-        let scope = self.scope.id().clone();
+        let open = self.opens(repo, p, j);
         let inline_name = inline_stage.filter(|(_, g)| !g.name.eq_ignore_ascii_case(&j.name));
         let lead = row()
             .flex_none()
@@ -254,12 +270,7 @@ impl Pipelines {
             .leading(lead)
             .tip(job_tip)
             .trailing(trailing)
-            .on_click(move |_, w, cx| {
-                if Workspace::get(cx).scope().id() == &scope {
-                    nav::visit(cx, &loc);
-                    crate::dock::open_beside(loc.clone().into(), true, w, cx);
-                }
-            });
+            .on_click(move |_, window, cx| open(window, cx));
         if !self.read_only {
             let act = |id: &'static str, icon: Icon, label: &'static str, a: JobAction| {
                 let (r, project, pid, n) = (repo.to_string(), p.project.clone(), p.id, j.id);
@@ -288,6 +299,7 @@ impl Pipelines {
         jobs_id: ElementId,
         p: &Pipeline,
         jobs: &Resource<Vec<Stage>>,
+        held: &Held,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let sub = || row().h(height::row()).px(space::SM).gap(space::SM);
@@ -322,7 +334,8 @@ impl Pipelines {
                 .enumerate()
                 .flat_map(|(i, g)| {
                     if let [only] = g.jobs.as_slice() {
-                        return vec![self.job(repo, p, only, Some((i, g)), cx).into_any_element()];
+                        let job = self.job(repo, p, only, Some((i, g)), cx);
+                        return vec![held.row(job, repo, p.id, Some(only.id))];
                     }
                     let stage = sub()
                         .id(("stage", i))
@@ -342,9 +355,10 @@ impl Pipelines {
                     let mut out = Vec::with_capacity(1 + g.jobs.len());
                     out.push(stage.into_any_element());
                     out.extend(g.jobs.iter().map(|j| {
+                        let job = self.job(repo, p, j, None, cx);
                         div()
                             .pl(space::MD)
-                            .child(self.job(repo, p, j, None, cx))
+                            .child(held.row(job, repo, p.id, Some(j.id)))
                             .into_any_element()
                     }));
                     out
