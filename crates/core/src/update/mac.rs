@@ -133,6 +133,8 @@ fn recover(app: &Path) -> Result<bool> {
             ));
         }
     };
+    #[cfg(target_os = "macos")]
+    forget(&stage.join("Detached.app"));
     match fs::remove_dir_all(&stage) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -238,6 +240,16 @@ pub(super) fn apply(app: &Path, package: &Path) -> Result<()> {
         return Err(update);
     }
     Ok(())
+}
+
+/// Takes a staged copy out of LaunchServices, which would keep it as another Detached.
+#[cfg(target_os = "macos")]
+fn forget(app: &Path) {
+    const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+    _ = std::process::Command::new(LSREGISTER)
+        .arg("-u")
+        .arg(app)
+        .output();
 }
 
 #[cfg(target_os = "macos")]

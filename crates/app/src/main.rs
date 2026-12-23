@@ -126,12 +126,7 @@ fn main() {
     };
     let (ui, ui_problem) = ui_state::load(&core.config_dir);
     let text_size = core.get_settings().text_size();
-    let mut app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
-    if headless {
-        app = app
-            .with_windowing(WindowingRequest::Headless)
-            .with_quit_mode(QuitMode::Explicit);
-    }
+    let app = application(headless, smoke);
     // Before `run`: macOS delivers the files Finder opens us with once the app has launched.
     let (urls, opened) = futures::channel::mpsc::unbounded();
     app.on_open_urls(move |u| _ = urls.unbounded_send(u));
@@ -208,10 +203,24 @@ fn main() {
                 detached_app::today::welcome(cx);
             }
         }
-        if !headless {
+        if !headless && !smoke {
             cx.activate(true);
         }
     });
+}
+
+fn application(headless: bool, smoke: bool) -> gpui_kit::Application {
+    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    if headless {
+        return app
+            .with_windowing(WindowingRequest::Headless)
+            .with_quit_mode(QuitMode::Explicit);
+    }
+    // An update tries the new app while the old one runs: no second icon in the Dock.
+    match smoke && cfg!(target_os = "macos") {
+        true => app.with_windowing(WindowingRequest::Headless),
+        false => app,
+    }
 }
 
 fn install_panic_hook() {
