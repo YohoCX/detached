@@ -142,10 +142,11 @@ pub(super) fn groups(
         .filter(|set| set.visible())
         .cloned()
         .collect();
+    let checkouts = (!Workspace::get(cx).repos().is_empty()).then_some(None);
     let on_mission = pages::is_open(pages::MISSION, window, cx);
     let picked = on_mission.then(|| Workspace::get(cx).session_id().to_string());
     let mut found: [Vec<AnyElement>; 4] = Default::default();
-    for set in sets.iter().map(Some).chain([None]) {
+    for set in sets.iter().map(Some).chain(checkouts) {
         let meta = data::session_signal(cx, set);
         let at = state(meta.signal);
         let row = mission(shell, set, at, meta, picked.as_deref(), cx);

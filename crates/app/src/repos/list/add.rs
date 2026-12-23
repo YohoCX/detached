@@ -16,13 +16,15 @@ use kit::basis::{Icon, column, row, small};
 use kit::controls::{
     Button, FieldEvent, FieldState, button, checkbox, field, icon_button, segmented, toggle,
 };
-use kit::patterns::{list_row, sheet};
+use kit::patterns::{list_row, setting, sheet};
 use kit::tokens::space;
 
 use super::Repositories;
 use crate::pages;
 use crate::repos::{repository, select_workspace};
 use crate::util::folder_name;
+
+const READ_ONLY: &str = "Agents read them and never write there";
 
 /// The folders inside the one that is written, to walk through a host's disk.
 #[derive(Default)]
@@ -105,6 +107,12 @@ impl Add {
 
     fn written(state: &Entity<FieldState>, cx: &Context<Self>) -> String {
         state.read(cx).value().trim().to_owned()
+    }
+
+    /// Whether `found` is about the folder that is written.
+    fn is_read(&self, cx: &Context<Self>) -> bool {
+        let written = Self::written(&self.folder, cx);
+        written.trim_end_matches(['/', '\\']) == self.looked
     }
 
     fn choose(&mut self, to: Entity<FieldState>, window: &mut Window, cx: &mut Context<Self>) {
@@ -285,11 +293,13 @@ impl Add {
                     .min_w_0()
                     .child(field("add.folder", &self.folder, "Folder").fault(fault)),
             )
-            .child(match local {
-                true => button("add.choose", "Choose…").on_click(choose),
-                false => button("add.look", "Look here")
-                    .on_click(cx.listener(|this, _, _, cx| this.look(cx))),
-            });
+            .child(
+                match local && (self.is_read(cx) || Self::written(&self.folder, cx).is_empty()) {
+                    true => button("add.choose", "Choose…").on_click(choose),
+                    false => button("add.look", "Look here")
+                        .on_click(cx.listener(|this, _, _, cx| this.look(cx))),
+                },
+            );
         let folder = format!("{}/", self.looked);
         let found = self.found.iter().enumerate().map(|(n, repo)| {
             let path = repo.path.clone();
@@ -321,12 +331,14 @@ impl Add {
             .children(said.map(|s| small(s).dim()))
             .child(found)
             .child(
-                toggle("add.read-only", "Agents read them and never write there")
-                    .on(self.read_only)
-                    .on_change(cx.processor(|this, on, _, cx| {
-                        this.read_only = on;
-                        cx.notify();
-                    })),
+                setting("add.read-only.row", READ_ONLY).control(
+                    toggle("add.read-only", READ_ONLY)
+                        .on(self.read_only)
+                        .on_change(cx.processor(|this, on, _, cx| {
+                            this.read_only = on;
+                            cx.notify();
+                        })),
+                ),
             )
     }
 
@@ -376,9 +388,7 @@ impl Add {
                 .all(|s| !Self::written(s, cx).is_empty()),
             false => {
                 let all_left = !self.found.is_empty() && self.left.len() == self.found.len();
-                let written = Self::written(&self.folder, cx);
-                let same = written.trim_end_matches(['/', '\\']) == self.looked;
-                same && !self.looked.is_empty() && !all_left
+                self.is_read(cx) && !self.looked.is_empty() && !all_left
             }
         };
         let label = match (self.by_link, self.found.len() - self.left.len()) {

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::common::*;
-use detached_app::{actions, settings, shell};
+use detached_app::{actions, pages, settings, shell};
 use detached_core::api;
 use detached_core::sessions;
 use detached_core::types::{AccountInput, Provider};
@@ -186,6 +186,36 @@ fn a_worktree_deleted_on_disk_drops_out_when_the_window_gets_focus(cx: &mut Test
             repos.all(|r| Repo::get(cx, &r.path).is_some_and(|r| r.status().is_some()))
         })
     });
+}
+
+#[gpui_kit::test]
+fn with_nothing_here_pages_lead_to_the_first_repository_and_mission(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        layout(sb);
+        let id = api::get_settings(&sb.state).workspaces[0].id.clone();
+        api::remove_workspace(&sb.state, id).unwrap();
+    });
+    cx.click("page.history");
+    wait_until(cx, |cx| cx.find("history.new").is_some());
+    cx.click("history.new");
+    wait_until(cx, |cx| cx.find("today.addRepo").is_some());
+
+    assert!(cx.find("sessions.row.main").is_none());
+    cx.click("menu.more");
+    cx.click("page.processes");
+    wait_until(cx, |cx| cx.find("processes.add-repository").is_some());
+    cx.click("processes.add-repository");
+    wait_until(cx, |cx| cx.find("add.sheet").is_some());
+    // A typed folder is looked in by a button too, not by Enter alone.
+    let lib = path(cx.sb.repo("lib"));
+    cx.click("add.folder");
+    cx.input(&lib);
+    cx.click("add.look");
+    wait_until(cx, |cx| cx.find(("found", 0usize)).is_some());
+    assert!(cx.find("add.look").is_none() && cx.find("add.choose").is_some());
+    cx.click("add.go");
+    wait_until(cx, |cx| paths(cx) == [lib.as_str()]);
+    wait_until(cx, |cx| cx.find("sessions.row.main").is_some());
 }
 
 #[gpui_kit::test]
@@ -552,7 +582,7 @@ fn fetch_update_and_prune_run_on_the_current_repo_and_say_how_it_went(cx: &mut T
 #[gpui_kit::test]
 fn without_repositories_the_title_bar_offers_no_branch_and_no_sync(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |_| {});
-    cx.click("sessions.row.main");
+    cx.update(|w, cx| pages::open(pages::MISSION, w, cx));
     for id in ["branches", "sync.fetch", "sync.pull"] {
         assert!(cx.find(id).is_none(), "{id}");
     }
