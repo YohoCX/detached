@@ -15,7 +15,7 @@ pub fn register(cx: &mut App) {
     crate::settings::register_page(
         cx,
         "usage",
-        "Usage",
+        "Limits and prices",
         crate::settings::Group::Agents,
         settings::page,
     );

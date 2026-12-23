@@ -23,7 +23,7 @@ impl Render for Sheet {
             Dialog::Manage(m) => match m.mode {
                 Manage::Archive => format!("Archive {}?", m.set.name),
                 Manage::Resume(_) => format!("Resume {}?", m.set.name),
-                Manage::Cleanup(Some(_)) => "Remove from session".into(),
+                Manage::Cleanup(Some(_)) => "Take out of the mission".into(),
                 Manage::Cleanup(None) => "Remove worktrees".into(),
             },
             Dialog::Result(_, set) if self.busy => format!("Preparing {}", set.name),
@@ -622,9 +622,9 @@ impl Sheet {
                         .iter()
                         .any(|member| &member.repo == repo && member.state.is_gone());
                     let label = if gone {
-                        "Drop from session"
+                        "Take out of the mission"
                     } else {
-                        "Keep the worktree, drop it from the session"
+                        "Keep the worktree, take it out of the mission"
                     };
                     let (scope, set, repo) = (m.scope.clone(), m.set.clone(), repo.clone());
                     let handle = cx.weak_entity();
@@ -896,7 +896,7 @@ impl Sheet {
                                         let handle = cx.weak_entity();
                                         d.child(button(
                                             ("sessions.result.drop", i),
-                                            "Drop from session",
+                                            "Take out of the mission",
                                             Kind::Quiet,
                                             true,
                                             move |_, cx| {

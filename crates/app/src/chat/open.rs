@@ -192,7 +192,7 @@ fn can_open_here(repo: &str, cx: &mut App) -> bool {
         return true;
     }
     kernel::activity::say(
-        "Select a repository in this session to chat about",
+        "Choose a repository of this mission to chat about",
         false,
         cx,
     );

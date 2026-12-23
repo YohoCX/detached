@@ -184,7 +184,7 @@ fn new_chat_menu(this: WeakEntity<ChatList>, cx: &App) -> DrawnMenu {
         })
     };
     if w.session_id() != MAIN {
-        menu = menu.item("This session", |_, cx| super::new_session_chat(cx));
+        menu = menu.item("This mission", |_, cx| super::new_session_chat(cx));
         if places.is_empty() {
             return refresh(menu);
         }

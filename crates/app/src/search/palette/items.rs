@@ -408,7 +408,7 @@ fn open_recent(loc: Location, scope: ScopeId, cx: &mut App) {
                     files::open(cx, loc);
                     return;
                 }
-                Ok(_) => "The recent file is outside the current session.".into(),
+                Ok(_) => "The file is not in this mission.".into(),
                 Err(error) => error.to_string(),
             };
             kernel::activity::say(error, true, cx);
@@ -598,7 +598,7 @@ fn chat_role(c: &crate::chat::SessionChat) -> &'static str {
     if c.worker.is_some() {
         "Worker"
     } else if c.conductor {
-        "Conductor"
+        "Lead"
     } else if c.past_only {
         "Earlier chat"
     } else {

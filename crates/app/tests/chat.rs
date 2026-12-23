@@ -1260,7 +1260,7 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
     let places: Vec<_> = (0..8usize)
         .filter_map(|n| label(cx, ("menu.item", n)))
         .collect();
-    assert_eq!(places, ["This session", "solo", "Refresh"]);
+    assert_eq!(places, ["This mission", "solo", "Refresh"]);
     cx.press("escape");
 
     back_to_chat(cx);

@@ -104,7 +104,7 @@ impl Kind {
                 t if t.is_empty() => "Run forge action".into(),
                 t => capitalize(&t),
             },
-            Kind::Mission => "Approve mission scope".into(),
+            Kind::Mission => "Approve the mission".into(),
             Kind::Tool => format!("Allow {}", kind(tool)),
         }
     }
