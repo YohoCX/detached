@@ -4,6 +4,7 @@ use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
+use kernel::agents::Edit;
 use kernel::calls::{ChatAction, Scope as HostScope, WriteOutcome};
 use kernel::chat::Chat;
 use kernel::session::PromptState;
@@ -200,6 +201,14 @@ impl ChatView {
         if chat.terminal || self.send_paused(cx) {
             return;
         }
+        if chat.agent_missing(cx) {
+            self.unsent = Some(now);
+            // It may have come since it was last looked for.
+            if let Some(scope) = route(chat.scope(), cx) {
+                crate::settings::notice_failure(scope.edit_agents(cx, Edit::Scan), cx);
+            }
+            return;
+        }
         let prompt = match prepare(
             &self.input.read(cx).value(),
             &self.pasted,
@@ -226,6 +235,14 @@ impl ChatView {
         let draft = self.take_draft(cx);
         self.hand_over(draft, prompt, now, cx);
         self.clear_composer(window, cx);
+    }
+
+    pub(super) fn send_unsent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.session.read(cx).agent_missing(cx)
+            && let Some(now) = self.unsent.take()
+        {
+            self.send(now, window, cx);
+        }
     }
 
     /// Gives `text` to the agent at once, past what is written in the box.

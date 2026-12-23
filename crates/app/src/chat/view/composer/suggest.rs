@@ -64,6 +64,7 @@ fn mention(kind: &str, icon: Icon, text: &str, about: impl Into<SharedString>) -
 
 impl ChatView {
     pub(in crate::chat::view) fn composer_changed(&mut self, cx: &mut Context<Self>) {
+        self.unsent = None;
         let input = self.input.read(cx);
         let has_draft =
             !input.value().is_empty() || !self.pasted.is_empty() || !self.attached.is_empty();

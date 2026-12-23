@@ -285,8 +285,12 @@ fn configured_cli(
     let config: adapters::Config = core.get_settings().block(BLOCK).unwrap_or_default();
     let setting = config.cli.get(p.id).map(String::as_str);
     let env = core.env();
-    let cli = adapters::find_cli(p, setting, &env)
-        .ok_or_else(|| Error::Other(format!("{} has no CLI: see the Agents page", p.name)))?;
+    let cli = adapters::find_cli(p, setting, &env).ok_or_else(|| {
+        Error::Other(format!(
+            "{} is not installed: see Installed agents in Settings",
+            p.name
+        ))
+    })?;
     let has = core.cli_version(p, &cli, &env, deadline, false)?;
     Ok((cli.into_os_string(), has))
 }
@@ -311,7 +315,7 @@ fn start_in(
             return Err(Error::Other(e));
         }
         Cli::Old(need) => Some(format!(
-            "{} needs {} {need} or newer; this one is {has}. Update it: see the Agents page.",
+            "{} needs {} {need} or newer; this one is {has}. Update it: see Installed agents in Settings.",
             p.name, p.cli
         )),
         Cli::Blocked if spec.kind != Kind::Chat => {

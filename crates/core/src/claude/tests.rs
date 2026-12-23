@@ -474,7 +474,7 @@ fn a_claude_below_the_floor_or_blocked_warns_a_chat_and_refuses_a_participant() 
     assert!(
         note.contains("2.1.500 or newer")
             && note.contains("2.1.400")
-            && note.contains("Agents page"),
+            && note.contains("Installed agents"),
         "{note}"
     );
     let verifier = Spec::new(&CLAUDE, &run.repo, Kind::Verifier);

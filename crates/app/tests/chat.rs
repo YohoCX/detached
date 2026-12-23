@@ -733,26 +733,53 @@ fn floor(sb: &Sandbox, min: &str) {
 }
 
 #[gpui_kit::test]
-fn without_a_cli_it_says_how_to_get_one(cx: &mut TestAppContext) {
+fn without_an_agent_the_message_waits_in_the_box_until_it_is_installed(cx: &mut TestAppContext) {
     let cx = &mut open_bare(cx);
+    wait_until(cx, |cx| cx.find("chat.missing").is_some());
+    assert_eq!(
+        label(cx, "chat.missing").as_deref(),
+        Some("Claude Agent is not installed")
+    );
     say(cx, "hello");
-    wait_for_item(cx, "has no CLI: see the Agents page");
-    wait_until(cx, |cx| {
-        try_composer(cx).is_some_and(|c| c.value() == Some("hello"))
-    });
-    assert_eq!(topic(cx), None);
-    assert!(!items(cx).iter().any(|i| i.starts_with("You:")));
+    settle(cx);
+    assert_eq!(composer(cx).value(), Some("hello"));
+    assert!(items(cx).is_empty(), "nothing is tried without an agent");
+    assert!(cx.find("chat.restart").is_none());
+    cx.click("chat.install");
+    wait_until(cx, |cx| cx.find("agents.claude.row").is_some());
+
     // One below the floor runs, with a warning that points to the same page.
     floor(&cx.sb, "2.1.500");
     set_cli(cx, &detached_core::testutil::claude::fake());
-    cx.press("enter");
+    let scan = cx.update(|_, cx| {
+        kernel::calls::Scope::local(String::new()).edit_agents(cx, kernel::agents::Edit::Scan)
+    });
+    cx.foreground_executor().block_test(scan).unwrap();
+    cx.update(|_, cx| detached_app::settings::close(cx));
     wait_for_item(cx, "needs claude 2.1.500 or newer; this one is 2.1.400");
     wait_for_item(cx, "said hello");
-    assert!(
-        items(cx)
-            .iter()
-            .any(|i| i.contains("2.1.400. Update it: see the Agents page."))
-    );
+    assert!(cx.find("chat.missing").is_none());
+    assert_eq!(composer(cx).value(), Some(""));
+}
+
+#[gpui_kit::test]
+fn an_agent_gone_since_gives_the_message_back_and_goes_on_once_it_is_there(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open(cx);
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| kernel::agents::Agents::global(cx).read(cx).loaded())
+    });
+    set_cli(cx, Path::new("/nowhere/claude"));
+    say(cx, "hello");
+    wait_until(cx, |cx| cx.find("chat.missing").is_some());
+    wait_until(cx, |cx| {
+        try_composer(cx).is_some_and(|c| c.value() == Some("hello"))
+    });
+    assert!(cx.find("chat.restart").is_none(), "Restart cannot help");
+    set_cli(cx, &detached_core::testutil::claude::fake());
+    cx.press("enter");
+    wait_for_item(cx, "said hello");
 }
 
 #[gpui_kit::test]
