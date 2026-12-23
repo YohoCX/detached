@@ -62,6 +62,25 @@ fn arrows_pass_what_is_off_and_enter_acts(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn what_an_item_names_is_closed_from_the_menu(cx: &mut TestAppContext) {
+    let ran = Ran::default();
+    let log = ran.clone();
+    let mut cx = stage(cx, move |_, _| {
+        let log = log.clone();
+        menu_button(button("more", "More"), move |_| {
+            let (open, close) = (log.clone(), log.clone());
+            let file = item("file", "a.rs").on_click(move |_, _| open.borrow_mut().push("open"));
+            menu().item(file.on_close(move |_, _| close.borrow_mut().push("close")))
+        })
+    });
+    click_held(&mut cx, "more");
+    cx.update(|w, cx| w.click(("close", 0_usize), cx));
+    settle(&mut cx);
+    assert_eq!(*ran.borrow(), ["close"]);
+    assert!(!shown(&mut cx, "file"));
+}
+
+#[gpui_kit::test]
 fn it_opens_from_the_keyboard_and_walks_around(cx: &mut TestAppContext) {
     let (mut cx, ran) = opened(cx);
     press(&mut cx, &["escape"]);

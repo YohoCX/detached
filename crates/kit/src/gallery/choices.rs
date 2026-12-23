@@ -187,6 +187,17 @@ pub(super) const SECTIONS: &[Section] = &[
         name: "Menu",
         cells: &[
             Cell {
+                state: "What can be closed",
+                draw: |_, _| {
+                    menu_button(icon_button("m.open", Icon::More, "2 more tabs"), |_| {
+                        menu()
+                            .item(item("main", "main.rs").on_close(|_, _| {}))
+                            .item(item("lib", "lib.rs").on_close(|_, _| {}))
+                    })
+                    .into_any_element()
+                },
+            },
+            Cell {
                 state: "Under a button",
                 draw: |_, _| {
                     menu_button(button("m.more", "More").icon(Icon::More), |_| {

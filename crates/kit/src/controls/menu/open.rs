@@ -17,7 +17,7 @@ use gpui_kit::{
 use super::Menu;
 use super::rows::reveal;
 use crate::basis::{KEYS, divider, hold, panel};
-use crate::controls::{FieldEvent, FieldState, search};
+use crate::controls::{FieldEvent, FieldState, cross, search};
 use crate::theme::{theme, within};
 use crate::tokens::{MENU, height, space, width};
 
@@ -316,6 +316,14 @@ fn level(
                         press.update(cx, |s, cx| s.point(depth, n, cx));
                         Opener::press(&press, window, cx);
                     })
+                    .children(item.on_close.clone().map(|close| {
+                        let menu = this.clone();
+                        let act = move |window: &mut Window, cx: &mut App| {
+                            menu.update(cx, |s, cx| s.close(cx));
+                            close(window, cx);
+                        };
+                        cross(("close", n), format!("Close {}", item.label), act, cx)
+                    }))
                     .children(lit.then(|| inside.take()).flatten())
             })
     });
