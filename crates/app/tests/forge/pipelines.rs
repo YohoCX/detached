@@ -796,7 +796,9 @@ fn the_checks_tab_says_the_worst_across_repositories_and_opens_its_runs(cx: &mut
 
     // Each repo's pipelines land on their own; the words list both once both have.
     let both = "github: Pipeline #200: failed\ngitlab: Pipeline #100: success";
-    wait_until(cx, |cx| tab_state(cx, "tab.checks").as_deref() == Some(both));
+    wait_until(cx, |cx| {
+        tab_state(cx, "tab.checks").as_deref() == Some(both)
+    });
 
     cx.click("doc.session-overview");
     show_runs(cx, "github");
