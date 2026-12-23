@@ -125,7 +125,7 @@ impl Pipelines {
             None => {
                 let w = Workspace::get(cx);
                 let cur = w.session_current();
-                let mut r: Vec<String> = w.session_repos().iter().map(|r| r.path.clone()).collect();
+                let mut r: Vec<String> = w.repos_at_hand().iter().map(|r| r.path.clone()).collect();
                 r.sort_by_key(|p| (self.has_setup_problem(p, cx), cur != Some(p)));
                 r
             }
@@ -375,16 +375,13 @@ impl Pipelines {
     }
 
     fn run_project_field(&self, f: &RunForm, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let session_repos = Workspace::get(cx).session_repos().to_vec();
-        if self.fixed.is_some() || session_repos.len() < 2 {
+        let repos = Workspace::get(cx).repos_at_hand().to_vec();
+        if self.fixed.is_some() || repos.len() < 2 {
             return None;
         }
-        let picked = session_repos.iter().position(|r| r.path == f.repo);
-        let names: Vec<SharedString> = session_repos
-            .iter()
-            .map(|r| r.name.clone().into())
-            .collect();
-        let paths: Vec<String> = session_repos.into_iter().map(|r| r.path).collect();
+        let picked = repos.iter().position(|r| r.path == f.repo);
+        let names: Vec<SharedString> = repos.iter().map(|r| r.name.clone().into()).collect();
+        let paths: Vec<String> = repos.into_iter().map(|r| r.path).collect();
         let this = cx.weak_entity();
         let picker = select("run.project", "Repository", names)
             .picked(picked)

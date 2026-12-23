@@ -4,11 +4,12 @@ use std::rc::Rc;
 
 use detached_core::types::{MergeRequest, MrFilter, MrState, PipelineStatus};
 use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::actions::Confirm;
 use gpui_kit::{
-    AnyElement, App, AppContext, BoxShadow, Context, Div, ElementId, Entity, FocusHandle,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Role,
-    ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    UniformListScrollHandle, Window, div, point, prelude::FluentBuilder,
+    AnyElement, App, AppContext, Axis, Context, Div, ElementId, Entity, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role, ScrollStrategy,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle,
+    Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
@@ -16,11 +17,11 @@ use kernel::forge::{self, Listed};
 use kernel::nav;
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
-use kit::basis::{Icon, column, divider, list, row, scroll, tiny, title};
+use kit::Tone;
+use kit::basis::{Icon, column, divider, list, row, scroll, tiny, title, walks};
 use kit::controls::{Button, FieldState, button, dot, icon_button, search, select, tag, tip};
 use kit::patterns::{Empty, ListRow, banner, empty, list_row};
-use kit::tokens::{RING, height, radius, space, width};
-use kit::{Tone, colors};
+use kit::tokens::{height, space, width};
 
 use super::mr::{bare_title, location, number};
 use super::{middle, name, now, pipeline_tone, setup_empty};
@@ -65,16 +66,6 @@ fn joined(parts: [Option<String>; 4]) -> String {
 
 fn nothing(why: Empty) -> AnyElement {
     scroll("mrs.empty", middle(why).pb(space::XL)).into_any_element()
-}
-
-fn focus_ring(cx: &App) -> BoxShadow {
-    BoxShadow {
-        color: colors(cx).run.opacity(0.6),
-        offset: point(Pixels::ZERO, Pixels::ZERO),
-        blur_radius: Pixels::ZERO,
-        spread_radius: RING,
-        inset: true,
-    }
 }
 
 fn mr_footer(text: &'static str, cx: &App) -> impl IntoElement + use<> {
@@ -204,10 +195,6 @@ impl MrList {
                 [only] => Some(only.path.clone()),
                 _ => None,
             })
-    }
-
-    pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
-        window.focus(&self.focus, cx);
     }
 
     fn refresh(&self, cx: &mut Context<Self>) {
@@ -500,40 +487,32 @@ impl MrList {
             return;
         }
         match e.keystroke.key.as_str() {
-            "r" => {
-                self.refresh(cx);
-                return cx.stop_propagation();
-            }
-            "c" => {
-                // The action reads this list.
-                window.defer(cx, create);
-                return cx.stop_propagation();
-            }
-            _ => {}
+            "r" => self.refresh(cx),
+            // The action reads this list.
+            "c" => window.defer(cx, create),
+            _ => return,
         }
-        let MrItems::Rows(rows) = &self.ensure_cache(cx).items else {
-            return;
-        };
-        let rows = rows.clone();
-        let at = self.focused_index(&rows);
-        match e.keystroke.key.as_str() {
-            "down" | "up" => {
-                let step = if e.keystroke.key == "down" { 1 } else { -1 };
-                let last = rows.len() as isize - 1;
-                let next = (at as isize + step).clamp(0, last) as usize;
-                let target = &rows[next];
-                self.focused_row = Some((target.repo.clone(), target.mr.number));
-                self.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
-                cx.stop_propagation();
-                cx.notify();
+        cx.stop_propagation();
+    }
+
+    /// `body` with the keys that walk its `rows` and open the one the keyboard is at.
+    fn walked(&self, body: Div, rows: Rc<Vec<CachedMr>>, cx: &Context<Self>) -> Div {
+        let (at, count) = (self.focused_index(&rows), rows.len());
+        let (repo, number) = (rows[at].repo.clone(), rows[at].mr.number);
+        let focus = self.focus.clone();
+        let go = cx.processor(move |this, to: usize, window, cx| {
+            let row = &rows[to];
+            this.focused_row = Some((row.repo.clone(), row.mr.number));
+            this.scroll.scroll_to_item(to, ScrollStrategy::Nearest);
+            window.focus(&this.focus, cx);
+            cx.notify();
+        });
+        walks(body, Axis::Vertical, at, count, go).on_action(move |_: &Confirm, window, cx| {
+            match focus.is_focused(window) {
+                true => open_mr(repo.clone(), number, window, cx),
+                false => cx.propagate(),
             }
-            "enter" => {
-                let item = &rows[at];
-                open_mr(item.repo.clone(), item.mr.number, window, cx);
-                cx.stop_propagation();
-            }
-            _ => {}
-        }
+        })
     }
 
     fn retry(cx: &mut Context<Self>) -> Button {
@@ -564,7 +543,7 @@ impl MrList {
     ) -> AnyElement {
         let scope = Workspace::get(cx).scope().clone();
         self.jira.sync(&scope, cx);
-        let focused = (self.focus.is_focused(window) && window.last_input_was_keyboard())
+        let focused = (self.focus.contains_focused(window, cx) && window.last_input_was_keyboard())
             .then(|| self.focused_index(&rows));
         let explanation = focused
             .and_then(|at| rows.get(at))
@@ -594,14 +573,7 @@ impl MrList {
                             .into_any_element()
                         });
                     let row = Self::row(item, jira_chip, item.is(&shown));
-                    Some(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .rounded(radius::ROW)
-                            .when(focused == Some(ix), |d| d.shadow(vec![focus_ring(cx)]))
-                            .child(row),
-                    )
+                    Some(row.ringed(focused == Some(ix)))
                 })
                 .ok()
                 .flatten();
@@ -631,6 +603,12 @@ impl MrList {
     }
 }
 
+impl Focusable for MrList {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
 impl Render for MrList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = match Workspace::get(cx).shown() {
@@ -642,6 +620,17 @@ impl Render for MrList {
             (cache.items.clone(), cache.stale_error.clone())
         };
         let show_controls = !matches!(items, MrItems::NoRepo | MrItems::Setup(..));
+        let place = column()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .gap_0()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key));
+        let place = match &items {
+            MrItems::Rows(rows) => self.walked(place, rows.clone(), cx),
+            _ => place,
+        };
         let body = match items {
             MrItems::Rows(rows) => self.render_rows(rows, shown, window, cx),
             MrItems::NoRepo => {
@@ -669,8 +658,6 @@ impl Render for MrList {
             .test_support()
             .role(Role::Main)
             .aria_label("Merge requests")
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::on_key))
             .size_full()
             .min_h_0()
             .gap_0()
@@ -685,6 +672,6 @@ impl Render for MrList {
                 d.child(middle(self.controls(cx)).flex_none().pb(space::MD))
             })
             .children(stale)
-            .child(body)
+            .child(place.child(body))
     }
 }

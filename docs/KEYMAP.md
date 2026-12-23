@@ -83,7 +83,7 @@ scrolling or a focus change dismisses the labels.
 | `app.settings` | Settings (accounts, removed repos, git) | Cmd+, | M1 | V1 |
 | `app.quit` | Quit | Ctrl+Q on Linux and Windows (Cmd+Q menu on macOS) | 0.9.0 | F |
 | `panel.mergeRequests` | The page of merge requests; in its list ↑ ↓ pick, Enter opens, R refreshes, C creates | Cmd+Shift+Space M | M2 | V5 |
-| `panel.pipelines` | The page of pipelines | Cmd+Shift+Space G | M2 | F |
+| `panel.pipelines` | The page of pipelines; in its list ↑ ↓ pick a run or a job of an open one, Enter opens, R refreshes, N runs one | Cmd+Shift+Space G | M2 | F |
 | `vcs.fileHistory` | History of the open file | — | M2 | V4 |
 | `vcs.lineHistory` | History of selected lines in the file editor | — | | V4 |
 | `mr.create` | Create a merge request from the current branch | — | M2 | V5 |
