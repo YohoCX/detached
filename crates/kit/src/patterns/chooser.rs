@@ -280,7 +280,7 @@ impl Chooser {
             left: Vec::new(),
             lit: None,
             scroll: UniformListScrollHandle::new(),
-            pointer: None,
+            pointer: Some(window.mouse_position()),
             end: None,
             close: Rc::new(close),
             _typed,

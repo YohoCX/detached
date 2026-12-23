@@ -151,7 +151,7 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
             has_writable_repo,
             |w, cx| {
                 if branches::is_open(w, cx) {
-                    ui::overlay::close(w, cx);
+                    crate::window::sink(w, cx);
                 } else {
                     dock::with_active_repo(
                         "Choose checkout for branch",

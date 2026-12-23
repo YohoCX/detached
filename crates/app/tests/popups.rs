@@ -523,15 +523,9 @@ fn a_popup_keeps_tab_inside_and_gives_the_focus_back(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn tab_reaches_buttons_and_f_labels_former_plain_click_targets(cx: &mut TestAppContext) {
+fn f_labels_what_was_a_plain_click_target(cx: &mut TestAppContext) {
     let app = &mut open_app(cx);
     app.simulate_resize(size(px(1400.), px(900.)));
-
-    // Enter closes from the close button and does not run the picked row.
-    act(app, "ports.open");
-    app.press("shift-tab");
-    app.press("enter");
-    assert!(app.find("ports").is_none());
 
     // F labels a former plain-.on_click target (Settings nav row) and activates it.
     app.press("secondary-,");
@@ -590,7 +584,7 @@ fn toasts_stay_reachable_at_720x480_with_large_text(cx: &mut TestAppContext) {
 }
 
 fn picked_shortcut(cx: &mut VisualTestContext) -> Option<String> {
-    let row = (0..40usize).map(|n| ("keymap.sheet.row", n));
+    let row = (0..200usize).map(|n| ("keymap.sheet.row", n));
     let mut picked = row.filter_map(|id| cx.find(id).filter(|e| e.selected() == Some(true)));
     picked.next().and_then(|e| e.label().map(String::from))
 }

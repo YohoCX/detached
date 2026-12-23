@@ -151,7 +151,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         title: "Files",
         icon: kit::basis::Icon::Folder,
         shelf: Shelf::Pinned(30),
-        action: None,
+        action: Some("panel.project"),
         badge: None,
         view: |w, cx| cx.new(|cx| Files::new(Of::Session, w, cx)).into(),
         shown: None,

@@ -3,9 +3,8 @@
 use detached_core::adapters::QUOTA_PROVIDERS;
 use detached_core::plugins::State as PluginState;
 use detached_core::update::Install;
-use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
+    AnyElement, App, Context, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use kernel::update::{State as UpdateState, Update};
@@ -243,27 +242,21 @@ fn place(page: PageSpec, open: &pages::Page, cx: &App) -> AnyElement {
 fn update(cx: &App) -> Option<impl IntoElement + use<>> {
     let update = Update::global(cx).read(cx);
     let version = &update.release.as_ref()?.version;
-    let percent = match (&update.install, &update.state) {
-        (Some(Install::Deb), _) | (_, UpdateState::Ready) => None,
-        (_, state) => state.percent(),
+    let deb = update.install == Some(Install::Deb);
+    let ready = !deb && update.state == UpdateState::Ready;
+    let label = match update.state.percent() {
+        _ if deb => format!("Version {version} is out"),
+        _ if ready => format!("Version {version} is ready"),
+        Some(percent) => format!("Updating {percent}%"),
+        None => format!("Update to {version}"),
     };
-    let label = match (&update.install, &update.state) {
-        (Some(Install::Deb), _) => format!("Version {version} is out"),
-        (_, UpdateState::Ready) => format!("Version {version} is ready"),
-        _ => percent.map_or_else(
-            || format!("Update to {version}"),
-            |p| format!("Updating {p}%"),
-        ),
-    };
-    let busy = matches!(
-        update.state,
-        UpdateState::Downloading { .. } | UpdateState::Verifying | UpdateState::Installing
-    );
-    Some(
-        div().id("update.line").test_support().relative().child(
-            button("update", label)
-                .busy(busy)
-                .on_click(|_, _, cx| settings::open(cx, "updates")),
-        ),
-    )
+    let line = action_row("update", label, Icon::Refresh, |_, cx| {
+        settings::open(cx, "updates");
+    });
+    let restart =
+        button("update.restart", "Restart").on_click(|_, w, cx| settings::restart_asking(w, cx));
+    Some(match ready {
+        true => line.action(restart),
+        false => line,
+    })
 }

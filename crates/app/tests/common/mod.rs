@@ -894,7 +894,13 @@ pub fn pick_place(cx: &mut VisualTestContext, label: &str) {
     if cx.find("places").is_none() {
         cx.press("secondary-o");
     }
-    wait_until(cx, |cx| row_of(cx, "places.row", label).is_some());
+    let lines = |cx: &mut VisualTestContext| {
+        let rows = (0..40usize).filter_map(|n| cx.find(("places.row", n)));
+        let labels: Vec<_> = rows.map(|r| r.label().map(String::from)).collect();
+        format!("{labels:?}")
+    };
+    let there = |cx: &mut VisualTestContext| row_of(cx, "places.row", label).is_some();
+    wait_until_or(cx, there, lines);
     let row = row_of(cx, "places.row", label).unwrap();
     cx.click(row);
     settle(cx);

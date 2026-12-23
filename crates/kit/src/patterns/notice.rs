@@ -76,8 +76,12 @@ impl ParentElement for Notice {
 }
 
 impl RenderOnce for Notice {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let close = self.close;
+        // The words change under the pointer, and a tip comes up later than it was asked for.
+        let of = (self.id.clone(), "says");
+        let says = window.use_keyed_state(of, cx, |_, _| SharedString::default());
+        says.update(cx, |says, _| *says = self.says.clone());
         let head = row()
             .items_start()
             .child(
@@ -130,7 +134,7 @@ impl RenderOnce for Notice {
             .pl(space::MD)
             .when_some(self.focus, |d, focus| d.track_focus(&focus))
             .when_some(self.on_hover, |d, f| d.on_hover(f))
-            .tooltip(tip(self.says))
+            .tooltip(move |window, cx| tip(says.read(cx).clone())(window, cx))
             .child(head)
             .children(body)
             .children(foot);

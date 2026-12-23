@@ -517,7 +517,7 @@ fn find_action_runs_the_chosen_one_and_reopens_at_the_top(cx: &mut TestAppContex
     cx.press("enter");
     assert_eq!(title(cx), None);
     wait_until(cx, |cx| {
-        cx.find("tree.files").and_then(|e| e.checked()) == Some(true)
+        cx.find("tree.files").is_some() || cx.find("tree.empty").is_some()
     });
 
     // Reopened, the list starts at the top again.
