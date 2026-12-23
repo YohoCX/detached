@@ -33,5 +33,3 @@ crates/kernel/src/proc.rs src 900
 crates/kernel/src/pty.rs src 1465
 crates/kernel/src/remote/devices.rs src 961
 crates/kernel/src/resource.rs src 843
-crates/ui/src/lib.rs src 1118
-crates/ui/src/overlay.rs src 1360

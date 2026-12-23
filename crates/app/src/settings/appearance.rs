@@ -12,12 +12,12 @@ use kernel::settings::Settings;
 use kit::Tone;
 use kit::controls::{button, segmented, toggle};
 use kit::patterns::{said, setting, settings, settings_page, stepper, theme_tile};
-use kit::theme::Colors;
+use kit::theme::file::File;
 use kit::tokens::space;
 
 use super::{ground, notice_failure};
-use crate::appearance::theme::{self, Mode};
-use crate::{actions, appearance};
+use crate::actions;
+use crate::appearance::{self, Mode};
 
 const MODES: [(Mode, &str); 3] = [
     (Mode::System, "System"),
@@ -25,11 +25,8 @@ const MODES: [(Mode, &str); 3] = [
     (Mode::Dark, "Dark"),
 ];
 
-/// A theme's name, its colors in the light and in the dark.
-type Look = (String, Colors, Colors);
-
 struct Page {
-    looks: Vec<Look>,
+    looks: Vec<(String, File)>,
 }
 
 pub(super) fn page(_: &mut Window, cx: &mut App) -> AnyView {
@@ -37,11 +34,7 @@ pub(super) fn page(_: &mut Window, cx: &mut App) -> AnyView {
         let core = kernel::core(cx).clone();
         let loaded = blocking::run(cx, move || appearance::previews(&core));
         kernel::spawn_entity(cx, async move |this, cx| {
-            let looks = loaded.await.into_iter().map(|(name, light, dark)| {
-                let of = |t| theme::kit::colors(t);
-                (name, of(&light), of(&dark))
-            });
-            let looks = looks.collect();
+            let looks = loaded.await;
             this.update(cx, |page: &mut Page, cx| {
                 page.looks = looks;
                 cx.notify();
@@ -65,15 +58,15 @@ fn open_folder(cx: &mut App) {
 
 impl Page {
     fn themes(&self, cx: &App) -> impl IntoElement + use<> {
-        let dark = theme::is_dark(cx);
-        let (names, current) = theme::names(cx);
+        let dark = appearance::is_dark(cx);
+        let (names, current) = appearance::names(cx);
         let tiles = names.into_iter().map(|name| {
             let look = self.looks.iter().find(|l| l.0 == name);
-            let of = look.map(|l| if dark { l.2 } else { l.1 });
+            let of = look.map(|l| l.1.look(dark).colors);
             let id = SharedString::from(format!("settings.theme.{name}"));
             theme_tile(id, name.clone(), of)
                 .picked(name == current)
-                .on_click(move |_, _, cx| theme::choose(&name, cx))
+                .on_click(move |_, _, cx| appearance::choose(&name, cx))
         });
         RadioGroup::new("settings.theme")
             .aria_label("Theme")
@@ -119,10 +112,10 @@ fn backgrounds(cx: &App) -> impl IntoElement + use<> {
 
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mode = theme::mode(cx);
+        let mode = appearance::mode(cx);
         let modes = segmented("settings.mode", "Mode", MODES.map(|m| m.1))
             .picked(MODES.iter().position(|m| m.0 == mode).unwrap_or(0))
-            .on_pick(|n, window, cx| theme::set_mode(MODES[n].0, window, cx));
+            .on_pick(|n, _, cx| appearance::set_mode(MODES[n].0, cx));
         let percent = Settings::get(cx).text_size();
         let size: SharedString = format!("{percent}%").into();
         let act = |id: &'static str, label: &'static str, on: bool| {
@@ -145,7 +138,7 @@ impl Render for Page {
                 button("settings.themes", "Open themes folder")
                     .on_click(|_, _, cx| open_folder(cx)),
             );
-        let error = theme::error(cx).map(|e| said("settings.themeError", e, Tone::Waits));
+        let error = appearance::error(cx).map(|e| said("settings.themeError", e, Tone::Waits));
         settings_page("settings.appearance", "Appearance", [])
             .child(
                 settings()

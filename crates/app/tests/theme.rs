@@ -1,22 +1,21 @@
 use crate::common::*;
+use detached_app::appearance::{self, Mode};
 use detached_app::settings;
 use detached_core::settings::Settings;
-use gpui_kit::component::Theme as Kit;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Hsla, TestAppContext, VisualTestContext, WindowAppearance, px, rgb};
 use kernel::ground::{Choice, Kind, ground, set_ground};
-use ui::{text, theme};
 
 const MINE: &str = "themes/mine.json";
 
-fn mine(accent: &str) -> String {
+fn mine(primary: &str) -> String {
     format!(
-        r#"{{"name": "Mine", "light": {{"accent": "{accent}"}}, "dark": {{"accent": "{accent}"}}}}"#
+        r#"{{"name": "Mine", "light": {{"primary": "{primary}"}}, "dark": {{"primary": "{primary}"}}}}"#
     )
 }
 
-fn accent(cx: &mut VisualTestContext) -> Hsla {
-    cx.update(|_, cx| theme::theme(cx).accent)
+fn primary(cx: &mut VisualTestContext) -> Hsla {
+    cx.update(|_, cx| kit::colors(cx).pri)
 }
 
 fn red() -> Hsla {
@@ -32,31 +31,21 @@ fn an_edited_theme_shows_and_a_broken_one_keeps_the_last(cx: &mut TestAppContext
         let ui = r#"{"theme.name": "Mine", "ground.kind": "none"}"#;
         std::fs::write(config.join("ui.json"), ui).unwrap();
     });
-    assert_eq!(accent(cx), red(), "only the accent is its own");
-    let default = detached_app::appearance::previews(&cx.sb.state)
+    assert_eq!(primary(cx), red(), "only the main button is its own");
+    let default = appearance::previews(&cx.sb.state)
         .into_iter()
-        .find(|(name, _, _)| name == theme::DEFAULT)
+        .find(|(name, _)| name == "Graphite")
         .unwrap();
     cx.update(|_, cx| {
-        let base = if theme::is_dark(cx) {
-            &default.2
-        } else {
-            &default.1
-        };
-        assert_eq!(theme::theme(cx).muted, base.muted);
+        let base = default.1.look(appearance::is_dark(cx)).colors;
+        assert_eq!(kit::colors(cx).t2, base.t2);
     });
-    let before = cx.update(|_, cx| std::sync::Arc::downgrade(&theme::theme(cx)));
     cx.update(|_, cx| kernel::invalidate::watch(cx));
     wait_until(cx, |cx| cx.update(|_, cx| kernel::invalidate::watching(cx)));
     let file = cx.sb.state.config_dir.join(MINE);
     std::fs::write(&file, mine("#00ff00")).unwrap();
     let green: Hsla = rgb(0x00ff00).into();
-    wait_watched(cx, |cx| accent(cx) == green);
-    assert!(
-        before.upgrade().is_none(),
-        "reloaded theme drops old tokens"
-    );
-
+    wait_watched(cx, |cx| primary(cx) == green);
     std::fs::write(&file, "{ not json").unwrap();
     wait_watched(cx, |cx| {
         cx.activity(|s, _| {
@@ -65,27 +54,27 @@ fn an_edited_theme_shows_and_a_broken_one_keeps_the_last(cx: &mut TestAppContext
                 .is_some_and(|m| m.text.contains("Theme Mine not loaded"))
         })
     });
-    assert_eq!(accent(cx), green);
-    let error = cx.update(|_, cx| theme::error(cx)).unwrap();
+    assert_eq!(primary(cx), green);
+    let error = cx.update(|_, cx| appearance::error(cx)).unwrap();
     assert!(error.contains("themes/mine.json"), "{error}");
 }
 
 #[gpui_kit::test]
 fn another_theme_is_chosen_and_kept_across_a_restart(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
-    let (names, chosen) = cx.update(|_, cx| theme::names(cx));
+    let (names, chosen) = cx.update(|_, cx| appearance::names(cx));
     assert_eq!(names, ["Graphite", "Fleet", "Dracula", "Catppuccin"]);
     assert_eq!(chosen, "Graphite");
-    let default = accent(cx);
+    let default = primary(cx);
     let fonts = |cx: &mut VisualTestContext| {
         cx.update(|_, cx| {
-            let k = Kit::global(cx);
-            (k.font_family.to_string(), k.mono_font_family.to_string())
+            let theme = kit::theme(cx);
+            (theme.font.to_string(), theme.mono.to_string())
         })
     };
     assert_eq!(fonts(cx), ("Inter".into(), "JetBrains Mono".into()));
-    cx.update(|_, cx| theme::choose("Catppuccin", cx));
-    wait_until(cx, |cx| accent(cx) != default);
+    cx.update(|_, cx| appearance::choose("Catppuccin", cx));
+    wait_until(cx, |cx| primary(cx) != default);
     cx.update(|_, cx| kernel::ui_state::flush(cx));
     let ui = std::fs::read_to_string(cx.sb.state.config_dir.join("ui.json")).unwrap();
     assert!(ui.contains(r#""theme.name": "Catppuccin""#), "{ui}");
@@ -94,7 +83,7 @@ fn another_theme_is_chosen_and_kept_across_a_restart(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_mode_forces_light_or_dark_and_system_follows_the_window(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
-    let dark = |cx: &mut VisualTestContext| cx.update(|_, cx| theme::is_dark(cx));
+    let dark = |cx: &mut VisualTestContext| cx.update(|_, cx| appearance::is_dark(cx));
     let window = cx.update(|w, _| w.appearance());
     let system = matches!(
         window,
@@ -107,17 +96,19 @@ fn the_mode_forces_light_or_dark_and_system_follows_the_window(cx: &mut TestAppC
         cx.update(|w, cx| w.within("settings.mode").click(("option", option), cx));
         settle(cx);
         // What the shell runs when the window's appearance changes.
-        cx.update(theme::sync);
+        cx.update(|w, cx| appearance::follow(w, cx));
         let expected = mode.unwrap_or(system);
         assert_eq!(dark(cx), expected, "option {option}");
-        let (ours, kit) = cx.update(|_, cx| {
-            let (t, k) = (theme::theme(cx), Kit::global(cx));
-            (
-                [t.window_bg, t.popover_bg, t.active_bg],
-                [k.background, k.popover, k.list_active],
-            )
+        cx.update(|_, cx| {
+            let shown = kit::colors(cx);
+            assert_eq!(shown.dark(), expected, "option {option}");
+            let base = gpui_kit::base::Theme::global(cx).tokens.colors;
+            let window = gpui_kit::component::Theme::global(cx);
+            assert_eq!((base.background, base.foreground), (shown.pane, shown.t1));
+            assert_eq!(window.tokens.background, shown.bg.into());
+            assert_eq!(window.foreground, shown.t1);
+            assert_eq!(window.is_dark(), expected);
         });
-        assert_eq!(ours, kit, "the kit's widgets follow");
     }
     cx.update(|_, cx| kernel::ui_state::flush(cx));
     let ui = std::fs::read_to_string(cx.sb.state.config_dir.join("ui.json")).unwrap();
@@ -130,8 +121,8 @@ fn a_chosen_mode_holds_from_the_first_frame(cx: &mut TestAppContext) {
         let ui = sb.state.config_dir.join("ui.json");
         std::fs::write(ui, r#"{"theme.mode": "dark"}"#).unwrap();
     });
-    assert!(cx.update(|_, cx| theme::is_dark(cx)));
-    assert_eq!(cx.update(|_, cx| theme::mode(cx)), theme::Mode::Dark);
+    assert!(cx.update(|_, cx| appearance::is_dark(cx)));
+    assert_eq!(cx.update(|_, cx| appearance::mode(cx)), Mode::Dark);
 }
 
 #[gpui_kit::test]
@@ -139,20 +130,19 @@ fn text_size_persists_and_shortcuts_work_in_an_input(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         sb.state.change_text_size(|_| 140).unwrap();
     });
-    assert_eq!(cx.update(|_, _| text::body()), px(13.) * 1.4);
+    let size = |cx: &mut VisualTestContext| cx.update(|_, cx| px(kit::theme(cx).text));
+    assert_eq!(size(cx), px(18.2));
     cx.update(|_, cx| settings::open(cx, "appearance"));
     settle(cx);
     cx.click("text.increase");
     wait_until(cx, |cx| cx.settings(|s| s.text_size()) == 150);
     assert_eq!(cx.find("settings.textSize").unwrap().label(), Some("150%"));
     assert_eq!(Settings::load(&cx.sb.state.config_dir).text_size(), 150);
-    cx.update(|w, cx| {
-        let kit = Kit::global(cx);
-        assert_eq!(text::body(), px(19.5));
-        assert_eq!(theme::doc::h1(), px(39.));
-        assert_eq!(kit.font_size, px(19.5));
-        assert_eq!(kit.mono_font_size, px(19.5));
+    assert_eq!(size(cx), px(19.5));
+    cx.update(|w, _| {
         assert_eq!(w.rem_size(), px(19.5));
+        assert_eq!(kit::tokens::text::body(), px(21.));
+        assert_eq!(kit::tokens::prose::h1(), px(36.));
     });
     cx.click("settings.close");
     cx.press("secondary-p");
@@ -187,13 +177,13 @@ fn the_ground_shows_through_the_sheets_unless_none_or_kept_from_the_chat(cx: &mu
     let cx = &mut open_app(cx);
     let sheet = |cx: &mut VisualTestContext| {
         settle(cx);
-        cx.update(|_, cx| theme::theme(cx).panel_bg.a)
+        cx.update(|_, cx| kit::colors(cx).grounded)
     };
-    assert_eq!(sheet(cx), 0., "Depth is there from the start");
-    for (kind, behind_chat, solid) in [
-        (Kind::Snow, false, 1.),
-        (Kind::Snow, true, 0.),
-        (Kind::None, true, 1.),
+    assert!(sheet(cx), "Depth is there from the start");
+    for (kind, behind_chat, through) in [
+        (Kind::Snow, false, false),
+        (Kind::Snow, true, true),
+        (Kind::None, true, false),
     ] {
         cx.update(|_, cx| {
             let was = ground(cx);
@@ -206,20 +196,24 @@ fn the_ground_shows_through_the_sheets_unless_none_or_kept_from_the_chat(cx: &mu
                 cx,
             )
         });
-        assert_eq!(sheet(cx), solid, "{kind:?}, behind the chat {behind_chat}");
+        assert_eq!(
+            sheet(cx),
+            through,
+            "{kind:?}, behind the chat {behind_chat}"
+        );
     }
 }
 
 #[gpui_kit::test]
 fn opening_the_themes_folder_seeds_a_copy_to_edit(_cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    detached_app::appearance::seed(dir.path()).unwrap();
+    appearance::seed(dir.path()).unwrap();
     let text = std::fs::read_to_string(dir.path().join("my-theme.json")).unwrap();
     let seeded: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(seeded["name"], "My theme");
     assert_eq!(seeded["extends"], "Graphite");
     std::fs::write(dir.path().join("my-theme.json"), "{}").unwrap();
-    detached_app::appearance::seed(dir.path()).unwrap();
+    appearance::seed(dir.path()).unwrap();
     assert_eq!(
         std::fs::read_to_string(dir.path().join("my-theme.json")).unwrap(),
         "{}"
@@ -232,16 +226,11 @@ fn scaled_layout_tokens_and_settings_controls_hold_at_130_percent(cx: &mut TestA
         sb.state.change_text_size(|_| 130).unwrap();
     });
     cx.update(|_, _| {
-        assert_eq!(theme::rail::time(), px(34.) * 1.3);
-        assert_eq!(theme::chat::inline(), px(420.) * 1.3);
-        assert_eq!(theme::chat::week(), px(500.) * 1.3);
-        assert_eq!(theme::chat::five_hour(), px(600.) * 1.3);
-        assert_eq!(theme::chat::menu(), px(280.) * 1.3);
-        assert_eq!(theme::control::signal_pill_max(), px(220.) * 1.3);
-        assert_eq!(theme::control::machine_pill_max(), px(160.) * 1.3);
-        assert_eq!(theme::control::menu_hint_max(), px(160.) * 1.3);
-        assert_eq!(theme::control::tag_max(), px(160.) * 1.3);
-        assert_eq!(theme::quota::inline_metric(), px(72.) * 1.3);
+        use kit::tokens::{height, width};
+        assert_eq!(height::control(), px(36.));
+        assert_eq!(width::tag(), px(234.));
+        assert_eq!(width::menu_most(), px(416.));
+        assert_eq!(kit::tokens::window::rail(), px(325.));
     });
     cx.simulate_resize(gpui_kit::size(px(900.), px(640.)));
     cx.update(|_, cx| settings::open(cx, "appearance"));

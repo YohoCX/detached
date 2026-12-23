@@ -23,6 +23,7 @@ markdown = "1.0.0"
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 regex = "1"
 ropey = { version = "=2.0.0-beta.1", default-features = false }
+serde_json.workspace = true
 similar = { version = "2.7", features = ["unicode"] }
 tree-sitter = "0.26.13"
 tree-sitter-bash = "0.23.3"

@@ -39,6 +39,7 @@ mod drive {
     use std::time::Duration;
 
     use crate::common;
+    use detached_app::appearance::{self, Mode};
     use detached_core::api;
     use detached_core::git::testutil::Sandbox;
     use gpui_kit::test::{ElementSnapshot, TestEventExt, TestQueryExt, TestWindowExt};
@@ -47,7 +48,6 @@ mod drive {
         ScrollDelta, ScrollEvent, Window, point, px, size,
     };
     use serde_json::{Value, json};
-    use ui::theme::{self, Mode};
 
     pub fn main() {
         let Some(dir) = std::env::var_os("DRIVE").map(PathBuf::from) else {
@@ -251,7 +251,7 @@ mod drive {
                         "dark" => Mode::Dark,
                         _ => return Err("mode light|dark".into()),
                     };
-                    self.with(|w, cx| theme::set_mode(mode, w, cx))?;
+                    self.with(|_, cx| appearance::set_mode(mode, cx))?;
                     Ok(Value::Null)
                 }
                 "quit" => Ok(Value::Null),

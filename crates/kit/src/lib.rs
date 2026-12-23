@@ -27,7 +27,7 @@ pub use theme::{Theme, Tone, colors, theme};
 /// `gpui_kit::init`.
 pub fn init(cx: &mut gpui_kit::App) {
     if !cx.has_global::<Theme>() {
-        cx.set_global(Theme::default());
+        Theme::default().install(cx);
     }
     highlight::init(cx);
     find::init(cx);

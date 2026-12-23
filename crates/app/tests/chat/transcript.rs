@@ -818,8 +818,6 @@ fn changes_back_planned_files_docs_and_trust_stay_stable_in_narrow_pane(cx: &mut
 fn queue_editor_removed_toast_and_workers_drawer_stay_stable_in_narrow_pane(
     cx: &mut TestAppContext,
 ) {
-    use ui::theme;
-
     let cx = &mut open_seeded(cx, |sb| {
         sb.state.change_text_size(|_| 130).unwrap();
     });
@@ -866,7 +864,7 @@ fn queue_editor_removed_toast_and_workers_drawer_stay_stable_in_narrow_pane(
         "queue editor files fit inside editor: {files_box:?} vs {editor:?}"
     );
     assert!(
-        files_box.size.height <= theme::text::small() * 4.,
+        files_box.size.height <= kit::tokens::text::small() * 4.,
         "queue editor files clamp to 2 lines: {files_box:?}"
     );
     cx.click("chat.queue.cancel");

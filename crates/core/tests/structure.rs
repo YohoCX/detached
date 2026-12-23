@@ -1302,9 +1302,9 @@ fn patterns() {
         let lines: Vec<&str> = file.text.lines().collect();
         let lexed = lex_file(&lines);
         let is_test = test_mask(&lines, &lexed, file.is_test_file);
-        let ui_side = matches!(file.crate_name.as_str(), "app" | "ui" | "render" | "kit");
+        let ui_side = matches!(file.crate_name.as_str(), "app" | "kit");
         let is_activity_home = file.key == "crates/kernel/src/activity.rs";
-        let is_tooltip_home = file.key == "crates/ui/src/tooltip.rs";
+        let is_tooltip_home = file.key == "crates/kit/src/controls/tip.rs";
         let is_fmt_home = file.key == "crates/kit/src/fmt.rs";
 
         let mut comment_run = 0usize;
@@ -1361,7 +1361,7 @@ fn patterns() {
                     bump("local_fmt", &file.key, 1);
                 }
             }
-            if file.crate_name != "ui" && file.key != "crates/kit/src/tokens.rs" {
+            if file.key != "crates/kit/src/tokens.rs" {
                 bump("px_literal", &file.key, count_px_gt_one(&lex.code));
             }
             if file.crate_name == "app" {

@@ -21,7 +21,6 @@ detached-core.workspace = true
 detached-remote = { path = "../remote" }
 kernel = { package = "detached-kernel", path = "../kernel" }
 kit = { package = "detached-kit", path = "../kit" }
-ui = { package = "detached-ui", path = "../ui" }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

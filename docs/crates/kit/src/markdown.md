@@ -39,7 +39,7 @@ or an image means comes from the app.
 
 - A text with reference or footnote definitions stays in one piece: they resolve only within one.
 - The kit's theme is a global that `appearance::init` sets with the window; a unit test that draws
-  Markdown without a window of the app calls `ui::theme::init_active` itself.
+  Markdown without a window of the app calls `kit::init` itself.
 - Action names are global to the app: the kit's namespaces start with `kit_`, as the old kit has the
   plain ones.
 

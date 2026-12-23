@@ -36,7 +36,7 @@ use kernel::{invalidate, proc, session};
 
 use crate::actions::{self, Group, Registration};
 use crate::notices::Notices;
-use crate::{dock, keymap, pages, window};
+use crate::{appearance, dock, keymap, pages, window};
 use kit::frame::Labels;
 
 pub use crate::window::{Foot, ShellView, foot, main_window, overlay};
@@ -221,7 +221,7 @@ impl Shell {
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::appearance::init(cx);
-        ui::theme::sync(window, cx);
+        appearance::follow(window, cx);
         let workspace = window::workspace(window, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -325,7 +325,7 @@ impl Shell {
                 }
             }),
             cx.observe_window_bounds(window, |this, _, _| _ = this.labels.clear()),
-            cx.observe_window_appearance(window, |_, window, cx| ui::theme::sync(window, cx)),
+            cx.observe_window_appearance(window, |_, w, cx| appearance::follow(w, cx)),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     invalidate::activated(cx);

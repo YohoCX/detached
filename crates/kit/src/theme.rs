@@ -1,15 +1,18 @@
 //! The app's colors, fonts and text size: four themes of its own, each dark and light, or the
 //! user's.
 
-mod palettes;
+pub mod file;
 mod within;
 
+use std::borrow::Cow;
+
 use gpui_kit::base::input::CursorBlink;
-use gpui_kit::base::{ScrollbarStyles, ScrollbarTheme, Theme as Base};
-use gpui_kit::{App, Global, Hsla, SharedString, black, rgb};
+use gpui_kit::base::{ScrollbarStyles, ScrollbarTheme, Theme as Base, TypographyTokens};
+use gpui_kit::{App, Global, Hsla, SharedString, black, px, rgb};
 
 use crate::tokens;
-use palettes::PALETTES;
+use file::File;
+pub use file::names;
 pub use within::within;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -84,73 +87,6 @@ const BLACK: u32 = 0x000000;
 const NIGHT: u32 = 0x0b1b2b;
 
 impl Colors {
-    fn new(dark: bool, numbers: [u32; 24]) -> Self {
-        let [
-            bg,
-            pane,
-            card,
-            code,
-            bub,
-            input,
-            popover,
-            t1,
-            t2,
-            t3,
-            pri,
-            pri2,
-            onpri,
-            good,
-            bad,
-            wait,
-            run,
-            wait_word,
-            run_word,
-            kw,
-            ty,
-            func,
-            string,
-            number,
-        ] = numbers.map(|n| rgb(n).into());
-        let by = |d, l| pick(dark, (WHITE, d), (BLACK, l));
-        Self {
-            bg,
-            pane,
-            card,
-            code,
-            bub,
-            input,
-            popover,
-            t1,
-            t2,
-            t3,
-            line: by(7., 7.),
-            ring: by(8., 9.),
-            lift: pick(dark, (WHITE, 5.), (WHITE, 100.)),
-            lift2: pick(dark, (WHITE, 9.), (0xf6f6f7, 100.)),
-            hov: by(4., 4.),
-            sel: by(7., 6.),
-            at: by(8., 5.),
-            pri,
-            pri2,
-            onpri,
-            good,
-            bad,
-            wait,
-            run,
-            wait_word,
-            run_word,
-            kw,
-            ty,
-            func,
-            string,
-            number,
-            tog: pri,
-            knob: onpri,
-            off: by(14., 15.),
-            grounded: false,
-        }
-    }
-
     /// The same theme where a ground is behind the window.
     pub fn over_ground(self) -> Self {
         let by = |dark, light| pick(self.dark(), dark, light);
@@ -217,35 +153,13 @@ impl Colors {
         self.bad.opacity(0.1)
     }
 
-    /// The colors of a terminal's programs, for a theme that names none of its own.
-    pub fn ansi(&self) -> [Hsla; 16] {
-        let [red, green, blue] = [self.bad, self.good, self.run_word];
-        let (yellow, magenta, cyan) = (self.wait_word, self.kw, self.ty);
-        let hues = [self.t3, red, green, yellow, blue, magenta, cyan, self.t2];
-        std::array::from_fn(|n| if n == 15 { self.t1 } else { hues[n % 8] })
-    }
-
-    /// The lines of a history's graph, for a theme that names none of its own.
-    pub fn lanes(&self) -> [Hsla; 8] {
-        [
-            self.run,
-            self.good,
-            self.wait,
-            self.kw,
-            self.ty,
-            self.func,
-            self.bad,
-            self.string,
-        ]
-    }
-
     /// Behind a sheet.
     pub fn veil(&self) -> Hsla {
         black().opacity(if self.dark() { 0.5 } else { 0.25 })
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Theme {
     pub colors: Colors,
     /// What a program in a terminal paints with, in the order of its sixteen numbers.
@@ -260,42 +174,52 @@ pub struct Theme {
 
 impl Global for Theme {}
 
-/// The dark one of the first palette, until the app gives its own.
+/// The dark one of the first theme, until the app gives its own.
 impl Default for Theme {
     fn default() -> Self {
-        let colors = Colors::new(true, PALETTES[0].dark);
-        Self {
-            colors,
-            ansi: colors.ansi(),
-            lanes: colors.lanes(),
-            font: "Inter".into(),
-            mono: "JetBrains Mono".into(),
-            text: 13.,
-        }
+        Self::new(&File::default(), true, false, tokens::BODY)
     }
 }
 
-pub fn names() -> impl Iterator<Item = &'static str> {
-    PALETTES.iter().map(|p| p.name)
+const FONTS: [&[u8]; 6] = [
+    include_bytes!("../fonts/Inter-Regular.ttf"),
+    include_bytes!("../fonts/Inter-Medium.ttf"),
+    include_bytes!("../fonts/Inter-SemiBold.ttf"),
+    include_bytes!("../fonts/Inter-Bold.ttf"),
+    include_bytes!("../fonts/JetBrainsMono-Regular.ttf"),
+    include_bytes!("../fonts/JetBrainsMono-Bold.ttf"),
+];
+
+/// The families the bundled themes name.
+pub fn load_fonts(cx: &App) -> gpui_kit::Result<()> {
+    cx.text_system()
+        .add_fonts(FONTS.map(Cow::Borrowed).to_vec())
 }
 
 pub fn colors_of(name: &str, dark: bool) -> Option<Colors> {
-    let palette = PALETTES.iter().find(|p| p.name == name)?;
-    Some(match dark {
-        true => Colors::new(true, palette.dark),
-        false => Colors::new(false, palette.light),
-    })
+    file::bundled(name).map(|f| f.look(dark).colors)
 }
 
 impl Theme {
-    pub fn lane(&self, n: u32) -> Hsla {
-        self.lanes[n as usize % self.lanes.len()]
+    /// `text` is the size of ordinary words.
+    pub fn new(file: &File, dark: bool, over_ground: bool, text: f32) -> Self {
+        let look = file.look(dark);
+        let system = TypographyTokens::default();
+        Self {
+            colors: match over_ground {
+                true => look.colors.over_ground(),
+                false => look.colors,
+            },
+            ansi: look.ansi,
+            lanes: look.lanes,
+            font: file.font.clone().unwrap_or(system.sans),
+            mono: file.mono.clone().unwrap_or(system.mono),
+            text,
+        }
     }
 
-    /// For the kit alone, in an app whose windows still belong to another one.
-    pub fn share(self, cx: &mut App) {
-        tokens::set_text(self.text);
-        cx.set_global(self);
+    pub fn lane(&self, n: u32) -> Hsla {
+        self.lanes[n as usize % self.lanes.len()]
     }
 
     pub fn install(self, cx: &mut App) {
@@ -307,14 +231,16 @@ impl Theme {
             .thumb_hover(|t| t.bg(c.t1.opacity(0.35)))
             .thumb_active(|t| t.bg(c.t1.opacity(0.35)));
         base.scrollbar = ScrollbarTheme::new().with_styles(styles);
-        base.tokens.typography.sans = self.font.clone();
-        base.tokens.typography.mono = self.mono.clone();
+        let words = &mut base.tokens.typography;
+        (words.sans, words.mono) = (self.font.clone(), self.mono.clone());
+        (words.md.size, words.mono_md.size) = (px(self.text), px(self.text));
         let to = &mut base.tokens.colors;
         (to.background, to.foreground, to.surface) = (c.pane, c.t1, c.card);
         (to.primary, to.primary_foreground, to.ring) = (c.pri, c.onpri, c.run);
         (to.muted_foreground, to.border) = (c.t2, c.line);
         to.selection = c.selection();
-        self.share(cx);
+        tokens::set_text(self.text);
+        cx.set_global(self);
         cx.refresh_windows();
     }
 }

@@ -5,7 +5,7 @@ use std::cell::Cell;
 use gpui_kit::{Pixels, px};
 
 /// Ordinary words.
-const BODY: f32 = 13.;
+pub const BODY: f32 = 13.;
 
 thread_local! {
     static TEXT: Cell<f32> = const { Cell::new(BODY) };

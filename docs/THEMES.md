@@ -11,8 +11,8 @@ puts `my-theme.json` there, an editable copy of Graphite that extends it.
   "extends": "Graphite",
   "font": "Inter",
   "mono_font": "JetBrains Mono",
-  "light": { "accent": "#3574f0" },
-  "dark": { "accent": "#5b8ff9", "syntax": { "keyword": "#c792ea" } }
+  "light": { "primary": "#3574f0" },
+  "dark": { "primary": "#5b8ff9", "syntax": { "keyword": "#c792ea" } }
 }
 ```
 
@@ -24,10 +24,10 @@ puts `my-theme.json` there, an editable copy of Graphite that extends it.
 
 | Theme | Light | Dark |
 | --- | --- | --- |
-| [Graphite](../crates/app/themes/graphite.json) (default) | calm greys, color only for signals and code | the same at night |
-| [Fleet](../crates/app/themes/fleet.json) | cool greys, blue accent | the same at night |
-| [Dracula](../crates/app/themes/dracula.json) | white with GitHub's colors, purple accent | Dracula |
-| [Catppuccin](../crates/app/themes/catppuccin.json) | Latte, mauve accent | Mocha, mauve accent |
+| [Graphite](../crates/kit/themes/graphite.json) (default) | calm greys, color only for signals and code | the same at night |
+| [Fleet](../crates/kit/themes/fleet.json) | cool greys, blue for what is at work | the same at night |
+| [Dracula](../crates/kit/themes/dracula.json) | white with GitHub's colors, purple for what is at work | Dracula |
+| [Catppuccin](../crates/kit/themes/catppuccin.json) | Latte, mauve for what is at work | the same in Mocha |
 
 Stillness, Indigo, Slate and Classic are gone: a setting or an `extends` that names one gets Graphite.
 
@@ -35,35 +35,33 @@ Dracula uses the MIT-licensed [Dracula palette](https://github.com/dracula/dracu
 GitHub's MIT-licensed [Primer colors](https://github.com/primer/primitives) in the light. Catppuccin uses
 the MIT-licensed [Catppuccin palette](https://github.com/catppuccin/palette). Words in all of them are a
 step darker or lighter than the palette where it is hard to read: a unit test in
-`crates/ui/src/theme/tests.rs` holds 4.5:1 for words, on the sheets and on the grounds behind the window.
+`crates/kit/src/theme/tests.rs` holds 4.5:1 for words, on the sheets and on the grounds behind the window.
 The bundled files hold every token with its value.
 
 | Tokens | What they color |
 | --- | --- |
-| `ground`, `panel`, `panel_line`, `code`, `popup`, `input`, `scrim` | The window, panes and their edge, code views, menus, fields, the backdrop of dialogs |
-| `card`, `card_hover`, `card_inset` | Cards, a card under the pointer, an inset surface inside a card |
+| `ground`, `panel`, `code`, `popup` | The window, panes, code views, menus and fields |
+| `card` | Cards in the dark; in the light a card is of `popup` with an edge |
 | `fg`, `muted`, `faint`, `line` | Text, secondary text, small words such as a time, separators |
-| `accent`, `accent_fg`, `primary`, `primary_hover`, `primary_fg` | Highlights and the main button |
+| `primary`, `primary_hover`, `primary_fg` | The main button and a switch that is on |
 | `lift`, `lift_hover`, `ring` | An ordinary button, under the pointer, and its edge |
 | `bubble`, `tag` | Your message in a chat, a tag |
-| `hover`, `selected`, `selected_inactive`, `hit` | Rows under the pointer, picked rows and tabs, search hits |
-| `selected_ring` | The ring of what has the keyboard |
-| `error`, `warning`, `success` | Messages |
-| `wait`, `ready`, `fail`, each with `_dot` and `_bg` | Signals: waits for you, ready to accept, failed |
-| `run`, `run_dot` | Signal: at work |
-| `added`, `added_bg`, `modified`, `deleted`, `deleted_bg`, `conflict`, `untracked` | Change status |
-| `line_highlight`, `text_selection` | The editor's cursor line and selection |
-| `panel_shadow`, `shadow` | Lists of `{ "x", "y", "blur", "spread", "color", "inset" }`; `[]` for none |
+| `hover`, `selected` | Rows under the pointer, picked rows and tabs |
+| `error`, `success` | Failed or deleted, done or added |
+| `wait`, `wait_dot` | Signal: waits for you, in words and in marks |
+| `run`, `run_dot` | Signal: at work, in words and in marks |
 | `ansi` | 16 terminal colors |
 | `lanes` | 8 colors for the log graph |
-| `syntax` | `keyword`, `string`, `type`, `function`, `number`, `comment`, `constant` |
+| `syntax` | `keyword`, `string`, `type`, `function`, `number` |
+
+Other tokens, those of older files among them, are ignored.
 
 A file without a newer token keeps its own color in that place: `faint` follows `muted`, `ring` follows
 `line`, `lift` and `bubble` follow `card`, `lift_hover` follows `card_hover`, `tag` follows `selected`,
 `primary_hover` follows `primary`, `run` follows `modified`.
 
 With a ground behind the window (Settings › Appearance), the greys of every theme are those of
-`Theme::over_ground` in `crates/ui/src/theme/ground.rs`; its accent, signals and code keep their colors.
+`Colors::over_ground` in `crates/kit/src/theme.rs`; its main button, signals and code keep their colors.
 
 Enabled global folder plugins can add theme files listed in their manifests. Your files win over
 bundled themes, then plugin themes in plugin id order.

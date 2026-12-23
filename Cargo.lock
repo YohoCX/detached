@@ -1962,7 +1962,6 @@ dependencies = [
  "detached-kernel",
  "detached-kit",
  "detached-remote",
- "detached-ui",
  "embed-resource",
  "futures",
  "gpui-kit",
@@ -2067,6 +2066,7 @@ dependencies = [
  "mermaid-rs-renderer",
  "regex",
  "ropey",
+ "serde_json",
  "similar",
  "tree-sitter",
  "tree-sitter-bash",
@@ -2146,16 +2146,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-rustls-acme",
-]
-
-[[package]]
-name = "detached-ui"
-version = "0.11.0"
-dependencies = [
- "detached-kit",
- "gpui-kit",
- "serde",
- "serde_json",
 ]
 
 [[package]]
