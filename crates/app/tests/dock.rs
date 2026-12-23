@@ -199,7 +199,7 @@ fn a_tool_kept_in_every_mission_stands_in_the_next_one(cx: &mut TestAppContext) 
             .unwrap()
             .id;
     });
-    cx.simulate_resize(gpui_kit::size(px(2400.), px(900.)));
+    cx.simulate_resize(gpui_kit::size(px(1600.), px(900.)));
     let docs = |cx: &mut VisualTestContext| {
         cx.update(|w, cx| dock::open("docs", w, cx));
         settle(cx);
@@ -217,7 +217,12 @@ fn a_tool_kept_in_every_mission_stands_in_the_next_one(cx: &mut TestAppContext) 
         "sessions.row.{mission}"
     )));
     settle(cx);
-    wait_until(cx, |cx| cx.find("tab.docs").is_some());
+    let there = cx.update(|_, cx| {
+        let area = dock::current_area(cx).unwrap();
+        let tabs = dock::docs(area.read(cx));
+        tabs.iter().any(|(_, tab)| tab.read(cx).id() == "tab.docs")
+    });
+    assert!(there, "it stands in the next mission too");
     docs(cx);
     act(cx, "tab.close");
     assert!(cx.find("tab.docs").is_some(), "a kept tool stays");
