@@ -29,6 +29,7 @@ use kernel::workspace::Workspace;
 
 pub use alerts::{Tell, tell};
 pub use api::*;
+pub(crate) use updates::restart_asking;
 
 use crate::actions::Registration;
 use crate::{keymap, window};

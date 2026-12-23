@@ -70,7 +70,7 @@ fn feed(cx: &mut VisualTestContext, server: &Server, key: &str) -> TempDir {
 }
 
 #[gpui_kit::test]
-fn an_offered_update_shows_in_the_menu(cx: &mut TestAppContext) {
+fn an_offered_update_shows_at_the_foot_of_the_menu(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
     assert!(cx.find("update").is_none(), "nothing is offered by default");
     assert_eq!(
@@ -348,6 +348,23 @@ fn restart_now_asks_about_unsaved_edits_before_installing(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn restart_at_the_foot_of_the_menu_says_what_it_ends(cx: &mut TestAppContext) {
+    let cx = &mut open_app(cx);
+    offer(cx, Install::Windows);
+    assert!(cx.find("update.restart").is_none());
+    set(cx, |u| u.state = State::Ready);
+    cx.update(|_, cx| {
+        let talked = chat::session("/x/api", 0, cx);
+        talked.update(cx, |s, _| s.topic = Some("work".into()));
+    });
+    cx.click("update.restart");
+    assert!(cx.find("update.live").is_some());
+    cx.click("update.live.cancel");
+    assert!(cx.find("update.live").is_none());
+    assert_eq!(state(cx), State::Ready);
+}
+
+#[gpui_kit::test]
 fn restart_anyway_asks_about_unsaved_edits_after_the_live_warning(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
     let (file, _) = edit_loose(cx, "notes.txt", "orig");
@@ -393,9 +410,7 @@ fn downloading_update_percent_keeps_stable_width_at_130_percent(cx: &mut TestApp
             total: Some(100),
         }
     });
-    let bar = cx.find("page.today").unwrap().bounds();
     let at_1 = cx.find("update").unwrap().bounds();
-    assert!(at_1.right() <= bar.right() + px(1.));
 
     for pct in [42, 100] {
         set(cx, |u| {
@@ -404,9 +419,7 @@ fn downloading_update_percent_keeps_stable_width_at_130_percent(cx: &mut TestApp
                 total: Some(100),
             }
         });
-        let now = cx.find("update").unwrap().bounds();
-        assert_eq!(now.size.width, at_1.size.width);
-        assert!(now.right() <= bar.right() + px(1.));
+        assert_eq!(cx.find("update").unwrap().bounds(), at_1);
     }
 }
 

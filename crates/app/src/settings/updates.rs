@@ -11,6 +11,7 @@ use kit::controls::{Button, button};
 use kit::patterns::{Setting, banner, setting, settings, settings_page};
 
 use super::cli::{Cli, cli};
+use crate::window::confirm;
 use crate::{actions, dock, pages, terminal};
 
 pub(super) fn page(_: &mut Window, cx: &mut App) -> AnyView {
@@ -20,6 +21,21 @@ pub(super) fn page(_: &mut Window, cx: &mut App) -> AnyView {
         _update: cx.observe(&Update::global(cx), |_, _, cx| cx.notify()),
     })
     .into()
+}
+
+fn live(cx: &App) -> Vec<String> {
+    [dock::running(cx), terminal::live(cx)].concat()
+}
+
+/// Installs the update that is ready, asking first when that ends something.
+pub(crate) fn restart_asking(w: &mut Window, cx: &mut App) {
+    let live = live(cx);
+    if live.is_empty() {
+        return restart(w, cx);
+    }
+    let says = format!("Restarting ends {}.", live.join(", "));
+    let go = ("Restart anyway", restart);
+    confirm("update.live", "Restart Detached?", says, go).show(w, cx);
 }
 
 fn restart(w: &mut Window, cx: &mut App) {
@@ -47,7 +63,7 @@ impl Updates {
             button(id, label).on_click(move |_, _, cx| Update::global(cx).update(cx, f))
         };
         let ask = |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
-            let live = [dock::running(cx), terminal::live(cx)].concat();
+            let live = live(cx);
             match live.is_empty() {
                 true => restart(w, cx),
                 false => this.warning = Some(live),
