@@ -5,7 +5,7 @@ pub(crate) use super::open::history::{
     SessionChat, chats_of, history_menu, history_places, rename, session_history, worker_reports,
 };
 pub(crate) use super::open::{
-    answer, begin, command, confirm_stop, connected, foreground_worker, go_on, new_mission_here,
+    answer, begin, command, connected, foreground_worker, go_on, new_mission_here,
     new_session_chat, route, show_chat, show_owned, show_scoped, stop,
 };
 pub use super::open::{ask, compose, new_chat, resume, session, show};
