@@ -20,6 +20,7 @@ use kit::patterns::{list_row, sheet};
 use kit::tokens::space;
 
 use super::Repositories;
+use crate::pages;
 use crate::repos::{repository, select_workspace};
 use crate::util::folder_name;
 
@@ -227,7 +228,12 @@ impl Add {
             _ = this.update_in(cx, |this, window, cx| {
                 this.finish(done, cx);
                 if cloned {
-                    window.defer(cx, move |w, cx| repository::open(&path, w, cx));
+                    window.defer(cx, move |w, cx| {
+                        // The page that asked for it may be back by now.
+                        if pages::is_open(pages::REPOSITORIES, w, cx) {
+                            repository::open(&path, w, cx);
+                        }
+                    });
                 }
             });
         }));
