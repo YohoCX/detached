@@ -129,7 +129,7 @@ scrolling or a focus change dismisses the labels.
 | `pane.resizeUp` | Higher lower half | Ctrl+Cmd+Up / Alt+Shift+Up on Linux | Sessions | F |
 | `pane.focusDown` | Focus the panel's lower half | Cmd+Alt+Down / Ctrl+Shift+Down on Linux | Sessions | F |
 | `pane.resizeDown` | Shorter lower half | Ctrl+Cmd+Down / Alt+Shift+Down on Linux | Sessions | F |
-| `workspace.switch` | Places (machine, workspace, session) | Cmd+O, Cmd+Shift+Space H | 0.8.0 | RM31 |
+| `workspace.switch` | Workspaces of every machine, what is in them | Cmd+O, Cmd+Shift+Space H | 0.8.0 | RM31 |
 | `remote.connect` | Connect to a host… | — | 0.8.0 | RM31 |
 | `ports.open` | Ports screen | Cmd+Shift+Space P | 0.9.0 | RM31 |
 | `tour.welcome` | Show welcome tour | — | 0.9.3 | tour |
@@ -167,15 +167,17 @@ terminal find (`terminal.find`, `terminal.findNext`, `terminal.findPrev`), Mod+=
 size, and `keymap.json`'s `"terminal": {"shell": [...], "app": [...]}` moves actions either way
 (`"*"` in `shell` keeps only the leader).
 
-In a picker (session switcher, Places, Branches, Find Action, Git operations), Mod+1 through Mod+9
-pick the visible rows. Press Tab in the session switcher to hand the query over to Places at the
-session level.
+In a list (missions and tabs, workspaces, branches, Find Action, Git operations, shortcuts), Mod+1
+through Mod+9 pick the visible rows. Tab in the list of missions takes the query over to the
+workspaces.
 
 ## Popup screens
 
-Popup screens (such as Keyboard Shortcuts on Mod+/) and pickers share one fixed
-key contract. These keys are not rebindable. Esc always closes the whole overlay layer; leaving a
-screen's filter is Backspace, not Esc. 
+Popup screens (such as Ports) and pickers share one fixed key contract. A picker is a list that is
+filtered from the first letter: branches, workspaces, shortcuts, the palette. These keys are not
+rebindable. Esc always closes the whole overlay layer; leaving a screen's filter is Backspace, not Esc.
+What else can be done with a row of a picker is one step inside it, on →: a branch has its acts there,
+a workspace its missions, repositories, Rename and Delete.
 
 | Key | Screen, list mode | Picker, or a screen while filtering |
 | --- | --- | --- |
@@ -190,7 +192,7 @@ screen's filter is Backspace, not Esc.
 | Space | Quick Look of the row | Typed |
 | → / l | Drill into a child screen or row actions | → when the caret is at the end |
 | ← / h, Mod+[ (Alt+← on Linux) | Back, or close when there is no history | ← when the caret is at 0 |
-| Tab / Shift+Tab | Next / previous section (or next control when there are no sections, trapped) | Same |
+| Tab / Shift+Tab | Next / previous section (or next control when there are no sections, trapped) | First row of the next / previous group |
 | Shift+F10 / Menu | Open the row's context menu | Same |
 | F | Navigation labels | Typed |
 | Screen row action letters | Run the row action shown in the footer | Unavailable (dimmed in the footer) |

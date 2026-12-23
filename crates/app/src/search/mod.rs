@@ -3,6 +3,7 @@
 mod api;
 mod find;
 mod palette;
+mod shortcuts;
 
 pub(crate) use api::*;
 
@@ -10,7 +11,7 @@ use std::cell::Cell;
 
 use gpui_kit::{AnyView, App, AppContext, Global, Window};
 
-use crate::actions::Registration;
+use crate::actions::{self, Registration};
 use crate::dock;
 use crate::repos::RepoScope;
 use crate::window;
@@ -114,7 +115,13 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_checkout_picker(cx, |title, writable, f, w, cx| {
         choose_checkout_in(title, writable, f, w, cx);
     });
-    vec![]
+    vec![actions::register(
+        cx,
+        "keymap.sheet",
+        "Keyboard Shortcuts",
+        actions::Group::View,
+        shortcuts::toggle,
+    )]
 }
 
 /// The palette, drawn over the window while open; it registers the palette actions.

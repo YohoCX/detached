@@ -28,7 +28,10 @@ const FEW: usize = 5;
 
 type Group = (&'static str, Vec<Row>);
 
-fn action_group(a: &Action) -> &'static str {
+/// The names of `action_group`, with the pages and tools that have no action.
+pub(in crate::search) const GROUPS: [&str; 5] = ["Go to", "Tools", "Git", "Window", "Plugins"];
+
+pub(in crate::search) fn action_group(a: &Action) -> &'static str {
     match a.group {
         actions::Group::Navigate | actions::Group::Search => "Go to",
         actions::Group::View => "Window",
@@ -137,8 +140,7 @@ impl Palette {
             self.append_ext_docs(&mut rows);
             return rows;
         }
-        let names = ["Go to", "Tools", "Git", "Window", "Plugins"];
-        listed(grouped(items, &names, |i| match i {
+        listed(grouped(items, &GROUPS, |i| match i {
             Item::Action(a, _) => action_group(a),
             _ => "Tools",
         }))

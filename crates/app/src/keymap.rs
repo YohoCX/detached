@@ -4,7 +4,6 @@
 
 mod chord;
 mod page;
-mod sheet;
 mod terminal;
 #[cfg(test)]
 mod tests;
@@ -28,7 +27,6 @@ use ui::key_hints::KeyGroup;
 
 pub use chord::{Chord, Keys, bindings_for, format, parse};
 pub use page::page;
-pub use sheet::open_sheet;
 pub(crate) use terminal::{TerminalKey, terminal_key};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -351,6 +349,24 @@ pub fn chord_for_context(id: &str, terminal: bool, cx: &App) -> String {
         .map_or_else(String::new, |b| format_for(id, b, terminal, MAC))
 }
 
+/// Every chord of the action, as they work in a terminal or outside one.
+pub(crate) fn chords(id: &str, terminal: bool, cx: &App) -> Vec<String> {
+    let Some(bound) = cx.try_global::<Bound>() else {
+        return vec![];
+    };
+    let own = bound.visible.iter().filter(|(i, _)| *i == id);
+    own.map(|(_, chord)| {
+        let shifted = match chord {
+            Chord::Keys(k) if terminal => {
+                shifted_for_terminal(id, k, &bound.visible, &bound.config.terminal, MAC)
+            }
+            _ => None,
+        };
+        shifted.map_or_else(|| format(chord, MAC), |k| format_key(&k, MAC))
+    })
+    .collect()
+}
+
 /// The action's first single-stroke chord in GPUI keystroke syntax, e.g. `cmd-8` or `ctrl-8`.
 pub fn keystroke_for(id: &str, cx: &App) -> Option<String> {
     let bound = cx.try_global::<Bound>()?;
@@ -421,16 +437,6 @@ impl ui::KeyTips for Tips {
     fn chord_for_in(&self, id: &str, window: &Window, cx: &App) -> String {
         chord_for_in(id, window, cx)
     }
-}
-
-pub fn register(cx: &mut App) -> Vec<actions::Registration> {
-    vec![actions::register(
-        cx,
-        "keymap.sheet",
-        "Keyboard Shortcuts",
-        actions::Group::View,
-        open_sheet,
-    )]
 }
 
 /// Reads `keymap.json` on the pool, then binds; menus showing chords are built once it resolves.

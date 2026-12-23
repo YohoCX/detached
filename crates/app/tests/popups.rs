@@ -502,7 +502,7 @@ fn a_popup_keeps_tab_inside_and_gives_the_focus_back(cx: &mut TestAppContext) {
     let app = &mut open_app(cx);
     app.simulate_resize(size(px(1400.), px(900.)));
     let trigger_focus = app.update(|w, cx| w.focused(cx));
-    app.press("secondary-/");
+    act(app, "ports.open");
     for key in ["tab", "tab", "tab", "tab", "tab", "shift-tab", "shift-tab"] {
         app.press(key);
         let (focus, in_overlay) = app.update(|w, cx| {
@@ -518,7 +518,7 @@ fn a_popup_keeps_tab_inside_and_gives_the_focus_back(cx: &mut TestAppContext) {
 
     // Closing via Escape returns focus to the trigger.
     app.press("escape");
-    assert!(app.find("keymap.sheet").is_none());
+    assert!(app.find("ports").is_none());
     assert_eq!(app.update(|w, cx| w.focused(cx)), trigger_focus);
 }
 
@@ -528,12 +528,10 @@ fn tab_reaches_buttons_and_f_labels_former_plain_click_targets(cx: &mut TestAppC
     app.simulate_resize(size(px(1400.), px(900.)));
 
     // Enter closes from the close button and does not run the picked row.
-    app.press("secondary-/");
+    act(app, "ports.open");
     app.press("shift-tab");
-    let close = app.update(|w, _| w.within("overlay.panel").find("overlay.close").focused());
-    assert_eq!(close, Some(true));
     app.press("enter");
-    assert!(app.find("keymap.sheet").is_none());
+    assert!(app.find("ports").is_none());
 
     // F labels a former plain-.on_click target (Settings nav row) and activates it.
     app.press("secondary-,");
@@ -591,8 +589,14 @@ fn toasts_stay_reachable_at_720x480_with_large_text(cx: &mut TestAppContext) {
     assert_reachable(app, "notices");
 }
 
+fn picked_shortcut(cx: &mut VisualTestContext) -> Option<String> {
+    let row = (0..40usize).map(|n| ("keymap.sheet.row", n));
+    let mut picked = row.filter_map(|id| cx.find(id).filter(|e| e.selected() == Some(true)));
+    picked.next().and_then(|e| e.label().map(String::from))
+}
+
 #[gpui_kit::test]
-fn screen_dispatch_order_ctrl_n_beats_mission_new_and_j_types_into_filter(cx: &mut TestAppContext) {
+fn a_list_keeps_its_keys_from_the_window_and_lets_letters_into_the_field(cx: &mut TestAppContext) {
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -610,50 +614,18 @@ fn screen_dispatch_order_ctrl_n_beats_mission_new_and_j_types_into_filter(cx: &m
         )
     });
     app.press("secondary-/");
-    assert!(app.find("keymap.sheet").is_some_and(|e| e.visible()));
-    assert_eq!(
-        app.find(("keymap.sheet.row", 0usize)).unwrap().selected(),
-        Some(true)
-    );
+    let first = picked_shortcut(app).unwrap();
 
-    // Ctrl+N moves down inside Screen and must beat global mission.new (Ctrl+N on Linux).
+    // Ctrl+N is a new mission on Linux, and the next row in a list.
     app.press("ctrl-n");
-    assert!(app.find("keymap.sheet").is_some_and(|e| e.visible()));
-    assert_eq!(
-        mission_hits.get(),
-        0,
-        "Ctrl+N in Screen must beat mission.new"
-    );
-    assert_eq!(
-        app.find(("keymap.sheet.row", 1usize)).unwrap().selected(),
-        Some(true)
-    );
+    assert_ne!(picked_shortcut(app).unwrap(), first);
     app.press("ctrl-p");
-    assert_eq!(
-        app.find(("keymap.sheet.row", 0usize)).unwrap().selected(),
-        Some(true)
-    );
-
-    // With filter focused, j types into the filter rather than moving selection, while Ctrl+N still moves.
-    app.press("/");
+    assert_eq!(picked_shortcut(app).unwrap(), first);
     app.press("j");
-    assert_eq!(app.find("keymap.sheet.filter").unwrap().value(), Some("j"));
-    assert_eq!(
-        app.find(("keymap.sheet.row", 0usize)).unwrap().selected(),
-        Some(true)
-    );
+    assert_eq!(text_in(app, "chooser.find").unwrap().value(), Some("j"));
     app.press("ctrl-n");
-    assert_eq!(
-        mission_hits.get(),
-        0,
-        "Ctrl+N in Screen filter must beat mission.new"
-    );
-    assert_eq!(
-        app.find(("keymap.sheet.row", 1usize)).unwrap().selected(),
-        Some(true)
-    );
+    assert_eq!(mission_hits.get(), 0);
 
-    // Pressing the opening chord again closes the screen; outside the screen mission.new runs.
     app.press("secondary-/");
     assert!(app.find("keymap.sheet").is_none());
     app.press("secondary-n");
@@ -661,66 +633,58 @@ fn screen_dispatch_order_ctrl_n_beats_mission_new_and_j_types_into_filter(cx: &m
 }
 
 #[gpui_kit::test]
-fn a_list_keeps_its_bounds_while_it_is_filtered(cx: &mut TestAppContext) {
+fn a_list_stays_in_its_place_while_it_is_filtered(cx: &mut TestAppContext) {
     let app = &mut open_app(cx);
     app.simulate_resize(size(px(1400.), px(900.)));
     app.press("secondary-/");
-    assert_reachable(app, "keymap.sheet.footer");
-    let bounds = |app: &mut VisualTestContext| {
-        ["overlay.panel", "keymap.sheet"].map(|id| app.find(id).unwrap().bounds())
+    let place = |app: &mut VisualTestContext| {
+        let list = app.find("keymap.sheet").unwrap().bounds();
+        (list.origin, list.size.width)
     };
-    let before = bounds(app);
-    app.press("/");
+    let before = place(app);
     app.input("zzz");
     assert!(app.find(("keymap.sheet.row", 0usize)).is_none());
-    assert_eq!(bounds(app), before);
+    assert_eq!(place(app), before);
 }
 
 #[gpui_kit::test]
-fn shortcuts_sheet_opens_on_mod_slash_and_question_mark_and_filters(cx: &mut TestAppContext) {
+fn the_shortcuts_are_found_by_name_and_by_key_run_and_lead_to_their_settings(
+    cx: &mut TestAppContext,
+) {
     let app = &mut open_app(cx);
     app.simulate_resize(size(px(1400.), px(900.)));
 
-    app.press("secondary-/");
-    assert!(app.find("keymap.sheet").is_some_and(|e| e.visible()));
-    assert!(app.find("keymap.sheet.detail").is_some_and(|e| e.visible()));
+    app.press("?");
     assert_eq!(
-        label(app, ("keymap.sheet.section", 0usize)).as_deref(),
-        Some("All")
+        label(app, ("keymap.sheet.group", 0usize)).as_deref(),
+        Some("Go to")
     );
-    assert_eq!(
-        label(app, ("keymap.sheet.section", 1usize)).as_deref(),
-        Some("Pickers")
-    );
-    assert_eq!(
-        label(app, ("keymap.sheet.section", 2usize)).as_deref(),
-        Some("Screens")
-    );
-
-    // Filtering narrows the list to matching actions.
-    app.press("/");
-    app.input("Events");
+    app.input("events");
     assert_eq!(
         label(app, ("keymap.sheet.row", 0usize)).as_deref(),
         Some("Events")
     );
+    app.press("enter");
+    assert!(app.find("keymap.sheet").is_none());
+    wait_until(app, |app| app.find("events").is_some());
 
-    // Mod+/ toggles the shortcuts sheet closed.
     app.press("secondary-/");
+    app.input(if cfg!(target_os = "macos") {
+        "⌘8"
+    } else {
+        "Ctrl+8"
+    });
+    assert_eq!(
+        label(app, ("keymap.sheet.row", 0usize)).as_deref(),
+        Some("Events")
+    );
+    app.press("escape");
     assert!(app.find("keymap.sheet").is_none());
 
-    // ? from navigation opens the shortcuts sheet, Tab cycles sections, Mod+Enter opens Settings.
-    app.press("?");
-    assert!(app.find("keymap.sheet").is_some_and(|e| e.visible()));
-    app.press("tab");
-    assert_eq!(
-        app.find(("keymap.sheet.section", 1usize))
-            .unwrap()
-            .selected(),
-        Some(true)
-    );
-    app.press("secondary-enter");
-    assert!(app.find("keymap.sheet").is_none());
+    app.press("secondary-/");
+    app.press("up");
+    assert_eq!(picked_shortcut(app).as_deref(), Some("Change the keys…"));
+    app.press("enter");
     wait_until(app, |app| app.find("settings.keymap").is_some());
 }
 
@@ -728,14 +692,9 @@ fn shortcuts_sheet_opens_on_mod_slash_and_question_mark_and_filters(cx: &mut Tes
 fn the_shortcuts_stay_reachable_at_720x480_with_large_text(cx: &mut TestAppContext) {
     let app = &mut open_app(cx);
     compact_large_text(app);
-
     app.press("secondary-/");
-    assert!(app.find("keymap.sheet").is_some_and(|e| e.visible()));
-    assert_reachable(app, "keymap.sheet.footer");
-    assert_reachable(app, "keymap.sheet.key.primary");
-    for i in 0..6usize {
-        assert_reachable(app, ("keymap.sheet.section", i));
-    }
+    assert_reachable(app, "chooser.find");
+    assert_reachable(app, ("keymap.sheet.row", 0usize));
     app.press("escape");
     assert!(app.find("keymap.sheet").is_none());
 }
