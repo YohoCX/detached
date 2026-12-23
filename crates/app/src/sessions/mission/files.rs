@@ -10,11 +10,10 @@ use kit::tokens::ICON_SMALL;
 use super::super::changed::ChangedFile;
 use super::super::changes;
 use super::facts::Facts;
-use crate::panel;
 use crate::util::{Status, status_of};
 
 /// More of one repository are in Changes.
-const SHOWN: usize = 30;
+const SHOWN: usize = 8;
 
 pub(super) fn changed(facts: &Facts, cx: &App) -> Vec<Section> {
     let repo = |(at, repo): (usize, &super::facts::RepoFacts)| {
@@ -23,9 +22,10 @@ pub(super) fn changed(facts: &Facts, cx: &App) -> Vec<Section> {
         let rows = files.iter().take(SHOWN).enumerate();
         let rows = rows.map(|(i, f)| file(format!("mission.file.{at}.{i}"), f));
         let more = (more > 0).then(|| {
+            let path = repo.path.clone();
             list_row(("mission.more", at), format!("{more} more"))
                 .leading(div().size(ICON_SMALL))
-                .on_click(|_, w, cx| panel::open_tool(changes::NAME, w, cx))
+                .on_click(move |_, w, cx| changes::show_work(path.clone(), w, cx))
         });
         Some(
             section(("mission.repo", at), repo.name.clone())

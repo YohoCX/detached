@@ -386,6 +386,23 @@ fn tasks_are_dragged_to_their_place_or_moved_from_the_menu(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn many_changed_files_are_a_few_rows_and_the_rest_in_changes(cx: &mut TestAppContext) {
+    let mut of = None;
+    let app = &mut open_app_with(cx, |sb| of = Some(topic(sb, &["api"])));
+    let topic = of.unwrap();
+    for i in 0..12 {
+        fs::write(topic.trees[0].join(format!("new_{i:02}.rs")), "one\n").unwrap();
+    }
+    open(app, &topic.set.id, "mission");
+    wait_until(app, |app| app.find(("mission.more", 0usize)).is_some());
+    assert!(shown(app, "new_00.rs"));
+    assert!(!shown(app, "new_11.rs"));
+    app.click(("mission.more", 0usize));
+    wait_until(app, |app| shown(app, "new_11.rs"));
+    wait_until(app, |app| shown(app, "Against main"));
+}
+
+#[gpui_kit::test]
 fn changes_keep_what_was_seen_and_send_notes_to_the_agent(cx: &mut TestAppContext) {
     let mut of = None;
     let app = &mut open_app_with(cx, |sb| {
