@@ -280,10 +280,10 @@ fn the_pages_list_by_group_and_a_registered_one_shows_in_its_own(cx: &mut TestAp
         "Limits and prices",
         "Accounts",
         "Workspaces",
+        "Repositories",
         "Network",
         "Environments",
         "Stub",
-        "Repositories",
         "Installed",
         "Catalog",
     ];
