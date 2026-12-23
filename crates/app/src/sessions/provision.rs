@@ -745,7 +745,7 @@ fn valid(f: &Form) -> bool {
 }
 
 fn resumed(scope: &Scope, set: &Workset, cx: &mut App) {
-    kernel::activity::say(format!("Resumed {} as you left it.", set.name), false, cx);
+    kernel::activity::say(format!("{} is back as you left it.", set.name), false, cx);
     select(scope, &set.id, cx);
 }
 

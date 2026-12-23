@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::archive;
 use crate::common::mission::{Topic, topic};
 use crate::common::*;
 use detached_app::panel;
@@ -136,6 +137,34 @@ fn two_repositories_open_and_merge_together_or_one_by_one(cx: &mut TestAppContex
     app.click("merge.go");
     stands(app, "Merged in api, web waits");
     assert_eq!(merges(&topic), 1);
+}
+
+#[gpui_kit::test]
+fn requests_that_could_not_open_keep_their_words(cx: &mut TestAppContext) {
+    let mut of = None;
+    let app = &mut open_app_with(cx, |sb| of = Some(topic(sb, &["api", "web"])));
+    let topic = of.unwrap();
+    let bare = ["api", "web"].map(|name| app.sb.path(&format!("{name}.git")));
+    let away = |of: &Path| of.with_extension("away");
+    bare.iter().for_each(|b| fs::rename(b, away(b)).unwrap());
+    open(app, &topic.set.id, "mission");
+    stands(app, "2 files in api, web");
+    press(app, "mission.open");
+    press(app, "request.text");
+    app.input("Waits twice as long");
+    press(app, "request.open");
+    wait_until(app, |app| {
+        shown(app, "Could not open a merge request for web")
+    });
+
+    bare.iter().for_each(|b| fs::rename(away(b), b).unwrap());
+    press(app, "mission.open");
+    wait_until(app, |app| {
+        let text = find_in(app, "request.text", "input-state");
+        text.is_some_and(|t| t.value() == Some("Waits twice as long"))
+    });
+    press(app, "request.open");
+    stands(app, "Ready to merge");
 }
 
 #[gpui_kit::test]
@@ -383,6 +412,44 @@ fn tasks_are_dragged_to_their_place_or_moved_from_the_menu(cx: &mut TestAppConte
     assert!(app.find("up").is_none(), "the first has nowhere up to go");
     app.click("down");
     wait_until(app, |_| order() == [2, 1, 3]);
+}
+
+#[gpui_kit::test]
+fn a_finished_mission_brought_back_has_its_worktree_and_its_chat(cx: &mut TestAppContext) {
+    let mut of = None;
+    let app = &mut open_app_with(cx, |sb| {
+        claude(sb, &fake());
+        of = Some(asked(sb, &[("api", 142, &[("lint", Status::Success)])]));
+    });
+    let topic = of.unwrap();
+    let core = core(app);
+    open(app, &topic.set.id, "mission");
+    stands(app, "Ready to merge");
+    app.click(SharedString::from(format!("sessions.row.{}", topic.set.id)));
+    press(app, "chat.input");
+    app.input("say It waits longer");
+    app.press("enter");
+    wait_until(app, |app| {
+        app.find(("chat.item", 1usize)).is_some() && app.find("chat.send").is_some()
+    });
+    press(app, "mission.merge");
+    stands(app, "Merged");
+    press(app, "mission.finish");
+    wait_until(app, |_| archived(&core, &topic) && !topic.trees[0].exists());
+
+    app.click("page.history");
+    wait_until(app, |app| {
+        archive::row(app, "Retry payments · Archived").is_some()
+    });
+    app.click(("history.more", 0usize));
+    let trees = app.find("history.removeTrees").unwrap();
+    assert_eq!(trees.disabled(), Some(true));
+    app.click("history.bringBack");
+    press(app, "sessions.resume.confirm");
+    wait_until(app, |app| {
+        label(app, ("chat.item", 0usize)).is_some_and(|said| said.contains("It waits longer"))
+    });
+    assert!(topic.trees[0].exists());
 }
 
 #[gpui_kit::test]

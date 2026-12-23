@@ -253,23 +253,23 @@ pub(crate) fn start(
     }
     let run = run(cx, &scope, &id);
     if run.read(cx).running {
-        return Task::ready(Err(Error::Other("Acceptance is already running.".into())));
+        return Task::ready(Err(Error::Other("The last step still runs.".into())));
     }
     if busy(cx, &workspace, &id, &rows) {
         return Task::ready(Err(Error::Other(
-            "Wait for the session's agents to finish.".into(),
+            "Wait for the mission's agents to finish.".into(),
         )));
     }
     run.update(cx, |r, cx| {
         r.running = true;
         cx.notify();
     });
-    let label = match action {
-        Action::Check => "Run check",
-        Action::Merge => "Accept session",
-        Action::Rebase => "Rebase & accept",
-        Action::Publish { .. } => "Open merge requests",
-        Action::Push => "Push",
+    let (label, failed) = match action {
+        Action::Check => ("Run check", "Could not run the check of"),
+        Action::Merge => ("Merge", "Could not merge"),
+        Action::Rebase => ("Rebase and merge", "Could not rebase and merge"),
+        Action::Publish { .. } => ("Open merge requests", "Could not open a merge request for"),
+        Action::Push => ("Push", "Could not push"),
     };
     let checkout = rows[0].checkout.clone();
     let done = Activity::global(cx).update(cx, |a, cx| {
@@ -333,7 +333,7 @@ pub(crate) fn start(
                         } else {
                             name
                         };
-                        let title = format!("{label} failed for {name}");
+                        let title = format!("{failed} {name}");
                         Activity::global(cx).update(cx, |a, cx| {
                             a.notify_with_details(
                                 Notice {
@@ -612,7 +612,7 @@ mod tests {
                 .block_test(client.read(submit))
                 .unwrap_err()
                 .to_string()
-                .contains("Acceptance is already running")
+                .contains("The last step still runs")
         );
         drop(guard);
         executor.block_test(pending).unwrap();

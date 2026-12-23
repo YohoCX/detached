@@ -51,8 +51,9 @@ impl Sheet {
             Manage::Resume(_) => {
                 let gone = |m: &&Member| !m.state.usable() && m.stage != Stage::Pending;
                 d.children(m.set.members.iter().filter(gone).map(|m| {
+                    let name = folder_name(Workspace::get(cx).name_of(&m.repo));
                     let branch = m.branch.as_deref().unwrap_or("its branch");
-                    quiet(format!("Recreate {} from {branch}.", m.path))
+                    quiet(format!("{name}: its worktree is made again from {branch}."))
                 }))
             }
             Manage::Cleanup(only) => match m.discarded() {
@@ -106,9 +107,10 @@ impl Sheet {
             .children(looks)
             .child(rows)
             .children(keep.map(|repo| row().child(self.keep_tree(m, repo, cx))))
-            .when(m.clean() == 0 && !loading, |d| {
-                d.child(quiet("None is clean."))
-            })
+            .when(
+                m.clean() == 0 && m.trees().next().is_some() && !loading,
+                |d| d.child(quiet("None is clean.")),
+            )
             .child(quiet(
                 "A kept branch does not bring back an uncommitted file.",
             ))
@@ -181,9 +183,7 @@ impl Sheet {
         };
         match &m.mode {
             Manage::Archive => act("sessions.archive.confirm", "Archive".into()).main(),
-            Manage::Resume(_) => {
-                act("sessions.resume.confirm", "Recreate and resume".into()).main()
-            }
+            Manage::Resume(_) => act("sessions.resume.confirm", "Bring back".into()).main(),
             Manage::Cleanup(_) if m.discarded().is_some() => act(
                 "sessions.remove.discard.confirm",
                 "Discard and remove".into(),

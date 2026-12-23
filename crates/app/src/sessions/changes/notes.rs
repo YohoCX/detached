@@ -12,7 +12,7 @@ use kit::basis::{column, row, small};
 use kit::controls::{Item, button, item, menu, split_button};
 use kit::diff::{Line, Side};
 use kit::theme::colors;
-use kit::tokens::space;
+use kit::tokens::{height, space};
 
 use super::super::tell::tell;
 use detached_core::types::DiffSide;
@@ -73,6 +73,8 @@ where
             div()
                 .flex_1()
                 .min_w_0()
+                // Its first line stands level with the buttons' words.
+                .pt((height::control() - height::words()) / 2.)
                 .child(small(note.body.clone()).wraps()),
         )
         .child(

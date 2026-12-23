@@ -82,6 +82,18 @@ pub(super) fn open_bare(id: &str, window: &mut Window, cx: &mut App) {
     });
 }
 
+/// Opens the chat the current mission already has, when its tabs came back without it.
+pub(crate) fn reopen_chat(cx: &mut App) {
+    let w = Workspace::get(cx);
+    if w.session_id() == MAIN || dock::chat(cx).is_some() {
+        return;
+    }
+    let chats = crate::chat::chats_of(w.scope().id(), w.session_id(), cx);
+    if let Some(chat) = chats.into_iter().find(|c| c.conductor) {
+        chat.open(cx);
+    }
+}
+
 fn open_chat(id: &str, cx: &mut App) {
     let scope = Workspace::get(cx).scope().id().clone();
     let chats = crate::chat::chats_of(&scope, id, cx);

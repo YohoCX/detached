@@ -89,7 +89,7 @@ impl Review {
         if notes.is_empty() {
             return None;
         }
-        let mut prompt = String::from("Please address these Diff Notes.");
+        let mut prompt = String::from("Please address these notes on the changes.");
         for (i, note) in notes.iter().enumerate() {
             let a = &note.anchor;
             let _ = write!(
@@ -153,7 +153,7 @@ mod tests {
             let first = review.prompt(cx).unwrap();
             assert_eq!(
                 first,
-                "Please address these Diff Notes.\n\n\
+                "Please address these notes on the changes.\n\n\
                  1. Checkout \"/trees/api\", \"old.rs\":4 (HEAD)\n   \
                  Reviewed line: \"old line\"\nFirst note\nWith detail.\n\n\
                  2. Checkout \"/trees/web\", \"new.rs\":4 (working tree)\n   \
