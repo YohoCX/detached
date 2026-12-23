@@ -28,92 +28,6 @@ fn status() -> RepoStatus {
 }
 
 #[test]
-fn groups_by_last_common_folder_with_two_or_more_and_puts_rest_under_other_folders() {
-    let repos = [
-        repo("/ws/acme/api", "/ws"),
-        repo("/ws/acme/web", "/ws"),
-        repo("/ws/acme/infra", "/ws"),
-        repo("/ws/tools/cli", "/ws"),
-        repo("/ws/tools/fmt", "/ws"),
-        repo("/else/notes", "/else/notes"),
-    ];
-    let grouped = group_repos(&repos);
-    let summary: Vec<(&str, Vec<String>)> = grouped
-        .iter()
-        .map(|g| {
-            (
-                g.name.as_str(),
-                g.repos
-                    .iter()
-                    .map(|r| format!("{}{}", r.parent, r.name))
-                    .collect(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        summary,
-        [
-            ("acme", vec!["api".into(), "infra".into(), "web".into()]),
-            ("tools", vec!["cli".into(), "fmt".into()]),
-            ("Other folders", vec!["notes".into()]),
-        ]
-    );
-}
-
-#[test]
-fn two_repos_of_the_same_name_in_two_groups_keep_short_names_and_in_one_group_show_parent() {
-    let two_groups = [
-        repo("/ws/acme/api", "/ws"),
-        repo("/ws/acme/web", "/ws"),
-        repo("/ws/beta/api", "/ws"),
-        repo("/ws/beta/web", "/ws"),
-    ];
-    let grouped = group_repos(&two_groups);
-    assert_eq!(grouped[0].name, "acme");
-    assert_eq!(grouped[0].repos[0].parent, "");
-    assert_eq!(grouped[0].repos[0].name, "api");
-    assert_eq!(grouped[1].name, "beta");
-    assert_eq!(grouped[1].repos[0].parent, "");
-    assert_eq!(grouped[1].repos[0].name, "api");
-
-    let one_group = [
-        repo("/ws/acme/v1/api", "/ws"),
-        repo("/ws/acme/v2/api", "/ws"),
-        repo("/solo-a/tool", "/solo-a/tool"),
-        repo("/solo-b/tool", "/solo-b/tool"),
-    ];
-    let grouped = group_repos(&one_group);
-    assert_eq!(grouped[0].name, "acme");
-    let names: Vec<_> = grouped[0]
-        .repos
-        .iter()
-        .map(|r| format!("{}{}", r.parent, r.name))
-        .collect();
-    assert_eq!(names, ["v1/api", "v2/api"]);
-    assert_eq!(grouped[1].name, "Other folders");
-    let others: Vec<_> = grouped[1]
-        .repos
-        .iter()
-        .map(|r| format!("{}{}", r.parent, r.name))
-        .collect();
-    assert_eq!(others, ["solo-a/tool", "solo-b/tool"]);
-}
-
-#[test]
-fn solo_repos_in_same_folder_share_a_group() {
-    let repos = [
-        repo("/code/a", "/code/a"),
-        repo("/code/b", "/code/b"),
-        repo("/else/c", "/else/c"),
-    ];
-    let grouped = group_repos(&repos);
-    assert_eq!(grouped[0].name, "code");
-    assert!(grouped[0].repos.iter().all(|r| r.solo));
-    assert_eq!(grouped[1].name, "Other folders");
-    assert_eq!(grouped[1].repos[0].name, "c");
-}
-
-#[test]
 fn state_words_and_tones_follow_the_rules() {
     let desc = |s: RepoStatus, wt: bool, name: &str, merged: bool| {
         describe_status(Some(Ok(&s)), None, None, wt, name, merged, false)
@@ -310,4 +224,117 @@ fn detects_worktree_owners() {
         worktree_owner("/wt/try-forms", Some("try-forms"), &[], None, |a, b| a == b),
         Owner::Hand
     );
+}
+
+#[test]
+fn groups_include_read_only_orphan_worktrees_and_match_worktrees_by_same_path() {
+    let ws = settings::Workspace {
+        id: "w1".into(),
+        name: "Default".into(),
+        folders: vec!["/ws".into(), "/kb".into()],
+        active: true,
+        ..Default::default()
+    };
+    let mut kb_docs = repo("/kb/docs", "/kb");
+    kb_docs.read_only = true;
+    let mut kb_specs = repo("/kb/specs", "/kb");
+    kb_specs.read_only = true;
+    let main = repo("/ws/app", "/ws");
+    let alias_wt = RepoInfo {
+        path: "/ws/app-wt".into(),
+        name: "app-wt".into(),
+        folder: "/ws".into(),
+        worktree_of: Some("/private/ws/app".into()),
+        read_only: false,
+    };
+    let orphan_wt = RepoInfo {
+        path: "/ws/fix-login".into(),
+        name: "fix-login".into(),
+        folder: "/ws".into(),
+        worktree_of: Some("/outside/acme/api".into()),
+        read_only: false,
+    };
+    let all = [kb_docs, kb_specs, main, alias_wt, orphan_wt];
+    fn norm(p: &str) -> &str {
+        p.strip_prefix("/private").unwrap_or(p)
+    }
+    let grouped = groups(
+        &all,
+        Some(&ws),
+        &[],
+        None,
+        |a, b| norm(a) == norm(b),
+        |_| None,
+    );
+
+    let kb = grouped.iter().find(|g| g.name == "kb").expect("kb group");
+    let kb_names: Vec<_> = kb
+        .rows
+        .iter()
+        .map(|r| (r.name.as_str(), r.read_only))
+        .collect();
+    assert_eq!(kb_names, [("docs", true), ("specs", true)]);
+
+    let other = grouped
+        .iter()
+        .find(|g| g.kind == Kind::Other)
+        .expect("other group");
+    let app_row = other.rows.iter().find(|r| r.name == "app").expect("app");
+    assert!(!app_row.external);
+    assert_eq!(
+        app_row
+            .worktrees
+            .iter()
+            .map(|w| w.name.as_str())
+            .collect::<Vec<_>>(),
+        ["app-wt"]
+    );
+    let api_row = other
+        .rows
+        .iter()
+        .find(|r| r.name == "api")
+        .expect("orphan repo");
+    assert!(api_row.external);
+    assert_eq!(
+        api_row
+            .worktrees
+            .iter()
+            .map(|w| w.name.as_str())
+            .collect::<Vec<_>>(),
+        ["fix-login"]
+    );
+}
+
+#[test]
+fn can_fast_forward_excludes_diverged_in_progress_detached_and_gone() {
+    assert!(!can_fast_forward(&status()));
+    assert!(can_fast_forward(&RepoStatus {
+        behind: 2,
+        ..status()
+    }));
+    assert!(!can_fast_forward(&RepoStatus {
+        ahead: 1,
+        behind: 2,
+        ..status()
+    }));
+    assert!(!can_fast_forward(&RepoStatus {
+        behind: 2,
+        in_progress: Some(InProgress::Rebase),
+        ..status()
+    }));
+    assert!(!can_fast_forward(&RepoStatus {
+        behind: 2,
+        in_progress: Some(InProgress::Merge),
+        ..status()
+    }));
+    assert!(!can_fast_forward(&RepoStatus {
+        behind: 2,
+        branch: None,
+        ..status()
+    }));
+    assert!(!can_fast_forward(&RepoStatus {
+        behind: 2,
+        upstream_gone: true,
+        ..status()
+    }));
 }

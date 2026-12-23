@@ -192,6 +192,7 @@ fn line(item: &Item, checks: bool, icons: bool, lit: bool, cx: &App) -> Base {
         .when(lit, |b| b.bg(c.sel).aria_active_descendant())
         .children(checks.then(|| slot(checked)))
         .children(icons.then(|| slot(item.icon)))
+        .when(item.indent, |b| b.child(div().flex_none().w(space::MD)))
         .child(words)
         .children(keys.map(|k| div().flex_none().child(tiny(k).dim())))
         .children(item.inside.is_some().then(|| Icon::Chevron.size(CHEVRON)))

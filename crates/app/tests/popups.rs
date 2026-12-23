@@ -1205,3 +1205,84 @@ fn left_menu_opens_a_page_and_small_window_fills_with_the_float(cx: &mut TestApp
         size(px(640.), px(420.))
     );
 }
+
+#[gpui_kit::test]
+fn today_chips_and_palette_show_folder_beside_duplicate_repo_names(cx: &mut TestAppContext) {
+    use detached_app::actions;
+    use detached_core::api;
+
+    let mut app = open_app_with(cx, |sb| {
+        let ws = api::get_settings(&sb.state).workspaces[0].id.clone();
+        api::remove_folder(
+            &sb.state,
+            ws.clone(),
+            sb.path("repos").display().to_string(),
+        )
+        .unwrap();
+        for (folder, name) in [("acme", "api"), ("acme", "web"), ("beta", "api")] {
+            let dir = sb.path(&format!("{folder}/{name}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            sb.git(&dir, &["init", "-q", "-b", "main"]);
+            sb.commit(&dir, "README.md", name, "init");
+        }
+        for folder in ["acme", "beta"] {
+            api::add_folder(
+                &sb.state,
+                Some(ws.clone()),
+                sb.path(folder).display().to_string(),
+            )
+            .unwrap();
+        }
+    });
+    wait_until(&mut app, |cx| cx.find("today.repo.web").is_some());
+    assert_eq!(label(&mut app, "today.repo.web").as_deref(), Some("web"));
+    assert_eq!(
+        label(&mut app, "today.repo.acme/api").as_deref(),
+        Some("api acme")
+    );
+    assert_eq!(
+        label(&mut app, "today.repo.beta/api").as_deref(),
+        Some("api beta")
+    );
+
+    // Checkout palette shows the folder beside duplicate names and filters by folder/name.
+    app.update(|w, cx| actions::dispatch(w, cx, "vcs.checkout"));
+    wait_until(&mut app, |cx| cx.find(("palette.row", 2usize)).is_some());
+    let mut checkout_rows: Vec<(String, String)> = (0usize..3)
+        .map(|i| {
+            let e = app.find(("palette.row", i)).unwrap();
+            (
+                e.label().unwrap_or_default().to_owned(),
+                e.description().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    checkout_rows.sort();
+    assert_eq!(checkout_rows[0], ("api".into(), "acme".into()));
+    assert_eq!(checkout_rows[1], ("api".into(), "beta".into()));
+    assert_eq!(checkout_rows[2].0, "web");
+    app.input("beta/api");
+    wait_until(&mut app, |cx| {
+        cx.find(("palette.row", 0usize))
+            .is_some_and(|e| e.label() == Some("api") && e.description() == Some("beta"))
+            && cx.find(("palette.row", 1usize)).is_none()
+    });
+    app.press("escape");
+
+    // Go to File shows folder/name in the aside for colliding repos and plain name for unique ones.
+    app.press("secondary-p");
+    if label(&mut app, "palette.repo").as_deref() != Some("All repos") {
+        app.press("secondary-p");
+    }
+    app.input("README");
+    wait_until(&mut app, |cx| cx.find(("palette.row", 2usize)).is_some());
+    let mut asides: Vec<String> = (0usize..3)
+        .filter_map(|i| {
+            app.find(("palette.row", i))?
+                .description()
+                .map(String::from)
+        })
+        .collect();
+    asides.sort();
+    assert_eq!(asides, ["acme/api", "beta/api", "web"]);
+}

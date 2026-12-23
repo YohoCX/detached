@@ -1,13 +1,11 @@
-//! Workspaces: each with its repositories, and for the one in use its knowledge base and what
-//! Councils may trust.
+//! Workspaces: each with its repositories and knowledge base switches.
 
 use detached_core::settings::Workspace as Saved;
-use detached_core::settings::repo_defaults::{self, DefaultEdit, TrustSetting};
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window,
     div, prelude::FluentBuilder,
 };
-use kernel::calls::{Scope, ScopeId, SettingsEdit, WorkspaceEdit};
+use kernel::calls::{Scope, ScopeId, WorkspaceEdit};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::Tone;
@@ -15,7 +13,7 @@ use kit::controls::{FieldEvent, FieldState, button, field, toggle};
 use kit::patterns::{said, setting, settings, settings_page};
 use kit::tokens::width;
 
-use super::{notice_failure, on_host};
+use super::on_host;
 use crate::repos::{self, workspace_then};
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
@@ -40,14 +38,6 @@ struct Page {
 
 fn edit(scope: &Scope, edit: WorkspaceEdit, cx: &App) {
     workspace_then(scope, edit, cx, |_, _| {}).detach();
-}
-
-fn trust(scope: &Scope, workspace: String, trust: TrustSetting, cx: &mut App) {
-    let edit = SettingsEdit::RepoDefault {
-        workspace,
-        edit: DefaultEdit::Trust(trust),
-    };
-    notice_failure(scope.edit_settings(cx, edit), cx);
 }
 
 fn count(n: usize) -> String {
@@ -164,65 +154,12 @@ impl Page {
             .children((self.naming.as_ref()).map(|(_, field)| self.name_row(field, cx)))
             .children(rows.collect::<Vec<_>>())
     }
-    fn councils(
-        &self,
-        scope: &Scope,
-        id: &str,
-        name: &str,
-        saved: Option<&detached_core::settings::Settings>,
-    ) -> impl IntoElement + use<> {
-        let current_trust = saved
-            .map(|s| repo_defaults::defaults_of(s, id).trust)
-            .unwrap_or_default();
-        let forks = current_trust.trusted.then(|| {
-            let (of, scope, cur) = (id.to_owned(), scope.clone(), current_trust.clone());
-            let forks = toggle("settings.workspace.forks", "Include forks")
-                .on(cur.forks)
-                .on_change(move |on, _, cx| {
-                    trust(
-                        &scope,
-                        of.clone(),
-                        TrustSetting {
-                            forks: on,
-                            ..cur.clone()
-                        },
-                        cx,
-                    );
-                });
-            setting("settings.workspace.forks.row", "Include forks")
-                .about("Merge requests from forks too")
-                .control(forks)
-        });
-        let (of, scope, cur) = (id.to_owned(), scope.clone(), current_trust);
-        let trusted = toggle("settings.workspace.trust", "Council trust")
-            .on(cur.trusted)
-            .on_change(move |on, _, cx| {
-                trust(
-                    &scope,
-                    of.clone(),
-                    TrustSetting {
-                        trusted: on,
-                        ..cur.clone()
-                    },
-                    cx,
-                );
-            });
-        settings()
-            .title("Councils")
-            .child(
-                setting("settings.workspace.trust.row", format!("Trust {name}"))
-                    .about("Councils over its repositories work without a sandbox")
-                    .control(trusted),
-            )
-            .children(forks)
-    }
 }
 
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let w = Workspace::get(cx);
         let scope = w.scope().clone();
-        let id = scope.id().workspace.clone();
         let name = w.name(cx).unwrap_or("Workspace").to_owned();
         let saved = Settings::in_scope(cx, scope.id());
         let all = saved.map_or_else(Vec::new, |s| s.workspaces.clone());
@@ -283,7 +220,18 @@ impl Render for Page {
             })
             .collect();
 
-        let councils = self.councils(&scope, &id, &name, saved);
+        let shared = settings().child(
+            setting(
+                "settings.workspace.repositories",
+                "Shared repository settings",
+            )
+            .about("Fetch, finished work, checks, Council trust, skills and environments")
+            .control(
+                button("settings.workspace.repositories.open", "Repositories")
+                    .quiet()
+                    .on_click(|_, _, cx| super::switch_page(cx, super::REPOSITORIES_PAGE)),
+            ),
+        );
 
         let new = button("settings.workspace.new", "New workspace")
             .disabled(self.naming.is_some())
@@ -295,6 +243,6 @@ impl Render for Page {
             .when(!removed.is_empty(), |page| {
                 page.child(settings().title("Taken off the list").children(removed))
             })
-            .child(councils)
+            .child(shared)
     }
 }

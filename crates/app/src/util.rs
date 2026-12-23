@@ -1,5 +1,6 @@
 mod links;
 mod paths;
+mod repos;
 mod status;
 
 use std::ffi::OsStr;
@@ -11,6 +12,7 @@ pub use detached_core::os::now;
 pub use kit::fuzzy;
 pub use links::{open_link, open_link_as};
 pub use paths::{base_name, checkout_path, copy_path, dir_name};
+pub(crate) use repos::{GroupedRepo, group_repos, repo_folders};
 pub use status::{Status, letter, status_of, tone};
 
 /// The first line, cut to fit a tab.

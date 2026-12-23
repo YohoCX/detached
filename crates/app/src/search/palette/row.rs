@@ -41,9 +41,17 @@ fn icon(item: &Item) -> Option<Icon> {
 /// The repository's name when there is another it could be.
 fn of_repo(repo: &str, cx: &App) -> String {
     let w = Workspace::get(cx);
-    match w.session_repos().len() {
+    let repos = w.session_repos();
+    match repos.len() {
         0 | 1 => String::new(),
-        _ => w.name_of(repo).to_owned(),
+        _ => {
+            let name = w.name_of(repo);
+            let dup = repos.iter().filter(|r| r.name == name).count() > 1;
+            if dup && let Some(folder) = crate::util::repo_folders(repos).get(repo) {
+                return format!("{folder}/{name}");
+            }
+            name.to_owned()
+        }
     }
 }
 
@@ -53,7 +61,15 @@ impl Palette {
         let w = Workspace::get(cx);
         match item {
             Item::File(l) => match &l.rev {
-                Some(rev) => at_rev(w.name_of(&l.repo), Some(rev)),
+                Some(rev) => {
+                    let repo = of_repo(&l.repo, cx);
+                    let name = if repo.is_empty() {
+                        w.name_of(&l.repo)
+                    } else {
+                        &repo
+                    };
+                    at_rev(name, Some(rev))
+                }
                 None => of_repo(&l.repo, cx),
             },
             Item::Branch { repo, .. } | Item::Mr { repo, .. } => of_repo(repo, cx),
@@ -111,11 +127,15 @@ impl Palette {
             },
         };
         match item {
-            Item::Checkout { name, path } => {
-                let local = Workspace::get(cx).scope().id().is_local();
-                let home = local.then(std::env::home_dir).flatten();
-                row.place(checkout_detail(name, path, home.as_deref()), &[])
-                    .tip(path.clone())
+            Item::Checkout { name, folder, path } => {
+                let place = if !folder.is_empty() {
+                    folder.clone()
+                } else {
+                    let local = Workspace::get(cx).scope().id().is_local();
+                    let home = local.then(std::env::home_dir).flatten();
+                    checkout_detail(name, path, home.as_deref())
+                };
+                row.place(place, &[]).tip(path.clone())
             }
             Item::ExternalDocError(why) => row.tip(why.clone()),
             Item::ExternalDoc(hit) => {

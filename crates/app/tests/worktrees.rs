@@ -387,3 +387,66 @@ fn absent_worktree_recipe_folds_into_caption_under_branch_input(cx: &mut TestApp
         recipe.bounds()
     );
 }
+
+#[gpui_kit::test]
+fn repositories_page_groups_read_only_repos_and_shows_orphan_worktrees(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        let kb = sb.path("kb");
+        for name in ["docs", "specs"] {
+            let dir = kb.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            sb.git(&dir, &["init", "-q", "-b", "main"]);
+            sb.commit(&dir, "README.md", name, "init");
+        }
+        api::add_folder_with_mode(&sb.state, None, kb.display().to_string(), true).unwrap();
+
+        let ext = sb.path("outside/ext-app");
+        fs::create_dir_all(&ext).unwrap();
+        sb.git(&ext, &["init", "-q", "-b", "main"]);
+        sb.commit(&ext, "README.md", "ext", "init");
+        let orphan = sb.path("repos/orphan-wt");
+        sb.git(
+            &ext,
+            &[
+                "worktree",
+                "add",
+                "-qb",
+                "orphan-wt",
+                orphan.to_str().unwrap(),
+            ],
+        );
+    });
+    open_repositories(cx);
+    let kb = cx.sb.path("kb").display().to_string();
+    let docs = cx.sb.path("kb/docs").display().to_string();
+    let specs = cx.sb.path("kb/specs").display().to_string();
+    let ext = real(cx.sb.path("outside/ext-app")).display().to_string();
+    let orphan = cx.sb.path("repos/orphan-wt").display().to_string();
+
+    assert_eq!(
+        cx.find(kb)
+            .and_then(|e| e.label().map(String::from))
+            .as_deref(),
+        Some("kb")
+    );
+    assert!(cx.find("read-only").is_none());
+
+    let listed = listed_repos(cx);
+    assert!(
+        listed.iter().any(|r| r.0 == docs && r.1 == "docs"),
+        "{listed:?}"
+    );
+    assert!(
+        listed.iter().any(|r| r.0 == specs && r.1 == "specs"),
+        "{listed:?}"
+    );
+    let ext_row = listed
+        .iter()
+        .find(|r| r.1 == "ext-app")
+        .unwrap_or_else(|| panic!("missing orphan parent ext-app in {listed:?}"));
+    assert_eq!(real(&ext_row.0).display().to_string(), ext);
+    assert!(
+        listed.iter().any(|r| r.0 == orphan && r.1 == "orphan-wt"),
+        "orphan worktree stands open under its repository's name: {listed:?}"
+    );
+}

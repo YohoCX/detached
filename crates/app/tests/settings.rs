@@ -363,10 +363,10 @@ fn sharing_can_pick_a_workspaces_own_remote_and_include_forks(cx: &mut TestAppCo
             trust.trusted && trust.remote.as_deref() == Some("upstream")
         })
     });
-    cx.update(|_, cx| settings::open(cx, "workspace"));
-    wait_until(cx, |cx| cx.find("settings.workspace.forks").is_some());
-    reveal_setting(cx, "settings.workspace.forks");
-    cx.click("settings.workspace.forks");
+    cx.update(|_, cx| settings::open(cx, "repositories"));
+    wait_until(cx, |cx| cx.find("repos.default.forks").is_some());
+    reveal_setting(cx, "repos.default.forks");
+    cx.click("repos.default.forks");
     wait_until(cx, |cx| {
         cx.settings(|s| {
             let ws = &s.workspaces[0].id;
@@ -1318,12 +1318,16 @@ fn a_workspace_with_nothing_removed_says_nothing_of_it_and_hidden_rows_are_one_l
 
     cx.update(|_, cx| settings::open(cx, "files"));
     wait_until(cx, |cx| cx.find("files.hidden.input").is_some());
-    for pat in [".claude", "*.log"] {
+    for (i, pat) in [".claude", "*.log"].into_iter().enumerate() {
         cx.click("files.hidden.input");
         cx.input(pat);
         cx.click("files.hidden.add");
+        let id = format!("files.hidden.remove.{i}");
+        wait_until(cx, |cx| {
+            cx.find(id.clone())
+                .is_some_and(|b| b.disabled() != Some(true))
+        });
     }
-    wait_until(cx, |cx| cx.find("files.hidden.remove.1").is_some());
     let row = cx.find("files.hidden.row.0").unwrap().bounds();
     assert!(
         row.size.height <= px(52.),
@@ -1465,4 +1469,133 @@ fn a_repository_says_where_finished_work_goes_and_what_it_passes(cx: &mut TestAp
     wait_until(cx, |cx| state(cx).is_some_and(|s| s.starts_with("None.")));
     assert_eq!(check(cx, &api), None);
     assert_eq!(check(cx, &web), None);
+}
+
+#[gpui_kit::test]
+fn repositories_settings_groups_exceptions_holds_trust_whole_and_resets_with_back_to_default(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::api;
+    use detached_core::settings::repo_defaults;
+    use gpui_kit::base::test_support::texts;
+
+    let cx = &mut open_app_with(cx, |sb| {
+        repo(sb, "acme/api");
+        repo(sb, "acme/web");
+        repo(sb, "beta/api");
+        repo(sb, "beta/web");
+        let notes = sb.path("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        sb.git(&notes, &["init", "-q", "-b", "main"]);
+        sb.commit(&notes, "README.md", "notes\n", "init");
+        api::add_folder(&sb.state, None, notes.display().to_string()).unwrap();
+    });
+    let acme_api = cx.sb.path("repos/acme/api").display().to_string();
+
+    // Workspaces holds no second copy of Council trust; its link opens Repositories.
+    cx.update(|_, cx| settings::open(cx, "workspace"));
+    wait_until(cx, |cx| {
+        cx.find("settings.workspace.repositories.open").is_some()
+    });
+    assert!(cx.find("settings.workspace.trust").is_none());
+    assert!(cx.find("settings.workspace.forks").is_none());
+    reveal_setting(cx, "settings.workspace.repositories.open");
+    cx.click("settings.workspace.repositories.open");
+    wait_until(cx, |cx| cx.find("settings.repositories").is_some());
+
+    // Trust default holds forks and remote branch.
+    reveal_setting(cx, "repos.default.trust");
+    cx.click("repos.default.trust");
+    wait_until(cx, |cx| cx.find("repos.default.remote").is_some());
+    reveal_setting(cx, "repos.default.remote");
+    cx.click("repos.default.remote");
+    cx.input("upstream");
+    cx.click("repos.default.remote.save");
+    wait_until(cx, |cx| {
+        cx.settings(|s| {
+            let ws = &s.workspaces[0].id;
+            repo_defaults::defaults_of(s, ws).trust.remote.as_deref() == Some("upstream")
+        })
+    });
+
+    // Add an exception menu groups by product folder; exceptions list groups the same way.
+    reveal_setting(cx, "repos.exceptions.add");
+    cx.click("repos.exceptions.add");
+    wait_until(cx, |cx| {
+        cx.find(("repos.exceptions.pick", 0usize)).is_some()
+    });
+    let menu_groups = cx.update(|w, cx| {
+        w.render_frame(cx);
+        let words = texts(w);
+        ["acme", "beta", "Other folders"]
+            .into_iter()
+            .all(|g| words.iter().any(|t| t.visible() && t.text() == g))
+    });
+    assert!(menu_groups, "Add an exception menu groups by folder");
+    cx.click(("repos.exceptions.pick", 0usize));
+    wait_until(cx, |cx| cx.find(("repos.exception.body", 0usize)).is_some());
+
+    reveal(cx, "settings.body", ("repos.exception.remote", 0usize));
+    cx.click(("repos.exception.remote", 0usize));
+    cx.press("secondary-a");
+    cx.input("company");
+    cx.click(("repos.exception.remote.save", 0usize));
+    wait_until(cx, |cx| {
+        cx.find(("repos.exception.diff", 0usize))
+            .and_then(|e| e.label().map(String::from))
+            .as_deref()
+            == Some("Council trust on (company)")
+    });
+    reveal(cx, "settings.body", ("repos.exception.forks", 0usize));
+    cx.click(("repos.exception.forks", 0usize));
+    wait_until(cx, |cx| {
+        cx.find(("repos.exception.diff", 0usize))
+            .and_then(|e| e.label().map(String::from))
+            .as_deref()
+            == Some("Council trust on (company, with forks)")
+    });
+    assert!(cx.settings(|s| {
+        let ws = &s.workspaces[0].id;
+        let t = repo_defaults::effective(s, ws, &acme_api).trust.value;
+        t.trusted && t.forks && t.remote.as_deref() == Some("company")
+    }));
+
+    // Add beta/api too: exceptions list shows acme and beta headings.
+    reveal_setting(cx, "repos.exceptions.add");
+    cx.click("repos.exceptions.add");
+    wait_until(cx, |cx| {
+        cx.find(("repos.exceptions.pick", 1usize)).is_some()
+    });
+    cx.click(("repos.exceptions.pick", 1usize));
+    wait_until(cx, |cx| {
+        cx.find(("repos.exceptions.group", 1usize)).is_some()
+    });
+    assert_eq!(
+        cx.find(("repos.exceptions.group", 0usize))
+            .and_then(|e| e.label().map(String::from))
+            .as_deref(),
+        Some("acme")
+    );
+    assert_eq!(
+        cx.find(("repos.exceptions.group", 1usize))
+            .and_then(|e| e.label().map(String::from))
+            .as_deref(),
+        Some("beta")
+    );
+
+    // Whole-exception reset says "Back to the default" and clears acme/api's overrides.
+    reveal_setting(cx, "repos.exception.0.all.reset");
+    assert_eq!(
+        cx.find("repos.exception.0.all.reset")
+            .and_then(|e| e.label().map(String::from))
+            .as_deref(),
+        Some("Back to the default")
+    );
+    cx.click("repos.exception.0.all.reset");
+    wait_until(cx, |cx| {
+        cx.settings(|s| {
+            let ws = &s.workspaces[0].id;
+            !repo_defaults::effective(s, ws, &acme_api).has_own()
+        })
+    });
 }

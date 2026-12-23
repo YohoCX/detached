@@ -1,6 +1,9 @@
 //! Settings › Repositories: shared defaults for repositories in this workspace, and exceptions
 //! for the repositories that differ.
 
+mod exceptions;
+mod trust;
+
 use std::collections::{HashMap, HashSet};
 
 use detached_core::secrets::Profiles;
@@ -9,22 +12,27 @@ use detached_core::settings::repo_defaults::{
     self, DefaultEdit, DefaultsResolved, Effective, ExceptionEdit, Resolver, SkillsSetting,
     TrustSetting,
 };
+use detached_core::types::RepoInfo;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    AnyElement, AnyView, App, AppContext, Context, Entity, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder,
 };
 use kernel::calls::{Scope, SettingsEdit};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::{Icon, column, heading, row};
-use kit::controls::{button, icon_button, item, menu, menu_button, segmented, tip, toggle};
+use kit::basis::{Icon, column, heading, row, tiny};
+use kit::controls::{icon_button, segmented, tip, toggle};
 use kit::patterns::{Setting, said, setting, settings, settings_page};
-use kit::tokens::space;
+use kit::tokens::{ICON_SMALL, space};
 
 use super::check::{Check, CheckTarget};
 use super::{env, notice_failure, on_host, skills};
+use crate::util::{GroupedRepo, group_repos};
+use exceptions::Bucket;
+use trust::{RemoteSlot, TrustIds, sync_remote_field, trust_detail_rows};
 
 const PLACES: [Goes; 2] = [Goes::MergeRequest, Goes::Main];
 
@@ -41,6 +49,7 @@ pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
         Page {
             scope,
             check,
+            default_remote: None,
             open_defaults: HashSet::new(),
             default_skills: None,
             default_env: None,
@@ -55,6 +64,7 @@ pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
 
 struct ExceptionViews {
     check: Entity<Check>,
+    remote: RemoteSlot,
     open: HashSet<&'static str>,
     skills: Option<AnyView>,
     env: Option<AnyView>,
@@ -63,6 +73,7 @@ struct ExceptionViews {
 pub(super) struct Page {
     scope: Scope,
     check: Entity<Check>,
+    default_remote: RemoteSlot,
     open_defaults: HashSet<&'static str>,
     default_skills: Option<AnyView>,
     default_env: Option<AnyView>,
@@ -97,6 +108,7 @@ impl Page {
         if scope.id() != self.scope.id() {
             self.scope = scope.clone();
             self.check = cx.new(|cx| Check::new(scope, CheckTarget::Default, cx));
+            self.default_remote = None;
             self.default_skills = None;
             self.default_env = None;
             self.drafts.clear();
@@ -203,9 +215,36 @@ impl Page {
             .when(open, |r| r.under(div().py(space::SM).children(view)))
     }
 
+    fn save_default_remote(&self, remote: Option<String>, cx: &mut Context<Self>) {
+        let cur = Settings::in_scope(cx, self.scope.id())
+            .map(|s| repo_defaults::defaults_of(s, &self.scope.id().workspace).trust)
+            .unwrap_or_default();
+        if cur.trusted && cur.remote != remote {
+            self.edit_default(DefaultEdit::Trust(TrustSetting { remote, ..cur }), cx);
+        }
+    }
+
+    fn save_exception_remote(&self, repo: String, remote: Option<String>, cx: &mut Context<Self>) {
+        let cur = Settings::in_scope(cx, self.scope.id())
+            .map(|s| {
+                repo_defaults::effective(s, &self.scope.id().workspace, &repo)
+                    .trust
+                    .value
+            })
+            .unwrap_or_default();
+        if cur.trusted && cur.remote != remote {
+            self.edit_exception(
+                repo,
+                ExceptionEdit::Trust(Some(TrustSetting { remote, ..cur })),
+                cx,
+            );
+        }
+    }
+
     fn defaults_section(
         &mut self,
         defaults: &DefaultsResolved,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let fetch = toggle("repos.default.fetch", "Fetch in the background")
@@ -234,11 +273,27 @@ impl Page {
                     cx,
                 );
             }));
-        let cur_trust = defaults.trust.clone();
-        let forks = cur_trust.trusted.then(|| {
-            let toggle = toggle("repos.default.forks", "Include forks")
-                .on(cur_trust.forks)
-                .on_change(cx.processor(move |page, on, _, cx| {
+        let (forks, remote_row) = if defaults.trust.trusted {
+            let remote_state = sync_remote_field(
+                &mut self.default_remote,
+                &defaults.trust.remote,
+                |page: &mut Self, remote, cx| page.save_default_remote(remote, cx),
+                window,
+                cx,
+            );
+            let cur_trust = defaults.trust.clone();
+            let (forks, remote) = trust_detail_rows(
+                TrustIds {
+                    forks_row: "repos.default.forks.row".into(),
+                    forks: "repos.default.forks".into(),
+                    remote_row: "repos.default.remote.row".into(),
+                    remote: "repos.default.remote".into(),
+                    remote_save: "repos.default.remote.save".into(),
+                },
+                &defaults.trust,
+                &remote_state,
+                Some("Merge requests from forks too"),
+                move |page, on, cx| {
                     page.edit_default(
                         DefaultEdit::Trust(TrustSetting {
                             forks: on,
@@ -246,11 +301,15 @@ impl Page {
                         }),
                         cx,
                     );
-                }));
-            setting("repos.default.forks.row", "Include forks")
-                .about("Merge requests from forks too")
-                .control(toggle)
-        });
+                },
+                |page, remote, cx| page.save_default_remote(remote, cx),
+                cx,
+            );
+            (Some(forks), Some(remote))
+        } else {
+            self.default_remote = None;
+            (None, None)
+        };
         let skills_row =
             self.default_expandable("skills", "Skills", skills_summary(&defaults.skills), cx);
         let env_row = self.default_expandable(
@@ -281,379 +340,146 @@ impl Page {
                     .control(trust),
             )
             .children(forks)
+            .children(remote_row)
             .child(skills_row)
             .child(env_row)
     }
 
-    fn reset_button(
-        &self,
+    fn exception_row(
+        &mut self,
         index: usize,
-        what: &str,
-        repo: &str,
-        edit: ExceptionEdit,
-        cx: &Context<Self>,
-    ) -> Div {
-        let repo = repo.to_owned();
-        let label = match edit {
-            ExceptionEdit::ResetAll => "Same as all repositories",
-            _ => "Back to the default",
-        };
-        let id = SharedString::from(format!("repos.exception.{index}.{what}.reset"));
-        let asked = (repo.clone(), id.clone());
-        let asking = self.asked.as_ref() == Some(&asked);
-        let reset = cx.listener(move |page, _, _, cx| {
-            let ask = !asking && env::clears(&page.scope, &repo, &edit, cx);
-            page.asked = ask.then(|| asked.clone());
-            if !ask {
-                page.drafts.retain(|r| *r != repo);
-                page.edit_exception(repo.clone(), edit.clone(), cx);
+        r: GroupedRepo,
+        eff: Effective,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let path = r.path;
+        let name = format!("{}{}", r.parent, r.name);
+        let open = self.expanded.contains(&path);
+        let summary = eff
+            .summary()
+            .unwrap_or_else(|| "Choose a setting to override".into());
+        let toggle_path = path.clone();
+        let toggle_btn = icon_button(
+            ("repos.exception.toggle", index),
+            if open { Icon::Down } else { Icon::Chevron },
+            name.clone(),
+        )
+        .on_click(cx.listener(move |page, _, _, cx| {
+            if !page.expanded.remove(&toggle_path) {
+                page.expanded.insert(toggle_path.clone());
             }
             cx.notify();
+        }));
+        let same = eff
+            .has_own()
+            .then(|| self.reset_button(index, "all", &path, ExceptionEdit::ResetAll, cx));
+        let body = open.then(|| {
+            div()
+                .id(("repos.exception.body", index))
+                .test_support()
+                .pl(space::MD)
+                .py(space::SM)
+                .child(self.exception_settings(index, &path, &eff, window, cx))
         });
-        if asking {
-            let keep = cx.listener(|page, _, _, cx| {
-                page.asked = None;
-                cx.notify();
-            });
-            return env::sure(&id, reset, keep);
-        }
-        row()
-            .flex_none()
-            .child(button(id, label).quiet().on_click(reset))
+        div()
+            .id(("repos.exception.wrap", index))
+            .w_full()
+            .tooltip(tip(path))
+            .child(
+                setting(("repos.exception", index), name)
+                    .says(("repos.exception.diff", index), summary)
+                    .when_some(same, Setting::control)
+                    .control(toggle_btn)
+                    .when_some(body, Setting::under),
+            )
+            .into_any_element()
     }
 
-    fn ensure_exception_views(
+    fn exceptions_section(
         &mut self,
-        index: usize,
-        repo: &str,
-        cx: &mut Context<Self>,
-    ) -> (Entity<Check>, bool, Option<AnyView>, bool, Option<AnyView>) {
-        let views = self
-            .exception_views
-            .entry(repo.to_owned())
-            .or_insert_with(|| ExceptionViews {
-                check: cx.new(|cx| {
-                    Check::new(
-                        self.scope.clone(),
-                        CheckTarget::Exception {
-                            repo: repo.to_owned(),
-                            index,
-                        },
-                        cx,
-                    )
-                }),
-                open: HashSet::new(),
-                skills: None,
-                env: None,
-            });
-        views.check.update(cx, |c, _| c.set_index(index));
-        let skills_open = views.open.contains("skills");
-        let env_open = views.open.contains("env");
-        if skills_open && views.skills.is_none() {
-            views.skills = Some(skills::repo_exception_page(
-                self.scope.clone(),
-                repo.to_owned(),
-                index,
-                cx,
-            ));
-        }
-        if env_open && views.env.is_none() {
-            views.env = Some(env::repo_exception_page(
-                self.scope.clone(),
-                repo.to_owned(),
-                index,
-                cx,
-            ));
-        }
-        (
-            views.check.clone(),
-            skills_open,
-            views.skills.clone(),
-            env_open,
-            views.env.clone(),
-        )
-    }
-
-    fn exception_trust_rows(
-        &self,
-        index: usize,
-        repo: &str,
-        eff: &Effective,
-        cx: &Context<Self>,
-    ) -> (Setting, Option<Setting>) {
-        let cur = eff.trust.value.clone();
-        let r_trust = repo.to_owned();
-        let trust = toggle(("repos.exception.trust", index), "Council trust")
-            .on(cur.trusted)
-            .on_change(cx.processor(move |page, on, _, cx| {
-                page.edit_exception(
-                    r_trust.clone(),
-                    ExceptionEdit::Trust(Some(TrustSetting {
-                        trusted: on,
-                        ..cur.clone()
-                    })),
-                    cx,
-                );
-            }));
-        let trust_row = setting(("repos.exception.trust.row", index), "Council trust")
-            .when(eff.trust.is_own(), |r| {
-                r.control(self.reset_button(index, "trust", repo, ExceptionEdit::Trust(None), cx))
-            })
-            .control(trust);
-        let cur = eff.trust.value.clone();
-        let r_forks = repo.to_owned();
-        let forks_row = cur.trusted.then(|| {
-            let toggle = toggle(("repos.exception.forks", index), "Include forks")
-                .on(cur.forks)
-                .on_change(cx.processor(move |page, on, _, cx| {
-                    page.edit_exception(
-                        r_forks.clone(),
-                        ExceptionEdit::Trust(Some(TrustSetting {
-                            forks: on,
-                            ..cur.clone()
-                        })),
-                        cx,
-                    );
-                }));
-            setting(("repos.exception.forks.row", index), "Include forks").control(toggle)
-        });
-        (trust_row, forks_row)
-    }
-
-    fn exception_expandable(
-        &self,
-        index: usize,
-        key: &'static str,
-        repo: &str,
-        eff: &Effective,
-        state: (bool, Option<AnyView>),
-        cx: &Context<Self>,
-    ) -> Setting {
-        let (open, view) = state;
-        let (name, summary, is_own, reset_edit) = if key == "skills" {
-            (
-                "Skills",
-                skills_summary(&eff.skills.value),
-                eff.skills.is_own(),
-                ExceptionEdit::SkillsDefault,
-            )
-        } else {
-            (
-                "Environments",
-                env_summary(&eff.environments.value),
-                eff.environments.is_own(),
-                ExceptionEdit::EnvironmentsDefault,
-            )
-        };
-        let r = repo.to_owned();
-        setting(
-            (
-                if key == "skills" {
-                    "repos.exception.skills"
-                } else {
-                    "repos.exception.env"
-                },
-                index,
-            ),
-            name,
-        )
-        .says(
-            (
-                if key == "skills" {
-                    "repos.exception.skills.state"
-                } else {
-                    "repos.exception.env.state"
-                },
-                index,
-            ),
-            summary,
-        )
-        .when(is_own, |row| {
-            row.control(self.reset_button(index, key, repo, reset_edit, cx))
-        })
-        .control(
-            icon_button(
-                (
-                    if key == "skills" {
-                        "repos.exception.skills.toggle"
-                    } else {
-                        "repos.exception.env.toggle"
-                    },
-                    index,
-                ),
-                if open { Icon::Down } else { Icon::Chevron },
-                name,
-            )
-            .on_click(cx.listener(move |page, _, _, cx| {
-                if let Some(v) = page.exception_views.get_mut(&r)
-                    && !v.open.remove(key)
-                {
-                    v.open.insert(key);
-                }
-                cx.notify();
-            })),
-        )
-        .when(open, |row| row.under(div().py(space::SM).children(view)))
-    }
-
-    fn exception_controls(
-        &mut self,
-        index: usize,
-        repo: &str,
-        eff: &Effective,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let (check_view, skills_open, skills_view, env_open, env_view) =
-            self.ensure_exception_views(index, repo, cx);
-
-        let r_fetch = repo.to_owned();
-        let fetch = toggle(("repos.exception.fetch", index), "Fetch in the background")
-            .on(eff.fetch.value)
-            .on_change(cx.processor(move |page, on, _, cx| {
-                page.edit_exception(r_fetch.clone(), ExceptionEdit::Fetch(Some(on)), cx);
-            }));
-        let fetch_row = setting(
-            ("repos.exception.fetch.row", index),
-            "Fetch in the background",
-        )
-        .when(eff.fetch.is_own(), |r| {
-            r.control(self.reset_button(index, "fetch", repo, ExceptionEdit::Fetch(None), cx))
-        })
-        .control(fetch);
-
-        let r_goes = repo.to_owned();
-        let goes = segmented(
-            ("repos.exception.goes", index),
-            "Finished work",
-            ["Merge request", "main"],
-        )
-        .picked(usize::from(eff.work_goes.value == Goes::Main))
-        .on_pick(cx.processor(move |page, n, _, cx| {
-            page.edit_exception(r_goes.clone(), ExceptionEdit::WorkGoes(Some(PLACES[n])), cx);
-        }));
-        let goes_row = setting(("repos.exception.goes.row", index), "Finished work")
-            .when(eff.work_goes.is_own(), |r| {
-                r.control(self.reset_button(index, "goes", repo, ExceptionEdit::WorkGoes(None), cx))
-            })
-            .control(goes);
-
-        let (trust_row, forks_row) = self.exception_trust_rows(index, repo, eff, cx);
-        let skills_row =
-            self.exception_expandable(index, "skills", repo, eff, (skills_open, skills_view), cx);
-        let env_row = self.exception_expandable(index, "env", repo, eff, (env_open, env_view), cx);
-
-        div()
-            .id(("repos.exception.body", index))
-            .test_support()
-            .pl(space::MD)
-            .py(space::SM)
-            .child(
-                settings()
-                    .child(fetch_row)
-                    .child(goes_row)
-                    .child(check_view)
-                    .child(trust_row)
-                    .children(forks_row)
-                    .child(skills_row)
-                    .child(env_row),
-            )
-    }
-
-    fn exceptions_section(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let w = Workspace::get(cx);
         let scope = self.scope.id().clone();
         let saved = Settings::in_scope(cx, &scope).cloned().unwrap_or_default();
-        let mains: Vec<(String, String)> = w
+        let mains: Vec<RepoInfo> = w
             .repos()
             .iter()
             .filter(|r| r.worktree_of.is_none())
-            .map(|r| (r.path.clone(), r.name.clone()))
+            .cloned()
             .collect();
-
-        let mut shown: Vec<(String, String, Effective)> = Vec::new();
-        let mut seen: HashSet<String> = HashSet::new();
         let resolver = Resolver::new(&saved, &scope.workspace);
-        for (path, name) in &mains {
-            let eff = resolver.of(path);
-            if eff.has_own() || self.drafts.contains(path) {
-                seen.insert(path.clone());
-                shown.push((path.clone(), name.clone(), eff));
+
+        let mut shown_groups: Vec<Bucket<(GroupedRepo, Effective)>> = Vec::new();
+        let mut avail_groups: Vec<Bucket<GroupedRepo>> = Vec::new();
+        for g in group_repos(&mains) {
+            let mut shown = Vec::new();
+            let mut avail = Vec::new();
+            for r in g.repos {
+                let eff = resolver.of(&r.path);
+                if eff.has_own() || self.drafts.contains(&r.path) {
+                    shown.push((r, eff));
+                } else {
+                    avail.push(r);
+                }
+            }
+            if !shown.is_empty() {
+                shown_groups.push(Bucket {
+                    name: g.name.clone(),
+                    has_folder: g.folder.is_some(),
+                    items: shown,
+                });
+            }
+            if !avail.is_empty() {
+                avail_groups.push(Bucket {
+                    name: g.name,
+                    has_folder: g.folder.is_some(),
+                    items: avail,
+                });
             }
         }
-        let available: Vec<(String, String)> = mains
-            .into_iter()
-            .filter(|(p, _)| !seen.contains(p))
-            .collect();
 
-        let this = cx.weak_entity();
-        let pick_list = available.clone();
-        let add = menu_button(
-            button("repos.exceptions.add", "Add an exception…")
-                .opens()
-                .disabled(available.is_empty()),
-            move |_| {
-                let mut m = menu();
-                for (i, (path, name)) in pick_list.iter().enumerate() {
-                    let this = this.clone();
-                    let path = path.clone();
-                    m = m.item(item(("repos.exceptions.pick", i), name.clone()).on_click(
-                        move |_, cx| {
-                            _ = this.update(cx, |page, cx| page.add_draft(path.clone(), cx));
-                        },
-                    ));
-                }
-                m
-            },
-        );
         let head = row()
             .pb(space::XS)
             .child(heading("Exceptions"))
             .child(div().flex_1())
-            .child(add);
+            .child(Self::add_exception_menu(avail_groups, cx));
 
-        let empty_note = shown.is_empty().then(|| {
+        let empty_note = shown_groups.is_empty().then(|| {
             said(
                 "repos.exceptions.empty",
                 "Every repository uses these settings.",
                 Tone::Dim,
             )
         });
-        let rows: Vec<_> = shown
-            .into_iter()
-            .enumerate()
-            .map(|(index, (path, name, eff))| {
-                let open = self.expanded.contains(&path);
-                let summary = eff
-                    .summary()
-                    .unwrap_or_else(|| "Choose a setting to override".into());
-                let toggle_path = path.clone();
-                let toggle_btn = icon_button(
-                    ("repos.exception.toggle", index),
-                    if open { Icon::Down } else { Icon::Chevron },
-                    name.clone(),
-                )
-                .on_click(cx.listener(move |page, _, _, cx| {
-                    if !page.expanded.remove(&toggle_path) {
-                        page.expanded.insert(toggle_path.clone());
-                    }
-                    cx.notify();
-                }));
-                let same = (eff.has_own())
-                    .then(|| self.reset_button(index, "all", &path, ExceptionEdit::ResetAll, cx));
-                let body = open.then(|| self.exception_controls(index, &path, &eff, cx));
-                div()
-                    .id(("repos.exception.wrap", index))
-                    .w_full()
-                    .tooltip(tip(path))
-                    .child(
-                        setting(("repos.exception", index), name)
-                            .says(("repos.exception.diff", index), summary)
-                            .when_some(same, Setting::control)
-                            .control(toggle_btn)
-                            .when_some(body, Setting::under),
-                    )
-            })
-            .collect();
+        let show_headers = shown_groups.len() > 1 || shown_groups.iter().any(|g| g.has_folder);
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut index = 0usize;
+        for (g_ix, group) in shown_groups.into_iter().enumerate() {
+            if show_headers {
+                rows.push(
+                    div()
+                        .id(("repos.exceptions.group", g_ix))
+                        .test_support()
+                        .aria_label(group.name.clone())
+                        .pt(space::SM)
+                        .pb(space::XS / 2.)
+                        .child(
+                            row()
+                                .gap(space::XS)
+                                .child(Icon::Folder.size(ICON_SMALL))
+                                .child(tiny(group.name).dim()),
+                        )
+                        .into_any_element(),
+                );
+            }
+            for (r, eff) in group.items {
+                rows.push(self.exception_row(index, r, eff, window, cx));
+                index += 1;
+            }
+        }
 
         column()
             .id("repos.exceptions")
@@ -667,7 +493,7 @@ impl Page {
 }
 
 impl Render for Page {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let saved = Settings::in_scope(cx, self.scope.id())
             .cloned()
             .unwrap_or_default();
@@ -675,7 +501,7 @@ impl Render for Page {
         let host = on_host("settings.repositories.host", self.scope.id(), cx);
         settings_page("settings.repositories", "Repositories", [])
             .children(host)
-            .child(self.defaults_section(&defaults, cx))
-            .child(self.exceptions_section(cx))
+            .child(self.defaults_section(&defaults, window, cx))
+            .child(self.exceptions_section(window, cx))
     }
 }

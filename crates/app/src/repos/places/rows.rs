@@ -1,8 +1,8 @@
 //! Rows, inline actions, and menus for machines and workspaces in Places.
 
 use gpui_kit::{
-    AnyElement, App, Entity, IntoElement, ParentElement, Styled, Window, div,
-    prelude::FluentBuilder,
+    AnyElement, App, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled,
+    Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::Machine;
 use kernel::remote::LinkState;
@@ -237,7 +237,11 @@ fn host_actions(host: &HostView, rank: usize, cx: &App) -> AnyElement {
         move |at, w, cx| show_menu(host_menu(&more_host), at, w, cx),
         cx,
     );
-    let mut bar = row().flex_none().gap(space::XS);
+    // Stops presses on inline buttons from folding or opening an offline machine head.
+    let mut bar = row()
+        .flex_none()
+        .gap(space::XS)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
     match &host.state {
         LinkState::Online => {
             let ports = Machine::Host(host.id.clone());

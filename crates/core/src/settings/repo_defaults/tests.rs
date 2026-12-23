@@ -377,3 +377,54 @@ fn an_exception_keeps_its_value_and_goes_back_in_one_step() {
     assert!(in_force(&sb, &repos[1]).check.is_none());
     assert!(in_force(&sb, &repos[0]).check.is_some());
 }
+
+#[test]
+fn trust_summary_names_remote_and_normalizes_origin() {
+    let sb = Sandbox::new();
+    let repos = repos(&sb, 1);
+    let ws = open(&sb);
+    let a = name(&repos[0]);
+
+    let trust = TrustSetting {
+        trusted: true,
+        forks: false,
+        remote: Some("  origin ".into()),
+    };
+    assert_eq!(trust.normalized().remote, None);
+
+    edit_exception(
+        &sb.state,
+        &ws,
+        &a,
+        ExceptionEdit::Trust(Some(TrustSetting {
+            trusted: true,
+            forks: false,
+            remote: Some("upstream".into()),
+        })),
+    )
+    .unwrap();
+    assert_eq!(
+        effective(&sb.state.get_settings(), &ws, &a)
+            .summary()
+            .as_deref(),
+        Some("Council trust on (upstream)")
+    );
+
+    edit_exception(
+        &sb.state,
+        &ws,
+        &a,
+        ExceptionEdit::Trust(Some(TrustSetting {
+            trusted: true,
+            forks: true,
+            remote: Some("upstream".into()),
+        })),
+    )
+    .unwrap();
+    assert_eq!(
+        effective(&sb.state.get_settings(), &ws, &a)
+            .summary()
+            .as_deref(),
+        Some("Council trust on (upstream, with forks)")
+    );
+}

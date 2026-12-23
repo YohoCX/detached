@@ -8,7 +8,7 @@ use kernel::repo::Repo;
 use kernel::workspace::Workspace;
 use kit::controls::{Item, Menu, item, menu};
 
-use super::rows::Row;
+use super::rows::{Row, can_fast_forward};
 use crate::repos::branches::{self, Intent};
 use crate::repos::sync::{Kind, prune_in, prune_repos_in, sync_one_in, sync_repos_in};
 use crate::repos::{State, repository, start_mission, workspace_then};
@@ -154,27 +154,45 @@ fn branches(scope: &Scope, repo: &str) -> Menu {
 pub(super) fn folder(path: &str, added: bool, cx: &mut App) -> Menu {
     let w = Workspace::get(cx);
     let scope = w.scope().clone();
-    let inside = w.repos().iter().filter(|r| in_folder(&r.path, path));
-    let repos: Vec<_> = inside.map(|r| r.path.clone()).collect();
+    let repos: Vec<_> = w
+        .repos()
+        .iter()
+        .filter(|r| in_folder(&r.path, path))
+        .map(|r| r.path.clone())
+        .collect();
+    let pullable: Vec<_> = repos
+        .iter()
+        .filter(|p| {
+            Repo::get(cx, p)
+                .and_then(Repo::status)
+                .is_some_and(can_fast_forward)
+        })
+        .cloned()
+        .collect();
     let all_read_only = !repos.is_empty() && repos.iter().all(|r| w.is_read_only(r));
-    let idle = !repos.is_empty() && !State::global(cx).read(cx).sync.contains_key(scope.id());
-    let sync = |kind| {
-        let (scope, repos) = (scope.clone(), repos.clone());
-        move |_: &mut Window, cx: &mut App| {
-            sync_repos_in(scope.clone(), kind, repos.clone(), cx);
-        }
+    let busy = State::global(cx).read(cx).sync.contains_key(scope.id());
+    let (fetch_scope, fetch_repos) = (scope.clone(), repos.clone());
+    let pull_scope = scope.clone();
+    let pull_label = match pullable.len() {
+        0 => "Pull all here".into(),
+        n => format!("Pull all here ({n})"),
     };
+    let can_pull = !busy && !pullable.is_empty();
     let gone = (scope.clone(), path.to_owned());
     let mut menu = menu()
         .item(
             item("fetch-folder", "Fetch all here")
-                .disabled(!idle)
-                .on_click(sync(Kind::Fetch)),
+                .disabled(busy || repos.is_empty())
+                .on_click(move |_, cx| {
+                    sync_repos_in(fetch_scope.clone(), Kind::Fetch, fetch_repos.clone(), cx);
+                }),
         )
         .item(
-            item("pull-folder", "Pull all here")
-                .disabled(!idle)
-                .on_click(sync(Kind::Pull)),
+            item("pull-folder", pull_label)
+                .disabled(!can_pull)
+                .on_click(move |_, cx| {
+                    sync_repos_in(pull_scope.clone(), Kind::Pull, pullable.clone(), cx);
+                }),
         )
         .item(places(path, scope.id().is_local()));
     if added {

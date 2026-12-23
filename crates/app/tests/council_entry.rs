@@ -306,9 +306,9 @@ fn workspace_trust_persists_across_workspace_rename(cx: &mut TestAppContext) {
     });
     let repo_path = app.sb.path("repos/reviewed").display().to_string();
     let ws_id = app.workspace(|w, _| w.scope().id().workspace.clone());
-    app.update(|_, cx| settings::open(cx, "workspace"));
-    reveal_setting(&mut app, "settings.workspace.trust");
-    app.click("settings.workspace.trust");
+    app.update(|_, cx| settings::open(cx, "repositories"));
+    reveal_setting(&mut app, "repos.default.trust");
+    app.click("repos.default.trust");
     wait_until(&mut app, |cx| {
         cx.settings(|s| {
             detached_core::settings::repo_defaults::defaults_of(s, &ws_id)
@@ -316,7 +316,7 @@ fn workspace_trust_persists_across_workspace_rename(cx: &mut TestAppContext) {
                 .trusted
         })
     });
-    wait_until(&mut app, |cx| cx.find("settings.workspace.forks").is_some());
+    wait_until(&mut app, |cx| cx.find("repos.default.forks").is_some());
 
     let rename = app.update(|_, cx| {
         let scope = kernel::workspace::Workspace::get(cx).scope().clone();
@@ -332,10 +332,6 @@ fn workspace_trust_persists_across_workspace_rename(cx: &mut TestAppContext) {
     wait_until(&mut app, |cx| {
         cx.workspace(|w, cx| w.name(cx) == Some("Renamed"))
     });
-    wait_until(&mut app, |cx| {
-        cx.find(("settings.workspace.row", 0usize))
-            .is_some_and(|e| e.label() == Some("Renamed"))
-    });
-    assert!(app.find("settings.workspace.forks").is_some());
+    assert!(app.find("repos.default.forks").is_some());
     assert!(app.update(|_, cx| marks::covers(kernel::core(cx), &repo_path)));
 }

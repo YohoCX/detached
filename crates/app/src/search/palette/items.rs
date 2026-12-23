@@ -107,16 +107,57 @@ impl Palette {
                 hits(&items, &query)
             }
             Some(Mode::Checkout(_, writable)) => {
-                let items: Vec<_> = Workspace::get(cx)
+                let repos: Vec<_> = Workspace::get(cx)
                     .repos_at_hand()
                     .iter()
                     .filter(|repo| !writable || !repo.read_only)
-                    .map(|repo| Item::Checkout {
-                        name: repo.name.clone(),
-                        path: repo.path.clone(),
+                    .cloned()
+                    .collect();
+                let folders = crate::util::repo_folders(&repos);
+                let items: Vec<_> = repos
+                    .into_iter()
+                    .map(|repo| {
+                        let logical = repo.worktree_of.as_deref().unwrap_or(&repo.path);
+                        let name = crate::util::folder_name(logical).to_owned();
+                        let folder = folders.get(&repo.path).cloned().unwrap_or_default();
+                        Item::Checkout {
+                            name,
+                            folder,
+                            path: repo.path,
+                        }
                     })
                     .collect();
-                hits(&items, &query)
+                let mut rows = hits(&items, &query);
+                let q = query.trim().to_lowercase();
+                if !q.is_empty() {
+                    let seen: std::collections::HashSet<&str> = rows
+                        .iter()
+                        .filter_map(|r| match &r.item {
+                            Item::Checkout { path, .. } => Some(path.as_str()),
+                            _ => None,
+                        })
+                        .collect();
+                    let extra: Vec<Row> = items
+                        .iter()
+                        .filter(|item| match item {
+                            Item::Checkout {
+                                name, folder, path, ..
+                            } => {
+                                !seen.contains(path.as_str())
+                                    && !folder.is_empty()
+                                    && format!("{folder}/{name}").to_lowercase().contains(&q)
+                            }
+                            _ => false,
+                        })
+                        .cloned()
+                        .map(|item| Row {
+                            item,
+                            indices: vec![],
+                        })
+                        .collect();
+                    rows.extend(extra);
+                }
+                rows
             }
             Some(Mode::Session) => self.session_rows(query.trim(), cx),
             None => vec![],

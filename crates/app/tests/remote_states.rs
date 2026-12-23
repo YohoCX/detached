@@ -775,3 +775,113 @@ fn dropping_an_app_with_in_flight_remote_and_detached_tasks_does_not_panic(
     cx.executor().advance_clock(Duration::from_secs(60));
     cx.run_until_parked();
 }
+
+#[gpui_kit::test]
+fn offline_host_actions_in_places_do_not_fold_or_open_the_machine(cx: &mut TestAppContext) {
+    let (host, _dir, box_ws) = boot_host(cx, |sb| {
+        repo(sb, "a");
+        api::save_workspace(&sb.state, "Archive".into(), None).unwrap();
+    });
+    let mut client = open_app_with(cx, |sb| {
+        repo(sb, "here");
+    });
+
+    let online = Rc::new(Cell::new(true));
+    let served = Rc::new(RefCell::new(Vec::new()));
+    let (tx, mut rx) = mpsc::unbounded();
+    let _accept = host.update(|cx| {
+        let online = online.clone();
+        let served = served.clone();
+        kernel::spawn(cx, async move |cx| {
+            while let Some(pipe) = rx.next().await {
+                if online.get() {
+                    served
+                        .borrow_mut()
+                        .push(cx.update(|cx| calls::serve_local(cx, pipe)));
+                }
+            }
+        })
+    });
+    client.update(|_, cx| {
+        let online = online.clone();
+        let r = Remote::connect(
+            "old-box".into(),
+            box_ws,
+            move || {
+                let pipe = if online.get() {
+                    open_test_pipe(&tx)
+                } else {
+                    Err(Error::Other("offline".into()))
+                };
+                std::future::ready(pipe)
+            },
+            cx,
+        );
+        remote::register_host("OldBox".into(), r, cx);
+    });
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| {
+            remote::hosts(cx).iter().any(|h| {
+                h.id == "old-box" && h.state == LinkState::Online && h.workspaces.len() == 2
+            })
+        })
+    });
+
+    online.set(false);
+    served.borrow_mut().clear();
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| {
+            remote::hosts(cx)
+                .iter()
+                .any(|h| h.id == "old-box" && h.state == LinkState::Reconnecting)
+        })
+    });
+    client.executor().advance_clock(Duration::from_secs(30));
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| {
+            remote::hosts(cx)
+                .iter()
+                .any(|h| h.id == "old-box" && h.state == LinkState::Down)
+        })
+    });
+
+    client.press("secondary-o");
+    wait_until(&mut client, |cx| cx.find("places").is_some());
+    let head = row_of(&mut client, "places.row", "OldBox").unwrap();
+    let ElementId::NamedInteger(_, rank) = head.clone() else {
+        panic!("expected indexed places.row, got {head:?}")
+    };
+    let rank = rank as usize;
+    assert_eq!(row_of(&mut client, "places.row", "Archive"), None);
+
+    // More on a folded offline machine opens its menu without opening the machine.
+    client.click(("places.more", rank));
+    wait_until(&mut client, |cx| cx.find("places.machine.rename").is_some());
+    assert_eq!(row_of(&mut client, "places.row", "Archive"), None);
+    client.press("escape");
+    wait_until(&mut client, |cx| cx.find("places.machine.rename").is_none());
+
+    // Open the machine, then click More: the machine stays open instead of folding.
+    client.click(head.clone());
+    wait_until(&mut client, |cx| {
+        row_of(cx, "places.row", "Archive").is_some()
+    });
+    client.click(("places.more", rank));
+    wait_until(&mut client, |cx| cx.find("places.machine.rename").is_some());
+    assert!(row_of(&mut client, "places.row", "Archive").is_some());
+    client.press("escape");
+    wait_until(&mut client, |cx| cx.find("places.machine.rename").is_none());
+
+    // Fold it back, then click Connect: it closes Places and switches to the host.
+    client.click(head);
+    wait_until(&mut client, |cx| {
+        row_of(cx, "places.row", "Archive").is_none()
+    });
+    client.click(("places.connect", rank));
+    wait_until(&mut client, |cx| cx.find("places").is_none());
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| {
+            Workspace::get(cx).scope().id().machine == calls::Machine::Host("old-box".into())
+        })
+    });
+}

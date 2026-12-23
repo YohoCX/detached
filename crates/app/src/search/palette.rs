@@ -74,6 +74,7 @@ enum Item {
     },
     Checkout {
         name: String,
+        folder: String,
         path: String,
     },
     /// The name over the rows after it.

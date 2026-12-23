@@ -34,10 +34,9 @@ use crate::pages::{self, PageSpec, Place};
 use add::Add;
 use cleanup::{CleanWorktree, Cleanup};
 use rows::{
-    Badge, Group, Kind, Row, WorktreeRow, groups, is_merged_into, matches_find, repo_state,
+    Badge, Group, Kind, Row, WorktreeRow, can_fast_forward, groups, is_merged_into, matches_find,
+    repo_state,
 };
-
-pub(super) use rows::group_repos;
 
 const FOLDED: &str = "repos.folded";
 const OLD_FOLDED: &str = "repositories.folded";
@@ -287,14 +286,14 @@ impl Repositories {
         clean && self.merged.get(path).is_some_and(|(_, m)| *m)
     }
 
-    fn repo_open(&self, path: &str, wt_needs_hand: bool, wt_found: bool) -> bool {
+    fn repo_open(&self, path: &str, wt_needs_hand: bool, wt_found: bool, external: bool) -> bool {
         if wt_found || (self.needs_hand && wt_needs_hand) {
             return true;
         }
         if self.opened.contains(path) {
             return true;
         }
-        wt_needs_hand && !self.closed.contains(path)
+        (external || wt_needs_hand) && !self.closed.contains(path)
     }
 
     fn group_rows(
@@ -321,7 +320,15 @@ impl Repositories {
             if !matched {
                 continue;
             }
-            let st = repo_state(&r.path, false, &r.name, false, cx);
+            let st = if r.external {
+                rows::CheckoutState {
+                    branch: None,
+                    state: None,
+                    needs_hand: false,
+                }
+            } else {
+                repo_state(&r.path, false, &r.name, false, cx)
+            };
             let wt_states: Vec<_> = r
                 .worktrees
                 .iter()
@@ -335,7 +342,8 @@ impl Repositories {
             if self.needs_hand && !st.needs_hand && !wt_needs {
                 continue;
             }
-            let open = !r.worktrees.is_empty() && self.repo_open(&r.path, wt_needs, wt_hit);
+            let open =
+                !r.worktrees.is_empty() && self.repo_open(&r.path, wt_needs, wt_hit, r.external);
             let id = *next_id;
             *next_id += 1;
             repo_count += 1;
@@ -453,7 +461,7 @@ fn behind(cx: &App) -> Vec<String> {
         .filter(|r| {
             Repo::get(cx, &r.path)
                 .and_then(Repo::status)
-                .is_some_and(|s| s.behind > 0)
+                .is_some_and(can_fast_forward)
         })
         .map(|r| r.path.clone())
         .collect()
@@ -542,7 +550,7 @@ fn repository_row(
             st.state.as_ref(),
         ))
         .child(worktrees_cell);
-    list_row(("repository", ix), r.name.clone())
+    let item = list_row(("repository", ix), r.name.clone())
         .when(!r.parent.is_empty(), |l| l.folder(r.parent.clone()))
         .tip(r.path.clone())
         .branch(1, has_trees.then_some(open))
@@ -551,9 +559,13 @@ fn repository_row(
             l.on_fold(move |to, w, cx| toggle(to, w, cx))
         })
         .leading(icon)
-        .facts(facts)
-        .on_click(move |_, w, cx| super::repository::open(&open_path, w, cx))
-        .menu(move |cx| menus::repository(&of, cx))
+        .facts(facts);
+    if r.external {
+        item.on_click(move |_, w, cx| on_toggle(!open, w, cx))
+    } else {
+        item.on_click(move |_, w, cx| super::repository::open(&open_path, w, cx))
+            .menu(move |cx| menus::repository(&of, cx))
+    }
 }
 
 fn worktree_row(ix: usize, wt: &WorktreeRow, st: &rows::CheckoutState) -> ListRow {
@@ -564,6 +576,7 @@ fn worktree_row(ix: usize, wt: &WorktreeRow, st: &rows::CheckoutState) -> ListRo
         name: wt.name.clone(),
         solo: false,
         read_only: false,
+        external: false,
         worktrees: vec![],
     };
     let owner: SharedString = wt.owner.label().into();
@@ -613,7 +626,7 @@ impl Repositories {
                 continue;
             }
             for r in &g.rows {
-                if repo_state(&r.path, false, &r.name, false, cx).needs_hand {
+                if !r.external && repo_state(&r.path, false, &r.name, false, cx).needs_hand {
                     troubled += 1;
                 }
                 for wt in &r.worktrees {
@@ -634,6 +647,26 @@ impl Repositories {
             }
         }
         (troubled, clean)
+    }
+
+    fn filter_bar(&self, troubled: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let needs = button("repositories.needs-hand", "Needs a hand")
+            .toggles(self.needs_hand)
+            .when(troubled > 0, |b| b.aside(troubled.to_string()))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.needs_hand = !this.needs_hand;
+                cx.notify();
+            }));
+        row()
+            .w_full()
+            .gap(space::SM)
+            .child(div().flex_1().min_w_0().child(search(
+                "repositories.find",
+                &self.find,
+                "Find a repository",
+                cx,
+            )))
+            .child(needs)
     }
 
     fn sync_actions(&self, cx: &mut App) -> (kit::controls::Button, kit::controls::Button) {
@@ -728,27 +761,7 @@ impl Render for Repositories {
             .icon(Icon::Plus)
             .on_click(cx.listener(|this, _, w, cx| this.open_add(w, cx)));
         let more = icon_button("repositories.more", Icon::More, "More");
-
-        let filter_bar = has_repos.then(|| {
-            let needs = button("repositories.needs-hand", "Needs a hand")
-                .toggles(self.needs_hand)
-                .when(troubled > 0, |b| b.aside(troubled.to_string()))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.needs_hand = !this.needs_hand;
-                    cx.notify();
-                }));
-            row()
-                .w_full()
-                .gap(space::SM)
-                .child(div().flex_1().min_w_0().child(search(
-                    "repositories.find",
-                    &self.find,
-                    "Find a repository",
-                    cx,
-                )))
-                .child(needs)
-        });
-
+        let filter_bar = has_repos.then(|| self.filter_bar(troubled, cx));
         let nothing = if !find.is_empty() {
             Some("No repository has this in its name.")
         } else if self.needs_hand {
@@ -757,7 +770,6 @@ impl Render for Repositories {
             let empty_msg = "No repositories yet. Add a folder with them, or a link to one.";
             listing_note(cx).or(Some(empty_msg))
         };
-
         let cleanup_row = (find.is_empty() && !self.needs_hand)
             .then(|| self.render_cleanup(clean_trees, cx))
             .flatten();

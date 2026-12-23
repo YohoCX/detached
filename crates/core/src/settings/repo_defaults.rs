@@ -120,7 +120,11 @@ impl TrustSetting {
 
     pub fn normalized(self) -> Self {
         if self.trusted {
-            self
+            let remote = self
+                .remote
+                .map(|r| r.trim().to_owned())
+                .filter(|r| !r.is_empty() && r != "origin");
+            Self { remote, ..self }
         } else {
             Self::untrusted()
         }
@@ -305,13 +309,20 @@ impl Effective {
             );
         }
         if self.trust.is_own() {
+            let remote = self
+                .trust
+                .value
+                .remote
+                .as_deref()
+                .filter(|r| !r.is_empty() && *r != "origin");
             parts.push(
-                match (self.trust.value.trusted, self.trust.value.forks) {
-                    (true, true) => "Council trust on (with forks)",
-                    (true, false) => "Council trust on",
-                    (false, _) => "Council trust off",
-                }
-                .into(),
+                match (self.trust.value.trusted, self.trust.value.forks, remote) {
+                    (true, true, Some(r)) => format!("Council trust on ({r}, with forks)"),
+                    (true, false, Some(r)) => format!("Council trust on ({r})"),
+                    (true, true, None) => "Council trust on (with forks)".into(),
+                    (true, false, None) => "Council trust on".into(),
+                    (false, _, _) => "Council trust off".into(),
+                },
             );
         }
         if self.skills.is_own() {

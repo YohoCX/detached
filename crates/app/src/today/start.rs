@@ -1,5 +1,7 @@
 //! The field for new work: what to do, in which repositories, on which machine, by which model.
 
+use std::collections::HashMap;
+
 use detached_core::adapters::Provider;
 use detached_core::backend::Model;
 use detached_core::chat_settings::Preset;
@@ -24,6 +26,7 @@ use kit::tokens::space;
 
 use super::first;
 use crate::pages::{self, NewWork, Work};
+use crate::util::{folder_name, repo_folders};
 use crate::{chat, jira, remote, repos, settings, waiting};
 
 const ASK: &str = "What should we work on?";
@@ -324,37 +327,64 @@ impl Field {
     }
 
     fn repo_buttons(&self, takes: &[RepoInfo], cx: &Context<Self>) -> Vec<AnyElement> {
+        let folders = repo_folders(takes);
+        let mut name_counts: HashMap<&str, usize> = HashMap::new();
+        for r in takes {
+            *name_counts.entry(r.name.as_str()).or_default() += 1;
+        }
+        let chip_id = |prefix: &str, r: &RepoInfo, folder: Option<&str>| -> SharedString {
+            if name_counts.get(r.name.as_str()).copied().unwrap_or(0) > 1 {
+                let short = folder_name(&r.path);
+                let place = folder.unwrap_or_default();
+                SharedString::from(format!("{prefix}.{place}/{short}"))
+            } else {
+                SharedString::from(format!("{prefix}.{}", r.name))
+            }
+        };
         let near = |(i, r): &(usize, &RepoInfo)| *i < NEAR || self.picked.contains(&r.path);
         let (near, rest): (Vec<_>, Vec<_>) = takes.iter().enumerate().partition(near);
         let mut buttons: Vec<_> = near
             .into_iter()
             .map(|(_, r)| {
                 let path = r.path.clone();
-                button(
-                    SharedString::from(format!("today.repo.{}", r.name)),
-                    r.name.clone(),
-                )
-                .quiet()
-                .icon(Icon::Repo)
-                .toggles(self.picked.contains(&path))
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle(&path, cx)))
-                .into_any_element()
+                let short = folder_name(&r.path).to_owned();
+                let folder = folders.get(&r.path).cloned();
+                let id = chip_id("today.repo", r, folder.as_deref());
+                button(id, short)
+                    .quiet()
+                    .icon(Icon::Repo)
+                    .toggles(self.picked.contains(&path))
+                    .when_some(folder, |b, f| b.aside(f))
+                    .tip(r.path.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(&path, cx)))
+                    .into_any_element()
             })
             .collect();
         if !rest.is_empty() {
-            let rest: Vec<_> = rest.into_iter().map(|(_, r)| r.clone()).collect();
+            let rest: Vec<_> = rest
+                .into_iter()
+                .map(|(_, r)| {
+                    let folder = folders.get(&r.path).cloned();
+                    let id = chip_id("today.more", r, folder.as_deref());
+                    (id, folder_name(&r.path).to_owned(), folder, r.path.clone())
+                })
+                .collect();
             let this = self.me.clone();
             let more = button("today.repos.more", "…")
                 .quiet()
                 .tip("More repositories");
             buttons.push(
                 menu_button(more, move |_| {
-                    rest.iter().fold(menu(), |menu, r| {
-                        let (this, path) = (this.clone(), r.path.clone());
-                        let id = SharedString::from(format!("today.more.{}", r.name));
-                        menu.item(item(id, r.name.clone()).on_click(move |_, cx| {
+                    rest.iter().fold(menu(), |menu, (id, short, folder, path)| {
+                        let (this, path) = (this.clone(), path.clone());
+                        let entry = item(id.clone(), short.clone()).on_click(move |_, cx| {
                             this.update(cx, |this, cx| this.toggle(&path, cx)).ok();
-                        }))
+                        });
+                        let entry = match folder {
+                            Some(f) => entry.place(f.clone()),
+                            None => entry,
+                        };
+                        menu.item(entry)
                     })
                 })
                 .into_any_element(),

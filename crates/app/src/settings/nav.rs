@@ -49,10 +49,7 @@ const PAGES: &[(&str, &[&str])] = &[
     ),
     ("usage", &["Tokens", "Costs", "Pricing", "Limits"]),
     ("accounts", &["GitLab", "GitHub", "Jira", "Tokens"]),
-    (
-        "workspace",
-        &["Repositories", "Knowledge base", "Council trust"],
-    ),
+    ("workspace", &["Repositories", "Knowledge base"]),
     (
         "repositories",
         &[
@@ -61,6 +58,7 @@ const PAGES: &[(&str, &[&str])] = &[
             "Check",
             "Council trust",
             "Include forks",
+            "Trusted remote",
             "Skills",
             "Environments",
             "Exceptions",
@@ -169,7 +167,13 @@ impl Screen {
             NavTarget::Exception(path) => {
                 let exceptions = self.exception_repos(cx);
                 let i = exceptions.iter().position(|r| r.path == *path)?;
-                list_row(("settings.nav.exception", i), exceptions[i].name.clone())
+                let folders = crate::util::repo_folders(&exceptions);
+                let short = crate::util::folder_name(&exceptions[i].path).to_owned();
+                let row = list_row(("settings.nav.exception", i), short);
+                match folders.get(&exceptions[i].path) {
+                    Some(folder) => row.folder(format!("{folder}/")),
+                    None => row,
+                }
             }
         };
         let row = match setting {

@@ -1,7 +1,6 @@
 //! What the page of repositories and its picker list, grouped by folder, and each row's state.
 
-use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::HashSet;
 
 use detached_core::council::{fix as council_fix, tree as council_tree};
 use detached_core::git::error_summary;
@@ -16,30 +15,9 @@ use kernel::workset::tasks::Tasks;
 use kit::Tone;
 
 use crate::repos::status::CheckoutStatus;
-use crate::util::{folder_name, in_folder};
+use crate::util::{folder_name, group_repos, in_folder};
 
-const OTHER_FOLDERS: &str = "other-folders";
-const READ_ONLY: &str = "read-only-repos";
 const REMOVED: &str = "removed";
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::repos) struct RepoGroup {
-    pub key: String,
-    pub name: String,
-    pub folder: Option<String>,
-    pub repos: Vec<GroupedRepo>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::repos) struct GroupedRepo {
-    pub path: String,
-    pub logical_path: String,
-    pub name: String,
-    /// Dim parent prefix with trailing `/` when another repository in the group shares `name`.
-    pub parent: String,
-    pub read_only: bool,
-    pub solo: bool,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Owner {
@@ -74,7 +52,6 @@ pub(super) struct WorktreeRow {
 pub(super) enum Kind {
     Folder { path: String, added: bool },
     Other,
-    ReadOnly,
     Removed,
 }
 
@@ -93,6 +70,7 @@ pub(super) struct Row {
     pub name: String,
     pub solo: bool,
     pub read_only: bool,
+    pub external: bool,
     pub worktrees: Vec<WorktreeRow>,
 }
 
@@ -105,6 +83,7 @@ impl Row {
             name: folder_name(&repo.path).to_owned(),
             solo: repo.path.trim_end_matches(['/', '\\']) == folder,
             read_only: repo.read_only,
+            external: false,
             worktrees: vec![],
         }
     }
@@ -124,183 +103,15 @@ pub(super) struct CheckoutState {
     pub needs_hand: bool,
 }
 
-/// Groups repositories by their deepest common folder with two or more; the rest go to
-/// `Other folders` at the end.
-pub(in crate::repos) fn group_repos(repos: &[RepoInfo]) -> Vec<RepoGroup> {
-    let logical: Vec<&str> = repos
-        .iter()
-        .map(|r| {
-            r.worktree_of
-                .as_deref()
-                .unwrap_or(&r.path)
-                .trim_end_matches(['/', '\\'])
-        })
-        .collect();
-    let candidates: Vec<Vec<String>> = repos
-        .iter()
-        .zip(&logical)
-        .map(|(r, path)| candidate_folders(path, r.folder.trim_end_matches(['/', '\\'])))
-        .collect();
-
-    let mut folders: Vec<String> = candidates
-        .iter()
-        .flatten()
-        .cloned()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    folders.sort_by(|a, b| Reverse(depth(a)).cmp(&Reverse(depth(b))).then(a.cmp(b)));
-
-    let mut assigned = vec![false; repos.len()];
-    let mut groups = Vec::new();
-    for dir in folders {
-        let members: Vec<usize> = (0..repos.len())
-            .filter(|&i| !assigned[i] && candidates[i].iter().any(|c| c == &dir))
-            .collect();
-        if members.len() >= 2 {
-            for &i in &members {
-                assigned[i] = true;
-            }
-            groups.push(RepoGroup {
-                name: folder_name(&dir).to_owned(),
-                key: dir.clone(),
-                folder: Some(dir),
-                repos: members
-                    .into_iter()
-                    .map(|i| grouped_item(&repos[i], logical[i]))
-                    .collect(),
-            });
-        }
-    }
-
-    disambiguate_groups(&mut groups);
-    groups.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
-            .then(a.key.cmp(&b.key))
-    });
-
-    let rest: Vec<GroupedRepo> = (0..repos.len())
-        .filter(|&i| !assigned[i])
-        .map(|i| grouped_item(&repos[i], logical[i]))
-        .collect();
-    if !rest.is_empty() {
-        groups.push(RepoGroup {
-            key: OTHER_FOLDERS.into(),
-            name: "Other folders".into(),
-            folder: None,
-            repos: rest,
-        });
-    }
-
-    for group in &mut groups {
-        disambiguate_items(group);
-        group.repos.sort_by(|a, b| {
-            a.name
-                .to_lowercase()
-                .cmp(&b.name.to_lowercase())
-                .then(a.parent.to_lowercase().cmp(&b.parent.to_lowercase()))
-                .then(a.path.cmp(&b.path))
-        });
-    }
-    groups
-}
-
-fn grouped_item(repo: &RepoInfo, logical: &str) -> GroupedRepo {
-    let folder = repo.folder.trim_end_matches(['/', '\\']);
-    GroupedRepo {
-        path: repo.path.clone(),
-        logical_path: logical.to_owned(),
-        name: folder_name(logical).to_owned(),
-        parent: String::new(),
-        read_only: repo.read_only,
-        solo: repo.path.trim_end_matches(['/', '\\']) == folder,
-    }
-}
-
-fn candidate_folders(path: &str, added_root: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = parent(path);
-    while !is_root(cur) {
-        out.push(cur.to_owned());
-        if cur == added_root || !in_folder(cur, added_root) {
-            break;
-        }
-        cur = parent(cur);
-    }
-    out
-}
-
-fn disambiguate_groups(groups: &mut [RepoGroup]) {
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    for g in groups.iter() {
-        *counts.entry(g.name.to_lowercase()).or_default() += 1;
-    }
-    for g in groups.iter_mut() {
-        if counts.get(&g.name.to_lowercase()).copied().unwrap_or(0) > 1 {
-            let up = parent(&g.key);
-            if !is_root(up) {
-                g.name = format!("{}/{}", folder_name(up), g.name);
-            }
-        }
-    }
-}
-
-fn disambiguate_items(group: &mut RepoGroup) {
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    for item in &group.repos {
-        *counts.entry(item.name.to_lowercase()).or_default() += 1;
-    }
-    for item in &mut group.repos {
-        if counts.get(&item.name.to_lowercase()).copied().unwrap_or(0) <= 1 {
-            continue;
-        }
-        let prefix = match &group.folder {
-            Some(folder) => {
-                let rel = item
-                    .logical_path
-                    .strip_prefix(folder.as_str())
-                    .unwrap_or_default()
-                    .trim_start_matches(['/', '\\']);
-                let between = rel
-                    .strip_suffix(&item.name)
-                    .unwrap_or_default()
-                    .trim_end_matches(['/', '\\']);
-                if !between.is_empty() {
-                    format!("{}/", slashed(between))
-                } else {
-                    parent_prefix(&item.logical_path)
-                }
-            }
-            None => parent_prefix(&item.logical_path),
-        };
-        item.parent = prefix;
-    }
-}
-
-fn parent_prefix(path: &str) -> String {
-    let up = parent(path);
-    if is_root(up) {
-        String::new()
-    } else {
-        format!("{}/", folder_name(up))
-    }
-}
-
-fn depth(path: &str) -> usize {
-    path.split(['/', '\\']).filter(|s| !s.is_empty()).count()
-}
-
-fn is_root(path: &str) -> bool {
-    let trimmed = path.trim_end_matches(['/', '\\']);
-    trimmed.is_empty() || (trimmed.len() == 2 && trimmed.as_bytes()[1] == b':')
-}
-
-fn parent(path: &str) -> &str {
-    let trimmed = path.trim_end_matches(['/', '\\']);
-    let name = folder_name(trimmed);
-    trimmed[..trimmed.len() - name.len()].trim_end_matches(['/', '\\'])
+/// Behind its upstream and ready to fast-forward without conflicts or an in-progress op.
+pub(super) fn can_fast_forward(s: &RepoStatus) -> bool {
+    s.behind > 0
+        && s.ahead == 0
+        && s.in_progress.is_none()
+        && s.branch.is_some()
+        && s.upstream.is_some()
+        && !s.upstream_gone
+        && !s.changes.iter().any(|c| c.conflicted)
 }
 
 pub(super) fn worktree_owner(
@@ -357,7 +168,7 @@ fn worktrees_of(
 ) -> Vec<WorktreeRow> {
     let mut trees: Vec<_> = repos
         .iter()
-        .filter(|r| r.worktree_of.as_deref() == Some(main))
+        .filter(|r| r.worktree_of.as_deref().is_some_and(|m| same_path(m, main)))
         .map(|r| {
             let branch = branch_of(&r.path);
             let owner = worktree_owner(&r.path, branch.as_deref(), sessions, tasks, same_path);
@@ -406,20 +217,6 @@ fn extra_groups(repos: &[RepoInfo], workspace: &settings::Workspace) -> Vec<Grou
         }
     }
 
-    let read_only: Vec<Row> = repos
-        .iter()
-        .filter(|r| r.read_only && r.worktree_of.is_none())
-        .map(Row::of)
-        .collect();
-    if !read_only.is_empty() {
-        out.push(Group {
-            key: READ_ONLY.into(),
-            name: "Read only".into(),
-            kind: Kind::ReadOnly,
-            rows: read_only,
-        });
-    }
-
     let removed: Vec<Row> = workspace
         .excluded_repos
         .iter()
@@ -429,6 +226,7 @@ fn extra_groups(repos: &[RepoInfo], workspace: &settings::Workspace) -> Vec<Grou
             name: folder_name(path).to_owned(),
             solo: false,
             read_only: false,
+            external: false,
             worktrees: vec![],
         })
         .collect();
@@ -460,11 +258,27 @@ pub(super) fn groups(
         .iter()
         .map(|f| f.trim_end_matches(['/', '\\']).to_owned())
         .collect();
-    let mains: Vec<RepoInfo> = repos
+    let mut mains: Vec<RepoInfo> = repos
         .iter()
-        .filter(|r| !r.read_only && r.worktree_of.is_none())
+        .filter(|r| r.worktree_of.is_none())
         .cloned()
         .collect();
+    let mut external_mains: Vec<String> = Vec::new();
+    for wt in repos.iter().filter(|r| r.worktree_of.is_some()) {
+        let Some(main) = wt.worktree_of.as_deref() else {
+            continue;
+        };
+        if !mains.iter().any(|r| same_path(&r.path, main)) {
+            external_mains.push(main.to_owned());
+            mains.push(RepoInfo {
+                path: main.to_owned(),
+                name: folder_name(main).to_owned(),
+                folder: wt.folder.clone(),
+                worktree_of: None,
+                read_only: wt.read_only,
+            });
+        }
+    }
 
     let mut groups: Vec<Group> = group_repos(&mains)
         .into_iter()
@@ -483,6 +297,7 @@ pub(super) fn groups(
                 .repos
                 .into_iter()
                 .map(|r| {
+                    let external = external_mains.iter().any(|m| same_path(m, &r.path));
                     let worktrees =
                         worktrees_of(&r.path, repos, sessions, tasks, &same_path, &branch_of);
                     Row {
@@ -491,6 +306,7 @@ pub(super) fn groups(
                         name: r.name,
                         solo: r.solo,
                         read_only: r.read_only,
+                        external,
                         worktrees,
                     }
                 })

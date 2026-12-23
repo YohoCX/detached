@@ -12,8 +12,7 @@ use kit::basis::row;
 use kit::controls::{MenuButton, button, item, menu, menu_button};
 use kit::tokens::{space, width};
 
-use super::list::group_repos;
-use crate::util::folder_name;
+use crate::util::{folder_name, group_repos, repo_folders};
 
 /// Which repository a view shows; `Follow` tracks `Workspace::session_current()` until pinned, and
 /// all of the workspace's while the mission has none.
@@ -108,11 +107,12 @@ pub fn apply_repo_scope<T: 'static>(
     }
 }
 
-/// The branch of a repository, and whether it is only read.
-fn repo_place(repo: &RepoInfo, cx: &App) -> Option<String> {
+/// The branch of a repository (omitted when it repeats a worktree's name), and read-only note.
+fn repo_place(repo: &RepoInfo, name: &str, worktree: bool, cx: &App) -> Option<String> {
     let branch = Repo::get(cx, &repo.path)
         .and_then(Repo::status)
-        .and_then(|s| s.branch.clone());
+        .and_then(|s| s.branch.clone())
+        .filter(|b| !worktree || (b != name && b != folder_name(name)));
     match (branch, repo.read_only) {
         (Some(b), true) => Some(format!("{b} · Read only")),
         (None, true) => Some("Read only".into()),
@@ -120,19 +120,48 @@ fn repo_place(repo: &RepoInfo, cx: &App) -> Option<String> {
     }
 }
 
-fn trigger_label(w: &Workspace, repo: &str) -> String {
-    let grouped = group_repos(w.repos_at_hand());
-    if let Some(found) = grouped
-        .iter()
-        .flat_map(|g| &g.repos)
-        .find(|r| r.path == repo)
-    {
-        return format!("{}{}", found.parent, found.name);
+fn worktree_name(wt: &RepoInfo) -> String {
+    if wt.name.is_empty() {
+        folder_name(&wt.path).to_owned()
+    } else {
+        wt.name.clone()
     }
-    w.repos()
-        .iter()
-        .find(|r| r.path == repo && !r.name.is_empty())
-        .map_or_else(|| folder_name(repo).to_owned(), |r| r.name.clone())
+}
+
+fn trigger_label(w: &Workspace, repo: &str) -> String {
+    let in_mission = w.session_id() != MAIN && !w.session_repos().is_empty();
+    let visible: Vec<RepoInfo> = if in_mission {
+        workspace_repos(w).into_iter().cloned().collect()
+    } else {
+        w.repos()
+            .iter()
+            .filter(|r| r.worktree_of.is_none())
+            .cloned()
+            .collect()
+    };
+    let folders = repo_folders(&visible);
+    if let Some(found) = visible.iter().find(|r| r.path == repo) {
+        let logical = found.worktree_of.as_deref().unwrap_or(&found.path);
+        let short = folder_name(logical);
+        return match folders.get(&found.path) {
+            Some(folder) => format!("{folder}/{short}"),
+            None => short.to_owned(),
+        };
+    }
+    if let Some(wt) = w.repos().iter().find(|r| r.path == repo) {
+        let name = worktree_name(wt);
+        let dup = w
+            .repos()
+            .iter()
+            .filter(|r| worktree_name(r).eq_ignore_ascii_case(&name))
+            .count()
+            > 1;
+        if dup && let Some(main) = wt.worktree_of.as_deref() {
+            return format!("{}/{name}", folder_name(main));
+        }
+        return name;
+    }
+    folder_name(repo).to_owned()
 }
 
 type RepoPick = Rc<dyn Fn(RepoScope, &mut Window, &mut App)>;
@@ -151,88 +180,117 @@ fn repo_menu_label(w: &Workspace, scope: &RepoScope, allow_all: bool, in_mission
     }
 }
 
-fn append_extra_repos(
-    mut all: kit::controls::Menu,
-    w: &Workspace,
-    current: Option<&str>,
-    on_pick: &RepoPick,
-    n: &mut usize,
-    cx: &App,
-) -> kit::controls::Menu {
-    let mut seen: HashSet<&str> = w
-        .session_repos()
-        .iter()
-        .map(|r| w.path_key(&r.path))
-        .collect();
-    let extras: Vec<&RepoInfo> = w
-        .repos()
-        .iter()
-        .filter(|r| r.worktree_of.is_none() && seen.insert(w.path_key(&r.path)))
-        .collect();
-    if extras.is_empty() {
-        return all;
-    }
-    all = all.group("Workspace");
-    for repo in extras {
-        *n += 1;
-        let pick = on_pick.clone();
-        let path = repo.path.clone();
-        let checked = current == Some(path.as_str());
-        let name = if repo.name.is_empty() {
-            folder_name(&repo.path).to_owned()
-        } else {
-            repo.name.clone()
-        };
-        let row = item(("repo", *n), name)
-            .checked(checked)
-            .on_click(move |window, cx| pick(RepoScope::Pinned(path.clone()), window, cx));
-        all = all.item(match repo_place(repo, cx) {
-            Some(place) => row.place(place),
-            None => row,
-        });
-    }
-    all
+struct MenuBuilder<'a> {
+    w: &'a Workspace,
+    current: Option<&'a str>,
+    on_pick: &'a RepoPick,
+    n: usize,
 }
 
-fn append_main_worktrees(
-    mut all: kit::controls::Menu,
-    w: &Workspace,
-    current: Option<&str>,
-    on_pick: &RepoPick,
-    n: &mut usize,
-    cx: &App,
-) -> kit::controls::Menu {
-    for wt in w.repos().iter().filter(|r| r.worktree_of.is_some()) {
-        *n += 1;
-        let pick = on_pick.clone();
-        let path = wt.path.clone();
-        let checked = current == Some(path.as_str());
-        let main = wt
-            .worktree_of
-            .as_deref()
-            .map(folder_name)
-            .unwrap_or_default();
-        let name = if wt.name.is_empty() {
-            folder_name(&wt.path).to_owned()
-        } else {
-            wt.name.clone()
-        };
-        let place = match repo_place(wt, cx) {
-            Some(p) if !main.is_empty() => format!("{main} · {p}"),
-            Some(p) => p,
-            None => main.to_owned(),
-        };
-        let row = item(("repo", *n), name)
+impl<'a> MenuBuilder<'a> {
+    fn repo_row(
+        &mut self,
+        path: String,
+        label: String,
+        place: Option<String>,
+        indent: bool,
+    ) -> kit::controls::Item {
+        self.n += 1;
+        let pick = self.on_pick.clone();
+        let checked = self.current == Some(path.as_str());
+        let mut row = item(("repo", self.n), label)
             .checked(checked)
-            .on_find()
             .on_click(move |window, cx| pick(RepoScope::Pinned(path.clone()), window, cx));
-        all = all.item(if place.is_empty() {
-            row
-        } else {
-            row.place(place)
-        });
+        if indent {
+            row = row.indent();
+        }
+        match place {
+            Some(place) => row.place(place),
+            None => row,
+        }
     }
-    all
+
+    fn append_grouped(
+        &mut self,
+        mut all: kit::controls::Menu,
+        repos: &[RepoInfo],
+        worktrees: &[&RepoInfo],
+        fallback_group: Option<&str>,
+        cx: &App,
+    ) -> kit::controls::Menu {
+        let groups = group_repos(repos);
+        let mut attached: HashSet<&str> = HashSet::new();
+        for group in &groups {
+            if group.folder.is_some() || groups.len() > 1 {
+                all = all.group(group.name.clone());
+            } else if let Some(fb) = fallback_group {
+                all = all.group(fb.to_owned());
+            }
+            for repo in &group.repos {
+                let info = repos.iter().find(|r| r.path == repo.path);
+                let is_wt = info.is_some_and(|r| r.worktree_of.is_some());
+                let name = format!("{}{}", repo.parent, repo.name);
+                let place = info.and_then(|r| repo_place(r, &repo.name, is_wt, cx));
+                all = all.item(self.repo_row(repo.path.clone(), name, place, false));
+
+                let mut children: Vec<&RepoInfo> = worktrees
+                    .iter()
+                    .copied()
+                    .filter(|wt| {
+                        wt.worktree_of
+                            .as_deref()
+                            .is_some_and(|m| self.w.path_key(m) == self.w.path_key(&repo.path))
+                    })
+                    .collect();
+                children.sort_by(|a, b| {
+                    worktree_name(a)
+                        .to_lowercase()
+                        .cmp(&worktree_name(b).to_lowercase())
+                        .then(a.path.cmp(&b.path))
+                });
+                for wt in children {
+                    attached.insert(self.w.path_key(&wt.path));
+                    let wt_name = worktree_name(wt);
+                    let place = repo_place(wt, &wt_name, true, cx);
+                    all = all.item(self.repo_row(wt.path.clone(), wt_name, place, true));
+                }
+            }
+        }
+        let orphans: Vec<&RepoInfo> = worktrees
+            .iter()
+            .copied()
+            .filter(|wt| !attached.contains(self.w.path_key(&wt.path)))
+            .collect();
+        if !orphans.is_empty() {
+            let mut by_main: Vec<(&str, Vec<&RepoInfo>)> = Vec::new();
+            for wt in orphans {
+                let main = wt.worktree_of.as_deref().unwrap_or(&wt.path);
+                if let Some((_, list)) = by_main
+                    .iter_mut()
+                    .find(|(m, _)| self.w.path_key(m) == self.w.path_key(main))
+                {
+                    list.push(wt);
+                } else {
+                    by_main.push((main, vec![wt]));
+                }
+            }
+            for (main, mut list) in by_main {
+                all = all.group(folder_name(main).to_owned());
+                list.sort_by(|a, b| {
+                    worktree_name(a)
+                        .to_lowercase()
+                        .cmp(&worktree_name(b).to_lowercase())
+                        .then(a.path.cmp(&b.path))
+                });
+                for wt in list {
+                    let wt_name = worktree_name(wt);
+                    let place = repo_place(wt, &wt_name, true, cx);
+                    all = all.item(self.repo_row(wt.path.clone(), wt_name, place, true));
+                }
+            }
+        }
+        all
+    }
 }
 
 /// The repository a view shows, to pick in its head; none with fewer than 2 available. Picking
@@ -249,7 +307,7 @@ pub fn repo_menu(
     let count = if in_mission {
         workspace_repos(w).len()
     } else {
-        w.repos_at_hand().len()
+        w.repos().len()
     };
     if count < 2 {
         return None;
@@ -266,7 +324,6 @@ pub fn repo_menu(
             _ => scope.resolve(w),
         };
         let mut all = menu();
-        let mut n = 0usize;
         if allow_all {
             let pick = on_pick.clone();
             let all_target = if in_mission {
@@ -291,32 +348,42 @@ pub fn repo_menu(
             }
             all = all.line();
         }
-        for group in group_repos(w.repos_at_hand()) {
-            all = all.group(group.name);
-            for repo in group.repos {
-                n += 1;
-                let pick = on_pick.clone();
-                let path = repo.path.clone();
-                let checked = current == Some(path.as_str());
-                let name = format!("{}{}", repo.parent, repo.name);
-                let place = w
-                    .repos_at_hand()
-                    .iter()
-                    .find(|r| r.path == path)
-                    .and_then(|r| repo_place(r, cx));
-                let row = item(("repo", n), name)
-                    .checked(checked)
-                    .on_click(move |window, cx| pick(RepoScope::Pinned(path.clone()), window, cx));
-                all = all.item(match place {
-                    Some(place) => row.place(place),
-                    None => row,
-                });
-            }
-        }
+        let mut builder = MenuBuilder {
+            w,
+            current,
+            on_pick: &on_pick,
+            n: 0,
+        };
         if in_mission {
-            all = append_extra_repos(all, w, current, &on_pick, &mut n, cx);
-        } else if w.session_id() == MAIN {
-            all = append_main_worktrees(all, w, current, &on_pick, &mut n, cx);
+            all = builder.append_grouped(all, w.session_repos(), &[], None, cx);
+            let mut seen: HashSet<&str> = w
+                .session_repos()
+                .iter()
+                .map(|r| w.path_key(&r.path))
+                .collect();
+            let extras: Vec<RepoInfo> = w
+                .repos()
+                .iter()
+                .filter(|r| r.worktree_of.is_none() && seen.insert(w.path_key(&r.path)))
+                .cloned()
+                .collect();
+            if !extras.is_empty() {
+                all = all.line();
+                all = builder.append_grouped(all, &extras, &[], Some("Workspace"), cx);
+            }
+        } else {
+            let mains: Vec<RepoInfo> = w
+                .repos()
+                .iter()
+                .filter(|r| r.worktree_of.is_none())
+                .cloned()
+                .collect();
+            let worktrees: Vec<&RepoInfo> = w
+                .repos()
+                .iter()
+                .filter(|r| r.worktree_of.is_some())
+                .collect();
+            all = builder.append_grouped(all, &mains, &worktrees, None, cx);
         }
         all
     }))

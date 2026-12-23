@@ -2643,7 +2643,7 @@ fn two_repositories_named_api_in_two_groups_and_in_the_picker(cx: &mut TestAppCo
         |cx| cx.find("branches.repo").is_some() && picked(cx).is_some(),
         picker_state,
     );
-    assert_eq!(label(cx, "branches.repo"), "api");
+    assert_eq!(label(cx, "branches.repo"), "acme/api");
     cx.click("branches.repo");
     wait_until_or(cx, |cx| cx.find(("repo", 1usize)).is_some(), picker_state);
     let shown: Vec<String> = (1usize..12)
@@ -2651,22 +2651,45 @@ fn two_repositories_named_api_in_two_groups_and_in_the_picker(cx: &mut TestAppCo
         .collect();
     assert_eq!(
         shown,
-        ["api", "v1/svc", "v2/svc", "web", "api", "web", "notes"]
+        [
+            "api",
+            "v1/svc",
+            "v2/svc",
+            "web",
+            "fix-login",
+            "api",
+            "web",
+            "notes"
+        ]
     );
-    assert!(!shown.contains(&"fix-login".to_owned()));
+    let (groups_seen, web_x, fix_x, fix_texts) = cx.update(|w, cx| {
+        w.render_frame(cx);
+        let all = texts(w);
+        let seen = |s: &str| all.iter().any(|t| t.visible() && t.text() == s);
+        let [web_id, fix_id] = [4usize, 5].map(|i| ElementId::from(("repo", i)));
+        let left_of = |id: &ElementId, text: &str| {
+            all.iter()
+                .find(|t| t.path().contains(id) && t.text() == text)
+                .unwrap()
+                .bounds()
+                .left()
+        };
+        let fix_texts: Vec<_> = all
+            .iter()
+            .filter(|t| t.path().contains(&fix_id))
+            .map(|t| t.text().to_string())
+            .collect();
+        (
+            seen("acme") && seen("beta") && seen("Other folders"),
+            left_of(&web_id, "web"),
+            left_of(&fix_id, "fix-login"),
+            fix_texts,
+        )
+    });
+    assert!(groups_seen && fix_x > web_x);
+    assert_eq!(fix_texts, ["fix-login"]);
 
-    cx.input("fix-login");
-    wait_until_or(
-        cx,
-        |cx| {
-            (1usize..12).any(|i| {
-                cx.find(("repo", i))
-                    .is_some_and(|e| e.label() == Some("fix-login"))
-            })
-        },
-        picker_state,
-    );
-    cx.press("enter");
+    cx.click(("repo", 5usize));
     wait_until_or(
         cx,
         |cx| label(cx, "branches.repo") == "fix-login",
@@ -2926,5 +2949,42 @@ fn merged_and_clean_sheet_removes_only_what_is_picked(cx: &mut TestAppContext) {
     assert!(wt_unmerged.exists(), "unmerged worktree stays");
     wait_until(cx, |cx| {
         label(cx, "repositories.cleanup") == "1 worktree is merged and clean"
+    });
+}
+
+#[gpui_kit::test]
+fn pull_all_here_and_page_pull_count_only_fast_forwardable_repos(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        layout(sb);
+        let mid = sb.repo("group/mid");
+        sb.git(&sb.root(), &["clone", "-q", "origin.git", &path(&mid)]);
+        sb.git(&mid, &["reset", "-q", "--hard", "HEAD~1"]);
+        sb.git(&mid, &["switch", "-qc", "side"]);
+        sb.commit(&mid, "side.txt", "side\n", "side");
+        sb.git(&mid, &["switch", "-q", "main"]);
+        sb.git(&mid, &["merge", "-q", "--no-ff", "--no-commit", "side"]);
+    });
+    open_repositories(cx);
+    let [api, web, mid] = ["group/api", "group/web", "group/mid"].map(|n| path(cx.sb.repo(n)));
+    let group_btn = SharedString::from(format!("folder:{}", path(cx.sb.repo("group"))));
+
+    assert_eq!(label(cx, "pull-all"), "Pull 1");
+    cx.click(group_btn.clone());
+    wait_until(cx, |cx| cx.find("pull-folder").is_some());
+    assert_eq!(label(cx, "pull-folder"), "Pull all here (1)");
+    cx.click("pull-folder");
+    says(cx, "Pulled 1 of 1 repositories", false);
+
+    wait_until(cx, |cx| facts(cx, &api) == ["main"]);
+    assert_eq!(facts(cx, &web), ["main", "1 to pull, 1 to push"]);
+    assert_eq!(facts(cx, &mid), ["main", "merge stopped"]);
+    wait_until(cx, |cx| {
+        cx.find("pull-all")
+            .is_some_and(|b| b.disabled() == Some(true) && b.label() == Some("Pull"))
+    });
+    cx.click(group_btn);
+    wait_until(cx, |cx| {
+        cx.find("pull-folder")
+            .is_some_and(|b| b.disabled() == Some(true) && b.label() == Some("Pull all here"))
     });
 }
