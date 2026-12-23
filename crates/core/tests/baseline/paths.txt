@@ -99,7 +99,6 @@ path_base crates/app/src/sessions/checks.rs 1
 path_base crates/app/src/sessions/mission.rs 1
 path_base crates/app/src/sessions/mission/card.rs 1
 path_base crates/app/src/sessions/provision/view.rs 1
-path_base crates/app/src/sessions/sheet.rs 1
 path_base crates/app/src/sessions/team.rs 1
 path_base crates/app/src/settings/appearance.rs 1
 path_base crates/app/src/settings/nav.rs 1
@@ -146,9 +145,6 @@ path_component crates/app/src/remote/pair/connect.rs 1
 path_component crates/app/src/repos/branches/sheets.rs 1
 path_component crates/app/src/repos/places/sheets.rs 1
 path_component crates/app/src/search/palette.rs 1
-path_component crates/app/src/sessions/provision.rs 1
-path_component crates/app/src/sessions/provision/view.rs 2
-path_component crates/app/src/sessions/sheet.rs 2
 path_component crates/app/src/terminal/mod.rs 1
 path_dock crates/app/src/chat/mod.rs 6
 path_dock crates/app/src/chat/open.rs 7
@@ -218,7 +214,6 @@ path_dock crates/app/src/sessions/finish/plan.rs 2
 path_dock crates/app/src/sessions/finish/steps.rs 3
 path_dock crates/app/src/sessions/mission.rs 4
 path_dock crates/app/src/sessions/mod.rs 1
-path_dock crates/app/src/sessions/provision/view.rs 1
 path_dock crates/app/src/settings/api.rs 1
 path_dock crates/app/src/settings/host.rs 2
 path_dock crates/app/src/settings/mod.rs 2

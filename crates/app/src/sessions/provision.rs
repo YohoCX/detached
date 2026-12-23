@@ -3,17 +3,12 @@ use std::collections::HashMap;
 use detached_core::git::worktree::{Cleanup, Preview};
 use detached_core::sessions::{Candidate, MAIN, Request, Stage, Workset};
 use detached_core::types::RepoInfo;
-use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, FocusHandle, Global, IntoElement, Render, Task,
-    WeakEntity, Window,
-};
+use gpui_kit::{AnyView, App, AppContext, Context, Entity, Global, Task, WeakEntity, Window};
 use kernel::activity::Activity;
 use kernel::calls::{EditSession, InspectWorktrees, RunWorkset, Scope, ScopeId, WorksetRun};
 use kernel::workset::{self, Change};
 use kernel::workspace::Workspace;
-
-use crate::dock;
+use kit::controls::{FieldEvent, FieldState};
 
 mod view;
 pub(super) use view::cleanup_text;
@@ -23,9 +18,9 @@ impl Global for Controller {}
 
 pub fn overlay(window: &mut Window, cx: &mut App) -> AnyView {
     let sheet = cx.new(|cx| {
-        let branch = cx.new(|cx| InputState::new(window, cx));
-        cx.subscribe(&branch, |s: &mut Sheet, _, e: &InputEvent, cx| {
-            if matches!(e, InputEvent::Change) {
+        let branch = cx.new(|cx| FieldState::new(window, cx));
+        cx.subscribe(&branch, |s: &mut Sheet, _, e: &FieldEvent, cx| {
+            if matches!(e, FieldEvent::Change) {
                 s.preview(cx);
             }
         })
@@ -37,7 +32,6 @@ pub fn overlay(window: &mut Window, cx: &mut App) -> AnyView {
         })
         .detach();
         Sheet {
-            focus: cx.focus_handle(),
             branch,
             dialog: None,
             loading: None,
@@ -111,11 +105,11 @@ fn form(set: Workset, window: &mut Window, cx: &mut App) {
                 .into_iter()
                 .enumerate()
                 .map(|(i, repo)| {
-                    let branch = cx.new(|cx| InputState::new(window, cx));
-                    let base = cx.new(|cx| InputState::new(window, cx));
+                    let branch = cx.new(|cx| FieldState::new(window, cx));
+                    let base = cx.new(|cx| FieldState::new(window, cx));
                     for state in [&branch, &base] {
-                        cx.subscribe(state, |s: &mut Sheet, _, e: &InputEvent, cx| {
-                            if matches!(e, InputEvent::Change) {
+                        cx.subscribe(state, |s: &mut Sheet, _, e: &FieldEvent, cx| {
+                            if matches!(e, FieldEvent::Change) {
                                 s.preview(cx);
                             }
                         })
@@ -133,7 +127,6 @@ fn form(set: Workset, window: &mut Window, cx: &mut App) {
                     }
                 })
                 .collect();
-            window.focus(&s.focus, cx);
             s.error = None;
             s.loading = None;
             let id = set.id.clone();
@@ -141,7 +134,6 @@ fn form(set: Workset, window: &mut Window, cx: &mut App) {
                 scope: scope.clone(),
                 set,
                 rows,
-                edit_branch: false,
                 existing: vec![],
                 failures: HashMap::new(),
             }));
@@ -167,7 +159,7 @@ fn form(set: Workset, window: &mut Window, cx: &mut App) {
     }
 }
 
-fn manage(scope: Scope, set: Workset, mode: Manage, window: &mut Window, cx: &mut App) {
+fn manage(scope: Scope, set: Workset, mode: Manage, cx: &mut App) {
     if let Some(sheet) = sheet(cx) {
         sheet.update(cx, |s, cx| {
             if s.busy {
@@ -176,7 +168,6 @@ fn manage(scope: Scope, set: Workset, mode: Manage, window: &mut Window, cx: &mu
             s.loading = None;
             s.candidates = None;
             s.error = None;
-            window.focus(&s.focus, cx);
             s.dialog = Some(Dialog::Manage(Management {
                 scope,
                 set,
@@ -190,15 +181,9 @@ fn manage(scope: Scope, set: Workset, mode: Manage, window: &mut Window, cx: &mu
     }
 }
 
-pub fn archive(window: &mut Window, cx: &mut App) {
+pub fn archive(_: &mut Window, cx: &mut App) {
     if let Some(set) = selected(cx) {
-        manage(
-            Workspace::get(cx).scope().clone(),
-            set,
-            Manage::Archive,
-            window,
-            cx,
-        );
+        manage(Workspace::get(cx).scope().clone(), set, Manage::Archive, cx);
     }
 }
 
@@ -238,17 +223,16 @@ pub(crate) fn drop_members_now(id: String, repos: Vec<String>, cx: &mut App) {
     .detach();
 }
 
-pub fn cleanup(scope: Scope, set: Workset, window: &mut Window, cx: &mut App) {
-    manage(scope, set, Manage::Cleanup(None), window, cx);
+pub fn cleanup(scope: Scope, set: Workset, cx: &mut App) {
+    manage(scope, set, Manage::Cleanup(None), cx);
 }
 
-pub fn remove_member(repo: String, window: &mut Window, cx: &mut App) {
+pub fn remove_member(repo: String, cx: &mut App) {
     if let Some(set) = selected(cx) {
         manage(
             Workspace::get(cx).scope().clone(),
             set,
             Manage::Cleanup(Some(repo)),
-            window,
             cx,
         );
     }
@@ -259,7 +243,7 @@ pub fn resume(scope: Scope, set: Workset, window: &mut Window, cx: &mut App) {
         .members
         .iter()
         .any(|m| m.stage != Stage::Pending && !m.state.usable());
-    manage(scope, set, Manage::Resume(recreate), window, cx);
+    manage(scope, set, Manage::Resume(recreate), cx);
     if !recreate && let Some(sheet) = sheet(cx) {
         sheet.update(cx, |s, cx| s.commit_manage(window, cx));
     }
@@ -290,7 +274,6 @@ struct Form {
     scope: Scope,
     set: Workset,
     rows: Vec<Row>,
-    edit_branch: bool,
     existing: Vec<Candidate>,
     failures: HashMap<String, String>,
 }
@@ -298,8 +281,8 @@ struct Form {
 struct Row {
     repo: RepoInfo,
     i: usize,
-    branch: Entity<InputState>,
-    base: Entity<InputState>,
+    branch: Entity<FieldState>,
+    base: Entity<FieldState>,
     checked: bool,
     customize: bool,
     preview: Option<Result<Preview, String>>,
@@ -338,8 +321,7 @@ struct Management {
 }
 
 struct Sheet {
-    focus: FocusHandle,
-    branch: Entity<InputState>,
+    branch: Entity<FieldState>,
     dialog: Option<Dialog>,
     loading: Option<Task<()>>,
     candidates: Option<Task<()>>,
@@ -347,7 +329,7 @@ struct Sheet {
     busy: bool,
     stop: bool,
     error: Option<String>,
-    retries: HashMap<String, Entity<InputState>>,
+    retries: HashMap<String, Entity<FieldState>>,
 }
 
 impl Sheet {
@@ -698,7 +680,7 @@ impl Sheet {
         for member in set.members.iter().filter(|m| m.stage == Stage::Pending) {
             self.retries.entry(member.repo.clone()).or_insert_with(|| {
                 cx.new(|cx| {
-                    InputState::new(window, cx)
+                    FieldState::new(window, cx)
                         .default_value(member.branch.clone().unwrap_or_default())
                 })
             });

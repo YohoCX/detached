@@ -14,12 +14,9 @@ local_fmt crates/app/src/sessions/mission/next.rs 1
 px_literal crates/app/src/chat/view.rs 1
 px_literal crates/app/src/chat/view/transcript/status.rs 1
 px_literal crates/app/src/dock/panes.rs 1
-px_literal crates/app/src/dock/skin.rs 1
 px_literal crates/app/src/forge/job_log.rs 4
 px_literal crates/app/src/remote/pair.rs 2
 px_literal crates/app/src/sessions/changes.rs 2
-px_literal crates/app/src/sessions/provision/view.rs 1
-px_literal crates/app/src/sessions/sheet.rs 1
 px_literal crates/app/src/shell.rs 6
 px_literal crates/app/src/terminal/view.rs 1
 test_sleep crates/core/src/council/run.rs 2

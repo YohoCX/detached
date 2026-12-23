@@ -1,29 +1,35 @@
+//! The sheet that makes a mission of worktrees there are already.
+
 use std::collections::HashMap;
 
 use detached_core::sessions::Candidate;
-use gpui_kit::base::{Disableable, TestSupportExt};
-use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Enter, Escape, InputEvent, InputState};
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, FontWeight, Global, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, StatefulInteractiveElement, Styled, Task, WeakEntity, Window, div,
-    px,
+    AnyView, App, AppContext, Context, Div, Entity, Focusable, Global, IntoElement, ParentElement,
+    Render, Styled, Task, WeakEntity, Window, div,
 };
-
 use kernel::calls::{EditSession, Scope};
 use kernel::workspace::Workspace;
-use ui::key_hints::{HintChange, HintClick};
-use ui::{self, GAP, text, theme};
+use kit::Tone;
+use kit::basis::{column, row, small, spinner_in, tiny};
+use kit::controls::{FieldEvent, FieldState, button, checkbox, field};
+use kit::patterns::{banner, sheet};
+use kit::tokens::{BOX, ICON_SMALL, space};
 
 struct Controller(WeakEntity<Sheet>);
 impl Global for Controller {}
 
 pub(super) fn overlay(window: &mut Window, cx: &mut App) -> AnyView {
     let sheet = cx.new(|cx: &mut Context<Sheet>| {
-        let name = cx.new(|cx| InputState::new(window, cx));
-        cx.subscribe(&name, |_, _, _: &InputEvent, cx| cx.notify())
-            .detach();
+        let name = cx.new(|cx| FieldState::new(window, cx).placeholder("Mission name"));
+        cx.subscribe_in(
+            &name,
+            window,
+            |s: &mut Sheet, _, e: &FieldEvent, window, cx| match e {
+                FieldEvent::PressEnter { .. } => s.submit(window, cx),
+                _ => cx.notify(),
+            },
+        )
+        .detach();
         Sheet { name, form: None }
     });
     cx.set_global(Controller(sheet.downgrade()));
@@ -42,7 +48,7 @@ pub(super) fn adopt(window: &mut Window, cx: &mut App) {
 }
 
 struct Sheet {
-    name: gpui_kit::Entity<InputState>,
+    name: Entity<FieldState>,
     form: Option<Form>,
 }
 
@@ -60,10 +66,8 @@ impl Sheet {
         if self.form.as_ref().is_some_and(|f| f.saving) {
             return;
         }
-        self.name.update(cx, |input, cx| {
-            input.set_value("", window, cx);
-            input.focus(window, cx);
-        });
+        self.name
+            .update(cx, |input, cx| input.set_value("", window, cx));
         let candidates = scope.worktree_candidates(cx);
         let load = cx.spawn(async move |this, cx| {
             let result = candidates.await;
@@ -144,186 +148,103 @@ impl Sheet {
 }
 
 impl Render for Sheet {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(form) = self
-            .form
-            .as_ref()
-            .filter(|form| form.scope.id() == Workspace::get(cx).scope().id())
-        else {
-            return div();
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let here = Workspace::get(cx).scope().id().clone();
+        let Some(form) = self.form.as_ref().filter(|form| *form.scope.id() == here) else {
+            return div().into_any_element();
         };
-        let t = theme(cx);
-        let title = "Adopt worktrees";
-        let header = div()
-            .flex_none()
-            .px(GAP * 2.)
-            .pt(GAP * 2.)
-            .pb(GAP)
-            .text_size(text::title())
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(title);
-        let section = div().flex().flex_col().gap(GAP).px(GAP * 2.).pb(GAP).child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(GAP / 2.)
-                .child(
-                    div()
-                        .text_size(text::small())
-                        .text_color(t.muted)
-                        .child("Mission name"),
-                )
-                .child(ui::input(&self.name, cx).id("sessions.name")),
-        );
-        let mut list = div()
-            .id("sessions.candidates")
-            .flex()
-            .flex_col()
-            .gap(GAP / 2.);
-        for (i, row) in form.rows.iter().enumerate() {
-            let checked = form.selected.get(&row.repo) == Some(&row.path);
-            let (repo, path) = (row.repo.clone(), row.path.clone());
-            let branch = row.branch.as_deref().unwrap_or("Detached HEAD");
-            let detail = row.refusal.clone().unwrap_or_else(|| match row.changes {
-                None => "Status unavailable".into(),
-                Some(0) => "Clean".into(),
-                Some(1) => "1 changed file".into(),
-                Some(n) => format!("{n} changed files"),
-            });
-            list = list.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(GAP / 3.)
-                    .px(GAP)
-                    .py(GAP / 2.)
-                    .border_b_1()
-                    .border_color(t.line)
-                    .child(
-                        Checkbox::new(("sessions.candidate", i))
-                            .checked(checked)
-                            .disabled(row.refusal.is_some() || form.saving)
-                            .label(format!("{} · {branch}", row.name))
-                            .on_hint_change(
-                                row.refusal.is_none() && !form.saving,
-                                cx.listener(move |s, checked: &bool, _, cx| {
-                                    if let Some(f) = &mut s.form {
-                                        if *checked {
-                                            f.selected.insert(repo.clone(), path.clone());
-                                        } else {
-                                            f.selected.remove(&repo);
-                                        }
-                                    }
-                                    cx.notify();
-                                }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .pl(GAP * 2.)
-                            .text_size(text::label())
-                            .font_family(ui::theme::mono(cx))
-                            .text_color(t.muted)
-                            .child(row.path.clone()),
-                    )
-                    .child(
-                        div()
-                            .pl(GAP * 2.)
-                            .text_size(text::small())
-                            .text_color(if row.refusal.is_some() {
-                                t.warning
-                            } else {
-                                t.muted
-                            })
-                            .child(detail)
-                            .when(row.outside_root, |d| d.child(" · outside worktrees/")),
-                    ),
-            );
-        }
-        let body = section
-                .child(
-                    div().text_size(text::small()).text_color(t.muted).child(
-                        "Each repository keeps its branch. The mission takes the picked worktrees as its own.",
-                    ),
-                )
-                .when(form.load.is_some(), |d| d.child(ui::spinner(t.accent)))
-                .when(form.load.is_none() && form.rows.is_empty() && form.error.is_none(), |d| {
-                    d.child(div().text_color(t.muted).child("No linked worktrees in this workspace."))
-                })
-                .child(list);
         let n = form.selected.len();
         let label = match n {
             0 => "Adopt worktrees".into(),
             1 => "Adopt 1 worktree".into(),
             n => format!("Adopt {n} worktrees"),
         };
-        let disabled = form.saving || self.name.read(cx).value().trim().is_empty() || n == 0;
-        let body = body.when_some(form.error.clone(), |d, e| {
-            d.child(
-                div()
-                    .id("sessions.error")
-                    .test_support()
-                    .text_color(t.error)
-                    .child(e),
+        let unnamed = self.name.read(cx).value().trim().is_empty();
+        let this = cx.weak_entity();
+        let close = move |_: &mut Window, cx: &mut App| {
+            _ = this.update(cx, |s, cx| s.close(cx));
+        };
+        sheet("sessions.sheet", "Adopt worktrees", close)
+            .first(&self.name.focus_handle(cx))
+            .child(field("sessions.name", &self.name, "Mission name"))
+            .child(small("Each repository keeps its branch. The mission takes the picked worktrees as its own.").dim().wraps())
+            .child(self.found(form, cx))
+            .children(form.error.clone().map(|e| banner("sessions.error", e).tone(Tone::Bad)))
+            .act(
+                button("sessions.cancel", "Cancel")
+                    .quiet()
+                    .disabled(form.saving)
+                    .on_click(cx.listener(|s, _, _, cx| s.close(cx))),
             )
-        });
-        let footer = div()
-            .px(GAP * 2.)
-            .py(GAP)
-            .flex()
-            .flex_wrap()
-            .justify_end()
-            .gap(GAP)
-            .child(
-                ui::disabled(
-                    ui::quiet_button("sessions.cancel", "Cancel", cx)
-                        .on_hint_click(cx.listener(|s, _, _, cx| s.close(cx))),
-                    form.saving,
-                )
-                .test_support(),
+            .act(
+                button("sessions.submit", label)
+                    .main()
+                    .busy(form.saving)
+                    .disabled(unnamed || n == 0)
+                    .on_click(cx.listener(|s, _, window, cx| s.submit(window, cx))),
             )
-            .child(
-                ui::disabled(
-                    ui::primary_button("sessions.submit", label, cx)
-                        .when(disabled, |d| d.opacity(0.5))
-                        .on_hint_click(cx.listener(|s, _, window, cx| s.submit(window, cx))),
-                    disabled,
-                )
-                .test_support(),
-            )
-            .into_any_element();
-        let dialog = div()
-            .id("sessions.sheet")
-            .test_support()
-            .role(Role::Dialog)
-            .aria_label(title)
-            .flex()
-            .flex_1()
-            .flex_col()
-            .min_h_0()
-            .overflow_hidden()
-            .capture_action(cx.listener(|s, _: &Escape, _, cx| {
-                s.close(cx);
-                cx.stop_propagation();
-            }))
-            .capture_action(cx.listener(|s, _: &Enter, window, cx| {
-                s.submit(window, cx);
-                cx.stop_propagation();
-            }))
-            .child(header)
-            .child(ui::pinned(body, footer, cx));
-        let handle = cx.weak_entity();
-        ui::modal(
-            px(560.),
-            0.12,
-            ui::radius::GLASS,
-            move |_, cx| {
-                _ = handle.update(cx, |s, cx| s.close(cx));
-            },
-            dialog,
-            None,
-            window,
-            cx,
-        )
+            .into_any_element()
     }
+}
+
+impl Sheet {
+    fn found(&self, form: &Form, cx: &Context<Self>) -> Div {
+        let rows = form.rows.iter().enumerate();
+        let none = form.rows.is_empty() && form.error.is_none();
+        let d = column().gap(space::SM);
+        match form.load.is_some() {
+            true => d.child(
+                row()
+                    .child(spinner_in(ICON_SMALL, Tone::Runs.color(cx)))
+                    .child(small("Looking for worktrees…").dim()),
+            ),
+            false if none => d.child(small("No linked worktrees in this workspace.").dim()),
+            false => d.children(rows.map(|(i, tree)| candidate(i, tree, form, cx))),
+        }
+    }
+
+    /// One worktree of a repository at most.
+    fn pick(&mut self, repo: &str, path: &str, on: bool, cx: &mut Context<Self>) {
+        if let Some(f) = &mut self.form {
+            match on {
+                true => f.selected.insert(repo.into(), path.into()),
+                false => f.selected.remove(repo),
+            };
+        }
+        cx.notify();
+    }
+}
+
+fn candidate(i: usize, tree: &Candidate, form: &Form, cx: &Context<Sheet>) -> Div {
+    let state = match (&tree.refusal, tree.changes) {
+        (Some(why), _) => why.clone(),
+        (None, None) => "Status unavailable".into(),
+        (None, Some(0)) => "Clean".into(),
+        (None, Some(1)) => "1 changed file".into(),
+        (None, Some(n)) => format!("{n} changed files"),
+    };
+    let state = match tree.outside_root {
+        true => format!("{state}, outside worktrees/"),
+        false => state,
+    };
+    let tone = match tree.refusal {
+        Some(_) => Tone::Waits,
+        None => Tone::Dim,
+    };
+    let branch = tree.branch.as_deref().unwrap_or("Detached HEAD");
+    let (repo, path) = (tree.repo.clone(), tree.path.clone());
+    let sheet = cx.entity();
+    let name = checkbox(
+        ("sessions.candidate", i),
+        format!("{} · {branch}", tree.name),
+    )
+    .checked(form.selected.get(&tree.repo) == Some(&tree.path))
+    .disabled(tree.refusal.is_some() || form.saving)
+    .on_change(move |on, _, cx| sheet.update(cx, |s, cx| s.pick(&repo, &path, on, cx)));
+    let about = column()
+        .pl(BOX + space::SM)
+        .gap_0()
+        .child(tiny(tree.path.clone()).dim().wraps())
+        .child(tiny(state).tone(tone).wraps());
+    column().gap_0().child(name).child(about)
 }
