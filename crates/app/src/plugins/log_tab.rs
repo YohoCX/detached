@@ -183,7 +183,7 @@ impl LogView {
             .flex_none()
             .w_full()
             .min_h(height::control())
-            .px(space::XS)
+            .px(space::ROW)
             .child(named)
             .child(match self.stick {
                 true => said("plugin.log.following", "Following")

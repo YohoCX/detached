@@ -1,0 +1,205 @@
+//! What a plugin's tab shows: its rows, the one picked beside them, or its terminal.
+
+use gpui_kit::{
+    AnyElement, ClickEvent, ClipboardItem, Context, Div, IntoElement, ParentElement, Render,
+    SharedString, Styled, Window, div, prelude::FluentBuilder,
+};
+use kit::basis::{Icon, column, divider, row, scroll, tiny};
+use kit::controls::{Button, MenuButton, button, icon_button};
+use kit::patterns::{banner, empty};
+use kit::tokens::{HAIR, height, space};
+use kit::{Tone, colors};
+
+use super::View;
+use super::rows::{cell_text, row_label, row_url, table_cell};
+use crate::repos::RepoScope;
+
+impl View {
+    fn picker(&self, cx: &Context<Self>) -> Option<MenuButton> {
+        if self.readonly {
+            return None;
+        }
+        let this = cx.weak_entity();
+        let pick = move |next, window: &mut Window, cx: &mut _| {
+            if let RepoScope::Pinned(cwd) = next {
+                this.update(cx, |v, cx| v.switch_cwd(cwd, window, cx)).ok();
+            }
+        };
+        crate::repos::repo_menu("plugin.repo", &self.repo_scope, false, pick, cx)
+    }
+
+    /// Why the tab has nothing to show, and where its plugin is turned on.
+    fn missing(&self, cx: &Context<Self>) -> AnyElement {
+        let list = self.list.read(cx);
+        let refused = || {
+            let mut plugins = list.value.as_ref()?.iter();
+            let plugin = plugins.find(|p| !p.shadowed && p.manifest.id == self.plugin)?;
+            plugin.require_on().err().map(|e| e.to_string())
+        };
+        let why = list.error.clone().or_else(refused);
+        let why = why.unwrap_or_else(|| match list.loading() {
+            true => "Reading the plugin…".into(),
+            false => "This tab's plugin is not here.".into(),
+        });
+        empty(why)
+            .button(
+                button("plugin.manage", "Manage plugins")
+                    .on_click(|_, _, cx| crate::settings::open(cx, "plugins")),
+            )
+            .into_any_element()
+    }
+
+    fn acts(&self, cx: &Context<Self>) -> Vec<Button> {
+        let Some((_, tab)) = &self.current else {
+            return vec![];
+        };
+        let picked = self.selected(cx);
+        let refresh = icon_button("plugin.refresh", Icon::Refresh, "Refresh")
+            .disabled(self.busy)
+            .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
+                if let Some(res) = &v.rows_res {
+                    res.update(cx, |r, cx| r.refresh(cx));
+                }
+                v.list.refresh(cx);
+            }));
+        let own = tab.actions.iter().map(|action| {
+            let id = action.id.clone();
+            let name = SharedString::from(format!("plugin.action.{id}"));
+            button(name, action.title.clone())
+                .disabled(self.busy || action.needs_row() && picked.is_none())
+                .on_click(cx.listener(move |v, _: &ClickEvent, window, cx| v.act(&id, window, cx)))
+        });
+        let open = tab.url.as_deref().map(|field| {
+            let url = picked.and_then(|row| row_url(row, field));
+            let button = button("plugin.row.open", "Open in browser").quiet();
+            match url {
+                Some(url) => button
+                    .tip(format!("Open {url}"))
+                    .on_click(move |_, _, cx| crate::util::open_link(&url, cx)),
+                None => button
+                    .disabled(true)
+                    .tip("Select a row with a link to open it"),
+            }
+        });
+        let copy = |words| icon_button("plugin.row.copy", Icon::Copy, words);
+        let copy = match picked.map(|row| row_label(row, &tab.columns)) {
+            Some(text) => copy(format!("Copy selected row: {text}")).on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            }),
+            None => copy("Select a row to copy it".into()).disabled(true),
+        };
+        std::iter::once(refresh)
+            .chain(own)
+            .chain(open)
+            .chain([copy])
+            .collect()
+    }
+
+    fn table(&self, count: usize, columns: &[(String, String)], cx: &Context<Self>) -> Div {
+        let heads = columns
+            .iter()
+            .map(|(_, title)| table_cell(tiny(title.clone()).dim()));
+        column()
+            .flex_1()
+            .min_h_0()
+            .gap(space::XS)
+            .child(
+                row()
+                    .flex_none()
+                    .h(height::row())
+                    .gap(space::MD)
+                    .px(space::ROW)
+                    .children(heads),
+            )
+            .child(divider(cx))
+            .child(self.rows_list(count, cx))
+    }
+
+    /// The picked row's longer text; none when the tab shows none.
+    fn detail(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let field = self.current.as_ref()?.1.detail.clone()?;
+        let body = self.selected_for_display(cx).map(|row| {
+            let value = row.get(&field).filter(|v| !v.is_null());
+            value.map(cell_text).unwrap_or_default()
+        });
+        Some(match body {
+            Some(body) if !body.trim().is_empty() => {
+                self.sync_detail(&body, cx);
+                let text = self.detail_md.as_ref().map(|(_, md)| md.clone());
+                div().children(text).into_any_element()
+            }
+            Some(_) => empty("This row has no details.").into_any_element(),
+            None => empty("Select a row to see its details.").into_any_element(),
+        })
+    }
+
+    fn body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.readonly {
+            return empty("A plugin does not run in an archived tab.").into_any_element();
+        }
+        if self.current.is_none() {
+            return self.missing(cx);
+        }
+        let detail = self.detail(cx);
+        let failed = |e: &String| {
+            banner("plugin.failed", e.clone())
+                .tone(Tone::Bad)
+                .into_any_element()
+        };
+        let (Some((_, tab)), Some(rows)) = (&self.current, &self.rows_res) else {
+            let starting = || empty("Starting…").into_any_element();
+            return self.error.as_ref().map_or_else(starting, failed);
+        };
+        let rows = rows.read(cx);
+        if let Some(error) = &rows.error {
+            return failed(error);
+        }
+        let Some(rows) = &rows.value else {
+            return empty("Reading the rows…").into_any_element();
+        };
+        let table = self.table(rows.len(), &tab.columns, cx);
+        let Some(detail) = detail else {
+            return table.into_any_element();
+        };
+        let beside = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .pl(space::MD)
+            .border_l(HAIR)
+            .border_color(colors(cx).line)
+            .child(scroll("plugin.detail", detail));
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .gap(space::MD)
+            .child(table)
+            .child(beside)
+            .into_any_element()
+    }
+}
+
+impl Render for View {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let picker = self.picker(cx);
+        let page = column().size_full().min_h_0();
+        // Wraps, for a plugin has as many actions as it likes.
+        let head = |head: Div| head.flex_none().flex_wrap().px(space::XS);
+        if let Some(terminal) = &self.terminal {
+            return page
+                .when_some(picker, |d, picker| d.child(head(row()).child(picker)))
+                .child(div().flex_1().min_h_0().child(terminal.clone()));
+        }
+        let acts = match self.rows_res.is_some() {
+            true => self.acts(cx),
+            false => vec![],
+        };
+        page.when(picker.is_some() || !acts.is_empty(), |d| {
+            d.child(head(row()).children(picker).children(acts))
+        })
+        .child(self.body(cx))
+    }
+}

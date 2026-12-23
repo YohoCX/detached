@@ -1,17 +1,18 @@
-use std::ops::Range;
-
 use detached_core::plugins::Row;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, AppContext, Context, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Role,
-    ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, uniform_list,
+    App, AppContext, Context, Div, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    Role, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder,
 };
+use kit::basis::{column, list, small, target};
+use kit::colors;
+use kit::controls::tip;
 use kit::markdown::{Markdown, Options};
+use kit::patterns::empty;
+use kit::tokens::{height, radius, space};
 
 use super::View;
-use ui::key_hints::HintClick;
-use ui::{self, space, theme};
 
 impl View {
     pub(super) fn selected(&self, cx: &App) -> Option<&Row> {
@@ -105,96 +106,74 @@ impl View {
         }
     }
 
-    pub(super) fn rows_list(
-        &self,
-        row_count: usize,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let list = (row_count > 0).then(|| {
-            uniform_list(
-                "plugin.rows.list",
-                row_count,
-                cx.processor(|v, range: Range<usize>, _, cx| {
-                    let Some((_, tab)) = &v.current else {
-                        return Vec::new();
-                    };
-                    let columns = tab.columns.clone();
-                    let (start, slice) = v
-                        .rows_res
-                        .as_ref()
-                        .and_then(|res| res.read(cx).value.as_ref())
-                        .map(|all| {
-                            let start = range.start.min(all.len());
-                            let end = range.end.min(all.len());
-                            (start, all[start..end].to_vec())
-                        })
-                        .unwrap_or_default();
-                    let t = theme(cx);
-                    let color = t.selected;
-                    let hover = t.hover;
-                    slice
-                        .into_iter()
-                        .enumerate()
-                        .map(|(offset, row)| {
-                            let i = start + offset;
-                            let click_value = row.clone();
-                            let enter_value = row.clone();
-                            let label = row_label(&row, &columns);
-                            let selected = v.selected.as_ref() == Some(&row);
-                            let tip = SharedString::from(label.clone());
-                            ui::pressable(SharedString::from(format!("plugin.row.{i}")))
-                                .test_support()
-                                .role(Role::ListItem)
-                                .aria_label(label)
-                                .aria_selected(selected)
-                                .tab_index(0)
-                                .tooltip(ui::tooltip::for_text(tip))
-                                .w_full()
-                                .h(theme::control::height())
-                                .gap(space::MD)
-                                .px(space::SM)
-                                .when(selected, |d| d.bg(color))
-                                .focus_visible(|d| d.bg(hover))
-                                .hover(|d| d.bg(hover))
-                                .on_hint_click(cx.listener(move |v, _, window, cx| {
-                                    v.selected = Some(click_value.clone());
-                                    window.focus(&v.focus, cx);
-                                    cx.notify();
-                                }))
-                                .on_key_down(cx.listener(move |v, e: &KeyDownEvent, _, cx| {
-                                    if !e.keystroke.modifiers.modified()
-                                        && e.keystroke.key == "enter"
-                                    {
-                                        v.selected = Some(enter_value.clone());
-                                        if v.open_row_url(&enter_value, false, cx) {
-                                            cx.stop_propagation();
-                                        }
-                                        cx.notify();
-                                    }
-                                }))
-                                .children(columns.iter().map(|(key, _)| {
-                                    table_cell(row.get(key).map(cell_text).unwrap_or_default())
-                                }))
-                        })
-                        .collect::<Vec<_>>()
-                }),
-            )
-            .track_scroll(&self.scroll)
-            .size_full()
+    pub(super) fn rows_list(&self, count: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity();
+        let rows = list("plugin.rows.list", count, move |ix, _, cx| {
+            div().children(this.update(cx, |v, cx| v.row(ix, cx)))
         });
-        div()
+        column()
             .id("plugin.rows")
             .test_support()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .role(Role::List)
             .aria_label("Plugin rows")
-            .flex()
-            .flex_col()
             .flex_1()
             .min_h_0()
-            .children(list)
-            .when(row_count == 0, |d| d.child("No rows"))
+            .gap_0()
+            .map(|d| match count {
+                0 => d.child(empty("No rows")),
+                _ => d.child(rows.track(&self.scroll)),
+            })
+    }
+
+    fn row(&self, ix: usize, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (_, tab) = self.current.as_ref()?;
+        let row = self.rows_res.as_ref()?.read(cx).value.as_ref()?.get(ix)?;
+        let label = row_label(row, &tab.columns);
+        let picked = self.selected.as_ref() == Some(row);
+        let c = colors(cx);
+        let over = if picked { c.sel } else { c.hov };
+        let (pressed, entered) = (row.clone(), row.clone());
+        let cells = tab.columns.iter().map(|(key, _)| {
+            let text = row.get(key).map(cell_text).unwrap_or_default();
+            table_cell(small(text.replace(['\r', '\n'], " ")))
+        });
+        let line = kit::basis::row()
+            .id(SharedString::from(format!("plugin.row.{ix}")))
+            .test_support()
+            .role(Role::ListItem)
+            .aria_label(label.clone())
+            .aria_selected(picked)
+            .tab_index(0)
+            .tooltip(tip(label.clone()))
+            .relative()
+            .w_full()
+            .h(height::row())
+            .gap(space::MD)
+            .px(space::ROW)
+            .rounded(radius::ROW)
+            .cursor_pointer()
+            .when(picked, |d| d.bg(c.sel))
+            .focus_visible(|d| d.bg(over))
+            .hover(|d| d.bg(over))
+            .child(target(None, Some(label.into())))
+            .on_click(cx.listener(move |v, _, window, cx| {
+                v.selected = Some(pressed.clone());
+                window.focus(&v.focus, cx);
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(move |v, e: &KeyDownEvent, _, cx| {
+                if !e.keystroke.modifiers.modified() && e.keystroke.key == "enter" {
+                    v.selected = Some(entered.clone());
+                    if v.open_row_url(&entered, false, cx) {
+                        cx.stop_propagation();
+                    }
+                    cx.notify();
+                }
+            }))
+            .children(cells);
+        Some(line)
     }
 }
 
@@ -220,12 +199,8 @@ pub(super) fn row_label(row: &Row, columns: &[(String, String)]) -> String {
         .join(" · ")
 }
 
-pub(super) fn table_cell(text: String) -> gpui_kit::Div {
-    div()
-        .flex_1()
-        .min_w_0()
-        .truncate()
-        .child(text.replace(['\r', '\n'], " "))
+pub(super) fn table_cell(text: impl IntoElement) -> Div {
+    div().flex_1().min_w_0().child(text)
 }
 
 pub(super) fn cell_text(value: &serde_json::Value) -> String {

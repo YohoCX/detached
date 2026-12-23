@@ -502,11 +502,11 @@ tui = ["definitely-missing-tui-bin"]
     app.click("plugin.repo");
     let api_item = (0usize..4)
         .find(|&i| {
-            app.find(("menu.item", i))
+            app.find(("repo", i))
                 .is_some_and(|e| e.label() == Some("api"))
         })
         .expect("api menu item");
-    app.click(("menu.item", api_item));
+    app.click(("repo", api_item));
     wait_until(app, |cx| {
         cx.find(web_tab.clone())
             .is_some_and(|e| e.label() == Some("Rows · api"))
@@ -535,11 +535,11 @@ tui = ["definitely-missing-tui-bin"]
     app.click("plugin.repo");
     let web_item = (0usize..4)
         .find(|&i| {
-            app.find(("menu.item", i))
+            app.find(("repo", i))
                 .is_some_and(|e| e.label() == Some("web"))
         })
         .expect("web menu item");
-    app.click(("menu.item", web_item));
+    app.click(("repo", web_item));
     wait_until(app, |cx| {
         cx.find("plugin.repo")
             .is_some_and(|e| e.label() == Some("web"))

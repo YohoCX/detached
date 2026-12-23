@@ -245,7 +245,7 @@ impl Render for View {
             .flex_none()
             .w_full()
             .min_h(height::control())
-            .px(space::XS)
+            .px(space::ROW)
             .child(named)
             .children(open)
             .children(attach);
