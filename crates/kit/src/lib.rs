@@ -19,6 +19,8 @@ mod stage;
 pub mod theme;
 pub mod tokens;
 
+/// The state of a field and the actions of its keys.
+pub use gpui_kit::base::input;
 pub use theme::{Theme, Tone, colors, theme};
 
 /// Binds the kit's keys and gives it a theme until the app's own comes. Call it once, after

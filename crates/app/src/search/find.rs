@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use detached_core::types::FindQuery;
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::base::input::{Enter, Escape, MoveDown, MoveUp};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
     IntoElement, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollStrategy,
@@ -14,6 +13,7 @@ use gpui_kit::{
 };
 use kit::basis::{Icon, tiny};
 use kit::controls::{FieldEvent as InputEvent, FieldState as InputState, button, field};
+use kit::input::{Enter, Escape, MoveDown, MoveUp};
 use kit::patterns::{found, found_line, palette};
 
 use super::Search;

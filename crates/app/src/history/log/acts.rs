@@ -2,7 +2,6 @@
 
 use detached_core::error::Error;
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::input::Escape;
 use gpui_kit::{
     ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement, ScrollStrategy,
     StatefulInteractiveElement, Styled, Window, div,
@@ -12,6 +11,7 @@ use kernel::calls::{BranchEdit, BranchResult, CommitComparison};
 use kernel::invalidate;
 use kit::basis::{code, row, small};
 use kit::controls::{Menu, button, checkbox, field, item, menu};
+use kit::input::Escape;
 use kit::tokens::{space, width};
 
 use super::Log;

@@ -1,12 +1,12 @@
 //! Inline rename for terminal tabs (double-click, context menu, or `terminal.rename` action).
 
-use gpui_kit::base::input::Escape;
 use gpui_kit::{
     AnyElement, App, AppContext, Entity, Focusable, Global, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Styled, Subscription, Window, div,
 };
 use kernel::doc::{Doc, TERMINAL_TITLE_MAX};
 use kit::controls::{FieldEvent, FieldState, field};
+use kit::input::Escape;
 use kit::tokens::width;
 
 use super::super::{DocTab, panes};

@@ -1,13 +1,13 @@
 //! Go to Line's field, over a file or a diff.
 
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::base::input::Escape;
 use gpui_kit::{
     AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
     Render, Styled, Subscription, Window, div,
 };
 use kit::basis::raised;
 use kit::controls::{FieldEvent, FieldState, field};
+use kit::input::Escape;
 use kit::tokens::{space, width};
 
 #[derive(Clone, Copy)]

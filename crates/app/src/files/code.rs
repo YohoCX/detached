@@ -4,11 +4,11 @@ use detached_core::drafts::Draft;
 use detached_core::git::diff::{format_text, text_version};
 use detached_core::types::Content;
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::base::input::{Position, RopeExt};
 use gpui_kit::{
     App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
     Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, point, px,
 };
+use kit::input::{Position, RopeExt};
 
 use super::content::{self, Loaded, TabContent};
 use crate::dock::ViewPosition;

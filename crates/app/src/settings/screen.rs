@@ -2,7 +2,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use gpui_kit::base::input::{Enter, Escape, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::base::{FocusTrapElement, POPUP_PRIORITY, TestSupportExt};
 use gpui_kit::{
     AnyView, App, AppContext, Context, DismissEvent, Entity, EntityId, EventEmitter, FocusHandle,
@@ -14,6 +13,7 @@ use kernel::workspace::Workspace;
 use kit::basis::{Icon, column, row};
 use kit::controls::icon_button;
 use kit::frame::{frame, narrow};
+use kit::input::{Enter, Escape, InputEvent, InputState, MoveDown, MoveUp};
 use kit::tokens::{space, width};
 
 use super::host::{AgentPageKey, DraftContext, Drafts};

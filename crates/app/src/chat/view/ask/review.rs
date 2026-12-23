@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 use detached_core::adapters::RepoTrust;
 use detached_core::backend::Question;
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::input::InputState;
 use gpui_kit::{
     AnyElement, App, Context, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
@@ -17,6 +16,7 @@ use kernel::waiting::{Kind as WaitingKind, Waiting};
 use kernel::workspace::Workspace;
 use kit::basis::{code, small};
 use kit::controls::button;
+use kit::input::InputState;
 use kit::patterns::{Ask, ask};
 use kit::tokens::height;
 
@@ -52,7 +52,7 @@ impl ChatView {
                 s.branch.clone().or_else(|| {
                     s.head
                         .as_deref()
-                        .map(|h| ui::fmt::short_sha(h, 7).to_string())
+                        .map(|h| kit::fmt::short_sha(h, 7).to_string())
                 })
             });
         let checkout = match branch {

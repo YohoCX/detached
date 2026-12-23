@@ -1,13 +1,13 @@
 //! The card as it is drawn.
 
 use detached_core::council::record::Fixing;
-use gpui_kit::component::input::Escape;
 use gpui_kit::{AnyElement, ElementId, KeyDownEvent};
 use kernel::council::FixState;
 use kernel::doc::Location;
 use kit::basis::{small, tiny};
 use kit::controls::{dot, field};
 use kit::highlight::Language;
+use kit::input::Escape;
 use kit::patterns::list_row;
 
 use super::*;

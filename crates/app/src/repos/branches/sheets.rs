@@ -3,7 +3,6 @@
 use detached_core::error::Error;
 use detached_core::types::{CommitSummary, RemoteBranch};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::input::Enter;
 use gpui_kit::{
     App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
     Render, StatefulInteractiveElement, Styled, Subscription, Window, div,
@@ -11,6 +10,7 @@ use gpui_kit::{
 use kernel::calls::{BranchEdit, BranchResult};
 use kit::basis::{code, column, row, small, tiny};
 use kit::controls::{FieldState, button, checkbox, field};
+use kit::input::Enter;
 use kit::patterns::sheet;
 use kit::tokens::space;
 

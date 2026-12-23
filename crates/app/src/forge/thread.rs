@@ -1,5 +1,5 @@
 use detached_core::types::{self, MrAction};
-use gpui_kit::base::{TestSupportExt, input::Enter};
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AppContext, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
     Render, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div,
@@ -8,6 +8,7 @@ use gpui_kit::{
 use kit::Tone;
 use kit::basis::{column, row, small, tiny};
 use kit::controls::{AreaState, FieldEvent, button, field, tip};
+use kit::input::Enter;
 use kit::markdown::Markdown;
 use kit::theme::colors;
 use kit::tokens::{radius, space};

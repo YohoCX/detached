@@ -7,11 +7,11 @@ mod row;
 use std::collections::HashSet;
 use std::time::Duration;
 
-use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     App, AppContext, Context, Entity, KeyBinding, Pixels, Point, Subscription, Task,
     UniformListScrollHandle, WeakFocusHandle, Window,
 };
+use kit::input::{InputEvent, InputState};
 
 gpui_kit::actions!(
     palette,
