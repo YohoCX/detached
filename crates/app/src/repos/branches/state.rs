@@ -1,9 +1,10 @@
 //! The branches of a repository, for a list of them.
 
-use detached_core::types::{CommitSummary, LocalBranch, RemoteBranch};
+use detached_core::types::{Branches, CommitSummary, LocalBranch, RemoteBranch};
 use gpui_kit::{App, Context, Subscription};
 use kernel::calls::Scope;
-use kernel::repo::Repo;
+use kernel::repo::{self, Repo};
+use kernel::resource::Interest;
 use kernel::workspace::Workspace;
 
 use super::Intent;
@@ -51,8 +52,12 @@ pub(super) struct BranchState {
     pub(super) repo: Option<String>,
     pub(super) intent: Intent,
     pub(super) head: String,
-    pub(super) load_seq: u64,
+    /// Local and remote ones; None before they were read.
     pub(super) branches: Option<(Vec<Branch>, Vec<Branch>)>,
+    /// Why they could not be read.
+    pub(super) error: Option<String>,
+    read: Option<Branches>,
+    source: Option<Interest<Branches>>,
     pub(super) jira: JiraKeyCache,
     pub(super) commits: BranchCommits,
     pub(super) busy: bool,
@@ -80,7 +85,7 @@ impl BranchState {
         let _workspace = Workspace::observe(cx, |this: &mut Self, cx| {
             let w = Workspace::get(cx);
             if w.scope().id() != this.scope.id() {
-                this.branches = None;
+                this.forget();
                 this.repo = None;
                 this.commits.clear();
                 cx.notify();
@@ -103,8 +108,10 @@ impl BranchState {
             repo,
             intent,
             head,
-            load_seq: 0,
             branches: None,
+            error: None,
+            read: None,
+            source: None,
             jira: JiraKeyCache::default(),
             commits: BranchCommits::default(),
             busy: false,
@@ -113,7 +120,7 @@ impl BranchState {
             _settings,
         };
         this.jira.sync(&this.scope.clone(), cx);
-        this.load(cx);
+        this.follow(cx);
         this
     }
 
@@ -132,48 +139,58 @@ impl BranchState {
         }
         self.repo = repo;
         self.head = head_branch(&self.scope, self.repo.as_deref(), cx);
-        self.branches = None;
-        self.load(cx);
+        self.follow(cx);
         cx.notify();
     }
 
-    pub(super) fn load(&mut self, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else {
+    fn forget(&mut self) {
+        (self.branches, self.error, self.read, self.source) = (None, None, None, None);
+        self.commits.clear();
+    }
+
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        self.forget();
+        if let Some(repo) = &self.repo {
+            let source = repo::branches(cx, &self.scope, repo);
+            self.source = Some(Interest::observe_view(source, true, Self::take, cx));
+        }
+    }
+
+    pub(super) fn refresh(&self, cx: &mut Context<Self>) {
+        if let Some(source) = &self.source {
+            source.refresh(cx);
+        }
+    }
+
+    fn take(&mut self, cx: &mut Context<Self>) {
+        let source = self.source.as_ref().and_then(|s| s.loaded(cx));
+        let (Some(source), Some(repo)) = (source, self.repo.clone()) else {
             return;
         };
-        self.load_seq += 1;
-        let seq = self.load_seq;
-        self.commits.clear();
-        let done = self.scope.branches(cx, repo.clone());
-        kernel::spawn_entity(cx, async move |this, cx| {
-            let loaded = done.await;
-            this.update(cx, |this, cx| {
-                if this.load_seq != seq {
-                    return;
-                }
-                match loaded {
-                    Ok(b) => {
-                        let scope = this.scope.clone();
-                        let known = this.jira.known_projects(cx);
-                        this.commits
-                            .load(&scope, repo, b.clone(), known, cx, |s| &mut s.commits);
-                        let local = b.local.into_iter().map(Branch::Local).collect();
-                        let remote = b.remote.into_iter().map(|r| {
-                            let full = format!("{}/{}", r.remote, r.name);
-                            Branch::Remote(r, full)
-                        });
-                        this.branches = Some((local, remote.collect()));
-                    }
-                    Err(e) => {
-                        this.branches = Some((vec![], vec![]));
-                        notify_error("Couldn't load branches", e.to_string(), cx);
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+        let (read, error) = (source.value.clone(), source.error.clone());
+        if self.error != error {
+            self.error = error;
+            if let Some(e) = self.error.clone() {
+                notify_error("Couldn't load branches", e, cx);
+            }
+        }
+        if self.branches.is_some() && self.read == read {
+            return;
+        }
+        self.read = read.clone();
+        let Some(b) = read else {
+            self.branches = Some((vec![], vec![]));
+            return;
+        };
+        let (scope, known) = (self.scope.clone(), self.jira.known_projects(cx));
+        self.commits
+            .load(&scope, repo, b.clone(), known, cx, |s| &mut s.commits);
+        let remote = b.remote.into_iter().map(|r| {
+            let full = format!("{}/{}", r.remote, r.name);
+            Branch::Remote(r, full)
+        });
+        let remote = remote.collect();
+        self.branches = Some((b.local.into_iter().map(Branch::Local).collect(), remote));
     }
 
     pub(super) fn recent(&self, cx: &App) -> Vec<Branch> {

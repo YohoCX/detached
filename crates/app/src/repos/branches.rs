@@ -1,10 +1,12 @@
 //! The branch at the foot of the panel, and the list of a repository's branches (Mod+B, Leader B).
 
+mod acts;
 mod edits;
 mod list;
 mod own_commits;
 mod sheets;
 mod state;
+pub(super) mod tab;
 
 use detached_core::sessions::MAIN;
 use gpui_kit::base::TestSupportExt;

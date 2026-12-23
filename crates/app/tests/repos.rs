@@ -130,6 +130,7 @@ fn the_tabs_of_a_repository_show_what_is_in_it(cx: &mut TestAppContext) {
         ("files", "tree.files"),
         ("changes", "changes.base"),
         ("log", "log.list"),
+        ("branches", "branches.local"),
         ("processes", "processes.empty"),
         ("docs", "docs.app"),
     ] {
@@ -1192,6 +1193,46 @@ fn a_new_branch_named_dash_d_is_refused_and_its_start_branch_survives(cx: &mut T
     let body = n.body.unwrap_or_default();
     assert!(body.contains(r#"invalid name: "-D""#), "{body}");
     assert!(has_branch(cx, "app", "other"));
+}
+
+#[gpui_kit::test]
+fn the_branches_of_a_repository_are_made_checked_out_and_deleted_on_its_tab(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open_app_with(cx, layout);
+    let app = select(cx, "app");
+    cx.update(|w, cx| detached_app::repos::open_tab(&app, "branches", w, cx));
+    let there = |cx: &mut VisualTestContext, name: &str| {
+        cx.find(format!("branches.local:{name}")).is_some()
+    };
+    wait_until(cx, |cx| there(cx, "spike"));
+
+    cx.click("branches.add");
+    cx.input("topic");
+    cx.click("branches.create");
+    wait_until(cx, |cx| there(cx, "topic"));
+    wait_until(cx, |cx| current_branch(cx).as_deref() == Some("topic"));
+    assert!(cx.find("branches.picker").is_none());
+
+    // Git moved it outside of the app, and the tab follows.
+    cx.sb.git(&cx.sb.repo("app"), &["branch", "outside"]);
+    cx.update(|_, cx| kernel::invalidate::status(cx, &app))
+        .detach();
+    wait_until(cx, |cx| there(cx, "outside"));
+
+    cx.click("branches.find");
+    cx.input("spi");
+    wait_until(cx, |cx| !there(cx, "topic"));
+    cx.update(|w, cx| w.right_click("branches.local:spike", cx));
+    settle(cx);
+    cx.click("branches.act.delete");
+    wait_until(cx, |cx| {
+        label(cx, "branches.notMerged") == "spike is not fully merged"
+    });
+    cx.click("branches.notMerged.go");
+    wait_until(cx, |cx| !there(cx, "spike"));
+    assert!(!has_branch(cx, "app", "spike"));
+    assert!(cx.find("branches.picker").is_none(), "it stays on the tab");
 }
 
 #[gpui_kit::test]
