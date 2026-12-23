@@ -52,7 +52,7 @@ fn a_limit_that_is_out_says_when_the_chat_goes_on(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_newer_agent_is_a_quiet_line_and_restart_moves_the_chat_to_it(cx: &mut TestAppContext) {
-    let cx = &mut open_seeded(cx, manual);
+    let cx = &mut open_seeded(cx, step_by_step);
     say(cx, "hello");
     wait_for_item(cx, "said hello");
     idle(cx);
