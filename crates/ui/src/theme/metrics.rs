@@ -207,7 +207,7 @@ pub mod text {
         super::scale(super::BASE_FONT_SIZE)
     }
 
-    /// Status bar, notices, mono text.
+    /// Notices, mono text.
     pub fn small() -> Pixels {
         super::scale(px(12.))
     }

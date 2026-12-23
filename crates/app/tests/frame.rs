@@ -204,7 +204,8 @@ fn a_notice_stands_over_the_foot_of_the_panel(cx: &mut TestAppContext) {
     wait_until(cx, |cx| cx.find("mission.foot").is_some());
     cx.activity(|s, cx| s.say("Fetched", false, cx));
     settle(cx);
-    let card = cx.find("notices").unwrap().bounds();
+    let id = cx.activity(|s, _| s.notices[0].id as usize);
+    let card = cx.find(("notice", id)).unwrap().bounds();
     assert!(card.bottom() <= cx.find("mission.foot").unwrap().bounds().top());
 }
 

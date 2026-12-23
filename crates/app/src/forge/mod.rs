@@ -43,7 +43,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     let mrs = ToolSpec {
         name: "mrs",
         id: "tool.MRs",
-        title: "Merge Requests",
+        title: "Merge requests",
         icon: kit::basis::Icon::Mr,
         shelf: Shelf::Add(90),
         action: Some("panel.mergeRequests"),
@@ -56,7 +56,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         name: "pipelines",
         id: "bottom.Pipelines",
         title: "Pipelines",
-        icon: kit::basis::Icon::Check,
+        icon: kit::basis::Icon::Pipeline,
         shelf: Shelf::Add(30),
         action: Some("panel.pipelines"),
         badge: None,

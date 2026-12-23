@@ -1,4 +1,4 @@
-//! The updater's marker in the status bar and its Updates page in Settings.
+//! The updater's marker on Settings in the menu and its Updates page in Settings.
 
 use std::path::PathBuf;
 
