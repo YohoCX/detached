@@ -242,7 +242,7 @@ fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
             kernel::spawn(cx, async move |cx| {
                 let result = task.await;
                 cx.update(|cx| match result {
-                    Ok(_) => kernel::activity::say(format!("Revoked {name}"), false, cx),
+                    Ok(_) => kernel::activity::say(format!("Device revoked: {name}"), false, cx),
                     Err(err) => kernel::activity::say(err.to_string(), true, cx),
                 });
             })
