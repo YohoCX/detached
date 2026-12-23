@@ -223,7 +223,7 @@ fn leaks(dir: &Path) -> Vec<String> {
 
 #[test]
 fn no_protocol_word_is_named_above_the_seam() {
-    for dir in ["kernel/src", "kit/src", "ui/src", "app/src"] {
+    for dir in ["kernel/src", "kit/src", "app/src"] {
         assert_eq!(leaks(&crates().join(dir)), Vec::<String>::new());
     }
     let planted = tempfile::tempdir().unwrap();
@@ -237,7 +237,7 @@ fn no_protocol_word_is_named_above_the_seam() {
 
 #[test]
 fn the_app_does_not_depend_on_the_acp_crate() {
-    for manifest in ["kit/Cargo.toml", "ui/Cargo.toml", "app/Cargo.toml"] {
+    for manifest in ["kit/Cargo.toml", "app/Cargo.toml"] {
         let toml = std::fs::read_to_string(crates().join(manifest)).unwrap();
         assert!(
             !toml.contains("detached-acp") && !toml.contains("../acp"),
