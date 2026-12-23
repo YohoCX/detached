@@ -3,10 +3,11 @@
 use std::sync::Arc;
 
 use crate::common::*;
-use crate::sessions::{checkout, label, workspace};
+use crate::sessions::{checkout, label, session_menu, workspace};
+use detached_core::processes::{self, Definition};
 use detached_core::{chat_index, sessions};
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{ElementId, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext, px, size};
 use kernel::doc::{Doc, Location};
 use kernel::remote::{LinkState, Remote};
 use kernel::ui_state;
@@ -408,6 +409,79 @@ fn an_archived_council_task_opens_a_read_only_round_and_history_errors_are_visib
             .path("repos/api/.git/detached/council/topic/round/events.jsonl")
             .is_file()
     );
+}
+
+#[gpui_kit::test]
+fn a_live_mission_is_deleted_from_its_menus_once_nothing_runs_in_it(cx: &mut TestAppContext) {
+    let (mut ids, mut trees) = (vec![], vec![]);
+    let app = &mut open_app_with(cx, |sb| {
+        for name in ["web", "api"] {
+            let tree = checkout(sb, name);
+            let command = match cfg!(windows) {
+                true => "ping -n 60 127.0.0.1 >NUL",
+                false => "sleep 60",
+            };
+            let serve = Definition {
+                name: "serve".into(),
+                command: command.into(),
+                ..Default::default()
+            };
+            processes::save(&sb.state, &tree, &serve).unwrap();
+            let paths = [tree.display().to_string()];
+            let set = sessions::adopt(&sb.state, &workspace(sb), name, &paths).unwrap();
+            ids.push(set.id);
+            trees.push(tree);
+        }
+    });
+    let ws = workspace(&app.sb);
+    let row_of = |id: &str| SharedString::from(format!("sessions.row.{id}"));
+    let confirm = "sessions.delete.confirm";
+    app.update(|w, cx| w.right_click("sessions.row.main", cx));
+    wait_until(app, |cx| cx.find("adopt").is_some());
+    assert!(app.find("delete").is_none(), "Main checkouts stay");
+    app.press("escape");
+
+    app.click(row_of(&ids[0]));
+    let path = trees[0].display().to_string();
+    app.update(|_, cx| kernel::proc::start(cx, &path, "serve", false).detach());
+    let running = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            kernel::proc::get(cx, &path, "serve").is_some_and(|p| p.read(cx).running())
+        })
+    };
+    wait_until(app, running);
+    session_menu(app, "delete");
+    wait_until(app, |cx| {
+        cx.find(confirm).is_some_and(|e| e.disabled() != Some(true)) && !sheet(cx).is_empty()
+    });
+    let lines = sheet(app).join("\n");
+    for words in ["worktree removed", "chats go", "A line stays in History"] {
+        assert!(lines.contains(words), "{words}: {lines}");
+    }
+    app.click(confirm);
+    assert!(app.find("sessions.delete.error").is_some());
+    assert!(trees[0].exists() && sessions::get(&app.sb.state, &ws, &ids[0]).is_ok());
+    app.update(|_, cx| kernel::proc::stop(cx, &path, "serve", false).detach());
+    wait_until(app, |cx| !running(cx));
+    app.click(confirm);
+    wait_until(app, |cx| cx.find("sessions.delete").is_none());
+    assert!(!trees[0].exists() && sessions::get(&app.sb.state, &ws, &ids[0]).is_err());
+    wait_until(app, |cx| cx.find(row_of(&ids[0])).is_none());
+    assert!(app.workspace(|w, _| w.session_id() == sessions::MAIN));
+
+    app.update(|w, cx| w.right_click(row_of(&ids[1]), cx));
+    wait_until(app, |cx| cx.find("delete").is_some());
+    app.click("delete");
+    wait_until(app, |cx| !sheet(cx).is_empty());
+    app.click("sessions.delete.cancel");
+    assert!(app.find("sessions.delete").is_none() && trees[1].exists());
+
+    history(app);
+    wait_until(app, |cx| {
+        row(cx, "web").is_some_and(|n| {
+            label(cx, ("history.mission", n)).is_some_and(|l| l.contains("Deleted"))
+        })
+    });
 }
 
 #[gpui_kit::test]

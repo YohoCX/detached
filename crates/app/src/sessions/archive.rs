@@ -29,7 +29,7 @@ use kit::tokens::{space, width};
 use crate::dock::DocKind;
 use crate::pages;
 use crate::usage::{Machine, Picked, UsageView};
-pub(super) use bulk::remove_trees;
+pub(super) use bulk::{deletion, remove_trees, said};
 use transcript::Past;
 
 pub(super) struct PastChats;

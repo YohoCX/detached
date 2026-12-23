@@ -266,6 +266,7 @@ pub(super) fn acts(set: &Workset, spot: Spot, shell: WeakEntity<Shell>, cx: &App
     };
     let rename = set.id.clone();
     let finish = set.id.clone();
+    let delete = set.clone();
     let mut acts = menu()
         .item(item("rename", "Rename").on_click(move |window, cx| {
             _ = shell.update(cx, |shell, cx| shell.rename(&rename, spot, window, cx));
@@ -322,4 +323,9 @@ pub(super) fn acts(set: &Workset, spot: Spot, shell: WeakEntity<Shell>, cx: &App
             sessions::open_finish(&finish, window, cx);
         }))
         .item(item("archive", "Archive…").on_click(with(sessions::provision::archive)))
+        .item(
+            item("delete", "Delete…")
+                .danger()
+                .on_click(move |_, cx| sessions::delete::ask(&delete, cx)),
+        )
 }

@@ -4,6 +4,7 @@ pub(crate) mod attention;
 mod changed;
 mod changes;
 mod checks;
+pub(crate) mod delete;
 pub(crate) mod finish;
 mod mission;
 pub(crate) mod provision;
@@ -40,6 +41,7 @@ fn register_dock(cx: &mut App) {
     window::overlay(cx, sheet::overlay);
     window::overlay(cx, provision::overlay);
     window::overlay(cx, finish::overlay);
+    window::overlay(cx, delete::overlay);
     dock::register_doc(cx, "past-chat", archive::PastChats);
 }
 

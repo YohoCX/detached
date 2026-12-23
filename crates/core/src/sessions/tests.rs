@@ -1492,9 +1492,8 @@ fn deleting_a_session_removes_clean_trees_merged_branches_and_the_record() {
     .unwrap();
     let history = root(&sb.state).join(&ws).join("work-history.json");
     fs::write(&history, "{}").unwrap();
-    assert!(delete_preview(&sb.state, &ws, std::slice::from_ref(&set.id)).is_err());
+    assert!(delete_record(&sb.state, &ws, &set.id).is_err());
 
-    archive(&sb.state, &ws, &set.id).unwrap();
     let plan = delete_preview(&sb.state, &ws, std::slice::from_ref(&set.id))
         .unwrap()
         .remove(0);

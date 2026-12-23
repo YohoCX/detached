@@ -6,7 +6,7 @@ use detached_core::git::worktree::Cleanup;
 use detached_core::sessions::{Plan, Tree, Workset};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, AsyncApp, Context, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, App, AsyncApp, Context, Div, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Task, Window, div,
 };
 use kernel::calls::{EditSession, HistoryEdit, InspectWorktrees, RunWorkset, Scope};
@@ -214,24 +214,8 @@ impl Archive {
                 .main()
                 .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx)))
         });
-        let mut n = 0usize;
-        let body = shown.asks.words().into_iter().map(|(name, lines)| {
-            let lines = lines.into_iter().map(|line| {
-                n += 1;
-                div()
-                    .id(("history.sheet.line", n - 1))
-                    .test_support()
-                    .aria_label(line.clone())
-                    .child(small(line).dim().wraps())
-            });
-            column()
-                .gap(space::XS)
-                .children((!name.is_empty()).then(|| small(name).strong()))
-                .children(lines.collect::<Vec<_>>())
-        });
-        let body = body.collect::<Vec<_>>();
         let sheet = sheet("history.sheet", shown.title.clone(), close.clone())
-            .children(body)
+            .children(said(shown.asks.words()))
             .act(
                 button("history.sheet.cancel", "Cancel")
                     .on_click(move |_, window, cx| close(window, cx)),
@@ -300,6 +284,42 @@ fn workset(entry: &Entry, cx: &App) -> Option<Workset> {
     sets.clone().find(|s| s.id == entry.line.id).cloned()
 }
 
+/// Lines by the name they stand under.
+type Words = Vec<(String, Vec<String>)>;
+
+pub(in crate::sessions) fn said(words: Words) -> Vec<Div> {
+    let mut n = 0usize;
+    let part = |(name, lines): (String, Vec<String>)| {
+        let lines = lines.into_iter().map(|line| {
+            n += 1;
+            div()
+                .id(("history.sheet.line", n - 1))
+                .test_support()
+                .aria_label(line.clone())
+                .child(small(line).dim().wraps())
+        });
+        column()
+            .gap(space::XS)
+            .children((!name.is_empty()).then(|| small(name).strong()))
+            .children(lines.collect::<Vec<_>>())
+    };
+    words.into_iter().map(part).collect()
+}
+
+/// What goes and what stays of the missions deleted.
+pub(in crate::sessions) fn deletion<'a>(plans: impl Iterator<Item = &'a Plan>) -> Words {
+    let mut gone = false;
+    let mut words: Words = plans
+        .inspect(|plan| gone |= !plan.keeps_record())
+        .map(|plan| (plan.name.clone(), plan_lines(plan)))
+        .collect();
+    if gone {
+        let line = "A line stays in History: name, dates, repositories, tokens and cost.";
+        words.push((String::new(), vec![line.into()]));
+    }
+    words
+}
+
 impl Asks {
     fn act(&self) -> Option<(&'static str, String)> {
         match self {
@@ -317,19 +337,12 @@ impl Asks {
         }
     }
 
-    /// Lines by the name they stand under.
-    fn words(&self) -> Vec<(String, Vec<String>)> {
+    fn words(&self) -> Words {
         let say = |words: &str| vec![(String::new(), vec![words.to_owned()])];
         match self {
             Asks::Delete(None) | Asks::Trees(None) => say("Looking at the worktrees…"),
             Asks::Delete(Some(plans)) if plans.is_empty() => say("There is nothing to delete."),
-            Asks::Delete(Some(plans)) => plans
-                .iter()
-                .map(|(_, plan)| (plan.name.clone(), plan_lines(plan)))
-                .chain(say(
-                    "A line stays here: name, dates, repositories, tokens and cost.",
-                ))
-                .collect(),
+            Asks::Delete(Some(plans)) => deletion(plans.iter().map(|(_, plan)| plan)),
             Asks::Trees(Some(trees)) if trees.is_empty() => say("There are no worktrees left."),
             Asks::Trees(Some(trees)) => trees
                 .iter()
@@ -394,7 +407,7 @@ fn plan_lines(plan: &Plan) -> Vec<String> {
         format!("{repo}: {tree}{branch}")
     };
     let end = match plan.keeps_record() {
-        true => "The mission and its chats stay: a worktree is kept",
+        true => "The mission and its chats stay in History: a worktree is kept",
         false => "The mission and its chats go",
     };
     let lines = plan.rows.iter().map(line);
