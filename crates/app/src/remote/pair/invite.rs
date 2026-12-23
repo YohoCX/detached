@@ -3,8 +3,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, Context, InteractiveElement, IntoElement, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
+    AnyWindowHandle, App, Context, InteractiveElement, IntoElement, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
 };
 use kernel::remote::LinkState;
 use kernel::remote::devices::{self, Command, InviteStatus, Knock};
@@ -16,7 +16,7 @@ use kit::tokens::space;
 
 use super::{
     INVITE_ID, InviteTarget, QrMatrix, build_invitation, countdown, deadline_from, open_confirm,
-    qr_card, sheet_header, sheet_page, shell,
+    qr_card, sheet_page, window,
 };
 
 enum InviteState {
@@ -195,8 +195,8 @@ impl InviteSheet {
                     self.transitioned = true;
                     self._tick_task = None;
                     window.defer(cx, |window, cx| {
-                        if shell::overlay_active(window, cx).as_deref() == Some(INVITE_ID) {
-                            shell::close_overlay(window, cx);
+                        if window::afloat(window, cx) == Some(INVITE_ID) {
+                            window::sink(window, cx);
                         }
                     });
                 }
@@ -229,14 +229,14 @@ impl InviteSheet {
         self._tick_task = None;
         let target = self.target.clone();
         window.defer(cx, move |window, cx| {
-            if shell::overlay_active(window, cx).as_deref() == Some(INVITE_ID) {
+            if window::afloat(window, cx) == Some(INVITE_ID) {
                 open_confirm(target, knock, window, cx);
             }
         });
     }
 
-    pub(super) fn render_header(&self, cx: &App) -> AnyElement {
-        let sub = match &self.state {
+    fn stands(&self, cx: &App) -> String {
+        match &self.state {
             InviteState::Off => "It lets nobody in now".into(),
             InviteState::Loading => "Making a code".into(),
             InviteState::Ready { deadline, .. } => {
@@ -244,9 +244,7 @@ impl InviteSheet {
             }
             InviteState::Expired => "The code is over".into(),
             InviteState::Error(_) => "There is no code".into(),
-        };
-        let title = format!("Connect to {}", self.target.name());
-        sheet_header(title, sub, Some("remote.invite.expiry"))
+        }
     }
 }
 
@@ -256,7 +254,7 @@ impl Render for InviteSheet {
         let mut acts: Vec<Button> = vec![
             button("remote.invite.close", "Close")
                 .quiet()
-                .on_click(|_, window, cx| shell::close_overlay(window, cx)),
+                .on_click(|_, window, cx| window::sink(window, cx)),
         ];
         let again = button("remote.invite.regenerate", "New code")
             .on_click(cx.listener(|this, _, _, cx| this.start(cx)));
@@ -324,6 +322,8 @@ impl Render for InviteSheet {
                 )
             }
         };
-        sheet_page("remote.invite.sheet", body, acts)
+        let title = format!("Connect to {name}");
+        let sub = said("remote.invite.expiry", self.stands(cx), Tone::Dim);
+        sheet_page("remote.invite.sheet", title, sub, body, acts)
     }
 }

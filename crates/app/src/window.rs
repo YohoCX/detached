@@ -111,26 +111,3 @@ pub(crate) fn enter_session(window: &mut Window, cx: &mut App) {
         (c.enter_session)(window, cx);
     }
 }
-
-pub(crate) fn overlay_active(window: &Window, cx: &App) -> Option<String> {
-    ui::overlay::of(window, cx).and_then(|o| o.read(cx).active().map(String::from))
-}
-
-/// Opens `layer`, replacing any active overlay in place instead of pushing to Back history.
-pub(crate) fn show_overlay(layer: ui::Layer, window: &mut Window, cx: &mut App) {
-    if let Some(overlay) = ui::overlay::of(window, cx) {
-        overlay.update(cx, |o, cx| {
-            if o.active().is_some() {
-                o.replace(layer, window, cx);
-            } else {
-                o.open(layer, window, cx);
-            }
-        });
-    }
-}
-
-pub(crate) fn close_overlay(window: &mut Window, cx: &mut App) {
-    if let Some(overlay) = ui::overlay::of(window, cx) {
-        overlay.update(cx, |o, cx| o.close(window, cx));
-    }
-}

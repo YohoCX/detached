@@ -314,10 +314,7 @@ fn tool_doc(name: &str, cx: &App) -> Option<Doc> {
 }
 
 pub(crate) fn can_focus_doc_view(view: EntityId, window: &Window, cx: &App) -> bool {
-    if hooks::focus_blocked(cx)
-        || ui::overlay::of(window, cx).is_some_and(|o| o.read(cx).active().is_some())
-        || ui::menu_open(window, cx)
-    {
+    if hooks::focus_blocked(cx) || ui::menu_open(window, cx) {
         return false;
     }
     let (Some(area), Some(doc)) = (current_area(cx), Workspace::get(cx).shown()) else {

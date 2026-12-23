@@ -13,7 +13,7 @@ use kit::tokens::space;
 use super::super::super::{live_path, switch_to_host, work_on};
 use super::super::{Invitation, countdown, sheet_page, words_shown};
 use super::{ConnectSheet, ConnectStep, Failure, WaitStatus, Way};
-use crate::shell;
+use crate::window;
 
 const PAIR: &str = "detached-cli pair";
 
@@ -33,7 +33,8 @@ impl Render for ConnectSheet {
                 invitation, remote, ..
             } => connected(invitation, remote, cx),
         };
-        sheet_page("remote.connect.sheet", body, acts)
+        let (title, sub) = self.head();
+        sheet_page("remote.connect.sheet", title, small(sub).dim(), body, acts)
     }
 }
 
@@ -208,13 +209,12 @@ fn connected(
         );
     let to = remote.clone();
     let acts = vec![
-        button("remote.connect.close", "Done")
-            .on_click(|_, window, cx| shell::close_overlay(window, cx)),
+        button("remote.connect.close", "Done").on_click(|_, window, cx| window::sink(window, cx)),
         button("remote.connect.open", format!("Open {name}"))
             .main()
             .on_click(move |_, window, cx| {
                 switch_to_host(to.clone(), cx);
-                shell::close_overlay(window, cx);
+                window::sink(window, cx);
             }),
     ];
     (body.into_any_element(), acts)

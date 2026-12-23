@@ -28,15 +28,13 @@ use self::confirm::ConfirmSheet;
 use self::connect::ConnectSheet;
 use self::invite::InviteSheet;
 use super::{RELAY_BLOCK, host, host_key_id};
-use crate::shell;
+use crate::window;
 use kit::Tone;
-use kit::basis::{body, column, heading, row, small};
+use kit::basis::{body, row};
 use kit::controls::Button;
-use kit::patterns::said;
+use kit::patterns::{Sheet, said, sheet};
 use kit::theme::colors;
 use kit::tokens::{radius, space};
-use ui::overlay::{Kind, Layer};
-use ui::theme;
 
 pub const CONNECT_ID: &str = "remote.connect";
 pub const INVITE_ID: &str = "remote.invite";
@@ -44,7 +42,6 @@ pub const CONFIRM_ID: &str = "remote.confirm";
 pub use detached_core::remote::{INVITE_PREFIX, Invitation};
 pub use qr::QrMatrix;
 
-const SHEET_WIDTH: gpui_kit::Pixels = px(540.);
 const INVITE_LIFETIME: Duration = Duration::from_secs(300);
 
 type PipeOpener = Rc<dyn Fn(&Invitation) -> Result<Pipe>>;
@@ -110,24 +107,11 @@ impl InviteTarget {
 }
 
 pub fn open_connect(window: &mut Window, cx: &mut App) {
-    if shell::overlay_active(window, cx).as_deref() == Some(CONNECT_ID) {
-        shell::close_overlay(window, cx);
-        return;
+    if window::afloat(window, cx) == Some(CONNECT_ID) {
+        return window::sink(window, cx);
     }
     let view = cx.new(|cx| ConnectSheet::new(window, cx));
-    let header_view = view.clone();
-    let body_view = view.clone();
-    let layer = Layer::new(
-        CONNECT_ID,
-        "Connect a machine",
-        Kind::sheet(SHEET_WIDTH),
-        move |_, _| body_view.clone().into_any_element(),
-    )
-    .fixed()
-    .trigger_key("secondary-shift-c")
-    .watch(&view)
-    .header(move |_, cx| header_view.read(cx).render_header());
-    crate::window::show_overlay(layer, window, cx);
+    window::float(CONNECT_ID, view, window, cx);
 }
 
 pub fn open_invite(window: &mut Window, cx: &mut App) {
@@ -149,36 +133,12 @@ pub fn open_invite(window: &mut Window, cx: &mut App) {
 
 pub fn open_invite_for(target: InviteTarget, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| InviteSheet::new(target, window, cx));
-    let header_view = view.clone();
-    let body_view = view.clone();
-    let layer = Layer::new(
-        INVITE_ID,
-        "Let one connect",
-        Kind::sheet(SHEET_WIDTH),
-        move |_, _| body_view.clone().into_any_element(),
-    )
-    .fixed()
-    .watch(&view)
-    .header(move |_, cx| header_view.read(cx).render_header(cx));
-    crate::window::show_overlay(layer, window, cx);
+    window::float(INVITE_ID, view, window, cx);
 }
 
 pub fn open_confirm(target: InviteTarget, knock: Knock, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| ConfirmSheet::new(target, knock, window, cx));
-    let header_view = view.clone();
-    let body_view = view.clone();
-    let primary_view = view.clone();
-    let layer = Layer::new(
-        CONFIRM_ID,
-        "Compare the words",
-        Kind::sheet(SHEET_WIDTH),
-        move |_, _| body_view.clone().into_any_element(),
-    )
-    .fixed()
-    .primary(move |w, cx| primary_view.update(cx, |this, cx| this.decide(true, w, cx)))
-    .watch(&view)
-    .header(move |_, cx| header_view.read(cx).render_header(cx));
-    crate::window::show_overlay(layer, window, cx);
+    window::float(CONFIRM_ID, view, window, cx);
 }
 
 fn relay_urls(relays: &Relays) -> Vec<String> {
@@ -345,50 +305,17 @@ pub(crate) async fn build_invitation(
     Ok((invite, encoded, qr, invitation.host))
 }
 
-pub(crate) fn sheet_header(
-    title: impl Into<SharedString>,
-    sub: String,
-    sub_id: Option<&'static str>,
-) -> AnyElement {
-    let sub = match sub_id {
-        Some(id) => said(id, sub, Tone::Dim).into_any_element(),
-        None => small(sub).dim().into_any_element(),
-    };
-    column()
-        .gap(space::XS / 2.)
-        .child(heading(title))
-        .child(sub)
-        .into_any_element()
-}
-
-/// The body of a pairing sheet over its acts, the main one last.
+/// A pairing sheet with `sub`, how it stands, over its body.
 pub(crate) fn sheet_page(
     id: &'static str,
+    title: impl Into<SharedString>,
+    sub: impl IntoElement,
     body: impl IntoElement,
     acts: Vec<Button>,
-) -> impl IntoElement {
-    column()
-        .id(id)
-        .test_support()
-        .w_full()
-        .min_h_0()
-        .gap(space::XS / 2.)
-        .child(
-            div()
-                .id("body")
-                .min_h_0()
-                .overflow_y_scroll()
-                .p(space::LG)
-                .child(body),
-        )
-        .child(
-            row()
-                .flex_none()
-                .justify_end()
-                .px(space::LG)
-                .pb(space::LG)
-                .children(acts),
-        )
+) -> Sheet {
+    let page = sheet(id, title, |window, cx| window::sink(window, cx));
+    acts.into_iter()
+        .fold(page.child(sub).child(body), Sheet::act)
 }
 
 /// The words two people read to each other, large.

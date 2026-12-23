@@ -502,23 +502,23 @@ fn a_popup_keeps_tab_inside_and_gives_the_focus_back(cx: &mut TestAppContext) {
     app.simulate_resize(size(px(1400.), px(900.)));
     let trigger_focus = app.update(|w, cx| w.focused(cx));
     app.update(detached_app::remote::open_connect);
-    wait_until(app, |cx| cx.find("overlay.panel").is_some());
+    wait_until(app, |cx| cx.find("remote.connect.sheet").is_some());
     for key in ["tab", "tab", "tab", "tab", "tab", "shift-tab", "shift-tab"] {
         app.press(key);
-        let (focus, in_overlay) = app.update(|w, cx| {
+        let (focus, in_sheet) = app.update(|w, cx| {
             (
                 w.focused(cx),
-                w.context_stack().iter().any(|c| c.contains("Overlay")),
+                w.context_stack().iter().any(|c| c.contains("Dialog")),
             )
         });
         assert!(focus.is_some(), "{key} must keep focus on a control");
-        assert_ne!(focus, trigger_focus, "{key} must not escape open overlay");
-        assert!(in_overlay, "{key} must stay inside overlay.panel");
+        assert_ne!(focus, trigger_focus, "{key} must not leave the sheet");
+        assert!(in_sheet, "{key} must stay inside the sheet");
     }
 
     // Closing via Escape returns focus to the trigger.
     app.press("escape");
-    assert!(app.find("overlay.panel").is_none());
+    assert!(app.find("remote.connect.sheet").is_none());
     assert_eq!(app.update(|w, cx| w.focused(cx)), trigger_focus);
 }
 

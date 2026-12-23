@@ -50,13 +50,13 @@ pub fn completed(cx: &App) -> Vec<String> {
 /// Takes away what covers the page and shows the menu.
 pub fn over_the_page(window: &mut Window, cx: &mut App) {
     settings::close(cx);
-    shell::close_overlay(window, cx);
+    crate::window::sink(window, cx);
     shell::set_menu(true, window, cx);
 }
 
 pub fn in_mission(window: &mut Window, cx: &mut App) {
     settings::close(cx);
-    shell::close_overlay(window, cx);
+    crate::window::sink(window, cx);
     shell::enter_session(window, cx);
 }
 

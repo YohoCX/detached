@@ -327,7 +327,6 @@ impl Shell {
             .child(framed)
             .children(jobs)
             .children(self.overlays.iter().cloned())
-            .child(self.overlay_layer.clone())
             .child(self.notices.clone())
             .children(labels)
             .children(key_hints::which_key(keymap::continuations(window, cx), cx))

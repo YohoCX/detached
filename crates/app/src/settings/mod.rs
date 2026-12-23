@@ -175,7 +175,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             crate::dock::active_repo(cx).is_some() || !Workspace::get(cx).session_repos().is_empty()
         },
         |w, cx| {
-            ui::overlay::close(w, cx);
+            window::sink(w, cx);
             crate::dock::with_active_repo(
                 "Choose project for settings",
                 |repo, _, cx| open_project(cx, repo),

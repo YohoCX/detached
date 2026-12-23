@@ -53,7 +53,7 @@ pub fn render(
     px_size: gpui_kit::Pixels,
     cx: &App,
 ) -> AnyElement {
-    let t = theme(cx);
+    let (ground, ink) = (colors(cx).code, colors(cx).t1);
     let desc = format!("{}x{}", matrix.size, matrix.size);
     div()
         .id(id)
@@ -62,13 +62,12 @@ pub fn render(
         .aria_description(desc)
         .size(px_size)
         .rounded(kit::tokens::radius::TILE)
-        .bg(t.card_inset)
+        .bg(ground)
         .overflow_hidden()
         .child(
             canvas(
                 |_, _, _| {},
-                move |b, _, window, cx| {
-                    let fg = theme(cx).fg;
+                move |b, _, window, _| {
                     let total = (matrix.size + QUIET * 2) as f32;
                     let side = b.size.width.min(b.size.height);
                     let cell = side / total;
@@ -88,7 +87,7 @@ pub fn render(
                             let x = ox + cell * (start + QUIET) as f32;
                             let y = oy + cell * (r + QUIET) as f32;
                             let w = cell * (c - start) as f32;
-                            window.paint_quad(fill(Bounds::new(point(x, y), size(w, cell)), fg));
+                            window.paint_quad(fill(Bounds::new(point(x, y), size(w, cell)), ink));
                         }
                     }
                 },
