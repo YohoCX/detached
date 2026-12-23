@@ -13,7 +13,7 @@ use gpui_kit::{
 
 use super::lines::Lines;
 use super::list_row;
-use super::list_row::{Click, Hold, Take};
+use super::list_row::{Click, Take};
 use crate::Tone;
 use crate::basis::{Icon, column, list};
 use crate::controls::{Menu, Shared};
@@ -211,7 +211,7 @@ impl RenderOnce for Tree {
                     .branch(line.depth, line.open, arrow)
                     .tone(line.tone)
                     .picked(self.picked == Some(ix))
-                    .hold(Hold::Ringed(ringed))
+                    .ringed(ringed)
                     .when_some(line.icon, |r, icon| r.leading(icon))
                     .when_some(line.trailing, |r, end| r.trailing(end))
                     .when_some(line.tip, |r, tip| r.tip(tip))

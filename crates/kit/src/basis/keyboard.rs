@@ -11,7 +11,7 @@ pub(crate) const KEYS: &str = "Select Tree";
 
 /// `group`, whose arrows, Home and End lead from `at` to another of its `n` things;
 /// `usize::MAX` stands before the first.
-pub(crate) fn walks<E: InteractiveElement>(
+pub fn walks<E: InteractiveElement>(
     group: E,
     axis: Axis,
     at: usize,
