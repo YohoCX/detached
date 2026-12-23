@@ -370,11 +370,3 @@ pub mod chat {
     pub const PAD: Pixels = px(8.);
     pub const GAP: Pixels = px(6.);
 }
-
-pub mod terminal {
-    use gpui_kit::{Pixels, px};
-
-    pub fn find_width() -> Pixels {
-        super::scale(px(352.))
-    }
-}
