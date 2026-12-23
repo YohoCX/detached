@@ -16,7 +16,8 @@ mod tools;
 
 use chats::all_tabs;
 pub(crate) use chats::{
-    beside_first, chat, chat_focused, click as click_chat, focus as focus_chat, show_first,
+    add as add_chat, beside_first, chat, chat_focused, click as click_chat, focus as focus_chat,
+    show_first,
 };
 pub(crate) use closing::{close_chat, close_chat_later, close_docs_where, remove_doc, running};
 pub use closing::{close_doc, close_docs, confirm_restart, confirm_window_close, quit};

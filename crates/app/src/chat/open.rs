@@ -113,16 +113,18 @@ pub fn show(repo: String, cx: &mut App) {
 }
 
 pub(crate) fn show_chat(chat: &Entity<Chat>, cx: &mut App) {
+    let doc = chat_doc(chat, cx);
     let chat = chat.read(cx);
-    show_scoped(
-        chat.scope().clone(),
-        chat.owner().map_or(MAIN, |(_, id)| id).to_owned(),
-        Doc::Chat {
-            repo: chat.repo.clone(),
-            n: chat.number,
-        },
-        cx,
-    );
+    let owner = chat.owner().map_or(MAIN, |(_, id)| id).to_owned();
+    show_scoped(chat.scope().clone(), owner, doc, cx);
+}
+
+fn chat_doc(chat: &Entity<Chat>, cx: &App) -> Doc {
+    let chat = chat.read(cx);
+    Doc::Chat {
+        repo: chat.repo.clone(),
+        n: chat.number,
+    }
 }
 
 pub(crate) fn show_owned(owner: Option<(String, String)>, doc: Doc, cx: &mut App) {
@@ -223,9 +225,16 @@ fn open_chat_with(scope: Scope, open: OpenChat, draft: Option<String>, cx: &mut 
     opening(scope, open, draft, cx).detach();
 }
 
+/// Where the person is, whom a chat that comes late from a host must not take away.
+fn place(cx: &App) -> (ScopeId, String, Option<pages::Page>) {
+    let w = Workspace::get(cx);
+    let page = crate::window::main_window(cx).map(|w| pages::current_in(w.window_id(), cx));
+    (w.scope().id().clone(), w.session_id().into(), page)
+}
+
 fn opening(scope: Scope, open: OpenChat, draft: Option<String>, cx: &mut App) -> Task<bool> {
     let mission = matches!(open, OpenChat::GoOn(_));
-    let selected = Workspace::get(cx).scope().id().clone();
+    let from = place(cx);
     let done = scope.open_chat(cx, open);
     let open = async move |cx: &mut gpui_kit::AsyncApp| {
         let done = done.await;
@@ -261,11 +270,14 @@ fn opening(scope: Scope, open: OpenChat, draft: Option<String>, cx: &mut App) ->
         let wait = cx.update(|cx| projected(target, opened.id, cx));
         if let Some(chat) = wait.await {
             cx.update(|cx| {
-                if Workspace::get(cx).scope().id() == &selected {
-                    if let Some(draft) = draft {
-                        super::session::seed_draft(&chat, draft, cx);
-                    }
+                if let Some(draft) = draft {
+                    super::session::seed_draft(&chat, draft, cx);
+                }
+                let now = place(cx);
+                if now == from {
                     show_chat(&chat, cx);
+                } else if now.0 == from.0 && now.1 == from.1 {
+                    dock::add_chat(chat_doc(&chat, cx), cx);
                 }
             });
         } else {

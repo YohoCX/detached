@@ -200,8 +200,12 @@ fn listed(cx: &App, wanted: impl Fn(&PageSpec) -> bool) -> Vec<PageSpec> {
 }
 
 pub fn current(window: &Window, cx: &App) -> Page {
+    current_in(window.window_handle().window_id(), cx)
+}
+
+pub fn current_in(window: WindowId, cx: &App) -> Page {
     cx.try_global::<Pages>()
-        .and_then(|pages| pages.windows.get(&window.window_handle().window_id()))
+        .and_then(|pages| pages.windows.get(&window))
         .map_or_else(|| Page::new(TODAY), |open| open.now.clone())
 }
 

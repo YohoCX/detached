@@ -61,6 +61,23 @@ pub(super) fn show(doc: Doc, window: &mut Window, cx: &mut App) -> Option<Entity
     Some(tab)
 }
 
+/// Keeps `doc` ready in the chat's place, without the keyboard and the page in front.
+pub(crate) fn add(doc: Doc, cx: &mut App) {
+    let Some(kind) = doc_kind(doc.kind(), cx) else {
+        return;
+    };
+    let mut tabs = current(cx).into_iter().flat_map(|c| &c.tabs);
+    if tabs.any(|t| kind.same(&t.read(cx).doc, &doc)) {
+        return;
+    }
+    let tab = DocTab::new(doc, kind, panes::Open::Keep, cx);
+    let key = layout_key(cx);
+    let chats = cx.global_mut::<Layouts>().chats.entry(key).or_default();
+    chats.tabs.push(tab);
+    chats.shown = chats.tabs.len() - 1;
+    super::save_current(cx);
+}
+
 /// Puts the session's first chat back on screen.
 pub(crate) fn show_first(window: &mut Window, cx: &mut App) {
     let key = layout_key(cx);
