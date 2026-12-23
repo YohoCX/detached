@@ -199,8 +199,9 @@ fn jira_chip_on_branch_and_mr_row_and_apply_transition(cx: &mut TestAppContext) 
         .unwrap();
     });
     let cx = &mut app;
+    cx.click("sessions.row.main");
 
-    // Top-bar branch Jira chip loads lazily for DET-101.
+    // The tag in the mission's head loads lazily for DET-101.
     wait_until(cx, |cx| {
         label(cx, "branch.jira").as_deref() == Some("DET-101 In Progress")
     });
@@ -220,12 +221,9 @@ fn jira_chip_on_branch_and_mr_row_and_apply_transition(cx: &mut TestAppContext) 
         label(cx, ("mr.jira", 1u64)).as_deref() == Some("DET-101 In Progress")
     });
 
-    // Apply a transition from the top-bar chip's menu and verify both chips and fake Jira update.
+    // Apply a transition from the menu of the head's tag and verify both tags and fake Jira update.
     cx.click("branch.jira");
-    wait_until(cx, |cx| {
-        (0usize..20).any(|n| label(cx, ("menu.item", n)).as_deref() == Some("In Review"))
-    });
-    pick_menu_item(cx, "In Review");
+    move_issue(cx, "In Review");
     wait_until(cx, |_| {
         forge.writes().iter().any(|w| {
             w.method == "POST"
@@ -240,10 +238,7 @@ fn jira_chip_on_branch_and_mr_row_and_apply_transition(cx: &mut TestAppContext) 
 
     // Apply another transition directly from the MR-row chip's menu.
     cx.click(("mr.jira", 1u64));
-    wait_until(cx, |cx| {
-        (0usize..20).any(|n| label(cx, ("menu.item", n)).as_deref() == Some("Done"))
-    });
-    pick_menu_item(cx, "Done");
+    move_issue(cx, "Done");
     wait_until(cx, |_| {
         forge.writes().iter().any(|w| {
             w.method == "POST"
@@ -439,10 +434,15 @@ fn jira_chip_shows_error_for_missing_issue_and_branches_picker_is_interactive(
         .unwrap();
     });
     let cx = &mut app;
+    cx.click("sessions.row.main");
 
     // Missing issue (404) shows error text instead of "Loading…" forever.
     wait_until(cx, |cx| {
-        label(cx, "branch.jira").is_some_and(|l| l.contains("DET-999") && l.contains("404"))
+        let tag = cx.find("branch.jira");
+        tag.is_some_and(|tag| {
+            tag.label() == Some("DET-999 unavailable")
+                && tag.description().is_some_and(|why| why.contains("404"))
+        })
     });
 
     // Branches picker shows interactive Jira chips for visible branches.
@@ -1462,6 +1462,7 @@ fn branch_issue_chip_uses_branch_name_or_own_non_merge_commits_only(cx: &mut Tes
         .unwrap();
     });
     let cx = &mut app;
+    cx.click("sessions.row.main");
     let app_repo = cx.workspace(|w, _| w.repos()[0].path.clone());
 
     // Open Branches picker: own-commit and named branches show chips, base-tip merge branch does not.
@@ -1483,10 +1484,10 @@ fn branch_issue_chip_uses_branch_name_or_own_non_merge_commits_only(cx: &mut Tes
     cx.update(|w, cx| actions::dispatch(w, cx, "vcs.checkout"));
     settle(cx);
 
-    // Title bar on `feat/spec-rewrite` must not show OPS-7.
+    // The mission's head on `feat/spec-rewrite` must not show OPS-7.
     assert!(
         cx.find("branch.jira").is_none(),
-        "branch cut from merge-commit base must show no title-bar chip, got {:?}",
+        "branch cut from merge-commit base must show no tag, got {:?}",
         label(cx, "branch.jira")
     );
 

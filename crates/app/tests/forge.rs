@@ -170,6 +170,17 @@ fn pick_pane_item(cx: &mut VisualTestContext, name: &str) {
     cx.click(item);
 }
 
+/// Opens all runs of `repo` from Checks.
+fn show_runs(cx: &mut VisualTestContext, repo: &str) {
+    cx.click("tab.checks");
+    let mut at = None;
+    wait_until(cx, |cx| {
+        at = (0usize..3).find(|&i| label(cx, ("checks.repo", i)).as_deref() == Some(repo));
+        at.is_some()
+    });
+    cx.click(("checks.all", at.unwrap()));
+}
+
 /// Opens Pipelines in the current pane and expands pipeline `id`.
 fn open_pipeline(cx: &mut VisualTestContext, id: u64) {
     pane_item(cx, "Pipelines");
@@ -463,16 +474,17 @@ fn the_live_frame_opens_failed_pipelines_and_merge_requests(cx: &mut TestAppCont
     });
     let cx = &mut app;
     show(cx, "gitlab");
+    open_tab(cx, "tab.checks");
     wait_until(cx, |cx| {
-        label(cx, "pipeline.badge").as_deref() == Some("✕failed")
+        tab_state(cx, "tab.checks").is_some_and(|s| s.contains("#100: failed"))
     });
-    cx.click("pipeline.badge");
+    show_runs(cx, "gitlab");
     wait_until(cx, |cx| {
         label(cx, ("pipeline", 100u64)).is_some_and(|l| l.starts_with("✕"))
     });
     assert!(on_screen(cx, "bottom.Pipelines"));
 
-    pane_item(cx, "Merge requests");
+    open_tab(cx, "tool.MRs");
     wait_until(cx, |cx| label(cx, ("mr", 1u64)).is_some());
     cx.click(("mr", 1u64));
     assert_eq!(shown_mr(cx), Some(1));
@@ -766,16 +778,17 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
-fn mr_chip_and_pipeline_badge_show_open_mr_and_running_success_ci(cx: &mut TestAppContext) {
+fn the_checks_tab_says_that_a_run_goes_and_is_quiet_once_it_passed(cx: &mut TestAppContext) {
     let (mut app, forge, mut seed) = open_forge_setup(cx, |_, _, seed| {
         seed.projects[0].pipelines[0].status = Status::Running;
     });
     let cx = &mut app;
     show(cx, "gitlab");
 
+    open_tab(cx, "tab.checks");
     wait_until(cx, |cx| {
         label(cx, "mr.chip").as_deref() == Some("!1 Add feature")
-            && label(cx, "pipeline.badge").as_deref() == Some("●running")
+            && tab_state(cx, "tab.checks").is_some_and(|s| s.contains("#100: running"))
     });
     let gitlab = repo_path(cx, "gitlab");
     cx.click("mr.chip");
@@ -785,12 +798,7 @@ fn mr_chip_and_pipeline_badge_show_open_mr_and_running_success_ci(cx: &mut TestA
     forge.reset(seed);
     cx.executor().advance_clock(Duration::from_secs(30));
     cx.update(|_, cx| kernel::invalidate::activated(cx));
-    wait_until(cx, |cx| {
-        label(cx, "pipeline.badge").as_deref() == Some("✓success")
-    });
-    cx.click("pipeline.badge");
-    settle(cx);
-    assert!(on_screen(cx, "bottom.Pipelines"));
+    wait_until(cx, |cx| tab_state(cx, "tab.checks").is_none());
 }
 
 #[gpui_kit::test]

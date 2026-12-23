@@ -293,7 +293,10 @@ impl TabGroupRenderer for Group {
         };
         let tabs: Vec<_> = kept
             .into_iter()
-            .map(|ix| self.tab_item(ix, &strip_ctx, meta.badges[ix].take(), window, cx))
+            .map(|ix| {
+                let marks = (meta.badges[ix].take(), meta.says[ix].take());
+                self.tab_item(ix, &strip_ctx, marks, window, cx)
+            })
             .collect();
         let more = (!hidden.is_empty())
             .then(|| tab_bar::overflow_menu(&hidden, &labels, &meta.ids, node, window, cx));

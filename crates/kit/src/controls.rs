@@ -37,7 +37,7 @@ pub use segmented::{Segmented, segmented};
 pub use select::{Select, select};
 pub use send::{Send, send, stop};
 pub use split_button::{SplitButton, split_button};
-pub use tag::{Tag, tag};
+pub use tag::{Tag, TagMenu, tag, tag_menu};
 pub use tip::tip;
 pub(crate) use tip::wider;
 pub use toggle::{Toggle, toggle};

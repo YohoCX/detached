@@ -28,6 +28,7 @@ use kit::tokens::space;
 
 use super::{checks, team};
 use crate::dock::{self, DocKind};
+use crate::pages::Badge;
 use acts::How;
 use facts::{Facts, set};
 use sheets::Open;
@@ -61,6 +62,10 @@ impl DocKind for Docs {
             _ => "Mission".into(),
         }
     }
+
+    fn says(&self, _: &Doc, cx: &App) -> Option<Badge> {
+        super::checks::badge(cx)
+    }
 }
 
 pub(crate) struct Mission {
@@ -78,7 +83,7 @@ pub(crate) struct Mission {
 
 impl Mission {
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
-        let facts = Facts::new(cx);
+        let facts = Facts::shared(cx);
         let team = team::Members::new(cx);
         let services = group::Services::new(cx);
         let mut this = Self {

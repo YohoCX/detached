@@ -771,6 +771,30 @@ pub fn start_mission(cx: &mut VisualTestContext, message: &str, repos: &[&str]) 
     });
 }
 
+/// What the dot on the tab `id` says.
+pub fn tab_state(cx: &mut VisualTestContext, id: &str) -> Option<String> {
+    let id = ElementId::from(SharedString::from(id.to_string()));
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        let mut all = w.find_all("tab.state").into_iter();
+        let dot = all.find(|e| e.path().contains(&id))?;
+        dot.label().map(String::from)
+    })
+}
+
+/// Chooses `to` in the open menu of an issue's tag.
+pub fn move_issue(cx: &mut VisualTestContext, to: &str) {
+    let mut at = None;
+    wait_until(cx, |cx| {
+        at = (0usize..20).map(|n| ("issue.move", n)).find(|&id| {
+            let item = cx.find(id);
+            item.is_some_and(|item| item.label() == Some(to))
+        });
+        at.is_some()
+    });
+    cx.click(at.unwrap());
+}
+
 fn app_name(cx: &mut VisualTestContext, id: &str) -> &'static str {
     let apps = cx.update(|_, cx| detached_app::panel::tools(cx));
     apps.into_iter()

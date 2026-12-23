@@ -18,6 +18,8 @@ use kernel::calls::{Machine, ScopeId};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
+use crate::pages::Badge;
+
 pub const NAME: &str = "doc";
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -44,6 +46,10 @@ pub trait DocKind {
     }
     /// A mark before the title.
     fn badge(&self, _: &Doc, _: &App) -> Option<AnyElement> {
+        None
+    }
+    /// What it says after the title.
+    fn says(&self, _: &Doc, _: &App) -> Option<Badge> {
         None
     }
     /// The tab came forward.
@@ -290,6 +296,10 @@ impl DocTab {
 
     pub fn badge(&self, cx: &App) -> Option<AnyElement> {
         self.kind.badge(&self.doc, cx)
+    }
+
+    pub fn says(&self, cx: &App) -> Option<Badge> {
+        self.kind.says(&self.doc, cx)
     }
 
     pub fn tip(&self, cx: &App) -> Option<SharedString> {

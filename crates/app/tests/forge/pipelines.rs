@@ -129,7 +129,8 @@ fn without_an_account_pipelines_say_so_open_settings_and_hide_the_badge(cx: &mut
     wait_until(cx, |cx| {
         label(cx, "pipelines.setup").is_some_and(|e| says(&e))
     });
-    assert!(cx.find("pipeline.badge").is_none());
+    assert!(tab_state(cx, "bottom.Pipelines").is_none());
+    assert!(tab_state(cx, "doc.session-overview").is_none());
     cx.click("pipelines.settings");
     wait_until(cx, |cx| cx.find("settings").is_some_and(|s| s.visible()));
     let page = cx.find("settings.project").unwrap();
@@ -190,7 +191,8 @@ fn a_running_pipeline_polls_every_5_s_while_shown(cx: &mut TestAppContext) {
     wait_until(cx, |cx| shows(cx, "●"));
     let count = || requested(&forge, "/gitlab/api/v4/projects/group/app/pipelines");
     assert_eq!(count(), 1);
-    assert_eq!(label(cx, "pipeline.badge").as_deref(), Some("●running"));
+    let state = |cx: &mut VisualTestContext| tab_state(cx, "doc.session-overview");
+    assert!(state(cx).is_some_and(|s| s.contains("#100: running")));
     // The clock follows real time while the request runs; the next tick, at 10 s, would be a second request.
     let tick = |cx: &mut VisualTestContext| {
         let (n, start) = (count(), cx.executor().now());
@@ -220,7 +222,7 @@ fn a_running_pipeline_polls_every_5_s_while_shown(cx: &mut TestAppContext) {
     forge.reset(seed);
     cx.executor().advance_clock(Duration::from_secs(5));
     wait_until(cx, |cx| {
-        shows(cx, "✕") && label(cx, "pipeline.badge").as_deref() == Some("✕failed")
+        shows(cx, "✕") && state(cx).is_some_and(|s| s.contains("#100: failed"))
     });
     assert_eq!(count(), 1);
     quiet(cx);
@@ -777,7 +779,7 @@ fn pipelines_run_prefers_configured_repo_and_reports_unconfigured_switch(cx: &mu
 }
 
 #[gpui_kit::test]
-fn pipeline_badge_shows_worst_across_session_repos_and_opens_that_repo(cx: &mut TestAppContext) {
+fn the_checks_tab_says_the_worst_across_repositories_and_opens_its_runs(cx: &mut TestAppContext) {
     let (mut app, _forge, _) = open_forge_setup(cx, |_, _, seed| {
         // Current repo (gitlab) passes; other repo (github) failed.
         seed.projects[0].pipelines[0].status = Status::Success;
@@ -786,21 +788,14 @@ fn pipeline_badge_shows_worst_across_session_repos_and_opens_that_repo(cx: &mut 
     let cx = &mut app;
     show(cx, "gitlab");
     let gitlab = repo_path(cx, "gitlab");
+    open_tab(cx, "tab.checks");
 
-    let desc = |cx: &mut VisualTestContext| {
-        cx.find("pipeline.badge")
-            .and_then(|e| e.description().map(String::from))
-            .unwrap_or_default()
-    };
-    // Each repo's pipelines land on their own; the tooltip lists both once both have.
-    wait_until(cx, |cx| {
-        let d = desc(cx);
-        d.contains("gitlab") && d.contains("github")
-    });
-    assert_eq!(label(cx, "pipeline.badge").as_deref(), Some("✕failed"));
+    // Each repo's pipelines land on their own; the words list both once both have.
+    let both = "github: Pipeline #200: failed\ngitlab: Pipeline #100: success";
+    wait_until(cx, |cx| tab_state(cx, "tab.checks").as_deref() == Some(both));
 
-    cx.click("pipeline.badge");
-    settle(cx);
+    cx.click("doc.session-overview");
+    show_runs(cx, "github");
     assert!(on_screen(cx, "bottom.Pipelines"));
     wait_until(cx, |cx| {
         cx.find(("pipeline", 200u64)).is_some() && cx.find(("pipeline", 100u64)).is_none()

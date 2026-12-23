@@ -53,9 +53,9 @@ pub(super) fn head(
             .child(small(repos).faint())
             .child(target(None, Some("Repositories".into())))
     });
-    let shell = cx.entity().downgrade();
+    let this = cx.entity().downgrade();
     let more = menu_button(icon_button("mission.more", Icon::More, "More"), move |cx| {
-        mission_menu(shell.clone(), cx)
+        mission_menu(this.clone(), cx)
     });
     let word = if panel_shown {
         "Hide the panel"
@@ -74,6 +74,7 @@ pub(super) fn head(
         .children(back)
         .child(title)
         .children(repos.filter(|_| named || panel_shown))
+        .children(shell.head.iter().cloned())
         .child(div().flex_1())
         .child(marked(more, "mission.more"))
         .child(
