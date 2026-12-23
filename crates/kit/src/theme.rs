@@ -217,6 +217,28 @@ impl Colors {
         self.bad.opacity(0.1)
     }
 
+    /// The colors of a terminal's programs, for a theme that names none of its own.
+    pub fn ansi(&self) -> [Hsla; 16] {
+        let [red, green, blue] = [self.bad, self.good, self.run_word];
+        let (yellow, magenta, cyan) = (self.wait_word, self.kw, self.ty);
+        let hues = [self.t3, red, green, yellow, blue, magenta, cyan, self.t2];
+        std::array::from_fn(|n| if n == 15 { self.t1 } else { hues[n % 8] })
+    }
+
+    /// The lines of a history's graph, for a theme that names none of its own.
+    pub fn lanes(&self) -> [Hsla; 8] {
+        [
+            self.run,
+            self.good,
+            self.wait,
+            self.kw,
+            self.ty,
+            self.func,
+            self.bad,
+            self.string,
+        ]
+    }
+
     /// Behind a sheet.
     pub fn veil(&self) -> Hsla {
         black().opacity(if self.dark() { 0.5 } else { 0.25 })
@@ -226,6 +248,10 @@ impl Colors {
 #[derive(Clone)]
 pub struct Theme {
     pub colors: Colors,
+    /// What a program in a terminal paints with, in the order of its sixteen numbers.
+    pub ansi: [Hsla; 16],
+    /// The lines of a history's graph.
+    pub lanes: [Hsla; 8],
     pub font: SharedString,
     pub mono: SharedString,
     /// The size of ordinary words, from which every size follows.
@@ -233,6 +259,21 @@ pub struct Theme {
 }
 
 impl Global for Theme {}
+
+/// The dark one of the first palette, until the app gives its own.
+impl Default for Theme {
+    fn default() -> Self {
+        let colors = Colors::new(true, PALETTES[0].dark);
+        Self {
+            colors,
+            ansi: colors.ansi(),
+            lanes: colors.lanes(),
+            font: "Inter".into(),
+            mono: "JetBrains Mono".into(),
+            text: 13.,
+        }
+    }
+}
 
 pub fn names() -> impl Iterator<Item = &'static str> {
     PALETTES.iter().map(|p| p.name)
@@ -247,6 +288,10 @@ pub fn colors_of(name: &str, dark: bool) -> Option<Colors> {
 }
 
 impl Theme {
+    pub fn lane(&self, n: u32) -> Hsla {
+        self.lanes[n as usize % self.lanes.len()]
+    }
+
     /// For the kit alone, in an app whose windows still belong to another one.
     pub fn share(self, cx: &mut App) {
         tokens::set_text(self.text);

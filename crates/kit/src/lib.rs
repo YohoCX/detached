@@ -19,8 +19,12 @@ pub mod tokens;
 
 pub use theme::{Theme, Tone, colors, theme};
 
-/// Binds the kit's keys. Call it once, after `gpui_kit::init`.
+/// Binds the kit's keys and gives it a theme until the app's own comes. Call it once, after
+/// `gpui_kit::init`.
 pub fn init(cx: &mut gpui_kit::App) {
+    if !cx.has_global::<Theme>() {
+        cx.set_global(Theme::default());
+    }
     highlight::init(cx);
     find::init(cx);
     diff::init(cx);

@@ -130,6 +130,8 @@ impl Gallery {
                 Ground::None => colors,
                 _ => colors.over_ground(),
             },
+            ansi: colors.ansi(),
+            lanes: colors.lanes(),
             font: "Inter".into(),
             mono: "JetBrains Mono".into(),
             text: self.text,

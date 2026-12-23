@@ -55,6 +55,8 @@ pub(super) fn share(t: &Theme, over_ground: bool, cx: &mut App) {
         } else {
             solid
         },
+        ansi: t.ansi,
+        lanes: t.lanes,
         font: sans(cx),
         mono: mono(cx),
         text: text::body().into(),
