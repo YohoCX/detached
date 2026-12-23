@@ -167,11 +167,16 @@ fn a_repo_off_any_forge_says_so_as_mrs_do_and_its_actions_only_hint(cx: &mut Tes
     assert!(cx.find("run.branch").is_none());
     assert!(cx.find("pipelines.note").is_none());
 
-    wait_until(cx, |cx| {
-        cx.update(|_, cx| Repo::current(cx).is_some_and(|r| r.status().is_some()))
-    });
+    let upstream = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| Repo::current(cx)?.status()?.upstream.clone())
+    };
+    wait_until(cx, |cx| upstream(cx).is_some());
     assert!(cx.update(|w, cx| actions::run(w, cx, "mr.create")));
-    wait_until(cx, |cx| said(cx).as_deref() == Some(off));
+    let hinted = |cx: &mut VisualTestContext| said(cx).as_deref() == Some(off);
+    wait_until_or(cx, hinted, |cx| {
+        let repo = cx.update(|_, cx| detached_app::dock::active_repo(cx));
+        format!("{:?} in {repo:?}, not {off:?}", said(cx))
+    });
     assert!(!cx.activity(|s, _| s.message().as_ref().unwrap().error));
     open_tab(cx, "tool.MRs");
     wait_until(cx, |cx| label(cx, "mrs.setup").as_deref() == Some(off));

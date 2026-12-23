@@ -56,8 +56,16 @@ fn stands(app: &mut VisualTestContext, words: &str) {
 
 #[track_caller]
 fn choose(app: &mut VisualTestContext, button: impl Into<ElementId>, act: &'static str) {
-    app.click(button);
-    wait_until(app, |app| app.find(act).is_some());
+    let button = button.into();
+    // A menu opened before git is read lacks what depends on it.
+    wait_until(app, |app| {
+        app.click(button.clone());
+        let there = app.find(act).is_some();
+        if !there {
+            app.press("escape");
+        }
+        there
+    });
     app.click(act);
 }
 

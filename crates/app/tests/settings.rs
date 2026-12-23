@@ -1140,21 +1140,30 @@ fn a_section_with_its_own_environments_says_so(cx: &mut TestAppContext) {
     wait_until(cx, |cx| cx.find("project.section.env.toggle").is_some());
     assert!(cx.find("project.changed.env").is_none());
 
+    reveal_setting(cx, "project.section.env.toggle");
     cx.click("project.section.env.toggle");
     wait_until(cx, |cx| cx.find("env.new").is_some());
+    reveal_setting(cx, "env.new");
     cx.click("env.new");
-    cx.click("env.name");
-    cx.input("dev");
-    cx.click("env.var.0.name");
-    cx.input("PORT");
-    cx.click("env.var.0.value");
-    cx.input("4001");
+    for (field, text) in [
+        ("env.name", "dev"),
+        ("env.var.0.name", "PORT"),
+        ("env.var.0.value", "4001"),
+    ] {
+        reveal_setting(cx, field);
+        cx.click(field);
+        cx.input(text);
+    }
     reveal_setting(cx, "env.save");
     cx.click("env.save");
-    wait_until(cx, |cx| {
-        cx.find("project.changed.env")
-            .is_some_and(|e| e.label() == Some("Set here"))
-    });
+    let said = |cx: &mut VisualTestContext, id: &'static str| {
+        cx.find(id).and_then(|e| e.label().map(String::from))
+    };
+    wait_until_or(
+        cx,
+        |cx| said(cx, "project.changed.env").as_deref() == Some("Set here"),
+        |cx| format!("{:?}", said(cx, "env.error")),
+    );
 }
 
 #[gpui_kit::test]

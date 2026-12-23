@@ -798,7 +798,7 @@ fn live_participants_render_as_one_line_rows_hiding_empty_tokens_with_tooltip_de
             w.render_frame(cx);
             texts(w)
                 .into_iter()
-                .filter(|t| t.visible() && t.path().contains(&id))
+                .filter(|t| t.path().contains(&id))
                 .map(|t| t.text().to_string())
                 .collect::<Vec<_>>()
         })
