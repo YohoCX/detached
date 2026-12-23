@@ -286,8 +286,8 @@ fn the_skills_page_lists_a_plugin_skill_and_its_toggle_hides_it_from_agent_read(
             && cx.find("skills.toggle.Plugin.outline.find-docs").is_some()
     });
     assert_eq!(
-        label(app, "skills.Plugin.outline.find-docs"),
-        "find-docs · Outline"
+        label(app, "skills.state.Plugin.outline.find-docs"),
+        "Outline"
     );
     assert!(
         label(app, "skills.folder.Plugin.outline").starts_with("Outline: "),
@@ -295,8 +295,8 @@ fn the_skills_page_lists_a_plugin_skill_and_its_toggle_hides_it_from_agent_read(
         label(app, "skills.folder.Plugin.outline")
     );
     assert_eq!(
-        label(app, "skills.User.find-docs"),
-        "find-docs · ~/.claude · overridden by plugin"
+        label(app, "skills.state.User.find-docs"),
+        "~/.claude, the one of plugin is used"
     );
     assert_eq!(
         app.find("skills.toggle.Plugin.outline.find-docs")

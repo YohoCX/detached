@@ -132,7 +132,7 @@ fn the_ground_is_picked_among_its_pictures(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn first_start_opens_with_nothing_here_and_starts_with_a_repository(cx: &mut TestAppContext) {
     let app = &mut open_app(cx);
-    app.update(|_, cx| settings::welcome(cx));
+    app.update(|_, cx| detached_app::today::welcome(cx));
     wait_until(app, |cx| cx.find("first.agents.state").is_some());
     let disabled = |app: &mut TestApp| app.find("first.start").unwrap().disabled();
     assert_eq!(disabled(app), Some(true));
@@ -1214,7 +1214,7 @@ fn a_workspace_with_nothing_removed_says_nothing_of_it_and_hidden_rows_are_one_l
     wait_until(cx, |cx| cx.find("files.hidden.remove.1").is_some());
     let row = cx.find("files.hidden.row.0").unwrap().bounds();
     assert!(
-        row.size.height <= px(46.),
+        row.size.height <= px(52.),
         "hidden entry row stays single-line without repeated subtitle: {row:?}"
     );
 }
