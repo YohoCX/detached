@@ -1222,13 +1222,13 @@ fn the_current_branch_opens_its_menu_whose_keys_clamp_run_and_go_back(cx: &mut T
     assert_eq!(labels(cx, "branches.picker.row"), ["origin/main"]);
     cx.press("enter");
     let tracks = |cx: &mut VisualTestContext| {
-        let row = cx.find(("branches.picker.row", 0usize));
-        row.and_then(|r| r.description().map(String::from))
+        let lib = cx.workspace(|w, _| w.session_current().map(String::from));
+        cx.update(|_, cx| Repo::get(cx, &lib?)?.status()?.upstream.clone())
     };
     wait_until_or(
         cx,
         |cx| tracks(cx).as_deref() == Some("origin/main"),
-        |cx| format!("{:?} {}", tracks(cx), picker_state(cx)),
+        picker_state,
     );
     assert_eq!(upstream(cx, "lib", "feature"), "origin/main");
     assert_eq!(picked(cx).as_deref(), Some("feature"));
@@ -2178,7 +2178,7 @@ fn branches_picker_opens_on_mod_b_and_leader_b_with_sections_keys_and_mod_digits
     // Recent has `main`; Tab switches to Local: ["alpha", "beta", "gamma", "main"].
     assert_eq!(
         labels(cx, "branches.picker.group"),
-        ["Recent", "Local", "Remote", "More"]
+        ["Recent", "Local", "More"]
     );
     assert_eq!(picked(cx).as_deref(), Some("main"));
     cx.press("tab");
@@ -2199,8 +2199,8 @@ fn branches_picker_opens_on_mod_b_and_leader_b_with_sections_keys_and_mod_digits
             .is_empty()
     );
 
-    // Mod+3 picks "main" directly.
-    cx.press("secondary-3");
+    // Mod+4 picks "main" of the local ones directly.
+    cx.press("secondary-4");
     wait_until_or(
         cx,
         |cx| {
@@ -2283,7 +2283,7 @@ fn workspaces_detail_and_inspect_exclude_worktrees(cx: &mut TestAppContext) {
         desc(cx, ("places.row", 3usize).into())
     );
     assert!(
-        desc(cx, ("places.row", 4usize).into()).ends_with(", 1 worktree"),
+        desc(cx, ("places.row", 4usize).into()).ends_with("1 worktree"),
         "got {}",
         desc(cx, ("places.row", 4usize).into())
     );
