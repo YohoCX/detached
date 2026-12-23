@@ -21,10 +21,10 @@ use kit::tokens::space;
 
 use super::needs::{self, Need};
 use super::start::Field;
-use super::{away, reviews, state, work};
+use super::{away, reviews, work};
 use crate::chat::AskPicks;
 use crate::pages;
-use crate::sessions::NextStep;
+use crate::sessions::{self, NextStep};
 
 const SECOND: Duration = Duration::from_secs(1);
 const CALM: Duration = Duration::from_secs(20);
@@ -134,7 +134,7 @@ impl Today {
             });
         }
         let mut ahead = HashSet::new();
-        let sets = sets.iter().filter(|s| state::has_commits_ahead(s, cx));
+        let sets = sets.iter().filter(|s| sessions::has_commits_ahead(s, cx));
         let sets: Vec<_> = sets.collect();
         self.steps
             .retain(|id, _| sets.iter().any(|set| set.id == *id));

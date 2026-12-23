@@ -16,8 +16,7 @@ use kit::tokens::space;
 
 use super::page::Today;
 use super::readiness::{can_merge, next_steps};
-use super::state::is_ready;
-use crate::sessions::{self, Step};
+use crate::sessions::{self, Step, is_ready};
 
 fn repos(set: &Workset, cx: &App) -> String {
     let w = Workspace::get(cx);

@@ -6,6 +6,7 @@ use kernel::workspace::Workspace;
 
 use super::mission::facts::Facts;
 use super::mission::next::Act;
+pub(crate) use super::state::{MissionState, has_commits_ahead, is_ready, mission_state};
 use crate::dock;
 
 pub(crate) fn archive_view(window: &mut Window, cx: &mut App) -> AnyView {

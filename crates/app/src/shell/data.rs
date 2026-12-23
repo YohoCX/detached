@@ -9,8 +9,8 @@ use kernel::workspace::Workspace;
 use kit::Tone;
 
 use crate::repos::status::{CheckoutStatus, listing_note};
-use crate::today::{MissionState, mission_state};
-use crate::{sessions, util};
+use crate::sessions::{self, MissionState, mission_state};
+use crate::util;
 
 pub(crate) fn workspace_repos(cx: &App) -> Vec<(String, String, String, String)> {
     let w = Workspace::get(cx);

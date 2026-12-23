@@ -15,9 +15,8 @@ use kernel::workspace::Workspace;
 use kit::controls::{State, mark};
 use kit::patterns::{ListRow, list_row, section};
 
-use super::state::{MissionState, mission_state};
 use crate::council::council_active;
-use crate::sessions::{self, attention};
+use crate::sessions::{self, MissionState, attention, mission_state};
 use crate::{chat, dock, util};
 
 #[derive(Clone)]
