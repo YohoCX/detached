@@ -154,17 +154,12 @@ impl Render for Sheet {
             return div().into_any_element();
         };
         let n = form.selected.len();
-        let label = match n {
-            0 => "Adopt worktrees".into(),
-            1 => "Adopt 1 worktree".into(),
-            n => format!("Adopt {n} worktrees"),
-        };
         let unnamed = self.name.read(cx).value().trim().is_empty();
         let this = cx.weak_entity();
         let close = move |_: &mut Window, cx: &mut App| {
             _ = this.update(cx, |s, cx| s.close(cx));
         };
-        sheet("sessions.sheet", "Adopt worktrees", close)
+        sheet("sessions.sheet", "Make a mission of worktrees", close)
             .first(&self.name.focus_handle(cx))
             .child(field("sessions.name", &self.name, "Mission name"))
             .child(small("Each repository keeps its branch. The mission takes the picked worktrees as its own.").dim().wraps())
@@ -177,7 +172,7 @@ impl Render for Sheet {
                     .on_click(cx.listener(|s, _, _, cx| s.close(cx))),
             )
             .act(
-                button("sessions.submit", label)
+                button("sessions.submit", "Make mission")
                     .main()
                     .busy(form.saving)
                     .disabled(unnamed || n == 0)
