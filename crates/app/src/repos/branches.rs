@@ -6,6 +6,7 @@ mod own_commits;
 mod sheets;
 mod state;
 
+use detached_core::sessions::MAIN;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Subscription,
@@ -82,7 +83,11 @@ impl Render for Widget {
         };
         let read_only = w.is_read_only(current);
         let st = Repo::get(cx, current).and_then(Repo::status);
-        let repo_name = (w.session_repos().len() > 1).then(|| w.name_of(current).to_owned());
+        let branch = |path: &str| Repo::get(cx, path)?.status()?.branch.as_ref();
+        let mut repos = w.session_repos().iter();
+        let shared = w.session_id() != MAIN && repos.all(|r| branch(&r.path) == branch(current));
+        let named = w.session_repos().len() > 1 && !shared;
+        let repo_name = named.then(|| w.name_of(current).to_owned());
         let label = st.map_or("—".to_string(), |st| {
             let head = st.head.as_deref().map_or("?", |h| ui::fmt::short_sha(h, 8));
             st.branch.clone().unwrap_or(format!("{head} (detached)"))
@@ -122,8 +127,7 @@ impl Render for Widget {
             .when_some(repo_name, |b, name| {
                 b.child(
                     div()
-                        .flex_initial()
-                        .min_w_0()
+                        .flex_none()
                         .max_w(theme::control::repo_chip_max())
                         .truncate()
                         .text_color(t.muted)
