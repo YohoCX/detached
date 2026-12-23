@@ -2,16 +2,15 @@
 
 use std::rc::Rc;
 
-use gpui_kit::base::input::{Backspace, Enter, Escape, MoveDown, MoveLeft, MoveUp};
+use gpui_kit::base::input::{Enter, Escape, MoveDown, MoveUp};
 use gpui_kit::{
     Context, InteractiveElement, IntoElement, ParentElement, Render, Window, div,
     prelude::FluentBuilder,
 };
-use kernel::workspace::Workspace;
-use kit::controls::{button, field};
+use kit::controls::field;
 use kit::patterns::palette;
 
-use super::items::{history_session, resolve_sel, session_name};
+use super::items::resolve_sel;
 use super::{
     AttachExternalDoc, HandoverPlaces, Item, Mode, NextGroup, Palette, PaletteMoveDown,
     PaletteMoveUp, PrevGroup, Row, RowMenu, Search, close,
@@ -70,12 +69,12 @@ impl Palette {
         }
     }
 
-    fn key_context(&self, mode: Mode, scoped: bool, cx: &gpui_kit::App) -> &'static str {
+    fn key_context(&self, mode: Mode, cx: &gpui_kit::App) -> &'static str {
         // Yield ctrl-p to file.goto in Go to File / Recent Files on Linux/Windows.
         let ctrl_p_opens = matches!(mode, Mode::File | Mode::Recent)
             && keymap::keystroke_for("file.goto", cx).as_deref() == Some("ctrl-p");
         match mode {
-            Mode::Session if !scoped => "Palette PaletteCtrlP SessionPalette",
+            Mode::Session => "Palette PaletteCtrlP SessionPalette",
             _ if ctrl_p_opens => "Palette PaletteGroups",
             _ => "Palette PaletteCtrlP PaletteGroups",
         }
@@ -87,37 +86,16 @@ impl Render for Palette {
         let Some(mode) = self.mode else {
             return div();
         };
-        let scoped = self.in_chat_history(cx);
-        if self.history_page.is_some() && self.history_chat(cx).is_none() {
-            self.back_to_history(window, cx);
-        }
         let rows = Rc::new(self.rows(window, cx));
         self.sel = resolve_sel(&rows, self.sel);
-        if scoped && self.history_page.is_none() {
-            self.restore_history_selection(&rows, cx);
-        }
-        let title = match history_session(cx) {
-            Some(id) if scoped => format!("Chats of {}", session_name(id, Workspace::get(cx))),
-            _ => mode.title().to_owned(),
-        };
+        let title = mode.title();
         let typed = !self.input.read(cx).value().trim().is_empty();
-        let ends = match (&self.history_page, mode) {
-            (Some(_), _) => Some(
-                button("palette.back", "Back")
-                    .quiet()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.back_to_history(window, cx);
-                    }))
-                    .into_any_element(),
-            ),
-            (None, Mode::File) => (self.repo_menu(cx)).map(IntoElement::into_any_element),
-            _ => None,
-        };
-        let hint = (self.history_note(cx)).or_else(|| hint(&rows, self.sel).map(String::from));
-        let query = field("palette.query", &self.input, title.clone());
+        let repos = (mode == Mode::File).then(|| self.repo_menu(cx)).flatten();
+        let hint = hint(&rows, self.sel);
+        let query = field("palette.query", &self.input, title);
         let face = palette("palette", title, query, |_, cx| close(cx)).hint(hint);
-        let face = match ends {
-            Some(end) => face.end(end),
+        let face = match repos {
+            Some(repos) => face.end(repos),
             None => face,
         };
         let face = match rows.len() {
@@ -133,7 +111,7 @@ impl Render for Palette {
                 })
             }
         };
-        self.with_keys(mode, scoped, cx).child(face)
+        self.with_keys(mode, cx).child(face)
     }
 }
 
@@ -149,9 +127,9 @@ fn numbered(rows: &[Row]) -> Vec<usize> {
 }
 
 impl Palette {
-    fn with_keys(&self, mode: Mode, scoped: bool, cx: &mut Context<Self>) -> gpui_kit::Div {
+    fn with_keys(&self, mode: Mode, cx: &mut Context<Self>) -> gpui_kit::Div {
         div()
-            .key_context(self.key_context(mode, scoped, cx))
+            .key_context(self.key_context(mode, cx))
             .on_action(cx.listener(|this, _: &HandoverPlaces, window, cx| {
                 this.handover_places(window, cx);
             }))
@@ -176,21 +154,9 @@ impl Palette {
                     },
                 ))
             })
-            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                if !this.back_to_history(window, cx) {
-                    close(cx);
-                }
+            .capture_action(cx.listener(|_, _: &Escape, _, cx| {
+                close(cx);
                 cx.stop_propagation();
-            }))
-            .capture_action(cx.listener(|this, _: &Backspace, window, cx| {
-                if this.input.read(cx).value().is_empty() && this.back_to_history(window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &MoveLeft, window, cx| {
-                if this.input.read(cx).cursor() == 0 && this.back_to_history(window, cx) {
-                    cx.stop_propagation();
-                }
             }))
             .capture_action(cx.listener(|this, _: &Enter, window, cx| {
                 let sel = resolve_sel(&this.rows(window, cx), this.sel);

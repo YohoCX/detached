@@ -292,21 +292,14 @@ fn local_has_no_host_chip_and_switcher_groups_hosts_and_opens_connect_sheet(
     assert_eq!(desc(cx, "workspaces").as_deref(), Some("local"));
     assert!(cx.find("shell.linkBanner").is_none());
 
-    // Mod+O opens Places, with Connect a device… visible at open (no Back).
     cx.press("secondary-o");
     assert!(cx.find("places").is_some());
-    assert!(cx.find("overlay.back").is_none());
-    let connect_ix = (0..4usize)
-        .find(|&i| label(cx, ("places.row", i)).as_deref() == Some("Connect a device…"))
-        .expect("Connect a device… row visible at open");
-
     cx.press("escape");
     assert!(cx.find("places").is_none());
 
-    // Clicking "Connect a device…" in Places opens Connect sheet directly.
     cx.click("workspaces");
     assert!(cx.find("places").is_some());
-    cx.click(("places.row", connect_ix));
+    pick_place(cx, "Connect a machine…");
     assert!(cx.find("places").is_none());
     assert!(cx.find("remote.connect.sheet").is_some());
     assert!(cx.find("remote.connect.computer").is_some());
@@ -354,16 +347,15 @@ fn host_chip_and_banner_cover_connecting_direct_and_relayed_states(cx: &mut Test
     );
 
     cx.press("secondary-o");
-    assert_eq!(
-        label(&mut cx, "places.machine.host.pending-host").as_deref(),
-        Some("Studio · linux")
-    );
+    let studio = row_of(&mut cx, "places.row", "Studio · linux").unwrap();
     assert!(
-        desc(&mut cx, "places.machine.host.pending-host")
+        desc(&mut cx, studio)
             .unwrap_or_default()
-            .contains("connecting")
+            .contains("Connecting")
     );
-    cx.click(("places.row", 1usize));
+    cx.press("escape");
+    cx.update(|_, cx| remote::switch_to_host(pending.clone(), cx));
+    settle(&cx);
 
     assert!(cx.find("title.host").is_none());
     assert_eq!(
@@ -416,17 +408,6 @@ fn host_chip_and_banner_cover_connecting_direct_and_relayed_states(cx: &mut Test
         "direct has no banner"
     );
 
-    // Host settings open via "⋯" menu on the machine header in Places.
-    cx.click("workspaces");
-    cx.click("places.machine.more.home-host");
-    cx.update(|w, cx| assert!(ui::menu::pick("Manage devices…", w, cx)));
-    assert!(
-        cx.find("settings").is_some(),
-        "Manage devices… in Places opens Settings"
-    );
-    cx.press("escape");
-    assert!(cx.find("settings").is_none());
-
     cx.update(|_, cx| {
         remote::set_host_path(
             "home-host",
@@ -447,15 +428,11 @@ fn host_chip_and_banner_cover_connecting_direct_and_relayed_states(cx: &mut Test
     assert_tooltip(&mut cx, "workspaces", "Online · via relay 48 ms");
 
     cx.click("workspaces");
+    let home = row_of(&mut cx, "places.row", "Home · linux").unwrap();
     assert!(
-        desc(&mut cx, "places.machine.host.home-host")
+        desc(&mut cx, home)
             .unwrap_or_default()
-            .contains("relay · 48 ms")
-    );
-    assert_tooltip(
-        &mut cx,
-        "places.machine.host.home-host",
-        "Online · via relay 48 ms",
+            .contains("via relay 48 ms")
     );
     cx.click(("places.row", 0usize));
     wait_until(&mut cx, |cx| {
@@ -687,25 +664,14 @@ fn revoked_device_shows_fingerprint_and_supports_pair_switch_and_remove(cx: &mut
     assert_eq!(desc(&mut cx, "workspaces").as_deref(), Some("local"));
     assert!(cx.find("shell.hostRevoked").is_none());
 
-    // A revoked host in Places shows revoked at open and offers Remove.
     cx.click("workspaces");
-    assert_eq!(
-        label(&mut cx, "places.machine.host.home-auth").as_deref(),
-        Some("Home · linux")
-    );
-    assert_eq!(
-        desc(&mut cx, "places.machine.host.home-auth").as_deref(),
-        Some("revoked")
-    );
-    cx.click(("places.row", 1usize));
-    assert!(cx.find("places.host.remove.confirm").is_some());
-    cx.click("places.host.remove.confirm");
-    wait_until(&mut cx, |cx| {
-        cx.find(("places.row", 1usize))
-            .and_then(|e| e.label().map(str::to_owned))
-            .as_deref()
-            == Some("Connect a device…")
-    });
+    let home = row_of(&mut cx, "places.row", "Home · linux").unwrap();
+    assert_eq!(desc(&mut cx, home).as_deref(), Some("Revoked"));
+    pick_place(&mut cx, "Home · linux");
+    pick_place(&mut cx, "Disconnect…");
+    cx.click("places.host.remove.go");
+    cx.press("secondary-o");
+    assert_eq!(row_of(&mut cx, "places.row", "Home · linux"), None);
     cx.press("escape");
 }
 

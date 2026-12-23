@@ -1,13 +1,15 @@
 //! Main-window slots, overlay helpers, and the open view, shared by the frame
 //! and the features.
 
+mod confirm;
 mod float;
 
 use gpui_kit::base::Root;
 use gpui_kit::{AnyView, AnyWindowHandle, App, Entity, Global, Window};
 use kernel::workspace::Workspace;
 
-pub(crate) use float::{afloat, float, register, sink};
+pub(crate) use confirm::confirm;
+pub(crate) use float::{afloat, float, gives_way, register, sink};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Foot {

@@ -23,11 +23,7 @@ const DIRTY_TEXT: &str = "Tracked local change\n";
 const DRAFT_TEXT: &str = "Unsaved draft: Tracked local change\n";
 
 fn switch_workspace(app: &mut VisualTestContext, name: &str, id: &str) {
-    app.click("workspaces");
-    let row = (0..4usize)
-        .find(|i| label(app, ("places.row", *i)).as_deref() == Some(name))
-        .expect("workspace is listed in Places");
-    app.click(("places.row", row));
+    pick_place(app, name);
     wait_until(app, |app| app.workspace(|w, _| w.id() == Some(id)));
 }
 

@@ -14,7 +14,10 @@ struct Float {
 }
 
 #[derive(Default)]
-struct Floats(HashMap<WindowId, Entity<Float>>);
+struct Floats {
+    windows: HashMap<WindowId, Entity<Float>>,
+    others: Vec<fn(&mut App)>,
+}
 
 impl Global for Floats {}
 
@@ -34,7 +37,8 @@ pub(crate) fn register(cx: &mut App) {
             }),
         });
         let id = window.window_handle().window_id();
-        cx.default_global::<Floats>().0.insert(id, float.clone());
+        let floats = cx.default_global::<Floats>();
+        floats.windows.insert(id, float.clone());
         float.into()
     });
 }
@@ -47,7 +51,7 @@ impl Render for Float {
 
 fn of(window: &Window, cx: &App) -> Option<Entity<Float>> {
     let id = window.window_handle().window_id();
-    cx.try_global::<Floats>()?.0.get(&id).cloned()
+    cx.try_global::<Floats>()?.windows.get(&id).cloned()
 }
 
 fn set(view: Option<(&'static str, AnyView)>, window: &Window, cx: &mut App) {
@@ -59,6 +63,11 @@ fn set(view: Option<(&'static str, AnyView)>, window: &Window, cx: &mut App) {
     }
 }
 
+/// `close` takes away what stands in the same place and is not shown by [`float`].
+pub(crate) fn gives_way(close: fn(&mut App), cx: &mut App) {
+    cx.default_global::<Floats>().others.push(close);
+}
+
 /// Shows `view` over the window in the place of what is there; `name` is what [`afloat`] answers.
 pub(crate) fn float(
     name: &'static str,
@@ -67,6 +76,9 @@ pub(crate) fn float(
     cx: &mut App,
 ) {
     ui::overlay::close(window, cx);
+    for close in cx.default_global::<Floats>().others.clone() {
+        close(cx);
+    }
     set(Some((name, view.into())), window, cx);
 }
 
@@ -80,5 +92,9 @@ pub(crate) fn afloat(window: &Window, cx: &App) -> Option<&'static str> {
 
 fn any_afloat(cx: &App) -> bool {
     let floats = cx.try_global::<Floats>();
-    floats.is_some_and(|f| f.0.values().any(|float| float.read(cx).shown.is_some()))
+    floats.is_some_and(|f| {
+        f.windows
+            .values()
+            .any(|float| float.read(cx).shown.is_some())
+    })
 }

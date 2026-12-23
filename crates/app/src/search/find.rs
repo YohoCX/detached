@@ -149,6 +149,7 @@ impl Find {
         }
         (self.open, self.asked, self.wait) = (open, None, None);
         if open {
+            crate::window::sink(window, cx);
             self.before = window.focused(cx);
             self.input.update(cx, |s, cx| {
                 s.focus(window, cx);

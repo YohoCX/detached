@@ -187,16 +187,10 @@ fn ports_screen_forwards_bytes_shows_pill_and_survives_workspace_switch(cx: &mut
                 .as_deref()
                 .is_some_and(|l| l.contains(&proc_port_text))
     });
-    // Close Processes & Files, then open Ports from Places ("⋯" menu on Home machine).
+    // Close Processes & Files, then open the ports of the machine Home.
     client.press("escape");
-    client.update(|w, cx| actions::dispatch(w, cx, "workspace.switch"));
-    let host_header = format!("places.machine.host.{host_id}");
-    let host_more = format!("places.machine.more.{host_id}");
-    wait_until(&mut client, |cx| {
-        cx.find("places").is_some() && label(cx, host_header.clone()).as_deref() == Some("Home")
-    });
-    client.click(host_more);
-    client.update(|w, cx| assert!(ui::menu::pick("Ports", w, cx)));
+    pick_place(&mut client, "Home");
+    pick_place(&mut client, "Ports");
     wait_until(&mut client, |cx| cx.find("ports").is_some());
 
     let port_label = format!(":{web_port}");
@@ -254,13 +248,13 @@ fn ports_screen_forwards_bytes_shows_pill_and_survives_workspace_switch(cx: &mut
     assert_eq!(echo_round_trip(edited_local, "edited port"), "edited port");
     client.press("escape");
 
-    // Places machine header shows the host's forward count at open.
-    client.update(|w, cx| actions::dispatch(w, cx, "workspace.switch"));
+    // The machine says how many ports are forwarded from it.
+    client.press("secondary-o");
     wait_until(&mut client, |cx| {
-        cx.find("places").is_some()
-            && desc(cx, host_header.clone())
-                .as_deref()
-                .is_some_and(|d| d.contains("⇄1"))
+        let Some(home) = row_of(cx, "places.row", "Home") else {
+            return false;
+        };
+        desc(cx, home).is_some_and(|d| d.contains("1 port"))
     });
     client.press("escape");
 

@@ -68,9 +68,6 @@ fn listed(groups: Vec<Group>) -> Vec<Row> {
 impl Palette {
     pub(super) fn rows(&self, window: &Window, cx: &App) -> Vec<Row> {
         let query = self.input.read(cx).value();
-        if let Some(page) = &self.history_page {
-            return self.commands(page, &query, cx);
-        }
         match self.mode {
             Some(Mode::File) if !query.is_empty() => self.files.clone(),
             Some(Mode::File | Mode::Recent) => hits(&self.recent, &query),
@@ -174,9 +171,6 @@ impl Palette {
 
     fn session_rows(&self, query: &str, cx: &App) -> Vec<Row> {
         let w = Workspace::get(cx);
-        if let Some(id) = history_session(cx) {
-            return session_hits(&chat_items(id, cx), query, cx);
-        }
         if let Some(mr) = &self.mr {
             let Some(ids) = &mr.matches else {
                 return vec![];
@@ -260,7 +254,6 @@ impl Palette {
 
     fn light(&mut self, sel: usize, cx: &mut Context<Self>) {
         self.sel = sel;
-        self.history_selection = None;
         self.scroll.scroll_to_item(sel, ScrollStrategy::Nearest);
         cx.notify();
     }
@@ -289,9 +282,6 @@ impl Palette {
             self.input.update(cx, |input, cx| input.focus(window, cx));
             cx.notify();
             return;
-        }
-        if let Item::Command(command, _) = item {
-            return self.history_command(command, window, cx);
         }
         let checkout = cx.global_mut::<Search>().checkout.take();
         let return_focus = self.return_focus.take();
@@ -415,7 +405,7 @@ impl Palette {
             Item::ExternalDoc(hit) => {
                 crate::plugins::open_ext_doc(hit, window, cx);
             }
-            Item::Command(..) | Item::Group(_) | Item::ExternalDocError(_) => {}
+            Item::Group(_) | Item::ExternalDocError(_) => {}
         }
     }
 }
@@ -572,17 +562,6 @@ fn session_hits(items: &[Item], query: &str, cx: &App) -> Vec<Row> {
     rows
 }
 
-pub(super) fn history_session(cx: &App) -> Option<&str> {
-    let search = cx.global::<Search>();
-    search
-        .chat_session
-        .as_ref()
-        .filter(|(scope, _)| {
-            search.mode == Some(Mode::Session) && scope == Workspace::get(cx).scope().id()
-        })
-        .map(|(_, id)| id.as_str())
-}
-
 pub(super) fn session_name<'a>(id: &str, w: &'a Workspace) -> &'a str {
     w.sessions()
         .iter()
@@ -590,7 +569,7 @@ pub(super) fn session_name<'a>(id: &str, w: &'a Workspace) -> &'a str {
         .map_or("Main checkouts", |s| &s.name)
 }
 
-pub(super) fn chat_items(id: &str, cx: &App) -> Vec<Item> {
+fn chat_items(id: &str, cx: &App) -> Vec<Item> {
     let w = Workspace::get(cx);
     let owner = session_name(id, w);
     crate::chat::chats_of(w.scope().id(), id, cx)
@@ -608,7 +587,7 @@ pub(super) fn chat_items(id: &str, cx: &App) -> Vec<Item> {
         .collect()
 }
 
-pub(super) fn chat_role(c: &crate::chat::SessionChat) -> &'static str {
+fn chat_role(c: &crate::chat::SessionChat) -> &'static str {
     if c.worker.is_some() {
         "Worker"
     } else if c.conductor {

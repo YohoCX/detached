@@ -75,6 +75,7 @@ struct Host {
 
 impl Host {
     fn open(&mut self, e: &Open, window: &mut Window, cx: &mut Context<Self>) {
+        crate::window::sink(window, cx);
         if e.1.is_some_and(|target| target != self.window) {
             return;
         }

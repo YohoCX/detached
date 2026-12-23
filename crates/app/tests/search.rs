@@ -62,6 +62,9 @@ fn selected(cx: &mut VisualTestContext) -> Option<(usize, String)> {
     })
 }
 
+/// An action that cannot run in a window without a chat at work.
+const STOP: &str = "Stop Agent";
+
 fn title(cx: &mut VisualTestContext) -> Option<String> {
     cx.find("palette").and_then(|e| e.label().map(String::from))
 }
@@ -107,21 +110,8 @@ fn file(repo: &str, rev: Option<&str>, path: &str) -> Option<Doc> {
     }))
 }
 
-/// Opens the list of the session's chats from its page.
-fn all_chats(cx: &mut VisualTestContext, session: &str) {
-    cx.workspace(|w, cx| {
-        let scope = w.scope().id().clone();
-        w.show_in_scope(scope, session.into(), Doc::SessionOverview, true, cx);
-    });
-    settle(cx);
-    if cx.find("overview.allChats").is_none() {
-        cx.click("room.details.toggle");
-    }
-    cx.click("overview.allChats");
-}
-
 #[gpui_kit::test]
-fn chat_history_names_its_session_and_global_matches_keep_their_sources(cx: &mut TestAppContext) {
+fn chats_found_say_whose_they_are(cx: &mut TestAppContext) {
     use detached_core::{chat_index, sessions};
     use gpui_kit::size;
 
@@ -158,22 +148,6 @@ fn chat_history_names_its_session_and_global_matches_keep_their_sources(cx: &mut
         }
     });
     app.simulate_resize(size(px(1440.), px(900.)));
-    all_chats(app, &session);
-    assert_eq!(title(app).as_deref(), Some("Chats of Review"));
-    assert_eq!(placeholder(app).as_deref(), Some("Chats of Review"));
-    assert_eq!(
-        rows(app),
-        [
-            (first.clone(), String::new()),
-            (second.clone(), String::new())
-        ]
-    );
-    search(app, "янтарь", &second);
-    assert!(app.find(row(1)).is_none());
-    assert_eq!(selected(app), Some((0, second)));
-    assert_eq!(title(app).as_deref(), Some("Chats of Review"));
-    app.press("escape");
-
     app.update(|w, cx| actions::dispatch(w, cx, "session.switch"));
     search(app, "черника", &first);
     assert_eq!(title(app).as_deref(), Some("Switch Session or Tab"));
@@ -579,31 +553,28 @@ fn find_action_runs_the_chosen_one_and_reopens_at_the_top(cx: &mut TestAppContex
 fn unavailable_find_action_retains_the_query_and_focus(cx: &mut TestAppContext) {
     let (mut app, _) = open(cx);
     app.press("secondary-shift-p");
-    app.input("fo");
+    app.input("st");
     let entries = rows(&mut app);
-    let forward = entries
-        .iter()
-        .position(|(name, _)| name == "Forward")
-        .unwrap();
+    let stop = entries.iter().position(|(name, _)| name == STOP).unwrap();
     let neighbor = entries
         .iter()
-        .position(|(name, _)| name == "Focus the Chat")
+        .position(|(name, _)| name == "Settings…")
         .unwrap();
-    assert_eq!(app.find(row(forward)).unwrap().disabled(), Some(true));
+    assert_eq!(app.find(row(stop)).unwrap().disabled(), Some(true));
     assert_eq!(app.find(row(neighbor)).unwrap().disabled(), None);
-    for _ in 0..forward {
+    for _ in 0..stop {
         app.press("down");
     }
-    assert_eq!(selected(&mut app), Some((forward, "Forward".into())));
+    assert_eq!(selected(&mut app), Some((stop, STOP.into())));
     app.press("enter");
     assert_eq!(rows(&mut app), entries);
     assert_eq!(
         text_in(&mut app, "palette.query").unwrap().value(),
-        Some("fo")
+        Some("st")
     );
     assert!(focused(&mut app, "palette.query"));
     assert!(
-        app.find(row(forward))
+        app.find(row(stop))
             .unwrap()
             .description()
             .unwrap()
@@ -1180,19 +1151,16 @@ fn palette_and_find_rows_stay_bounded_at_narrow_130_percent(cx: &mut TestAppCont
     // Disabled action selection keeps row/title/kbd bounds stable and shows palette.hint only then.
     app.press("secondary-shift-p");
     assert!(app.find("palette.hint").is_none());
-    app.input("fo");
+    app.input("st");
     let entries = rows(&mut app);
-    let forward = entries
-        .iter()
-        .position(|(name, _)| name == "Forward")
-        .unwrap();
-    let row_before = app.find(row(forward)).unwrap().bounds();
-    let kbd_before = part(&mut app, row(forward), "keys");
-    for _ in 0..forward {
+    let stop = entries.iter().position(|(name, _)| name == STOP).unwrap();
+    let row_before = app.find(row(stop)).unwrap().bounds();
+    let kbd_before = part(&mut app, row(stop), "keys");
+    for _ in 0..stop {
         app.press("down");
     }
-    let row_after = app.find(row(forward)).unwrap().bounds();
-    let kbd_after = part(&mut app, row(forward), "keys");
+    let row_after = app.find(row(stop)).unwrap().bounds();
+    let kbd_after = part(&mut app, row(stop), "keys");
     assert!(
         (row_before.size.height - row_after.size.height).abs() <= px(0.5),
         "row height shifted on disabled action: {row_before:?} vs {row_after:?}"
@@ -1212,13 +1180,10 @@ fn palette_and_find_rows_stay_bounded_at_narrow_130_percent(cx: &mut TestAppCont
 
     // Mode::Everywhere also shows the unavailable hint when selecting a disabled action.
     app.update(|w, cx| detached_app::actions::dispatch(w, cx, "search.everywhere"));
-    app.input("Forward");
+    app.input(STOP);
     let entries = rows(&mut app);
-    let forward = entries
-        .iter()
-        .position(|(name, _)| name == "Forward")
-        .unwrap();
-    for _ in 0..forward {
+    let stop = entries.iter().position(|(name, _)| name == STOP).unwrap();
+    for _ in 0..stop {
         app.press("down");
     }
     assert_eq!(
@@ -1343,67 +1308,10 @@ fn search_repo_picker_sync_and_everywhere_cross_repo_branch_checkout(cx: &mut Te
 }
 
 #[gpui_kit::test]
-fn palette_list_and_history_actions_stay_reachable_at_720x480_with_large_text(
-    cx: &mut TestAppContext,
-) {
-    use detached_core::chat_index::{self, Home};
-    use gpui_kit::size;
-
-    let mut session = String::new();
-    let app = &mut open_app_with(cx, |sb| {
-        let main = repo(sb, "app");
-        let tree = sb.path("app-hist").display().to_string();
-        sb.git(&main, &["worktree", "add", "-b", "hist", &tree]);
-        let ws = sb.state.get_settings().workspaces[0].id.clone();
-        let set =
-            detached_core::sessions::adopt(&sb.state, &ws, "Hist", std::slice::from_ref(&tree))
-                .unwrap();
-        session = set.id;
-        chat_index::created_in(&sb.state, "chat-long-history", "codex", Some(&tree)).unwrap();
-        chat_index::place(
-            &sb.state,
-            "chat-long-history",
-            &tree,
-            Home {
-                workspace: ws,
-                session: session.clone(),
-                provider: Some("codex".into()),
-                title: Some("Very long conversation title ".repeat(12)),
-                ..Home::default()
-            },
-        )
-        .unwrap();
-    });
-
-    // 1. Open palette history action dialog from sessions rail, then test at 720x480 +3 text.
-    app.simulate_resize(size(px(1440.), px(900.)));
-    all_chats(app, &session);
-    wait_until(app, |cx| {
-        cx.find(("palette.chat.actions", 0usize)).is_some()
-    });
-    app.click(("palette.chat.actions", 0usize));
-    let names = |app: &mut TestApp| rows(app).into_iter().map(|r| r.0).collect::<Vec<_>>();
-    assert_eq!(names(app)[..3], ["Open", "Archive", "Delete…"]);
-
+fn the_list_and_its_hint_stay_reachable_at_720x480_with_large_text(cx: &mut TestAppContext) {
+    let (mut app, _) = open(cx);
+    let app = &mut app;
     compact_large_text(app);
-    assert_reachable(app, row(0));
-    assert_reachable(app, row(2));
-    app.click(row(2));
-    assert_eq!(names(app), ["Cancel", "Delete"]);
-    assert_eq!(selected(app).unwrap().1, "Cancel");
-    assert_reachable(app, "palette.hint");
-    assert_reachable(app, row(0));
-    assert_reachable(app, row(1));
-    app.press("escape");
-    assert!(app.find(("palette.chat.actions", 0usize)).is_some());
-    app.press("shift-f10");
-    assert_eq!(names(app)[0], "Open");
-    app.press("backspace");
-    assert!(app.find(("palette.chat.actions", 0usize)).is_some());
-    app.press("escape");
-    wait_until(app, |cx| cx.find("palette").is_none());
-
-    // 2. Find Action hides palette.hint on enabled rows and flexes palette.list when it appears.
     app.press("secondary-shift-p");
     assert!(app.find("palette.hint").is_none());
     for _ in 0..detached_app::actions::ACTIONS.len() {
@@ -1496,13 +1404,6 @@ fn checkout_picker_shortens_paths_and_shows_full_path_on_hover(cx: &mut TestAppC
     settle(cx);
     cx.update(|w, cx| {
         w.render_frame(cx);
-        eprintln!(
-            "TEXTS {:?}",
-            gpui_kit::base::test_support::texts(w)
-                .iter()
-                .map(|t| (t.visible(), t.text().to_string()))
-                .collect::<Vec<_>>()
-        );
         assert!(
             gpui_kit::base::test_support::texts(w)
                 .iter()
@@ -1531,17 +1432,14 @@ fn the_field_stands_beside_the_repository_and_a_hint_only_when_there_is_one(
 
     cx.press("secondary-shift-p");
     assert!(cx.find("palette.hint").is_none());
-    cx.input("fo");
+    cx.input("st");
     let entries = rows(cx);
-    let forward = entries
-        .iter()
-        .position(|(name, _)| name == "Forward")
-        .unwrap();
+    let stop = entries.iter().position(|(name, _)| name == STOP).unwrap();
     let enabled = entries
         .iter()
-        .position(|(name, _)| name == "Focus the Chat")
+        .position(|(name, _)| name == "Settings…")
         .unwrap();
-    for _ in 0..forward {
+    for _ in 0..stop {
         cx.press("down");
     }
     assert_eq!(
@@ -1550,8 +1448,8 @@ fn the_field_stands_beside_the_repository_and_a_hint_only_when_there_is_one(
             .as_deref(),
         Some("Unavailable in this view")
     );
-    let step = if enabled > forward { "down" } else { "up" };
-    for _ in 0..enabled.abs_diff(forward) {
+    let step = if enabled > stop { "down" } else { "up" };
+    for _ in 0..enabled.abs_diff(stop) {
         cx.press(step);
     }
     assert!(cx.find("palette.hint").is_none());

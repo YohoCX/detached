@@ -10,8 +10,7 @@ use kit::basis::Icon;
 use kit::controls::{State, dot, icon_button, mark};
 use kit::patterns::{Found, found, found_group};
 
-use super::history::ChatKey;
-use super::items::{chat_role, history_session, session_name};
+use super::items::session_name;
 use super::{Item, Mode, Palette, Row, at_rev, close};
 use crate::chat::{self, SessionChat};
 use crate::keymap;
@@ -47,7 +46,7 @@ fn icon(item: &Item) -> Option<Icon> {
             _ => Icon::File,
         },
         Item::DockApp { icon, .. } => *icon,
-        Item::Action(..) | Item::Command(..) | Item::Waiting(..) | Item::Group(_) => return None,
+        Item::Action(..) | Item::Waiting(..) | Item::Group(_) => return None,
     })
 }
 
@@ -70,10 +69,6 @@ impl Palette {
                 None => of_repo(&l.repo, cx),
             },
             Item::Branch { repo, .. } | Item::Mr { repo, .. } => of_repo(repo, cx),
-            Item::Chat(_, _, chat) if history_session(cx).is_some() => match chat_role(chat) {
-                "Earlier chat" => String::new(),
-                role => role.into(),
-            },
             Item::Chat(_, owner, _) => owner.clone(),
             Item::Recent(tab) => session_name(&tab.session, w).into(),
             Item::ExternalDoc(hit) => hit.collection.clone().unwrap_or_default(),
@@ -92,7 +87,6 @@ impl Palette {
         }
         let jumps = number < 9
             && self.mode == Some(Mode::Session)
-            && history_session(cx).is_none()
             && self.input.read(cx).value().trim().is_empty();
         match jumps {
             true if cx.platform_info().is_mac() => format!("⌘{}", number + 1),
@@ -108,9 +102,6 @@ impl Palette {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.in_chat_history(cx) {
-            return self.open_history_actions(ChatKey::new(chat, cx), window, cx);
-        }
         self.return_focus = None;
         close(cx);
         chat.menu(cx).show(at, window, cx);
@@ -152,23 +143,11 @@ impl Palette {
             }
             Item::Chat(title, _, chat) => {
                 let menu = chat.clone();
-                let row = row.tip(title.clone()).on_menu(cx.listener(
+                row.tip(title.clone()).on_menu(cx.listener(
                     move |this, e: &gpui_kit::ClickEvent, window, cx| {
                         this.chat_menu(&menu, e.position(), window, cx);
                     },
-                ));
-                if !self.in_chat_history(cx) {
-                    return row;
-                }
-                let key = ChatKey::new(chat, cx);
-                let more = icon_button(
-                    ("palette.chat.actions", i),
-                    Icon::More,
-                    format!("Actions for {} (Shift+F10)", first_line(title)),
-                );
-                row.act(more.on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_history_actions(key.clone(), window, cx);
-                })))
+                ))
             }
             _ => row,
         }
@@ -217,7 +196,6 @@ impl Palette {
                 // Rows that scroll under a resting pointer are not chosen.
                 if this.mouse.replace(*at) != Some(*at) && this.sel != i {
                     this.sel = i;
-                    this.history_selection = None;
                     cx.notify();
                 }
             }))

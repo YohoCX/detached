@@ -1,6 +1,5 @@
 //! One list over the window for missions, actions, files, branches and merge requests.
 
-mod history;
 mod items;
 mod render;
 mod row;
@@ -33,7 +32,7 @@ use crate::dock::RecentTab;
 use crate::keymap;
 use crate::repos::{CheckoutTarget, RepoScope};
 use crate::util::fuzzy;
-use items::{history_session, mr_number, resolve_sel, session_name};
+use items::{mr_number, resolve_sel};
 use kernel::calls::ScopeId;
 use kernel::doc::Location;
 use kernel::nav;
@@ -77,8 +76,6 @@ enum Item {
     },
     /// The name over the rows after it.
     Group(String),
-    /// What can be done with a chat of the history.
-    Command(history::Command, &'static str),
     ExternalDoc(detached_core::ext_docs::DocHit),
     ExternalDocError(String),
 }
@@ -86,13 +83,6 @@ enum Item {
 impl Item {
     fn selectable(&self) -> bool {
         !matches!(self, Item::Group(_) | Item::ExternalDocError(_))
-    }
-
-    fn chat_key(&self, cx: &App) -> Option<history::ChatKey> {
-        match self {
-            Item::Chat(_, _, chat) => Some(history::ChatKey::new(chat, cx)),
-            _ => None,
-        }
     }
 
     /// What the query matches.
@@ -103,7 +93,7 @@ impl Item {
             Item::Branch { label, .. } => label,
             Item::Mr { title, .. } => title,
             Item::Action(a, _) => a.title,
-            Item::Command(_, title) | Item::DockApp { title, .. } => title,
+            Item::DockApp { title, .. } => title,
             Item::Recent(tab) => &tab.title,
             Item::NewSession { title, .. } => title,
             Item::Session(_, title)
@@ -160,9 +150,6 @@ pub struct Palette {
     mode: Option<Mode>,
     input: Entity<InputState>,
     sel: usize,
-    history_selection: Option<history::Selection<history::ChatKey>>,
-    /// The chat whose acts stand in the place of the history.
-    history_page: Option<history::Page>,
     return_focus: Option<WeakFocusHandle>,
     from_terminal: bool,
     files: Vec<Row>,
@@ -208,7 +195,6 @@ impl Palette {
             cx.subscribe_in(&input, window, |this, _, e: &InputEvent, _, cx| {
                 if let InputEvent::Change = e {
                     this.sel = 0;
-                    this.history_selection = None;
                     this.scroll = UniformListScrollHandle::new();
                     this.search(cx);
                     this.search_ext_docs(cx);
@@ -261,8 +247,6 @@ impl Palette {
             mode: None,
             input,
             sel: 0,
-            history_selection: None,
-            history_page: None,
             return_focus: None,
             from_terminal: false,
             files: vec![],
@@ -291,7 +275,8 @@ impl Palette {
     /// takes focus.
     fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mode = cx.global::<Search>().mode;
-        if self.in_chat_history(cx) || (self.mode.is_none() && mode.is_some()) {
+        if self.mode.is_none() && mode.is_some() {
+            crate::window::sink(window, cx);
             self.return_focus = window.focused(cx).map(|focus| focus.downgrade());
             self.from_terminal = keymap::in_terminal(window, cx);
         } else if mode.is_none() {
@@ -301,8 +286,6 @@ impl Palette {
                 window.focus(&trigger, cx);
             }
         }
-        self.history_page = None;
-        self.history_selection = None;
         let previous = self.mode;
         if mode != self.mode {
             if self.mode.is_none()
@@ -343,11 +326,6 @@ impl Palette {
         let w = Workspace::get(cx);
         if w.scope().id() != &self.scope {
             self.scope = w.scope().id().clone();
-            self.history_selection = None;
-            self.history_page = None;
-            if cx.global::<Search>().chat_session.is_some() {
-                cx.global_mut::<Search>().chat_session = None;
-            }
             self.asked = None;
             self.seq += 1;
             self.files.clear();
@@ -383,7 +361,6 @@ impl Palette {
         }
         let w = Workspace::get(cx);
         let placeholder = match (self.mode, repo_scope.resolve(w)) {
-            _ if self.history_page.is_some() => "Do with this chat".into(),
             (Some(Mode::File), Some(repo)) => {
                 let (_, rev) = super::source(&repo_scope, cx);
                 format!("Files in {}", at_rev(w.name_of(repo), rev.as_deref()))
@@ -393,10 +370,7 @@ impl Palette {
             (Some(Mode::Everywhere), _) => format!("Search in {}", w.session_name()),
             (Some(Mode::Action), _) => "Find an action".into(),
             (Some(Mode::Vcs), _) => "Find a git action".into(),
-            (Some(Mode::Session), _) => match history_session(cx) {
-                Some(id) => format!("Chats of {}", session_name(id, w)),
-                None => "Go to a mission, chat, tab or !123".into(),
-            },
+            (Some(Mode::Session), _) => "Go to a mission, chat, tab or !123".into(),
             (Some(Mode::Tabs), _) => "Switch to a tab".into(),
             (Some(Mode::Checkout(..)), _) => "Find a checkout".into(),
             (None, _) => String::new(),
@@ -672,7 +646,7 @@ impl Palette {
     fn search_mr(&mut self, cx: &mut Context<Self>) {
         let w = Workspace::get(cx);
         let Some((_, number)) = w.id().zip(
-            (self.mode == Some(Mode::Session) && cx.global::<Search>().chat_session.is_none())
+            (self.mode == Some(Mode::Session))
                 .then(|| mr_number(&self.input.read(cx).value()))
                 .flatten(),
         ) else {
