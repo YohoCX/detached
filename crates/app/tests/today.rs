@@ -185,7 +185,7 @@ fn without_an_agent_nothing_starts_and_the_words_stay(cx: &mut TestAppContext) {
             .edit_agents(cx, Edit::Cli(CLAUDE.id.into(), cli))
             .detach();
     });
-    app.click("page.today");
+    app.click("settings.close");
     wait_until(app, |app| app.find("today.agent").is_some());
     assert!(!off(app, "today.start"), "the words are still there");
 }
