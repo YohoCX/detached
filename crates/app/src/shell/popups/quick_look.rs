@@ -65,12 +65,7 @@ impl QuickLookItem {
     fn display_path(&self) -> String {
         match self {
             Self::Diff { doc, repo_name, .. } => format!("{repo_name} / {}", doc.path),
-            Self::Commit {
-                repo_name,
-                sha,
-                subject,
-                ..
-            } => format!("{repo_name} · {} — {subject}", ui::fmt::short_sha(sha, 7)),
+            Self::Commit { subject, .. } => subject.clone(),
             Self::Loose { name, .. } => name.clone(),
         }
     }
@@ -317,13 +312,15 @@ impl QuickLook {
                 format!("{lang} · {}", ui::fmt::human_bytes(*bytes))
             }
             Loaded::Markdown { bytes, .. } => {
-                format!("Markdown · rendered · {}", ui::fmt::human_bytes(*bytes))
+                format!("Markdown · {}", ui::fmt::human_bytes(*bytes))
             }
             Loaded::Image { ext, .. } => format!("Image · {}", ext.to_ascii_uppercase()),
             Loaded::Commit(preview) => {
-                let count = preview.files.len();
-                let s = if count == 1 { "" } else { "s" };
-                format!("Commit · {count} file{s}")
+                let sha = ui::fmt::short_sha(&preview.commit.sha, 7);
+                match self.current() {
+                    Some(QuickLookItem::Commit { repo_name, .. }) => format!("{repo_name} · {sha}"),
+                    _ => sha.into(),
+                }
             }
             Loaded::Placeholder(_) => String::new(),
         }
@@ -341,7 +338,7 @@ impl QuickLook {
             row()
                 .gap(space::XS)
                 .child(tiny(format!("{} / {total}", self.index + 1)).dim())
-                .child(step("ql.prev", Icon::Back, "Previous", -1))
+                .child(step("ql.prev", Icon::Up, "Previous", -1))
                 .child(step("ql.next", Icon::Next, "Next", 1))
         });
         row()
