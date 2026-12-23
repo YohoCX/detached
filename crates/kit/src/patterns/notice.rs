@@ -142,12 +142,12 @@ impl RenderOnce for Notice {
     }
 }
 
-/// Cards at the bottom right of the window, over what is open, and higher when they would cover
-/// `spare`.
+/// Cards at the bottom right of the window, over what is open, and higher when they would cover one
+/// of `spare`.
 pub fn notices<E: IntoElement>(
     id: impl Into<ElementId>,
     cards: impl IntoIterator<Item = E>,
-    spare: Option<Bounds<Pixels>>,
+    spare: impl IntoIterator<Item = Bounds<Pixels>>,
     window: &Window,
 ) -> impl IntoElement {
     let whole = window.viewport_size();
@@ -155,8 +155,10 @@ pub fn notices<E: IntoElement>(
     let wide = width::notice().min(whole.width - edge * 2.);
     let left = whole.width - edge - wide;
     let below = spare
+        .into_iter()
         .filter(|s| s.right() > left)
-        .map_or(edge, |s| whole.height - s.top() + space::SM);
+        .map(|s| whole.height - s.top() + space::SM)
+        .fold(edge, Pixels::max);
     let stack = column()
         .id(id)
         .test_support()

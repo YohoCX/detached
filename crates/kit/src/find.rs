@@ -13,7 +13,7 @@ pub use regex::Regex;
 use regex::RegexBuilder;
 
 use crate::basis::{Icon, column, panel, row, tiny};
-use crate::controls::{FieldEvent, FieldState, field, icon_button};
+use crate::controls::{Button, FieldEvent, FieldState, field, icon_button};
 use crate::theme::theme;
 use crate::tokens::{radius, space, width};
 
@@ -288,12 +288,37 @@ fn bar<S: Searched>(
         .on_click(window.listener_for(find, |find, _, _, cx| find.step(false, cx)));
     let close = icon_button("find.close", Icon::Close, "Close")
         .on_click(window.listener_for(find, |find, _, window, cx| find.close(window, cx)));
+    let count = count.map(IntoElement::into_any_element);
+    let bar = find_bar(words, count, [case, previous, next, close], lead, under, cx);
+    over_corner(bar, cx)
+}
+
+/// The bar alone, for a text that finds words in its own way: `lead` stands before the words and
+/// `under` below them.
+pub fn find_bar(
+    words: impl IntoElement,
+    count: Option<AnyElement>,
+    acts: impl IntoIterator<Item = Button>,
+    lead: Option<AnyElement>,
+    under: Option<AnyElement>,
+    cx: &App,
+) -> Div {
     let line = row()
         .gap(space::XS)
         .children(lead)
         .child(div().flex_1().min_w_0().px(space::XS).child(words))
         .children(count.map(|count| div().flex_none().child(count)))
-        .children([case, previous, next, close]);
+        .children(acts);
+    panel(cx)
+        .occlude()
+        .w(width::find())
+        .p(space::XS)
+        .rounded(radius::CARD)
+        .child(column().gap(space::XS).child(line).children(under))
+}
+
+/// `bar` over the top right corner of the text it finds words in.
+pub fn over_corner(bar: impl IntoElement, cx: &App) -> Div {
     div()
         .absolute()
         .top(space::SM)
@@ -303,12 +328,5 @@ fn bar<S: Searched>(
         .flex()
         .justify_end()
         .font_family(theme(cx).font.clone())
-        .child(
-            panel(cx)
-                .occlude()
-                .w(width::find())
-                .p(space::XS)
-                .rounded(radius::CARD)
-                .child(column().gap(space::XS).child(line).children(under)),
-        )
+        .child(bar)
 }

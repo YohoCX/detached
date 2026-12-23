@@ -6,7 +6,7 @@ use detached_core::git::patch::FilePatch;
 use detached_core::types::{Content, FileDiff};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Div, Entity, EntityId, Focusable, InteractiveElement,
+    AnyElement, App, AppContext, Context, Entity, EntityId, Focusable, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, div, prelude::FluentBuilder,
 };
@@ -272,7 +272,7 @@ impl DiffView {
         }
     }
 
-    fn head(&self, cx: &mut Context<Self>) -> Div {
+    fn head(&self, cx: &mut Context<Self>) -> impl ParentElement + IntoElement + use<> {
         let doc = &self.doc;
         let (workspace, scope) = (Workspace::get(cx), self.scope.id());
         let place = (!viewer::is_single_repo(scope, &doc.repo, cx))

@@ -3,12 +3,14 @@ use std::rc::Rc;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, DragMoveEvent, ElementId, Empty, InteractiveElement,
-    IntoElement, ParentElement, Pixels, Render, RenderOnce, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render, RenderOnce, Role,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 
+use crate::basis::{focus_of, ring};
+use crate::controls::{Shared, item, menu};
 use crate::theme::colors;
-use crate::tokens::{GRIP, HAIR, RING, space};
+use crate::tokens::{GRIP, HAIR, RING, radius, space};
 
 /// The split whose edge is being dragged.
 #[derive(Clone)]
@@ -28,6 +30,7 @@ pub struct Split {
     main: AnyElement,
     side: AnyElement,
     size: Pixels,
+    usual: Option<Pixels>,
     least: (Pixels, Pixels),
     below: bool,
     first: bool,
@@ -48,6 +51,7 @@ pub fn split(
         main: main.into_any_element(),
         side: side.into_any_element(),
         size,
+        usual: None,
         least: (Pixels::ZERO, Pixels::ZERO),
         below: false,
         first: false,
@@ -73,13 +77,18 @@ impl Split {
         self.least = (main, side);
         self
     }
-}
 
-impl RenderOnce for Split {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    /// The size a double click, Home and the line's menu bring back.
+    pub fn usual(mut self, size: Pixels) -> Self {
+        self.usual = Some(size);
+        self
+    }
+
+    /// The line one drags, or moves by the arrow keys.
+    fn grip(&self, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
         let c = colors(cx);
-        let (id, below, least, resize) = (self.id.clone(), self.below, self.least, self.on_resize);
-        let first = self.first;
+        let (below, first, size, usual) = (self.below, self.first, self.size, self.usual);
+        let (least, edge) = (self.least.1, Edge(self.id.clone()));
         let line = div()
             .rounded_full()
             .group_hover("grip", |s| s.bg(c.t3))
@@ -88,9 +97,27 @@ impl RenderOnce for Split {
                 false => d.w(RING).h(GRIP),
             });
         let half = -space::SM / 2. - HAIR;
-        let grip = div()
+        let (by_key, by_click, by_menu) = (
+            self.on_resize.clone(),
+            self.on_resize.clone(),
+            self.on_resize.clone(),
+        );
+        let menu = usual.map(|usual| {
+            let make = move |_: &mut App| {
+                let resize = by_menu.clone();
+                let reset = item("reset", "Reset the size");
+                menu().item(reset.on_click(move |window, cx| resize(usual, window, cx)))
+            };
+            Shared::of((self.id.clone(), "menu").into(), Rc::new(make), window, cx)
+        });
+        let focus = focus_of(&self.id, window, cx);
+        div()
             .id("grip")
             .test_support()
+            .role(Role::Splitter)
+            .aria_label("Size")
+            .track_focus(&focus)
+            .tab_index(0)
             .group("grip")
             .absolute()
             .occlude()
@@ -103,8 +130,50 @@ impl RenderOnce for Split {
                     .map(|d| if first { d.right(half) } else { d.left(half) })
                     .cursor_col_resize(),
             })
-            .on_drag(Edge(id.clone()), |edge, _, _, cx| cx.new(|_| edge.clone()))
-            .child(line);
+            .children(ring(&focus, radius::JOINT, window, cx))
+            .on_drag(edge, |edge, _, _, cx| cx.new(|_| edge.clone()))
+            .on_key_down(move |e: &KeyDownEvent, window, cx| {
+                if e.keystroke.modifiers.modified() {
+                    return;
+                }
+                let to = match (e.keystroke.key.as_str(), below, first) {
+                    ("up", true, _) | ("left", false, false) | ("right", false, true) => {
+                        size + space::SM
+                    }
+                    ("down", true, _) | ("right", false, false) | ("left", false, true) => {
+                        size - space::SM
+                    }
+                    ("home" | "enter", ..) => usual.unwrap_or(size),
+                    _ => return,
+                };
+                cx.stop_propagation();
+                by_key(to.max(least), window, cx);
+            })
+            .when_some(usual, |d, usual| {
+                d.on_click(move |e, window, cx| {
+                    if e.click_count() > 1 {
+                        by_click(usual, window, cx);
+                    }
+                })
+            })
+            .when_some(menu, |d, menu| {
+                let drawn = menu.drawn(window, cx);
+                d.on_mouse_down(MouseButton::Right, move |e, window, cx| {
+                    cx.stop_propagation();
+                    menu.at(e.position, window, cx);
+                })
+                .children(drawn)
+            })
+            .child(line)
+    }
+}
+
+impl RenderOnce for Split {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let grip = self.grip(window, cx);
+        let c = colors(cx);
+        let (id, below, least, resize) = (self.id.clone(), self.below, self.least, self.on_resize);
+        let first = self.first;
         let part = || div().flex().flex_col().min_w_0().min_h_0();
         div()
             .id(self.id)
@@ -139,7 +208,7 @@ impl RenderOnce for Split {
             .child(
                 part()
                     .relative()
-                    .flex_none()
+                    .flex_initial()
                     .border_color(c.line)
                     .map(|d| match below {
                         true => d.h(self.size).min_h(least.1).border_t(HAIR),
@@ -192,6 +261,44 @@ mod tests {
             assert_eq!(drag(400.), px(100.));
             assert_eq!(drag(-700.), px(500.));
         });
+    }
+
+    #[gpui_kit::test]
+    fn the_keyboard_moves_the_edge_and_a_double_click_brings_the_usual_size(
+        cx: &mut TestAppContext,
+    ) {
+        let size = Rc::new(Cell::new(px(200.)));
+        let kept = size.clone();
+        let mut cx = stage(cx, move |_, _| {
+            let to = kept.clone();
+            div().w(px(800.)).h(px(300.)).child(
+                split("split", kept.get(), div(), div(), move |s, window, _| {
+                    to.set(s);
+                    window.refresh();
+                })
+                .least(px(300.), px(190.))
+                .usual(px(240.)),
+            )
+        });
+        cx.update(|w, cx| w.click("grip", cx));
+        for (key, then) in [
+            ("left", 208.),
+            ("right", 200.),
+            ("right", 192.),
+            ("right", 190.),
+        ] {
+            cx.simulate_keystrokes(key);
+            assert_eq!(size.get(), px(then), "{key}");
+        }
+        cx.simulate_keystrokes("home");
+        assert_eq!(size.get(), px(240.));
+        size.set(px(300.));
+        cx.update(|w, cx| {
+            w.refresh();
+            w.render_frame(cx);
+            w.double_click("grip", cx);
+        });
+        assert_eq!(size.get(), px(240.));
     }
 
     #[gpui_kit::test]

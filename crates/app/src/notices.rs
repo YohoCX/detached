@@ -93,8 +93,9 @@ impl Render for Notices {
                 card(n, focus, cx)
             })
             .collect();
-        let message = ui::anchors::bounds("chat.composer", window, cx);
-        notices("notices", items, message, window).into_any_element()
+        let spare = ["chat.composer", "mission.foot"];
+        let spare = spare.map(|of| ui::anchors::bounds(of, window, cx));
+        notices("notices", items, spare.into_iter().flatten(), window).into_any_element()
     }
 }
 

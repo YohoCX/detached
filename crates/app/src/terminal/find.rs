@@ -2,17 +2,18 @@
 //! see `LICENSE-shellio.txt`).
 
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::input::{Escape, InputEvent, InputState};
+use gpui_kit::base::input::Escape;
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    ParentElement, StatefulInteractiveElement, Subscription, Window, div,
 };
+use kit::basis::{Icon, tiny};
+use kit::controls::{FieldEvent, FieldState, field, icon_button};
+use kit::find::{find_bar, over_corner};
 
 use super::ghostty::SearchStatus;
 use super::session::Session;
-use ui::key_hints::HintClick;
-use ui::theme::mono;
-use ui::{self, Icon, radius, space, text, theme};
+use crate::keymap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum SearchCount {
@@ -49,7 +50,7 @@ impl SearchCount {
 }
 
 pub(super) struct FindBar {
-    input: Entity<InputState>,
+    input: Entity<FieldState>,
     query: String,
     count: SearchCount,
     _sub: Subscription,
@@ -65,16 +66,16 @@ impl Session {
             });
             return;
         }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in terminal"));
+        let input = cx.new(|cx| FieldState::new(window, cx).placeholder("Find in terminal"));
         input.update(cx, |i, cx| i.focus(window, cx));
         let sub = cx.subscribe(
             &input,
-            |this: &mut Self, input, e: &InputEvent, cx| match e {
-                InputEvent::Change => {
+            |this: &mut Self, input, e: &FieldEvent, cx| match e {
+                FieldEvent::Change => {
                     let query = input.read(cx).value().to_string();
                     this.update_find_query(query, cx);
                 }
-                InputEvent::PressEnter { shift, .. } => {
+                FieldEvent::PressEnter { shift, .. } => {
                     if *shift {
                         this.find_prev(cx);
                     } else {
@@ -148,107 +149,50 @@ impl Session {
 
     pub(super) fn render_find_bar(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let find = self.find.as_ref()?;
-        let t = theme(cx);
-        let count_text = find.count.text();
-        let count_color = if find.count == SearchCount::NoMatches {
-            t.error
-        } else {
-            t.muted
+        let count = find.count.text();
+        let count = div()
+            .id("terminal.find.count")
+            .test_support()
+            .aria_label(count.clone())
+            .child(tiny(count).dim());
+        let act = |id: &'static str, icon, name: &'static str, action| {
+            icon_button(id, icon, name).tip(keymap::tip(name, action, cx))
         };
-        let next = ui::titled_action(
-            ui::icon_button("terminal.find.next", Icon::Up, cx),
+        let next = act(
+            "terminal.find.next",
+            Icon::Up,
             "Next match",
             "terminal.findNext",
-        )
-        .test_support()
-        .on_hint_click(cx.listener(|s, _, _, cx| s.find_next(cx)));
-        let prev = ui::titled_action(
-            ui::icon_button("terminal.find.prev", Icon::Next, cx),
+        );
+        let prev = act(
+            "terminal.find.prev",
+            Icon::Next,
             "Previous match",
             "terminal.findPrev",
-        )
-        .test_support()
-        .on_hint_click(cx.listener(|s, _, _, cx| s.find_prev(cx)));
-        let close = ui::titled(
-            ui::icon_button("terminal.find.close", Icon::Close, cx),
-            "Close find",
-        )
-        .test_support()
-        .on_hint_click(cx.listener(|s, _, window, cx| s.close_find(window, cx)));
-
-        Some(
-            div()
-                .id("terminal.find")
-                .test_support()
-                .occlude()
-                // Overlay so opening Find never resizes the PTY or triggers a ConPTY redraw.
-                .absolute()
-                .top(space::XS)
-                .right_0()
-                .w(ui::theme::terminal::find_width())
-                .max_w_full()
-                .flex()
-                .min_w_0()
-                .items_center()
-                .gap(space::SM)
-                .px(space::SM)
-                .py(space::XS)
-                .rounded(radius::ITEM)
-                .bg(t.card)
-                .border_1()
-                .border_color(t.line)
-                .overflow_hidden()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                .on_mouse_move(|_, _, cx| cx.stop_propagation())
-                .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_up(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-                .on_mouse_up(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                .on_scroll(|_, _, cx| cx.stop_propagation())
-                .on_action(cx.listener(|s, _: &Escape, window, cx| {
+        );
+        let close = icon_button("terminal.find.close", Icon::Close, "Close");
+        let acts = [
+            next.on_click(cx.listener(|s, _, _, cx| s.find_next(cx))),
+            prev.on_click(cx.listener(|s, _, _, cx| s.find_prev(cx))),
+            close.on_click(cx.listener(|s, _, window, cx| s.close_find(window, cx))),
+        ];
+        let words = field("terminal.find.input", &find.input, "Find in terminal").bare();
+        let bar = find_bar(words, Some(count.into_any_element()), acts, None, None, cx)
+            .id("terminal.find")
+            .test_support()
+            .on_action(cx.listener(|s, _: &Escape, window, cx| {
+                s.close_find(window, cx);
+                cx.stop_propagation();
+            }))
+            .on_key_down(cx.listener(|s, e: &KeyDownEvent, window, cx| {
+                if e.keystroke.key == "escape" {
                     s.close_find(window, cx);
+                    window.prevent_default();
                     cx.stop_propagation();
-                }))
-                .on_key_down(cx.listener(|s, e: &KeyDownEvent, window, cx| {
-                    if e.keystroke.key == "escape" {
-                        s.close_find(window, cx);
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    }
-                }))
-                .child(
-                    div().flex_1().min_w_0().child(
-                        ui::input(&find.input, cx)
-                            .id("terminal.find.input")
-                            .aria_label("Find in terminal"),
-                    ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(space::XS)
-                        .child(
-                            div()
-                                .id("terminal.find.count")
-                                .test_support()
-                                .aria_label(count_text.clone())
-                                .min_w(ui::theme::scale(space::MD * 11.))
-                                .text_right()
-                                .font_family(mono(cx))
-                                .text_size(text::small())
-                                .text_color(count_color)
-                                .whitespace_nowrap()
-                                .child(count_text),
-                        )
-                        .child(next)
-                        .child(prev)
-                        .child(close),
-                )
-                .into_any_element(),
-        )
+                }
+            }));
+        // Over the text, so that opening it never resizes the terminal.
+        Some(over_corner(bar, cx).into_any_element())
     }
 }
 
