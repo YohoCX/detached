@@ -9,21 +9,19 @@ mod state;
 pub(super) mod tab;
 
 use detached_core::sessions::MAIN;
-use gpui_kit::base::TestSupportExt;
-use gpui_kit::{
-    AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Subscription,
-    Window, div, prelude::FluentBuilder,
-};
+use gpui_kit::{AnyView, App, AppContext, Context, IntoElement, Render, Subscription, Window, div};
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
+use kit::basis::Icon;
+use kit::controls::button;
+use kit::tokens::width;
 use state::BranchState;
-use ui::key_hints::HintClick;
-use ui::{self, Icon, text, theme, theme::mono};
 
-use super::{caret, widget};
 use crate::window;
 
 const LIST: &str = "branches.picker";
+/// Letters of a branch the foot has room for.
+const MOST: usize = 28;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Intent {
@@ -78,7 +76,6 @@ struct Widget {
 
 impl Render for Widget {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
         let w = Workspace::get(cx);
         let Some(current) = w.session_current() else {
             return div().into_any_element();
@@ -89,66 +86,34 @@ impl Render for Widget {
         let mut repos = w.session_repos().iter();
         let shared = w.session_id() != MAIN && repos.all(|r| branch(&r.path) == branch(current));
         let named = w.session_repos().len() > 1 && !shared;
-        let repo_name = named.then(|| w.name_of(current).to_owned());
         let label = st.map_or("—".to_string(), |st| {
             let head = st.head.as_deref().map_or("?", |h| ui::fmt::short_sha(h, 8));
             st.branch.clone().unwrap_or(format!("{head} (detached)"))
         });
-        let counts: Vec<_> = st.map_or(vec![], |st| {
-            [("↑", st.ahead), ("↓", st.behind)]
-                .into_iter()
-                .filter(|(_, n)| *n > 0)
-                .map(|(a, n)| format!("{a}{n}"))
-                .collect()
-        });
-        let display = match &repo_name {
-            Some(name) => format!("{name} · {label}"),
-            None => label.clone(),
+        let label = match named {
+            true => format!("{} · {label}", w.name_of(current)),
+            false => label,
         };
-        let aria = if counts.is_empty() {
-            display
-        } else {
-            format!("{display} {}", counts.join(" "))
+        let counts = st.map_or(vec![], |st| vec![("↑", st.ahead), ("↓", st.behind)]);
+        let counts = counts.into_iter().filter(|(_, n)| *n > 0);
+        let mut aside: Vec<_> = counts.map(|(way, n)| format!("{way}{n}")).collect();
+        if read_only {
+            aside.insert(0, "Read only".into());
+        }
+        let tip = format!("{label} — Branches");
+        let pill = button("branches", label)
+            .quiet()
+            .shrinks(width::letters(MOST))
+            .picked(is_open(window, cx))
+            .tip(tip);
+        let pill = match aside.is_empty() {
+            true => pill,
+            false => pill.aside(aside.join(" ")),
         };
-        let pill = widget("branches", "Branches", aria, is_open(window, cx), cx)
-            .max_w(theme::control::branch_max())
-            .map(|b| match read_only {
-                true => b.opacity(0.85),
-                false => b.on_hint_click(|_, window, cx| toggle(window, cx)),
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .text_color(if read_only { t.muted } else { t.accent })
-                    .child(
-                        if read_only { Icon::Book } else { Icon::Branch }
-                            .size(theme::control::ICON),
-                    ),
-            )
-            .when_some(repo_name, |b, name| {
-                b.child(
-                    div()
-                        .flex_none()
-                        .max_w(theme::control::repo_chip_max())
-                        .truncate()
-                        .text_color(t.muted)
-                        .child(name),
-                )
-            })
-            .child(div().min_w_0().truncate().child(label))
-            .children(read_only.then(|| ui::badge("Read only", t.muted, cx)))
-            .children(counts.into_iter().map(|c| {
-                div()
-                    .flex_none()
-                    .font_family(mono(cx))
-                    .text_size(text::label())
-                    .text_color(t.muted)
-                    .child(c)
-            }))
-            .when(!read_only, |b| b.child(caret(cx)));
-        ui::disabled(pill, read_only)
-            .test_support()
-            .into_any_element()
+        match read_only {
+            true => pill.icon(Icon::Book).disabled(true),
+            false => (pill.icon(Icon::Branch).opens()).on_click(|_, window, cx| toggle(window, cx)),
+        }
+        .into_any_element()
     }
 }
