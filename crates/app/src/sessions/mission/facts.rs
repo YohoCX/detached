@@ -140,8 +140,7 @@ impl Facts {
             self.of = Some(of);
         }
         let listed: Vec<_> = w
-            .session_repos()
-            .iter()
+            .session_checkouts()
             .map(|r| (r.path.clone(), r.name.clone()))
             .collect();
         let set = set(cx).cloned();
