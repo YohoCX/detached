@@ -32,7 +32,7 @@ use crate::dock::{self, DocKind};
 use crate::pages;
 use crate::panel::{self, Shelf, ToolSpec};
 use crate::settings;
-use crate::util::{first_line, now};
+use crate::util::now;
 use crate::window::{self, Foot};
 use kernel::activity::{Level, Notice};
 use kernel::doc::Doc;
@@ -149,13 +149,8 @@ impl DocKind for MrDocs {
             unreachable!()
         };
         let page = view.and_then(|v| v.clone().downcast::<MrPage>().ok());
-        let base = match page
-            .as_ref()
-            .and_then(|p| p.read(cx).title().map(first_line))
-        {
-            Some(t) => format!("!{number} {t}"),
-            None => format!("!{number}"),
-        };
+        let named = page.and_then(|p| p.read(cx).title());
+        let base = named.unwrap_or_else(|| format!("!{number}"));
         let w = Workspace::get(cx);
         if w.session_repos().len() >= 2 {
             format!("{} · {base}", w.name_of(repo)).into()
