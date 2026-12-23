@@ -929,15 +929,12 @@ pub(super) struct Colors {
 
 impl Colors {
     pub(super) fn get(cx: &gpui_kit::App) -> Self {
-        use ui::theme::{is_dark, theme};
-
-        let t = theme(cx);
-        let rgb = super::view::rgb_of;
+        let (c, rgb) = (kit::colors(cx), super::view::rgb_of);
         Self {
-            ansi: t.ansi.map(rgb),
-            fg: rgb(t.fg),
-            bg: rgb(t.panel_bg),
-            dark: is_dark(cx),
+            ansi: kit::theme(cx).ansi.map(rgb),
+            fg: rgb(c.t1),
+            bg: rgb(c.bg.blend(c.pane)),
+            dark: c.dark(),
         }
     }
 

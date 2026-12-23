@@ -36,10 +36,11 @@ use kernel::calls::{HostedPty, Machine};
 use kernel::doc::Doc;
 use kernel::pty::Ptys;
 use kernel::workspace::Workspace;
-use kit::Tone;
-use kit::basis::Icon;
+use kit::basis::{Icon, row, tiny};
 use kit::controls::{Menu, dot, item};
-use ui::{self, radius, space, text, theme};
+use kit::patterns::empty;
+use kit::tokens::{space, width};
+use kit::{Tone, colors};
 
 struct Global_(Entity<Terminals>);
 
@@ -156,7 +157,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     let colors = register_emulator(cx);
     #[cfg(unix)]
     broadcast_palette(*lock(&colors), cx);
-    cx.observe_global::<gpui_kit::component::Theme>(move |cx| {
+    cx.observe_global::<kit::Theme>(move |cx| {
         let theme = ghostty::Colors::get(cx);
         *lock(&colors) = theme;
         #[cfg(unix)]
@@ -297,30 +298,19 @@ impl DocKind for TerminalDocs {
         let label = number
             .as_ref()
             .map_or_else(|| name.to_owned(), |n| format!("{name} · {n}"));
-        let t = theme(cx);
         Some(
-            div()
+            row()
                 .id("terminal.scope")
                 .test_support()
                 .aria_label(label)
-                .flex()
                 .flex_none()
-                .items_center()
                 .gap(space::XS)
-                .rounded(radius::PILL)
-                .bg(t.hover)
-                .px(space::XS)
-                .text_color(t.muted)
-                .text_size(text::label())
+                .rounded_full()
+                .bg(colors(cx).at)
+                .px(space::SM)
                 .children(signal)
-                .child(
-                    div()
-                        .min_w_0()
-                        .max_w(space::XL * 6.)
-                        .truncate()
-                        .child(name.to_owned()),
-                )
-                .children(number)
+                .child(div().max_w(width::tag()).child(tiny(name.to_owned()).dim()))
+                .children(number.map(|n| tiny(n).dim()))
                 .into_any_element(),
         )
     }
@@ -363,11 +353,8 @@ impl DocKind for TerminalDocs {
 struct UnavailableTerminal;
 
 impl Render for UnavailableTerminal {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .p(ui::GAP)
-            .text_color(theme(cx).muted)
-            .child("Cannot start a shell in this worktree.")
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        empty("Cannot start a shell in this worktree.")
     }
 }
 
