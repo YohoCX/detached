@@ -542,8 +542,13 @@ fn a_run_keeps_its_stop_when_its_definition_changes_or_goes(cx: &mut TestAppCont
     let file = |name: &str| store.local.join(format!("local/processes/{name}.toml"));
     for (name, change) in [("web", true), ("api", false)] {
         let row = format!("processes.row.{name}");
-        wait_until(cx, |cx| cx.find(row.clone()).is_some());
-        cx.click(format!("processes.start.{name}"));
+        let start = format!("processes.start.{name}");
+        // It is off while the stop before it goes on.
+        wait_until(cx, |cx| {
+            cx.find(start.clone())
+                .is_some_and(|b| b.disabled().is_none())
+        });
+        cx.click(start);
         wait_label(cx, &format!("processes.state.{name}"), "Running");
         match change {
             true => std::fs::write(file(name), "command = \"echo changed\"\n").unwrap(),
