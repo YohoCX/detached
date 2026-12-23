@@ -234,12 +234,7 @@ impl Page {
                     .control(trusted),
             )
             .children(forks);
-        div()
-            .id("project.overview")
-            .test_support()
-            .relative()
-            .child(rows)
-            .child(ui::anchor("project.overview"))
+        div().id("project.overview").test_support().child(rows)
     }
 
     /// Whose accounts git and the merge requests use.
@@ -457,12 +452,8 @@ fn named(a: &Account) -> String {
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some((scope, repo)) = self.target.clone() else {
-            return settings_page("settings.project", "Repository", []).child(
-                div()
-                    .relative()
-                    .child(empty("Choose a repository in the menu"))
-                    .child(ui::anchor("project.overview")),
-            );
+            return settings_page("settings.project", "Repository", [])
+                .child(empty("Choose a repository in the menu"));
         };
         let name = Workspace::get(cx).name_of_in(scope.id(), &repo).to_owned();
         let host = on_host("settings.project.host", scope.id(), cx);

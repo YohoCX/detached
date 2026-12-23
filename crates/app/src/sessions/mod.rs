@@ -20,7 +20,6 @@ use crate::actions::{self, Group, Registration};
 use crate::dock;
 use crate::pages::{self, PageSpec, Place};
 use crate::panel;
-use crate::tour::{self, Chord, Guide, Step};
 use crate::window;
 use kernel::workspace::Workspace;
 
@@ -44,43 +43,6 @@ fn register_dock(cx: &mut App) {
     dock::register_doc(cx, "past-chat", archive::PastChats);
 }
 
-fn guides() -> [Guide; 3] {
-    let guide = |id, since, order, title, step| Guide {
-        id,
-        since,
-        welcome: true,
-        order,
-        title,
-        steps: vec![step],
-    };
-    let new = Step {
-        target: "menu.new",
-        title: "New mission",
-        body: "Say what to do and where: an agent works on it in worktrees of its own.",
-        chord: Some(Chord::Action("mission.new")),
-        prepare: Some(tour::prepare_overview),
-    };
-    let panel = Step {
-        target: "mission.panel.hide",
-        title: "The mission's panel",
-        body: "Its next step, changes, checks, tasks and files stand beside the chat; more tools are behind +.",
-        chord: Some(Chord::Action("panel.rightRail")),
-        prepare: Some(tour::prepare_session),
-    };
-    let end = Step {
-        target: "mission.more",
-        title: "Finish a mission",
-        body: "Finish says what is left and what happens to it. The mission stays in History.",
-        chord: None,
-        prepare: Some(tour::prepare_session),
-    };
-    [
-        guide("missions", "0.9.0", 30, "New mission", new),
-        guide("screens", "0.11.0", 40, "The mission's panel", panel),
-        guide("finish-session", "0.11.0", 70, "Finish a mission", end),
-    ]
-}
-
 pub fn register(cx: &mut App) -> Vec<Registration> {
     kernel::workset::register_shell_blocker(cx, crate::terminal::live_in);
     finish::watch(cx);
@@ -89,9 +51,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     changes::register(cx);
     checks::register(cx);
     team::register(cx);
-    for guide in guides() {
-        crate::tour::register_guide(cx, guide);
-    }
     let has_session = |cx: &App| {
         let workspace = Workspace::get(cx);
         workspace

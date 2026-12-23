@@ -161,8 +161,6 @@ impl Screen {
             Some(setting) => row.under(setting),
             None => row,
         };
-        let anchor =
-            (target == NavTarget::Page("workspace")).then(|| ui::anchor("settings.nav.workspace"));
         let picked = self.selected_nav(cx).as_ref() == Some(&target);
         let row = row
             .on(On::Ground)
@@ -172,13 +170,7 @@ impl Screen {
                 this.select_nav(target.clone(), cx);
                 cx.notify();
             }));
-        Some(
-            div()
-                .relative()
-                .child(row)
-                .children(anchor)
-                .into_any_element(),
-        )
+        Some(row.into_any_element())
     }
 
     pub(super) fn nav(&self, cx: &mut Context<Self>) -> Rail {
@@ -187,7 +179,6 @@ impl Screen {
             .on(On::Ground)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)));
         let filter = div()
-            .relative()
             .px(space::XS)
             .key_context("SettingsFilter")
             .child(search(
@@ -195,8 +186,7 @@ impl Screen {
                 &self.filter,
                 "Search settings",
                 cx,
-            ))
-            .child(ui::anchor("settings.nav.filter"));
+            ));
         let mut groups = column().id("settings.nav").test_support().gap(space::LG);
         let mut empty = true;
         for group in GROUPS {

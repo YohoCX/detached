@@ -18,7 +18,6 @@ use kernel::remote::{LinkState, Remote};
 use kernel::repo::Repo;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
-use ui::menu;
 
 fn path(p: impl AsRef<Path>) -> String {
     p.as_ref().display().to_string()

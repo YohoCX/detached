@@ -1,22 +1,20 @@
 //! Installed agents: which work here, their version and login, and in each row's details the
 //! program it runs.
 
-pub(super) mod tours;
-
 use std::path::Path;
 use std::time::Duration;
 
 use detached_core::adapters::{self, Cli, Config, LoginStatus, PROVIDERS, Provider};
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString,
-    Styled, Task, Window, div, prelude::FluentBuilder,
+    Styled, Task, Window, prelude::FluentBuilder,
 };
 use kernel::agents::{Agents, Edit, Row, State};
 use kernel::calls::Scope;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::{Icon, column, row};
+use kit::basis::{Icon, column};
 use kit::controls::{
     Button, FieldEvent, FieldState, button, field, icon_button, segmented, toggle,
 };
@@ -368,7 +366,6 @@ impl Page {
             page.open = (!open).then_some(id);
             cx.notify();
         }));
-        let anchor = (p.name_anchor).map(|anchor| div().relative().child(ui::anchor(anchor)));
         let mut agent = setting(at(id, "row"), p.name)
             .says(at(id, "state"), line)
             .tone(tone);
@@ -378,7 +375,7 @@ impl Page {
         }
         let console = self.at_work.as_ref().filter(|w| w.agent == id);
         agent
-            .control(row().children(anchor).child(switch))
+            .control(switch)
             .when_some(console, |agent, w| agent.under(w.console.clone()))
             .when(on && open, |agent| {
                 agent.under(self.details(n, r, config, cx))

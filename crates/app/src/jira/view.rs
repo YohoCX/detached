@@ -657,8 +657,7 @@ impl JiraView {
                             this.run_jql(cx);
                             cx.stop_propagation();
                         }))
-                        .child(ui::input(&self.jql_input, cx).id("jira.jql"))
-                        .child(ui::anchor("jira.jql")),
+                        .child(ui::input(&self.jql_input, cx).id("jira.jql")),
                 )
                 .child(
                     ui::button("jira.search", "Search", cx)
@@ -695,8 +694,6 @@ impl JiraView {
                 d.child(
                     ui::quiet_button("jira.openTab", "Open as tab", cx)
                         .test_support()
-                        .relative()
-                        .child(ui::anchor("jira.openTab"))
                         .on_hint_click(move |_, w, cx| {
                             open_as_tab(selected_for_tab.clone(), source_for_tab.clone(), w, cx);
                         }),

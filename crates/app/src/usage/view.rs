@@ -253,16 +253,7 @@ impl UsageView {
         row()
             .flex_none()
             .justify_between()
-            .child(
-                row()
-                    .child(
-                        div()
-                            .relative()
-                            .child(periods)
-                            .child(ui::anchor("usage.period")),
-                    )
-                    .children(machines),
-            )
+            .child(row().child(periods).children(machines))
             .child(
                 row()
                     .flex_none()
@@ -272,12 +263,7 @@ impl UsageView {
                             .quiet()
                             .on_click(|_, _, cx| settings::open(cx, "usage")),
                     )
-                    .child(
-                        div()
-                            .relative()
-                            .child(export)
-                            .child(ui::anchor("usage.export")),
-                    )
+                    .child(export)
                     .child(
                         icon_button("usage.refresh", Icon::Refresh, "Refresh")
                             .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),

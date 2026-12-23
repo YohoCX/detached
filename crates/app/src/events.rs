@@ -324,7 +324,6 @@ impl Render for Events {
             cx.defer(move |cx| activity.update(cx, |a, cx| a.read_log_through(None, last, cx)));
         }
         let this = cx.weak_entity();
-        let anchor = div().relative().w_full().child(ui::anchor("events"));
         let mut view = page("events", "Events");
         if let Some(last) = last {
             view = view.action(button("events.clear", "Clear").quiet().on_click(
@@ -339,7 +338,7 @@ impl Render for Events {
             ));
         }
         let quiet = !(self.above.any)(cx);
-        view = view.child(anchor.child(self.above.view.clone()));
+        view = view.child(div().w_full().child(self.above.view.clone()));
         if entries.is_empty() {
             let nothing = "Nothing has gone wrong.";
             let line = div().id("events.empty").test_support().aria_label(nothing);

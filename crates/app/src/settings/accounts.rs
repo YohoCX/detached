@@ -553,8 +553,6 @@ impl Render for Page {
         let none = self.entries.is_some() && rows.is_empty() && self.form.is_none();
         settings_page("settings.accounts", "Accounts", [add])
             .track_focus(&self.focus)
-            .relative()
-            .child(ui::anchor("settings.accounts"))
             .children(host)
             .children((self.fault.clone()).map(|e| said("accounts.error", e, Tone::Bad)))
             .children(self.form.as_ref().map(|f| self.form(f, cx)))

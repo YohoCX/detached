@@ -1,110 +1,41 @@
-//! Guided tour and What's new guides over the real UI.
+//! The tour of the window and what is new in it, over the real controls.
 
+mod guides;
 mod overlay;
 
-use gpui_kit::{App, Global, Window};
+use gpui_kit::{App, Window};
 use kernel::ui_state;
 
+pub use guides::News;
+use guides::{NEWS, WELCOME};
+
 use crate::actions::{self, Group, Registration};
-use crate::{keymap, settings, shell};
+use crate::{settings, shell};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const SEEN_VERSION_KEY: &str = "tour.seenVersion";
 pub const COMPLETED_KEY: &str = "tour.completed";
 pub const WELCOME_ID: &str = "welcome";
 
-const MAC: bool = cfg!(target_os = "macos");
-
-pub type Prepare = fn(&mut Window, &mut App);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Chord {
-    /// Looked up from the active keymap for an action id.
-    Action(&'static str),
-    /// Key chord (`Cmd+Shift+Space`) or range (`Mod+1..9`), formatted for the OS.
-    Keys(&'static str),
-}
-
-impl Chord {
-    pub(crate) fn caps(self, cx: &App) -> Vec<String> {
-        let formatted = match self {
-            Self::Action(id) => keymap::chord_for(id, cx),
-            Self::Keys(spec) => keymap::parse(spec, MAC)
-                .map(|c| keymap::format(&c, MAC))
-                .unwrap_or_else(|| spec.replace("Mod+", if MAC { "⌘" } else { "Ctrl+" })),
-        };
-        formatted
-            .split_whitespace()
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .collect()
-    }
-}
-
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub struct Step {
+    /// The `ui::anchor` it points at; a step without one on the screen is left out.
     pub target: &'static str,
     pub title: &'static str,
     pub body: &'static str,
-    pub chord: Option<Chord>,
-    pub prepare: Option<Prepare>,
-}
-
-#[derive(Clone)]
-pub struct Guide {
-    pub id: &'static str,
-    pub since: &'static str,
-    pub welcome: bool,
-    pub order: u32,
-    pub title: &'static str,
-    pub steps: Vec<Step>,
-}
-
-#[derive(Default)]
-struct Registry {
-    guides: Vec<Guide>,
-}
-
-impl Global for Registry {}
-
-pub(super) struct ActiveTarget(pub(super) Option<&'static str>);
-
-impl Global for ActiveTarget {}
-
-pub(crate) fn active_target(cx: &App) -> Option<&'static str> {
-    cx.try_global::<ActiveTarget>().and_then(|t| t.0)
-}
-
-/// Registers a feature's guide; called by each feature from its own `register(cx)`.
-pub fn register_guide(cx: &mut App, guide: Guide) {
-    let guides = &mut cx.default_global::<Registry>().guides;
-    guides.retain(|g| g.id != guide.id);
-    guides.push(guide);
-}
-
-pub fn guides(cx: &App) -> Vec<Guide> {
-    cx.try_global::<Registry>()
-        .map_or_else(Vec::new, |r| r.guides.clone())
+    /// The action whose keys it shows.
+    pub key: Option<&'static str>,
+    pub prepare: fn(&mut Window, &mut App),
 }
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     overlay::init(cx);
     shell::overlay(cx, overlay::layer);
+    let welcome = "tour.welcome";
+    let news = "tour.whatsNew";
     vec![
-        actions::register(
-            cx,
-            "tour.welcome",
-            "Show welcome tour",
-            Group::View,
-            start_welcome,
-        ),
-        actions::register(
-            cx,
-            "tour.whatsNew",
-            "What's new",
-            Group::View,
-            start_whats_new,
-        ),
+        actions::register(cx, welcome, "Show welcome tour", Group::View, start_welcome),
+        actions::register(cx, news, "What's new", Group::View, start_whats_new),
     ]
 }
 
@@ -116,39 +47,20 @@ pub fn completed(cx: &App) -> Vec<String> {
     ui_state::get(COMPLETED_KEY, cx).unwrap_or_default()
 }
 
-/// Closes modals and opens Today with the menu in sight.
-pub fn prepare_overview(window: &mut Window, cx: &mut App) {
+/// Takes away what covers the page and shows the menu.
+pub fn over_the_page(window: &mut Window, cx: &mut App) {
     settings::close(cx);
     shell::close_overlay(window, cx);
-    shell::show_overview(window, cx);
     shell::set_menu(true, window, cx);
 }
 
-/// Closes modals and opens the mission.
-pub fn prepare_session(window: &mut Window, cx: &mut App) {
+pub fn in_mission(window: &mut Window, cx: &mut App) {
     settings::close(cx);
     shell::close_overlay(window, cx);
     shell::enter_session(window, cx);
 }
 
-pub(crate) fn prepare_screen(
-    id: &'static str,
-    action: &'static str,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    settings::close(cx);
-    if shell::overlay_active(window, cx).as_deref() != Some(id) {
-        actions::dispatch(window, cx, action);
-    }
-}
-
-pub(crate) fn prepare_settings(page: &'static str, window: &mut Window, cx: &mut App) {
-    shell::close_overlay(window, cx);
-    settings::open(cx, page);
-}
-
-pub(crate) fn parse_version(s: &str) -> (u32, u32, u32) {
+fn parse_version(s: &str) -> (u32, u32, u32) {
     let core = s.split(['-', '+']).next().unwrap_or("");
     let mut parts = core.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
     (
@@ -158,7 +70,7 @@ pub(crate) fn parse_version(s: &str) -> (u32, u32, u32) {
     )
 }
 
-pub(crate) fn version_newer(candidate: &str, than: &str) -> bool {
+fn version_newer(candidate: &str, than: &str) -> bool {
     parse_version(candidate) > parse_version(than)
 }
 
@@ -166,108 +78,65 @@ fn max_version<'a>(a: &'a str, b: &'a str) -> &'a str {
     if version_newer(b, a) { b } else { a }
 }
 
-pub(crate) fn record_finished(
-    guide_ids: &[&'static str],
-    store_version: Option<&str>,
-    cx: &mut App,
-) {
+fn record_finished(id: &'static str, store_version: Option<&str>, cx: &mut App) {
     let mut done = completed(cx);
-    let mut changed = false;
-    for &id in guide_ids {
-        if !done.iter().any(|existing| existing == id) {
-            done.push(id.into());
-            changed = true;
-        }
-    }
-    if changed {
+    if !done.iter().any(|existing| existing == id) {
+        done.push(id.into());
         ui_state::set(COMPLETED_KEY, done, cx);
     }
-    if let Some(version) = store_version {
-        let should_store = seen_version(cx)
-            .as_deref()
-            .is_none_or(|prev| version_newer(version, prev));
-        if should_store {
-            ui_state::set(SEEN_VERSION_KEY, version, cx);
-        }
+    if let Some(version) = store_version
+        && seen_version(cx).is_none_or(|seen| version_newer(version, &seen))
+    {
+        ui_state::set(SEEN_VERSION_KEY, version, cx);
     }
 }
 
-fn welcome_steps(cx: &App) -> (Vec<&'static str>, Vec<Step>) {
-    let mut list: Vec<_> = guides(cx).into_iter().filter(|g| g.welcome).collect();
-    list.sort_by_key(|g| g.order);
-    let mut ids = vec![WELCOME_ID];
-    let mut steps = Vec::new();
-    for g in list {
-        ids.push(g.id);
-        steps.extend(g.steps);
-    }
-    (ids, steps)
+/// What came after `newer_than`, the oldest first; without it what came last.
+pub fn whats_new(all: &'static [News], newer_than: Option<&str>) -> Vec<&'static News> {
+    let latest = all.iter().map(|n| parse_version(n.since)).max();
+    all.iter()
+        .filter(|n| match newer_than {
+            Some(seen) => version_newer(n.since, seen),
+            None => Some(parse_version(n.since)) == latest,
+        })
+        .collect()
 }
 
-pub fn whats_new_guides(cx: &App, newer_than: Option<&str>) -> Vec<Guide> {
-    let mut list: Vec<_> = guides(cx)
-        .into_iter()
-        .filter(|g| !g.welcome && !g.steps.is_empty())
-        .collect();
-    if let Some(prev) = newer_than {
-        list.retain(|g| version_newer(g.since, prev));
-    } else if let Some(latest) = list.iter().map(|g| parse_version(g.since)).max() {
-        list.retain(|g| parse_version(g.since) == latest);
-    }
-    list.sort_by_key(|g| (parse_version(g.since), g.order));
-    list
-}
-
-fn target_version(guides: &[Guide]) -> String {
-    guides
-        .iter()
-        .fold(CURRENT_VERSION, |best, g| max_version(best, g.since))
-        .to_owned()
-}
-
-pub fn latest_version(cx: &App) -> String {
-    target_version(&guides(cx))
+pub fn latest_version() -> String {
+    let news = NEWS.iter().map(|n| n.since);
+    news.fold(CURRENT_VERSION, max_version).to_owned()
 }
 
 pub fn start_welcome(window: &mut Window, cx: &mut App) {
-    let (ids, steps) = welcome_steps(cx);
-    if steps.is_empty() {
-        return;
-    }
-    start_steps(ids, steps, Some(latest_version(cx)), window, cx);
+    let steps = WELCOME.to_vec();
+    start_steps(WELCOME_ID, steps, Some(latest_version()), window, cx);
 }
 
 pub fn start_whats_new(window: &mut Window, cx: &mut App) {
-    let prev = seen_version(cx);
-    let mut list = match prev.as_deref() {
-        Some(v) => whats_new_guides(cx, Some(v)),
-        None => whats_new_guides(cx, None),
-    };
-    if list.is_empty() && prev.is_some() {
-        list = whats_new_guides(cx, None);
+    let mut news = whats_new(NEWS, seen_version(cx).as_deref());
+    if news.is_empty() {
+        news = whats_new(NEWS, None);
     }
-    if list.is_empty() {
-        kernel::activity::say("No What's new guides for this version.", false, cx);
-        return;
-    }
-    let version = target_version(&list);
-    let ids: Vec<_> = list.iter().map(|g| g.id).collect();
-    let steps: Vec<_> = list.into_iter().flat_map(|g| g.steps).collect();
-    start_steps(ids, steps, Some(version), window, cx);
+    show_news(&news, window, cx);
 }
 
-/// Starts a custom sequence of steps in `window`; used by commands and tests.
+fn show_news(news: &[&'static News], window: &mut Window, cx: &mut App) {
+    let steps = news.iter().flat_map(|n| n.steps).copied().collect();
+    start_steps("news", steps, Some(latest_version()), window, cx);
+}
+
+/// Shows `steps` in `window`; the end of them is remembered under `id`.
 pub fn start_steps(
-    guide_ids: Vec<&'static str>,
+    id: &'static str,
     steps: Vec<Step>,
     store_version: Option<String>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    overlay::start(guide_ids, steps, store_version, window, cx);
+    overlay::start(id, steps, store_version, window, cx);
 }
 
-/// Auto-starts the welcome tour on a fresh config or What's new after an update.
+/// Starts the tour on a fresh config or What's new after an update.
 /// Called only from `main.rs` on interactive launches (never in tests, `--smoke`, or `make drive`).
 pub fn auto_start(cx: &mut App) {
     let Some(window) = shell::main_window(cx) else {
@@ -277,21 +146,16 @@ pub fn auto_start(cx: &mut App) {
 }
 
 pub fn auto_start_in(window: &mut Window, cx: &mut App) {
-    let seen = seen_version(cx);
-    let done = completed(cx);
-    if seen.is_none() && !done.iter().any(|id| id == WELCOME_ID) {
-        start_welcome(window, cx);
-        return;
-    }
-    if let Some(prev) = seen {
-        let list = whats_new_guides(cx, Some(&prev));
-        if !list.is_empty() {
-            let version = target_version(&list);
-            let ids: Vec<_> = list.iter().map(|g| g.id).collect();
-            let steps: Vec<_> = list.into_iter().flat_map(|g| g.steps).collect();
-            start_steps(ids, steps, Some(version), window, cx);
-        } else if version_newer(CURRENT_VERSION, &prev) {
-            ui_state::set(SEEN_VERSION_KEY, CURRENT_VERSION, cx);
+    match seen_version(cx) {
+        None if !completed(cx).iter().any(|id| id == WELCOME_ID) => start_welcome(window, cx),
+        None => {}
+        Some(seen) => {
+            let news = whats_new(NEWS, Some(&seen));
+            if !news.is_empty() {
+                show_news(&news, window, cx);
+            } else if version_newer(CURRENT_VERSION, &seen) {
+                ui_state::set(SEEN_VERSION_KEY, CURRENT_VERSION, cx);
+            }
         }
     }
 }
@@ -310,6 +174,28 @@ mod tests {
         assert!(!version_newer("0.9.1", "0.9.1"));
         assert!(!version_newer("0.8.9", "0.9.0"));
         assert_eq!(parse_version("0.9.3-rc.1"), (0, 9, 3));
+    }
+
+    #[test]
+    fn news_are_those_after_the_version_that_was_seen() {
+        const ALL: &[News] = &[
+            News {
+                since: "0.10.0",
+                steps: &[],
+            },
+            News {
+                since: "0.11.0",
+                steps: &[],
+            },
+        ];
+        let since = |seen| {
+            let news = whats_new(ALL, seen).into_iter();
+            news.map(|n| n.since).collect::<Vec<_>>()
+        };
+        assert_eq!(since(Some("0.9.4")), ["0.10.0", "0.11.0"]);
+        assert_eq!(since(Some("0.10.0")), ["0.11.0"]);
+        assert!(since(Some("0.11.0")).is_empty());
+        assert_eq!(since(None), ["0.11.0"]);
     }
 
     #[test]

@@ -75,82 +75,9 @@ fn register_hosts(cx: &mut App) {
 
 type Act = fn(&mut Window, &mut App);
 
-fn register_guides(cx: &mut App) {
-    let step = |target, title, body, prepare: crate::tour::Prepare| crate::tour::Step {
-        target,
-        title,
-        body,
-        chord: None,
-        prepare: Some(prepare),
-    };
-    let menu = crate::tour::prepare_overview;
-    let events = |w: &mut Window, cx: &mut App| {
-        crate::tour::prepare_overview(w, cx);
-        pages::open(pages::EVENTS, w, cx);
-    };
-    let guides = [
-        (
-            "rail-events",
-            "0.9.3",
-            30,
-            "Events",
-            vec![step(
-                "events",
-                "Warnings and actions",
-                "A failed pipeline and open findings of Council stand first. Press a row to read the log or to open the findings. What happened in this run follows, by day.",
-                events,
-            )],
-        ),
-        (
-            "new-window",
-            "0.11.0",
-            10,
-            "The new window",
-            vec![
-                step(
-                    "page.today",
-                    "Start here",
-                    "Say what to do and where. What waits for you, works and is ready stands below.",
-                    menu,
-                ),
-                step(
-                    "missions",
-                    "Your missions",
-                    "They stand by what they need: an answer, time, or nothing. A press opens the chat of one.",
-                    menu,
-                ),
-                step(
-                    "mission.panel.hide",
-                    "Everything of a mission in one panel",
-                    "Its next step, changes and files. A terminal, processes, the log and more are behind +.",
-                    crate::tour::prepare_session,
-                ),
-                step(
-                    "menu.more",
-                    "The rest",
-                    "Issues, merge requests, pipelines, events, docs and processes of the whole workspace.",
-                    menu,
-                ),
-            ],
-        ),
-    ];
-    for (id, since, order, title, steps) in guides {
-        let guide = crate::tour::Guide {
-            id,
-            since,
-            welcome: false,
-            order,
-            title,
-            steps,
-        };
-        crate::tour::register_guide(cx, guide);
-    }
-}
-
 /// Registers shell navigation actions before the window opens.
 pub fn register(cx: &mut App) -> Vec<Registration> {
     register_hosts(cx);
-    register_guides(cx);
     dock::register_strip_ends(
         cx,
         dock::StripEnds {

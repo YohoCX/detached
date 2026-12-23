@@ -6,8 +6,8 @@ mod relay;
 use detached_core::error::{Error, Result};
 use detached_remote::Relays;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled,
-    Subscription, Task, Window, div, prelude::FluentBuilder,
+    AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Subscription,
+    Task, Window, prelude::FluentBuilder,
 };
 use kernel::blocking;
 use kernel::calls::{Scope, SettingsEdit, WriteOutcome};
@@ -339,12 +339,7 @@ impl Render for Network {
                 ))
             })
             .children((self.fault.clone()).map(|e| said("network.fault", e, Tone::Bad)))
-            .child(
-                div()
-                    .relative()
-                    .child(ui::anchor("settings.nav.remote.page"))
-                    .child(self.access(&name, writes, cx)),
-            )
+            .child(self.access(&name, writes, cx))
             .child(self.relays_section(writes, cx))
             .child(self.check_section(cx))
     }

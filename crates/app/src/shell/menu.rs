@@ -107,6 +107,7 @@ impl Shell {
         };
         let ground = icon_button("menu.ground", Icon::Picture, "Background");
         let ground = popover(ground, |_, cx| ground::picker(cx)).bare();
+        let ground = marked(ground, "menu.ground");
         let settings = icon_button("rail.settings", Icon::Gear, "Settings")
             .on_click(|_, w, cx| actions::dispatch(w, cx, "app.settings"));
         column()

@@ -270,8 +270,6 @@ impl Page {
             })
         });
         let every = div()
-            .relative()
-            .child(ui::anchor("plugins.section.global"))
             .children(none)
             .child(section("plugins.section.global", settings().children(all)));
         parts.push(every.into_any_element());

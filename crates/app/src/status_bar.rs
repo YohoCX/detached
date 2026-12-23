@@ -238,12 +238,7 @@ impl Render for StatusBar {
                 .child(label)
         });
         if message.is_none() && primary_op.is_none() {
-            let anchor = ui::anchor("status.bar");
-            return div()
-                .flex_none()
-                .size(px(1.))
-                .child(anchor)
-                .into_any_element();
+            return div().into_any_element();
         }
         div()
             .id("status.bar")
@@ -261,7 +256,6 @@ impl Render for StatusBar {
             .children(message)
             .children(primary_op)
             .children(extra_ops)
-            .child(ui::anchor("status.bar"))
             .into_any_element()
     }
 }
