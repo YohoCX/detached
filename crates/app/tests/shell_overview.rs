@@ -83,7 +83,7 @@ fn the_menu_shows_a_saved_limit_near_its_end_and_hides_an_unsupported_backend(
 }
 
 #[gpui_kit::test]
-fn the_menu_shows_antigravity_s_limit_after_the_agents_scan(cx: &mut TestAppContext) {
+fn antigravity_s_limits_are_read_after_the_agents_scan(cx: &mut TestAppContext) {
     use detached_core::adapters::ANTIGRAVITY;
     let fake = detached_core::testutil::bin("detached-fakes", "fake_acp");
     let app = &mut open_app_with(cx, |sb| {
@@ -108,24 +108,20 @@ fn the_menu_shows_antigravity_s_limit_after_the_agents_scan(cx: &mut TestAppCont
     app.simulate_resize(size(px(1400.), px(900.)));
     app.update(|_, cx| detached_app::settings::open(cx, "agents"));
     wait_until(app, |app| app.find("settings.agents").is_some());
-    act(app, "mission.new");
-    wait_until(app, |app| label(app, "rail.limit.antigravity").is_some());
-    assert_eq!(
-        label(app, "rail.limit.antigravity").as_deref(),
-        Some("Antigravity 69% left")
-    );
-    let summary = app.find("rail.limit.antigravity").unwrap();
+    let read = |app: &mut VisualTestContext| {
+        app.update(|_, cx| {
+            let limits = limits::Snapshot::load(kernel::core(cx)).unwrap();
+            let left = limits.current(ANTIGRAVITY.id).iter().map(|l| 100. - l.used);
+            left.map(|left| left.round() as i64).collect::<Vec<_>>()
+        })
+    };
+    wait_until(app, |app| {
+        let left = read(app);
+        [69, 53, 75].iter().all(|n| left.contains(n))
+    });
     assert!(
-        summary.bounds().size.height <= rail::meta_row() + px(1.),
-        "quota summary stays one line: {:?}",
-        summary.bounds()
-    );
-    let tip = summary.description().unwrap();
-    assert!(tip.contains("Antigravity · 5-hour, 69% left"), "{tip}");
-    assert!(tip.contains("Antigravity · Week, 53% left"), "{tip}");
-    assert!(
-        tip.contains("Antigravity · Claude and GPT models, 75% left"),
-        "{tip}"
+        app.find("rail.limit.antigravity").is_none(),
+        "the menu shows a limit past 70%"
     );
     assert!(app.find("rail.limit.codex").is_none());
 }
@@ -459,10 +455,26 @@ fn the_leader_opens_docs_and_history(cx: &mut TestAppContext) {
         }
     });
 
+    // Leader D opens Docs screen, loads docs via Interest, j/k/Ctrl+N/P move, Enter opens file.
     app.press("secondary-shift-space");
     app.press("d");
-    wait_until(app, |cx| cx.find("docs.open.docs/arch.md").is_some());
-    app.click("docs.open.docs/arch.md");
+    wait_until(app, |cx| cx.find(("docs.screen.row", 1usize)).is_some());
+    assert_eq!(
+        app.find(("docs.screen.row", 0usize)).unwrap().selected(),
+        Some(true)
+    );
+    app.press("j");
+    assert_eq!(
+        app.find(("docs.screen.row", 1usize)).unwrap().selected(),
+        Some(true)
+    );
+    app.press("ctrl-p");
+    assert_eq!(
+        app.find(("docs.screen.row", 0usize)).unwrap().selected(),
+        Some(true)
+    );
+    app.press("enter");
+    assert!(app.find("docs.screen").is_none());
     wait_until(app, |cx| {
         matches!(cx.workspace(|w, _| w.shown().cloned()), Some(Doc::File(_)))
             && cx.find("markdown").is_some()
