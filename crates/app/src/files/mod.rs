@@ -11,6 +11,7 @@ mod head;
 mod loose;
 mod markdown;
 mod open;
+mod patch;
 mod report;
 mod settings;
 mod tree;

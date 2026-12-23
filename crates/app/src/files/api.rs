@@ -11,13 +11,14 @@ pub use detached_core::types::Side;
 pub use gpui_kit::component::diff::DiffSide;
 
 pub use super::changes::open_compare_for;
-pub(crate) use super::changes::{Compared, compared, patch, select_change};
+pub(crate) use super::changes::{Compared, compared, select_change};
 pub(crate) use super::content::format as image_format;
 pub use super::diff::DiffView;
 pub use super::markdown::web::ImageFetch;
 pub(crate) use super::markdown::{agent_link_menu, first_agent_file_link, reveal_agent_link};
 pub use super::markdown::{markdown_options, markdown_options_in};
 pub use super::open::{cli_paths, listen, open_paths, url_paths};
+pub(crate) use super::patch::{Patch, Shown};
 pub use super::report::open as open_report;
 pub(crate) use super::settings::restore_hidden;
 pub(crate) use super::tree::DragFile;
