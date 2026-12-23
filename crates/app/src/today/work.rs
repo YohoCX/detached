@@ -392,9 +392,14 @@ pub(super) fn working(cx: &App) -> Option<impl IntoElement + use<>> {
         }
     }
     let turns = turns.into_iter().map(|(turn, more)| {
+        // A mission is named after its first message, which says nothing twice.
+        let detail = match turn.place.starts_with(turn.detail.trim_end_matches('…')) {
+            true => "Thinking".into(),
+            false => turn.detail,
+        };
         let under = match more {
-            0 => turn.detail,
-            more => format!("{}, and {more} more at work", turn.detail),
+            0 => detail,
+            more => format!("{detail}, and {more} more at work"),
         };
         let row = list_row(
             SharedString::from(format!("today.working.{}", turn.mission)),

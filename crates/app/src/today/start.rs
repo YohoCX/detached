@@ -1,5 +1,6 @@
 //! The field for new work: what to do, in which repositories, on which machine, by which model.
 
+use detached_core::adapters::Provider;
 use detached_core::backend::{Model, random};
 use detached_core::chat_settings::Preset;
 use detached_core::sessions::Beginning;
@@ -7,22 +8,26 @@ use detached_core::tracker::{Issue, SearchPage, TrackerInfo};
 use detached_core::types::RepoInfo;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString,
-    Styled, Subscription, WeakEntity, Window, div,
+    Styled, Subscription, WeakEntity, Window, div, prelude::*,
 };
+use kernel::agents::{Agents, Edit};
 use kernel::calls::{ScopeId, Start};
 use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
+use kit::Tone;
 use kit::basis::{Icon, row};
 use kit::controls::{AreaState, FieldEvent, Menu, button, item, menu, menu_button};
-use kit::patterns::{agent, composer};
+use kit::patterns::{agent, composer, said};
 use kit::tokens::space;
 
+use super::first;
 use crate::pages::{self, NewWork, Work};
-use crate::{chat, jira, remote, repos, waiting};
+use crate::{chat, jira, remote, repos, settings, waiting};
 
 const ASK: &str = "What should we work on?";
+const NO_AGENT: &str = "No agent here yet";
 const NONE: &str = "Add a repository to start working";
 /// Repositories that stand beside the field; the rest is behind a menu.
 const NEAR: usize = 5;
@@ -35,9 +40,14 @@ pub(super) struct Field {
     branch: Option<String>,
     /// The agent and its model, when they are not the usual ones.
     model: Option<(&'static str, String)>,
+    agents: Entity<Agents>,
+    /// The agents of this machine were asked for.
+    looked: bool,
+    /// Start was pressed before they were known.
+    asked: bool,
     starting: bool,
     issues: Issues,
-    _watch: [Subscription; 4],
+    _watch: [Subscription; 6],
 }
 
 #[derive(Default)]
@@ -78,7 +88,21 @@ impl Field {
             text.set_value(draft, window, cx);
             text
         });
+        let agents = Agents::in_scope(cx, &scope);
         let watch = [
+            cx.observe_in(&agents, window, |this, _, window, cx| {
+                if this.asked && this.here(cx).is_some() {
+                    this.asked = false;
+                    this.start(window, cx);
+                }
+                cx.notify();
+            }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                // One may have been installed in a terminal meanwhile.
+                if window.is_window_active() && this.bare(cx) {
+                    this.look(cx);
+                }
+            }),
             cx.observe(&Workspace::global(cx), |this: &mut Self, _, cx| {
                 this.follow(cx)
             }),
@@ -104,6 +128,9 @@ impl Field {
             picked: vec![],
             branch: None,
             model: None,
+            agents,
+            looked: false,
+            asked: false,
             starting: false,
             issues: Issues::default(),
             _watch: watch,
@@ -125,7 +152,41 @@ impl Field {
         if let [only] = &takes[..] {
             self.picked = vec![only.path.clone()];
         }
+        if !self.looked && Workspace::get(cx).scope().is_connected() {
+            self.looked = true;
+            if self.here(cx).is_none_or(|here| here.is_empty()) {
+                self.look(cx);
+            }
+        }
         cx.notify();
+    }
+
+    /// Asks the machine which agents it has.
+    fn look(&self, cx: &mut Context<Self>) {
+        let found = Workspace::get(cx).scope().edit_agents(cx, Edit::Scan);
+        kernel::spawn_entity(cx, async move |this, cx| {
+            if let Err(e) = found.await {
+                _ = this.update(cx, |this, cx| {
+                    this.asked = false;
+                    kernel::activity::say(e.to_string(), true, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// The agents installed on the machine; none until it has said.
+    fn here(&self, cx: &App) -> Option<Vec<&'static Provider>> {
+        let agents = self.agents.read(cx);
+        let config = kernel::chat::provider_config_in(&self.scope, cx);
+        let rows = agents.rows.iter().filter(|r| r.cli.is_some());
+        let shown = rows.map(|r| r.provider).filter(|p| config.shows(p));
+        agents.loaded().then(|| shown.collect())
+    }
+
+    /// No agent can work here.
+    fn bare(&self, cx: &App) -> bool {
+        self.here(cx).is_some_and(|here| here.is_empty())
     }
 
     /// Takes the work another place opened the page for.
@@ -193,10 +254,14 @@ impl Field {
     fn agent(&self, cx: &App) -> Option<(&'static str, Option<String>, String)> {
         let settings = Settings::in_scope(cx, &self.scope)?;
         let preset = Preset::read(settings);
-        let usual = kernel::chat::default_provider_in(&self.scope, cx)?;
+        let here = self.here(cx);
+        let is_here = |id: &str| here.as_ref().is_none_or(|h| h.iter().any(|p| p.id == id));
+        let usual = kernel::chat::default_provider_in(&self.scope, cx)
+            .filter(|p| is_here(p.id))
+            .or_else(|| here.as_ref()?.first().copied())?;
         let (provider, model) = match &self.model {
-            Some((provider, model)) => (*provider, Some(model.clone())),
-            None => (
+            Some((provider, model)) if is_here(provider) => (*provider, Some(model.clone())),
+            _ => (
                 usual.id,
                 preset.providers.get(usual.id).and_then(|c| c.model.clone()),
             ),
@@ -209,6 +274,7 @@ impl Field {
         let text = self.text.read(cx).value().trim().to_owned();
         if text.is_empty()
             || self.starting
+            || self.asked
             || takes(&self.scope, cx).is_empty()
             || !kernel::chat::can_start(cx)
         {
@@ -217,6 +283,10 @@ impl Field {
         let Some((provider, model, _)) = self.agent(cx) else {
             return;
         };
+        if self.here(cx).is_none() {
+            self.asked = true;
+            return cx.notify();
+        }
         let mut recent: Vec<_> = takes(&self.scope, cx).into_iter().map(|r| r.path).collect();
         recent.sort_by_key(|p| !self.picked.contains(p));
         ui_state::set(&key("repos", &self.scope), recent, cx);
@@ -365,7 +435,8 @@ impl Field {
         };
         let preset = Preset::read(settings);
         let mut items = menu();
-        for p in kernel::chat::providers(cx) {
+        let here = self.here(cx);
+        for p in here.unwrap_or_else(|| kernel::chat::providers(cx)) {
             let models = preset.models(p.id);
             items = items.group(p.name);
             let usual = Model::find(models, "default").is_none();
@@ -395,7 +466,9 @@ impl Render for Field {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let takes = takes(&self.scope, cx);
         let none = takes.is_empty() && Workspace::get(cx).loaded();
-        let off = takes.is_empty() || self.starting;
+        let starting = self.starting || self.asked;
+        let off = takes.is_empty() || starting;
+        let bare = self.bare(cx);
         self.text.update(cx, |text, cx| {
             let words = if none { NONE } else { ASK };
             if text.presentation().placeholder().as_ref() != words {
@@ -411,7 +484,10 @@ impl Render for Field {
                 button("today.addRepo", "Add a repository")
                     .main()
                     .icon(Icon::Plus)
-                    .on_click(|_, window, cx| repos::open_add(window, cx)),
+                    .on_click(|_, window, cx| {
+                        first::come_back(pages::TODAY, window, cx);
+                        repos::open_add(window, cx);
+                    }),
             ),
             false => place.children(self.repo_buttons(&takes, cx)),
         };
@@ -430,15 +506,27 @@ impl Render for Field {
             .children(self.machine_button(cx))
             .child(div().flex_1())
             .children(self.issue_button(cx));
+        let who = match bare {
+            true => row()
+                .gap(space::SM)
+                .child(said("today.noAgent", NO_AGENT, Tone::Dim))
+                .child(
+                    button("today.setUpAgent", "Set up an agent")
+                        .on_click(|_, _, cx| settings::open(cx, "agents")),
+                )
+                .into_any_element(),
+            false => div().children(self.agent_button(cx)).into_any_element(),
+        };
         let this = self.me.clone();
         composer("today.field", &self.text, |_| {
             gpui_kit::Empty.into_any_element()
         })
         .buttons("today.start", "today.stop")
-        .says(if self.starting { "Starting" } else { "Start" })
-        .disabled(off)
+        .says(if starting { "Starting" } else { "Start" })
+        .disabled(off || bare)
+        .when(bare, |c| c.tip("It starts once an agent is set up"))
         .over(place)
-        .trail(div().children(self.agent_button(cx)))
+        .trail(who)
         .on_sent(move |_, window, cx| {
             this.update(cx, |this, cx| this.start(window, cx)).ok();
         })

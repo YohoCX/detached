@@ -1,15 +1,17 @@
 //! The first page: new work, what waits, what is ready, what is at work.
 
 use std::path::Path;
+use std::time::Duration;
 
 use detached_app::{chat, pages};
-use detached_core::adapters::CLAUDE;
+use detached_core::adapters::{BLOCK, CLAUDE, Config, PROVIDERS};
 use detached_core::chat_settings::Preset;
 use detached_core::sessions;
 use detached_core::testutil::claude::fake;
 use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext, px, size};
+use kernel::agents::Edit;
 use kernel::doc::Doc;
 use kernel::session::Item;
 use kernel::ui_state;
@@ -131,6 +133,61 @@ fn an_app_without_repositories_offers_to_add_one(cx: &mut TestAppContext) {
     app.press("secondary-n");
     app.input("Nothing takes this");
     assert!(off(app, "today.start"));
+
+    let api = repo(&app.sb, "api");
+    app.click("today.addRepo");
+    wait_until(app, |app| app.find("add.choose").is_some());
+    app.click("add.choose");
+    app.simulate_path_prompt_response(|_| Some(vec![api]));
+    wait_until(app, |app| {
+        let go = app.find("add.go");
+        go.is_some_and(|b| b.disabled() != Some(true))
+    });
+    app.click("add.go");
+    wait_until(app, |app| app.find("today.repo.api").is_some());
+}
+
+#[gpui_kit::test]
+fn without_an_agent_nothing_starts_and_the_words_stay(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        let nowhere = PROVIDERS.map(|p| (p.id.into(), "/nowhere/agent".into()));
+        let config = Config {
+            cli: nowhere.into(),
+            ..Config::default()
+        };
+        sb.state.set_block(BLOCK, config).unwrap();
+    });
+    act(app, "mission.new");
+    app.input("Fix the readme");
+    app.press("enter");
+    wait_until(app, |app| app.find("today.noAgent").is_some());
+    assert!(app.find("today.agent").is_none());
+    assert!(off(app, "today.start"));
+    app.update(|w, cx| w.hover("today.start", cx));
+    app.executor().advance_clock(Duration::from_secs(1));
+    settle(app);
+    let why = app.update(|w, cx| {
+        w.render_frame(cx);
+        let mut texts = texts(w).into_iter();
+        texts.any(|t| t.visible() && t.text() == "It starts once an agent is set up")
+    });
+    assert!(why, "Start says why it is off");
+    app.press("enter");
+    app.workspace(|w, _| assert_eq!(w.sessions().iter().filter(|s| s.id != "main").count(), 0));
+
+    app.click("today.setUpAgent");
+    wait_until(app, |app| app.find("settings.agents").is_some());
+    let cli = fake().display().to_string();
+    app.update(|_, cx| {
+        let scope = Workspace::get(cx).scope().clone();
+        scope
+            .edit_agents(cx, Edit::Cli(CLAUDE.id.into(), cli))
+            .detach();
+    });
+    app.click("page.today");
+    wait_until(app, |app| app.find("today.agent").is_some());
+    assert!(!off(app, "today.start"), "the words are still there");
 }
 
 #[gpui_kit::test]

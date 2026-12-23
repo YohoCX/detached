@@ -41,6 +41,7 @@ pub struct Composer {
     off: bool,
     buttons: [ElementId; 2],
     says: Option<SharedString>,
+    tip: Option<SharedString>,
     over: Vec<AnyElement>,
     lead: Vec<AnyElement>,
     trail: Vec<AnyElement>,
@@ -61,6 +62,7 @@ pub fn composer(
         off: false,
         buttons: ["send".into(), "stop".into()],
         says: None,
+        tip: None,
         over: Vec::new(),
         lead: Vec::new(),
         trail: Vec::new(),
@@ -96,6 +98,12 @@ impl Composer {
     /// The button in words in the place of the round one: what is sent begins something.
     pub fn says(mut self, words: impl Into<SharedString>) -> Self {
         self.says = Some(words.into());
+        self
+    }
+
+    /// Why the button in words cannot be pressed.
+    pub fn tip(mut self, why: impl Into<SharedString>) -> Self {
+        self.tip = Some(why.into());
         self
     }
 
@@ -170,6 +178,7 @@ impl RenderOnce for Composer {
         let end = match (self.says, self.works, empty) {
             (Some(words), ..) => button(send_id, words)
                 .main()
+                .when_some(self.tip, |b, why| b.tip(why))
                 .disabled(empty || self.off)
                 .on_click(move |_, window, cx| act(Sent::Next, window, cx))
                 .into_any_element(),

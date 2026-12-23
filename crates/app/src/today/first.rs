@@ -51,15 +51,15 @@ struct Adding {
 
 impl Global for Adding {}
 
-/// Shows the page again once there is a repository.
-fn come_back(window: &mut Window, cx: &mut App) {
+/// Shows `page` again once there is a repository.
+pub(super) fn come_back(page: &'static str, window: &mut Window, cx: &mut App) {
     if !Workspace::get(cx).repos().is_empty() {
         return;
     }
-    let seen = window.observe(&Workspace::global(cx), cx, |ws, window, cx| {
+    let seen = window.observe(&Workspace::global(cx), cx, move |ws, window, cx| {
         if cx.has_global::<Adding>() && !ws.read(cx).repos().is_empty() {
             cx.remove_global::<Adding>();
-            pages::open(pages::FIRST, window, cx);
+            pages::open(page, window, cx);
         }
     });
     cx.set_global(Adding { _seen: seen });
@@ -168,7 +168,7 @@ impl Render for First {
                 n => format!("{} here", count(n, "repository", "repositories")),
             },
             button("first.repositories", "Add").on_click(|_, window, cx| {
-                come_back(window, cx);
+                come_back(pages::FIRST, window, cx);
                 repos::open_add(window, cx);
             }),
         );
