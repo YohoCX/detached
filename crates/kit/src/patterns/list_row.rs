@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::Button as Base;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement,
+    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement, IntoElement,
     MouseButton, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
     Window, div, prelude::FluentBuilder,
 };
@@ -235,9 +235,36 @@ impl RenderOnce for ListRow {
 }
 
 impl ListRow {
+    fn words(&self) -> Div {
+        let quiet = self.on == On::Ground && !self.picked && !self.unread;
+        let title = small(self.title.clone()).tone(match self.tone {
+            Tone::Ink if quiet => Tone::Dim,
+            tone => tone,
+        });
+        let title = match self.unread && self.on != On::Ground {
+            true => title.strong(),
+            false => title,
+        };
+        // The folder gives way first.
+        let title = match self.folder.clone() {
+            Some(folder) => div()
+                .flex()
+                .min_w_0()
+                .child(small(folder).faint().keeps_end())
+                .child(div().flex_none().max_w_full().child(title)),
+            None => div().w_full().min_w_0().child(title),
+        };
+        column()
+            .flex_1()
+            .gap_0()
+            .child(title)
+            .children(self.under.clone().map(|u| tiny(u).dim()))
+    }
+
     fn draw(self, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
         let c = colors(cx);
         let acts = self.on_click.is_some();
+        let words = self.words();
         let (focus, ringed) = match self.hold {
             Hold::Own if acts => {
                 let own =
@@ -257,29 +284,6 @@ impl ListRow {
         let unread = if self.unread { ", unread" } else { "" };
         let name = format!("{place}{}{unread}", self.title);
         let reached = acts.then(|| target(None, Some(name.clone().into())));
-        let quiet = self.on == On::Ground && !self.picked && !self.unread;
-        let title = small(self.title).tone(match self.tone {
-            Tone::Ink if quiet => Tone::Dim,
-            tone => tone,
-        });
-        let title = match self.unread && self.on != On::Ground {
-            true => title.strong(),
-            false => title,
-        };
-        // The folder gives way first.
-        let title = match self.folder {
-            Some(folder) => div()
-                .flex()
-                .min_w_0()
-                .child(small(folder).faint().keeps_end())
-                .child(div().flex_none().max_w_full().child(title)),
-            None => div().w_full().min_w_0().child(title),
-        };
-        let words = column()
-            .flex_1()
-            .gap_0()
-            .child(title)
-            .children(self.under.clone().map(|u| tiny(u).dim()));
         let room = height::control() * self.actions.len() as f32;
         let acting = !self.actions.is_empty();
         let actions = acting.then(|| {
