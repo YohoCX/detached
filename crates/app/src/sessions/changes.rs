@@ -15,6 +15,7 @@ use gpui_kit::{
 use kernel::doc::{DiffDoc, Doc, Location};
 use kernel::invalidate;
 use kernel::repo::Repo;
+use kernel::resource::Interest;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 use kit::Tone;
@@ -73,6 +74,8 @@ pub(super) fn register(cx: &mut App) {
 enum Want {
     File(DiffDoc),
     Repo(String),
+    /// All that the mission changed in a repository.
+    Work(String),
 }
 
 #[derive(Default)]
@@ -89,6 +92,12 @@ pub(super) fn show(doc: DiffDoc, window: &mut Window, cx: &mut App) {
 /// Shows what `repo` has not committed, or what it has over its main branch, in Changes.
 pub(super) fn show_repo(repo: String, window: &mut Window, cx: &mut App) {
     cx.set_global(Wanted(Some(Want::Repo(repo))));
+    panel::open_tool(NAME, window, cx);
+}
+
+/// Shows all that the mission changed in `repo`, in Changes.
+pub(super) fn show_work(repo: String, window: &mut Window, cx: &mut App) {
+    cx.set_global(Wanted(Some(Want::Work(repo))));
     panel::open_tool(NAME, window, cx);
 }
 
@@ -109,6 +118,7 @@ struct RepoChanges {
     name: String,
     since_base: Changed,
     since_commit: Changed,
+    main: Interest<Option<String>>,
 }
 
 struct Changes {
@@ -189,11 +199,14 @@ impl Changes {
                 Some(at) => old.swap_remove(at),
                 None => {
                     Repo::update(cx, &path, |repo, cx| repo.load_branch_names(cx));
+                    let scope = Workspace::get(cx).scope().clone();
+                    let main = kernel::forge::default_branch(cx, scope, &path);
                     RepoChanges {
                         path,
                         name,
                         since_base: Changed::default(),
                         since_commit: Changed::default(),
+                        main: Interest::observe_view(main, true, |_, cx| cx.notify(), cx),
                     }
                 }
             };
@@ -217,14 +230,13 @@ impl Changes {
             Want::File(doc) => doc,
             Want::Repo(repo) => {
                 let status = Repo::get(cx, &repo).and_then(Repo::status);
-                self.from = match status.is_some_and(|s| s.changes.is_empty()) {
+                let from = match status.is_some_and(|s| s.changes.is_empty()) {
                     true => From::Base,
                     false => From::Commit,
                 };
-                self.follow(cx);
-                self.only = Some(repo);
-                return self.pick(None, cx);
+                return self.show_only(repo, from, cx);
             }
+            Want::Work(repo) => return self.show_only(repo, From::Base, cx),
         };
         let from = match (&doc.left, &doc.right) {
             (files::Side::Head, _) => From::Commit,
@@ -235,6 +247,13 @@ impl Changes {
         self.only = None;
         self.follow(cx);
         self.pick(Some(doc), cx);
+    }
+
+    fn show_only(&mut self, repo: String, from: From, cx: &mut Context<Self>) {
+        self.from = from;
+        self.follow(cx);
+        self.only = Some(repo);
+        self.pick(None, cx);
     }
 
     fn files(&self, repo: &RepoChanges, cx: &App) -> Option<Vec<ChangedFile>> {
@@ -352,8 +371,16 @@ impl Changes {
     }
 
     fn head(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let against = self.repos.iter().find_map(|r| r.since_base.against(cx));
-        let against = format!("Against {}", against.unwrap_or("main"));
+        let main = |r: &'_ RepoChanges| r.main.loaded(cx)?.value.clone().flatten();
+        let against = self
+            .repos
+            .iter()
+            .find_map(|r| match r.since_base.against(cx)? {
+                // Where the remote's main branch was when the work began.
+                "HEAD" => main(r),
+                name => Some(name.to_owned()),
+            });
+        let against = format!("Against {}", against.as_deref().unwrap_or("main"));
         let names = [
             SharedString::from(against),
             "Uncommitted".into(),

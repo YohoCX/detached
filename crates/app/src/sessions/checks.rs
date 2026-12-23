@@ -9,7 +9,7 @@ use gpui_kit::{
     SharedString, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use kit::Tone;
-use kit::basis::{Icon, column, row, scroll, spinner};
+use kit::basis::{Icon, column, row, scroll, spinner_in};
 use kit::controls::{button, dot, icon_button};
 use kit::patterns::{ListRow, Section, empty, list_row, section};
 use kit::tokens::{ICON_SMALL, space};
@@ -55,10 +55,7 @@ fn mark(status: &PipelineStatus, cx: &App) -> gpui_kit::AnyElement {
     match status {
         Success => icon(Icon::Check, Tone::Good),
         Failed => icon(Icon::Close, Tone::Bad),
-        Running => div()
-            .size(ICON_SMALL)
-            .child(spinner(Tone::Runs.color(cx)))
-            .into_any_element(),
+        Running => spinner_in(ICON_SMALL, Tone::Runs.color(cx)).into_any_element(),
         Pending => dot(Tone::Waits, "Waits to run").into_any_element(),
         Manual => dot(Tone::Waits, "Waits for a person").into_any_element(),
         Canceled | Skipped => dot(Tone::Dim, "Did not run").into_any_element(),

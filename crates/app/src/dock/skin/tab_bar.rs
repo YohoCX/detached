@@ -65,7 +65,7 @@ pub(super) fn collect_meta(group: &TabGroupContext, labels: &[Label], cx: &App) 
         .map(|l| {
             l.doc
                 .as_ref()
-                .is_some_and(|d| !matches!(d.read(cx).doc, kernel::doc::Doc::NewTab))
+                .is_some_and(|d| doc_icon(&d.read(cx).doc).is_some())
         })
         .collect();
     let says = labels.iter().map(|l| l.doc.as_ref()?.read(cx).says(cx));
