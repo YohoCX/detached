@@ -21,6 +21,7 @@ use drafts::{confirm_and_discard, discard_tabs, save_drafts, unsaved_tabs};
 pub(crate) use file_tabs::{close_other_files, file, files, select_file};
 use held::{Held, Saved as SavedHeld};
 pub(crate) use hooks::*;
+pub(crate) use panes::open_companion;
 pub(crate) use place::{Fill, columns, hide_panel, place, set_place, show_panel, toggle_fill};
 use place::{Place, widen};
 pub(crate) use tabs::tabs_in;

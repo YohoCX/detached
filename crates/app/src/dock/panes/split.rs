@@ -4,7 +4,7 @@ use gpui_kit::base::Placement;
 use gpui_kit::base::dock::{
     DockArea, DockPlacement, InsertTarget, NodeId, PaneRef, PanelId, PanelView,
 };
-use gpui_kit::{App, Axis, Context, Window, px};
+use gpui_kit::{App, Axis, Context, Entity, Window, px};
 use kernel::doc::Doc;
 
 use super::{Open, focused, groups, room, select, show_doc, tree};
@@ -21,31 +21,57 @@ pub(super) fn split(w: &mut Window, cx: &mut App) {
             }
             return;
         }
-        let Some((node, tabs, ix)) = all.into_iter().next() else {
-            return;
-        };
-        let (Some(kind), true) = (dock::doc_kind("new-tab", cx), room(node, cx)) else {
-            return;
-        };
-        a.set_zoomed_out(w, cx);
-        let tab = DocTab::new(Doc::NewTab, kind, Open::Keep, cx);
-        let id = tab.panel_id(cx);
-        a.add_panel(tab, DockPlacement::Center, None, w, cx);
-        let target = InsertTarget::Split {
-            node,
-            placement: Placement::Bottom,
-            size: None,
-        };
-        a.move_panel(id, target, w, cx);
-        // The new tab passed through the first half and left a neighbor active.
-        if let Some(shown) = tabs.get(ix) {
-            a.select_panel(*shown, w, cx);
-        }
-        let tree = a.layout(DockPlacement::Center);
-        if let Some(at) = tree.and_then(|t| t.find_panel_node(id)) {
-            select(a, at, id, true, w, cx);
+        if let Some(kind) = dock::doc_kind("new-tab", cx) {
+            let tab = DocTab::new(Doc::NewTab, kind, Open::Keep, cx);
+            put_below(a, tab, true, w, cx);
         }
     });
+}
+
+/// Under the only half, which keeps its tab; false without room for two.
+fn put_below(
+    a: &mut DockArea,
+    tab: Entity<DocTab>,
+    focus: bool,
+    w: &mut Window,
+    cx: &mut Context<DockArea>,
+) -> bool {
+    let Some((node, tabs, ix)) = groups(a).into_iter().next().filter(|g| room(g.0, cx)) else {
+        return false;
+    };
+    a.set_zoomed_out(w, cx);
+    let id = tab.panel_id(cx);
+    a.add_panel(tab, DockPlacement::Center, None, w, cx);
+    let target = InsertTarget::Split {
+        node,
+        placement: Placement::Bottom,
+        size: None,
+    };
+    a.move_panel(id, target, w, cx);
+    // The new tab passed through the first half and left a neighbor active.
+    if let Some(shown) = tabs.get(ix) {
+        a.select_panel(*shown, w, cx);
+    }
+    let tree = a.layout(DockPlacement::Center);
+    if let Some(at) = tree.and_then(|t| t.find_panel_node(id)) {
+        select(a, at, id, focus, w, cx);
+    }
+    true
+}
+
+/// Opens it in the other half and makes one when there is room, so that its list stays in sight.
+pub(crate) fn open_companion(doc: Doc, focus: bool, w: &mut Window, cx: &mut App) {
+    hooks::enter_session(w, cx);
+    let area = dock::area(w, cx);
+    let alone = groups(area.read(cx)).len() == 1;
+    let kind = dock::doc_kind(doc.kind(), cx).filter(|_| alone);
+    let split = kind.is_some_and(|kind| {
+        let tab = DocTab::new(doc.clone(), kind, Open::live(focus), cx);
+        area.update(cx, |a, cx| put_below(a, tab, focus, w, cx))
+    });
+    if !split {
+        open_beside(doc, focus, w, cx);
+    }
 }
 
 /// The half of the two that is not `node`.
@@ -56,7 +82,14 @@ pub(super) fn other_half(a: &DockArea, node: NodeId) -> Option<(NodeId, Vec<Pane
 pub(in crate::dock) fn open_beside(doc: Doc, keep: bool, w: &mut Window, cx: &mut App) {
     let area = dock::area(w, cx);
     let a = area.read(cx);
-    let other = focused(a, cx).and_then(|node| other_half(a, node));
+    // A shown document marks its half without taking the keys, which stay in the list.
+    let typed = groups(a).into_iter().find(|(_, tabs, ix)| {
+        tabs.get(*ix)
+            .and_then(|id| a.panel(*id))
+            .is_some_and(|p| p.focus_handle(cx).contains_focused(w, cx))
+    });
+    let from = typed.map(|g| g.0).or_else(|| focused(a, cx));
+    let other = from.and_then(|node| other_half(a, node));
     if let Some(kind) = dock::doc_kind(doc.kind(), cx) {
         area.update(cx, |a, cx| {
             let at = other.map(|g| g.0);
