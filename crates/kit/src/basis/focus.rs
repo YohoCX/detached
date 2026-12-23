@@ -43,7 +43,7 @@ fn around(corner: Pixels, c: Colors) -> Div {
 }
 
 /// The same inside the edge, for what stands in a scrolling place that would cut it.
-pub(crate) fn ring_inside<S: Styled>(place: S, c: Colors) -> S {
+pub fn ring_inside<S: Styled>(place: S, c: Colors) -> S {
     place.shadow(vec![BoxShadow {
         color: color(c),
         offset: point(px(0.), px(0.)),

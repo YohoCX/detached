@@ -22,8 +22,8 @@ use gpui_kit::{
 use crate::actions::{self, Run};
 use chord::format_key;
 use kernel::blocking;
+use kit::frame::KeyGroup;
 use terminal::{action_allowed_in_terminal, is_navigation_only, shifted_for_terminal};
-use ui::key_hints::KeyGroup;
 
 pub use chord::{Chord, Keys, bindings_for, format, parse};
 pub use page::page;
@@ -315,12 +315,6 @@ pub fn tip(title: &str, id: &str, cx: &App) -> String {
         .to_string()
 }
 
-pub fn tip_in(title: &str, id: &str, window: &Window, cx: &App) -> String {
-    format!("{title}  {}", chord_for_in(id, window, cx))
-        .trim_end()
-        .to_string()
-}
-
 fn format_for(id: &str, bound: &Bound, terminal: bool, mac: bool) -> String {
     let Some((_, c)) = bound.visible.iter().find(|(i, _)| *i == id) else {
         return String::new();
@@ -338,10 +332,6 @@ fn format_for(id: &str, bound: &Bound, terminal: bool, mac: bool) -> String {
 /// The chord shown next to an action's name; empty when unbound.
 pub fn chord_for(id: &str, cx: &App) -> String {
     chord_for_context(id, false, cx)
-}
-
-pub fn chord_for_in(id: &str, window: &Window, cx: &App) -> String {
-    chord_for_context(id, in_terminal(window, cx), cx)
 }
 
 pub fn chord_for_context(id: &str, terminal: bool, cx: &App) -> String {
@@ -423,22 +413,6 @@ pub(crate) fn continuations(window: &Window, cx: &App) -> Vec<KeyGroup> {
     groups
 }
 
-pub struct Tips;
-
-impl ui::KeyTips for Tips {
-    fn chord_for(&self, id: &str, cx: &App) -> String {
-        chord_for(id, cx)
-    }
-
-    fn keystroke_for(&self, id: &str, cx: &App) -> Option<String> {
-        keystroke_for(id, cx)
-    }
-
-    fn chord_for_in(&self, id: &str, window: &Window, cx: &App) -> String {
-        chord_for_in(id, window, cx)
-    }
-}
-
 /// Reads `keymap.json` on the pool, then binds; menus showing chords are built once it resolves.
 pub fn load(core: Arc<AppState>, cx: &mut App) -> Task<()> {
     let keymap = blocking::run(cx, move || core.read_keymap());
@@ -472,7 +446,6 @@ fn parse_contexts<const N: usize>(specs: [&str; N]) -> [ContextPredicate; N] {
 }
 
 pub fn bind_config(config: &Keymap, cx: &mut App) {
-    ui::set_key_tips(Tips, cx);
     let visible = bindings_for(&config.overrides, Platform::CURRENT);
     let reloading = cx.try_global::<Bound>().is_some();
     if reloading {
