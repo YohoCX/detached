@@ -12,11 +12,11 @@ use gpui_kit::{
 };
 use kernel::settings::Settings;
 use kit::Tone;
-use kit::basis::{code, column, row, small};
+use kit::basis::{code, row, small};
 use kit::controls::{AreaState, FieldState, button, checkbox, field, select, tip};
 use kit::patterns::sheet;
-use kit::tokens::space;
 
+use super::super::named;
 use super::MrChip;
 use crate::repos::{RepoScope, repo_menu};
 use crate::window;
@@ -285,11 +285,4 @@ impl MrChip {
                 .on_pick(pick),
         )
     }
-}
-
-fn named(name: &'static str, field: impl IntoElement) -> impl IntoElement {
-    column()
-        .gap(space::XS)
-        .child(small(name).dim())
-        .child(field)
 }
