@@ -4,13 +4,12 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use super::host;
 use super::space;
 use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::{
-    AnyWindowHandle, App, Bounds, ClipboardItem, Element, Global, KeyDownEvent, Modifiers,
-    ParentElement, Pixels, Point, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    UniformListScrollHandle, Window, canvas,
+    AnyWindowHandle, App, Bounds, Element, Global, KeyDownEvent, Modifiers, ParentElement, Pixels,
+    Point, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle,
+    Window, canvas,
 };
 
 pub fn is_trigger(event: &KeyDownEvent) -> bool {
@@ -74,31 +73,6 @@ pub trait ContextMenu: Element + StatefulInteractiveElement + ParentElement {
 }
 
 impl<E: Element + StatefulInteractiveElement + ParentElement> ContextMenu for E {}
-
-/// Git entries use slash-separated names. Keep the checkout owner's path syntax in Remote.
-pub fn checkout_path(repo: &str, path: &str) -> String {
-    if path.is_empty() {
-        return repo.to_owned();
-    }
-    if repo.starts_with('\\') || repo.as_bytes().get(1..3) == Some(b":\\") {
-        format!(
-            "{}\\{}",
-            repo.trim_end_matches('\\'),
-            path.replace('/', "\\")
-        )
-    } else {
-        format!("{}/{}", repo.trim_end_matches('/'), path)
-    }
-}
-
-pub fn copy_path(path: &str) -> impl Fn(&mut Window, &mut App) + 'static {
-    let path = path.to_string();
-    move |_, cx| {
-        cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-        let said = format!("Copied {path}");
-        host::notice(said, false, cx);
-    }
-}
 
 type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 

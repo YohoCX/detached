@@ -412,13 +412,6 @@ impl Overlay {
         self.active.as_ref().map(|l| l.id.as_ref())
     }
 
-    pub(crate) fn matches_trigger(&self, keystroke: &Keystroke, cx: &App) -> bool {
-        self.active
-            .as_ref()
-            .and_then(|l| l.trigger_key.as_deref())
-            .is_some_and(|k| trigger_matches(k, keystroke, false, cx))
-    }
-
     pub fn popover_anchor(&self, id: &str) -> Option<(Point<Pixels>, Pixels)> {
         let layer = self.active.as_ref().filter(|l| l.id.as_ref() == id)?;
         match layer.kind {
