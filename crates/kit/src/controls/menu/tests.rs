@@ -446,3 +446,31 @@ fn a_submenu_searches_when_it_has_more_than_its_limit(cx: &mut TestAppContext) {
     assert_eq!(picked.get(), 11);
     assert!(back_at_the_button(&mut cx));
 }
+
+#[gpui_kit::test]
+fn search_only_items_appear_only_when_typing(cx: &mut TestAppContext) {
+    let picked = Rc::new(RefCell::new(String::new()));
+    let log = picked.clone();
+    let mut cx = stage(cx, move |_, _| {
+        let log = log.clone();
+        menu_button(button("more", "More"), move |_| {
+            let (a, b) = (log.clone(), log.clone());
+            menu()
+                .item(item("api", "api").on_click(move |_, _| *a.borrow_mut() = "api".into()))
+                .item(
+                    item("wt", "fix-login")
+                        .place("api")
+                        .on_find()
+                        .on_click(move |_, _| *b.borrow_mut() = "fix-login".into()),
+                )
+        })
+    });
+    click_held(&mut cx, "more");
+    assert!(shown(&mut cx, "api"));
+    assert!(!shown(&mut cx, "wt"));
+    cx.update(|w, cx| w.input("fix", cx));
+    settle(&mut cx);
+    assert!(shown(&mut cx, "wt"));
+    press(&mut cx, &["enter"]);
+    assert_eq!(*picked.borrow(), "fix-login");
+}

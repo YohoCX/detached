@@ -150,8 +150,8 @@ fn branches(scope: &Scope, repo: &str) -> Menu {
         )
 }
 
-/// The menu of an added folder.
-pub(super) fn folder(path: &str, cx: &mut App) -> Menu {
+/// The menu of a folder group.
+pub(super) fn folder(path: &str, added: bool, cx: &mut App) -> Menu {
     let w = Workspace::get(cx);
     let scope = w.scope().clone();
     let inside = w.repos().iter().filter(|r| in_folder(&r.path, path));
@@ -165,7 +165,7 @@ pub(super) fn folder(path: &str, cx: &mut App) -> Menu {
         }
     };
     let gone = (scope.clone(), path.to_owned());
-    let menu = menu()
+    let mut menu = menu()
         .item(
             item("fetch-folder", "Fetch all here")
                 .disabled(!idle)
@@ -175,21 +175,25 @@ pub(super) fn folder(path: &str, cx: &mut App) -> Menu {
             item("pull-folder", "Pull all here")
                 .disabled(!idle)
                 .on_click(sync(Kind::Pull)),
-        );
-    menu.item(places(path, scope.id().is_local()))
-        .item(
-            item("read-only", "Read only")
-                .checked(all_read_only)
-                .on_click(read_only(scope, path.to_owned(), all_read_only)),
         )
-        .line()
-        .item(
-            item("remove-folder", "Remove the folder from the list")
-                .danger()
-                .on_click(move |_, cx| {
-                    edit(&gone.0, WorkspaceEdit::RemoveFolder(gone.1.clone()), cx)
-                }),
-        )
+        .item(places(path, scope.id().is_local()));
+    if added {
+        menu = menu
+            .item(
+                item("read-only", "Read only")
+                    .checked(all_read_only)
+                    .on_click(read_only(scope, path.to_owned(), all_read_only)),
+            )
+            .line()
+            .item(
+                item("remove-folder", "Remove the folder from the list")
+                    .danger()
+                    .on_click(move |_, cx| {
+                        edit(&gone.0, WorkspaceEdit::RemoveFolder(gone.1.clone()), cx)
+                    }),
+            );
+    }
+    menu
 }
 
 /// The menu of the whole page.

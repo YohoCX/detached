@@ -40,7 +40,7 @@ fn click_in(cx: &mut VisualTestContext, row: &ElementId, id: &'static str) {
     settle(cx);
 }
 
-/// What a row says at its end: the branch, commits to push and pull, changes.
+/// What a row says beside its name: branch and state.
 fn facts(cx: &mut VisualTestContext, repo: &str) -> Vec<String> {
     let row = row(cx, repo);
     let ElementId::NamedInteger(_, n) = row.clone() else {
@@ -50,11 +50,45 @@ fn facts(cx: &mut VisualTestContext, repo: &str) -> Vec<String> {
         w.render_frame(cx);
         let row = w.within(row);
         let said = |id: &'static str| row.try_find((id, n as usize))?.label().map(String::from);
-        let facts = ["branch", "commits", "changes"]
+        ["branch", "state"]
             .into_iter()
-            .filter_map(said);
-        facts.filter(|f| !f.is_empty()).collect()
+            .filter_map(said)
+            .filter(|f| !f.is_empty())
+            .collect()
     })
+}
+
+fn owner(cx: &mut VisualTestContext, repo: &str) -> Option<String> {
+    let row = row(cx, repo);
+    let ElementId::NamedInteger(_, n) = row.clone() else {
+        panic!("{row:?}")
+    };
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        w.within(row)
+            .try_find(("owner", n as usize))?
+            .label()
+            .map(String::from)
+    })
+}
+
+fn worktrees_toggle(cx: &mut VisualTestContext, repo: &str) -> ElementId {
+    let row = row(cx, repo);
+    let ElementId::NamedInteger(_, n) = row else {
+        panic!("{row:?}")
+    };
+    ElementId::from(("worktrees", n as usize))
+}
+
+fn git_may_fail(sb: &Sandbox, repo: &Path, args: &[&str]) {
+    let env = sb.state.env();
+    let out = std::process::Command::new(&env.git)
+        .current_dir(repo)
+        .envs(env.vars.iter().map(|(k, v)| (k, v)))
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "expected git {args:?} to stop");
 }
 
 /// Types a folder in the window that adds repositories and looks in it.
@@ -88,20 +122,18 @@ fn the_page_lists_repositories_by_folder_with_their_state(cx: &mut TestAppContex
     let solo = path(cx.sb.solo());
     // Git for Windows may spell the worktree's linked path differently.
     if cfg!(unix) {
-        assert_eq!(paths(cx), [app.as_str(), &wt, &api, &web, &lib, &solo]);
+        assert_eq!(paths(cx), [api.as_str(), &web, &app, &lib, &solo]);
     }
-    assert_eq!(facts(cx, &api), ["main", "1 commit to pull"]);
-    assert_eq!(
-        facts(cx, &web),
-        ["main", "1 commit to push, 1 commit to pull"]
-    );
+    assert_eq!(facts(cx, &api), ["main", "1 to pull"]);
+    assert_eq!(facts(cx, &web), ["main", "1 to pull, 1 to push"]);
     assert_eq!(facts(cx, &lib), ["feature", "2 changes"]);
-    let said = cx.update(|w, _| {
-        let texts = texts(w);
-        let mut texts = texts.iter().map(|t| t.text());
-        texts.any(|t| t.starts_with("This branch and the server"))
-    });
-    assert!(said, "trouble is said in words");
+    assert_eq!(facts(cx, &solo), ["main", "1 to push"]);
+    let toggle = worktrees_toggle(cx, &app);
+    assert_eq!(label(cx, toggle.clone()), "1 worktree");
+    cx.click(toggle);
+    if cfg!(unix) {
+        assert_eq!(paths(cx), [api.as_str(), &web, &app, &wt, &lib, &solo]);
+    }
 }
 
 #[gpui_kit::test]
@@ -174,11 +206,14 @@ fn a_worktree_deleted_on_disk_drops_out_when_the_window_gets_focus(cx: &mut Test
     let [app, api, web, lib] =
         ["app", "group/api", "group/web", "lib"].map(|n| path(cx.sb.repo(n)));
     let solo = path(cx.sb.solo());
+    let toggle = worktrees_toggle(cx, &app);
+    cx.click(toggle);
+    assert_eq!(paths(cx).len(), 6);
     std::fs::remove_dir_all(cx.sb.repo("app-wt")).unwrap();
     cx.deactivate_window();
     cx.update(|w, _| w.activate_window());
     wait_until(cx, |cx| {
-        paths(cx) == [app.as_str(), &api, &web, &lib, &solo]
+        paths(cx) == [api.as_str(), &web, &app, &lib, &solo]
     });
     wait_until(cx, |cx| {
         cx.update(|_, cx| {
@@ -329,19 +364,20 @@ fn a_folded_folder_counts_its_repositories_and_stays_folded(cx: &mut TestAppCont
     let cx = &mut open_app_with(cx, layout);
     open_repositories(cx);
     let ws = path(cx.sb.ws());
+    let [api, web] = ["group/api", "group/web"].map(|n| path(cx.sb.repo(n)));
     let solo = path(cx.sb.solo());
     cx.update(|w, cx| w.within(ws.clone()).click("fold", cx));
     settle(cx);
-    assert_eq!(paths(cx), [solo.as_str()]);
+    assert_eq!(paths(cx), [api.as_str(), &web, &solo]);
     cx.update(|_, cx| ui_state::flush(cx));
     let file = std::fs::read_to_string(cx.sb.state.config_dir.join("ui.json")).unwrap();
-    assert!(file.contains("repositories.folded"), "{file}");
+    assert!(file.contains("repos.folded"), "{file}");
     cx.update(|w, _| w.remove_window());
     settle(cx);
     let w = cx.cx.cx.update(shell::open).unwrap();
     let again = &mut VisualTestContext::from_window(w, &cx.cx.cx);
     open_repositories(again);
-    wait_until(again, |cx| paths(cx) == [solo.as_str()]);
+    wait_until(again, |cx| paths(cx) == [api.as_str(), &web, &solo]);
 }
 
 #[gpui_kit::test]
@@ -422,11 +458,15 @@ fn pull_all_pulls_only_the_ones_behind_and_goes_when_none_is(cx: &mut TestAppCon
     });
     open_repositories(cx);
     let api = path(cx.sb.repo("group/api"));
-    assert_eq!(facts(cx, &api), ["main", "1 commit to pull"]);
+    assert_eq!(facts(cx, &api), ["main", "1 to pull"]);
+    assert_eq!(label(cx, "pull-all"), "Pull 1");
     cx.click("pull-all");
     says(cx, "Pulled 1 of 1 repositories", false);
     wait_until(cx, |cx| facts(cx, &api) == ["main"]);
-    wait_until(cx, |cx| cx.find("pull-all").is_none());
+    wait_until(cx, |cx| {
+        cx.find("pull-all")
+            .is_some_and(|b| b.disabled() == Some(true) && b.label() == Some("Pull"))
+    });
 }
 
 fn said(cx: &mut VisualTestContext) -> Option<Message> {
@@ -719,7 +759,7 @@ fn the_switcher_swaps_the_sidebar_a_rename_keeps_the_id_and_a_delete_leaves_the_
         "switching workspace lands on Today"
     );
     open_repositories(cx);
-    wait_until(cx, |cx| paths(cx).len() == 6);
+    wait_until(cx, |cx| paths(cx).len() == 5);
     assert_eq!(label(cx, "workspaces"), "Default");
     assert_eq!(
         cx.workspace(|w, _| w.current().map(String::from)),
@@ -1890,7 +1930,7 @@ fn many_repositories_are_found_by_name_and_escape_clears_it(cx: &mut TestAppCont
     };
     assert_eq!(shown(cx).len(), names.len());
     type_into(cx, "repositories.find", "CONSOLE/W");
-    assert_eq!(shown(cx), ["console/web"]);
+    assert_eq!(shown(cx), ["web"]);
     cx.input("x");
     assert!(shown(cx).is_empty());
     cx.press("escape");
@@ -2524,4 +2564,341 @@ fn a_folder_added_for_agents_to_read_is_read_only(cx: &mut TestAppContext) {
     cx.click("add.go");
     wait_until(cx, |cx| cx.workspace(|w, _| w.is_read_only(&docs)));
     wait_until(cx, |cx| paths(cx).contains(&docs));
+}
+
+#[gpui_kit::test]
+fn two_repositories_named_api_in_two_groups_and_in_the_picker(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        repo(sb, "acme/api");
+        let web = repo(sb, "acme/web");
+        repo(sb, "acme/v1/svc");
+        repo(sb, "acme/v2/svc");
+        repo(sb, "beta/api");
+        repo(sb, "beta/web");
+        let wt = sb.path("wt/fix-login");
+        sb.git(
+            &web,
+            &["worktree", "add", "-qb", "fix-login", wt.to_str().unwrap()],
+        );
+        let notes = sb.path("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        sb.git(&notes, &["init", "-q"]);
+        sb.commit(&notes, "README.md", "notes\n", "initial");
+        api::add_folder(&sb.state, None, path(&notes)).unwrap();
+    });
+    open_repositories(cx);
+
+    let acme_api = path(cx.sb.path("repos/acme/api"));
+    let beta_api = path(cx.sb.path("repos/beta/api"));
+    let v1_svc = path(cx.sb.path("repos/acme/v1/svc"));
+    let v2_svc = path(cx.sb.path("repos/acme/v2/svc"));
+    let notes = path(cx.sb.path("notes"));
+
+    let listed = listed_repos(cx);
+    let name_of = |p: &str| {
+        listed
+            .iter()
+            .find(|r| r.0 == p)
+            .map(|r| r.1.clone())
+            .unwrap_or_else(|| panic!("missing {p} in {listed:?}"))
+    };
+    assert_eq!(name_of(&acme_api), "api");
+    assert_eq!(name_of(&beta_api), "api");
+    assert_eq!(name_of(&v1_svc), "v1/svc");
+    assert_eq!(name_of(&v2_svc), "v2/svc");
+    assert_eq!(listed.last().map(|r| r.0.as_str()), Some(notes.as_str()));
+    assert_eq!(label(cx, "other-folders"), "Other folders");
+
+    cx.click("sessions.row.main");
+    cx.workspace(|w, cx| w.set_current(Some(acme_api.clone()), cx));
+    cx.click("branches");
+    wait_until_or(
+        cx,
+        |cx| cx.find("branches.repo").is_some() && picked(cx).is_some(),
+        picker_state,
+    );
+    assert_eq!(label(cx, "branches.repo"), "api");
+    cx.click("branches.repo");
+    wait_until_or(cx, |cx| cx.find(("repo", 1usize)).is_some(), picker_state);
+    let shown: Vec<String> = (1usize..12)
+        .filter_map(|i| cx.find(("repo", i))?.label().map(String::from))
+        .collect();
+    assert_eq!(
+        shown,
+        ["api", "v1/svc", "v2/svc", "web", "api", "web", "notes"]
+    );
+    assert!(!shown.contains(&"fix-login".to_owned()));
+
+    cx.input("fix-login");
+    wait_until_or(
+        cx,
+        |cx| {
+            (1usize..12).any(|i| {
+                cx.find(("repo", i))
+                    .is_some_and(|e| e.label() == Some("fix-login"))
+            })
+        },
+        picker_state,
+    );
+    cx.press("enter");
+    wait_until_or(
+        cx,
+        |cx| label(cx, "branches.repo") == "fix-login",
+        picker_state,
+    );
+}
+
+#[gpui_kit::test]
+fn worktrees_fold_remember_what_was_opened_and_open_for_trouble(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        let api = repo(sb, "acme/api");
+        for name in ["wt-a", "wt-b"] {
+            let wt = sb.path(&format!("wt/{name}"));
+            sb.git(
+                &api,
+                &["worktree", "add", "-qb", name, wt.to_str().unwrap()],
+            );
+        }
+        let web = repo(sb, "acme/web");
+        let bad = sb.path("wt/wt-bad");
+        sb.git(
+            &web,
+            &["worktree", "add", "-qb", "wt-bad", bad.to_str().unwrap()],
+        );
+        sb.commit(&web, "README.md", "main line\n", "main edit");
+        sb.commit(&bad, "README.md", "branch line\n", "branch edit");
+        git_may_fail(sb, &bad, &["rebase", "main"]);
+    });
+    open_repositories(cx);
+
+    let api = path(cx.sb.path("repos/acme/api"));
+    let wt_a = path(cx.sb.path("wt/wt-a"));
+    let wt_b = path(cx.sb.path("wt/wt-b"));
+    let wt_bad = path(cx.sb.path("wt/wt-bad"));
+
+    assert!(!paths(cx).contains(&wt_a));
+    assert!(!paths(cx).contains(&wt_b));
+    assert!(
+        paths(cx).contains(&wt_bad),
+        "troubled worktree opens by itself"
+    );
+    assert_eq!(facts(cx, &wt_bad), ["no branch", "rebase stopped"]);
+
+    let toggle = worktrees_toggle(cx, &api);
+    assert_eq!(label(cx, toggle.clone()), "2 worktrees");
+    cx.click(toggle);
+    assert!(paths(cx).contains(&wt_a) && paths(cx).contains(&wt_b));
+
+    cx.press("left");
+    assert!(!paths(cx).contains(&wt_a));
+    cx.press("right");
+    assert!(paths(cx).contains(&wt_a));
+
+    cx.update(|_, cx| ui_state::flush(cx));
+    let file = std::fs::read_to_string(cx.sb.state.config_dir.join("ui.json")).unwrap();
+    assert!(file.contains("repos.open"), "{file}");
+
+    cx.update(|w, _| w.remove_window());
+    settle(cx);
+    let w = cx.cx.cx.update(shell::open).unwrap();
+    let again = &mut VisualTestContext::from_window(w, &cx.cx.cx);
+    open_repositories(again);
+    wait_until(again, |cx| {
+        paths(cx).contains(&wt_a) && paths(cx).contains(&wt_b)
+    });
+}
+
+#[gpui_kit::test]
+fn state_words_owners_and_single_row_height(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        std::fs::create_dir_all(sb.path("repos/acme")).unwrap();
+        let api = sb.clone_pair("repos/acme/api");
+        let ahead = sb.clone_pair("repos/acme/ahead");
+        let seed = sb.path("seed");
+        sb.commit(&seed, "u1.txt", "1\n", "up 1");
+        sb.commit(&seed, "u2.txt", "2\n", "up 2");
+        sb.git(&seed, &["push", "-q", "origin", "main"]);
+        sb.git(&api, &["fetch", "-q"]);
+        sb.commit(&ahead, "a1.txt", "1\n", "local 1");
+        sb.commit(&ahead, "a2.txt", "2\n", "local 2");
+
+        let dirty = repo(sb, "acme/dirty");
+        write(&dirty, [("edit.txt", "x")]);
+        repo(sb, "acme/clean");
+        let infra = repo(sb, "acme/infra");
+        sb.git(&infra, &["checkout", "-q", "--detach", "HEAD"]);
+
+        let web = repo(sb, "acme/web");
+        let fix = sb.path("wt/fix-login");
+        sb.git(
+            &web,
+            &["worktree", "add", "-qb", "fix-login", fix.to_str().unwrap()],
+        );
+        write(&fix, [("a.txt", "1")]);
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        sessions::adopt(&sb.state, &ws, "Login by link", &[path(&fix)]).unwrap();
+
+        let detached = sb.path("wt/detached-wt");
+        sb.git(
+            &web,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                detached.to_str().unwrap(),
+            ],
+        );
+    });
+    open_repositories(cx);
+
+    let api = path(cx.sb.path("repos/acme/api"));
+    let ahead = path(cx.sb.path("repos/acme/ahead"));
+    let dirty = path(cx.sb.path("repos/acme/dirty"));
+    let clean = path(cx.sb.path("repos/acme/clean"));
+    let infra = path(cx.sb.path("repos/acme/infra"));
+    let web = path(cx.sb.path("repos/acme/web"));
+    let fix = path(cx.sb.path("wt/fix-login"));
+    let detached = path(cx.sb.path("wt/detached-wt"));
+
+    assert_eq!(facts(cx, &api), ["main", "2 to pull"]);
+    assert_eq!(facts(cx, &ahead), ["main", "2 to push"]);
+    assert_eq!(facts(cx, &dirty), ["main", "1 change"]);
+    assert_eq!(facts(cx, &clean), ["main"]);
+    assert_eq!(facts(cx, &infra), ["no branch"]);
+    assert!(
+        !paths(cx).contains(&detached),
+        "worktree on no branch is ordinary and does not auto-open"
+    );
+
+    let toggle = worktrees_toggle(cx, &web);
+    cx.click(toggle);
+    assert_eq!(
+        owner(cx, &fix).as_deref(),
+        Some("a mission's: Login by link")
+    );
+    assert_eq!(
+        facts(cx, &fix),
+        ["1 change"],
+        "branch repeating worktree name is omitted"
+    );
+    assert_eq!(owner(cx, &detached).as_deref(), Some("by hand"));
+    assert_eq!(facts(cx, &detached), ["no branch"]);
+
+    let heights: Vec<_> = listed_repos(cx)
+        .into_iter()
+        .map(|(_, _, id)| cx.find(id).unwrap().bounds().size.height)
+        .collect();
+    assert!(heights.len() >= 8);
+    assert!(
+        heights.iter().all(|h| *h == heights[0]),
+        "all rows keep one height: {heights:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn needs_a_hand_switch_leaves_only_troubled_rows(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        std::fs::create_dir_all(sb.path("repos/acme")).unwrap();
+        let behind = sb.clone_pair("repos/acme/behind");
+        let seed = sb.path("seed");
+        sb.commit(&seed, "u.txt", "1\n", "up");
+        sb.git(&seed, &["push", "-q", "origin", "main"]);
+        sb.git(&behind, &["fetch", "-q"]);
+
+        repo(sb, "acme/clean");
+        let detached = repo(sb, "acme/detached");
+        sb.git(&detached, &["checkout", "-q", "--detach", "HEAD"]);
+        repo(sb, "acme/broken");
+
+        let web = repo(sb, "acme/web");
+        let conflict = sb.path("wt/wt-conflict");
+        sb.git(
+            &web,
+            &[
+                "worktree",
+                "add",
+                "-qb",
+                "wt-conflict",
+                conflict.to_str().unwrap(),
+            ],
+        );
+        sb.commit(&web, "README.md", "main\n", "main");
+        sb.commit(&conflict, "README.md", "branch\n", "branch");
+        git_may_fail(sb, &conflict, &["merge", "main"]);
+    });
+    open_repositories(cx);
+
+    let clean = path(cx.sb.path("repos/acme/clean"));
+    let behind = path(cx.sb.path("repos/acme/behind"));
+    let detached = path(cx.sb.path("repos/acme/detached"));
+    let broken = path(cx.sb.path("repos/acme/broken"));
+    let web = path(cx.sb.path("repos/acme/web"));
+    let conflict = path(cx.sb.path("wt/wt-conflict"));
+
+    cx.repo(&broken, |r, cx| {
+        r.auto_fetch_error = Some("remote unreachable".into());
+        cx.notify();
+    });
+    wait_until(cx, |cx| {
+        label(cx, "repositories.needs-hand") == "Needs a hand 3"
+    });
+    assert_eq!(facts(cx, &broken), ["main", "fetch failed"]);
+    assert_eq!(facts(cx, &conflict), ["conflicts"]);
+
+    cx.click("repositories.needs-hand");
+    let shown = paths(cx);
+    assert!(shown.contains(&detached));
+    assert!(shown.contains(&broken));
+    assert!(shown.contains(&web));
+    assert!(shown.contains(&conflict));
+    assert!(!shown.contains(&clean));
+    assert!(!shown.contains(&behind));
+
+    cx.click("repositories.needs-hand");
+    let all = paths(cx);
+    assert!(all.contains(&clean) && all.contains(&behind));
+}
+
+#[gpui_kit::test]
+fn merged_and_clean_sheet_removes_only_what_is_picked(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        repo(sb, "acme/api");
+        let web = repo(sb, "acme/web");
+        for name in ["wt-one", "wt-two", "wt-unmerged"] {
+            let wt = sb.path(&format!("wt/{name}"));
+            sb.git(
+                &web,
+                &["worktree", "add", "-qb", name, wt.to_str().unwrap()],
+            );
+        }
+        let unmerged = sb.path("wt/wt-unmerged");
+        sb.commit(&unmerged, "wip.txt", "wip\n", "wip");
+    });
+    open_repositories(cx);
+
+    let wt_one = cx.sb.path("wt/wt-one");
+    let wt_two = cx.sb.path("wt/wt-two");
+    let wt_unmerged = cx.sb.path("wt/wt-unmerged");
+
+    wait_until(cx, |cx| {
+        label(cx, "repositories.cleanup") == "2 worktrees are merged and clean"
+    });
+    assert!(wt_one.exists() && wt_two.exists() && wt_unmerged.exists());
+
+    cx.click("repositories.cleanup.review");
+    wait_until(cx, |cx| cx.find("cleanup.sheet").is_some());
+    assert!(wt_one.exists() && wt_two.exists());
+    assert_eq!(label(cx, "cleanup.go"), "Remove 2");
+
+    cx.click(("cleanup.item", 1usize));
+    assert_eq!(label(cx, "cleanup.go"), "Remove 1");
+    cx.click("cleanup.go");
+    wait_until(cx, |cx| cx.find("cleanup.sheet").is_none());
+    wait_until(cx, |_| !wt_one.exists());
+    assert!(wt_two.exists(), "unpicked worktree stays");
+    assert!(wt_unmerged.exists(), "unmerged worktree stays");
+    wait_until(cx, |cx| {
+        label(cx, "repositories.cleanup") == "1 worktree is merged and clean"
+    });
 }

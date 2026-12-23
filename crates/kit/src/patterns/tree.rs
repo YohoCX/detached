@@ -13,7 +13,7 @@ use gpui_kit::{
 
 use super::lines::Lines;
 use super::list_row;
-use super::list_row::{Click, Take};
+use super::list_row::Take;
 use crate::Tone;
 use crate::basis::{Icon, column, list};
 use crate::controls::{Menu, line_menu};
@@ -198,14 +198,12 @@ impl RenderOnce for Tree {
                 let ringed = lines.read(cx).ringed(window) == Some(ix);
                 let spot = (lines.read(cx).at() == ix).then(|| lines.read(cx).spot.clone());
                 let (lines, act) = (lines.clone(), act.clone());
-                let arrow = line.open.filter(|_| line.picks).map(|open| {
-                    let folds = folds.clone();
-                    Box::new(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                        folds(ix, !open, window, cx)
-                    }) as Click
-                });
                 let row = list_row(("line", ix), line.name)
-                    .branch(line.depth, line.open, arrow)
+                    .branch(line.depth, line.open)
+                    .when(line.open.is_some() && line.picks, |r| {
+                        let folds = folds.clone();
+                        r.on_fold(move |open, window, cx| folds(ix, open, window, cx))
+                    })
                     .tone(line.tone)
                     .picked(self.picked == Some(ix))
                     .ringed(ringed)

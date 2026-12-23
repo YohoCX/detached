@@ -279,4 +279,28 @@ mod tests {
         cx.update(|w, cx| w.click("fetch", cx));
         assert_eq!(ran.get(), 2);
     }
+
+    #[gpui_kit::test]
+    fn a_tree_row_in_a_section_opens_by_arrow_and_right_left(cx: &mut TestAppContext) {
+        let open = Rc::new(Cell::new(false));
+        let now = open.clone();
+        let mut cx = stage(cx, move |_, _| {
+            let set = now.clone();
+            let row = list_row("repo", "web")
+                .branch(1, Some(now.get()))
+                .on_fold(move |to, window, _| {
+                    set.set(to);
+                    window.refresh();
+                })
+                .on_click(|_, _, _| {});
+            section("acme", "acme").rows([row])
+        });
+        cx.update(|w, cx| w.within("repo").click("branch-fold", cx));
+        assert!(open.get());
+        cx.update(|w, cx| w.focus_next(cx));
+        press(&mut cx, &["left"]);
+        assert!(!open.get());
+        press(&mut cx, &["right"]);
+        assert!(open.get());
+    }
 }

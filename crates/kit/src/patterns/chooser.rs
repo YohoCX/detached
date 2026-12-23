@@ -5,10 +5,10 @@ use std::rc::Rc;
 use gpui_kit::base::input::{Backspace, Enter, MoveDown, MoveLeft, MoveRight, MoveUp};
 use gpui_kit::base::{Button as Base, ElementExt};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, KeyBinding,
-    KeyBindingContextPredicate, MouseButton, ParentElement, Pixels, Point, Render, ScrollStrategy,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle,
-    Window, div, prelude::FluentBuilder,
+    AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
+    KeyBinding, KeyBindingContextPredicate, MouseButton, ParentElement, Pixels, Point, Render,
+    ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder,
 };
 
 use super::{found, found_group, found_separator, palette};
@@ -634,6 +634,10 @@ impl Chooser {
             .on_click(cx.listener(move |this, _, window, cx| this.pick(n, window, cx)))
             .into_any_element()
     }
+
+    fn in_field(&self, window: &Window, cx: &App) -> bool {
+        self.field.focus_handle(cx).is_focused(window)
+    }
 }
 
 impl Render for Chooser {
@@ -680,13 +684,17 @@ impl Render for Chooser {
         };
         div()
             .key_context("Chooser")
-            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
-                this.step(false, cx);
-                cx.stop_propagation();
+            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                if this.in_field(window, cx) {
+                    this.step(false, cx);
+                    cx.stop_propagation();
+                }
             }))
-            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
-                this.step(true, cx);
-                cx.stop_propagation();
+            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                if this.in_field(window, cx) {
+                    this.step(true, cx);
+                    cx.stop_propagation();
+                }
             }))
             .on_action(cx.listener(|this, _: &Down, _, cx| this.step(false, cx)))
             .on_action(cx.listener(|this, _: &Up, _, cx| this.step(true, cx)))
@@ -701,23 +709,34 @@ impl Render for Chooser {
                 }
             }))
             .capture_action(cx.listener(|this, _: &Enter, window, cx| {
-                let at = this.at(&this.lines(cx));
-                this.pick(at, window, cx);
-                cx.stop_propagation();
+                if this.in_field(window, cx) {
+                    let at = this.at(&this.lines(cx));
+                    this.pick(at, window, cx);
+                    cx.stop_propagation();
+                }
             }))
             .capture_action(cx.listener(|this, _: &MoveRight, window, cx| {
                 let f = this.field.read(cx);
-                if f.cursor() >= f.value().len() && this.enter_lit(window, cx) {
+                if this.in_field(window, cx)
+                    && f.cursor() >= f.value().len()
+                    && this.enter_lit(window, cx)
+                {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveLeft, window, cx| {
-                if this.field.read(cx).cursor() == 0 && this.leave_lit(window, cx) {
+                if this.in_field(window, cx)
+                    && this.field.read(cx).cursor() == 0
+                    && this.leave_lit(window, cx)
+                {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &Backspace, window, cx| {
-                if this.field.read(cx).value().is_empty() && this.back(window, cx) {
+                if this.in_field(window, cx)
+                    && this.field.read(cx).value().is_empty()
+                    && this.back(window, cx)
+                {
                     cx.stop_propagation();
                 }
             }))

@@ -19,11 +19,8 @@ const LONG: usize = 12;
 
 impl Menu {
     pub(super) fn is_long(&self) -> bool {
-        let over = self.search_over.unwrap_or(LONG);
-        (0..self.rows.len())
-            .filter(|n| self.at(*n).is_some())
-            .count()
-            > over
+        let items = || (0..self.rows.len()).filter_map(|n| self.at(n));
+        items().any(|i| i.search_only) || items().count() > self.search_over.unwrap_or(LONG)
     }
 
     pub(crate) fn at(&self, n: usize) -> Option<&Item> {
@@ -33,17 +30,22 @@ impl Menu {
         }
     }
 
-    /// Every row, or the items in whose label or about `typed` is.
+    /// The rows to show: all but the search-only ones, or the items `typed` is in.
     pub(super) fn found(&self, typed: &str) -> Vec<usize> {
         let typed = typed.trim().to_lowercase();
+        let holds = |s: &SharedString| s.to_lowercase().contains(&typed);
         let named = |i: &Item| {
-            i.label.to_lowercase().contains(&typed)
-                || i.about
-                    .as_ref()
-                    .is_some_and(|a| a.to_lowercase().contains(&typed))
+            [Some(&i.label), i.about.as_ref(), i.place.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(holds)
         };
         (0..self.rows.len())
-            .filter(|n| typed.is_empty() || self.at(*n).is_some_and(named))
+            .filter(|n| match self.at(*n) {
+                Some(i) if typed.is_empty() => !i.search_only,
+                Some(i) => named(i),
+                None => typed.is_empty(),
+            })
             .collect()
     }
 

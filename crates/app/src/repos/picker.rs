@@ -2,12 +2,16 @@
 
 use std::rc::Rc;
 
+use detached_core::sessions::MAIN;
 use detached_core::types::RepoInfo;
 use gpui_kit::{App, Context, ElementId, Window};
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
 use kit::controls::{MenuButton, button, item, menu, menu_button};
 use kit::tokens::width;
+
+use super::list::group_repos;
+use crate::util::folder_name;
 
 /// Which repository a view shows; `Follow` tracks `Workspace::session_current()` until pinned, and
 /// all of the workspace's while the mission has none.
@@ -24,12 +28,13 @@ impl RepoScope {
     pub fn resolve<'a>(&'a self, w: &'a Workspace) -> Option<&'a str> {
         match self {
             Self::Follow => w.session_current(),
-            Self::Pinned(path) => w
-                .repos_at_hand()
-                .iter()
-                .any(|r| r.path == *path)
-                .then_some(path.as_str())
-                .or_else(|| w.session_current()),
+            Self::Pinned(path) => {
+                let known = w.repos_at_hand().iter().any(|r| r.path == *path)
+                    || (w.session_id() == MAIN && w.repos().iter().any(|r| r.path == *path));
+                known
+                    .then_some(path.as_str())
+                    .or_else(|| w.session_current())
+            }
             Self::All => None,
         }
     }
@@ -74,8 +79,23 @@ fn repo_place(repo: &RepoInfo, cx: &App) -> Option<String> {
     }
 }
 
-/// The repository a view shows, to pick in its head; none with fewer than 2 at hand. Picking pins the
-/// view and leaves `Workspace::current()`.
+fn trigger_label(w: &Workspace, repo: &str) -> String {
+    let grouped = group_repos(w.repos_at_hand());
+    if let Some(found) = grouped
+        .iter()
+        .flat_map(|g| &g.repos)
+        .find(|r| r.path == repo)
+    {
+        return format!("{}{}", found.parent, found.name);
+    }
+    w.repos()
+        .iter()
+        .find(|r| r.path == repo && !r.name.is_empty())
+        .map_or_else(|| folder_name(repo).to_owned(), |r| r.name.clone())
+}
+
+/// The repository a view shows, to pick in its head; none with fewer than 2 at hand. Picking pins
+/// the view and leaves `Workspace::current()`.
 pub fn repo_menu(
     id: impl Into<ElementId>,
     scope: &RepoScope,
@@ -88,7 +108,7 @@ pub fn repo_menu(
         return None;
     }
     let label = match scope.resolve(w) {
-        Some(repo) => w.name_of(repo).to_owned(),
+        Some(repo) => trigger_label(w, repo),
         None if allow_all => "All repos".into(),
         None => "Repository".into(),
     };
@@ -97,25 +117,68 @@ pub fn repo_menu(
     Some(menu_button(trigger, move |cx| {
         let w = Workspace::get(cx);
         let current = scope.resolve(w);
-        let choice = |n: usize, name: String, checked, to: RepoScope| {
-            let pick = on_pick.clone();
-            item(("repo", n), name)
-                .checked(checked)
-                .on_click(move |window, cx| pick(to.clone(), window, cx))
-        };
         let mut all = menu();
+        let mut n = 0usize;
         if allow_all {
-            let every = choice(0, "All repos".into(), current.is_none(), RepoScope::All);
+            let pick = on_pick.clone();
+            let every = item(("repo", 0usize), "All repos")
+                .checked(current.is_none())
+                .on_click(move |window, cx| pick(RepoScope::All, window, cx));
             all = all.item(every).line();
         }
-        for (n, repo) in w.repos_at_hand().iter().enumerate() {
-            let (name, path) = (repo.name.clone(), repo.path.clone());
-            let checked = current == Some(path.as_str());
-            let row = choice(n + 1, name, checked, RepoScope::Pinned(path));
-            all = all.item(match repo_place(repo, cx) {
-                Some(place) => row.place(place),
-                None => row,
-            });
+        for group in group_repos(w.repos_at_hand()) {
+            all = all.group(group.name);
+            for repo in group.repos {
+                n += 1;
+                let pick = on_pick.clone();
+                let path = repo.path.clone();
+                let checked = current == Some(path.as_str());
+                let name = format!("{}{}", repo.parent, repo.name);
+                let place = w
+                    .repos_at_hand()
+                    .iter()
+                    .find(|r| r.path == path)
+                    .and_then(|r| repo_place(r, cx));
+                let row = item(("repo", n), name)
+                    .checked(checked)
+                    .on_click(move |window, cx| pick(RepoScope::Pinned(path.clone()), window, cx));
+                all = all.item(match place {
+                    Some(place) => row.place(place),
+                    None => row,
+                });
+            }
+        }
+        if w.session_id() == MAIN {
+            for wt in w.repos().iter().filter(|r| r.worktree_of.is_some()) {
+                n += 1;
+                let pick = on_pick.clone();
+                let path = wt.path.clone();
+                let checked = current == Some(path.as_str());
+                let main = wt
+                    .worktree_of
+                    .as_deref()
+                    .map(folder_name)
+                    .unwrap_or_default();
+                let name = if wt.name.is_empty() {
+                    folder_name(&wt.path).to_owned()
+                } else {
+                    wt.name.clone()
+                };
+                let place = match repo_place(wt, cx) {
+                    Some(p) if !main.is_empty() => format!("{main} · {p}"),
+                    Some(p) => p,
+                    None => main.to_owned(),
+                };
+                let row = item(("repo", n), name)
+                    .checked(checked)
+                    .on_find()
+                    .on_click(move |window, cx| pick(RepoScope::Pinned(path.clone()), window, cx));
+                all = all.item(if place.is_empty() {
+                    row
+                } else {
+                    row.place(place)
+                });
+            }
         }
         all
     }))

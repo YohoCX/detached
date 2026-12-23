@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use gpui_kit::base::actions::{SelectLeft, SelectRight};
 use gpui_kit::base::{Button as Base, TestSupportExt};
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement, IntoElement,
@@ -10,12 +11,15 @@ use gpui_kit::{
 };
 
 use crate::Tone;
-use crate::basis::{Icon, On, column, fills, ring_inside, row, small, target, tiny, unfocused};
+use crate::basis::{
+    Icon, KEYS, On, column, fills, ring_inside, row, small, target, tiny, unfocused,
+};
 use crate::controls::{Button, Menu, Shared, context_menu, icon_button, tip};
 use crate::theme::colors;
 use crate::tokens::{CHEVRON, height, radius, space};
 
 pub(super) type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type Fold = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 type Acts = Rc<dyn Fn(&mut App) -> Menu>;
 /// Gives the row what can be dragged off it.
 pub(super) type Take = Box<dyn FnOnce(Base) -> Base>;
@@ -30,11 +34,10 @@ pub(super) enum Hold {
     Ringed(bool),
 }
 
-/// Where a row is in a tree, and whether it is open, if it can be.
 struct Branch {
     depth: usize,
     open: Option<bool>,
-    fold: Option<Click>,
+    fold: Option<Fold>,
 }
 
 #[derive(IntoElement)]
@@ -209,30 +212,51 @@ impl ListRow {
         self
     }
 
-    pub(super) fn branch(mut self, depth: usize, open: Option<bool>, fold: Option<Click>) -> Self {
+    pub fn branch(mut self, depth: usize, open: Option<bool>) -> Self {
+        let fold = self.branch.and_then(|b| b.fold);
         self.branch = Some(Branch { depth, open, fold });
+        self
+    }
+
+    pub fn on_fold(mut self, f: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        let fold = Some(Rc::new(f) as Fold);
+        match &mut self.branch {
+            Some(branch) => branch.fold = fold,
+            None => {
+                self.branch = Some(Branch {
+                    depth: 0,
+                    open: None,
+                    fold,
+                });
+            }
+        }
         self
     }
 }
 
-/// The room before a row of a tree, and its arrow, which takes clicks of its own when it folds.
-fn arrow(branch: Branch) -> impl IntoElement {
+fn arrow(branch: Branch, in_section: bool) -> AnyElement {
     let icon = match branch.open {
         Some(true) => Some(Icon::Down),
         Some(false) => Some(Icon::Chevron),
         None => None,
     };
-    (div().flex_none().size(CHEVRON))
+    let base = div()
+        .flex_none()
+        .size(CHEVRON)
         .ml(space::MD * branch.depth as f32)
-        .children(icon.map(|i| i.size(CHEVRON)))
-        .id("fold")
+        .children(icon.map(|i| i.size(CHEVRON)));
+    let Some((open, fold)) = branch.open.zip(branch.fold) else {
+        return base.into_any_element();
+    };
+    let id = if in_section { "branch-fold" } else { "fold" };
+    base.id(id)
         .test_support()
-        .when_some(branch.fold, |d, fold| {
-            d.on_click(move |e, window, cx| {
-                cx.stop_propagation();
-                fold(e, window, cx);
-            })
+        .cursor_pointer()
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            fold(!open, window, cx);
         })
+        .into_any_element()
 }
 
 impl RenderOnce for ListRow {
@@ -286,6 +310,7 @@ impl ListRow {
     fn draw(self, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
         let c = colors(cx);
         let acts = self.on_click.is_some();
+        let in_section = matches!(self.hold, Hold::Group(_));
         let words = self.words();
         let (focus, ringed) = match self.hold {
             Hold::Own if acts => {
@@ -343,53 +368,73 @@ impl ListRow {
             .when(acting, |d| d.min_h(height::control()))
             .child(end)
             .children(actions);
-        Base::new(self.id)
-            .role(match &self.branch {
-                Some(_) => Role::TreeItem,
-                None => Role::ListItem,
-            })
-            .accessibility_label(name)
-            .aria_selected(self.picked)
-            .when(self.under.is_some(), |b| b.py(space::XS))
-            .when_some(self.tip.clone().or(self.under), |b, d| {
-                b.aria_description(d)
-            })
-            .when_some(self.tip, |b, t| b.tooltip(tip(t)))
-            .when_some(self.branch.as_ref(), |b, at| {
-                b.aria_level(at.depth + 1)
-                    .when_some(at.open, |b, open| b.aria_expanded(open))
-            })
-            .focusable(focus.is_some())
-            .when_some(focus, |b, f| b.track_focus(&f))
-            .group("row")
-            .relative()
-            .flex_none()
-            .w_full()
-            .min_w_0()
-            .min_h(self.on.height())
-            .px(space::SM)
-            .gap(space::ROW)
-            .rounded(if self.on == On::Raised {
-                radius::MENU_ROW
-            } else {
-                radius::ROW
-            })
-            .text_left()
-            .when_some(fill, |b, fill| b.bg(fill))
-            .when(acts, |b| b.cursor_pointer().hover(move |s| s.bg(over)))
-            .focus_visible(|s| ring_inside(s, c))
-            .when(ringed, |b| ring_inside(b, c).aria_active_descendant())
-            .children(reached)
-            .children(self.branch.map(arrow))
-            .children(
-                self.leading
-                    .map(|l| div().flex_none().text_color(c.t3).child(l)),
-            )
-            .child(words)
-            .children(self.facts)
-            .child(end)
-            .when(self.beside_text, unfocused)
-            .when_some(self.on_click, |b, f| b.on_click(f))
-            .when_some(self.take, |b, take| take(b))
+        let base = fold_keys(Base::new(self.id), self.branch.as_ref());
+        base.role(match &self.branch {
+            Some(_) => Role::TreeItem,
+            None => Role::ListItem,
+        })
+        .accessibility_label(name)
+        .aria_selected(self.picked)
+        .when(self.under.is_some(), |b| b.py(space::XS))
+        .when_some(self.tip.clone().or(self.under), |b, d| {
+            b.aria_description(d)
+        })
+        .when_some(self.tip, |b, t| b.tooltip(tip(t)))
+        .when_some(self.branch.as_ref(), |b, at| {
+            b.aria_level(at.depth + 1)
+                .when_some(at.open, |b, open| b.aria_expanded(open))
+        })
+        .focusable(focus.is_some())
+        .when_some(focus, |b, f| b.track_focus(&f))
+        .group("row")
+        .relative()
+        .flex_none()
+        .w_full()
+        .min_w_0()
+        .min_h(self.on.height())
+        .px(space::SM)
+        .gap(space::ROW)
+        .rounded(if self.on == On::Raised {
+            radius::MENU_ROW
+        } else {
+            radius::ROW
+        })
+        .text_left()
+        .when_some(fill, |b, fill| b.bg(fill))
+        .when(acts, |b| b.cursor_pointer().hover(move |s| s.bg(over)))
+        .focus_visible(|s| ring_inside(s, c))
+        .when(ringed, |b| ring_inside(b, c).aria_active_descendant())
+        .children(reached)
+        .children(self.branch.map(|b| arrow(b, in_section)))
+        .children(
+            self.leading
+                .map(|l| div().flex_none().text_color(c.t3).child(l)),
+        )
+        .child(words)
+        .children(self.facts)
+        .child(end)
+        .when(self.beside_text, unfocused)
+        .when_some(self.on_click, |b, f| b.on_click(f))
+        .when_some(self.take, |b, take| take(b))
     }
+}
+
+fn fold_keys(base: Base, branch: Option<&Branch>) -> Base {
+    let Some((open, fold)) = branch.and_then(|b| b.open.zip(b.fold.clone())) else {
+        return base;
+    };
+    let close = fold.clone();
+    base.key_context(KEYS)
+        .on_action(move |_: &SelectRight, window, cx| {
+            if !open {
+                cx.stop_propagation();
+                fold(true, window, cx);
+            }
+        })
+        .on_action(move |_: &SelectLeft, window, cx| {
+            if open {
+                cx.stop_propagation();
+                close(false, window, cx);
+            }
+        })
 }

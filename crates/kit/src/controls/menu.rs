@@ -35,6 +35,7 @@ pub struct Item {
     checked: Option<bool>,
     danger: bool,
     disabled: bool,
+    search_only: bool,
     inside: Option<Rc<Menu>>,
     on_click: Option<Act>,
     on_close: Option<Act>,
@@ -52,6 +53,7 @@ pub fn item(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Item {
         checked: None,
         danger: false,
         disabled: false,
+        search_only: false,
         inside: None,
         on_click: None,
         on_close: None,
@@ -96,6 +98,11 @@ impl Item {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    pub fn on_find(mut self) -> Self {
+        self.search_only = true;
         self
     }
 
