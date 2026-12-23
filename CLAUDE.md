@@ -109,7 +109,7 @@ bundle's `LSHandlerRank`) make Detached their default app.
 ## Rust
 
 - `cargo fmt`, `clippy --all-targets -D warnings`, edition 2024.
-- Errors: `core::error::Result`; UI code shows them through notices or the status message, never
+- Errors: `core::error::Result`; UI code shows them through notices, never
   `unwrap`/`expect` outside tests and true invariants.
 - Core stays blocking and UI-free: no gpui, no async runtime in `crates/core`.
 - Never call core on the UI thread or on GPUI's executors: go through `kernel::blocking::run`/`stream`.

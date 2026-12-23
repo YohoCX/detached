@@ -158,7 +158,7 @@ fn two_repo_folder_workspaces_with_one_basename_each_show_their_own_worktrees(
 
 #[cfg(unix)]
 #[gpui_kit::test]
-fn host_worktrees_use_the_host_recipe_and_the_status_bar_cancels_teardown(cx: &mut TestAppContext) {
+fn host_worktrees_use_the_host_recipe_and_the_menu_stops_teardown(cx: &mut TestAppContext) {
     use std::sync::Arc;
 
     use kernel::activity::Activity;
@@ -223,7 +223,7 @@ fn host_worktrees_use_the_host_recipe_and_the_status_bar_cancels_teardown(cx: &m
     });
     wait_until(cx, |cx| {
         cx.activity(|a, _| {
-            a.message
+            a.message()
                 .as_ref()
                 .is_some_and(|m| m.text.starts_with("Created "))
         })

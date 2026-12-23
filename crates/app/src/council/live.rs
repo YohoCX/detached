@@ -1,5 +1,5 @@
 //! Live runs: the start form in `form`, a run's header, participants and kept branches in its
-//! tab, and a line per run in the status bar.
+//! tab, and a line per run.
 
 mod form;
 
@@ -356,7 +356,7 @@ pub(super) fn record_actions<V: 'static>(
 /// Keeps a view drawn while runs are active, notifying once more when the last one ends.
 pub use live::ticking;
 
-/// Runs `t` and shows its error in the status message.
+/// Runs `t` and says its error.
 pub(super) fn report(t: Task<detached_core::error::Result<()>>, cx: &mut App) {
     kernel::spawn(cx, async move |cx| {
         if let Err(e) = t.await {

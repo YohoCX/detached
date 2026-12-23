@@ -455,7 +455,7 @@ pub fn run(window: &mut Window, cx: &mut App, id: &str) -> bool {
     registered(cx, id).map(|(_, f, _)| f(window, cx)).is_some()
 }
 
-/// Runs `id`, or says in the status bar that it is not available.
+/// Runs `id`, or says that it is not available.
 pub fn dispatch(window: &mut Window, cx: &mut App, id: &str) {
     if !run(window, cx, id) {
         let title = find(id).map_or(id, |a| a.title);

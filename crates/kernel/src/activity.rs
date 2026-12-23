@@ -1,4 +1,4 @@
-//! What the app is doing and has said: running ops, notices, the status message, and the log of
+//! What the app is doing and has said: running ops, notices, and the log of
 //! errors and warnings the Events app shows.
 
 use std::collections::{HashMap, HashSet};
@@ -17,7 +17,7 @@ use crate::workspace::Workspace;
 
 const TOAST_TICK_MS: u64 = 250;
 
-/// A running network op, shown in the status bar with its latest progress line.
+/// A running network op, shown in the menu's foot with its latest progress line.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Op {
     pub id: u64,
@@ -112,12 +112,6 @@ const LOG: usize = 500;
 /// Active toasts kept at most; older ones drop while remaining in `log`.
 const NOTICES: usize = 50;
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Message {
-    pub text: String,
-    pub error: bool,
-}
-
 /// An op on `repo` ended.
 pub struct OpEnded {
     pub scope: ScopeId,
@@ -131,8 +125,6 @@ pub struct NoticeTick;
 pub struct Activity {
     pub ops: Vec<Op>,
     pub notices: Vec<Notice>,
-    pub message: Option<Message>,
-    message_version: u64,
     /// Events, oldest first.
     pub log: Vec<Logged>,
     /// Retained entries the Events app has yet to show.
@@ -159,23 +151,24 @@ pub(crate) fn init(cx: &mut App) {
     cx.set_global(GlobalActivity(activity));
 }
 
-/// Posts a status message on the global `Activity`.
+/// Says `text` through the global `Activity`.
 pub fn say(text: impl Into<String>, error: bool, cx: &mut App) {
     Activity::global(cx).update(cx, |a, cx| a.say(text, error, cx));
 }
 
-/// Keeps a failure of work nobody waits for: a read row in Events, with no message.
+/// Keeps a failure of work nobody waits for: a read row in Events, with no notice.
 pub fn background(text: impl Into<String>, cx: &mut App) {
     let text = text.into();
     Activity::global(cx).update(cx, |a, cx| a.keep(Level::Warn, text, false, cx));
 }
 
-/// Whether a failure with `text` is in Events, already read and with no message.
+/// Whether a failure with `text` is in Events, already read and with no notice.
 #[cfg(test)]
 pub(crate) fn quiet(cx: &App, text: &str) -> bool {
     let a = Activity::global(cx).read(cx);
     let mut log = a.log.iter();
-    a.message.is_none() && log.any(|e| e.level == Level::Warn && !e.unread && e.text.contains(text))
+    a.notices.is_empty()
+        && log.any(|e| e.level == Level::Warn && !e.unread && e.text.contains(text))
 }
 
 /// Posts a notice toast on the global `Activity`.
@@ -221,31 +214,26 @@ impl Activity {
             .chain(self.host_ops(scope).into_iter().flat_map(|(_, ops)| ops))
     }
 
-    /// The single status message slot, for 5 s, an error for 10, or until replaced or clicked away;
-    /// an error stays in the log.
+    /// A notice of one line. An ordinary one takes the place of the last, and a failure that of the
+    /// same one.
     pub fn say(&mut self, text: impl Into<String>, error: bool, cx: &mut Context<Self>) {
-        let text = text.into();
-        if error {
-            self.record(Level::Error, text.clone(), cx);
+        let n = Notice {
+            level: if error { Level::Error } else { Level::Info },
+            title: text.into(),
+            ..Notice::default()
+        };
+        let mut last = n.clone();
+        let before = self.notices.iter().find(|old| {
+            last.id = old.id;
+            if !error {
+                last.title.clone_from(&old.title);
+            }
+            **old == last
+        });
+        if let Some(id) = before.map(|old| old.id) {
+            self.dismiss(id, cx);
         }
-        self.set_message(text, error, cx);
-    }
-
-    fn set_message(&mut self, text: String, error: bool, cx: &mut Context<Self>) {
-        self.message = Some(Message { text, error });
-        self.message_version += 1;
-        let version = self.message_version;
-        crate::spawn_entity(cx, async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_secs(if error { 10 } else { 5 }))
-                .await;
-            this.update(cx, |a, cx| {
-                a.clear_message_if_current(version, cx);
-            })
-            .ok();
-        })
-        .detach();
-        cx.notify();
+        self.notify(n, cx);
     }
 
     /// Keeps an event for the Events app; an error or a warning is unread there.
@@ -349,31 +337,12 @@ impl Activity {
         }
     }
 
-    pub fn message_version(&self) -> u64 {
-        self.message_version
-    }
-
-    pub fn clear_message_if_current(&mut self, version: u64, cx: &mut Context<Self>) {
-        if self.message_version == version && self.message.is_some() {
-            self.clear_message(cx);
-        }
-    }
-
-    pub fn clear_message(&mut self, cx: &mut Context<Self>) {
-        self.message = None;
-        cx.notify();
-    }
-
     /// Adds `n` with a fresh id; info notices go away after 6 s, warnings and failures stay until dismissed.
     pub fn notify(&mut self, n: Notice, cx: &mut Context<Self>) -> u64 {
         self.notify_with_details(n, None, cx)
     }
 
-    pub fn report(&mut self, n: Notice, details: Option<String>, cx: &mut Context<Self>) {
-        self.set_message(n.title.clone(), n.level == Level::Error, cx);
-        self.notify_with_details(n, details, cx);
-    }
-
+    /// With `details` for Events alone.
     pub fn notify_with_details(
         &mut self,
         mut n: Notice,
@@ -522,7 +491,7 @@ impl Activity {
     }
 
     /// Runs a cancellable op (`f` gets the op id and a progress sink) with its latest progress line in
-    /// the status bar, then emits `OpEnded`.
+    /// the menu's foot, then emits `OpEnded`.
     pub fn run_op<R: Send + 'static>(
         &mut self,
         repo: &str,

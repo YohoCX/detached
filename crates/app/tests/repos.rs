@@ -13,7 +13,7 @@ use detached_forge_fake::{Forge, Seed};
 use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext, px, size};
-use kernel::activity::{Activity, Level, Message, Notice};
+use kernel::activity::{Activity, Level, Notice};
 use kernel::remote::{LinkState, Remote};
 use kernel::repo::Repo;
 use kernel::ui_state;
@@ -398,7 +398,7 @@ fn pull_all_pulls_only_the_ones_behind_and_goes_when_none_is(cx: &mut TestAppCon
 }
 
 fn said(cx: &mut VisualTestContext) -> Option<Message> {
-    cx.activity(|s, _| s.message.clone())
+    cx.activity(|s, _| s.message())
 }
 
 fn says(cx: &mut VisualTestContext, text: &str, error: bool) {
@@ -1697,7 +1697,7 @@ fn a_repository_can_stop_fetching_by_itself(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn an_unreadable_accounts_file_is_said_in_accounts_and_in_the_status_bar(cx: &mut TestAppContext) {
+fn an_unreadable_accounts_file_is_said_in_accounts_and_in_a_notice(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
     std::fs::write(cx.sb.state.config_dir.join("accounts.json"), "{").unwrap();
     cx.update(|_, cx| settings::open(cx, "accounts"));

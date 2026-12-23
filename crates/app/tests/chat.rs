@@ -708,7 +708,7 @@ fn disabling_the_selected_provider_keeps_the_first_message_in_the_composer(
     assert_eq!(composer(cx).value(), Some("hello"));
     cx.update(|_, cx| assert_eq!(kernel::session::all(cx).count(), 0));
     assert!(cx.activity(|a, _| {
-        a.message
+        a.message()
             .as_ref()
             .is_some_and(|m| m.text.contains("Select an enabled provider"))
     }));

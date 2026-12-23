@@ -558,7 +558,7 @@ fn failed_hook_inbox_delivery_reports_status_error(cx: &mut TestAppContext) {
     // Block `messages.json` with a directory so inbox writes fail on every platform.
     fs::create_dir_all(state.data_dir.join("messages.json")).unwrap();
     cx.update(|cx| crate::init(state, cx));
-    wait_until(cx, |cx| Activity::global(cx).read(cx).message.is_some());
+    wait_until(cx, |cx| !Activity::global(cx).read(cx).notices.is_empty());
 
     cx.update(|cx| {
         let warn = route_inbox(
@@ -574,11 +574,9 @@ fn failed_hook_inbox_delivery_reports_status_error(cx: &mut TestAppContext) {
         assert!(warn.is_none());
     });
     wait_until(cx, |cx| {
-        Activity::global(cx)
-            .read(cx)
-            .message
-            .as_ref()
-            .is_some_and(|m| m.error && m.text.contains("Plugin ci-alert inbox delivery failed"))
+        Activity::global(cx).read(cx).notices.iter().any(|n| {
+            n.level == Level::Error && n.title.contains("Plugin ci-alert inbox delivery failed")
+        })
     });
 }
 

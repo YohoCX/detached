@@ -308,7 +308,7 @@ fn a_change_on_disk_reloads_a_clean_buffer_and_is_offered_to_a_changed_one(
     let refused = |cx: &mut VisualTestContext| {
         wait_until(cx, |cx| {
             cx.activity(|a, _| {
-                a.message
+                a.message()
                     .as_ref()
                     .is_some_and(|m| m.error && m.text.contains("changed on disk"))
             })
@@ -316,7 +316,7 @@ fn a_change_on_disk_reloads_a_clean_buffer_and_is_offered_to_a_changed_one(
         assert!(changed(cx, &file) && cx.find("code.changed").is_some());
         assert_eq!(std::fs::read(&file).unwrap(), b"third");
         assert_eq!(editor_text(cx).as_deref(), Some("Xsecond"));
-        cx.activity(|a, cx| a.clear_message(cx));
+        cx.activity(|a, _| a.notices.clear());
     };
     cx.click("file.save");
     refused(cx);
@@ -566,7 +566,7 @@ fn an_unprompted_quit_keeps_drafts_across_restarts_and_save_or_discard_clears_th
     cx.press("secondary-s");
     wait_until(&mut cx, |cx| {
         cx.activity(|a, _| {
-            a.message
+            a.message()
                 .as_ref()
                 .is_some_and(|m| m.error && m.text.contains("changed on disk"))
         })

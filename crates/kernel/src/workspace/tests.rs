@@ -402,7 +402,7 @@ fn a_status_change_notifies_its_repo_and_no_other(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_fetch_progress_line_notifies_activity_and_no_repo(cx: &mut TestAppContext) {
-    // The status bar observes `Activity`; the sidebar the workspace and its repos.
+    // Notices observe `Activity`; the sidebar the workspace and its repos.
     let (_dir, a, b) = boot(cx);
     let (activity, workspace) = cx.read(|cx| (Activity::global(cx), Workspace::global(cx)));
     let (of_activity, _s) = count(cx, &activity);

@@ -303,7 +303,11 @@ fn global_vcs_and_panel_chords_target_focused_view_repo_without_changing_current
     });
     app.press("enter");
     wait_until(app, |cx| {
-        cx.activity(|a, _| a.message.as_ref().is_some_and(|m| m.text == "web: Fetched"))
+        cx.activity(|a, _| {
+            a.message()
+                .as_ref()
+                .is_some_and(|m| m.text == "web: Fetched")
+        })
     });
     assert_eq!(
         app.workspace(|w, _| w.current().map(String::from)),
@@ -314,7 +318,7 @@ fn global_vcs_and_panel_chords_target_focused_view_repo_without_changing_current
     assert!(app.update(|w, cx| actions::run(w, cx, "vcs.prune")));
     wait_until(app, |cx| {
         cx.activity(|a, _| {
-            a.message
+            a.message()
                 .as_ref()
                 .is_some_and(|m| m.text == "web: pruned stale remote branches")
         })
@@ -356,7 +360,7 @@ fn global_vcs_and_panel_chords_target_focused_view_repo_without_changing_current
     assert!(app.update(|w, cx| actions::run(w, cx, "vcs.pruneAll")));
     wait_until(app, |cx| {
         cx.activity(|a, _| {
-            a.message
+            a.message()
                 .as_ref()
                 .is_some_and(|m| m.text == "Pruned 2 of 2 repositories")
         })
@@ -366,7 +370,7 @@ fn global_vcs_and_panel_chords_target_focused_view_repo_without_changing_current
     assert!(app.update(|w, cx| actions::run(w, cx, "vcs.pruneAll")));
     wait_until(app, |cx| {
         cx.activity(|a, _| {
-            a.message
+            a.message()
                 .as_ref()
                 .is_some_and(|m| m.text == "Pruned 1 of 1 repositories")
         })
@@ -380,7 +384,7 @@ fn global_vcs_and_panel_chords_target_focused_view_repo_without_changing_current
     pick_for_repo(app, &web, "prune");
     wait_until(app, |cx| {
         cx.activity(|a, _| {
-            a.message
+            a.message()
                 .as_ref()
                 .is_some_and(|m| m.text == "web: pruned stale remote branches")
         })

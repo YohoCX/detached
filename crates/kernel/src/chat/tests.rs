@@ -214,11 +214,9 @@ fn failed_attachment_save_reports_status_error(cx: &mut TestAppContext) {
     };
     chat.read_with(cx, |c, cx| c.keep_attachments(&mut prompt, cx));
     wait_until(cx, |cx| {
-        Activity::global(cx)
-            .read(cx)
-            .message
-            .as_ref()
-            .is_some_and(|m| m.error && m.text.contains("chat attachment"))
+        Activity::global(cx).read(cx).notices.iter().any(|n| {
+            n.level == crate::activity::Level::Error && n.title.contains("chat attachment")
+        })
     });
 }
 

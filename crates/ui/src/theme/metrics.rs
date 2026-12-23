@@ -172,22 +172,6 @@ pub mod screen {
     pub const LIST_FRAC: f32 = 0.44;
 }
 
-pub mod status {
-    use gpui_kit::{Pixels, px};
-
-    pub fn max() -> Pixels {
-        super::scale(px(360.))
-    }
-
-    pub fn unread_min() -> Pixels {
-        super::scale(px(18.))
-    }
-
-    pub fn percent_min() -> Pixels {
-        super::scale(px(34.))
-    }
-}
-
 pub mod popup {
     use gpui_kit::{Pixels, px};
 

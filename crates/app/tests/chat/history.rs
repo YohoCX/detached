@@ -112,7 +112,7 @@ fn the_new_chat_command_requires_a_selected_checkout(cx: &mut TestAppContext) {
     let mut app = open_app(cx);
     app.update(|w, cx| detached_app::actions::dispatch(w, cx, "agent.chat"));
     assert!(!app.workspace(|w, _| matches!(w.shown(), Some(Doc::Chat { .. }))));
-    assert!(app.activity(|s, _| s.message.is_some()));
+    assert!(app.activity(|s, _| s.message().is_some()));
 }
 
 #[gpui_kit::test]

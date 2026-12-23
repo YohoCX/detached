@@ -23,7 +23,9 @@ fn global_say_and_notify_helpers_update_activity(cx: &mut TestAppContext) {
     cx.update(|cx| {
         say("Copied sha", false, cx);
         say("Save failed", true, cx);
-        let id = notify(
+        say("Copied path", false, cx);
+        say("Save failed", true, cx);
+        notify(
             Notice {
                 level: Level::Warn,
                 title: "Heads up".into(),
@@ -31,18 +33,10 @@ fn global_say_and_notify_helpers_update_activity(cx: &mut TestAppContext) {
             },
             cx,
         );
-        assert_eq!(id, 1);
     });
     activity.read_with(cx, |a, _| {
-        assert_eq!(
-            a.message.as_ref(),
-            Some(&Message {
-                text: "Save failed".into(),
-                error: true
-            })
-        );
-        assert_eq!(a.notices.len(), 1);
-        assert_eq!(a.notices[0].title, "Heads up");
+        let titles: Vec<_> = a.notices.iter().map(|n| n.title.as_str()).collect();
+        assert_eq!(titles, ["Copied path", "Save failed", "Heads up"]);
         assert_eq!(a.log.len(), 2);
     });
 }
@@ -172,7 +166,7 @@ fn a_report_keeps_diagnostics_in_one_event_and_shows_the_summary(cx: &mut TestAp
     let title = "Fetch failed";
     let details = "fatal: '/tmp/remote.git' does not appear to be a git repository";
     activity.update(cx, |a, cx| {
-        a.report(
+        a.notify_with_details(
             Notice {
                 level: Level::Error,
                 title: title.into(),
@@ -185,13 +179,6 @@ fn a_report_keeps_diagnostics_in_one_event_and_shows_the_summary(cx: &mut TestAp
     activity.read_with(cx, |a, _| {
         assert_eq!(a.notices[0].title, title);
         assert!(a.notices[0].body.is_none());
-        assert_eq!(
-            a.message.as_ref(),
-            Some(&Message {
-                text: title.into(),
-                error: true
-            })
-        );
         assert_eq!(a.log.len(), 1);
         assert_eq!(a.log[0].level, Level::Error);
         assert_eq!(a.log[0].text, format!("{title}\n{details}"));
@@ -283,7 +270,7 @@ fn a_filtered_clear_preserves_read_state_and_later_entries(cx: &mut TestAppConte
     });
     cx.executor().advance_clock(Duration::from_secs(1));
     activity.update(cx, |a, cx| {
-        assert!(a.notices.is_empty());
+        assert_eq!(a.notices.len(), 1, "a failure stays");
         assert_eq!(a.log.len(), 3, "the warning outlives its toast");
         a.record(Level::Warn, "warning", cx);
         a.read_log_through(Some(Level::Warn), last, cx);
@@ -307,7 +294,7 @@ fn a_filtered_clear_preserves_read_state_and_later_entries(cx: &mut TestAppConte
         assert!(a.log[1].unread);
         assert!(!a.log[2].unread);
         a.clear_log(cx);
-        assert_eq!(a.message.as_ref().unwrap().text, "read error");
+        assert_eq!(a.notices[0].title, "read error");
         a.record(Level::Warn, "warning", cx);
         a.clear_log_through(None, last, cx);
         assert_eq!((a.log.len(), a.unread), (1, 1));
@@ -337,7 +324,7 @@ fn unread_counts_and_clears(cx: &mut TestAppContext) {
     cx.update(|cx| super::background("no one waits", cx));
     activity.read_with(cx, |a, _| {
         assert_eq!((a.unread, a.log.len()), (1, 5));
-        assert_eq!(a.message.as_ref().unwrap().text, "failed again");
+        assert_eq!(a.notices.last().unwrap().title, "failed again");
     });
     activity.update(cx, |a, cx| a.clear_log(cx));
     assert_eq!(

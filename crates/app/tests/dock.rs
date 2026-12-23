@@ -764,7 +764,7 @@ fn a_workspace_with_a_docked_terminal_is_not_deleted_and_otherwise_its_tabs_go(
     cx.click("places.delete.go");
     settle(cx);
     assert!(cx.settings(|s| s.workspaces.iter().any(|w| w.name == "Other")));
-    let said = cx.activity(|a, _| a.message.clone()).map(|m| m.text);
+    let said = cx.activity(|a, _| a.message()).map(|m| m.text);
     assert!(said.is_some_and(|t| t.starts_with("Close its terminals first")));
     cx.press("escape");
 

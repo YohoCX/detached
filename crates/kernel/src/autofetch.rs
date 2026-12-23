@@ -295,7 +295,7 @@ mod tests {
         );
         cx.read(|cx| {
             let a = Activity::global(cx).read(cx);
-            assert!(a.ops.is_empty() && a.notices.is_empty() && a.message.is_none());
+            assert!(a.ops.is_empty() && a.notices.is_empty());
         });
     }
 

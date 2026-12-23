@@ -34,7 +34,7 @@ Settings. The repository row shows auto-fetch errors.
 ## Gotchas
 
 - Only the local workspace is fetched; a host fetches its own on its own timer.
-- The timer runs without a window and shows no status message, progress row or toast.
+- The timer runs without a window and shows no progress row or notice.
 - Auto-fetch only try-locks the common Git dir lock; a running fetch skips the
   repo and leaves the checkout and `FETCH_HEAD` untouched.
 

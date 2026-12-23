@@ -4,6 +4,7 @@ mod controls;
 mod data;
 mod ground;
 mod head;
+mod jobs;
 mod menu;
 mod mission;
 mod missions;
@@ -34,7 +35,6 @@ use kernel::{invalidate, proc, session};
 
 use crate::actions::{self, Group, Registration};
 use crate::notices::Notices;
-use crate::status_bar::{PathBar, StatusBar};
 use crate::{dock, keymap, pages, window};
 use ui::key_hints::Labels;
 
@@ -207,8 +207,7 @@ pub struct Shell {
     plugin_keys: Vec<(String, String)>,
     observed: HashMap<EntityId, Subscription>,
     remote_rounds: HashMap<(ScopeId, String), Interest<Rounds>>,
-    status: Entity<StatusBar>,
-    path: Entity<PathBar>,
+    jobs: Entity<jobs::Jobs>,
     notices: Entity<Notices>,
     focus: FocusHandle,
     blocked: bool,
@@ -387,8 +386,7 @@ impl Shell {
             plugin_keys: vec![],
             observed: HashMap::new(),
             remote_rounds: HashMap::new(),
-            status: cx.new(StatusBar::new),
-            path: cx.new(PathBar::new),
+            jobs: jobs::jobs(cx),
             notices: cx.new(Notices::new),
             focus,
             blocked: false,
@@ -443,13 +441,6 @@ mod tests {
         r
     }
 
-    fn checked(cx: &mut TestAppContext, w: AnyWindowHandle, id: &'static str) -> Option<bool> {
-        act(cx, w, |window, cx| {
-            window.render_frame(cx);
-            window.try_find(id).and_then(|e| e.checked())
-        })
-    }
-
     fn activity<R>(
         cx: &mut TestAppContext,
         f: impl FnOnce(&mut Activity, &mut Context<Activity>) -> R,
@@ -476,45 +467,40 @@ mod tests {
             window.blur(cx);
         });
         act(cx, w, |window, cx| window.render_frame(cx));
-        act(cx, w, |window, cx| window.press("secondary-1", cx));
-        assert_eq!(checked(cx, w, "tree.files"), Some(true));
+        act(cx, w, |window, cx| window.press("secondary-8", cx));
+        let page = act(cx, w, |window, cx| pages::current(window, cx).id);
+        assert_eq!(page, pages::EVENTS);
     }
 
     #[gpui_kit::test]
-    fn a_status_error_opens_its_full_text_and_copies_without_dismissing(cx: &mut TestAppContext) {
+    fn a_failure_copies_its_full_text_and_stays_until_closed(cx: &mut TestAppContext) {
         let (_dir, w) = open_shell(cx);
         let full = format!(
             "Could not update the checkout: {}",
             "Git detail. ".repeat(40)
         );
         activity(cx, |a, cx| a.say(full.clone(), true, cx));
-        act(cx, w, |window, cx| window.click("status.message", cx));
-        let (title, detail) = cx.pending_prompt().expect("error details");
-        assert_eq!(title, "Error details");
-        assert_eq!(detail, full);
-
-        activity(cx, |a, cx| a.say("A newer failure", true, cx));
-        cx.simulate_prompt_answer("Copy");
+        activity(cx, |a, cx| a.say("Copied", false, cx));
+        activity(cx, |a, cx| a.say("Fetched 3 of 3 repositories", false, cx));
+        cx.executor().advance_clock(Duration::from_secs(20));
         cx.run_until_parked();
-        let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
-        assert_eq!(copied.as_deref(), Some(full.as_str()));
-        assert_eq!(
-            activity(cx, |a, _| a.message.as_ref().map(|m| m.text.clone())).as_deref(),
-            Some("A newer failure")
-        );
+        let left = activity(cx, |a, _| a.notices.clone());
+        assert_eq!(left.len(), 1, "an ordinary message leaves by itself");
+        assert_eq!(left[0].title, full);
+        let notice = ElementId::from(("notice", left[0].id as usize));
         act(cx, w, |window, cx| {
-            window.click("status.dismiss_message", cx)
+            window.render_frame(cx);
+            window.within(notice.clone()).click("copy", cx)
         });
-        assert!(activity(cx, |a, _| a.message.is_none()));
+        let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied, Some(full));
+        act(cx, w, |window, cx| window.within(notice).click("close", cx));
+        assert!(activity(cx, |a, _| a.notices.is_empty()));
     }
 
     #[gpui_kit::test]
-    fn the_message_clears_on_click_and_a_notice_on_close(cx: &mut TestAppContext) {
+    fn a_notice_goes_on_close(cx: &mut TestAppContext) {
         let (_dir, w) = open_shell(cx);
-        activity(cx, |s, cx| s.say("Fetched 3 of 3 repositories", false, cx));
-        act(cx, w, |window, cx| window.click("status.message", cx));
-        assert_eq!(activity(cx, |s, _| s.message.clone()), None);
-
         let id = activity(cx, |s, cx| {
             s.notify(
                 Notice {
@@ -536,7 +522,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_running_op_shows_in_the_status_bar_until_cancelled(cx: &mut TestAppContext) {
+    fn a_running_op_shows_in_the_menu_until_stopped(cx: &mut TestAppContext) {
         let (_dir, w) = open_shell(cx);
         let task = activity(cx, |s, cx| {
             s.run_op(

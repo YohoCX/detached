@@ -84,14 +84,6 @@ pub mod council {
         super::scale(px(18.))
     }
 
-    pub fn status_max() -> Pixels {
-        super::scale(px(360.))
-    }
-
-    pub fn status_button() -> Pixels {
-        super::scale(px(20.))
-    }
-
     pub fn tokens_min() -> Pixels {
         super::scale(px(52.))
     }

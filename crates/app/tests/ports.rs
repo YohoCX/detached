@@ -379,7 +379,7 @@ fn saved_forward_comes_back_after_restart_and_falls_back_when_port_is_taken(
     let notice = restarted.update(|_, cx| {
         Activity::global(cx)
             .read(cx)
-            .message
+            .message()
             .as_ref()
             .map(|m| m.text.clone())
     });

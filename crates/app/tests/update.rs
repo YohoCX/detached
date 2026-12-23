@@ -163,9 +163,7 @@ fn a_deb_offers_the_releases_page_and_never_a_download(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
-fn a_failed_background_check_is_silent_in_the_status_bar_and_shown_on_the_page(
-    cx: &mut TestAppContext,
-) {
+fn a_failed_background_check_says_nothing_and_is_shown_on_the_page(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
     let (key, _) = keys();
     let server = Server::empty();
@@ -173,7 +171,7 @@ fn a_failed_background_check_is_silent_in_the_status_bar_and_shown_on_the_page(
     cx.update(|_, cx| kernel::update::start(cx));
     wait_until(cx, |cx| matches!(state(cx), State::Failed(_)));
     assert!(cx.find("update").is_none());
-    assert!(cx.find("status.message").is_none());
+    assert!(cx.find("notices").is_none());
     let (text, buttons) = page(cx);
     assert!(text.contains("/latest.json"), "{text}");
     assert_eq!(buttons, ["check"]);

@@ -41,7 +41,6 @@ pub(super) fn parts(
             .size_full()
             .gap_0()
             .child(div().flex_1().min_h_0().child(area))
-            .child(shell.path.clone())
             .children(shell.foot_of_panel(cx))
     });
     let alone = !columns.chat;

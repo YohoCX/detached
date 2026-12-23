@@ -680,7 +680,7 @@ fn working_tree_recents_stop_at_checkout_boundaries_on_offer_and_open(cx: &mut T
         cx.update(|_, cx| {
             Activity::global(cx)
                 .read(cx)
-                .message
+                .message()
                 .as_ref()
                 .is_some_and(|m| m.text == "The file is not in this mission.")
         })
