@@ -58,7 +58,7 @@ fn waits(s: &Entity<Session>, prompt: &str, cx: &mut TestAppContext) -> (String,
         else {
             panic!("{prompt} did not ask: {:?}", s.items.last());
         };
-        (id.clone(), danger.clone())
+        (id.clone(), danger.as_ref().clone())
     })
 }
 

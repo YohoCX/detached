@@ -67,7 +67,8 @@ pub(super) fn guarded(spec: &Spec, events: Events) -> Events {
 fn note(guard: &Guard, dir: &std::path::Path, tool: &backend::Tool) {
     match tool.status.as_deref() {
         Some("completed") => guard.ended(&tool.id, true),
-        Some("failed" | "denied") => guard.ended(&tool.id, false),
+        Some("failed") => guard.ended(&tool.id, false),
+        Some("denied") => guard.denied(&tool.id),
         _ => {
             if let Some(input) = tool.input.as_ref().filter(|_| !guard.knows(&tool.id)) {
                 guard.begin(&tool.id, &Act::read(input, dir));

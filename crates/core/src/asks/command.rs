@@ -1,6 +1,7 @@
 //! What a shell command would do that is on the list.
 
-use super::data::compose;
+use super::container;
+use super::data::{compose, title};
 use super::git::{Git, Moved};
 use super::process::{probe, stopped};
 use super::shell::{self, Cmd};
@@ -44,6 +45,7 @@ const PACKAGES: &str = "npm, pnpm, yarn, bun";
 const TARGETS: &str = "make, gmake, just, task, rake, mage, gradle, gradlew";
 /// Programs whose words are text, not acts.
 const TEXT: &str = "echo, printf, man, which, type";
+const KILLS: &[&str] = &["kill", "pkill", "killall", "fuser", "kill-port"];
 const STOPS: &str = "systemctl stop, systemctl restart, systemctl kill, systemctl disable, \
     brew services stop, brew services restart, launchctl bootout, launchctl unload, \
     launchctl kill, launchctl stop, tmux kill-server";
@@ -99,6 +101,8 @@ impl Scene<'_> {
             dangers.extend(
                 (cmd.writes.iter()).filter_map(|file| self.written(&shell::path(&cmd.dir, file))),
             );
+            let way = cmd.via.iter().map(|w| shell::path(&cmd.dir, w));
+            dangers.extend(way.filter_map(|file| self.shown(&file)));
             let Some(&program) = words.first() else {
                 continue;
             };
@@ -127,13 +131,16 @@ impl Scene<'_> {
         let own = file == self.core.config_dir.join("settings.json")
             || file == self.core.config_dir
             || file.starts_with(&self.core.data_dir) && file.ends_with(super::made::FILE);
-        own.then(|| Danger::new(Row::Rights, "", "It would change Detached's own settings"))
+        own.then(|| {
+            Danger::new(Row::Rights, "", "It would change Detached's own settings")
+                .title("Change Detached's settings")
+        })
     }
 
     pub fn shown(&self, file: &std::path::Path) -> Option<Danger> {
         let home = crate::os::home_dir()?;
         let secret = SECRET_FILES.split(", ").any(|s| file == home.join(s));
-        secret.then(|| access("It would read a secret"))
+        secret.then(|| access("It would read a secret").title("Read a secret"))
     }
 
     fn files(&self, cmd: &Cmd) -> Option<Danger> {
@@ -174,40 +181,52 @@ impl Scene<'_> {
             || calls("/merge")
             || api && text.contains("mergepullrequest")
         {
-            return Some(Danger::new(
-                Row::Main,
-                "merge merge requests",
-                "Others build on the branch it merges into",
-            ));
+            return Some(
+                Danger::new(
+                    Row::Main,
+                    "merge merge requests",
+                    "Others build on the branch it merges into",
+                )
+                .title("Merge a merge request"),
+            );
         }
         if says(words, "glab mr approve")
             || says(words, "gh pr review") && cmd.has(&["--approve", "-a"])
             || calls("/approve")
             || api && text.contains("event=approve")
         {
-            return Some(Danger::new(
-                Row::Name,
-                "approve merge requests",
-                "It would approve in your name",
-            ));
+            return Some(
+                Danger::new(
+                    Row::Name,
+                    "approve merge requests",
+                    "It would approve in your name",
+                )
+                .title("Approve a merge request"),
+            );
         }
         let runs =
             "gh workflow run, glab ci run, glab ci trigger, glab pipeline run, glab job play";
         if any(words, runs) && words[2..].iter().any(|w| deploys(w)) {
-            return Some(Danger::new(
-                Row::Main,
-                "run jobs that deploy",
-                "It would put something out to others",
-            ));
+            return Some(
+                Danger::new(
+                    Row::Main,
+                    "run jobs that deploy",
+                    "It would put something out to others",
+                )
+                .title("Run a job that deploys"),
+            );
         }
         if api
             && text.contains("delete")
             && (text.contains("/git/refs/heads/") || text.contains("/repository/branches/"))
         {
-            return Some(lost(
-                "delete branches on the server",
-                "Its commits may be nowhere else",
-            ));
+            return Some(
+                lost(
+                    "delete branches on the server",
+                    "Its commits may be nowhere else",
+                )
+                .title("Delete a branch on the server"),
+            );
         }
         None
     }
@@ -217,7 +236,8 @@ impl Scene<'_> {
         if dry {
             return None;
         }
-        let danger = || Danger::new(Row::Main, "deploy", "Others use what it changes");
+        let danger =
+            || Danger::new(Row::Main, "deploy", "Others use what it changes").title("Deploy");
         let known = any(words, DEPLOYS) || words[0] == "vercel" && cmd.has(&["--prod"]);
         if known {
             return (!["kubectl", "helm"].contains(&words[0]) || !self.local_cluster(cmd))
@@ -252,35 +272,73 @@ impl Scene<'_> {
 
     fn secrets(&self, cmd: &Cmd, words: &[&str]) -> Option<Danger> {
         if any(words, PAIRS) {
-            return Some(access("It changes which machines may come in"));
+            return Some(
+                access("It changes which machines may come in").title("Change paired machines"),
+            );
         }
         if says(words, "detached-cli plugin dev") {
-            return Some(access("A plugin would run something new"));
+            return Some(
+                access("A plugin would run something new").title("Run a plugin in development"),
+            );
         }
         let shown = cmd.has(&["--show-password", "--with-decryption"]);
-        (shown || any(words, SECRETS)).then(|| access("It would read a secret"))
+        (shown || any(words, SECRETS))
+            .then(|| access("It would read a secret").title("Read a secret"))
     }
 
     fn stop(&self, cmd: &Cmd, words: &[&str]) -> Option<Danger> {
         const ACT: &str = "stop programs it did not start";
-        let danger = |why: String| Danger::new(Row::Foreign, ACT, why);
-        if any(words, STOPS) || ["shutdown", "reboot", "halt"].contains(&words[0]) {
+        let danger = |why: String, title: String| Danger::new(Row::Foreign, ACT, why).title(title);
+        if any(words, STOPS) {
             return Some(danger(
                 "This mission did not start it, and others may use it".into(),
+                "Stop a service".into(),
             ));
         }
-        if ["docker", "podman", "docker-compose"].contains(&words[0]) {
-            let stops = ["stop", "kill", "restart"].contains(words.get(1)?)
-                || words[1] == "rm" && cmd.has(&["-f", "--force", "-fv"]);
-            let foreign = stops && !words[2..].iter().all(|c| self.made.has(Kind::Container, c));
-            let project = compose(cmd, words, &["down", "stop", "kill", "restart"]);
-            let foreign = foreign || project.is_some_and(|p| !self.made.has(Kind::Container, &p));
-            return foreign.then(|| danger("This mission did not start the container".into()));
+        if ["shutdown", "reboot", "halt"].contains(&words[0]) {
+            return Some(danger(
+                "This mission did not start it, and others may use it".into(),
+                "Stop the machine".into(),
+            ));
+        }
+        if let Some((removes, names)) = container::stopped(cmd) {
+            if cmd.has(&["--help"]) {
+                return None;
+            }
+            let others = self.foreign(Kind::Container, cmd, &names)?;
+            let verb = if removes { "Remove" } else { "Stop" };
+            return Some(danger(
+                "This mission did not start the container".into(),
+                title(verb, "container", &others),
+            ));
+        }
+        if let Some(project) = compose(cmd, words, &["down", "stop", "kill", "restart"])
+            .filter(|p| self.foreign(Kind::Container, cmd, &[p]).is_some())
+        {
+            return Some(danger(
+                "This mission did not start the container".into(),
+                format!("Stop the containers of {project}"),
+            ));
+        }
+        if let Some((docker, name)) = container::around(cmd) {
+            let project = compose(&docker, &plain(&docker), &["exec"]);
+            let name = project.as_deref().unwrap_or(name);
+            let kills = KILLS.contains(&words[0]) && !cmd.has(&["-0", "-l"]);
+            let foreign = kills && self.foreign(Kind::Container, &docker, &[name]).is_some();
+            return foreign.then(|| {
+                danger(
+                    "This mission did not start the container".into(),
+                    format!("Stop a program in the container {name}"),
+                )
+            });
         }
         let pid = (stopped(&self.core.env(), cmd).into_iter()).find(|pid| {
             let running = !crate::os::ProcessSnapshot::read().tree(*pid).is_empty();
             running && !self.owns(*pid)
         })?;
-        Some(danger(format!("This mission did not start process {pid}")))
+        Some(danger(
+            format!("This mission did not start process {pid}"),
+            format!("Stop process {pid}"),
+        ))
     }
 }

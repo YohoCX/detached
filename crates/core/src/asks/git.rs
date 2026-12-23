@@ -64,11 +64,10 @@ impl Git<'_> {
             "rebase" | "reset" | "filter-branch" | "filter-repo" => moved.rewrote = true,
             "commit" => moved.rewrote |= has(&["--amend"]),
             "credential" if has(&["fill"]) => {
-                return vec![Danger::new(
-                    Row::Access,
-                    "",
-                    "It would read a saved password",
-                )];
+                return vec![
+                    Danger::new(Row::Access, "", "It would read a saved password")
+                        .title("Read a saved password"),
+                ];
             }
             "push" if !has(&["-n", "--dry-run"]) => {
                 return self.pushed(&dir, args, moved).unwrap_or_default();
@@ -126,14 +125,15 @@ impl Git<'_> {
         let repo = super::repository(self.core, dir);
         let mut dangers = vec![];
         for ((from, to), forced) in push.refs.iter().zip(&push.forced) {
-            let mut add = |row, act: &str, why: &str| {
-                dangers.push(Danger::new(row, act, why).repo(&repo));
+            let mut add = |row, act: &str, why: &str, title: String| {
+                dangers.push(Danger::new(row, act, why).repo(&repo).title(title));
             };
             if is_main(to) {
                 add(
                     Row::Main,
                     &format!("push to {to}"),
                     "Others build on this branch",
+                    format!("Push to {to}"),
                 );
             }
             if from.is_empty() {
@@ -141,10 +141,20 @@ impl Git<'_> {
                     branch_name(&env, dir, to).is_some_and(|b| self.made.has(Kind::Branch, &b));
                 if is_main(to) || !made && !self.merged(&push, to, head.as_deref()) {
                     let why = "It has commits that main does not, and they can't be brought back";
-                    add(Row::Lost, "delete unmerged branches", why);
+                    add(
+                        Row::Lost,
+                        "delete unmerged branches",
+                        why,
+                        format!("Delete the branch {to}"),
+                    );
                 }
             } else if *forced && let Some(why) = self.overwrites(&push, from, to, &head, moved) {
-                add(Row::Lost, "force push over others' commits", &why);
+                add(
+                    Row::Lost,
+                    "force push over others' commits",
+                    &why,
+                    format!("Force push to {to}"),
+                );
             }
         }
         Some(dangers)

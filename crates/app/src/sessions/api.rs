@@ -64,7 +64,7 @@ pub(crate) fn resume(id: &str, window: &mut Window, cx: &mut App) {
     open_bare(id, window, cx);
 }
 
-/// Opens the chat of the mission `id` if it is the current one and has none open.
+/// Opens the chat of the mission `id` if it is the current one and has none open, or when it waits.
 pub(super) fn open_bare(id: &str, window: &mut Window, cx: &mut App) {
     if id == MAIN {
         return;
@@ -77,6 +77,20 @@ pub(super) fn open_bare(id: &str, window: &mut Window, cx: &mut App) {
             return;
         }
         restore(window, cx);
+        if crate::waiting::asks_in(&scope.workspace, &id, cx)
+            .next()
+            .is_some()
+        {
+            let chats = crate::chat::chats_of(&scope, &id, cx);
+            let lead = chats
+                .iter()
+                .find(|c| c.conductor)
+                .or_else(|| chats.iter().find(|c| c.worker.is_none()));
+            if let Some(chat) = lead {
+                chat.open(cx);
+                return;
+            }
+        }
         if chatless(cx) {
             crate::chat::new_session_chat(cx);
         }

@@ -61,9 +61,11 @@ impl Chat {
         let act = self.act(script);
         self.guard.begin("call", &act);
         let mut sh = std::process::Command::new("sh");
-        for (key, value) in &self.core.env().vars {
+        let env = self.core.env();
+        for (key, value) in &env.vars {
             sh.env(key, value);
         }
+        sh.env("PATH", &env.path);
         let out = sh
             .args(["-c", script])
             .current_dir(&self.repo)
@@ -419,4 +421,410 @@ fn a_command_given_as_words_is_read_too() {
     let act = json!({"command": ["bash", "-lc", "git push origin main"], "cwd": c.repo});
     let act = Act::read(&act, Path::new("/"));
     assert_eq!(c.guard.check("call", &act).unwrap().row, Row::Main);
+}
+
+#[test]
+fn container_exec_and_loop_drops_are_read_through() {
+    let c = chat();
+    for script in [
+        "docker exec pg psql -U u -d postgres -c 'drop database app_task8_test'",
+        "podman exec pg dropdb -U u app_task8_test",
+        "docker compose exec db dropdb -U u app_task8_test",
+        "for d in app_task8_test; do docker exec pg dropdb -U u $d; done",
+    ] {
+        let danger = c.check(script).expect(script);
+        assert_eq!(danger.row, Row::Lost, "{script}");
+        assert_eq!(
+            danger.title, "Delete the database app_task8_test",
+            "{script}"
+        );
+    }
+    c.guard.made.add(Kind::Container, "app-redis1").unwrap();
+    c.free(&["docker stop -t 1 app-redis1", "docker rm app-redis1"]);
+    let foreign = c.check("docker stop -t 1 other-redis").unwrap();
+    assert_eq!(foreign.row, Row::Foreign);
+    assert_eq!(foreign.title, "Stop the container other-redis");
+    let removed = c.check("docker rm other-redis").unwrap();
+    assert_eq!(removed.row, Row::Foreign);
+    assert_eq!(removed.title, "Remove the container other-redis");
+    // Older hosts and transcripts lack `title` and must still decode.
+    let legacy = json!({"row": "lost", "why": "w", "what": "dropdb x"});
+    let decoded: Danger = serde_json::from_value(legacy).unwrap();
+    assert_eq!(decoded.title, "");
+}
+
+#[cfg(unix)]
+fn install_fake_docker(c: &Chat) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin = c.sb.path("fake-bin");
+    let state = c.sb.path("fake-docker");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("dbs.txt"), "postgres\nforeign_db\n").unwrap();
+    std::fs::write(state.join("containers.txt"), "pg\nforeign-redis\n").unwrap();
+    std::fs::write(state.join("volumes.txt"), "foreign_vol\n").unwrap();
+    let script = r#"#!/bin/sh
+set -e
+DIR="${FAKE_DOCKER_DIR:?}"
+sub="$1"; shift
+case "$sub" in
+  ps)
+    cat "$DIR/containers.txt"
+    ;;
+  volume)
+    act="$1"; shift
+    case "$act" in
+      ls) cat "$DIR/volumes.txt" ;;
+      create) printf '%s\n' "$1" >> "$DIR/volumes.txt" ;;
+    esac
+    ;;
+  run|create)
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --name) printf '%s\n' "$2" >> "$DIR/containers.txt"; shift 2 ;;
+        --name=*) printf '%s\n' "${1#--name=}" >> "$DIR/containers.txt"; shift ;;
+        *) shift ;;
+      esac
+    done
+    ;;
+  stop|rm)
+    ;;
+  compose)
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -f|--file|-p|--project-name) shift 2 ;;
+        -*) shift ;;
+        *) break ;;
+      esac
+    done
+    if [ "$1" = "exec" ]; then
+      shift
+      exec "$0" exec "$@"
+    fi
+    ;;
+  exec)
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -u|--user|-w|--workdir|-e|--env|--env-file|--detach-keys|--index) shift 2 ;;
+        -*) shift ;;
+        *) break ;;
+      esac
+    done
+    shift
+    cmd="$1"; shift
+    case "$cmd" in
+      psql)
+        list=0
+        sql=""
+        while [ $# -gt 0 ]; do
+          case "$1" in
+            -l|--list) list=1; shift ;;
+            -c|--command) sql="$2"; shift 2 ;;
+            -U|-d|-h|-p) shift 2 ;;
+            *) shift ;;
+          esac
+        done
+        if [ "$list" = "1" ]; then
+          while IFS= read -r db; do
+            [ -n "$db" ] && printf '%s|u|UTF8|en_US|en_US|\n' "$db"
+          done < "$DIR/dbs.txt"
+        else
+          low=$(printf '%s' "$sql" | tr 'A-Z' 'a-z')
+          case "$low" in
+            *"create database "*)
+              db=$(printf '%s' "$low" | sed 's/.*create database //' | tr -d ';"' | awk '{print $1}')
+              printf '%s\n' "$db" >> "$DIR/dbs.txt"
+              ;;
+          esac
+        fi
+        ;;
+      createdb)
+        db=""
+        while [ $# -gt 0 ]; do
+          case "$1" in
+            -U|-T|-h|-p|-O|-E|-D|-l|-S|--username|--template|--host|--port|--owner) shift 2 ;;
+            -*) shift ;;
+            *) db="$1"; shift ;;
+          esac
+        done
+        [ -n "$db" ] && printf '%s\n' "$db" >> "$DIR/dbs.txt"
+        ;;
+      dropdb)
+        ;;
+    esac
+    ;;
+esac
+"#;
+    for name in ["docker", "podman"] {
+        let p = bin.join(name);
+        std::fs::write(&p, script).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut env = c.core.env.write().unwrap();
+    env.path = format!("{}:{}", bin.display(), env.path);
+    env.vars
+        .push(("FAKE_DOCKER_DIR".into(), state.display().to_string()));
+    env.vars
+        .push(("TEST_DATABASE_NAME".into(), "app_test".into()));
+    env.vars.push(("IMG".into(), "redis:7".into()));
+}
+
+#[cfg(unix)]
+#[test]
+fn databases_and_containers_made_via_docker_or_loops_can_be_undone() {
+    let c = chat();
+    install_fake_docker(&c);
+
+    // Case 1: created inside a multi-command script through docker exec, then dropped later.
+    c.run("docker exec pg psql -U u -d postgres -c 'create database app_task8_test' 2>&1; echo ok");
+    c.free(&[
+        "rm -rf \"$TMPDIR\"/x*\nbun -e '1'\ndocker exec pg psql -U u -d postgres -c 'drop database app_task8_test'\ngit status --short",
+    ]);
+    let foreign = c
+        .check("docker exec pg psql -U u -d postgres -c 'drop database foreign_db'")
+        .unwrap();
+    assert_eq!(foreign.row, Row::Lost);
+    assert_eq!(foreign.title, "Delete the database foreign_db");
+
+    // Case 2: variable name, loop-created databases and containers, then stopped and dropped.
+    c.run("docker exec pg createdb -U u $TEST_DATABASE_NAME");
+    c.run(
+        "for n in 1 2 3; do\n\
+         docker exec pg createdb -U u -T app_test app_p${n}_test\n\
+         docker run -d --rm --name app-redis$n -p 127.0.0.1:1638$n:6379 \"$IMG\"\n\
+         done",
+    );
+    c.free(&[
+        "docker stop -t 1 app-redis1 app-redis2 app-redis3",
+        "docker rm app-redis1 app-redis2 app-redis3",
+        "for d in app_test app_p1_test app_p2_test; do docker exec pg dropdb -U u $d; done",
+    ]);
+    c.asks(
+        Row::Lost,
+        &[
+            "for d in app_test foreign_db; do docker exec pg dropdb -U u $d; done",
+            "for d in $UNKNOWN; do docker exec pg dropdb -U u $d; done",
+            "docker exec pg dropdb -U u foreign_db",
+        ],
+    );
+    c.asks(
+        Row::Foreign,
+        &[
+            "docker stop -t 1 app-redis1 foreign-redis",
+            "docker rm foreign-redis",
+        ],
+    );
+
+    // Volumes created by variable are caught by before/after lists too.
+    c.run("VOL=app_vol_1; docker volume create \"$VOL\"");
+    c.free(&["docker volume rm app_vol_1"]);
+    c.asks(Row::Lost, &["docker volume rm foreign_vol"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn what_it_made_in_one_place_is_not_its_own_in_another() {
+    let c = chat();
+    install_fake_docker(&c);
+    c.run("docker exec pg createdb -U u shop && docker run -d --name cache redis && docker volume create vol");
+    c.free(&[
+        "docker exec -it pg dropdb shop",
+        "docker exec -itu postgres pg dropdb shop",
+        "/usr/local/bin/docker container exec pg sh -c 'dropdb shop'",
+        "docker exec -i pg sh <<EOF\npsql -c 'drop database shop'\nEOF",
+        "D=shop; docker exec pg dropdb $D",
+        "docker container rm -f cache",
+        "docker volume rm vol",
+    ]);
+    c.asks(
+        Row::Lost,
+        &[
+            "dropdb shop",
+            "dropdb -h db.example.com shop",
+            "docker exec other dropdb shop",
+            "docker --context prod exec pg dropdb shop",
+            "docker -H ssh://prod exec pg dropdb shop",
+            "docker exec pg dropdb -h db.example.com shop",
+            "docker exec pg dropdb -hdb.example.com shop",
+            "docker exec pg psql postgres://u:p@db.example.com/x -c 'drop database shop'",
+            "docker exec pg psql 'host=db.example.com' -c 'drop database shop'",
+            "docker compose exec pg dropdb shop",
+            "docker --context prod volume rm vol",
+            "docker volume remove other",
+            "podman volume prune -f",
+        ],
+    );
+    c.asks(
+        Row::Foreign,
+        &[
+            "docker --context prod stop cache",
+            "docker -H ssh://prod rm -f cache",
+            "podman stop --all",
+            "docker stop $(docker ps -q)",
+            "docker ps -q | xargs docker stop",
+        ],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_drop_that_cannot_be_read_to_the_end_asks() {
+    let c = chat();
+    install_fake_docker(&c);
+    c.run("docker exec pg createdb own");
+    c.asks(
+        Row::Lost,
+        &[
+            "docker exec pg dropdb own; docker exec pg dropdb other",
+            "docker exec pg dropdb own && docker exec pg dropdb other",
+            "docker exec pg dropdb \"$DB\"",
+            "docker exec pg dropdb $(cat name)",
+            "docker exec pg dropdb `cat name`",
+            "docker exec pg dropdb own*",
+            "docker exec pg dropdb own_{1,2}",
+            "echo other | docker exec -i pg xargs dropdb",
+            "cat names | xargs -n1 docker exec pg dropdb",
+            "env X=1 sudo docker exec pg env Y=2 dropdb other",
+            "docker exec -itu postgres pg psql -c 'drop database other'",
+            "podman exec -l psql -c 'drop database other'",
+            "docker exec pg psql -c 'drop database own' -c 'drop database other'",
+            "docker exec -i pg psql <<EOF\ndrop database own;\ndrop database other;\nEOF",
+            "DB=own; docker exec pg sh -c 'dropdb $DB'",
+            "D=own; read D < name; docker exec pg dropdb $D",
+            "for d in own other; do docker exec pg dropdb $d; done",
+            "for d in own; do docker exec pg dropdb $d; done; docker exec pg dropdb $d",
+            "for d in own $MORE; do docker exec pg dropdb $d; done",
+            "for d in own own*; do docker exec pg dropdb $d; done",
+            "for d in own; do d=other; docker exec pg dropdb $d; done",
+            "D=own; for i in 1 2; do D=other; done; docker exec pg dropdb $D",
+            "d=own; for d; do docker exec pg dropdb $d; done",
+            "d=own; for d in $(cat names); do docker exec pg dropdb $d; done",
+            "d=own; while read -r d; do docker exec pg dropdb $d; done < names",
+            "for a in own other; do for b in 1 2; do echo $b; done; docker exec pg dropdb $a; done",
+            "for a in 1 2; do for b in own other; do docker exec pg dropdb $b; done; done",
+            "for d in own other; do echo '; done'; docker exec pg dropdb $d; done",
+            "for d in own other; do echo $'\\'; done'; docker exec pg dropdb $d; done",
+            "for d in own other; do docker exec -i pg psql <<EOF\ndrop database $d;\nEOF\ndone",
+            "cat <<EOF; for d in own other; do docker exec pg dropdb $d; done\ntext\nEOF",
+            "docker exec pg sh -c 'for d in own other; do dropdb $d; done'",
+        ],
+    );
+    let many: Vec<String> = (0..200).map(|n| format!("own{n}")).collect();
+    let many = many.join(" ");
+    let nested = "for a in 1 2 3 4 5 6 7 8 9; do ".repeat(9);
+    let nested = format!(
+        "{nested} docker exec pg dropdb other {}",
+        "; done".repeat(9)
+    );
+    c.asks(
+        Row::Lost,
+        &[
+            &format!("for d in {many}; do docker exec pg dropdb $d; done"),
+            &nested,
+        ],
+    );
+}
+
+#[test]
+fn what_a_loop_does_after_it_or_in_another_folder_is_still_read() {
+    let c = chat();
+    let other = c.sb.clone_pair("web");
+    c.git(&other, &["switch", "-qc", "feat"]);
+    let other = other.display();
+    c.asks(
+        Row::Main,
+        &[
+            &format!(
+                "cd {other}; for d in {}; do cd $d; done; git push",
+                c.repo.display()
+            ),
+            "for b in feat main; do git push origin $b; done",
+            "for i in 1; do echo $i; done && git push origin main",
+        ],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn only_what_the_script_says_is_taken_from_the_lists() {
+    let c = chat();
+    install_fake_docker(&c);
+    let state = c.sb.path("fake-docker");
+    let meanwhile = |file: &str, name: &str| {
+        let file = state.join(file);
+        let list = std::fs::read_to_string(&file).unwrap() + name + "\n";
+        std::fs::write(file, list).unwrap();
+    };
+    let script =
+        "for n in $LIST; do docker exec pg createdb app_$n; docker run --name app-$n redis; done";
+    c.guard.begin("a", &c.act(script));
+    for (file, name) in [
+        ("dbs.txt", "app_1"),
+        ("dbs.txt", "other_mission"),
+        ("containers.txt", "app-1"),
+        ("containers.txt", "other-mission"),
+    ] {
+        meanwhile(file, name);
+    }
+    c.guard.ended("a", false);
+    c.free(&["docker exec pg dropdb app_1", "docker rm -f app-1"]);
+    c.asks(Row::Lost, &["docker exec pg dropdb other_mission"]);
+    c.asks(Row::Foreign, &["docker stop other-mission"]);
+}
+
+#[test]
+fn a_create_that_may_have_found_the_database_there_makes_nothing() {
+    let c = chat();
+    for script in [
+        "mysql -psecret -e 'create database if not exists shop'",
+        "echo 'create database shop' | psql",
+        "psql -c 'create database shop' -c 'select 1'",
+    ] {
+        c.guard.begin("a", &c.act(script));
+        c.guard.ended("a", true);
+    }
+    c.asks(Row::Lost, &["dropdb shop", "mysql -e 'drop database shop'"]);
+}
+
+#[test]
+fn a_way_into_a_container_hides_nothing_that_asked() {
+    let c = chat();
+    c.asks(
+        Row::Access,
+        &[
+            "docker exec --env-file ~/.aws/credentials app env",
+            "docker exec app sh -c 'gh auth token'",
+        ],
+    );
+    c.asks(
+        Row::Foreign,
+        &[
+            "docker exec app kill 1",
+            "docker compose -p shop exec db pkill node",
+        ],
+    );
+    c.guard.made.add(Kind::Container, "app").unwrap();
+    c.guard.made.add(Kind::Container, "shop").unwrap();
+    c.free(&[
+        "docker exec app kill 1",
+        "docker compose -p shop exec db pkill node",
+        "docker exec app npm test",
+        "docker exec app echo 'drop database x'",
+    ]);
+}
+
+#[test]
+fn an_ask_names_all_that_a_yes_lets_happen() {
+    let c = chat();
+    let title = |script: &str| c.check(script).unwrap().title;
+    assert_eq!(
+        title("for d in a b; do dropdb $d; done; git push origin main"),
+        "Delete the database a; Delete the database b; Push to main"
+    );
+    assert_eq!(
+        title("for d in a b c d e; do dropdb $d; done"),
+        "Delete the database a; Delete the database b; Delete the database c; and 2 more"
+    );
+    assert_eq!(title("docker volume rm known $OTHER"), "Delete a volume");
 }

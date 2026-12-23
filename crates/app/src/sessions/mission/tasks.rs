@@ -9,19 +9,21 @@ use gpui_kit::{
 };
 use kernel::calls::ScopeId;
 use kernel::resource::Interest;
+use kernel::waiting::{Entry, Kind, Waiting};
 use kernel::workset::tasks::{self, Tasks as All};
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, column, row, small, spinner_in};
 use kit::controls::{
-    FieldEvent, FieldState, Menu, button, context_menu, dot, field, icon_button, item, menu,
+    FieldEvent, FieldState, Menu, State as MarkState, button, context_menu, dot, field,
+    icon_button, item, mark, menu,
 };
 use kit::patterns::{ListRow, list_row, movable, section};
 use kit::tokens::{ICON_SMALL, space};
 
 use super::Mission;
 use super::facts::set;
-use crate::{chat, util};
+use crate::{chat, util, waiting};
 
 /// Those done before show on a click.
 const DONE: usize = 3;
@@ -143,7 +145,13 @@ impl Tasks {
             return None;
         }
         let mut open: Vec<_> = list.tasks.iter().filter(|t| !t.done()).collect();
-        open.sort_by_key(|t| rank(t.state));
+        open.sort_by_key(|t| {
+            if waiting_entry(t, cx).is_some() {
+                0
+            } else {
+                rank(t.state)
+            }
+        });
         let done: Vec<_> = list.tasks.iter().filter(|t| t.done()).collect();
         let shown = if self.done {
             done.len()
@@ -212,13 +220,15 @@ impl Tasks {
 
     fn row(&self, at: usize, task: &Task, list: &List, cx: &Context<Mission>) -> AnyElement {
         let id = task.id;
-        let row = line(task, list, cx);
-        let row = match &task.by {
-            Some(by) => {
+        let wait = waiting_entry(task, cx);
+        let row = line(task, list, wait.as_ref(), cx);
+        let row = match (wait, &task.by) {
+            (Some(entry), _) => row.on_click(move |_, _, cx| waiting::open(&entry, cx)),
+            (None, Some(by)) => {
                 let by = by.clone();
                 row.on_click(move |_, _, cx| open_worker(&by, cx))
             }
-            None => row,
+            (None, None) => row,
         };
         let row = match task.state {
             State::Later | State::Next => row.action(
@@ -334,28 +344,57 @@ fn rank(state: State) -> u8 {
     }
 }
 
-fn line(task: &Task, list: &List, cx: &App) -> ListRow {
+fn waiting_entry(task: &Task, cx: &App) -> Option<Entry> {
+    if task.done() {
+        return None;
+    }
+    let by = task
+        .by
+        .as_deref()
+        .or_else(|| task.run.as_ref()?.worker.as_deref())?;
+    let scope = Workspace::get(cx).scope().id();
+    Waiting::get(cx)
+        .entries()
+        .find(|entry| {
+            let Kind::Ask { session, .. } = &entry.kind else {
+                return false;
+            };
+            let Some(run) = session.upgrade() else {
+                return false;
+            };
+            let run = run.read(cx);
+            run.workspace() == scope && (run.id.as_deref() == Some(by) || run.entry_id() == by)
+        })
+        .cloned()
+}
+
+fn line(task: &Task, list: &List, wait: Option<&Entry>, cx: &App) -> ListRow {
     let row = list_row(
         ("mission.task", task.id as usize),
         util::first_line(&task.title),
     );
-    let row = match task.state {
-        State::Later => row.leading(dot(Tone::Dim, "Later")).aside("later"),
-        State::Next => row.leading(dot(Tone::Dim, "Next")).aside("next"),
-        State::Now => row.leading(spinner_in(ICON_SMALL, Tone::Runs.color(cx))),
-        State::Done => {
-            let mark = div().text_color(Tone::Good.color(cx));
-            row.leading(mark.child(Icon::Check.size(ICON_SMALL)))
+    let row = if wait.is_some() {
+        row.leading(mark(MarkState::Waiting)).aside("Waits for you")
+    } else {
+        match task.state {
+            State::Later => row.leading(dot(Tone::Dim, "Later")).aside("later"),
+            State::Next => row.leading(dot(Tone::Dim, "Next")).aside("next"),
+            State::Now => row.leading(spinner_in(ICON_SMALL, Tone::Runs.color(cx))),
+            State::Done => {
+                let mark = div().text_color(Tone::Good.color(cx));
+                row.leading(mark.child(Icon::Check.size(ICON_SMALL)))
+            }
+            State::Waiting => row
+                .leading(dot(Tone::Waits, "Waits for you"))
+                .aside("waits"),
+            State::Stuck => row.leading(dot(Tone::Bad, "Stuck")).aside("stuck"),
         }
-        State::Waiting => row
-            .leading(dot(Tone::Waits, "Waits for you"))
-            .aside("waits"),
-        State::Stuck => row.leading(dot(Tone::Bad, "Stuck")).aside("stuck"),
     };
+    let asked = wait.and_then(|entry| chat::entry_summary(entry, cx));
     let after = (task.state == State::Next)
         .then(|| waits_for(task, list))
         .flatten();
-    match task.why.clone().or(after) {
+    match asked.or_else(|| task.why.clone()).or(after) {
         Some(why) if task.state != State::Done => row.under(why),
         _ => row,
     }

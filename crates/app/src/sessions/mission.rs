@@ -99,6 +99,9 @@ impl Mission {
                 cx.observe(&facts, |_, _, cx| cx.notify()),
                 cx.observe(&team, |_, _, cx| cx.notify()),
                 cx.observe(&services, |_, _, cx| cx.notify()),
+                cx.observe(&kernel::waiting::Waiting::global(cx), |_, _, cx| {
+                    cx.notify()
+                }),
                 Workspace::observe(cx, |this: &mut Self, cx| this.follow(cx)),
             ],
             facts,

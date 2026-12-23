@@ -11,14 +11,14 @@ use kernel::doc::Doc;
 use kernel::repo::Repo;
 use kernel::session::plan_loop::StepState;
 use kernel::session::{Item, Session, State as RunState};
-use kernel::waiting::{Entry, Kind, Waiting};
+use kernel::waiting::{Kind, Waiting, waits_in};
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::controls::{State, mark};
 use kit::patterns::{ListRow, list_row, section};
 
 use crate::sessions::{self, attention};
-use crate::{chat, dock, util, waiting};
+use crate::{chat, dock, util};
 
 pub(crate) fn has_commits_ahead(set: &Workset, cx: &App) -> bool {
     set.members
@@ -263,7 +263,7 @@ pub(crate) fn session_work(id: &str, cx: &App) -> Option<(Tone, String)> {
     let w = Workspace::get(cx);
     let scope = w.scope().id();
     let (mut asks, mut fixes, mut findings) = (0usize, 0usize, 0usize);
-    for entry in session_waiting(w.id(), id, cx) {
+    for entry in w.id().into_iter().flat_map(|ws| waits_in(ws, id, cx)) {
         match entry.kind {
             Kind::Ask { .. } => asks += 1,
             Kind::Fix { .. } => fixes += 1,
@@ -320,16 +320,6 @@ pub(crate) fn session_work(id: &str, cx: &App) -> Option<(Tone, String)> {
                 && s.busy()
         }))
     .then(|| (Tone::Runs, "Working".into()))
-}
-
-fn session_waiting<'a>(
-    workspace: Option<&'a str>,
-    session: &'a str,
-    cx: &'a App,
-) -> impl Iterator<Item = &'a Entry> {
-    Waiting::get(cx).entries().filter(move |entry| {
-        workspace.is_some_and(|ws| waiting::in_session(entry, ws, session, cx))
-    })
 }
 
 fn session_name(w: &Workspace, id: &str) -> Option<String> {

@@ -1,0 +1,498 @@
+//! Shared card for a waiting ask, used in Today and over a mission's message box.
+
+use std::collections::{BTreeMap, HashMap};
+
+use detached_core::asks::Danger;
+use detached_core::backend::{Question, Tool};
+use detached_core::sessions::MAIN;
+use gpui_kit::{
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    Pixels, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+};
+use kernel::calls::AskAnswer;
+use kernel::session::{Answer, Item, Session};
+use kernel::waiting::{Entry, Kind as Waits, Waiting};
+use kernel::workset::tasks;
+use kit::basis::small;
+use kit::controls::{Button, FieldEvent, FieldState, button, field, tip};
+use kit::patterns::{Ask, ask, choice};
+use kit::tokens::{height, space};
+
+use super::super::ChatView;
+use super::super::format::{ask_diff_in, ask_input, diff_text, tool_title_in};
+use super::kinds::Kind;
+use super::shown;
+use crate::chat::SessionChat;
+use crate::util;
+
+/// The lines of a change that show; the chat has the rest.
+const LINES: usize = 12;
+
+/// The answers to one question before they are sent.
+#[derive(Default)]
+struct Picked {
+    options: Vec<usize>,
+    own: Option<(Entity<FieldState>, Subscription)>,
+}
+
+impl Picked {
+    fn words(&self, question: &Question, cx: &App) -> Option<String> {
+        let own = self.own.as_ref();
+        let own = own.map(|(field, _)| field.read(cx).value().trim().to_owned());
+        let picked = self.options.iter().filter_map(|&o| question.options.get(o));
+        let words: Vec<_> = picked
+            .map(|o| o.label.clone())
+            .chain(own.filter(|own| !own.is_empty()))
+            .collect();
+        (!words.is_empty()).then(|| words.join(", "))
+    }
+}
+
+/// Unsent question answers held by a view while asks wait.
+#[derive(Default)]
+pub(crate) struct AskPicks(HashMap<String, Vec<Picked>>);
+
+impl AskPicks {
+    pub(crate) fn retain_waiting(&mut self, cx: &App) {
+        self.0.retain(|id, _| Waiting::get(cx).ask(id).is_some());
+    }
+
+    fn picked(&mut self, ask: &str, q: usize) -> &mut Picked {
+        let picks = self.0.entry(ask.to_owned()).or_default();
+        if picks.len() <= q {
+            picks.resize_with(q + 1, Picked::default);
+        }
+        &mut picks[q]
+    }
+
+    fn toggle(&mut self, ask: &str, q: usize, o: usize, many: bool) {
+        let picked = self.picked(ask, q);
+        match picked.options.iter().position(|x| *x == o) {
+            Some(at) if many => _ = picked.options.remove(at),
+            _ if many => picked.options.push(o),
+            _ => (picked.options, picked.own) = (vec![o], None),
+        }
+    }
+
+    fn own_words<V: 'static>(
+        &mut self,
+        ask: &str,
+        at: (usize, bool),
+        get: fn(&mut V) -> &mut Self,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        let (q, many) = at;
+        let picked = self.picked(ask, q);
+        if !many {
+            picked.options.clear();
+        }
+        let id = ask.to_owned();
+        let (text, _) = picked.own.get_or_insert_with(|| {
+            let text = cx.new(|cx| FieldState::new(window, cx).placeholder("Your answer"));
+            let typed = cx.subscribe(&text, move |this: &mut V, _, event, cx| match event {
+                FieldEvent::Change => cx.notify(),
+                FieldEvent::PressEnter { .. } => {
+                    if let Some(entry) = Waiting::get(cx).ask(&id).cloned() {
+                        get(this).send(&entry, cx);
+                    }
+                }
+                _ => {}
+            });
+            (text, typed)
+        });
+        text.update(cx, |text, cx| text.focus(window, cx));
+        cx.notify();
+    }
+
+    fn answers(&self, ask: &str, all: &[Question], cx: &App) -> Option<BTreeMap<String, String>> {
+        let picks = self.0.get(ask)?;
+        let answer = |(q, question): (usize, &Question)| {
+            let words = picks.get(q)?.words(question, cx)?;
+            Some((question.question.clone(), words))
+        };
+        all.iter().enumerate().map(answer).collect()
+    }
+
+    fn send(&self, entry: &Entry, cx: &mut App) {
+        let Waits::Ask { id, session, .. } = &entry.kind else {
+            return;
+        };
+        let Some(session) = session.upgrade() else {
+            return;
+        };
+        let answers = ask_item(session.read(cx), id)
+            .and_then(|(_, _, questions)| self.answers(id, questions, cx));
+        let Some(answers) = answers else { return };
+        if session.read(cx).is_mirror() {
+            return crate::chat::answer(&session, id.clone(), AskAnswer::Questions(answers), cx);
+        }
+        let result = session.update(cx, |s, cx| s.answer_questions(id, answers, cx));
+        report(result, cx);
+    }
+}
+
+pub(crate) fn entry_online(entry: &Entry, cx: &App) -> bool {
+    entry
+        .scope
+        .as_ref()
+        .is_none_or(|scope| crate::chat::route(scope, cx).is_some_and(|route| route.is_connected()))
+}
+
+fn ask_item<'a>(
+    session: &'a Session,
+    id: &str,
+) -> Option<(&'a Tool, Option<&'a str>, &'a [Question])> {
+    session.items.iter().rev().find_map(|item| match item {
+        Item::Ask {
+            id: ask_id,
+            tool,
+            answer: Answer::Waiting,
+            always,
+            questions,
+            ..
+        } if id == ask_id => Some((tool, always.as_deref(), questions.as_slice())),
+        _ => None,
+    })
+}
+
+fn answer_entry(entry: &Entry, answer: Answer, cx: &mut App) {
+    let Waits::Ask { id, session, .. } = &entry.kind else {
+        return;
+    };
+    let Some(session) = session.upgrade() else {
+        return;
+    };
+    let run = session.read(cx);
+    let Some((tool, rule, _)) = ask_item(run, id) else {
+        return;
+    };
+    let allowed = Kind::of(tool, &[]).answers(tool).yes.is_some();
+    if !allowed && answer != Answer::Rejected
+        || answer == Answer::Always && rule.or_else(|| run.ask_rule(id)).is_none()
+    {
+        return;
+    }
+    if run.is_mirror() {
+        return crate::chat::answer(&session, id.clone(), AskAnswer::Permission(answer), cx);
+    }
+    let council = tool.kind.as_deref() == Some(kernel::council::launch::KIND);
+    let result = session.update(cx, |s, cx| s.answer(id, answer, cx));
+    if result.is_ok() && council && answer == Answer::Always {
+        kernel::agents::set_council(cx, detached_core::adapters::CouncilStart::Free).detach();
+    }
+    report(result, cx);
+}
+
+fn report(result: detached_core::error::Result<()>, cx: &mut App) {
+    if let Err(e) = result {
+        kernel::activity::say(e.to_string(), true, cx);
+    }
+}
+
+/// The second click of a double one would fall on the ask that comes next: it does nothing.
+fn answers(button: Button, entry: &Entry, answer: Answer) -> Button {
+    let entry = entry.clone();
+    button.on_click(move |click, _, cx| {
+        if click.click_count() < 2 {
+            answer_entry(&entry, answer, cx);
+        }
+    })
+}
+
+/// What is asked, in the words of its card.
+pub(super) fn heading(tool: &Tool, danger: Option<&Danger>, questions: &[Question]) -> String {
+    match danger.map(|d| &d.title).filter(|t| !t.is_empty()) {
+        Some(title) => title.clone(),
+        None => Kind::of(tool, questions).title(tool, questions),
+    }
+}
+
+/// Plain words for what a waiting entry asks.
+pub(crate) fn entry_summary(entry: &Entry, cx: &App) -> Option<String> {
+    let Waits::Ask { id, session, .. } = &entry.kind else {
+        return None;
+    };
+    let session = session.upgrade()?;
+    let run = session.read(cx);
+    let (tool, _, questions) = ask_item(run, id)?;
+    Some(heading(tool, run.ask_danger(id), questions))
+}
+
+/// Who asks: a task by its title, a chat by its topic, or a part of a Council.
+fn asker(entry: &Entry, session: &Entity<Session>, cx: &App) -> String {
+    let run = session.read(cx);
+    let set = run.who.workset.as_ref().map(|(_, set)| set.as_str());
+    let task = || {
+        let ids = [run.id.as_deref(), Some(run.entry_id())];
+        ids.into_iter()
+            .flatten()
+            .find_map(|id| tasks::title_for(cx, run.workspace(), set?, id))
+    };
+    let chat = || {
+        let chats = crate::chat::chats_of(run.workspace(), set?, cx);
+        let has = |c: &&SessionChat| match (&c.worker, &c.tab.chat) {
+            (Some(worker), _) => worker == session,
+            (None, chat) => (chat.as_ref()).is_some_and(|c| c.read(cx).sessions.contains(session)),
+        };
+        Some(chats.iter().find(has)?.topic(cx).to_owned())
+    };
+    let council = || {
+        let part = run.who.council.as_ref()?;
+        Some(format!("Council · {}", part.participant))
+    };
+    let name = kernel::session::task_title(cx, session.entity_id())
+        .or_else(task)
+        .or_else(council)
+        .or_else(chat)
+        .and_then(|name| Some(name.lines().next()?.trim().to_owned()));
+    name.filter(|name| !name.is_empty())
+        .unwrap_or_else(|| crate::chat::label(&entry.repo, cx))
+}
+
+pub(crate) fn ask_card<V: 'static>(
+    slot: (&'static str, usize),
+    card_id: SharedString,
+    entry: &Entry,
+    picks: &AskPicks,
+    get: fn(&mut V) -> &mut AskPicks,
+    cx: &mut Context<V>,
+) -> Option<Ask> {
+    let Waits::Ask { id, session, .. } = &entry.kind else {
+        return None;
+    };
+    let session = session.upgrade()?;
+    let run = session.read(cx);
+    let (tool, rule, questions) = ask_item(run, id)?;
+    let danger = run.ask_danger(id);
+    let card = ask(card_id, heading(tool, danger, questions)).most(height::line() * shown::LINES);
+    let online = entry_online(entry, cx);
+    if !questions.is_empty() {
+        let questions = questions.to_vec();
+        let asked = (id.as_str(), entry, &*questions);
+        return Some(question_card(card, slot, asked, online, picks, get, cx));
+    }
+    let said = Kind::of(tool, questions).answers(tool);
+    let always = rule.or_else(|| run.ask_rule(id)).map(str::to_owned);
+    let listed = danger.map(|d| format!("{}.", d.why));
+    let card = match listed.or_else(|| why(tool)) {
+        Some(why) => card.why(why),
+        None => card,
+    };
+    let card = match exactly(tool, &entry.repo) {
+        Some(exactly) => card.exactly(exactly),
+        None => card,
+    };
+    if !online {
+        return Some(card.why("Its machine cannot be reached"));
+    }
+    let (prefix, i) = slot;
+    let act = |name: &str, label: &'static str, answer| {
+        let id = SharedString::from(format!("{prefix}.{name}.{i}"));
+        answers(button(id, label), entry, answer)
+    };
+    let yes = said
+        .yes
+        .map(|(_, yes)| act("allow", yes, Answer::Once).main());
+    let always = always.map(|rule| {
+        act("always", "Always allow", Answer::Always)
+            .tip(format!("From now on allows {rule}, with no question"))
+    });
+    let no = act("deny", "Not now", Answer::Rejected).quiet();
+    Some(
+        yes.into_iter()
+            .chain(always)
+            .chain([no])
+            .fold(card, Ask::answer),
+    )
+}
+
+fn question_card<V: 'static>(
+    mut card: Ask,
+    slot: (&'static str, usize),
+    asked: (&str, &Entry, &[Question]),
+    online: bool,
+    picks: &AskPicks,
+    get: fn(&mut V) -> &mut AskPicks,
+    cx: &mut Context<V>,
+) -> Ask {
+    let (ask_id, entry, questions) = asked;
+    let (prefix, i) = slot;
+    for (q, question) in questions.iter().enumerate() {
+        if questions.len() > 1 {
+            let words = small(question.question.clone()).strong().wraps();
+            card = card.child(div().px(space::SM).pt(space::SM).child(words));
+        }
+        card = card.children(choices(slot, (ask_id, q), question, picks, get, cx));
+    }
+    if !online {
+        return card.why("Its machine cannot be reached");
+    }
+    let ready = picks.answers(ask_id, questions, cx).is_some();
+    let answered = entry.clone();
+    let send = button(SharedString::from(format!("{prefix}.answer.{i}")), "Answer")
+        .main()
+        .disabled(!ready)
+        .on_click(cx.listener(move |this, _, _, cx| get(this).send(&answered, cx)));
+    let skip = button(SharedString::from(format!("{prefix}.deny.{i}")), "Skip").quiet();
+    card.answer(send)
+        .answer(answers(skip, entry, Answer::Rejected))
+}
+
+fn choices<V: 'static>(
+    slot: (&'static str, usize),
+    at: (&str, usize),
+    question: &Question,
+    picks: &AskPicks,
+    get: fn(&mut V) -> &mut AskPicks,
+    cx: &mut Context<V>,
+) -> Vec<AnyElement> {
+    let (prefix, i) = slot;
+    let (ask_id, q) = at;
+    let picked = picks.0.get(ask_id).and_then(|p| p.get(q));
+    let many = question.multi;
+    let line = |name: String, label: String, on: bool| {
+        let line = choice(SharedString::from(name), label).picked(on);
+        if many { line.many() } else { line }
+    };
+    let mut rows = Vec::new();
+    for (o, option) in question.options.iter().enumerate() {
+        let on = picked.is_some_and(|p| p.options.contains(&o));
+        let row = line(
+            format!("{prefix}.option.{i}.{q}.{o}"),
+            option.label.clone(),
+            on,
+        );
+        let row = match option.description.is_empty() {
+            true => row,
+            false => row.note(option.description.clone()),
+        };
+        let ask = ask_id.to_owned();
+        let row = row.on_click(cx.listener(move |this, _, _, cx| {
+            get(this).toggle(&ask, q, o, many);
+            cx.notify();
+        }));
+        rows.push(row.into_any_element());
+    }
+    let own = picked.and_then(|p| p.own.as_ref());
+    let ask = ask_id.to_owned();
+    let row = line(
+        format!("{prefix}.own.{i}.{q}"),
+        "In my own words".into(),
+        own.is_some(),
+    );
+    let row = row.on_click(cx.listener(move |this, _, window, cx| {
+        get(this).own_words(&ask, (q, many), get, window, cx);
+    }));
+    rows.push(row.into_any_element());
+    if let Some((text, _)) = own {
+        let words = SharedString::from(format!("{prefix}.words.{i}.{q}"));
+        let text = field(words, text, "Your answer");
+        rows.push(
+            div()
+                .px(space::SM)
+                .pt(space::XS)
+                .child(text)
+                .into_any_element(),
+        );
+    }
+    rows
+}
+
+fn clipped(text: &str) -> String {
+    match text.lines().nth(LINES) {
+        Some(_) => text
+            .lines()
+            .take(LINES)
+            .chain(["…"])
+            .collect::<Vec<_>>()
+            .join("\n"),
+        None => text.trim_end().to_owned(),
+    }
+}
+
+fn exactly(tool: &Tool, repo: &str) -> Option<String> {
+    let diff = ask_diff_in(tool, Some(repo)).map(|lines| clipped(&diff_text(&lines)));
+    let input = || {
+        let (text, whole) = ask_input(tool)?;
+        Some(if whole { text } else { clipped(&text) })
+    };
+    let text = diff
+        .or_else(input)
+        .or_else(|| tool_title_in(tool, Some(repo), None))?;
+    Some(text).filter(|text| !text.trim().is_empty())
+}
+
+/// What the agent says it is for; a command's card has it as its title.
+fn why(tool: &Tool) -> Option<String> {
+    if tool.is_command() {
+        return None;
+    }
+    let said = tool.input.as_ref()?["description"].as_str()?.trim();
+    (!said.is_empty()).then(|| util::clip(said, 240))
+}
+
+impl ChatView {
+    /// The asks of the mission's other agents, one at a time over the message box.
+    pub(in crate::chat::view) fn waiting_card(
+        &mut self,
+        most: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Option<Ask> {
+        let chat = self.session.read(cx);
+        if chat.current().is_some_and(|s| s.read(cx).is_worker()) {
+            return None;
+        }
+        let (workspace, mission) = chat.owner().filter(|(_, id)| *id != MAIN)?;
+        let mut asks = vec![];
+        for entry in kernel::waiting::asks_in(workspace, mission, cx) {
+            let Waits::Ask { id, session, .. } = &entry.kind else {
+                continue;
+            };
+            let Some(session) = session.upgrade().filter(|s| !chat.sessions.contains(s)) else {
+                continue;
+            };
+            if ask_item(session.read(cx), id).is_some() {
+                asks.push((id.clone(), session, entry.clone()));
+            }
+        }
+        let shown = self.waiting_ask.as_ref();
+        let at = shown.and_then(|shown| asks.iter().position(|(id, ..)| id == shown));
+        let at = at.unwrap_or(0);
+        let (id, session, entry) = asks.get(at)?;
+        // One that comes later does not take its place under the pointer.
+        self.waiting_ask = Some(id.clone());
+        let who = asker(entry, session, cx);
+        let slot = ("chat.waiting", 0);
+        let picks = &self.waiting_picks;
+        let card = ask_card(
+            slot,
+            slot.0.into(),
+            entry,
+            picks,
+            |v| &mut v.waiting_picks,
+            cx,
+        )?;
+        let who = div()
+            .id("chat.waiting.who")
+            .min_w_0()
+            .w_full()
+            .tooltip(tip(who.clone()))
+            .child(small(who).dim());
+        let card = card.most(most).part(who);
+        if asks.len() == 1 {
+            return Some(card);
+        }
+        let next = asks[(at + 1) % asks.len()].0.clone();
+        let next = button("chat.waiting.next", "Next")
+            .quiet()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.waiting_ask = Some(next.clone());
+                cx.notify();
+            }));
+        Some(
+            card.aside(format!("{} of {}", at + 1, asks.len()))
+                .answer(next),
+        )
+    }
+}

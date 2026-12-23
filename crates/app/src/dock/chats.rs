@@ -50,12 +50,19 @@ pub(super) fn show(doc: Doc, window: &mut Window, cx: &mut App) -> Option<Entity
     let new = found
         .is_none()
         .then(|| DocTab::new(doc.clone(), kind.clone(), panes::Open::Keep, cx));
-    let chats = cx.global_mut::<Layouts>().chats.entry(key).or_default();
+    let chats = cx
+        .global_mut::<Layouts>()
+        .chats
+        .entry(key.clone())
+        .or_default();
     chats.tabs.extend(new);
     chats.shown = found.unwrap_or(chats.tabs.len() - 1);
     let tab = chats.shown()?.clone();
     if found.is_some() {
         tab.update(cx, |t, cx| t.set_doc(doc, kind, window, cx));
+    }
+    if let Some(place) = cx.global_mut::<Layouts>().places.get_mut(&key) {
+        place.fill = super::Fill::Beside;
     }
     focus(window, cx);
     Some(tab)

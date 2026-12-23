@@ -1,5 +1,6 @@
 //! What an agent asks: a card while it waits, one dim line once it is answered.
 
+mod card;
 mod kinds;
 mod mission;
 mod questions;
@@ -23,6 +24,7 @@ use kit::input::{InputEvent, InputState};
 use kit::patterns::{Ask, ask, work};
 use kit::tokens::{CHEVRON, height, space};
 
+pub(crate) use card::{AskPicks, ask_card, entry_online, entry_summary};
 pub(super) use review::Choice;
 
 use super::format::tool_title_in;
@@ -62,7 +64,7 @@ impl<'a> Asked<'a> {
                 answer: *answer,
                 always: always.as_deref(),
                 questions,
-                danger: danger.as_ref(),
+                danger: danger.as_deref(),
             }),
             _ => None,
         }
@@ -163,7 +165,8 @@ impl ChatView {
             false => height::line() * shown::LINES,
         };
         let count = self.waiting(cx).len();
-        let card = ask(("chat.ask", i), kind.title(asked.tool, asked.questions))
+        let heading = card::heading(asked.tool, asked.danger, asked.questions);
+        let card = ask(("chat.ask", i), heading)
             .most(most)
             .when(count > 1, |a| a.aside(format!("1 of {count}")))
             .when_some(asked.danger, |a, d| a.part(danger(i, d)))

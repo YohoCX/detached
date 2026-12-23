@@ -44,6 +44,19 @@ pub fn progress(cx: &App, session: &str) -> Option<(usize, usize)> {
     (!list.tasks.is_empty()).then_some((done, list.tasks.len()))
 }
 
+/// The title of the task `by` is working on, once the list is loaded.
+pub fn title_for(cx: &App, scope: &ScopeId, session: &str, by: &str) -> Option<String> {
+    let list = resource::find_named::<Tasks>(cx, scope, KEY)?
+        .read(cx)
+        .value
+        .as_ref()?
+        .get(session)?;
+    let task = list.tasks.iter().find(|t| {
+        t.by.as_deref() == Some(by) || t.run.as_ref().and_then(|r| r.worker.as_deref()) == Some(by)
+    })?;
+    Some(task.title.clone())
+}
+
 /// The owner's edit; a remote scope's list reloads once the host wrote it.
 pub fn edit(cx: &mut App, scope: Scope, session: String, edit: Edit) -> Task<Result<()>> {
     let done = scope.edit_tasks(cx, session, edit);

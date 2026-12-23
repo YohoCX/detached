@@ -273,6 +273,74 @@ fn a_mission_of_the_host_shows_its_docs_and_changes_on_both_machines(cx: &mut Te
 }
 
 #[gpui_kit::test]
+fn an_ask_of_a_hosts_other_agent_is_answered_over_the_box_of_a_client(cx: &mut TestAppContext) {
+    let mut session = String::new();
+    let mut host = cx.new_app();
+    let mut home = open_app_with(&mut host, |sb| {
+        let root = repo(sb, "api");
+        claude(sb, &detached_core::testutil::claude::fake());
+        step_by_step(sb);
+        let tree = sb.path("topic");
+        let add = ["worktree", "add", "-b", "topic", tree.to_str().unwrap()];
+        sb.git(&root, &add);
+        let workspace = &sb.state.get_settings().workspaces[0].id;
+        let trees = [tree.display().to_string()];
+        session = sessions::adopt(&sb.state, workspace, "Host topic", &trees)
+            .unwrap()
+            .id;
+    });
+    let workspace = home.workspace(|w, _| w.local_id().workspace.clone());
+    let mut client = open_app(cx);
+    let remote = host.read(|server| {
+        client.update(|_, cx| {
+            let remote = Remote::loopback("home".into(), workspace, server, cx);
+            remote::register_host("Home".into(), remote.clone(), cx);
+            remote
+        })
+    });
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    });
+    client.update(|_, cx| remote::switch_to_host(remote, cx));
+    let row = SharedString::from(format!("sessions.row.{session}"));
+    for app in [&mut home, &mut client] {
+        app.simulate_resize(size(px(1400.), px(900.)));
+        wait_until(app, |cx| cx.find(row.clone()).is_some());
+        app.click(row.clone());
+        wait_until(app, |cx| cx.workspace(|w, _| !w.session_repos().is_empty()));
+    }
+    let tree = home.workspace(|w, _| w.session_repos()[0].path.clone());
+    let mut open = |prompt: &str| {
+        home.update(|_, cx| chat::ask(tree.clone(), prompt.into(), cx));
+        let doc = home.workspace(|w, _| w.shown().cloned()).unwrap();
+        let Doc::Chat { repo, n } = &doc else {
+            panic!("expected a chat");
+        };
+        (home.update(|_, cx| chat::find(repo, *n, cx).unwrap()), doc)
+    };
+    let (quiet, doc) = open("Look around");
+    let (asks, _) = open(r#"ask Bash {"command":"dropdb shop"}"#);
+    let state = |home: &mut VisualTestContext, of: &gpui_kit::Entity<chat::Chat>| {
+        home.update(|_, cx| of.read(cx).state(cx))
+    };
+    wait_until(&mut home, |app| state(app, &quiet) == chat::State::Done);
+
+    wait_until(&mut client, |app| {
+        app.update(|_, cx| Waiting::get(cx).entries().count() == 1)
+    });
+    client.workspace(|w, cx| w.show(doc, cx));
+    wait_until(&mut client, |app| app.find("chat.waiting").is_some());
+    assert_eq!(
+        label(&mut client, "chat.waiting").as_deref(),
+        Some("Delete the database shop")
+    );
+    client.click("chat.waiting.allow.0");
+    wait_until(&mut home, |app| state(app, &asks) == chat::State::Done);
+    wait_until(&mut client, |app| app.find("chat.waiting").is_none());
+    assert!(home.update(|_, cx| Waiting::get(cx).entries().next().is_none()));
+}
+
+#[gpui_kit::test]
 fn remote_waiting_alert_opens_the_chat_and_reconnect_baselines_waiting(cx: &mut TestAppContext) {
     let mut host = cx.new_app();
     let mut home = open_app_with(&mut host, |sb| {

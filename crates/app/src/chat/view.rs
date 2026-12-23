@@ -40,9 +40,8 @@ use kit::input::InputContent;
 use kit::input::{InputEvent, TextareaState};
 use kit::tokens::space;
 
-pub(crate) use format::{
-    ask_diff_in, ask_input, diff_text, model_name, tool_summary_in, tool_title_in,
-};
+pub(crate) use ask::{AskPicks, ask_card, entry_online, entry_summary};
+pub(crate) use format::{model_name, tool_summary_in, tool_title_in};
 pub(super) use outgoing::Outgoing;
 
 use super::Chat;
@@ -96,6 +95,8 @@ pub struct ChatView {
     picked: HashMap<String, Vec<Choice>>,
     /// The question an ask card of several shows, by ask id.
     pages: HashMap<String, usize>,
+    waiting_ask: Option<String>,
+    waiting_picks: AskPicks,
     telling: Option<Telling>,
     changed_files: HashSet<At>,
     /// The past conversations of the provider it names.
@@ -154,46 +155,9 @@ impl ChatView {
         if local {
             agents.update(cx, |a, cx| a.ensure_loaded(cx));
         }
-        let mut subscriptions = vec![
-            cx.observe(&Workspace::global(cx), |_, _, cx| cx.notify()),
-            cx.observe_in(&session, window, |this, session, window, cx| {
-                if !this.outgoing.is_empty() {
-                    this.transcript = None;
-                }
-                let now = cx.background_executor().now();
-                this.changed.get_or_insert(now);
-                this.keep(cx);
-                if let Some(prompt) = super::session::returned(&session, cx) {
-                    this.put_back(prompt, window, cx);
-                } else {
-                    this.refresh_slash(cx);
-                }
-                cx.notify();
-            }),
-            cx.observe(&Messages::global(cx), |_, _, cx| cx.notify()),
-            cx.observe_global::<Chats>(|_, cx| cx.notify()),
-            kernel::council::live::observe_runs(cx),
-            cx.observe_in(&agents, window, |this, _, window, cx| {
-                this.send_unsent(window, cx);
-                cx.notify();
-            }),
-            cx.observe(&Settings::global(cx), |this: &mut ChatView, _, cx| {
-                if this.session.read(cx).untouched(cx) {
-                    this.session.update(cx, |s, cx| s.refresh_defaults(cx));
-                }
-                this.refresh_slash(cx);
-                cx.notify();
-            }),
-            cx.subscribe(&input, |this, _, e: &InputEvent, cx| {
-                if matches!(e, InputEvent::Change) {
-                    this.composer_changed(cx);
-                }
-            }),
-        ];
+        let subscriptions = Self::subscriptions(&session, &agents, &input, local, window, cx);
         if local {
             session.update(cx, |s, cx| s.check_trust(cx));
-        } else if let Some(settings) = Settings::entity_in(cx, session.read(cx).scope()) {
-            subscriptions.push(cx.observe(&settings, |_, _, cx| cx.notify()));
         }
         let past = Self::history(&session, cx).map(|past| (p.id, Interest::view(past, cx)));
         let quota = super::route(session.read(cx).scope(), cx)
@@ -238,6 +202,8 @@ impl ChatView {
             texts: Lru::new(TEXT_CACHE_CAP),
             picked: HashMap::new(),
             pages: HashMap::new(),
+            waiting_ask: None,
+            waiting_picks: AskPicks::default(),
             telling: None,
             changed_files: HashSet::new(),
             past,
@@ -269,6 +235,59 @@ impl ChatView {
             view.attach(files, false, cx);
         }
         view
+    }
+
+    fn subscriptions(
+        session: &Entity<Chat>,
+        agents: &Entity<Agents>,
+        input: &Entity<TextareaState>,
+        local: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Subscription> {
+        let mut subscriptions = vec![
+            cx.observe(&Workspace::global(cx), |_, _, cx| cx.notify()),
+            cx.observe(&kernel::waiting::Waiting::global(cx), |_, _, cx| {
+                cx.notify()
+            }),
+            cx.observe_in(session, window, |this, session, window, cx| {
+                if !this.outgoing.is_empty() {
+                    this.transcript = None;
+                }
+                let now = cx.background_executor().now();
+                this.changed.get_or_insert(now);
+                this.keep(cx);
+                if let Some(prompt) = super::session::returned(&session, cx) {
+                    this.put_back(prompt, window, cx);
+                } else {
+                    this.refresh_slash(cx);
+                }
+                cx.notify();
+            }),
+            cx.observe(&Messages::global(cx), |_, _, cx| cx.notify()),
+            cx.observe_global::<Chats>(|_, cx| cx.notify()),
+            kernel::council::live::observe_runs(cx),
+            cx.observe_in(agents, window, |this, _, window, cx| {
+                this.send_unsent(window, cx);
+                cx.notify();
+            }),
+            cx.observe(&Settings::global(cx), |this: &mut ChatView, _, cx| {
+                if this.session.read(cx).untouched(cx) {
+                    this.session.update(cx, |s, cx| s.refresh_defaults(cx));
+                }
+                this.refresh_slash(cx);
+                cx.notify();
+            }),
+            cx.subscribe(input, |this, _, e: &InputEvent, cx| {
+                if matches!(e, InputEvent::Change) {
+                    this.composer_changed(cx);
+                }
+            }),
+        ];
+        if !local && let Some(settings) = Settings::entity_in(cx, session.read(cx).scope()) {
+            subscriptions.push(cx.observe(&settings, |_, _, cx| cx.notify()));
+        }
+        subscriptions
     }
 
     /// Takes over what was typed for `session` before, and leaves it behind on release.
@@ -401,6 +420,7 @@ impl Render for ChatView {
         }
         self.follow(window, cx);
         self.follow_act(cx);
+        self.waiting_picks.retain_waiting(cx);
         let transcript = self.transcript(cx);
         let row_count = transcript.rows.len();
         let had = self.list.item_count();

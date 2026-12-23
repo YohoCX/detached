@@ -1,14 +1,20 @@
 //! The simple commands of a shell script, read without running it: enough to tell what a script
 //! an agent wrote is about to do.
 
+mod loops;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+
+use loops::Loop;
 
 /// One command, its quotes, assignments and wrappers (`env`, `sudo`, `timeout`) taken off.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Cmd {
     /// The program's name without its folder, then its arguments; a substitution stays as written.
     pub words: Vec<String>,
+    /// The way to where it runs: `docker exec pg`, or docker's own `docker --context x`.
+    pub via: Vec<String>,
     pub dir: PathBuf,
     /// A here-document or here-string.
     pub stdin: String,
@@ -40,6 +46,12 @@ impl Cmd {
     }
 }
 
+/// The name of `program` without its folder.
+pub(super) fn name(program: &str) -> &str {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    name.trim_end_matches(".exe")
+}
+
 /// `word` as a path from `dir`.
 pub(super) fn path(dir: &Path, word: &str) -> PathBuf {
     match (word.strip_prefix('~'), crate::os::home_dir()) {
@@ -52,6 +64,7 @@ pub(super) fn commands(script: &str, dir: &Path) -> Vec<Cmd> {
     let mut p = Parser {
         text: script.chars().collect(),
         dir: dir.into(),
+        turns: 1,
         ..Parser::default()
     };
     if let Some(home) = crate::os::home_dir() {
@@ -78,13 +91,21 @@ enum Next {
 struct Parser {
     text: Vec<char>,
     at: usize,
+    /// Where the here-documents of the running line end.
+    after: usize,
     dir: PathBuf,
+    via: Vec<String>,
     vars: HashMap<String, String>,
     /// Folders to go back to at each `)`.
     outer: Vec<PathBuf>,
     /// Where the running pipeline and its last command began.
     pipe: usize,
     start: usize,
+    /// The loops around the running command, and the one whose `do` is to come.
+    loops: Vec<Loop>,
+    head: Loop,
+    /// How many times loops around this script run it.
+    turns: usize,
     word: Option<String>,
     cmd: Cmd,
     out: Vec<Cmd>,
@@ -151,6 +172,9 @@ impl Parser {
                     }
                 }
                 '\n' | ';' => {
+                    if c == '\n' {
+                        self.at = self.after.max(self.at).min(self.text.len());
+                    }
                     let rest = self.text[self.at..].iter().all(|c| c.is_whitespace());
                     self.end(if rest { Next::End } else { Next::Other });
                 }
@@ -227,6 +251,7 @@ impl Parser {
                         '\\' if !matches!(self.peek(0), '"' | '\\' | '$' | '`' | '\n') => {
                             self.put("\\");
                         }
+                        '$' if self.peek(0) == '\'' => self.put("$"),
                         '\\' | '$' | '`' => self.part(c),
                         c => self.put(&c.to_string()),
                     }
@@ -237,6 +262,16 @@ impl Parser {
             '$' if self.peek(0) == '(' => {
                 self.at += 1;
                 self.substitute(')');
+            }
+            '$' if self.peek(0) == '\'' => {
+                self.at += 1;
+                self.put("");
+                while !matches!(self.peek(0), '\'' | '\0') {
+                    self.at += (self.peek(0) == '\\') as usize;
+                    self.put(&self.peek(0).to_string());
+                    self.at += 1;
+                }
+                self.at += 1;
             }
             '$' => self.variable(),
             c => self.put(&c.to_string()),
@@ -278,17 +313,40 @@ impl Parser {
 
     /// Reads `script` as commands that stand here, `next` after the last of them.
     fn nest(&mut self, script: &str, next: Next) {
+        let via = self.via.clone();
+        self.nest_at(script, next, via);
+    }
+
+    /// As `nest`, where `via` leads; a container has variables of its own.
+    fn nest_at(&mut self, script: &str, next: Next, via: Vec<String>) {
+        let vars = match via == self.via {
+            true => self.vars.clone(),
+            false => HashMap::new(),
+        };
+        self.read(script.chars().collect(), next, via, vars);
+    }
+
+    fn read(
+        &mut self,
+        script: Vec<char>,
+        next: Next,
+        via: Vec<String>,
+        vars: HashMap<String, String>,
+    ) -> Parser {
         let mut p = Parser {
-            text: script.chars().collect(),
+            text: script,
             dir: self.dir.clone(),
-            vars: self.vars.clone(),
+            via,
+            vars,
+            turns: self.turns(),
             ..Parser::default()
         };
         p.run();
-        let ends = p.next.into_iter();
+        let ends = p.next.drain(..);
         self.next
             .extend(ends.map(|n| if n == Next::End { next } else { n }));
-        self.out.extend(p.out);
+        self.out.append(&mut p.out);
+        p
     }
 
     /// Where the `)` that closes a substitution is, past quotes and here-documents.
@@ -298,10 +356,11 @@ impl Parser {
             match c {
                 '\\' => i += 1,
                 '\'' | '"' => {
+                    let escapes = c == '"' || i > start && self.text[i - 1] == '$';
                     i += 1;
                     while self.text.get(i).is_some_and(|x| *x != c) {
                         i += match self.text[i] {
-                            '\\' if c == '"' => 2,
+                            '\\' if escapes => 2,
                             '$' if c == '"' && self.text.get(i + 1) == Some(&'(') => {
                                 self.closing(i + 2) + 1 - i
                             }
@@ -375,9 +434,9 @@ impl Parser {
             let (delimiter, end) = self.delimiter(self.at + 2);
             let line = (end..self.text.len()).find(|&i| self.text[i] == '\n');
             if let Some(line) = line {
-                let (body, after) = self.document(line + 1, &delimiter);
+                let (body, after) = self.document(self.after.max(line + 1), &delimiter);
                 self.cmd.stdin.push_str(&body);
-                self.text.drain(line + 1..after.min(self.text.len()));
+                self.after = after;
             }
             self.at = end;
             return;
@@ -421,28 +480,36 @@ impl Parser {
         let mut cmd = std::mem::take(&mut self.cmd);
         let from = &self.text[self.pipe..self.start.saturating_sub(1).max(self.pipe)];
         let from: String = from.iter().collect();
+        let began = self.start;
         (self.pipe, self.start) = (self.at, self.at);
         cmd.dir.clone_from(&self.dir);
         let skip = (cmd.words.iter())
             .take_while(|w| KEYWORDS.contains(&w.as_str()))
             .count();
-        cmd.words.drain(..skip);
+        for word in cmd.words.drain(..skip) {
+            self.keyword(&word, began);
+        }
+        self.head(&cmd.words);
         if self.assign(&mut cmd.words) {
             return;
         }
-        if unwrap(&mut cmd.words) {
+        cmd.via.clone_from(&self.via);
+        let mut piped = unwrap(&mut cmd.words);
+        while super::container::enter(&mut cmd.words, &mut cmd.via) {
+            piped |= unwrap(&mut cmd.words);
+        }
+        if piped {
             cmd.words.push(format!("$({from})"));
         } else if cmd.stdin.is_empty() {
             cmd.stdin = from;
         }
         let Some(program) = cmd.words.first_mut() else {
-            if !cmd.writes.is_empty() {
+            if !cmd.writes.is_empty() || !cmd.via.is_empty() {
                 self.push(cmd, next);
             }
             return;
         };
-        let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
-        *program = name.trim_end_matches(".exe").into();
+        *program = name(program).into();
         match program.as_str() {
             "cd" | "pushd" => {
                 if let Some(to) = cmd.words.get(1).filter(|w| !w.contains('$') && *w != "-") {
@@ -450,7 +517,11 @@ impl Parser {
                 }
             }
             "export" => _ = self.assign(&mut cmd.words.split_off(1)),
-            "eval" => self.nest(&cmd.words[1..].join(" "), next),
+            "read" | "unset" => {
+                self.vars.retain(|name, _| !cmd.words.contains(name));
+                self.push(cmd, next);
+            }
+            "eval" => self.nest_at(&cmd.words[1..].join(" "), next, cmd.via),
             shell if SHELLS.contains(&shell) => self.shell(cmd, next),
             _ => self.push(cmd, next),
         }
@@ -469,13 +540,13 @@ impl Parser {
             .clone()
             .any(|w| !w.starts_with("--") && w.contains('c'));
         match cmd.words.get(script).cloned() {
-            Some(text) if inline => self.nest(&text, next),
+            Some(text) if inline => self.nest_at(&text, next, cmd.via),
             Some(file) => {
                 cmd.words.drain(..script);
                 cmd.words[0] = file.rsplit('/').next().unwrap_or(&file).to_string();
                 self.push(cmd, next);
             }
-            None => self.nest(&cmd.stdin, next),
+            None => self.nest_at(&cmd.stdin, next, cmd.via),
         }
     }
 
@@ -588,6 +659,33 @@ mod tests {
             ("bash scripts/deploy.sh prod", vec!["deploy.sh prod"]),
             ("command -v dropdb", vec!["command -v dropdb"]),
             ("echo \"unclosed", vec!["echo unclosed"]),
+            ("echo $'\\''; make", vec!["echo '", "make"]),
+            ("echo \"a$'\"; make", vec!["echo a$'", "make"]),
+            (
+                "echo $(echo $'\\')'); make",
+                vec!["echo ')", "echo $(echo $'\\')')", "make"],
+            ),
+            (
+                "cat <<A | psql; make\none\nA\nls",
+                vec!["cat", "psql", "make", "ls"],
+            ),
+            (
+                "for x in a b; do echo $x; done; echo $x",
+                vec!["for x in a b", "echo a", "echo b", "echo $x"],
+            ),
+            (
+                "for x in 1 2\ndo\nfor y in a b; do echo $x$y; done\ndone | wc",
+                vec![
+                    "for x in 1 2",
+                    "for y in a b",
+                    "echo 1a",
+                    "echo 1b",
+                    "for y in a b",
+                    "echo 2a",
+                    "echo 2b",
+                    "wc",
+                ],
+            ),
         ] {
             assert_eq!(read(script), commands, "{script}");
         }

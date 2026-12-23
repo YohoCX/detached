@@ -1,97 +1,11 @@
 //! Answers to what waits, from any place that shows it.
 
-use std::collections::BTreeMap;
-
-use detached_core::backend::{Question, Tool};
 use gpui_kit::App;
 use kernel::calls::{FixAction, Scope};
-use kernel::session::{Answer, Item, Session};
 use kernel::waiting::{Entry, Kind, Waiting};
 use kernel::workspace::Workspace;
 
 use crate::chat;
-
-pub(crate) fn ask_item<'a>(
-    session: &'a Session,
-    id: &str,
-) -> Option<(&'a Tool, Option<&'a str>, &'a [Question])> {
-    session.items.iter().rev().find_map(|item| match item {
-        Item::Ask {
-            id: ask_id,
-            tool,
-            answer: Answer::Waiting,
-            always,
-            questions,
-            ..
-        } if id == ask_id => Some((tool, always.as_deref(), questions.as_slice())),
-        _ => None,
-    })
-}
-
-pub(crate) fn answer_questions(
-    entry: &Entry,
-    answers: BTreeMap<String, String>,
-    cx: &mut App,
-) -> bool {
-    let Kind::Ask { id, session, .. } = &entry.kind else {
-        return false;
-    };
-    let Some(session) = session.upgrade() else {
-        return false;
-    };
-    if session.read(cx).is_mirror() {
-        chat::answer(
-            &session,
-            id.clone(),
-            kernel::calls::AskAnswer::Questions(answers),
-            cx,
-        );
-        return false;
-    }
-    let result = session.update(cx, |s, cx| s.answer_questions(id, answers, cx));
-    report_result(result, None, cx)
-}
-
-pub(crate) fn answer(entry: &Entry, answer: Answer, cx: &mut App) -> bool {
-    let Kind::Ask { id, session, .. } = &entry.kind else {
-        return false;
-    };
-    let Some(session) = session.upgrade() else {
-        return false;
-    };
-    let run = session.read(cx);
-    let Some((tool, rule, _)) = ask_item(run, id) else {
-        return false;
-    };
-    if council_blocked(tool) && answer != Answer::Rejected {
-        return false;
-    }
-    if answer == Answer::Always && rule.or_else(|| run.ask_rule(id)).is_none() {
-        return false;
-    }
-    if run.is_mirror() {
-        chat::answer(
-            &session,
-            id.clone(),
-            kernel::calls::AskAnswer::Permission(answer),
-            cx,
-        );
-        return false;
-    }
-    let save_council =
-        answer == Answer::Always && tool.kind.as_deref() == Some(kernel::council::launch::KIND);
-    let result = session.update(cx, |s, cx| s.answer(id, answer, cx));
-    let answered = report_result(result, None, cx);
-    if answered && save_council {
-        kernel::agents::set_council(cx, detached_core::adapters::CouncilStart::Free).detach();
-    }
-    answered
-}
-
-pub(crate) fn council_blocked(tool: &Tool) -> bool {
-    tool.kind.as_deref() == Some(kernel::council::launch::KIND)
-        && tool.input.as_ref().and_then(|i| i["blocked"].as_bool()) == Some(true)
-}
 
 fn report_result(
     result: detached_core::error::Result<()>,

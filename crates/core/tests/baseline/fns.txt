@@ -1,5 +1,4 @@
 crates/app/src/chat/open/history.rs chats_of 216
-crates/app/src/chat/view.rs new 145
 crates/app/src/chat/view/transcript.rs transcript 124
 crates/app/src/council/flow.rs layout 171
 crates/app/src/council/timeline.rs layout 138

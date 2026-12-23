@@ -8,11 +8,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::calls::ScopeId;
 use crate::chat;
-use crate::council::{self, Rounds, fixes};
+use crate::council::{self, Rounds, fixes, live};
+use crate::doc::Doc;
 use crate::invalidate::RepoList;
 use crate::resource::Interest;
 use crate::session::{self, Session};
 use crate::ui_state;
+use crate::workspace::Workspace;
 
 const SEEN_COUNCILS: &str = "council.seen";
 const SEEN_COUNCILS_MAX: usize = 200;
@@ -209,6 +211,97 @@ impl Waiting {
             cx.notify();
         }
     }
+}
+
+/// What waits in a mission, of its workers and Councils too.
+pub fn waits_in<'a>(
+    workspace: &'a str,
+    session: &'a str,
+    cx: &'a App,
+) -> impl Iterator<Item = &'a Entry> {
+    let entries = Waiting::get(cx).entries();
+    entries.filter(move |entry| in_session(entry, workspace, session, cx))
+}
+
+pub fn asks_in<'a>(
+    workspace: &'a str,
+    session: &'a str,
+    cx: &'a App,
+) -> impl Iterator<Item = &'a Entry> {
+    waits_in(workspace, session, cx).filter(|entry| matches!(entry.kind, Kind::Ask { .. }))
+}
+
+fn in_session(entry: &Entry, workspace: &str, session_id: &str, cx: &App) -> bool {
+    let w = Workspace::get(cx);
+    if let Some(scope) = &entry.scope {
+        return w.scope().id() == scope
+            && scope.workspace == workspace
+            && entry.worksets.iter().any(|id| id == session_id);
+    }
+    if !w.scope().id().is_local() {
+        return false;
+    }
+    let contains = |repo: &str| {
+        (w.id() == Some(workspace)
+            && w.session_id() == session_id
+            && w.session_repos().iter().any(|r| r.path == repo))
+            || Waiting::get(cx)
+                .places(repo)
+                .iter()
+                .any(|(ws, session)| ws == workspace && session == session_id)
+    };
+    if let Kind::Ask { session, .. } = &entry.kind {
+        let id = session.entity_id();
+        if let Some(chat) = owning_chat(entry, id, cx) {
+            return chat.read(cx).owned_by(workspace, session_id);
+        }
+        if let Some(run) = session.upgrade()
+            && let Some((ws, sid)) = &run.read(cx).who.workset
+        {
+            return ws == workspace && sid == session_id;
+        }
+        if let Some(doc) = council_doc(id, cx) {
+            return doc.repo().is_some_and(contains);
+        }
+    }
+    contains(&entry.repo)
+}
+
+pub fn owning_chat(entry: &Entry, id: EntityId, cx: &App) -> Option<Entity<chat::Chat>> {
+    let owns =
+        |chat: &&Entity<chat::Chat>| chat.read(cx).sessions.iter().any(|s| s.entity_id() == id);
+    if let Some(scope) = &entry.scope {
+        chat::all(scope, cx).find(owns).cloned()
+    } else {
+        chat::locals(cx).find(owns).cloned()
+    }
+}
+
+/// The page of the Council round or fix that `id` works for.
+pub fn council_doc(id: EntityId, cx: &App) -> Option<Doc> {
+    for council in live::all(cx) {
+        let council = council.read(cx);
+        if council
+            .live
+            .iter()
+            .any(|p| p.session.as_ref().is_some_and(|s| s.entity_id() == id))
+        {
+            return Some(Doc::Council {
+                repo: council.repo.clone(),
+                task: council.task.clone(),
+                round: council.run.clone(),
+            });
+        }
+    }
+    fixes::all(cx).find_map(|fix| {
+        let fix = fix.read(cx);
+        let session = fix.session.as_ref()?;
+        (session.entity_id() == id).then(|| Doc::Council {
+            repo: fix.repo.clone(),
+            task: fix.task.clone(),
+            round: fix.run.clone(),
+        })
+    })
 }
 
 pub(crate) fn ask_added(

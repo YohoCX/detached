@@ -51,6 +51,7 @@ pub mod limits;
 mod mission;
 mod open;
 pub(crate) mod plan;
+pub use plan::task_title;
 pub mod plan_loop;
 pub mod probe;
 mod prompt_rows;
@@ -172,7 +173,7 @@ pub enum Item {
         questions: Vec<Question>,
         /// Why only the owner may answer.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        danger: Option<Danger>,
+        danger: Option<Box<Danger>>,
     },
     /// What a turn changed in one repo's worktree, between two snapshots.
     Changes {

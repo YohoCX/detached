@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use serde_json::Value;
 
 use super::command::Scene;
+use super::data::Begun;
 use super::shell;
 use super::{Danger, Kind, Record, Rules, process};
 use crate::error::Result;
@@ -18,8 +19,8 @@ pub struct Guard {
     pub made: Record,
     mark: String,
     agent: AtomicU32,
-    /// By tool call: what it makes, kept once it succeeds.
-    begun: Mutex<HashMap<String, Vec<(Kind, String)>>>,
+    /// By tool call: what it is about to make.
+    begun: Mutex<HashMap<String, Begun>>,
     /// The tool calls that the owner allowed.
     passed: Mutex<HashSet<String>>,
 }
@@ -60,6 +61,20 @@ impl Act {
     }
 }
 
+/// All that a yes would let happen, in one line.
+fn titles(dangers: &[Danger]) -> String {
+    let mut titles: Vec<&str> = vec![];
+    for danger in dangers {
+        if !titles.contains(&&*danger.title) {
+            titles.push(&danger.title);
+        }
+    }
+    match titles.get(3..).map_or(0, <[_]>::len) {
+        0 => titles.join("; "),
+        more => format!("{}; and {more} more", titles[..3].join("; ")),
+    }
+}
+
 fn quoted(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
@@ -96,7 +111,7 @@ impl Guard {
         self.scene().owns(pid)
     }
 
-    fn begun(&self) -> MutexGuard<'_, HashMap<String, Vec<(Kind, String)>>> {
+    fn begun(&self) -> MutexGuard<'_, HashMap<String, Begun>> {
         self.begun.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -140,7 +155,9 @@ impl Guard {
             Some(danger?.what(file.to_string_lossy()))
         }));
         let rules = Rules::read(&self.core.get_settings());
-        dangers.into_iter().find(|d| rules.asks(d))
+        dangers.retain(|d| rules.asks(d));
+        let title = titles(&dangers);
+        Some(dangers.into_iter().next()?.title(title))
     }
 
     pub fn knows(&self, id: &str) -> bool {
@@ -150,16 +167,24 @@ impl Guard {
     /// Notes what the call `id` is about to make.
     pub fn begin(&self, id: &str, act: &Act) {
         if let Some(script) = &act.script {
-            let makes = self.scene().makes(script, &act.dir);
-            self.begun().insert(id.into(), makes);
+            let begun = self.scene().begin(script, &act.dir);
+            self.begun().insert(id.into(), begun);
         }
     }
 
-    /// The call `id` ended: what it made is the mission's own when it succeeded.
+    /// The call `id` was denied and never ran.
+    pub fn denied(&self, id: &str) {
+        self.passed().remove(id);
+        self.begun().remove(id);
+    }
+
+    /// The call `id` ended: what it made is the mission's own.
     pub fn ended(&self, id: &str, succeeded: bool) {
         self.passed().remove(id);
-        let makes = self.begun().remove(id);
-        for (kind, name) in makes.into_iter().flatten().filter(|_| succeeded) {
+        let Some(begun) = self.begun().remove(id) else {
+            return;
+        };
+        for (kind, name) in self.scene().made(begun, succeeded) {
             if let Err(e) = self.made.add(kind, name) {
                 eprintln!("what the mission made: {e}");
             }

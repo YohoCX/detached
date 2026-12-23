@@ -1964,3 +1964,159 @@ fn asks_come_one_at_a_time_and_a_no_can_say_what_to_do_instead(cx: &mut TestAppC
     );
     wait_for_item(cx, "You: say use trash instead");
 }
+
+#[gpui_kit::test]
+fn a_workers_ask_shows_in_the_leads_chat_and_is_answered_there(cx: &mut TestAppContext) {
+    use detached_core::council::marks;
+    use detached_core::sessions::tasks::{self, Edit, State as TaskState};
+
+    let mut session = String::new();
+    let cx = &mut super::open_seeded_layout(cx, |sb| {
+        councils_per(CouncilStart::Free)(sb);
+        Preset::save(&sb.state, |p| {
+            p.choices(CLAUDE.id).mode = Some("auto".into());
+        })
+        .unwrap();
+        marks::mark_repo(&sb.state, sb.repo("app").to_str().unwrap()).unwrap();
+        let set = detached_core::sessions::new_mission(&sb.state, None).unwrap();
+        session = set.1.id;
+    });
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    let row_id = SharedString::from(format!("sessions.row.{session}"));
+    let about_id = SharedString::from(format!("sessions.about.{session}"));
+    cx.click(row_id.clone());
+    wait_until(cx, |cx| {
+        cx.workspace(|w, _| w.session_tab_only()) && cx.find("chat.composer").is_some()
+    });
+
+    let repo = cx.sb.repo("app").display().to_string();
+    let assemble = json!({"action": "assemble", "args": {"branch": "waiting-card", "repos": [
+        {"repo": repo, "base": "HEAD"}
+    ]}});
+    say(cx, &format!("act {assemble}"));
+    wait_until(cx, |cx| cx.workspace(|w, _| !w.session_repos().is_empty()));
+    idle(cx);
+    let checkout = cx.workspace(|w, _| w.session_repos()[0].path.clone());
+
+    let drop_cmd = "docker exec pg psql -U u -d postgres -c 'drop database app_task8_test'";
+    let work1 = json!({"action": "work", "args": {
+        "repo": checkout,
+        "brief": format!("Clean test database\nfake: bash {drop_cmd}; say Cleaned up")
+    }});
+    let work2 = json!({"action": "work", "args": {
+        "repo": checkout,
+        "brief": "Stop shared cache\nfake: bash docker stop foreign-redis; say Stopped"
+    }});
+    let proposal = json!({"action": "mission", "args": {
+        "brief": mission_fixture(&[work1.clone(), work2.clone()]),
+        "requestApproval": true
+    }});
+    say(
+        cx,
+        &format!("act {}", proposal.to_string().replace(';', r"\u003b")),
+    );
+    wait_for_item(cx, r#""stage":"AGREED""#);
+    idle(cx);
+
+    say(
+        cx,
+        &format!("act {}", work1.to_string().replace(';', r"\u003b")),
+    );
+    wait_until(cx, |cx| cx.find("chat.waiting").is_some());
+    conductor_idle(cx);
+    assert_eq!(
+        label(cx, "chat.waiting").as_deref(),
+        Some("Delete the database app_task8_test")
+    );
+    let card = within(cx, "chat.waiting");
+    assert!(card.contains("Clean test database"), "{card}");
+    assert!(
+        card.contains("It can't be brought back, and this mission did not make it."),
+        "{card}"
+    );
+    assert!(cx.find("chat.waiting.allow.0").is_some());
+    assert!(cx.find("chat.waiting.deny.0").is_some());
+    assert!(cx.find("chat.waiting.next").is_none());
+
+    // Menu tip says what is asked, and clicking the mission from Today opens its chat.
+    wait_until(cx, |cx| {
+        label(cx, about_id.clone())
+            .is_some_and(|l| l.contains("Delete the database app_task8_test"))
+    });
+    cx.click("page.today");
+    wait_until(cx, |cx| cx.find("chat.waiting").is_none());
+    cx.click(row_id.clone());
+    wait_until(cx, |cx| cx.find("chat.waiting").is_some());
+
+    // A task whose worker waits says `Waits for you` in the panel and opens that ask on click.
+    let worker_id = cx.update(|_, cx| {
+        kernel::waiting::Waiting::get(cx)
+            .entries()
+            .find_map(|e| match &e.kind {
+                kernel::waiting::Kind::Ask { session, .. } => {
+                    session.upgrade()?.read(cx).id.clone()
+                }
+                _ => None,
+            })
+            .unwrap()
+    });
+    let ws = cx.workspace(|w, _| w.id().unwrap().to_owned());
+    cx.update(|_, cx| {
+        let core = kernel::core(cx);
+        let mut edit = Edit::add("Clean test database".into(), TaskState::Now);
+        edit.items[0].by = Some(worker_id.clone());
+        tasks::log(core, &ws, &session, &edit).unwrap();
+        let scope = kernel::workspace::Workspace::get(cx).scope().clone();
+        kernel::workset::tasks::get(cx, scope).update(cx, |r, cx| r.refresh(cx));
+    });
+    cx.workspace(|w, cx| w.show(Doc::SessionOverview, cx));
+    wait_until(cx, |cx| {
+        within(cx, ("mission.task", 1usize)).contains("Waits for you")
+    });
+    let task_row = within(cx, ("mission.task", 1usize));
+    assert!(
+        task_row.contains("Delete the database app_task8_test"),
+        "{task_row}"
+    );
+    cx.click(("mission.task", 1usize));
+    wait_until(cx, |cx| {
+        cx.find("chat.waiting").is_none() && items(cx).iter().any(|item| item.ends_with("waiting"))
+    });
+    cx.click(row_id);
+    wait_until(cx, |cx| cx.find("chat.waiting").is_some());
+
+    // Several waiting asks stand as one card with `1 of 2` and a way to the next.
+    cx.click("chat.composer");
+    say(
+        cx,
+        &format!("act {}", work2.to_string().replace(';', r"\u003b")),
+    );
+    wait_until(cx, |cx| {
+        within(cx, "chat.waiting").contains(" of 2") && cx.find("chat.waiting.next").is_some()
+    });
+    let first = "Delete the database app_task8_test";
+    assert_eq!(label(cx, "chat.waiting").as_deref(), Some(first));
+    cx.click("chat.waiting.next");
+    wait_until(cx, |cx| {
+        label(cx, "chat.waiting").as_deref() == Some("Stop the container foreign-redis")
+    });
+
+    // Answering both from the lead's chat lets both workers finish.
+    cx.click("chat.waiting.allow.0");
+    wait_until(cx, |cx| cx.find("chat.waiting.next").is_none());
+    cx.click("chat.waiting.allow.0");
+    wait_until(cx, |cx| cx.find("chat.waiting").is_none());
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            let reports: Vec<&str> = kernel::inbox::Messages::get(cx)
+                .saved
+                .inboxes
+                .values()
+                .flat_map(|inbox| inbox.messages.iter().filter(|m| m.report))
+                .map(|m| m.text.as_str())
+                .collect();
+            reports.iter().any(|t| t.contains("Cleaned up"))
+                && reports.iter().any(|t| t.contains("Stopped"))
+        })
+    });
+}

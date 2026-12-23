@@ -1,6 +1,7 @@
 //! The short list of acts that ask in every mode, and what tells that an act is on it.
 
 mod command;
+mod container;
 mod data;
 mod git;
 mod guard;
@@ -178,6 +179,9 @@ pub struct Danger {
     pub row: Row,
     pub why: String,
     pub what: String,
+    /// `Delete the database x`; empty from an older host.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
     /// What an `Always` would allow; None where the row only asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub always: Option<Allowed>,
@@ -195,8 +199,14 @@ impl Danger {
             row,
             why: why.into(),
             what: String::new(),
+            title: String::new(),
             always,
         }
+    }
+
+    pub fn title(mut self, title: impl Into<String>) -> Danger {
+        self.title = title.into();
+        self
     }
 
     pub fn repo(mut self, repo: &str) -> Danger {

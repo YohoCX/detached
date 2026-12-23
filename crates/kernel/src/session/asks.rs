@@ -80,7 +80,7 @@ impl Session {
         self.items.iter().rev().find_map(|item| match item {
             Item::Ask {
                 id: ask, danger, ..
-            } if ask == id => danger.as_ref(),
+            } if ask == id => danger.as_deref(),
             _ => None,
         })
     }
@@ -140,7 +140,7 @@ impl Session {
             answer,
             always: ask.always,
             questions: ask.questions,
-            danger: ask.danger,
+            danger: ask.danger.map(Box::new),
         });
     }
 

@@ -240,8 +240,9 @@ fn an_ask_is_answered_in_place_and_the_key_goes_to_where_it_waits(cx: &mut TestA
 fn an_act_on_the_list_says_why_it_asks(cx: &mut TestAppContext) {
     let app = &mut open(cx, &["api"]);
     let repo = app.workspace(|w, _| w.repos()[0].path.clone());
-    let ask = r#"ask Bash {"command":"git push origin main","description":"Share it"}"#;
-    app.update(|_, cx| chat::ask(repo.clone(), ask.into(), cx));
+    let command = format!("{}git push origin main", "make a-step\n".repeat(30));
+    let input = serde_json::json!({"command": command, "description": "Share it"});
+    app.update(|_, cx| chat::ask(repo.clone(), format!("ask Bash {input}"), cx));
     waits(app);
     app.click("page.today");
     let why = app.update(|_, cx| {
@@ -259,6 +260,8 @@ fn an_act_on_the_list_says_why_it_asks(cx: &mut TestAppContext) {
             texts(w).iter().any(|text| text.text().contains(&why)),
             "{why}"
         );
+        let whole = texts(w).iter().any(|text| text.text().contains(&command));
+        assert!(whole, "a part of the command is not shown");
     });
 }
 

@@ -51,7 +51,16 @@ pub struct SessionRowMeta {
 
 pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta {
     let w = Workspace::get(cx);
-    let work = session_work(set.map_or(MAIN, |s| &s.id), cx);
+    let session_id = set.map_or(MAIN, |s| s.id.as_str());
+    let work = session_work(session_id, cx).map(|(tone, label)| {
+        if tone == Tone::Waits
+            && let Some(what) = waiting_summary(session_id, cx)
+        {
+            (tone, format!("{label} · {what}"))
+        } else {
+            (tone, label)
+        }
+    });
     let main = if set.is_none() { w.repos() } else { &[] };
     let main = main
         .iter()
@@ -132,6 +141,13 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
             .collect::<Vec<_>>()
             .join(" · "),
     }
+}
+
+/// What the first waiting ask in `session_id` asks, in plain words.
+fn waiting_summary(session_id: &str, cx: &App) -> Option<String> {
+    let ws = Workspace::get(cx).id()?;
+    crate::waiting::asks_in(ws, session_id, cx)
+        .find_map(|entry| crate::chat::entry_summary(entry, cx))
 }
 
 /// When anything last happened in a session's chats, in milliseconds.

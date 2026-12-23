@@ -25,6 +25,7 @@ pub(super) fn probe(env: &Env, dir: &Path, program: &str, args: &[&str]) -> Opti
     crate::os::group(&mut cmd)
         .args(args)
         .current_dir(dir)
+        .envs(env.login.iter().chain(&env.vars).map(|(k, v)| (k, v)))
         .env("PATH", &env.path)
         .stdin(Stdio::null());
     let out = crate::proc::probe_output(&mut cmd, Duration::from_secs(10)).ok()?;

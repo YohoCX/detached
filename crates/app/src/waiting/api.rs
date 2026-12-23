@@ -1,10 +1,10 @@
 //! What other verticals call on `waiting`.
 
-use gpui_kit::{App, Entity, EntityId};
+use gpui_kit::{App, Entity};
 use kernel::calls::{CommitComparison, Machine, Scope, ScopeId};
-use kernel::council::{fixes, live};
 use kernel::doc::{DiffDoc, Doc};
-use kernel::waiting::{Entry, Kind, Waiting};
+pub(crate) use kernel::waiting::asks_in;
+use kernel::waiting::{Entry, Kind, Waiting, council_doc, owning_chat};
 use kernel::workspace::Workspace;
 use kit::Tone;
 
@@ -145,42 +145,6 @@ pub(crate) fn key(entry: &Entry) -> String {
     }
 }
 
-pub(crate) fn in_session(entry: &Entry, workspace: &str, session_id: &str, cx: &App) -> bool {
-    let w = Workspace::get(cx);
-    if let Some(scope) = &entry.scope {
-        return w.scope().id() == scope
-            && scope.workspace == workspace
-            && entry.worksets.iter().any(|id| id == session_id);
-    }
-    if !w.scope().id().is_local() {
-        return false;
-    }
-    let contains = |repo: &str| {
-        (w.id() == Some(workspace)
-            && w.session_id() == session_id
-            && w.session_repos().iter().any(|r| r.path == repo))
-            || Waiting::get(cx)
-                .places(repo)
-                .iter()
-                .any(|(ws, session)| ws == workspace && session == session_id)
-    };
-    if let Kind::Ask { session, .. } = &entry.kind {
-        let id = session.entity_id();
-        if let Some(chat) = owning_chat(entry, id, cx) {
-            return chat.read(cx).owned_by(workspace, session_id);
-        }
-        if let Some(run) = session.upgrade()
-            && let Some((ws, sid)) = &run.read(cx).who.workset
-        {
-            return ws == workspace && sid == session_id;
-        }
-        if let Some(doc) = council_doc(id, cx) {
-            return doc.repo().is_some_and(contains);
-        }
-    }
-    contains(&entry.repo)
-}
-
 pub(crate) fn owner(entry: &Entry, cx: &App) -> Option<(String, String)> {
     if let Some(scope) = &entry.scope {
         let selected = Workspace::get(cx).session_id_in(scope);
@@ -217,43 +181,6 @@ pub(crate) fn owner(entry: &Entry, cx: &App) -> Option<(String, String)> {
         .or_else(|| places.iter().find(|(ws, _)| w.id() == Some(ws)))
         .or_else(|| places.first())
         .cloned()
-}
-
-fn owning_chat(entry: &Entry, id: EntityId, cx: &App) -> Option<gpui_kit::Entity<chat::Chat>> {
-    let owns = |chat: &&gpui_kit::Entity<chat::Chat>| {
-        chat.read(cx).sessions.iter().any(|s| s.entity_id() == id)
-    };
-    if let Some(scope) = &entry.scope {
-        kernel::chat::all(scope, cx).find(owns).cloned()
-    } else {
-        kernel::chat::locals(cx).find(owns).cloned()
-    }
-}
-
-fn council_doc(id: EntityId, cx: &App) -> Option<Doc> {
-    for council in live::all(cx) {
-        let council = council.read(cx);
-        if council
-            .live
-            .iter()
-            .any(|p| p.session.as_ref().is_some_and(|s| s.entity_id() == id))
-        {
-            return Some(Doc::Council {
-                repo: council.repo.clone(),
-                task: council.task.clone(),
-                round: council.run.clone(),
-            });
-        }
-    }
-    fixes::all(cx).find_map(|fix| {
-        let fix = fix.read(cx);
-        let session = fix.session.as_ref()?;
-        (session.entity_id() == id).then(|| Doc::Council {
-            repo: fix.repo.clone(),
-            task: fix.task.clone(),
-            round: fix.run.clone(),
-        })
-    })
 }
 
 fn show_doc(entry: &Entry, doc: Doc, cx: &mut App) {

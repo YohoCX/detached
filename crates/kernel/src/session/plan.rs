@@ -461,6 +461,13 @@ pub(super) fn lead_of(cx: &App, worker: EntityId) -> Option<String> {
     runs.find(does)?.lead.clone()
 }
 
+/// The title of the task `worker` does.
+pub fn task_title(cx: &App, worker: EntityId) -> Option<String> {
+    let mut runs = plans(cx).runs.values();
+    let does = |c: &&Control| c.worker.as_ref().is_some_and(|w| w.entity_id() == worker);
+    Some(runs.find(does)?.title.clone())
+}
+
 /// The lead goes on as conversation `new`.
 pub(super) fn lead_moved(
     cx: &mut App,

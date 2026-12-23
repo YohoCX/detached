@@ -19,10 +19,10 @@ use kit::basis::{column, row, tiny};
 use kit::patterns::page;
 use kit::tokens::space;
 
-use super::asks::Picks;
 use super::needs::{self, Need};
 use super::start::Field;
 use super::{away, reviews, work};
+use crate::chat::AskPicks;
 use crate::pages;
 use crate::sessions::NextStep;
 
@@ -31,7 +31,7 @@ const CALM: Duration = Duration::from_secs(20);
 
 pub(super) struct Today {
     pub(super) field: Entity<Field>,
-    pub(super) picks: Picks,
+    pub(super) picks: AskPicks,
     /// The mission whose merge into several repositories was asked for once.
     pub(super) confirm: Option<String>,
     pub(super) reviews: HashMap<String, Interest<Listed>>,
@@ -66,7 +66,7 @@ impl Today {
         away::activated(true, cx);
         Self {
             field: cx.new(|cx| Field::new(window, cx)),
-            picks: Picks::new(),
+            picks: AskPicks::default(),
             confirm: None,
             reviews: HashMap::new(),
             previews: HashMap::new(),
@@ -182,8 +182,7 @@ impl Render for Today {
             self.shown = Some(self.watch(window, cx));
         }
         let needs = needs::needs(cx);
-        self.picks
-            .retain(|id, _| Waiting::get(cx).ask(id).is_some());
+        self.picks.retain_waiting(cx);
         let cards = (!needs.is_empty()).then(|| self.needs(&needs, cx));
         let ready = self.ready(cx);
         let working = work::working(cx);
