@@ -1,4 +1,4 @@
-//! Deleting archived sessions: clean worktrees and merged branches first, then the record.
+//! Deleting sessions: clean worktrees and merged branches first, then the record.
 
 use super::acceptance::ancestor;
 use super::*;
@@ -87,11 +87,6 @@ pub fn delete_preview(core: &AppState, ws: &str, ids: &[String]) -> Result<Vec<P
     ids.iter()
         .map(|id| {
             let set = get(core, ws, id)?;
-            if set.archived.is_none() {
-                return Err(Error::Other(
-                    "Only an archived session can be deleted".into(),
-                ));
-            }
             let mut trees: HashMap<_, _> = cleanup_preview(core, ws, id)?
                 .into_iter()
                 .map(|(m, c)| (m.repo, c))
@@ -125,9 +120,12 @@ pub fn delete_preview(core: &AppState, ws: &str, ids: &[String]) -> Result<Vec<P
         .collect()
 }
 
-/// Removes the clean worktrees, then the merged branches whose worktree is gone; returns what is left.
+/// Archives a live one, removes the clean worktrees, then the merged branches whose worktree is gone; returns what is left.
 pub fn delete_checkouts(core: &AppState, ws: &str, id: &str, cancel: &Cancel) -> Result<Plan> {
     worktree::cancelled(cancel)?;
+    if get(core, ws, id)?.archived.is_none() {
+        archive(core, ws, id)?;
+    }
     super::tasks::tree::remove_all(core, ws, id)?;
     let plan = delete_preview(core, ws, &[id.into()])?.remove(0);
     for row in plan.rows.iter().filter(|r| r.tree == Tree::Clean) {
