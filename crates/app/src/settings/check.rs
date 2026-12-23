@@ -149,7 +149,10 @@ impl Render for Check {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entry = self.entry(cx);
         let (line, tone) = match entry.map(|e| &e.def) {
-            None => ("None. Finished work goes on unchecked".into(), Tone::Dim),
+            None => (
+                "None. Agents run it before finished work goes on".into(),
+                Tone::Dim,
+            ),
             Some(Err(why)) => (why.clone(), Tone::Waits),
             Some(Ok(def)) if def.agents != Agents::Start => {
                 let line = format!("{}, but agents may not start it", def.command);
@@ -162,7 +165,6 @@ impl Render for Check {
         let change = button("project.check.change", name)
             .on_click(cx.listener(move |check, _, window, cx| check.write(&now, window, cx)));
         let row = setting("project.check", "Check")
-            .about("Agents run it before finished work goes on")
             .says("project.check.state", line)
             .tone(tone);
         settings().child(match &self.writing {

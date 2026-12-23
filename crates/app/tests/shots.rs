@@ -14,7 +14,7 @@ use std::time::Duration;
 use crate::common;
 
 use detached_app::files::{self, DiffDoc, Side};
-use detached_app::settings;
+use detached_app::{pages, settings};
 use detached_core::api;
 use detached_core::git::files::TreeSettings;
 use detached_core::git::testutil::Sandbox;
@@ -38,7 +38,7 @@ const PAGES: [(&str, &str, &str); 19] = [
     ("remote", "network.access", ""),
     ("alerts", "settings.alert", ""),
     ("asks", "settings.asks", ""),
-    ("usage", "limits.workers", ""),
+    ("usage", "limits.workers.row", ""),
     ("workspace", "settings.workspace.new", ""),
     ("plugins", "settings.plugins", ""),
     ("catalog", "plugins.catalog.browse", ""),
@@ -177,6 +177,9 @@ pub fn main() {
         if let Ok(name) = std::env::var("THEME") {
             ui_state::set("theme.name", name, cx);
         }
+        if let Ok(ground) = std::env::var("GROUND") {
+            ui_state::set("ground.kind", ground, cx);
+        }
     });
     let r = repo.clone();
     cx.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.set_current(Some(r), cx)));
@@ -258,6 +261,17 @@ pub fn main() {
     if wanted("history") {
         history::draw(&mut cx, window, &out);
     }
+    for (name, page, ready) in [
+        ("machines", pages::MACHINES, "machine.row"),
+        ("first", pages::FIRST, "first.start"),
+    ] {
+        if wanted(name) {
+            cx.update_window(window, |_, w, cx| pages::open(page, w, cx))
+                .unwrap();
+            wait_until(&mut cx, |cx| shows(cx, window, ready.into(), ""));
+            save(&mut cx, window, &out, name);
+        }
+    }
     for (page, ready, text) in PAGES {
         if !wanted(page) {
             continue;
@@ -268,6 +282,10 @@ pub fn main() {
             _ => ElementId::from(ready),
         };
         wait_until(&mut cx, |cx| shows(cx, window, id.clone(), text));
+        // Themes and backgrounds in the tiles are drawn once a frame has asked for them.
+        for _ in 0..20 {
+            common::tick(&mut cx);
+        }
         let img = cx.capture_screenshot(window).unwrap();
         // The chat transcript's shot has the plain name.
         let page = if page == "chat" {
