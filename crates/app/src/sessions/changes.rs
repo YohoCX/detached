@@ -427,7 +427,7 @@ fn acts(doc: &DiffDoc, cx: &App) -> Menu {
         .item(edit)
         .item(files::history_item(&doc.repo, &doc.path))
         .line();
-    let full = ui::menu::checkout_path(&doc.repo, &doc.path);
+    let full = crate::util::checkout_path(&doc.repo, &doc.path);
     files::path_items(all, Some(&doc.path), &full, cx)
 }
 

@@ -435,8 +435,8 @@ fn close_targets(ix: usize, ids: &[PanelId], can_close: &[bool]) -> CloseTargets
 
 fn tab_copy_path(doc: Option<&Entity<DocTab>>, cx: &App) -> Option<String> {
     doc.and_then(|d| match &d.read(cx).doc {
-        kernel::doc::Doc::File(loc) => Some(ui::menu::checkout_path(&loc.repo, &loc.path)),
-        kernel::doc::Doc::Diff(diff) => Some(ui::menu::checkout_path(&diff.repo, &diff.path)),
+        kernel::doc::Doc::File(loc) => Some(crate::util::checkout_path(&loc.repo, &loc.path)),
+        kernel::doc::Doc::Diff(diff) => Some(crate::util::checkout_path(&diff.repo, &diff.path)),
         kernel::doc::Doc::Loose(path) => Some(path.clone()),
         _ => None,
     })
@@ -538,7 +538,7 @@ fn tab_context_menu(
     if let Some(path) = copy_path {
         menu = menu
             .separator()
-            .item("Copy Path", ui::menu::copy_path(path));
+            .item("Copy Path", crate::util::copy_path(path));
         if kernel::workspace::Workspace::get(cx)
             .scope()
             .id()

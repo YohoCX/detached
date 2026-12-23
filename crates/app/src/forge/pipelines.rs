@@ -28,6 +28,7 @@ mod item;
 mod keys;
 mod rows;
 mod run;
+mod runs;
 mod toolbar;
 
 const PREFETCH_JOBS: usize = 3;
@@ -153,7 +154,7 @@ impl Pipelines {
             subjects: HashMap::new(),
             expanded: HashSet::new(),
             jobs: HashMap::new(),
-            list: ui::util::top_list(),
+            list: runs::top_list(),
             list_keys: Vec::new(),
             cache: None,
             focus,

@@ -165,7 +165,7 @@ impl Pipelines {
             let bar = self.note.clone().or(stale_error).or(first_error);
             return (self.render_list(rows, ringed, cx), bar, false);
         }
-        ui::util::sync_list(&self.list, &mut self.list_keys, Vec::new());
+        super::runs::sync_list(&self.list, &mut self.list_keys, Vec::new());
         let (state, setup_off) = if !any_list && any_loading {
             (empty("Loading…").id("pipelines.note"), false)
         } else if !any_list && let Some((repo, problem)) = first_setup {
@@ -214,7 +214,7 @@ impl Pipelines {
             let bar_note = self.note.clone().or(error);
             return (self.render_list(rows, ringed, cx), bar_note, false);
         }
-        ui::util::sync_list(&self.list, &mut self.list_keys, Vec::new());
+        super::runs::sync_list(&self.list, &mut self.list_keys, Vec::new());
         let can_setup = !self.read_only && self.scope.id().is_local();
         let setup_off = setup.is_some();
         let state = match (has_list, list_empty, error.clone(), setup) {
@@ -322,7 +322,7 @@ impl Pipelines {
                 }
             })
             .collect();
-        ui::util::sync_list(&self.list, &mut self.list_keys, keys);
+        super::runs::sync_list(&self.list, &mut self.list_keys, keys);
         let held = self.held(&rows, ringed, cx);
         let me = cx.weak_entity();
         let rows_list = list(self.list.clone(), move |ix, _, cx| {

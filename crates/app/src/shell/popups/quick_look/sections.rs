@@ -11,7 +11,7 @@ use gpui_kit::{
 use kernel::calls::CommitView;
 use kernel::doc::{DiffDoc, Doc};
 use kernel::workspace::Workspace;
-use kit::basis::{body, column, scroll, tiny};
+use kit::basis::{self as text, body, column, scroll, tiny};
 use kit::code::code;
 use kit::patterns::{ListRow, empty, list_row, section};
 use kit::tokens::{radius, space};
@@ -104,10 +104,11 @@ impl QuickLook {
         let doc = self.commit_doc(f, preview);
         let scope = self.scope.id().clone();
         let (folder, name) = f.path.split_at(f.path.rfind('/').map_or(0, |at| at + 1));
+        let status = util::status_of(f);
         let picked = self.commit_diff.as_ref().is_some_and(|(n, _)| *n == i);
         list_row(("ql.commit.file", i), name.to_owned())
             .folder(folder.to_owned())
-            .leading(ui::status(util::status_of(f), cx))
+            .leading(text::code(util::letter(status)).tone(util::tone(status)))
             .tip(f.path.clone())
             .picked(picked)
             .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {

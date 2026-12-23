@@ -26,7 +26,7 @@ fn open(paths: &[&str]) -> HashSet<String> {
 
 #[test]
 fn copied_paths_keep_the_checkout_owners_separators() {
-    use ui::menu::checkout_path;
+    use crate::util::checkout_path;
     assert_eq!(checkout_path("/", "a/b.txt"), "/a/b.txt");
     assert_eq!(checkout_path(r"/work/a\b", "c/d"), r"/work/a\b/c/d");
     assert_eq!(checkout_path(r"C:\", "a/b.txt"), r"C:\a\b.txt");

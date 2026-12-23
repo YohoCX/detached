@@ -455,7 +455,9 @@ impl ChatView {
                     specs.push(FocusSpec {
                         key: format!("chat.tool.focus.{session_id:?}.{}", at.1),
                         tab: false,
-                        reveal: Some(PathBuf::from(ui::menu::checkout_path(&loc.repo, &loc.path))),
+                        reveal: Some(PathBuf::from(crate::util::checkout_path(
+                            &loc.repo, &loc.path,
+                        ))),
                     });
                 }
             }
@@ -464,7 +466,9 @@ impl ChatView {
                     specs.push(FocusSpec {
                         key: format!("chat.ask.focus.{id}"),
                         tab: false,
-                        reveal: Some(PathBuf::from(ui::menu::checkout_path(&loc.repo, &loc.path))),
+                        reveal: Some(PathBuf::from(crate::util::checkout_path(
+                            &loc.repo, &loc.path,
+                        ))),
                     });
                 }
             }

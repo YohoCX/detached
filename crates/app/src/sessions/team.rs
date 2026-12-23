@@ -5,6 +5,7 @@ mod messages;
 
 use std::collections::{HashMap, HashSet};
 
+use detached_core::os::ProcessUsage;
 use detached_core::sessions::MAIN;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
@@ -16,6 +17,7 @@ use kernel::council::{fixes, live};
 use kernel::doc::Doc;
 use kernel::inbox::Messages;
 use kernel::session::Session;
+use kernel::session::resources::Usage;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, column, scroll};
@@ -179,7 +181,7 @@ fn worker(group: &'static str, card: &Card, acts: bool, cx: &App) -> ListRow {
     let used =
         (acts && card.tokens > 0).then(|| format!("{} tokens", ui::fmt::tokens(card.tokens)));
     let load = session_of(card, cx).filter(|_| acts);
-    let load = load.and_then(|s| Some(util::format_usage(&s.read(cx).resources(cx)?)));
+    let load = load.and_then(|s| Some(load_text(&s.read(cx).resources(cx)?)));
     let under: Vec<_> = act
         .into_iter()
         .chain(card.repo.clone())
@@ -196,6 +198,28 @@ fn worker(group: &'static str, card: &Card, acts: bool, cx: &App) -> ListRow {
         Lane::Working | Lane::NeedsYou => row.action(stopper(card.clone())),
         Lane::Planned | Lane::Done => row,
     }
+}
+
+fn load_text(load: &Usage) -> String {
+    let ProcessUsage {
+        cpu_percent,
+        memory_bytes,
+        partial,
+        ..
+    } = load.process;
+    let memory = if memory_bytes == 0 && partial {
+        "unavailable".into()
+    } else if memory_bytes >= 1 << 30 {
+        format!("{:.1} GiB", memory_bytes as f64 / (1_u64 << 30) as f64)
+    } else if memory_bytes > 0 && memory_bytes < 1 << 20 {
+        "<1 MiB".into()
+    } else {
+        format!("{:.0} MiB", memory_bytes as f64 / (1_u64 << 20) as f64)
+    };
+    let partial = if partial { "Partial · " } else { "" };
+    let shared = if load.shared { "Shared · " } else { "" };
+    let cpu = cpu_percent.map_or_else(String::new, |cpu| format!("CPU {cpu}% · "));
+    format!("{partial}{shared}{cpu}Memory {memory}")
 }
 
 fn open(card: &Card, window: &mut Window, cx: &mut App) {
@@ -385,5 +409,36 @@ impl Render for Team {
                     );
                 d.child(scroll("team.all", groups))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_load_of_an_agent_is_told_with_its_flags() {
+        let told = |cpu_percent, memory_bytes, partial, shared| {
+            load_text(&Usage {
+                process: ProcessUsage {
+                    cpu_percent,
+                    memory_bytes,
+                    partial,
+                },
+                shared,
+            })
+        };
+        assert_eq!(
+            told(Some(42), 64 << 20, false, false),
+            "CPU 42% · Memory 64 MiB"
+        );
+        assert_eq!(
+            told(None, 0, true, true),
+            "Partial · Shared · Memory unavailable"
+        );
+        assert_eq!(
+            told(Some(12), 3 << 29, false, false),
+            "CPU 12% · Memory 1.5 GiB"
+        );
     }
 }

@@ -1,19 +1,17 @@
 mod links;
-mod widgets;
+mod paths;
+mod status;
 
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
-use detached_core::types::{FileChange, RepoInfo};
+use detached_core::types::RepoInfo;
 
 pub use detached_core::os::now;
 pub use links::{open_link, open_link_as};
-pub use ui::util::{Status, base_name, dir_name, fuzzy, letter, span};
-pub use widgets::{format_usage, option_chip, quota_meter, quota_summary};
-
-pub fn status_of(c: &FileChange) -> Status {
-    ui::util::status_of(c.index, c.worktree, c.conflicted)
-}
+pub use paths::{base_name, checkout_path, copy_path, dir_name};
+pub use status::{Status, letter, status_of, tone};
+pub use ui::fuzzy;
 
 /// The first line, cut to fit a tab.
 pub fn first_line(text: &str) -> String {
@@ -89,6 +87,17 @@ fn short(s: i64) -> Option<String> {
         1440..43_200 => format!("{}d", m / 1440),
         _ => return None,
     })
+}
+
+/// A span of seconds, coarse: "13 min", "2 h 5 min", "3 d 4 h".
+pub fn span(s: i64) -> String {
+    let m = s / 60;
+    match m {
+        ..1 => "under a minute".into(),
+        1..60 => format!("{m} min"),
+        60..1440 => format!("{} h {} min", m / 60, m % 60),
+        _ => format!("{} d {} h", m / 1440, m % 1440 / 60),
+    }
 }
 
 /// `short` before `now`, else the date; empty when `t <= 0`.

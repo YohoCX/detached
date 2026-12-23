@@ -170,7 +170,7 @@ fn file_menu(
         rows = rows.item(item("reveal", files::REVEAL_LABEL).on_click(act));
     }
     if let Some(path) = source {
-        let copy = ui::menu::copy_path(&path.display().to_string());
+        let copy = crate::util::copy_path(&path.display().to_string());
         rows = rows.item(item("copy", "Copy path").on_click(copy)).line();
     }
     rows.item(item("remove", "Remove").on_click(move |window, cx| {

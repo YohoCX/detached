@@ -1,6 +1,7 @@
 //! Files: the tree on the left, what is open on the right. A tool of a mission, a tab of a
 //! repository's page, and without the tree the page of a file opened from outside.
 
+use crate::util::checkout_path;
 use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::{
     App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement, ParentElement,
@@ -13,9 +14,7 @@ use kit::basis::{Icon, column, row};
 use kit::controls::{FieldEvent, FieldState, Menu, field, icon_button, item, menu};
 use kit::frame::split;
 use kit::patterns::{empty, tab, tabs};
-use kit::tokens::space;
-use ui::menu::checkout_path;
-use ui::theme::scale;
+use kit::tokens::{files, space};
 
 use super::tree::{Opened, Tree};
 use crate::dock::{self, DocTab};
@@ -23,9 +22,6 @@ use crate::{pages, repos};
 
 const TREE_HIDDEN: &str = "files.tree.hidden";
 const TREE_WIDTH: &str = "size.files.tree";
-const TREE: (f32, f32) = (200., 320.);
-/// The code beside the tree is at least this wide, else one of them is in sight at a time.
-const CODE_LEAST: f32 = 320.;
 
 /// Whose files are shown.
 pub(super) enum Of {
@@ -123,7 +119,7 @@ impl Files {
     }
 
     fn narrow(&self) -> bool {
-        self.width < scale(px(TREE.0 + CODE_LEAST))
+        self.width < files::tree(0.) + files::code_least()
     }
 
     /// Brings the tree into sight with the keyboard in it.
@@ -312,8 +308,7 @@ impl Render for Files {
             (Some(tree), true) => tree.into_any_element(),
             (None, _) => file(shown).into_any_element(),
             (Some(tree), false) => {
-                let size = |w: f32| w.clamp(TREE.0, TREE.1);
-                let width = scale(px(size(ui_state::get(TREE_WIDTH, cx).unwrap_or(240.))));
+                let width = files::tree(ui_state::get(TREE_WIDTH, cx).unwrap_or(files::TREE));
                 let main = div()
                     .size_full()
                     .min_w_0()
@@ -322,12 +317,11 @@ impl Render for Files {
                     .child(file(shown));
                 let side = div().size_full().min_h_0().pr(space::SM).child(tree);
                 split("files.split", width, main, side, move |to, _, cx| {
-                    let to = f32::from(to) / f32::from(scale(px(1.)));
-                    ui_state::set(TREE_WIDTH, size(to), cx);
+                    ui_state::set(TREE_WIDTH, files::tree_at(to), cx);
                     cx.refresh_windows();
                 })
                 .first()
-                .least(scale(px(CODE_LEAST)), scale(px(TREE.0)))
+                .least(files::code_least(), files::tree(0.))
                 .into_any_element()
             }
         };
