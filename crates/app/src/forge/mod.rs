@@ -22,7 +22,7 @@ use gpui_kit::{
     SharedString, Styled, Window, div,
 };
 use kit::Tone;
-use kit::basis::row;
+use kit::basis::{column, row, small};
 use kit::controls::button;
 use kit::patterns::{Empty, empty};
 use kit::tokens::{space, width};
@@ -269,6 +269,14 @@ fn pipeline_tone(s: &PipelineStatus) -> Tone {
         PipelineStatus::Pending | PipelineStatus::Manual => Tone::Waits,
         PipelineStatus::Canceled | PipelineStatus::Skipped => Tone::Dim,
     }
+}
+
+/// A field of a form under its name.
+fn named(name: &'static str, field: impl IntoElement) -> impl IntoElement {
+    column()
+        .gap(space::XS)
+        .child(small(name).dim())
+        .child(field)
 }
 
 fn middle(inner: impl IntoElement) -> Div {

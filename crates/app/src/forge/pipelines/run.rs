@@ -1,42 +1,33 @@
 use detached_core::error::Result;
 use detached_core::types::{Project, RunPipeline, Workflow};
-use gpui_kit::base::{
-    POPUP_PRIORITY, TestSupportExt,
-    input::{Escape, MoveDown, MoveUp},
-};
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, Context, Entity, Focusable, InteractiveElement,
-    IntoElement, MouseDownEvent, ParentElement, Pixels, Point, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, deferred, div,
-    prelude::FluentBuilder,
+    AnyElement, App, AppContext, Context, Entity, IntoElement, ParentElement, SharedString, Styled,
+    Subscription, Task, Window, div,
 };
 use kernel::calls::{ForgeEdit, ForgeRead, ForgeView, PipelineRunOptions};
 use kernel::repo::Repo;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
-use kit::basis::{Icon, column, panel, row, small};
-use kit::colors;
+use kit::basis::{Icon, column, row, small};
 use kit::controls::{FieldEvent, FieldState, button, field, icon_button, select};
-use kit::patterns::sheet;
-use kit::tokens::{height, radius, space, width};
+use kit::patterns::{Chooser, group, level, line, sheet};
+use kit::tokens::{space, width};
 
+use super::super::named;
 use super::Pipelines;
+use crate::util::fuzzy;
+use crate::window;
+
+const BRANCHES: &str = "run.branches";
 
 pub(super) struct RunForm {
     pub(super) repo: String,
     project: Project,
     github: bool,
-    branch: Entity<FieldState>,
-    branch_text: String,
-    branch_open: bool,
-    branch_filtering: bool,
-    branch_hi: Option<usize>,
-    branch_dismissed_at: Option<Point<Pixels>>,
-    branch_scroll: ScrollHandle,
+    branch: String,
     workflows: Vec<Workflow>,
     workflow: usize,
     vars: Vec<RunVariable>,
-    _branch: [Subscription; 3],
 }
 
 struct RunVariable {
@@ -55,47 +46,52 @@ fn var_keys_key(project: &Project) -> String {
     format!("pipelines.varKeys.{}:{}", project.host, project.path)
 }
 
-fn close_branch_menu(f: &mut RunForm) {
-    f.branch_open = false;
-    f.branch_filtering = false;
-    f.branch_hi = None;
-}
-
 impl Pipelines {
-    fn branch_matches(&self, f: &RunForm, cx: &App) -> Vec<String> {
-        let query = if f.branch_filtering {
-            f.branch.read(cx).value().trim().to_lowercase()
-        } else {
-            String::new()
+    /// Asks for the branch over the form; what is typed may be a tag, which the list does not have.
+    fn choose_run_branch(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity();
+        let of = this.clone();
+        let lines = move |typed: &str, cx: &App| {
+            let pick = |name: &str| {
+                let (this, name) = (of.clone(), name.to_owned());
+                move |_: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| this.set_run_branch(name.clone(), cx));
+                }
+            };
+            let (typed, view) = (typed.trim(), of.read(cx));
+            let Some(form) = &view.run else {
+                return vec![];
+            };
+            let Some(names) = view.branches.get(&form.repo) else {
+                return vec![group("Loading…")];
+            };
+            let found = fuzzy::filter(names, typed, String::as_str).into_iter();
+            let mut lines: Vec<_> = found
+                .map(|hit| {
+                    line(hit.item.clone())
+                        .icon(Icon::Branch)
+                        .typed(hit.indices)
+                        .here(*hit.item == form.branch)
+                        .on_pick(pick(hit.item))
+                })
+                .collect();
+            if !typed.is_empty() && names.iter().all(|name| name != typed) {
+                lines.push(line(format!("Use “{typed}”")).on_pick(pick(typed)));
+            }
+            lines
         };
-        self.branches
-            .get(&f.repo)
-            .into_iter()
-            .flatten()
-            .filter(|b| query.is_empty() || b.to_lowercase().contains(&query))
-            .cloned()
-            .collect()
+        let first = level("Branch", "Find a branch or type a tag", lines).none("No branches");
+        let chooser = cx.new(|cx| {
+            cx.observe(&this, |_, _, cx| cx.notify()).detach();
+            Chooser::new(BRANCHES, first, "", |w, cx| window::sink(w, cx), window, cx)
+        });
+        window::float(BRANCHES, chooser, window, cx);
     }
 
-    fn pick_run_branch(&mut self, chosen: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(f) = &mut self.run else { return };
-        f.branch_text = chosen.clone();
-        close_branch_menu(f);
-        let branch = f.branch.clone();
-        branch.update(cx, |input, cx| input.set_value(chosen, window, cx));
-        cx.notify();
-    }
-
-    fn step_run_branch(&mut self, down: bool, n: usize, cx: &mut Context<Self>) {
-        let Some(f) = &mut self.run else { return };
-        let last = n.saturating_sub(1);
-        let hi = match (f.branch_hi, down) {
-            (None, _) => 0,
-            (Some(i), true) => (i + 1).min(last),
-            (Some(i), false) => i.saturating_sub(1),
-        };
-        f.branch_hi = Some(hi);
-        f.branch_scroll.scroll_to_item(hi);
+    fn set_run_branch(&mut self, branch: String, cx: &mut Context<Self>) {
+        if let Some(form) = &mut self.run {
+            form.branch = branch;
+        }
         cx.notify();
     }
 
@@ -212,59 +208,10 @@ impl Pipelines {
         &mut self,
         repo: String,
         form: PipelineRunOptions,
-        branch_name: String,
+        branch: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let branch = cx.new(|cx| FieldState::new(window, cx).default_value(branch_name.clone()));
-        let focus = branch.focus_handle(cx);
-        let on_focus = cx.on_focus(&focus, window, |this, _, cx| {
-            if let Some(f) = &mut this.run {
-                f.branch_open = true;
-                f.branch_filtering = false;
-                f.branch_hi = None;
-                cx.notify();
-            }
-        });
-        let on_blur = cx.on_blur(&focus, window, |this, _, cx| {
-            if let Some(f) = &mut this.run {
-                close_branch_menu(f);
-                cx.notify();
-            }
-        });
-        let on_event = cx.subscribe_in(
-            &branch,
-            window,
-            |this, input, e: &FieldEvent, window, cx| match e {
-                FieldEvent::Change => {
-                    if let Some(f) = &mut this.run {
-                        let val = input.read(cx).value().to_string();
-                        if val != f.branch_text {
-                            f.branch_text = val;
-                            f.branch_open = true;
-                            f.branch_filtering = true;
-                            f.branch_hi = None;
-                        }
-                    }
-                    cx.notify();
-                }
-                FieldEvent::PressEnter { .. } => {
-                    let chosen = this.run.as_ref().and_then(|f| {
-                        let i = f.branch_open.then_some(f.branch_hi).flatten()?;
-                        this.branch_matches(f, cx).into_iter().nth(i)
-                    });
-                    if let Some(chosen) = chosen {
-                        this.pick_run_branch(chosen, window, cx);
-                    } else {
-                        if let Some(f) = &mut this.run {
-                            close_branch_menu(f);
-                        }
-                        cx.notify();
-                    }
-                }
-                _ => {}
-            },
-        );
         let saved_keys: Vec<String> =
             ui_state::get(&var_keys_key(&form.project), cx).unwrap_or_default();
         let vars = saved_keys
@@ -277,16 +224,9 @@ impl Pipelines {
             project: form.project,
             github: form.github,
             branch,
-            branch_text: branch_name,
-            branch_open: false,
-            branch_filtering: false,
-            branch_hi: None,
-            branch_dismissed_at: None,
-            branch_scroll: ScrollHandle::new(),
             workflows: form.workflows,
             workflow: 0,
             vars,
-            _branch: [on_focus, on_blur, on_event],
         });
     }
 
@@ -308,7 +248,7 @@ impl Pipelines {
         }
         let repo = f.repo.clone();
         let project = f.project.clone();
-        let branch: String = f.branch.read(cx).value().trim().into();
+        let branch = f.branch.clone();
         let workflow = f
             .workflows
             .get(f.workflow)
@@ -341,7 +281,7 @@ impl Pipelines {
     }
 
     pub(super) fn run_sheet(&self, f: &RunForm, cx: &mut Context<Self>) -> AnyElement {
-        let blank = f.branch.read(cx).value().trim().is_empty();
+        let blank = f.branch.is_empty();
         let can_submit = !self.busy && !blank && (!f.github || !f.workflows.is_empty());
         let close_this = cx.weak_entity();
         let close = move |_: &mut Window, cx: &mut App| {
@@ -391,145 +331,20 @@ impl Pipelines {
                         .ok();
                 }
             });
-        Some(
-            column()
-                .w_full()
-                .gap(space::XS)
-                .child(small("Repository").dim())
-                .child(picker)
-                .into_any_element(),
-        )
+        Some(named("Repository", picker).into_any_element())
     }
 
     fn run_branch_field(&self, f: &RunForm, cx: &mut Context<Self>) -> AnyElement {
-        let matches = if f.branch_open {
-            self.branch_matches(f, cx)
-        } else {
-            vec![]
+        let label = match f.branch.as_str() {
+            "" => "Choose a branch",
+            branch => branch,
         };
-        let n = matches.len();
-        let toggle = icon_button("run.branch.toggle", Icon::Down, "Choose branch").on_click(
-            cx.listener(|this, e: &ClickEvent, window, cx| {
-                if let Some(f) = &mut this.run {
-                    let down = match e {
-                        ClickEvent::Mouse(m) => Some(m.down.position),
-                        _ => None,
-                    };
-                    if down.is_some() && f.branch_dismissed_at.take() == down {
-                        return;
-                    }
-                    f.branch_open = !f.branch_open;
-                    f.branch_filtering = false;
-                    f.branch_hi = None;
-                    if f.branch_open {
-                        f.branch.update(cx, |input, cx| input.focus(window, cx));
-                    }
-                }
-                cx.notify();
-            }),
-        );
-        let input_row = row()
-            .relative()
-            .w_full()
-            .gap(space::XS)
-            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
-                if let Some(f) = &mut this.run
-                    && f.branch_open
-                {
-                    close_branch_menu(f);
-                    cx.notify();
-                    cx.stop_propagation();
-                }
-            }))
-            .when(n > 0, |d| {
-                d.capture_action(cx.listener(move |this, _: &MoveDown, _, cx| {
-                    this.step_run_branch(true, n, cx);
-                    cx.stop_propagation();
-                }))
-                .capture_action(cx.listener(move |this, _: &MoveUp, _, cx| {
-                    this.step_run_branch(false, n, cx);
-                    cx.stop_propagation();
-                }))
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(field("run.branch", &f.branch, "Branch")),
-            )
-            .child(toggle)
-            .when(n > 0, |d| d.child(self.run_branch_dropdown(f, matches, cx)));
-        column()
-            .w_full()
-            .gap(space::XS)
-            .child(
-                div()
-                    .id("run.branch.label")
-                    .test_support()
-                    .child(small("Branch").dim()),
-            )
-            .child(input_row)
-            .into_any_element()
-    }
-
-    fn run_branch_dropdown(
-        &self,
-        f: &RunForm,
-        matches: Vec<String>,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let c = colors(cx);
-        let hi = f.branch_hi;
-        let rows = matches.into_iter().enumerate().map(|(i, name)| {
-            let chosen = name.clone();
-            let lit = hi == Some(i);
-            div()
-                .id(("run.branch.item", i))
-                .test_support()
-                .role(Role::MenuItem)
-                .aria_label(name.clone())
-                .aria_selected(lit)
-                .flex()
-                .items_center()
-                .w_full()
-                .h(height::row())
-                .px(space::SM)
-                .rounded(radius::ROW)
-                .cursor_pointer()
-                .when(lit, |r| r.bg(c.sel))
-                .when(!lit, |r| r.hover(|s| s.bg(c.hov)))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.pick_run_branch(chosen.clone(), window, cx);
-                }))
-                .child(small(name))
-        });
-        deferred(
-            panel(cx)
-                .id("run.branch.list")
-                .test_support()
-                .occlude()
-                .on_mouse_down_out(cx.listener(|this, e: &MouseDownEvent, _, cx| {
-                    if let Some(f) = &mut this.run
-                        && f.branch_open
-                    {
-                        close_branch_menu(f);
-                        f.branch_dismissed_at = Some(e.position);
-                        cx.notify();
-                    }
-                }))
-                .absolute()
-                .top_full()
-                .left_0()
-                .w_full()
-                .mt(space::XS)
-                .p(space::XS)
-                .max_h(width::menu())
-                .overflow_y_scroll()
-                .track_scroll(&f.branch_scroll)
-                .children(rows),
-        )
-        .with_priority(POPUP_PRIORITY)
-        .into_any_element()
+        let pick = button("run.branch", label.to_owned())
+            .icon(Icon::Branch)
+            .shrinks(width::menu())
+            .opens()
+            .on_click(cx.listener(|this, _, window, cx| this.choose_run_branch(window, cx)));
+        named("Branch", row().child(pick)).into_any_element()
     }
 
     fn run_workflow_field(&self, f: &RunForm, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -551,14 +366,7 @@ impl Pipelines {
                 })
                 .ok();
             });
-        Some(
-            column()
-                .w_full()
-                .gap(space::XS)
-                .child(small("Workflow").dim())
-                .child(picker)
-                .into_any_element(),
-        )
+        Some(named("Workflow", picker).into_any_element())
     }
 
     fn run_vars_section(&self, f: &RunForm, cx: &mut Context<Self>) -> AnyElement {

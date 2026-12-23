@@ -6,6 +6,12 @@ fn desc(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> 
     cx.find(id)?.description().map(String::from)
 }
 
+fn branches_offered(cx: &mut VisualTestContext) -> Vec<String> {
+    (0usize..)
+        .map_while(|n| label(cx, ("run.branches.row", n)))
+        .collect()
+}
+
 #[gpui_kit::test]
 fn gitlab_pipelines_jobs_retry_and_run_with_variables(cx: &mut TestAppContext) {
     let (mut app, forge, _) = open_forge(cx);
@@ -39,7 +45,7 @@ fn gitlab_pipelines_jobs_retry_and_run_with_variables(cx: &mut TestAppContext) {
 
     cx.click("pipelines.run");
     wait_until(cx, |cx| {
-        value(cx, "run.branch").as_deref() == Some("feature")
+        label(cx, "run.branch").as_deref() == Some("feature")
     });
     cx.click("run.add");
     type_into(cx, ("run.key", 0usize), "DEPLOY");
@@ -94,7 +100,7 @@ fn github_runs_jobs_rerun_and_dispatch(cx: &mut TestAppContext) {
 
     cx.click("pipelines.run");
     wait_until(cx, |cx| value(cx, "run.workflow").as_deref() == Some("CI"));
-    assert_eq!(value(cx, "run.branch").as_deref(), Some("feature"));
+    assert_eq!(label(cx, "run.branch").as_deref(), Some("feature"));
     cx.click("run.add");
     type_into(cx, ("run.key", 0usize), "level");
     type_into(cx, ("run.value", 0usize), "2");
@@ -179,7 +185,7 @@ fn pipeline_run_opens_the_panel_with_the_form(cx: &mut TestAppContext) {
     settle(cx);
     assert!(on_screen(cx, "bottom.Pipelines"));
     wait_until(cx, |cx| {
-        value(cx, "run.branch").as_deref() == Some("feature")
+        label(cx, "run.branch").as_deref() == Some("feature")
     });
     cx.click("run.cancel");
     assert!(cx.find("run.branch").is_none());
@@ -562,7 +568,7 @@ fn pipelines_projects_column_all_projects_manual_job_filters_and_run(cx: &mut Te
     cx.click("pipelines.run");
     wait_until(cx, |cx| {
         value(cx, "run.workflow").as_deref() == Some("CI")
-            && value(cx, "run.branch").as_deref() == Some("feature")
+            && label(cx, "run.branch").as_deref() == Some("feature")
     });
     cx.click("run.start");
     wait_until(cx, |_| {
@@ -635,23 +641,21 @@ fn pipelines_projects_column_all_projects_manual_job_filters_and_run(cx: &mut Te
     // submit variable, and verify only the KEY (never the value) is prefilled next time.
     cx.click("pipelines.run");
     wait_until(cx, |cx| {
-        value(cx, "run.branch").as_deref() == Some("feature")
+        label(cx, "run.branch").as_deref() == Some("feature")
     });
     choose(cx, "run.project", "github");
     wait_until(cx, |cx| value(cx, "run.workflow").as_deref() == Some("CI"));
     choose(cx, "run.project", "gitlab");
     wait_until(cx, |cx| {
-        cx.find("run.workflow").is_none() && value(cx, "run.branch").as_deref() == Some("feature")
+        cx.find("run.workflow").is_none() && label(cx, "run.branch").as_deref() == Some("feature")
     });
-    // Searchable branch dropdown: clear branch, toggle dropdown, pick "main".
     cx.click("run.branch");
-    cx.press("secondary-a");
     cx.input("ma");
     wait_until(cx, |cx| {
-        label(cx, ("run.branch.item", 0usize)).as_deref() == Some("main")
+        branches_offered(cx).first().is_some_and(|b| b == "main")
     });
-    cx.click(("run.branch.item", 0usize));
-    assert_eq!(value(cx, "run.branch").as_deref(), Some("main"));
+    cx.click(("run.branches.row", 0usize));
+    assert_eq!(label(cx, "run.branch").as_deref(), Some("main"));
     cx.click("run.add");
     type_into(cx, ("run.key", 0usize), "SECRET_KEY");
     type_into(cx, ("run.value", 0usize), "topsecret-val");
@@ -775,41 +779,39 @@ fn pipelines_branch_filter_reset_run_dropdown_nav_and_manual_job_unlock(cx: &mut
     wait_until(cx, |cx| cx.find(("pipeline", 100u64)).is_some());
     cx.click("pipelines.run");
     wait_until(cx, |cx| {
-        value(cx, "run.branch").as_deref() == Some("feature")
+        label(cx, "run.branch").as_deref() == Some("feature")
     });
-    // Clicking the toggle chevron shows all branches immediately (not filtered on "feature").
-    cx.click("run.branch.toggle");
-    wait_until(cx, |cx| cx.find("run.branch.list").is_some());
-    let listed: Vec<String> = (0usize..)
-        .map_while(|i| label(cx, ("run.branch.item", i)))
-        .collect();
+    // Every branch is offered, whatever the form has now.
+    cx.click("run.branch");
+    wait_until(cx, |cx| branches_offered(cx).len() >= 2);
+    let offered = branches_offered(cx);
     assert!(
-        listed.iter().any(|b| b == "feature") && listed.iter().any(|b| b == "main"),
-        "expected both feature and main without clearing field: {listed:?}"
+        offered.iter().any(|b| b == "feature") && offered.iter().any(|b| b == "main"),
+        "{offered:?}"
     );
-    // Clicking elsewhere inside the sheet dismisses the dropdown.
-    cx.click("run.branch.label");
-    assert!(cx.find("run.branch.list").is_none());
 
-    // Toggling the chevron opens and closes cleanly.
-    cx.click("run.branch.toggle");
-    wait_until(cx, |cx| cx.find("run.branch.list").is_some());
-    cx.click("run.branch.toggle");
-    assert!(cx.find("run.branch.list").is_none());
+    // Escape leaves the form as it was.
+    cx.press("escape");
+    assert!(cx.find("run.branches").is_none());
+    assert_eq!(label(cx, "run.branch").as_deref(), Some("feature"));
 
-    // Keyboard navigation (Down + Enter) picks a branch and closes the dropdown.
-    cx.click("run.branch.toggle");
-    wait_until(cx, |cx| cx.find("run.branch.list").is_some());
-    let main_pos = (0usize..)
-        .map_while(|i| label(cx, ("run.branch.item", i)))
-        .position(|b| b == "main")
-        .expect("main in run.branch.list");
-    for _ in 0..=main_pos {
-        cx.press("down");
+    // The list opens at the branch of the form; an arrow and Enter pick another.
+    let at = |name: &str| offered.iter().position(|b| b == name).unwrap();
+    let (from, to) = (at("feature"), at("main"));
+    cx.click("run.branch");
+    for _ in 0..from.abs_diff(to) {
+        cx.press(if from < to { "down" } else { "up" });
     }
     cx.press("enter");
-    assert_eq!(value(cx, "run.branch").as_deref(), Some("main"));
-    assert!(cx.find("run.branch.list").is_none());
+    assert!(cx.find("run.branches").is_none());
+    assert_eq!(label(cx, "run.branch").as_deref(), Some("main"));
+
+    // A tag is not in the list, but can be typed.
+    cx.click("run.branch");
+    cx.input("v1.0");
+    cx.press("enter");
+    assert_eq!(label(cx, "run.branch").as_deref(), Some("v1.0"));
+    assert!(ready(cx, "run.start"));
 }
 
 #[gpui_kit::test]

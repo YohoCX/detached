@@ -680,7 +680,7 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
 
     cx.update(|window, cx| actions::dispatch(window, cx, "pipeline.run"));
     wait_until(cx, |cx| {
-        value(cx, "run.branch").as_deref() == Some("feature") && ready(cx, "run.start")
+        label(cx, "run.branch").as_deref() == Some("feature") && ready(cx, "run.start")
     });
     cx.click("run.start");
     let project = "/gitlab/api/v4/projects/group/app";
