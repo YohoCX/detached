@@ -142,7 +142,9 @@ pub(super) fn groups(
         .filter(|set| set.visible())
         .cloned()
         .collect();
-    let checkouts = (!Workspace::get(cx).repos().is_empty()).then_some(None);
+    // Without a repository they still hold the files left open.
+    let checkouts = !Workspace::get(cx).repos().is_empty() || dock::has_files(MAIN, cx);
+    let checkouts = checkouts.then_some(None);
     let on_mission = pages::is_open(pages::MISSION, window, cx);
     let picked = on_mission.then(|| Workspace::get(cx).session_id().to_string());
     let mut found: [Vec<AnyElement>; 4] = Default::default();

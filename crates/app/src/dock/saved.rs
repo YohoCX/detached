@@ -4,6 +4,7 @@ use gpui_kit::base::dock::{DockArea, DockAreaState, PanelInfo, PanelState};
 use gpui_kit::{App, Entity};
 use kernel::doc::Doc;
 use kernel::ui_state;
+use kernel::workspace::Workspace;
 use serde::{Deserialize, Serialize};
 
 use super::held::{self, Held, Saved as SavedHeld};
@@ -85,6 +86,19 @@ pub(super) fn saved_focus(cx: &App) -> usize {
 pub(super) fn session_layout(workspace: &str, session: &str, cx: &App) -> Option<SavedLayout> {
     ui_state::get::<SavedLayout>(&session_key(workspace, session), cx)
         .filter(|layout| layout.dock.version == Some(VERSION))
+}
+
+/// Whether files are open in this session of the current workspace, or were when it was left.
+pub(crate) fn has_files(session: &str, cx: &App) -> bool {
+    let key = Workspace::get(cx)
+        .scope()
+        .id()
+        .ui_key("session", &[session, "layout"]);
+    let live = cx.try_global::<Layouts>().and_then(|l| l.files.get(&key));
+    match live {
+        Some(files) => !files.tabs.is_empty(),
+        None => ui_state::get::<SavedLayout>(&key, cx).is_some_and(|l| !l.files.tabs.is_empty()),
+    }
 }
 
 /// The document of a tab of this session that was saved open.
