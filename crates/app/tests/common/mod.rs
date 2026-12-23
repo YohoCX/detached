@@ -683,6 +683,12 @@ pub fn open_tab(cx: &mut VisualTestContext, id: &str) {
     settle(cx);
 }
 
+/// Whether the menu says that the page `id` is open.
+pub fn on_page(cx: &mut VisualTestContext, id: &str) -> bool {
+    let row = cx.find(format!("page.{id}"));
+    row.is_some_and(|row| row.selected() == Some(true))
+}
+
 /// Opens the page of repositories.
 pub fn open_repositories(cx: &mut VisualTestContext) {
     cx.update(|w, cx| detached_app::pages::open(detached_app::pages::REPOSITORIES, w, cx));

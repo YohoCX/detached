@@ -144,7 +144,7 @@ fn a_local_terminal_uses_and_names_the_account_shell(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn cmd_t_opens_a_terminal_below_and_refocuses_it(cx: &mut TestAppContext) {
+fn cmd_t_opens_a_terminal_beside_the_chat_and_refocuses_it(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         repo(sb, "api");
         claude(sb, &detached_core::testutil::claude::fake());
@@ -154,10 +154,7 @@ fn cmd_t_opens_a_terminal_below_and_refocuses_it(cx: &mut TestAppContext) {
     wait_until(cx, |cx| cx.find("chat.composer").is_some());
     cx.click("chat.input");
     cx.press("secondary-2");
-    assert_eq!(
-        cx.find("sessions.fold").unwrap().label(),
-        Some("Hide sessions")
-    );
+    assert!(cx.find("menu.new").is_none());
     cx.input("draft");
     cx.update(|w, cx| {
         w.render_frame(cx);
@@ -175,29 +172,26 @@ fn cmd_t_opens_a_terminal_below_and_refocuses_it(cx: &mut TestAppContext) {
     let focused = |cx: &mut VisualTestContext| cx.update(|w, _| focus.is_focused(w));
     assert!(focused(cx));
     assert!(
-        cx.find("chat.composer").unwrap().bounds().bottom()
-            <= cx.find("terminal").unwrap().bounds().top()
+        cx.find("chat.composer").unwrap().bounds().right()
+            <= cx.find("terminal").unwrap().bounds().left()
     );
 
-    cx.click("doc.session-overview");
+    cx.click("chat.input");
     assert!(!focused(cx));
     cx.press("secondary-t");
     assert!(focused(cx));
     cx.press("secondary-2");
-    assert_eq!(
-        cx.find("sessions.fold").unwrap().label(),
-        Some("Show sessions")
-    );
+    assert!(cx.find("menu.new").is_some());
     assert!(focused(cx));
     cx.press("secondary-t");
     assert!(focused(cx));
     assert_eq!(sessions(cx), 1);
 
-    cx.click("doc.chat");
-    let chat = cx.find("doc.chat").unwrap().label().map(String::from);
+    // The palette of missions lists the chat just used before the terminal.
+    cx.click("chat.input");
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "session.switch"));
     let row = |cx: &mut VisualTestContext, i: usize| cx.find(("palette.row", i)).unwrap();
-    assert_eq!(row(cx, 0).label().map(String::from), chat);
+    let chat = row(cx, 0).label().map(String::from);
     assert_eq!(row(cx, 0).description(), Some("Main checkouts"));
     assert_ne!(row(cx, 1).label().map(String::from), chat);
     assert_eq!(row(cx, 1).description(), Some("Main checkouts"));
@@ -244,11 +238,10 @@ fn terminal_passes_b5_chords_and_keeps_shell_keys(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     cx.simulate_resize(size(px(1400.), px(900.)));
     if cfg!(target_os = "macos") {
-        // Split a pane so Option+Tab leaves the focused terminal for the next pane.
+        // With a second half Option+Tab leaves the terminal for it.
         let first = session(cx, |s| s.focus.clone());
-        cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "pane.splitRight"));
-        cx.update(|w, cx| w.focus(&first, cx));
-        settle(cx);
+        cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "pane.splitDown"));
+        cx.click("terminal");
         assert!(cx.update(|w, _| first.is_focused(w)));
         cx.press("alt-tab");
         assert!(!cx.update(|w, _| first.is_focused(w)));
@@ -359,7 +352,7 @@ fn double_shift_and_custom_sequence_pass_from_terminal(cx: &mut TestAppContext) 
         solo_layout(sb);
         std::fs::write(
             sb.state.config_dir.join("keymap.json"),
-            r#"{"panel.review": "Cmd+Shift+Y R"}"#,
+            r#"{"session.archive": "Cmd+Shift+Y R"}"#,
         )
         .unwrap();
     });
@@ -375,10 +368,10 @@ fn double_shift_and_custom_sequence_pass_from_terminal(cx: &mut TestAppContext) 
     app.press("escape");
     assert!(app.update(|w, _| term_focus.is_focused(w)));
 
-    // Custom sequence whose first stroke passes the terminal rule opens Review from a terminal.
+    // Custom sequence whose first stroke passes the terminal rule opens History from a terminal.
     app.press("secondary-shift-y");
     app.press("r");
-    wait_until(&mut app, |cx| cx.find("review.page").is_some());
+    wait_until(&mut app, |cx| cx.find("history.page").is_some());
 }
 
 #[gpui_kit::test]

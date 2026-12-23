@@ -13,7 +13,8 @@ use detached_forge_fake::{Job, Pipeline, Status};
 use detached_remote::SecretKey;
 use futures::channel::mpsc;
 use futures::{SinkExt, StreamExt};
-use gpui_kit::test::TestWindowExt;
+use gpui_kit::base::test_support::texts;
+use gpui_kit::test::{ElementSnapshot, TestWindowExt};
 use gpui_kit::{
     AsyncApp, ElementId, SharedString, SystemNotificationResponse, TestAppContext,
     VisualTestContext, px, size,
@@ -31,6 +32,34 @@ fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String>
 
 fn event(cx: &mut VisualTestContext, text: &str) -> Option<usize> {
     (0..8usize).find(|&i| label(cx, ("news.row", i)).is_some_and(|s| s.contains(text)))
+}
+
+/// The line `name` of the Files tree.
+fn tree_line(cx: &mut VisualTestContext, name: &str) -> Option<(usize, ElementSnapshot)> {
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        w.try_find("tree.files")?;
+        let lines =
+            (0usize..40).map_while(|i| Some((i, w.within("tree.files").try_find(("line", i))?)));
+        lines
+            .into_iter()
+            .find(|(_, line)| line.label() == Some(name))
+    })
+}
+
+fn click_line(cx: &mut VisualTestContext, name: &str) {
+    let (i, _) = tree_line(cx, name).unwrap();
+    cx.update(|w, cx| w.within("tree.files").click(("line", i), cx));
+    settle(cx);
+}
+
+fn shows(cx: &mut VisualTestContext, words: &str) -> bool {
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        texts(w)
+            .iter()
+            .any(|t| t.visible() && t.text().contains(words))
+    })
 }
 
 #[gpui_kit::test]
@@ -153,11 +182,8 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
     client.update(|_, cx| settings::close(cx));
     home.update(|_, cx| settings::close(cx));
 
-    client.click("sessions.row.main");
-    let readme_row = |cx: &mut VisualTestContext| {
-        (0..12usize).find(|&i| label(cx, ("tree.row", i)).as_deref() == Some("README.md"))
-    };
-    wait_until(&mut client, |cx| readme_row(cx).is_some());
+    act(&mut client, "panel.project");
+    wait_until(&mut client, |cx| tree_line(cx, "README.md").is_some());
     let (link, previous_snapshot) = client.update(|_, cx| {
         let link = Remote::get(Workspace::get(cx).scope().id(), cx).unwrap();
         let previous_snapshot = link.read(cx).snapshot_gen();
@@ -168,17 +194,12 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
     wait_until(&mut client, |cx| {
         cx.find("shell.linkBanner.retry").is_some()
     });
-    let row = readme_row(&mut client).unwrap();
-    client.click(("tree.row", row));
-    client.press("space");
-    wait_until(&mut client, |cx| cx.find("ql.placeholder").is_some());
-    assert!(client.find("ql.markdown").is_none());
-    client.press("escape");
+    click_line(&mut client, "README.md");
+    settle(&client);
+    assert!(client.find("markdown").is_none());
 
     let offline_dials = dials.get();
-    wait_until(&mut client, |cx| {
-        dials.get() > offline_dials && cx.find("ql.placeholder").is_none()
-    });
+    wait_until(&mut client, |_| dials.get() > offline_dials);
     settle(&client);
     let before_retry = dials.get();
     client.update(|w, cx| {
@@ -194,19 +215,7 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
         })
     });
     assert!(client.find("shell.linkBanner").is_none());
-    wait_until(&mut client, |cx| readme_row(cx).is_some());
-    // The snapshot after the reconnect can rebuild the rows and drop the key.
-    wait_until(&mut client, |cx| {
-        let opened = ["ql.markdown", "ql.loading", "ql.placeholder"]
-            .into_iter()
-            .any(|id| cx.find(id).is_some());
-        if !opened && let Some(row) = readme_row(cx) {
-            cx.click(("tree.row", row));
-            cx.press("space");
-        }
-        cx.find("ql.markdown").is_some()
-    });
-    client.press("escape");
+    wait_until(&mut client, |cx| cx.find("markdown").is_some());
     client.press("secondary-o");
     client.click(("places.row", 0usize));
     wait_until(&mut client, |cx| {
@@ -219,7 +228,7 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
-fn the_host_session_room_previews_clean_indexed_docs_and_working_changes(cx: &mut TestAppContext) {
+fn a_mission_of_the_host_shows_its_docs_and_changes_on_both_machines(cx: &mut TestAppContext) {
     let mut session = String::new();
     let mut host = cx.new_app();
     let mut home = open_app_with(&mut host, |sb| {
@@ -271,24 +280,10 @@ fn the_host_session_room_previews_clean_indexed_docs_and_working_changes(cx: &mu
         app.simulate_resize(size(px(1400.), px(900.)));
         wait_until(app, |cx| cx.find(row.clone()).is_some());
         app.click(row.clone());
-        wait_until(app, |cx| cx.find("room.chip.preview").is_some());
-        app.click("room.chip.preview");
-        wait_until(app, |cx| {
-            cx.find("room.preview").is_some() && cx.find("room.preview.markdown").is_some()
-        });
-        app.press("shift-enter");
-        wait_until(app, |cx| cx.find("doc.file.docs/guide.md").is_some());
-        app.click("doc.session-overview");
-        app.click("room.chip.changes");
-        wait_until(app, |cx| {
-            cx.update(|w, cx| {
-                w.render_frame(cx);
-                w.find_all("source")
-                    .into_iter()
-                    .any(|e| e.label().is_some_and(|s| s.contains("from_host")))
-            })
-        });
-        app.press("escape");
+        act(app, "panel.docs");
+        wait_until(app, |cx| shows(cx, "docs/guide.md"));
+        act(app, "panel.changes");
+        wait_until(app, |cx| shows(cx, "from_host"));
     }
 }
 
@@ -477,16 +472,15 @@ fn long_host_chip_and_link_banner_stay_bounded_at_narrow_130_percent(cx: &mut Te
     });
     client.update(|_, cx| remote::switch_to_host(remote, cx));
     wait_until(&mut client, |cx| {
-        cx.find("workspaces")
-            .and_then(|e| e.label().map(str::to_owned))
-            .is_some_and(|l| l.contains(long_host))
+        label(cx, "menu.machine").as_deref() == Some(long_host)
     });
 
-    let host_b = client.find("workspaces").unwrap().bounds();
-    let mission_b = client.find("menu.new").unwrap().bounds();
-    assert!(host_b.size.width <= px(200. * 1.3 + 2.));
-    assert!((host_b.center().y - mission_b.center().y).abs() < px(2.));
-    assert!(mission_b.right() <= px(900.));
+    let host_b = client.find("menu.machine").unwrap().bounds();
+    let settings_b = client.find("rail.settings").unwrap().bounds();
+    let page_b = client.find("page.today").unwrap().bounds();
+    assert!(host_b.right() <= settings_b.left());
+    assert!((host_b.center().y - settings_b.center().y).abs() < px(2.));
+    assert!(settings_b.right() <= page_b.right() + px(1.));
 
     online.set(false);
     served.borrow_mut().clear();
@@ -1117,33 +1111,31 @@ fn a_key_pressed_right_after_a_remote_reconnect_keeps_tree_selection_and_focus(
     wait_until(&mut client, |cx| {
         cx.update(|_, cx| Workspace::get(cx).scope().id() == &scope_id)
     });
-    client.click("sessions.row.main");
+    act(&mut client, "panel.project");
     wait_until(&mut client, |cx| cx.find("tree.empty").is_some());
 
-    // Focus the empty tree before the first snapshot; focus must survive into tree.rows.
+    // Focus the empty tree before the first snapshot; focus must survive into its lines.
     client.click("tree.empty");
-    assert_eq!(
-        client.find("tree.empty").and_then(|e| e.focused()),
-        Some(true)
-    );
+    let focused = |cx: &mut VisualTestContext| {
+        let tree = cx.find("tree.files").or_else(|| cx.find("tree.empty"));
+        tree.and_then(|e| e.focused()) == Some(true)
+    };
+    let selected = |cx: &mut VisualTestContext, name: &str| {
+        tree_line(cx, name).and_then(|(_, line)| line.selected()) == Some(true)
+    };
+    assert!(focused(&mut client));
     online.set(true);
     client.update(|_, cx| link.read(cx).retry());
     wait_until(&mut client, |cx| {
         cx.update(|_, cx| link.read(cx).state() == &LinkState::Online)
-            && label(cx, ("tree.row", 0usize)).as_deref() == Some("README.md")
-            && label(cx, ("tree.row", 1usize)).as_deref() == Some("z_other.txt")
+            && tree_line(cx, "README.md").is_some()
+            && tree_line(cx, "z_other.txt").is_some()
     });
-    assert_eq!(
-        client.find("tree.rows").and_then(|e| e.focused()),
-        Some(true)
-    );
-    // Select README.md via keyboard (root, then first file) so no center tab opens.
+    assert!(focused(&mut client));
+    // To the first file by the keyboard.
     client.press("down");
     client.press("down");
-    assert_eq!(
-        client.find(("tree.row", 0usize)).and_then(|e| e.selected()),
-        Some(true)
-    );
+    assert!(selected(&mut client, "README.md"));
 
     // Fail one reconnect tree reload so listed.error is set alongside cached listed.value.
     online.set(false);
@@ -1161,24 +1153,16 @@ fn a_key_pressed_right_after_a_remote_reconnect_keeps_tree_selection_and_focus(
             let link = link.read(cx);
             link.state() == &LinkState::Online && link.snapshot_gen() > fail_snapshot
         }) && file_tree_seen.get() > before_fail
-            && cx.find(("tree.error", 0usize)).is_some()
     });
 
     // Drop offline: cached rows return while listed.error remains set.
     online.set(false);
     served.borrow_mut().clear();
     wait_until(&mut client, |cx| {
-        cx.find("shell.linkBanner.retry").is_some()
-            && label(cx, ("tree.row", 0usize)).as_deref() == Some("README.md")
+        cx.find("shell.linkBanner.retry").is_some() && tree_line(cx, "README.md").is_some()
     });
-    assert_eq!(
-        client.find("tree.rows").and_then(|e| e.focused()),
-        Some(true)
-    );
-    assert_eq!(
-        client.find(("tree.row", 0usize)).and_then(|e| e.selected()),
-        Some(true)
-    );
+    assert!(focused(&mut client));
+    assert!(selected(&mut client, "README.md"));
 
     // Hold the reconnect FileTree RPC in flight (connected && listed.loading() with stale error).
     tree_pipe.set(TreePipe::Hold);
@@ -1195,27 +1179,10 @@ fn a_key_pressed_right_after_a_remote_reconnect_keeps_tree_selection_and_focus(
     settle(&client);
 
     // While the reconnect listing is still loading, cached rows, focus and selection survive.
-    assert!(client.find(("tree.error", 0usize)).is_none());
-    assert_eq!(
-        label(&mut client, ("tree.row", 0usize)).as_deref(),
-        Some("README.md")
-    );
-    assert_eq!(
-        client.find("tree.rows").and_then(|e| e.focused()),
-        Some(true)
-    );
-    assert_eq!(
-        client.find(("tree.row", 0usize)).and_then(|e| e.selected()),
-        Some(true)
-    );
-    client.press("space");
-    wait_until(&mut client, |cx| cx.find("ql.markdown").is_some());
-    client.press("escape");
+    assert!(focused(&mut client));
+    assert!(selected(&mut client, "README.md"));
     client.press("down");
-    assert_eq!(
-        client.find(("tree.row", 1usize)).and_then(|e| e.selected()),
-        Some(true)
-    );
+    assert!(selected(&mut client, "z_other.txt"));
 
     // Release the held listing reload; selection and focus survive its completion too.
     tree_pipe.set(TreePipe::Pass);
@@ -1227,12 +1194,6 @@ fn a_key_pressed_right_after_a_remote_reconnect_keeps_tree_selection_and_focus(
         }
     });
     settle(&client);
-    assert_eq!(
-        client.find("tree.rows").and_then(|e| e.focused()),
-        Some(true)
-    );
-    assert_eq!(
-        client.find(("tree.row", 1usize)).and_then(|e| e.selected()),
-        Some(true)
-    );
+    assert!(focused(&mut client));
+    assert!(selected(&mut client, "z_other.txt"));
 }

@@ -337,9 +337,9 @@ impl TabGroupRenderer for Group {
                         .child(format!("{hidden} panes hidden")),
                 )
             })
-            .child(panes::new_menu(node, window, cx))
+            .child(panes::new_menu(node))
             .children(trail)
-            .when(!sole_pane, |d| d.child(panes::menu(node, window, cx)))
+            .when(!sole_pane, |d| d.child(panes::pane_menu(node)))
             .into_any_element()
     }
 

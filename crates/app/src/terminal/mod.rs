@@ -36,6 +36,8 @@ use kernel::calls::{HostedPty, Machine};
 use kernel::doc::Doc;
 use kernel::pty::Ptys;
 use kernel::workspace::Workspace;
+use kit::basis::Icon;
+use kit::controls::{Menu, item};
 use ui::{self, radius, space, text, theme};
 
 struct Global_(Entity<Terminals>);
@@ -120,46 +122,33 @@ fn broadcast_palette(colors: ghostty::Colors, cx: &App) {
     }
 }
 
-fn remote_new_tab_items(menu: ui::DrawnMenu, target: dock::PaneTarget, cx: &App) -> ui::DrawnMenu {
-    let Some((name, online)) = api::remote_host(cx) else {
-        return menu;
-    };
-    let has_repos = !Workspace::get(cx).session_repos().is_empty();
-    menu.item_if(online, format!("Terminal on {name}"), move |w, cx| {
-        if !has_repos {
+fn new_tab_items(menu: Menu, target: dock::PaneTarget, cx: &mut App) -> Menu {
+    let there = move |w: &mut Window, cx: &mut App| {
+        if Workspace::get(cx).session_repos().is_empty() {
             target.focus(w, cx);
             open_current(None, w, cx);
         } else {
             target.choose_checkout("Choose checkout for terminal", false, open_tab, w, cx);
         }
-    })
-    .hint(div().child(crate::keymap::chord_for("panel.terminal", cx)))
-    .item("Local terminal", move |w, cx| {
-        target.focus(w, cx);
-        open_local(w, cx);
-    })
-    .hint(div().child(crate::keymap::chord_for("panel.terminalLocal", cx)))
-    .separator()
-}
-
-fn empty_repo_terminal_item(menu: ui::DrawnMenu, _: dock::PaneTarget, cx: &App) -> ui::DrawnMenu {
-    if Workspace::get(cx).session_repos().is_empty() && api::remote_host(cx).is_none() {
-        menu.item("Terminal", |w, cx| dock::open("terminal", w, cx))
-    } else {
-        menu
-    }
-}
-
-fn repo_terminal_item(menu: ui::DrawnMenu, target: dock::PaneTarget, cx: &App) -> ui::DrawnMenu {
-    if api::remote_host(cx).is_some() {
-        return menu;
-    }
-    if Workspace::get(cx).session_repos().is_empty() {
-        return menu;
-    }
-    menu.item("Terminal", move |w, cx| {
-        target.choose_checkout("Choose checkout for terminal", false, open_tab, w, cx);
-    })
+    };
+    let keys = |id, cx: &App| crate::keymap::chord_for(id, cx);
+    let Some((name, online)) = api::remote_host(cx) else {
+        let terminal = item("terminal", "Terminal").icon(Icon::Terminal);
+        return menu.item(terminal.keys(keys("panel.terminal", cx)).on_click(there));
+    };
+    let remote = item("terminal", format!("Terminal on {name}"))
+        .icon(Icon::Terminal)
+        .disabled(!online)
+        .keys(keys("panel.terminal", cx))
+        .on_click(there);
+    let local = item("terminal.local", "Local terminal")
+        .icon(Icon::Terminal)
+        .keys(keys("panel.terminalLocal", cx))
+        .on_click(move |w, cx| {
+            target.focus(w, cx);
+            open_local(w, cx);
+        });
+    menu.item(remote).item(local)
 }
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
@@ -182,9 +171,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             open_local_below,
         },
     );
-    dock::register_new_tab(cx, "terminal.remote", 10, remote_new_tab_items);
-    dock::register_new_tab(cx, "terminal.empty", 20, empty_repo_terminal_item);
-    dock::register_new_tab(cx, "terminal.repo", 40, repo_terminal_item);
+    dock::register_new_tab(cx, "terminal", 10, new_tab_items);
     let mut regs = vec![
         actions::register(cx, "panel.terminal", "Terminal", Group::View, open_default),
         actions::register(

@@ -338,11 +338,12 @@ impl Render for Events {
             ));
         }
         let quiet = !(self.above.any)(cx);
-        view = view.child(div().w_full().child(self.above.view.clone()));
+        let above = column().w_full().child(self.above.view.clone());
         if entries.is_empty() {
             let nothing = "Nothing has gone wrong.";
             let line = div().id("events.empty").test_support().aria_label(nothing);
-            return view.children(quiet.then(|| line.w_full().child(empty(nothing))));
+            let line = quiet.then(|| line.w_full().child(empty(nothing)));
+            return view.child(above.children(line));
         }
         let today = local_day(crate::util::now());
         let mut by_day: BTreeMap<std::cmp::Reverse<Day>, Vec<Logged>> = BTreeMap::new();
@@ -365,7 +366,7 @@ impl Render for Events {
                 self.day_section(day_ix, heading, &list, &mut row_ix, &subjects, cx)
             })
             .collect();
-        view.children(sections)
+        view.child(above).children(sections)
     }
 }
 

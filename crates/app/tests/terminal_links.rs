@@ -241,8 +241,8 @@ fn navigation_hints_open_visible_terminal_links(cx: &mut TestAppContext) {
     );
     wait_for_line(cx, "visit https://example.invalid/hint");
 
-    // Leave terminal focus while keeping the bottom terminal visible on screen.
-    cx.click("tab.docs");
+    // The keyboard leaves the terminal, which stays on screen.
+    cx.update(|w, cx| w.blur(cx));
     settle(cx);
     assert!(cx.find("terminal").is_some());
 

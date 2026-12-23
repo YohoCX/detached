@@ -82,7 +82,7 @@ fn labels_activate_the_visible_control_and_leave_text_input_alone(cx: &mut TestA
     app.press("secondary-p");
     assert!(app.find("palette.query").is_some());
     app.press("f");
-    assert_eq!(app.find("palette.query").unwrap().value(), Some("f"));
+    assert_eq!(text_in(app, "palette.query").unwrap().value(), Some("f"));
     assert!(labels(app).is_empty());
 }
 
