@@ -127,19 +127,7 @@ impl Group {
         let (on, id, closable) = (strip.active == ix, strip.ids[ix], strip.can_close[ix]);
         let node = strip.group.node();
         let preview = l.doc.as_ref().is_some_and(|d| !d.read(cx).keep);
-        let group_ = strip.group.clone();
-        let clicked = strip.group.clone();
-        let select: TabAction = Rc::new(move |window, cx| {
-            clicked.select_tab(ix, window, cx);
-            if let Some(a) = super::super::current_area(cx) {
-                a.update(cx, |a, cx| super::super::reveal(a, id, window, cx));
-            }
-        });
-        let doc = l.doc.clone();
-        let closed: TabAction = Rc::new(move |window, cx| match &doc {
-            Some(d) => super::super::close_doc(d.clone(), window, cx),
-            None => group_.close(id, window, cx),
-        });
+        let (select, closed) = tab_actions(ix, strip);
         let inline_close = closable && (on || l.unsaved);
         let trailing = closable.then(|| tab_trailing(l.unsaved, inline_close, closed.clone(), cx));
         let targets = close_targets(ix, strip.ids, strip.can_close);
@@ -278,6 +266,24 @@ impl Group {
             .children(more)
             .on_prepaint(move |b, window, _| measured(&fit.room, node, b.size.width, window))
     }
+}
+
+/// What shows the tab and what closes it.
+fn tab_actions(ix: usize, strip: &TabStrip<'_>) -> (TabAction, TabAction) {
+    let id = strip.ids[ix];
+    let group = strip.group.clone();
+    let select = move |window: &mut Window, cx: &mut App| {
+        group.select_tab(ix, window, cx);
+        if let Some(a) = super::super::current_area(cx) {
+            a.update(cx, |a, cx| super::super::reveal(a, id, window, cx));
+        }
+    };
+    let (group, doc) = (strip.group.clone(), strip.labels[ix].doc.clone());
+    let close = move |window: &mut Window, cx: &mut App| match &doc {
+        Some(d) => super::super::close_doc(d.clone(), window, cx),
+        None => group.close(id, window, cx),
+    };
+    (Rc::new(select), Rc::new(close))
 }
 
 fn tab_shell(

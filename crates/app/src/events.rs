@@ -1,6 +1,7 @@
 //! The Events page: every error, warning and note the app has shown, grouped by day.
 
 mod api;
+mod rows;
 
 pub use api::*;
 
@@ -8,17 +9,16 @@ use std::collections::BTreeMap;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, Context, ElementId, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window, div, prelude::FluentBuilder,
+    AnyElement, AnyView, App, AppContext, Context, InteractiveElement, IntoElement, ParentElement,
+    Render, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::activity::{Activity, Level, Logged};
 use kernel::workspace::Workspace;
-use kit::basis::{code, column, row, tiny};
-use kit::controls::{button, copy, dot};
-use kit::patterns::{ListRow, empty, list_row, page, section};
-use kit::tokens::{radius, space, width};
-use kit::{Tone, colors};
+use kit::Tone;
+use kit::basis::{column, row, tiny};
+use kit::controls::{button, dot};
+use kit::patterns::{ListRow, empty, list_row, page};
+use kit::tokens::{space, width};
 
 use crate::actions::{self, Group, Registration};
 use crate::pages;
@@ -142,67 +142,6 @@ fn split_subject<'a>(first: &'a str, names: &'a [String]) -> (&'a str, Option<&'
         }
     }
     (first, None)
-}
-
-/// The whole of a row's text under it; `foot` is what can be done with it.
-pub(crate) fn opened(
-    name: &'static str,
-    row_ix: usize,
-    text: String,
-    foot: Option<AnyElement>,
-    cx: &App,
-) -> AnyElement {
-    let c = colors(cx);
-    let id = |part: &str| (SharedString::from(format!("{name}.{part}")), row_ix);
-    let body = row()
-        .w_full()
-        .items_start()
-        .gap(space::SM)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .child(code(text.clone()).wraps()),
-        )
-        .child(copy(id("copy"), "Copy", text.clone()));
-    column()
-        .id(id("detail"))
-        .test_support()
-        .role(Role::Group)
-        .aria_label(text)
-        .w_full()
-        .gap(space::MD)
-        .my(space::XS)
-        .pl(space::CARD)
-        .pr(space::SM)
-        .py(space::MD)
-        .rounded(radius::CARD)
-        .bg(c.code)
-        .text_color(c.t1)
-        .child(body)
-        .children(foot)
-        .into_any_element()
-}
-
-/// The rows under a name, with `opened` after the row it belongs to.
-pub(crate) fn rows_with(
-    id: impl Into<ElementId>,
-    name: impl Into<SharedString>,
-    mut rows: Vec<ListRow>,
-    opened: Option<(usize, AnyElement)>,
-) -> AnyElement {
-    let Some((at, opened)) = opened else {
-        return section(id, name).rows(rows).into_any_element();
-    };
-    let after = rows.split_off(at + 1);
-    column()
-        .w_full()
-        .gap_0()
-        .child(section(id, name).rows(rows))
-        .child(opened)
-        .children(after)
-        .into_any_element()
 }
 
 fn view(above: Above, cx: &mut App) -> AnyView {

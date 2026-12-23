@@ -2,6 +2,8 @@
 
 use gpui_kit::{AnyView, App};
 
+pub(crate) use super::rows::{opened, rows_with};
+
 /// What the page shows over the log, and whether there is any of it.
 pub struct Above {
     pub view: AnyView,
