@@ -441,14 +441,14 @@ impl Processes {
         .detach();
     }
 
-    fn header(&self, show_gate: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn header(&self, no_check: bool, cx: &mut Context<Self>) -> AnyElement {
         let mut right = row().flex_none().gap(space::XS);
         if let Some(picker) = self.repo_picker(cx) {
             right = right.child(picker);
         }
-        if show_gate {
+        if no_check {
             right = right.child(
-                button("processes.check.show", "Set up gate")
+                button("processes.check.show", "Set up a check")
                     .quiet()
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.selected = None;
