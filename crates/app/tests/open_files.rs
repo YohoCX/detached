@@ -222,8 +222,7 @@ fn opened(cx: &mut VisualTestContext, name: &str, text: &str) -> PathBuf {
 /// The files of Main checkouts, where the ones left open come back.
 fn open_tool(cx: &mut VisualTestContext) {
     cx.click("sessions.row.main");
-    cx.click("pane.new");
-    pick_menu_item(cx, "Files");
+    cx.click("tool.Project");
     settle(cx);
 }
 

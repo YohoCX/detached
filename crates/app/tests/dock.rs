@@ -1,4 +1,5 @@
 use crate::common::*;
+use detached_app::chat;
 use detached_app::dock::{self, DocKind};
 use detached_app::files::{self, DiffDoc, Side};
 use detached_app::panel::{self, Shelf, ToolSpec};
@@ -61,46 +62,15 @@ fn in_window<R>(
     .unwrap()
 }
 
-fn open_chat_picker(cx: &mut VisualTestContext) {
-    cx.click("pane.new");
-    pick_menu_item(cx, "New chat in a repo…");
-    assert_eq!(
-        cx.find("palette").unwrap().label(),
-        Some("Choose checkout for new chat")
-    );
-}
-
-fn choose_chat_checkout(cx: &mut VisualTestContext, repo: &str) {
-    let name = cx.workspace(|w, _| w.name_of(repo).to_string());
-    cx.update(|w, cx| w.within("palette").input(&name, cx));
-    settle(cx);
-    assert_eq!(
-        cx.find(("palette.row", 0usize)).unwrap().label(),
-        Some(name.as_str())
-    );
-    cx.update(|w, cx| w.within("palette").press("enter", cx));
-    settle(cx);
-    assert!(cx.find("palette").is_none());
-    assert_eq!(
-        cx.workspace(|w, _| w.shown().cloned()),
-        Some(Doc::Chat {
-            repo: repo.to_owned(),
-            n: 0
-        })
-    );
-}
-
 #[gpui_kit::test]
-fn new_tab_tools_choose_a_checkout_by_keyboard_and_open_in_the_triggering_pane(
-    cx: &mut TestAppContext,
-) {
+fn the_plus_of_a_half_opens_a_tool_or_a_terminal_there(cx: &mut TestAppContext) {
     plain_shell();
     let cx = &mut open_app_with(cx, |sb| {
         for i in 0..11 {
             repo(sb, &format!("checkout-{i:02}"));
         }
     });
-    let checkout = cx.sb.path("repos/checkout-10");
+    let checkout = cx.sb.path("repos/checkout-10").display().to_string();
     run(cx, "pane.splitDown");
     let bottom = cx.update(|_, cx| {
         let area = dock::current_area(cx).unwrap();
@@ -116,36 +86,11 @@ fn new_tab_tools_choose_a_checkout_by_keyboard_and_open_in_the_triggering_pane(
             });
         last.unwrap()
     });
-    let open_menu = |cx: &mut VisualTestContext| {
+    let pick = |cx: &mut VisualTestContext, tool: &'static str| {
         cx.update(|w, cx| w.within(("pane.new", bottom)).click("pane.new", cx));
+        cx.click(tool);
         settle(cx);
     };
-    open_menu(cx);
-    let labels: Vec<_> = (0usize..20)
-        .filter_map(|i| cx.find(("menu.item", i)))
-        .filter_map(|item| item.label().map(String::from))
-        .collect();
-    assert_eq!(
-        labels,
-        [
-            "New chat",
-            "New chat in a repo…",
-            "Terminal",
-            "Log",
-            "Processes",
-            "Council",
-            "Compare changes",
-            "Merge requests",
-            "Create merge request…",
-            "Pipelines",
-            "Find in session",
-            "Files",
-            "Docs",
-            "Second tool under this one",
-            "Over the whole window",
-            "Close",
-        ]
-    );
     let assert_in_bottom = |cx: &mut VisualTestContext| {
         cx.update(|_, cx| {
             let area = dock::current_area(cx).unwrap();
@@ -155,132 +100,83 @@ fn new_tab_tools_choose_a_checkout_by_keyboard_and_open_in_the_triggering_pane(
                 .into_iter()
                 .find(|(_, tab)| &tab.read(cx).doc == shown)
                 .unwrap();
-            let node = area
-                .layout(DockPlacement::Center)
-                .unwrap()
-                .find_panel_node(id)
-                .unwrap();
+            let tree = area.layout(DockPlacement::Center).unwrap();
+            let node = tree.find_panel_node(id).unwrap();
             assert_eq!(node.as_u64() as usize, bottom);
         });
     };
-    cx.press("escape");
-    for (label, title) in [
-        ("Terminal", "Choose checkout for terminal"),
-        ("Log", "Choose checkout for log"),
-        ("Processes", "Choose checkout for processes"),
+    for (tool, tab) in [
+        ("checks", "tab.checks"),
+        ("team", "tab.team"),
+        ("pipelines", "bottom.Pipelines"),
+        ("processes", "bottom.Processes"),
+        ("log", "bottom.Log"),
+        ("docs", "tab.docs"),
+        ("mrs", "tool.MRs"),
     ] {
-        open_menu(cx);
-        pick_menu_item(cx, label);
-        assert_eq!(cx.find("palette").unwrap().label(), Some(title));
-        cx.input("checkout-10");
-        assert_eq!(
-            cx.find(("palette.row", 0usize)).unwrap().label(),
-            Some("checkout-10")
-        );
-        cx.press("enter");
-        let doc = cx.update(|_, cx| Workspace::get(cx).shown().cloned().unwrap());
-        let path = match (label, doc) {
-            ("Terminal", Doc::Terminal { cwd: repo, .. })
-            | ("Log", Doc::Log { repo })
-            | ("Processes", Doc::Process { repo }) => repo,
-            (_, doc) => panic!("{label} opened {doc:?}"),
-        };
-        assert_eq!(Path::new(&path), checkout);
+        pick(cx, tool);
+        assert!(cx.find(tab).is_some_and(|t| t.visible()), "{tab}");
         assert_in_bottom(cx);
+        cx.update(|w, cx| w.within(("pane.new", bottom)).click("pane.new", cx));
+        assert!(cx.find(tool).is_none(), "{tool} is there already");
+        cx.press("escape");
     }
+
+    pick(cx, "terminal");
+    let title = cx.find("palette").unwrap().label().map(String::from);
+    assert_eq!(title.as_deref(), Some("Choose checkout for terminal"));
+    cx.input("checkout-10");
+    cx.press("enter");
+    let shown = cx.workspace(|w, _| w.shown().cloned());
+    assert!(matches!(shown, Some(Doc::Terminal { cwd, .. }) if cwd == checkout));
+    assert_in_bottom(cx);
 }
 
 #[gpui_kit::test]
-fn former_zone_apps_open_as_center_tabs_from_new_tab_and_the_palette(cx: &mut TestAppContext) {
+fn the_palette_brings_a_tool_into_the_panel(cx: &mut TestAppContext) {
     plain_shell();
-    let app = &mut open_app_with(cx, |sb| drop(repo(sb, "only")));
-    app.simulate_resize(gpui_kit::size(px(2200.), px(900.)));
-    let tools = [
-        ("Council", Some("Council"), "tab.council", "tool"),
-        ("Compare changes", None, "tool.Changes", "tool"),
-        ("Files", None, "tool.Project", "tool"),
-        ("Merge requests", Some("Merge Requests"), "tool.MRs", "tool"),
-        ("Pipelines", Some("Pipelines"), "bottom.Pipelines", "tool"),
-        ("Log", Some("Git Log"), "bottom.Log", "log"),
-        ("Terminal", Some("Terminal"), "", "terminal"),
-        (
-            "Processes",
-            Some("Processes"),
-            "bottom.Processes",
-            "process",
-        ),
-        ("Docs", Some("Docs"), "tab.docs", "tool"),
-    ];
-    let assert_center = |app: &mut VisualTestContext, label, id: &str, kind| {
-        let shown = app.workspace(|w, _| w.shown().cloned()).unwrap();
-        assert_eq!(shown.kind(), kind, "{label}");
-        app.update(|w, cx| {
-            w.render_frame(cx);
-            let area = dock::current_area(cx).unwrap();
-            let (panel, tab) = dock::docs(area.read(cx))
-                .into_iter()
-                .find(|(_, tab)| tab.read(cx).doc == shown)
-                .unwrap();
-            assert!(
-                area.read(cx)
-                    .layout(DockPlacement::Center)
-                    .unwrap()
-                    .find_panel_node(panel)
-                    .is_some()
-            );
-            if !id.is_empty() && matches!(shown, Doc::Tool { .. }) {
-                assert_eq!(tab.read(cx).id().as_ref(), id, "{label}");
-            }
-        });
-    };
-    app.click("sessions.row.main");
-    for (label, _, id, kind) in tools {
-        app.click("pane.new");
-        pick_menu_item(app, label);
-        assert_center(app, label, id, kind);
-    }
-    for (_, title, id, kind) in tools {
-        let Some(title) = title else {
-            continue;
-        };
-        run(app, "action.find");
-        app.input(title);
+    let cx = &mut open_app_with(cx, |sb| drop(repo(sb, "only")));
+    cx.click("sessions.row.main");
+    for (title, kind) in [
+        ("Council", "tool"),
+        ("Merge Requests", "tool"),
+        ("Pipelines", "tool"),
+        ("Git Log", "log"),
+        ("Terminal", "terminal"),
+        ("Processes", "process"),
+        ("Docs", "tool"),
+    ] {
+        run(cx, "action.find");
+        cx.input(title);
         let row = (0usize..10)
             .map(|i| ("palette.row", i))
-            .find(|&row| app.find(row).is_some_and(|e| e.label() == Some(title)))
-            .unwrap_or_else(|| {
-                panic!(
-                    "missing palette action {title}: {:?}",
-                    (0usize..10)
-                        .map(|i| app
-                            .find(("palette.row", i))
-                            .map(|e| e.label().map(String::from)))
-                        .collect::<Vec<_>>()
-                )
-            });
-        app.click(row);
-        assert_center(app, title, id, kind);
+            .find(|&row| cx.find(row).is_some_and(|e| e.label() == Some(title)))
+            .unwrap_or_else(|| panic!("no {title} in the palette"));
+        cx.click(row);
+        let shown = cx.workspace(|w, _| w.shown().cloned()).unwrap();
+        assert_eq!(shown.kind(), kind, "{title}");
+        cx.update(|_, cx| {
+            let area = dock::current_area(cx).unwrap();
+            let docs = dock::docs(area.read(cx));
+            assert!(docs.iter().any(|(_, tab)| tab.read(cx).doc == shown));
+        });
     }
 }
 
 #[gpui_kit::test]
-fn new_tab_opens_directly_for_a_single_checkout(cx: &mut TestAppContext) {
+fn a_terminal_opens_directly_for_a_single_checkout(cx: &mut TestAppContext) {
+    plain_shell();
     let cx = &mut open_app_with(cx, |sb| {
         repo(sb, "only");
     });
     cx.click("sessions.row.main");
     cx.click("pane.new");
-    pick_menu_item(cx, "Log");
+    cx.click("terminal");
+    settle(cx);
     assert!(cx.find("palette").is_none());
-    let expected = cx.sb.path("repos/only");
-    cx.workspace(|w, _| {
-        assert_eq!(
-            w.shown(),
-            Some(&Doc::Log {
-                repo: expected.display().to_string(),
-            })
-        )
-    });
+    let expected = cx.sb.path("repos/only").display().to_string();
+    let shown = cx.workspace(|w, _| w.shown().cloned());
+    assert!(matches!(shown, Some(Doc::Terminal { cwd, .. }) if cwd == expected));
 }
 
 struct Stub;
@@ -410,17 +306,19 @@ fn open_documents_come_back_after_a_restart_and_close_on_their_button(cx: &mut T
     let (started, release) = detached_core::testutil::hold_file_read(&readme.repo, &readme.path);
     show_diff(cx, &readme);
     wait_until(cx, |_| started.try_recv().is_ok());
-    open_chat_picker(cx);
-    let picker_focus = cx.update(|w, cx| w.focused(cx).unwrap());
-    // Complete the background diff load while the picker owns the keyboard.
+    run(cx, "action.find");
+    let typing = cx.update(|w, cx| w.focused(cx).unwrap());
+    // Complete the background diff load while the palette owns the keyboard.
     release.send(()).unwrap();
     wait_until(cx, |cx| cx.find("diff-body").is_some());
     assert_eq!(
         cx.update(|w, cx| w.focused(cx)),
-        Some(picker_focus),
-        "loading the diff must preserve picker focus"
+        Some(typing),
+        "loading the diff must leave the keyboard in the palette"
     );
-    choose_chat_checkout(cx, &solo);
+    cx.press("escape");
+    cx.update(|_, cx| chat::new_chat(solo, cx));
+    settle(cx);
     let again = reopen(cx);
     in_window(cx, again, |w, cx| w.click("sessions.row.main", cx));
     settle(cx);

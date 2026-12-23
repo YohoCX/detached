@@ -1187,15 +1187,6 @@ pub fn choose(cx: &mut VisualTestContext, id: &str, option: &str) {
 }
 
 /// Clicks the cross of the tab `id` in a strip of the kit.
-/// Picks a line of the open menu by its words.
-pub fn pick_menu_item(cx: &mut VisualTestContext, label: &str) {
-    let (i, _) = (0usize..20)
-        .filter_map(|i| cx.find(("menu.item", i)).map(|item| (i, item)))
-        .find(|(_, item)| item.label() == Some(label))
-        .unwrap_or_else(|| panic!("the pane menu offers {label}"));
-    cx.click(("menu.item", i));
-}
-
 pub fn close_tab(cx: &mut VisualTestContext, id: impl Into<ElementId>) {
     let id = id.into();
     cx.update(|w, cx| {
