@@ -162,6 +162,7 @@ fn a_live_finding_defers_reopens_and_is_dismissed_and_the_loop_runs_its_next_rou
     app.update(|_, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string("clipboard sentinel".into()))
     });
+    app.click("council.dismiss.cancel");
     app.click("council.defer");
     wait_until(&mut app, |cx| {
         label(cx, "council.disposition").as_deref() == Some("new · deferred")
