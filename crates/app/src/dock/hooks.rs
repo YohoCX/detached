@@ -37,6 +37,7 @@ pub(crate) struct PathReveal {
 /// What stands in the panel's first strip before its tabs and after them.
 #[derive(Clone, Copy)]
 pub(crate) struct StripEnds {
+    pub corners: fn(&Window, &App) -> (bool, bool),
     pub lead: fn(&Window, &App) -> Option<AnyElement>,
     pub trail: fn(&App) -> Option<AnyElement>,
 }

@@ -1,14 +1,19 @@
 //! How the chat and the panel of a mission share the page.
 
 use gpui_kit::{App, Pixels, Window, px};
+use kit::tokens::{space, width, window as size};
 use serde::{Deserialize, Serialize};
 
 use super::{Layouts, chats, current_area, docs, layout_key};
 
-pub(crate) const PANEL: f32 = 348.;
-const PANEL_LEAST: f32 = 320.;
+pub(crate) const PANEL: f32 = 420.;
+const PANEL_LEAST: f32 = 400.;
 const CHAT_LEAST: f32 = 420.;
 const STEP: f32 = 40.;
+
+fn chat_most() -> Pixels {
+    width::input() + space::MD * 2.
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(crate) enum Fill {
@@ -59,12 +64,16 @@ fn share(place: Place, chat: bool, panel: bool, chat_focused: bool, room: Pixels
     if place.fill != Fill::Beside {
         return alone(false);
     }
-    if room < px(CHAT_LEAST + PANEL_LEAST) {
+    let panel_least = size::panel_least();
+    let chat_least = px(CHAT_LEAST);
+    if room < chat_least + panel_least {
         return alone(chat_focused);
     }
+    let least = panel_least.max(room - chat_most());
+    let most = (room - chat_least).max(least);
     Columns {
         chat: true,
-        panel: Some(px(place.width).clamp(px(PANEL_LEAST), room - px(CHAT_LEAST))),
+        panel: Some(px(place.width).clamp(least, most)),
     }
 }
 
@@ -143,21 +152,26 @@ mod tests {
             width: 900.,
             ..Place::default()
         };
-        assert_eq!(at(1200., Place::default(), true), both(PANEL));
+        assert_eq!(at(1020., Place::default(), true), both(PANEL));
+        assert_eq!(
+            at(1200., Place::default(), true),
+            both(1200. - f32::from(chat_most())),
+            "panel takes the empty sides beyond the chat's largest width"
+        );
         assert_eq!(
             at(1200., wide, true),
             both(780.),
             "the chat keeps its least"
         );
-        assert_eq!(at(740., Place::default(), false), both(320.));
+        assert_eq!(at(820., Place::default(), false), both(PANEL_LEAST));
     }
 
     #[test]
     fn one_of_two_is_on_screen_when_they_do_not_fit() {
         let place = Place::default();
-        assert_eq!(at(739., place, true).panel, None);
-        assert_eq!(at(739., place, false).panel, Some(px(739.)));
-        assert!(!at(739., place, false).chat);
+        assert_eq!(at(819., place, true).panel, None);
+        assert_eq!(at(819., place, false).panel, Some(px(819.)));
+        assert!(!at(819., place, false).chat);
     }
 
     #[test]

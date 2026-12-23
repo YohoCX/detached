@@ -628,7 +628,12 @@ fn a_picked_finding_opens_under_its_row_at_the_top_of_the_list(cx: &mut TestAppC
     let detail = bounds_of(&mut app, "council.findings.detail");
     assert!(row.bounds().right() <= list.right());
     assert!(detail.top() >= row.bounds().bottom());
-    assert!(row.bounds().size.height < px(40.));
+    let h = row.bounds().size.height;
+    assert!(h > kit::tokens::height::row(), "long title wraps: {h:?}");
+    assert!(
+        h <= kit::tokens::height::words() * 2. + kit::tokens::space::XS * 2. + px(2.),
+        "long title caps at two lines: {h:?}"
+    );
     assert!(app.find("council.finding.finding-1").is_some());
     app.click("council.finding.finding-0");
     for (keys, id) in [

@@ -324,7 +324,7 @@ pub mod window {
 
     /// The panel on the right, at first.
     pub fn panel() -> Pixels {
-        grown(348.)
+        grown(420.)
     }
 
     /// What is left to the page and to the panel while the line between them is dragged.
@@ -333,11 +333,13 @@ pub mod window {
     }
 
     pub fn panel_least() -> Pixels {
-        grown(280.)
+        grown(400.)
     }
 
     /// What the system's buttons take of the strip on macOS.
     pub const LIGHTS: Pixels = gpui_kit::px(76.);
+    /// Distance from AppKit's `traffic_light_position.y` to the lights' center line.
+    pub const LIGHTS_CENTER: Pixels = gpui_kit::px(13.);
 
     /// Under this the menu goes over the page.
     pub fn narrow() -> Pixels {

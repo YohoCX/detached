@@ -24,7 +24,9 @@ pub(super) fn row(
     title: impl Into<SharedString>,
     severity: &str,
 ) -> ListRow {
-    list_row(id, title).trailing(tiny(severity.to_owned()).tone(tone(severity)))
+    list_row(id, title)
+        .lines(2)
+        .trailing(tiny(severity.to_owned()).tone(tone(severity)))
 }
 
 /// A finding nobody closed yet; none for one that was.

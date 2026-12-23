@@ -9,19 +9,20 @@ use gpui_kit::{
 use kernel::calls::ChatAction;
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
-use kit::basis::{Icon, small, target};
+use kit::basis::{Icon, row, small, target};
 use kit::controls::{Menu, icon_button, item, menu_button, tip};
-use kit::frame::grab;
-use kit::tokens::{height, space};
+use kit::frame::{grab, lights, window_buttons};
+use kit::tokens::{height, space, width};
 
 use super::Shell;
-use super::menu::marked;
+use super::menu::{marked, menu_button as show_menu};
 use super::missions::{Spot, acts, main_acts};
 use crate::{actions, chat, dock, util};
 
 pub(super) fn head(
     shell: &Shell,
     panel_shown: bool,
+    (top_left, top_right): (bool, bool),
     window: &mut Window,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement + use<> {
@@ -30,7 +31,12 @@ pub(super) fn head(
     let repos = repositories(cx);
     let named = id != MAIN;
     let title = match shell.name_field(&id, Spot::Head, cx) {
-        Some(field) => div().w_full().child(field).into_any_element(),
+        Some(field) => div()
+            .flex_1()
+            .min_w_0()
+            .max_w(width::menu_most())
+            .child(field)
+            .into_any_element(),
         None => name_of(name, &id, cx),
     };
     let back = dock::beside_first(cx).then(|| {
@@ -65,17 +71,35 @@ pub(super) fn head(
     let panel = icon_button("mission.panel.hide", Icon::PanelRight, word)
         .plain()
         .on_click(|_, w, cx| actions::dispatch(w, cx, "panel.rightRail"));
-    grab("mission.head", window, cx)
+    let lead = top_left
+        .then(|| lights("mission.head.lights", window, cx))
+        .flatten();
+    let has_lights = lead.is_some();
+    let controls = top_right.then(|| window_buttons(window, cx)).flatten();
+    let drag = grab("mission.head.grab", window, cx)
+        .test_support()
+        .flex_1()
+        .h_full();
+    row()
+        .id("mission.head")
         .test_support()
         .flex_none()
         .h(height::head())
-        .pl(space::LG + space::XS)
+        .when(!has_lights, |d| {
+            d.pl(if top_left {
+                space::MD
+            } else {
+                space::LG + space::XS
+            })
+        })
         .pr(space::MD)
+        .children(lead)
+        .children(top_left.then(show_menu))
         .children(back)
         .child(title)
         .children(repos.filter(|_| named || panel_shown))
         .children(shell.head.iter().cloned())
-        .child(div().flex_1())
+        .child(drag)
         .child(marked(more, "mission.more"))
         .child(
             kit::controls::button("mission.terminal", "Terminal")
@@ -83,6 +107,7 @@ pub(super) fn head(
                 .on_click(|_, w, cx| actions::dispatch(w, cx, "panel.terminal")),
         )
         .child(marked(panel, "mission.panel.hide"))
+        .children(controls)
 }
 
 fn name_of(name: String, id: &str, cx: &mut Context<Shell>) -> AnyElement {

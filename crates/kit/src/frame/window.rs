@@ -7,7 +7,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
 };
 
-use super::bar::{grab, ours, top};
+use super::bar::{Chrome, chrome, grab};
 use super::split::split;
 use crate::basis::{column, hold, row, scroll};
 use crate::theme::{Colors, colors, theme, within};
@@ -52,12 +52,14 @@ impl ParentElement for Rail {
 
 impl RenderOnce for Rail {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let mac = cfg!(target_os = "macos") && ours(window);
+        let mac = chrome(window, cx) == Chrome::Mac;
+        let top_pad = space::SM + HAIR;
         let bar = (mac || self.corner.is_some()).then(|| {
-            grab("grab", window, cx)
+            row()
                 .flex_none()
-                .justify_end()
-                .h(height::bar())
+                .pt(top_pad)
+                .h(top_pad + height::head())
+                .child(grab("rail.grab", window, cx).flex_1().h_full())
                 .children(self.corner)
         });
         let middle = column().pt(space::LG).gap(space::LG).children(self.middle);
@@ -95,13 +97,13 @@ pub struct Frame {
     page: AnyElement,
     rail: Option<(Rail, Hide)>,
     panel: Option<Side>,
+    page_most: Option<Pixels>,
     /// Behind the whole window.
     ground: Option<AnyElement>,
     /// On it, under the page and under the panel.
     dims: Option<(AnyElement, AnyElement)>,
     /// The page and the panel on it are solid, in these colors.
     solid: Option<Colors>,
-    corner: Option<AnyElement>,
 }
 
 pub fn frame(page: impl IntoElement) -> Frame {
@@ -109,10 +111,10 @@ pub fn frame(page: impl IntoElement) -> Frame {
         page: page.into_any_element(),
         rail: None,
         panel: None,
+        page_most: None,
         ground: None,
         dims: None,
         solid: None,
-        corner: None,
     }
 }
 
@@ -125,12 +127,6 @@ impl Frame {
     /// `hide` is for a click beside the menu, or Esc, while it is over the page.
     pub fn rail(mut self, rail: Rail, hide: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.rail = Some((rail, Rc::new(hide)));
-        self
-    }
-
-    /// Over the page while the menu is not beside it: the way back to the menu.
-    pub fn corner(mut self, part: impl IntoElement) -> Self {
-        self.corner = Some(part.into_any_element());
         self
     }
 
@@ -147,6 +143,12 @@ impl Frame {
             size,
             resize: Box::new(resize),
         });
+        self
+    }
+
+    /// The most the page takes beside a panel before the panel gets the empty sides.
+    pub fn page_most(mut self, most: Pixels) -> Self {
+        self.page_most = Some(most);
         self
     }
 
@@ -189,11 +191,6 @@ impl RenderOnce for Frame {
             Some((rail, _)) if !over => (Some(rail), None),
             above => (None, above),
         };
-        let ours = ours(window);
-        let lights = cfg!(target_os = "macos") && ours;
-        let mut back = self.corner.filter(|_| beside.is_none());
-        let bar = top(if ours && !lights { back.take() } else { None }, window, cx);
-        let strip = beside.is_none() && (lights || back.is_some());
         let on_page = self.solid.unwrap_or(c);
         let (under_page, under_panel) = self.dims.unzip();
         let view = within(on_page.panel(), self.page).into_any_element();
@@ -205,6 +202,7 @@ impl RenderOnce for Frame {
                 let panel = pane(div().rounded_r(corner), under_panel, tools, on_page);
                 split("frame", side.size, page, panel, side.resize)
                     .least(width::page_least(), width::panel_least())
+                    .when_some(self.page_most, |s, most| s.main_most(most))
                     .into_any_element()
             }
             None => pane(div().rounded(corner), under_page, view, on_page).into_any_element(),
@@ -222,11 +220,6 @@ impl RenderOnce for Frame {
             .min_h_0()
             .p(space::SM)
             .when(beside.is_some(), |d| d.pl_0())
-            .when(strip, |d| {
-                let strip = grab("grab", window, cx).flex_none().h(height::bar());
-                d.pt_0()
-                    .child(strip.when(lights, |d| d.pl(width::LIGHTS)).children(back))
-            })
             .child(div().flex_1().min_h_0().child(panes));
         let above = above.map(|(rail, hide)| {
             let away = hide.clone();
@@ -261,7 +254,6 @@ impl RenderOnce for Frame {
             .line_height(height::words())
             .font_family(theme(cx).font.clone())
             .children(self.ground.map(|g| div().absolute().inset_0().child(g)))
-            .children(bar)
             .child(
                 row()
                     .items_stretch()
@@ -283,6 +275,7 @@ mod tests {
     use gpui_kit::{TestAppContext, VisualTestContext, point, px, size};
 
     use super::*;
+    use crate::frame::{set_chrome, top_bar, top_line_center};
     use crate::stage::stage;
 
     fn shown(cx: &mut TestAppContext, width: f32) -> (VisualTestContext, Rc<Cell<bool>>) {
@@ -315,7 +308,7 @@ mod tests {
         let whole = |id: &'static str| div().id(id).test_support().size_full();
         let mut cx = stage(cx, move |_, _| {
             frame(whole("page"))
-                .panel(whole("panel"), px(300.), |_, _, _| {})
+                .panel(whole("panel"), px(420.), |_, _, _| {})
                 .ground(whole("all"), whole("under page"), whole("under panel"))
         });
         cx.simulate_resize(size(px(1200.), px(700.)));
@@ -348,7 +341,7 @@ mod tests {
             log.borrow_mut().clear();
             let plain = colors(cx);
             let page = frame(Probe("page", log.clone()))
-                .panel(Probe("panel", log.clone()), px(300.), |_, _, _| {})
+                .panel(Probe("panel", log.clone()), px(420.), |_, _, _| {})
                 .ground_beside(div(), plain);
             within(plain.over_ground(), page)
         });
@@ -358,18 +351,42 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_way_back_to_the_menu_shows_while_the_menu_is_not_beside(cx: &mut TestAppContext) {
-        let mut cx = stage(cx, |_, _| {
-            let back = div().id("back").test_support().size(px(20.));
-            frame(div()).rail(rail(), |_, _| {}).corner(back)
+    fn menu_buttons_and_page_top_share_one_center_line_across_widths_and_systems(
+        cx: &mut TestAppContext,
+    ) {
+        let mut cx = stage(cx, |window, cx| {
+            let over = narrow(window);
+            let hide = div().id("hide").test_support().size(height::control());
+            let show = div().id("show").test_support().size(height::control());
+            let head = top_bar(
+                "head",
+                Some(show.into_any_element()),
+                over,
+                true,
+                window,
+                cx,
+            );
+            let body = div().id("body").test_support().flex_1();
+            let page = column().size_full().gap_0().child(head).child(body);
+            frame(page).rail(rail().corner(hide), |_, _| {})
         });
-        for (width, shown) in [(1200., false), (800., true)] {
-            cx.simulate_resize(size(px(width), px(700.)));
+        for kind in [Chrome::Mac, Chrome::Controls, Chrome::None] {
+            cx.update(|_, cx| set_chrome(Some(kind), cx));
+            cx.simulate_resize(size(px(1200.), px(700.)));
+            let wide_body_top = cx.update(|w, cx| {
+                w.render_frame(cx);
+                assert_eq!(w.find("hide").bounds().center().y, top_line_center());
+                assert!(w.try_find("show").is_none());
+                w.find("body").bounds().top()
+            });
+            cx.simulate_resize(size(px(800.), px(700.)));
             cx.update(|w, cx| {
                 w.render_frame(cx);
-                assert_eq!(w.try_find("back").is_some(), shown, "{width}");
+                assert_eq!(w.find("show").bounds().center().y, top_line_center());
+                assert_eq!(w.find("body").bounds().top(), wide_body_top);
             });
         }
+        cx.update(|_, cx| set_chrome(None, cx));
     }
 
     #[gpui_kit::test]

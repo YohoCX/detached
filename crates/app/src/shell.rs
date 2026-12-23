@@ -21,8 +21,8 @@ use detached_core::limits::Snapshot;
 use detached_core::plugins::Plugin;
 use gpui_kit::{
     AnyView, AnyWindowHandle, App, AppContext, Context, Entity, EntityId, FocusHandle, IntoElement,
-    Pixels, Size, Subscription, TitlebarOptions, Window, WindowDecorations, WindowOptions, point,
-    px, size,
+    ParentElement, Pixels, Size, Styled, Subscription, TitlebarOptions, Window, WindowDecorations,
+    WindowOptions, px, size,
 };
 use kernel::activity::Activity;
 use kernel::calls::ScopeId;
@@ -80,8 +80,20 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_strip_ends(
         cx,
         dock::StripEnds {
+            corners: mission::panel_corners,
             lead: |window, cx| {
-                mission::chat_is_behind(window, cx).then(|| head::back_to_chat().into_any_element())
+                let (top_left, _) = mission::panel_corners(window, cx);
+                let menu = top_left.then(|| menu::menu_button().into_any_element());
+                let back = mission::chat_is_behind(window, cx)
+                    .then(|| head::back_to_chat().into_any_element());
+                (menu.is_some() || back.is_some()).then(|| {
+                    kit::basis::row()
+                        .flex_none()
+                        .gap(kit::tokens::space::XS)
+                        .children(menu)
+                        .children(back)
+                        .into_any_element()
+                })
             },
             trail: |cx| dock::chat(cx).map(|_| head::wide(cx).into_any_element()),
         },
@@ -148,8 +160,7 @@ pub fn window_options(cx: &App) -> WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some("Detached".into()),
             appears_transparent: true,
-            // AppKit adds its 9 pt button inset to the top edge.
-            traffic_light_position: Some(point(px(16.), px(12.))),
+            traffic_light_position: Some(kit::frame::traffic_light_position()),
         }),
         // The title bar moves the window itself, as the kit's does.
         app_owns_titlebar_drag: true,

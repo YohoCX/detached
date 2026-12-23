@@ -309,14 +309,43 @@ impl TabGroupRenderer for Group {
             .collect();
         let more = (!hidden.is_empty())
             .then(|| tab_bar::overflow_menu(&hidden, &labels, &meta.ids, node, cx));
-        let strip = self.tab_strip(node, count, tabs, more);
         let (sole_pane, first_pane) = self.0.upgrade().map_or((true, true), |a| {
             let area = a.read(cx);
             (panes::count(area) <= 1, panes::is_first(area, node))
         });
         let ends = hooks::strip_ends(cx).filter(|_| first_pane);
+        let (top_left, top_right) = ends.map_or((false, false), |ends| (ends.corners)(window, cx));
         let lead = ends.and_then(|ends| (ends.lead)(window, cx));
         let trail = ends.and_then(|ends| (ends.trail)(cx));
+        let lights = top_left
+            .then(|| kit::frame::lights(("tabs.lights", node.as_u64() as usize), window, cx))
+            .flatten();
+        let has_lights = lights.is_some();
+        let controls = top_right
+            .then(|| kit::frame::window_buttons(window, cx))
+            .flatten();
+        let end = if top_left || top_right {
+            kit::frame::grab(("tabs.grab", node.as_u64() as usize), window, cx)
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .on_drop(move |drag: &panes::Drag, w, cx| {
+                    panes::drop_tab(drag, node, Some(count), None, w, cx)
+                })
+                .into_any_element()
+        } else {
+            div()
+                .id("tabs.end")
+                .flex_1()
+                .min_w_0()
+                .h(height::control())
+                .on_drop(move |drag: &panes::Drag, w, cx| {
+                    panes::drop_tab(drag, node, Some(count), None, w, cx)
+                })
+                .into_any_element()
+        };
+        let strip = self.tab_strip(node, tabs, end, more);
         div()
             .id(("tabs", node.as_u64() as usize))
             .flex()
@@ -325,7 +354,8 @@ impl TabGroupRenderer for Group {
             .gap(space::XS)
             .overflow_hidden()
             .h(height::head())
-            .px(space::MD)
+            .when(!has_lights, |d| d.pl(space::MD))
+            .pr(space::MD)
             .drag_over::<DragDoc>({
                 let hover = c.hov;
                 move |d, _, _, _| d.bg(hover)
@@ -333,6 +363,7 @@ impl TabGroupRenderer for Group {
             .on_drop(move |d: &DragDoc, window, cx| {
                 super::drop_doc(d.doc.clone(), Some(node), window, cx)
             })
+            .children(lights)
             .children(lead)
             .child(strip)
             .when(group.is_zoomed(), |d| {
@@ -346,6 +377,7 @@ impl TabGroupRenderer for Group {
             .child(panes::new_menu(node))
             .children(trail)
             .when(!sole_pane, |d| d.child(panes::pane_menu(node)))
+            .children(controls)
             .into_any_element()
     }
 

@@ -238,28 +238,21 @@ impl Group {
     pub(super) fn tab_strip(
         &self,
         node: NodeId,
-        count: usize,
         tabs: Vec<impl IntoElement>,
+        end: AnyElement,
         more: Option<AnyElement>,
     ) -> Div {
         let fit = self.1.clone();
         let area = row()
             .flex_1()
+            .h_full()
             .gap(space::XS)
             .overflow_hidden()
             .children(tabs)
-            .child(
-                div()
-                    .id("tabs.end")
-                    .flex_1()
-                    .min_w_0()
-                    .h(height::control())
-                    .on_drop(move |drag: &panes::Drag, w, cx| {
-                        panes::drop_tab(drag, node, Some(count), None, w, cx)
-                    }),
-            );
+            .child(end);
         row()
             .flex_1()
+            .h_full()
             .gap(space::XS)
             .child(area)
             .children(more)

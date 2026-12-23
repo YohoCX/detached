@@ -5,7 +5,8 @@ use gpui_kit::{App, Entity, Window};
 use kernel::ui_state;
 
 use super::{Shell, ShellView};
-use crate::{dock, keymap, pages};
+use crate::dock::{self, Fill, set_place};
+use crate::{keymap, pages};
 
 const MENU_HIDDEN: &str = "menu.hidden";
 
@@ -52,8 +53,16 @@ pub(crate) fn current_view(window: &Window, cx: &App) -> Option<ShellView> {
     })
 }
 
+fn menu_covered(window: &Window, cx: &App) -> bool {
+    let place = dock::place(cx);
+    pages::is_open(pages::MISSION, window, cx) && place.fill == Fill::Window && !place.hidden
+}
+
 /// Whether the menu is on screen: beside the page, or over it in a narrow window.
 pub(crate) fn menu_shown(window: &Window, cx: &App) -> bool {
+    if menu_covered(window, cx) {
+        return false;
+    }
     if kit::frame::narrow(window) {
         let page = pages::current(window, cx);
         return shell(window, cx).is_some_and(|s| s.read(cx).menu_over == Some(page));
@@ -63,15 +72,14 @@ pub(crate) fn menu_shown(window: &Window, cx: &App) -> bool {
 
 /// Whether the menu takes a place of its own beside the page.
 pub(super) fn menu_beside(window: &Window, cx: &App) -> bool {
-    let place = dock::place(cx);
-    let covered = pages::is_open(pages::MISSION, window, cx)
-        && place.fill == dock::Fill::Window
-        && !place.hidden;
     let hidden = ui_state::get(MENU_HIDDEN, cx).unwrap_or(false);
-    !covered && !hidden && !kit::frame::narrow(window)
+    !menu_covered(window, cx) && !hidden && !kit::frame::narrow(window)
 }
 
 pub(crate) fn set_menu(shown: bool, window: &mut Window, cx: &mut App) {
+    if shown && menu_covered(window, cx) {
+        set_place(|place| place.fill = Fill::Page, window, cx);
+    }
     if !kit::frame::narrow(window) {
         ui_state::set(MENU_HIDDEN, !shown, cx);
     } else if let Some(shell) = shell(window, cx) {

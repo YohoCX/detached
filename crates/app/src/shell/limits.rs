@@ -2,11 +2,12 @@
 
 use detached_core::adapters::{Provider, QUOTA_PROVIDERS};
 use detached_core::backend::Limit;
-use gpui_kit::{App, IntoElement, SharedString};
+use gpui_kit::{App, IntoElement, Pixels, SharedString, Window};
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::On;
 use kit::patterns::{ListRow, list_row, meter};
+use kit::tokens::{HAIR, space, text, window as width};
 
 use super::Shell;
 use crate::actions;
@@ -56,7 +57,23 @@ fn told(agent: &str, limit: &Limit, now: i64) -> String {
     line
 }
 
-fn row(provider: &Provider, limits: &[Limit], now: i64) -> Option<ListRow> {
+fn text_width(words: &str, size: Pixels, window: &Window, cx: &App) -> Pixels {
+    let words = SharedString::from(words.to_owned());
+    let mut run = window.text_style().to_run(words.len());
+    run.font = gpui_kit::font(kit::theme(cx).font.clone());
+    window
+        .text_system()
+        .shape_line(words, size, &[run], None)
+        .width()
+}
+
+fn row(
+    provider: &Provider,
+    limits: &[Limit],
+    now: i64,
+    window: &Window,
+    cx: &App,
+) -> Option<ListRow> {
     let limit = nearest(limits, now)?;
     let (id, name) = (provider.id, provider.short_name);
     let left = 100. - limit.used.clamp(0., 100.);
@@ -67,23 +84,29 @@ fn row(provider: &Provider, limits: &[Limit], now: i64) -> Option<ListRow> {
         false => Tone::Dim,
     };
     let lines: Vec<_> = limits.iter().map(|l| told(name, l, now)).collect();
+    let inner = width::rail() - space::SM * 4.;
+    let name_w = text_width(name, text::small(), window, cx);
+    let word_w = text_width(&word, text::tiny(), window, cx);
+    let available = inner - name_w - word_w - space::ROW - space::SM - HAIR * 2.;
     let bar = meter(
         SharedString::from(format!("rail.meter.{id}")),
         word.clone(),
         left as f32 / 100.,
-    );
+    )
+    .tone(tone)
+    .fit(available);
     Some(
         list_row(SharedString::from(format!("rail.limit.{id}")), name)
             .on(On::Ground)
             .says(format!("{name} {word}"))
             .tip(lines.join("\n"))
-            .trailing(bar.tone(tone))
+            .trailing(bar)
             .on_click(|_, window, cx| actions::dispatch(window, cx, "panel.usage")),
     )
 }
 
 impl Shell {
-    pub(super) fn limits(&self, cx: &App) -> Vec<impl IntoElement + use<>> {
+    pub(super) fn limits(&self, window: &Window, cx: &App) -> Vec<impl IntoElement + use<>> {
         let Some(all) = self.quota.read(cx).value.as_ref() else {
             return vec![];
         };
@@ -94,7 +117,7 @@ impl Shell {
             .filter_map(|provider| {
                 let limits = all.current(provider.id);
                 let near = |l: &Limit| l.used >= SHOWN && !ended(l, now);
-                (limits.iter().any(near)).then(|| row(provider, limits, now))?
+                (limits.iter().any(near)).then(|| row(provider, limits, now, window, cx))?
             })
             .collect()
     }

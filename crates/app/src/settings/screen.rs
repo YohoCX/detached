@@ -12,7 +12,7 @@ use gpui_kit::{
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, column, row};
 use kit::controls::icon_button;
-use kit::frame::{frame, narrow};
+use kit::frame::{frame, narrow, top_bar};
 use kit::input::{Enter, Escape, InputEvent, InputState, MoveDown, MoveUp};
 use kit::tokens::{space, width};
 
@@ -343,10 +343,11 @@ impl Render for Screen {
             cx.notify();
         });
         let menu = (small && !self.menu).then(|| {
-            row().flex_none().p(space::SM).child(
-                icon_button("settings.menu", Icon::PanelLeft, "Settings menu").on_click(show),
-            )
+            icon_button("settings.menu", Icon::PanelLeft, "Settings menu")
+                .on_click(show)
+                .into_any_element()
         });
+        let head = top_bar("settings.head", menu, small, true, window, cx);
         let inner = column()
             .w_full()
             .max_w(width::page())
@@ -363,10 +364,11 @@ impl Render for Screen {
                 row()
                     .items_start()
                     .justify_center()
-                    .p(space::XL)
+                    .px(space::XL)
+                    .pb(space::XL)
                     .child(inner),
             );
-        let page = frame(column().size_full().gap_0().children(menu).child(body));
+        let page = frame(column().size_full().gap_0().child(head).child(body));
         let page = if !small || self.menu {
             let this = cx.weak_entity();
             page.rail(self.nav(cx), move |_, cx| {

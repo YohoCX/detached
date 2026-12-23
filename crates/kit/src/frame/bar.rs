@@ -1,20 +1,84 @@
-//! The strip a window is moved by, and its buttons where the system draws none.
+//! The window's top line: drag, zoom, traffic-light room, and minimize/maximize/close buttons.
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Decorations, Div, ElementId, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Stateful, StatefulInteractiveElement, Styled, Window,
-    WindowControlArea, div, prelude::FluentBuilder,
+    AnyElement, App, ClickEvent, Decorations, Div, ElementId, Global, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Pixels, Point, Stateful, StatefulInteractiveElement,
+    Styled, Window, WindowControlArea, point, prelude::FluentBuilder,
 };
 
 use crate::basis::{Icon, row};
 use crate::theme::colors;
-use crate::tokens::{ICON_SMALL, height, space};
+use crate::tokens::{HAIR, ICON_SMALL, height, space, window as width};
 
 const MAC: bool = cfg!(target_os = "macos");
 const LINUX: bool = cfg!(target_os = "linux");
 
-/// A part of the window it is moved by.
+/// Which window buttons the system expects in the top line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chrome {
+    /// macOS: traffic lights at the top left, drawn by the system.
+    Mac,
+    /// Linux (floating) and Windows: minimize, maximize and close at the top right.
+    Controls,
+    /// Full screen, tiling window manager, or server decorations: none.
+    None,
+}
+
+struct ForcedChrome(Chrome);
+
+impl Global for ForcedChrome {}
+
+/// Overrides the detected system window buttons, for tests.
+pub fn set_chrome(kind: Option<Chrome>, cx: &mut App) {
+    match kind {
+        Some(kind) => cx.set_global(ForcedChrome(kind)),
+        None if cx.has_global::<ForcedChrome>() => {
+            cx.remove_global::<ForcedChrome>();
+        }
+        None => {}
+    }
+    cx.refresh_windows();
+}
+
+fn linux_controls(decorations: Decorations) -> bool {
+    matches!(
+        decorations,
+        Decorations::Client { tiling }
+            if !(tiling.top && tiling.left && tiling.bottom && tiling.right)
+    )
+}
+
+pub fn chrome(window: &Window, cx: &App) -> Chrome {
+    if window.is_fullscreen() {
+        return Chrome::None;
+    }
+    if let Some(forced) = cx.try_global::<ForcedChrome>() {
+        return forced.0;
+    }
+    if MAC {
+        Chrome::Mac
+    } else if !LINUX || linux_controls(window.window_decorations()) {
+        Chrome::Controls
+    } else {
+        Chrome::None
+    }
+}
+
+/// Center Y of the window's top line from the window's top edge.
+pub fn top_line_center() -> Pixels {
+    space::SM + HAIR + height::head() / 2.
+}
+
+/// macOS traffic-light origin that puts the lights on `top_line_center()`.
+pub fn traffic_light_position() -> Point<Pixels> {
+    point(
+        space::LG,
+        (top_line_center() - width::LIGHTS_CENTER).max(Pixels::ZERO),
+    )
+}
+
+/// An empty part of the top line that moves the window on drag and zooms on double click.
 pub fn grab(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let id = id.into();
     let held = window.use_keyed_state(id.clone(), cx, |_, _| false);
@@ -26,7 +90,11 @@ pub fn grab(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> Stat
     row()
         .id(id)
         .window_control_area(WindowControlArea::Drag)
-        .on_mouse_down(MouseButton::Left, move |_, _, cx| press(cx))
+        .on_mouse_down(MouseButton::Left, move |e, _, cx| {
+            if e.click_count == 1 {
+                press(cx);
+            }
+        })
         .on_mouse_up(MouseButton::Left, move |_, _, cx| lift(cx))
         .on_mouse_down_out(move |_, _, cx| leave(cx))
         .on_mouse_move(move |_, window, cx| {
@@ -49,35 +117,94 @@ pub fn grab(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> Stat
         })
 }
 
-/// Whether the system leaves the window's top to us.
-pub(super) fn ours(window: &Window) -> bool {
-    match MAC {
-        true => !window.is_fullscreen(),
-        false => !LINUX || matches!(window.window_decorations(), Decorations::Client { .. }),
-    }
+/// Space for the macOS traffic lights at the left of a top line.
+pub fn lights(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    lights_for(id, chrome(window, cx), window, cx)
 }
 
-/// Over the page where the window buttons are ours to draw; macOS puts its own over the menu.
-pub(super) fn top(
-    corner: Option<AnyElement>,
+pub(crate) fn lights_for(
+    id: impl Into<ElementId>,
+    kind: Chrome,
     window: &mut Window,
     cx: &mut App,
-) -> Option<impl IntoElement + use<>> {
-    (!MAC && ours(window)).then(|| {
-        grab("bar", window, cx)
+) -> Option<AnyElement> {
+    (kind == Chrome::Mac).then(|| {
+        grab(id, window, cx)
+            .test_support()
             .flex_none()
-            .h(height::bar())
-            .pl(space::SM)
-            .children(corner)
-            .child(div().flex_1())
-            .child(buttons(window, cx))
+            .w(width::LIGHTS)
+            .h_full()
+            .into_any_element()
     })
+}
+
+/// Minimize, maximize and close buttons at the right of a top line, when drawn by the app.
+pub fn window_buttons(window: &Window, cx: &App) -> Option<Div> {
+    window_buttons_for(chrome(window, cx), window, cx)
+}
+
+pub(crate) fn window_buttons_for(kind: Chrome, window: &Window, cx: &App) -> Option<Div> {
+    (kind == Chrome::Controls).then(|| buttons(window, cx))
+}
+
+/// An empty top line for a page that has none of its own.
+pub fn top_bar(
+    id: impl Into<ElementId>,
+    corner: Option<AnyElement>,
+    top_left: bool,
+    top_right: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    top_bar_for(
+        id.into(),
+        chrome(window, cx),
+        corner,
+        (top_left, top_right),
+        window,
+        cx,
+    )
+}
+
+fn top_bar_for(
+    id: ElementId,
+    kind: Chrome,
+    corner: Option<AnyElement>,
+    (top_left, top_right): (bool, bool),
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let lead = top_left
+        .then(|| lights_for((id.clone(), "lights"), kind, window, cx))
+        .flatten();
+    let has_lights = lead.is_some();
+    let trail = top_right
+        .then(|| window_buttons_for(kind, window, cx))
+        .flatten();
+    row()
+        .id(id.clone())
+        .test_support()
+        .flex_none()
+        .w_full()
+        .h(height::head())
+        .when(!has_lights, |d| d.pl(space::MD))
+        .pr(space::MD)
+        .children(lead)
+        .children(corner.filter(|_| top_left))
+        .child(
+            grab((id, "grab"), window, cx)
+                .test_support()
+                .flex_1()
+                .h_full(),
+        )
+        .children(trail)
+        .into_any_element()
 }
 
 pub(crate) fn buttons(window: &Window, cx: &App) -> Div {
     let c = colors(cx);
     let can = window.window_controls();
-    let size = height::bar();
+    let size = height::control();
     let one = |id: &'static str, icon: Icon, area, act: fn(&mut Window)| {
         let over = if id == "close" { c.bad } else { c.hov };
         row()
@@ -86,6 +213,7 @@ pub(crate) fn buttons(window: &Window, cx: &App) -> Div {
             .flex_none()
             .justify_center()
             .size(size)
+            .rounded_full()
             .text_color(c.t2)
             .hover(|s| {
                 s.bg(over)
@@ -102,7 +230,7 @@ pub(crate) fn buttons(window: &Window, cx: &App) -> Div {
     let (minimize, zoom) = (WindowControlArea::Min, WindowControlArea::Max);
     row()
         .flex_none()
-        .gap_0()
+        .gap(space::XS / 2.)
         .when(can.minimize, |d| {
             d.child(one("minimize", Icon::Minus, minimize, |w| {
                 w.minimize_window()
@@ -121,4 +249,63 @@ pub(crate) fn buttons(window: &Window, cx: &App) -> Div {
             WindowControlArea::Close,
             Window::remove_window,
         ))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{TestAppContext, Tiling, div};
+
+    use super::*;
+    use crate::stage::stage;
+
+    #[test]
+    fn tiled_and_server_decorated_linux_windows_show_no_controls() {
+        let all = Tiling {
+            top: true,
+            left: true,
+            bottom: true,
+            right: true,
+        };
+        let floating = Tiling {
+            top: false,
+            left: false,
+            bottom: false,
+            right: false,
+        };
+        let half = Tiling {
+            top: true,
+            left: true,
+            bottom: true,
+            right: false,
+        };
+        assert!(!linux_controls(Decorations::Server));
+        assert!(!linux_controls(Decorations::Client { tiling: all }));
+        assert!(linux_controls(Decorations::Client { tiling: floating }));
+        assert!(linux_controls(Decorations::Client { tiling: half }));
+    }
+
+    #[test]
+    fn traffic_lights_share_the_top_line_center() {
+        assert_eq!(
+            traffic_light_position().y + width::LIGHTS_CENTER,
+            top_line_center()
+        );
+    }
+
+    #[gpui_kit::test]
+    fn full_screen_clears_window_buttons_and_lights(cx: &mut TestAppContext) {
+        let mut cx = stage(cx, |_, _| div());
+        cx.update(|w, cx| {
+            set_chrome(Some(Chrome::Mac), cx);
+            assert_eq!(chrome(w, cx), Chrome::Mac);
+            w.toggle_fullscreen();
+            assert_eq!(chrome(w, cx), Chrome::None);
+            w.toggle_fullscreen();
+            set_chrome(Some(Chrome::Controls), cx);
+            assert_eq!(chrome(w, cx), Chrome::Controls);
+            set_chrome(Some(Chrome::None), cx);
+            assert_eq!(chrome(w, cx), Chrome::None);
+            set_chrome(None, cx);
+        });
+    }
 }

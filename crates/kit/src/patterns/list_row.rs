@@ -44,6 +44,7 @@ struct Branch {
 pub struct ListRow {
     id: ElementId,
     title: SharedString,
+    lines: Option<usize>,
     tone: Tone,
     under: Option<SharedString>,
     folder: Option<SharedString>,
@@ -70,6 +71,7 @@ pub fn list_row(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Lis
     ListRow {
         id: id.into(),
         title: title.into(),
+        lines: None,
         tone: Tone::Ink,
         under: None,
         folder: None,
@@ -97,6 +99,12 @@ impl ListRow {
     /// What the title's color says, such as that a file is new.
     pub fn tone(mut self, tone: Tone) -> Self {
         self.tone = tone;
+        self
+    }
+
+    /// The title wraps up to `n` lines before cutting off.
+    pub fn lines(mut self, n: usize) -> Self {
+        self.lines = Some(n);
         self
     }
 
@@ -291,18 +299,26 @@ impl ListRow {
             true => title.strong(),
             false => title,
         };
+        let title = match self.lines {
+            Some(_) => title.wraps(),
+            None => title,
+        };
         // The folder gives way first.
-        let title = match self.folder.clone() {
-            Some(folder) => div()
+        let title = match (self.folder.clone(), self.lines) {
+            (Some(folder), _) => div()
                 .flex()
                 .min_w_0()
                 .child(small(folder).faint().keeps_end())
                 .child(div().flex_none().max_w_full().child(title)),
-            None => div().w_full().min_w_0().child(title),
+            (None, Some(n)) => div().w_full().min_w_0().line_clamp(n).child(title),
+            (None, None) => div().w_full().min_w_0().child(title),
         };
         column()
             .flex_1()
             .gap_0()
+            .when(self.lines.is_some() && self.under.is_none(), |d| {
+                d.py(space::XS)
+            })
             .child(title)
             .children(self.under.clone().map(|u| tiny(u).dim()))
     }
@@ -437,4 +453,33 @@ fn fold_keys(base: Base, branch: Option<&Branch>) -> Base {
                 close(false, window, cx);
             }
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{TestAppContext, px};
+
+    use super::*;
+    use crate::stage::stage;
+
+    #[gpui_kit::test]
+    fn lines_lets_a_long_title_wrap_up_to_two_lines(cx: &mut TestAppContext) {
+        let long = "A long finding title that wraps onto a second line and stops before a third line in a narrow panel";
+        let mut cx = stage(cx, move |_, _| {
+            column()
+                .w(px(260.))
+                .child(list_row("one", long))
+                .child(list_row("two", long).lines(2))
+        });
+        cx.update(|w, _| {
+            let one = w.find("one").bounds().size.height;
+            let two = w.find("two").bounds().size.height;
+            assert!(two > one, "two lines ({two:?}) taller than one ({one:?})");
+            assert!(
+                two <= height::words() * 2. + space::XS * 2. + px(2.),
+                "capped at two lines: {two:?}"
+            );
+        });
+    }
 }

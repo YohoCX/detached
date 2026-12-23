@@ -14,8 +14,8 @@ use kernel::resource::Interest;
 use kernel::session;
 use kernel::workspace::Workspace;
 use kit::basis::column;
-use kit::frame::{frame, grab, next_keys};
-use kit::tokens::{height, space, window as size};
+use kit::frame::{frame, next_keys, top_bar};
+use kit::tokens::{space, width, window as size};
 
 use super::{Shell, current_view, data, ground, menu, mission, remote_state};
 use crate::{actions, chat, dock, keymap, pages, settings, window};
@@ -212,14 +212,29 @@ impl Shell {
     }
 
     /// The open page, when it is not the mission.
-    fn page(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn page(
+        &self,
+        top_left: bool,
+        band: Option<AnyElement>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let body = div().size_full().children(pages::view(window, cx));
+        let head = top_bar(
+            "page.head",
+            Some(menu::menu_button().into_any_element()),
+            top_left,
+            true,
+            window,
+            cx,
+        );
         column()
             .id("shell.page")
             .test_support()
             .size_full()
             .gap_0()
-            .child(grab("page.head", window, cx).flex_none().h(space::LG))
+            .child(head)
+            .children(band)
             .child(column().flex_1().min_h_0().child(body))
             .into_any_element()
     }
@@ -240,7 +255,14 @@ impl Shell {
         };
         let sheet = || column().size_full().gap_0();
         let parts = if let Some(view) = blocking {
-            let head = grab("page.head", window, cx).flex_none().h(height::bar());
+            let head = top_bar(
+                "page.head",
+                Some(menu::menu_button().into_any_element()),
+                !beside,
+                true,
+                window,
+                cx,
+            );
             alone(
                 sheet()
                     .child(head)
@@ -249,17 +271,15 @@ impl Shell {
         } else if self.page.id == pages::MISSION {
             mission::parts(self, beside, band, window, cx)
         } else {
-            let page = self.page(window, cx);
-            alone(
-                sheet()
-                    .children(band)
-                    .child(div().flex_1().min_h_0().child(page)),
-            )
+            mission::Parts {
+                page: self.page(!beside, band, window, cx),
+                panel: None,
+            }
         };
         let menu = (beside || self.menu_is_over(window)).then(|| self.menu(window, cx));
         let has_panel = parts.panel.is_some();
         let framed = frame(parts.page)
-            .corner(menu::menu_button())
+            .page_most(width::input() + space::MD * 2.)
             .when_some(menu, |frame, menu| {
                 frame.rail(menu, |window, cx| super::set_menu(false, window, cx))
             })

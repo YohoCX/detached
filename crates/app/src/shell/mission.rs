@@ -10,7 +10,7 @@ use kit::basis::{column, divider, row};
 use kit::tokens::{HAIR, space, window as size};
 
 use super::{Shell, head};
-use crate::dock;
+use crate::dock::{self, columns};
 
 /// The parts of the page the window lays out.
 pub(super) struct Parts {
@@ -32,9 +32,9 @@ pub(super) fn parts(
     cx: &mut Context<Shell>,
 ) -> Parts {
     let area = dock::area(window, cx);
-    let columns = dock::columns(room(menu, window), cx);
+    let cols = columns(room(menu, window), cx);
     let chat = dock::chat(cx);
-    let tools = columns.panel.is_some().then(|| {
+    let tools = cols.panel.is_some().then(|| {
         column()
             .id("mission.panel.sheet")
             .test_support()
@@ -43,10 +43,18 @@ pub(super) fn parts(
             .child(div().flex_1().min_h_0().child(area))
             .children(shell.foot_of_panel(cx))
     });
-    let alone = !columns.chat;
-    let head = (columns.chat || chat.is_none())
-        .then(|| head::head(shell, columns.panel.is_some(), window, cx));
-    let chat = chat.filter(|_| columns.chat).map(|chat| {
+    let alone = !cols.chat;
+    let has_beside = !alone && cols.panel.is_some();
+    let head = (cols.chat || chat.is_none()).then(|| {
+        head::head(
+            shell,
+            cols.panel.is_some(),
+            (!menu, !has_beside),
+            window,
+            cx,
+        )
+    });
+    let chat = chat.filter(|_| cols.chat).map(|chat| {
         div()
             .id("mission.chat")
             .test_support()
@@ -67,9 +75,7 @@ pub(super) fn parts(
         .children(inside.map(|tools| div().flex_1().min_h_0().child(tools)));
     Parts {
         page: page.into_any_element(),
-        panel: beside
-            .map(|tools| tools.into_any_element())
-            .zip(columns.panel),
+        panel: beside.map(|tools| tools.into_any_element()).zip(cols.panel),
     }
 }
 
@@ -77,10 +83,19 @@ pub(super) fn resize(to: Pixels, window: &mut Window, cx: &mut App) {
     dock::set_place(|place| place.width = to.as_f32(), window, cx);
 }
 
+/// Which window corners the panel's top tab strip touches: `(top_left, top_right)`.
+pub(super) fn panel_corners(window: &Window, cx: &App) -> (bool, bool) {
+    let beside = super::menu_beside(window, cx);
+    let cols = columns(room(beside, window), cx);
+    if dock::chat(cx).is_none() || cols.panel.is_none() {
+        return (false, false);
+    }
+    (!cols.chat && !beside, true)
+}
+
 /// Whether the panel stands without the chat although there is one.
 pub(super) fn chat_is_behind(window: &Window, cx: &App) -> bool {
-    dock::chat(cx).is_some()
-        && !dock::columns(room(super::menu_beside(window, cx), window), cx).chat
+    dock::chat(cx).is_some() && !columns(room(super::menu_beside(window, cx), window), cx).chat
 }
 
 impl Shell {

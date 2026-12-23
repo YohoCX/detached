@@ -32,6 +32,7 @@ pub struct Split {
     size: Pixels,
     usual: Option<Pixels>,
     least: (Pixels, Pixels),
+    main_most: Option<Pixels>,
     below: bool,
     first: bool,
     closed: bool,
@@ -54,6 +55,7 @@ pub fn split(
         size,
         usual: None,
         least: (Pixels::ZERO, Pixels::ZERO),
+        main_most: None,
         below: false,
         first: false,
         closed: false,
@@ -83,6 +85,12 @@ impl Split {
     /// What is always left to each.
     pub fn least(mut self, main: Pixels, side: Pixels) -> Self {
         self.least = (main, side);
+        self
+    }
+
+    /// The most `main` takes before `side` gets the rest.
+    pub fn main_most(mut self, most: Pixels) -> Self {
+        self.main_most = Some(most);
         self
     }
 
@@ -180,7 +188,13 @@ impl RenderOnce for Split {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let grip = (!self.closed).then(|| self.grip(window, cx));
         let c = colors(cx);
-        let (id, below, least, resize) = (self.id.clone(), self.below, self.least, self.on_resize);
+        let (id, below, least, main_most, resize) = (
+            self.id.clone(),
+            self.below,
+            self.least,
+            self.main_most,
+            self.on_resize,
+        );
         let first = self.first;
         let part = || div().flex().flex_col().min_w_0().min_h_0();
         div()
@@ -201,8 +215,12 @@ impl RenderOnce for Split {
                     false if first => (e.bounds.size.width, e.event.position.x - e.bounds.left()),
                     false => (e.bounds.size.width, e.bounds.right() - e.event.position.x),
                 };
-                let most = (whole - least.0).max(least.1);
-                resize(at.clamp(least.1, most), window, cx);
+                let side_least = match main_most {
+                    Some(most) => least.1.max(whole - most),
+                    None => least.1,
+                };
+                let most = (whole - least.0).max(side_least);
+                resize(at.clamp(side_least, most), window, cx);
             })
             .child(
                 part()
@@ -354,5 +372,27 @@ mod tests {
             w.drag(from, point(from.x + px(50.), from.y), cx);
         });
         assert_eq!(size.get(), px(250.));
+    }
+
+    #[gpui_kit::test]
+    fn main_most_gives_the_side_what_main_cannot_use(cx: &mut TestAppContext) {
+        let size = Rc::new(Cell::new(px(300.)));
+        let kept = size.clone();
+        let mut cx = stage(cx, move |_, _| {
+            let to = kept.clone();
+            div().w(px(800.)).h(px(300.)).child(
+                split("split", kept.get(), div(), div(), move |s, window, _| {
+                    to.set(s);
+                    window.refresh();
+                })
+                .least(px(300.), px(100.))
+                .main_most(px(500.)),
+            )
+        });
+        cx.update(|w, cx| {
+            let from = w.find("grip").bounds().center();
+            w.drag(from, point(from.x + px(200.), from.y), cx);
+        });
+        assert_eq!(size.get(), px(300.));
     }
 }

@@ -13,7 +13,7 @@ use crate::code::{card, lines};
 use crate::controls::{
     Popover, State, button, counts, dot, icon_button, item, mark, menu, popover, split_button,
 };
-use crate::frame::{Frame, Ground, Over, Rail, Zones, frame, ground, mist, rail};
+use crate::frame::{Frame, Ground, Over, Rail, Zones, frame, ground, mist, rail, window_buttons};
 use crate::highlight::Language;
 use crate::markdown::{Markdown, Options};
 use crate::patterns::{
@@ -246,7 +246,7 @@ fn repo(id: &'static str, name: &'static str, files: Vec<ListRow>) -> Section {
         .rows(files)
 }
 
-fn tools(cx: &App) -> impl IntoElement + use<> {
+fn tools(window: &Window, cx: &App) -> impl IntoElement + use<> {
     let views = [
         tab("s.t1", "Mission"),
         tab("s.t2", "Changes").count(5),
@@ -256,7 +256,8 @@ fn tools(cx: &App) -> impl IntoElement + use<> {
         .flex_none()
         .h(height::head())
         .child(div().flex_1().child(tabs("s.tools", views).picked(0)))
-        .child(icon_button("s.share", Icon::Share, "Share"));
+        .child(icon_button("s.share", Icon::Share, "Share"))
+        .children(window_buttons(window, cx));
     let core = "crates/search/src/";
     let changed = column()
         .gap_0()
@@ -366,7 +367,7 @@ pub(super) fn mission(
     });
     let page = frame(chat(window, cx))
         .rail(menu_rail(chooser.bare(), cx), |_, _| {})
-        .panel(tools(cx), frame_width::panel(), |_, _, _| {});
+        .panel(tools(window, cx), frame_width::panel(), |_, _, _| {});
     let page = on_ground(page, gallery, c.dark());
     let bar = bar.map(|bar| column().gap_0().child(bar).child(divider(cx)));
     column()

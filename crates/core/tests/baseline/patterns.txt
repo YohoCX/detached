@@ -13,7 +13,7 @@ px_literal crates/app/src/chat/view.rs 1
 px_literal crates/app/src/dock/panes.rs 1
 px_literal crates/app/src/remote/pair.rs 1
 px_literal crates/app/src/sessions/changes.rs 2
-px_literal crates/app/src/shell.rs 6
+px_literal crates/app/src/shell.rs 4
 test_sleep crates/core/src/council/run.rs 2
 test_sleep crates/core/src/git/checkout.rs 1
 test_sleep crates/core/src/git/runner.rs 2

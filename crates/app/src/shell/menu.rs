@@ -87,7 +87,7 @@ impl Shell {
             .collect()
     }
 
-    fn foot(&self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn foot(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let host = crate::remote::active_host(cx);
         let name = host.as_ref().map_or(LOCAL_NAME, |host| &host.name);
         let machine = action_row("menu.machine", name.to_owned(), Icon::Machine, |w, cx| {
@@ -109,7 +109,7 @@ impl Shell {
             .pt(space::SM)
             .child(self.jobs.clone())
             .children(update(cx))
-            .children(self.limits(cx))
+            .children(self.limits(window, cx))
             .child(
                 row()
                     .gap(space::XS)

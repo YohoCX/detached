@@ -202,11 +202,28 @@ fn the_menu_shows_a_row_a_provider_whose_limit_is_near_with_all_of_them_on_hover
     let claude_el = app.find("rail.limit.claude").unwrap();
     let agy_el = app.find("rail.limit.antigravity").unwrap();
     assert!(claude_el.bounds().top() < agy_el.bounds().top());
-    assert!(app.find("rail.meter.claude").is_some_and(|e| e.visible()));
+    let claude_meter = app.find("rail.meter.claude").unwrap();
+    let agy_meter = app.find("rail.meter.antigravity").unwrap();
+    assert!(claude_meter.visible());
+    assert!(agy_meter.visible());
     assert!(
-        app.find("rail.meter.antigravity")
-            .is_some_and(|e| e.visible())
+        agy_meter.bounds().size.width < claude_meter.bounds().size.width,
+        "bar shrinks for longer agent name: agy={:?} vs claude={:?}",
+        agy_meter.bounds().size.width,
+        claude_meter.bounds().size.width,
     );
+    app.update(|w, _| {
+        let name_right = |row_id: &'static str, name: &str| {
+            texts(w)
+                .into_iter()
+                .find(|t| t.visible() && t.text() == name && t.path().contains(&row_id.into()))
+                .unwrap_or_else(|| panic!("missing {name} in {row_id}"))
+                .bounds()
+                .right()
+        };
+        assert!(name_right("rail.limit.claude", "Claude") <= claude_meter.bounds().left());
+        assert!(name_right("rail.limit.antigravity", "Antigravity") <= agy_meter.bounds().left());
+    });
 
     let hover_tip = |app: &mut VisualTestContext, id: &'static str| -> String {
         app.update(|w, cx| w.hover("rail.settings", cx));
