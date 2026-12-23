@@ -41,7 +41,9 @@ use kit::find::{Find, findable};
 use ui::theme::chat as size;
 use ui::{space, theme};
 
-pub(crate) use format::{ask_diff_in, ask_input, diff_text, tool_summary_in, tool_title_in};
+pub(crate) use format::{
+    ask_diff_in, ask_input, diff_text, model_name, tool_summary_in, tool_title_in,
+};
 pub(super) use outgoing::Outgoing;
 
 use super::Chat;

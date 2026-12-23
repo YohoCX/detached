@@ -18,6 +18,13 @@ pub(crate) use diff::{DiffLine, ask_diff_in, diff_text, render_diff};
 
 use crate::util::{folder_name, span};
 
+/// What a picker calls the model an agent would answer with.
+pub(crate) fn model_name(model: Option<&str>, models: &[Model]) -> String {
+    model
+        .filter(|m| *m != "default")
+        .map_or("Default model".into(), |m| model_label(m, models))
+}
+
 pub(super) fn turn_labels(
     config: &TurnConfig,
     models: &[Model],

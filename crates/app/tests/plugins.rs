@@ -2139,7 +2139,7 @@ fn chat_composer_toggles_mcp_plugins_for_the_session(cx: &mut TestAppContext) {
 
     let repo_path = app.sb.path("repos/api").display().to_string();
     app.update(|_, cx| detached_app::chat::new_chat(repo_path.clone(), cx));
-    settle(&mut app);
+    settle(&app);
     // Toggle Notes off in the agent's menu.
     toggle_notes(&mut app);
 
