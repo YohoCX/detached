@@ -80,9 +80,11 @@ fn the_owner_and_the_agent_retitle_a_chat(cx: &mut TestAppContext) {
     let mut session = String::new();
     let app = &mut open_app_with(cx, |sb| session = adopted(sb).id);
     enter_room(app, &session);
-    let repo = app.workspace(|w, _| w.session_current().unwrap().to_owned());
-    app.update(|_, cx| chat::ask(repo.clone(), "first message".into(), cx));
-    let chat = app.update(|_, cx| chat::find(&repo, 0, cx).unwrap());
+    wait_until(app, |app| app.find("chat.composer").is_some());
+    app.click("chat.composer");
+    app.input("first message");
+    app.press("enter");
+    let chat = app.update(|_, cx| chat::open(cx)[0].2.clone());
     wait_until(app, |app| {
         app.update(|_, cx| chat.read(cx).state(cx) == chat::State::Done)
     });
@@ -556,6 +558,7 @@ fn the_list_of_chats_stays_whole_in_a_narrow_panel_at_130_percent(cx: &mut TestA
     app.update(|_, cx| chat::new_chat(repo.clone(), cx));
     app.update(|w, cx| dock::open("chats", w, cx));
     wait_until(app, |app| app.find(("chats.open", 0usize)).is_some());
+    let chats = app.find("chats").unwrap().bounds();
     let filter = app.find("chats.filter").unwrap().bounds();
     assert!(
         filter.right() <= chats.right() + px(1.),
