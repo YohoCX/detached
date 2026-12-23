@@ -15,7 +15,9 @@ fn a_plan_launch_fails_if_its_first_checkpoint_cannot_be_saved(cx: &mut TestAppC
     chat.update(cx, |s, cx| s.prompt(act_prompt(&plan), cx));
     wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
     let store = run_record::Store::open(&f.core, Path::new(&checkout)).unwrap();
-    std::fs::write(store.plan_store().unwrap(), "").unwrap();
+    let plans = store.plan_store().unwrap();
+    std::fs::create_dir_all(plans.parent().unwrap()).unwrap();
+    std::fs::write(plans, "").unwrap();
     answer_plan(&chat, Answer::Once, cx);
     wait_until(cx, |cx| chat.read(cx).state == State::Idle);
     let response = cx.read(|cx| said_from(&chat, 0, cx));
@@ -276,6 +278,7 @@ fn a_step_whose_trust_file_bytes_moved_with_the_same_items_goes_on(cx: &mut Test
 #[gpui::test]
 fn a_plan_checkpoints_when_a_running_steps_trust_is_revoked(cx: &mut TestAppContext) {
     use detached_core::council::marks;
+    use detached_core::settings::repo_defaults::{self, ExceptionEdit, TrustSetting};
 
     let f = boot_fake(cx, Fake::Claude);
     let (chat, checkout) = plan_chat(&f, "echo checked > ../gate-ran", cx);
@@ -307,7 +310,9 @@ fn a_plan_checkpoints_when_a_running_steps_trust_is_revoked(cx: &mut TestAppCont
                 if trusted {
                     marks::mark_repo(&core, &repo)
                 } else {
-                    marks::change(&core, |m| m.repos.retain(|r| r.name != repo))
+                    let ws = core.get_settings().workspaces[0].id.clone();
+                    let no = ExceptionEdit::Trust(Some(TrustSetting::untrusted()));
+                    repo_defaults::edit_exception(&core, &ws, &repo, no).map(drop)
                 }
             })
         });

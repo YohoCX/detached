@@ -1784,7 +1784,10 @@ fn settings_load_what_they_can_with_git_broken(cx: &mut TestAppContext) {
     wait_until(cx, |cx| labels(cx, "accounts.row") == ["Mine"]);
     cx.click("settings.nav.workspace");
     wait_until(cx, |cx| label(cx, ("settings.excluded", 0usize)) == lib);
-    cx.click(("settings.nav.project", 0usize));
+    cx.update(|w, cx| {
+        w.within(("settings.workspace.repo", 0usize))
+            .click("open", cx)
+    });
     wait_until(cx, |cx| said(cx).is_some_and(|s| s.error));
 }
 
@@ -1792,19 +1795,42 @@ fn settings_load_what_they_can_with_git_broken(cx: &mut TestAppContext) {
 fn a_repository_can_stop_fetching_by_itself(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
     let app = path(cx.sb.repo("app"));
-    let current = app.clone();
-    cx.workspace(|w, cx| w.set_current(Some(current), cx));
-    cx.update(|_, cx| settings::open(cx, "repository"));
+    let api = path(cx.sb.repo("group/api"));
+    cx.update(|_, cx| settings::open(cx, "repositories"));
+    wait_until(cx, |cx| cx.find("repos.exceptions.add").is_some());
+    reveal_setting(cx, "repos.exceptions.add");
+    cx.click("repos.exceptions.add");
     wait_until(cx, |cx| {
-        cx.find("project.fetch")
+        cx.find(("repos.exceptions.pick", 0usize)).is_some()
+    });
+    let app_idx = (0usize..8)
+        .find(|&i| {
+            cx.find(("repos.exceptions.pick", i))
+                .and_then(|e| e.label().map(str::to_owned))
+                .as_deref()
+                == Some("app")
+        })
+        .unwrap();
+    cx.click(("repos.exceptions.pick", app_idx));
+    wait_until(cx, |cx| {
+        cx.find(("repos.exception.fetch", 0usize))
             .is_some_and(|e| e.checked() == Some(true))
     });
-    cx.click("project.fetch");
+    reveal(cx, "settings.body", ("repos.exception.fetch", 0usize));
+    cx.click(("repos.exception.fetch", 0usize));
     wait_until(cx, |cx| {
-        let on = cx.update(|_, cx| {
-            detached_core::git::pull::auto_fetches(kernel::settings::Settings::get(cx), &app)
+        let (app_on, api_on) = cx.update(|_, cx| {
+            let s = kernel::settings::Settings::get(cx);
+            (
+                detached_core::git::pull::auto_fetches(s, &app),
+                detached_core::git::pull::auto_fetches(s, &api),
+            )
         });
-        !on && cx.find("project.fetch").unwrap().checked() == Some(false)
+        !app_on
+            && api_on
+            && cx
+                .find(("repos.exception.fetch", 0usize))
+                .is_some_and(|e| e.checked() == Some(false))
     });
 }
 

@@ -1,5 +1,6 @@
 use crate::common::*;
 use detached_app::settings;
+use detached_core::settings::repo_defaults::defaults_of;
 use detached_core::skills::{BLOCK, Config};
 use detached_core::store::{Kind, RepoStore};
 use gpui_kit::TestAppContext;
@@ -54,14 +55,8 @@ fn the_skills_page_lists_each_skill_with_its_source_and_stops_reading_agents(
     cx.click("skills.agents");
     wait_until(cx, |cx| cx.find("skills.Agents.lint").is_none());
     assert_eq!(cx.find("skills.agents").unwrap().checked(), Some(false));
-    let config = cx.update(|_, cx| kernel::core(cx).get_settings().block::<Config>(BLOCK));
-    assert_eq!(
-        config,
-        Some(Config {
-            agents: false,
-            ..Config::default()
-        })
-    );
+    let shared = cx.settings(|s| defaults_of(s, &s.workspaces[0].id).skills);
+    assert!(!shared.agents && shared.disabled.is_empty());
 }
 
 #[gpui_kit::test]
@@ -224,22 +219,13 @@ fn skills_repo_picker_switches_to_other_repo_without_changing_current(cx: &mut T
         skill(&w.join(".detached/skills/web-only"), "web skill");
     });
     let api = cx.sb.path("repos/api").display().to_string();
+    let web = cx.sb.path("repos/web").display().to_string();
     cx.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
     cx.update(|_, cx| settings::open(cx, "skills"));
-    wait_until(cx, |cx| {
-        cx.find("settings.project")
-            .is_some_and(|e| e.label() == Some("api"))
-            && cx.find("skills.Shared.api-only").is_some()
-    });
+    wait_until(cx, |cx| cx.find("skills.Shared.api-only").is_some());
     assert!(cx.find("skills.Shared.web-only").is_none());
 
-    let chosen = (0usize..4)
-        .find(|&n| {
-            cx.find(("settings.nav.project", n))
-                .is_some_and(|e| e.label() == Some("web"))
-        })
-        .unwrap();
-    cx.click(("settings.nav.project", chosen));
+    cx.update(|_, cx| settings::open_repo(cx, "skills", web));
     wait_until(cx, |cx| {
         cx.find("skills.Shared.web-only").is_some() && cx.find("skills.Shared.api-only").is_none()
     });

@@ -21,7 +21,8 @@ mod updates;
 mod workspace;
 mod worktrees;
 
-const PROJECT_PAGE: &str = "project";
+const REPOSITORIES_PAGE: &str = "repositories";
+const REPOSITORY_TARGET: &str = "repository";
 
 use std::collections::HashSet;
 
@@ -156,6 +157,13 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         "Workspaces",
         Group::Connections,
         workspace::page,
+    );
+    register_page(
+        cx,
+        REPOSITORIES_PAGE,
+        "Repositories",
+        Group::Repositories,
+        project::page,
     );
     register_page(cx, "sharing", "Sharing", Group::Section, sharing::page);
     register_page(cx, "skills", "Skills", Group::Section, skills::page);

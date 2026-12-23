@@ -1,9 +1,6 @@
 use std::{collections::HashSet, time::Duration};
 
-use detached_core::{
-    api,
-    git::pull::{auto_fetch_period, auto_fetches},
-};
+use detached_core::{api, git::pull::auto_fetch_period, settings::repo_defaults::Resolver};
 use futures::{StreamExt, stream};
 use gpui::{App, Global, Task};
 
@@ -93,10 +90,14 @@ fn tick(cx: &mut App) {
         .iter()
         .partition(|r| r.worktree_of.is_none());
     let mut seen = HashSet::new();
+    let resolver = Resolver::new(Settings::get(cx), &scope.workspace);
     let repos: Vec<_> = mains
         .into_iter()
         .chain(linked)
-        .filter(|r| auto_fetches(Settings::get(cx), r.worktree_of.as_ref().unwrap_or(&r.path)))
+        .filter(|r| {
+            let main = r.worktree_of.as_deref().unwrap_or(&r.path);
+            resolver.of(main).fetch.value
+        })
         .filter(|r| seen.insert(w.path_key_in(&scope, r.worktree_of.as_deref().unwrap_or(&r.path))))
         .map(|r| r.path.clone())
         .collect();

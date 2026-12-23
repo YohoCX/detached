@@ -2,11 +2,12 @@
 //! to the env store and never come back to the page.
 
 use detached_core::secrets::{self, Profiles, Scope};
+use detached_core::settings::repo_defaults::{self, ExceptionEdit};
 use gpui_kit::{
-    AnyView, App, AppContext, Context, ElementId, Entity, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, Window, div,
+    AnyView, App, AppContext, ClickEvent, Context, Div, ElementId, Entity, IntoElement,
+    ParentElement, Render, SharedString, Styled, Subscription, Window, div,
 };
-use kernel::calls::{Scope as Route, ScopeId};
+use kernel::calls::{Scope as Route, ScopeId, SettingsEdit};
 use kernel::resource::Interest;
 use kernel::secrets::EnvEdit;
 use kernel::settings::Settings;
@@ -17,26 +18,82 @@ use kit::controls::{Button, FieldState, button, field, segmented};
 use kit::patterns::{Setting, banner, said, setting, settings, settings_page};
 use kit::tokens::{space, width};
 
+#[derive(Clone, PartialEq, Eq)]
+enum Mode {
+    Global,
+    WorkspaceDefault,
+    RepoException(String),
+}
+
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
-    page_in(None, cx)
+    page_in(Mode::Global, String::new(), None, cx)
 }
 
-pub(super) fn project_page(_: &mut Window, cx: &mut App) -> AnyView {
-    page_in(Some(Scope::Repository), cx)
+pub(super) fn workspace_default_page(route: Route, cx: &mut App) -> AnyView {
+    page_in(Mode::WorkspaceDefault, "ws.".into(), Some(route), cx)
 }
 
-fn page_in(default_scope: Option<Scope>, cx: &mut App) -> AnyView {
+pub(super) fn repo_exception_page(
+    route: Route,
+    repo: String,
+    index: usize,
+    cx: &mut App,
+) -> AnyView {
+    page_in(
+        Mode::RepoException(repo),
+        format!("ex.{index}."),
+        Some(route),
+        cx,
+    )
+}
+
+/// Whether `edit` deletes values that `repo` alone has.
+pub(super) fn clears(route: &Route, repo: &str, edit: &ExceptionEdit, cx: &App) -> bool {
+    use ExceptionEdit::{EnvironmentsDefault, EnvironmentsOff, ResetAll};
+    let own = Settings::in_scope(cx, route.id())
+        .map(|s| repo_defaults::effective(s, &route.id().workspace, repo).environments);
+    matches!(edit, EnvironmentsOff | EnvironmentsDefault | ResetAll)
+        && own.is_some_and(|own| own.is_own() && !own.value.is_empty())
+}
+
+/// Asks in the place of the button `id`; a double click on it keeps the values.
+pub(super) fn sure(
+    id: &str,
+    remove: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    keep: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    let id = |what| SharedString::from(format!("{id}.{what}"));
+    row()
+        .flex_none()
+        .gap(space::SM)
+        .child(
+            button(id("confirm"), "Remove its environments")
+                .bad()
+                .on_click(remove),
+        )
+        .child(button(id("keep"), "Keep them").on_click(keep))
+}
+
+fn page_in(mode: Mode, prefix: String, fixed_route: Option<Route>, cx: &mut App) -> AnyView {
     cx.new(|cx| {
-        let route = Workspace::get(cx).scope().clone();
+        let route = fixed_route
+            .clone()
+            .unwrap_or_else(|| Workspace::get(cx).scope().clone());
+        let fixed_repo = match &mode {
+            Mode::RepoException(repo) => Some(repo.clone()),
+            _ => None,
+        };
         let mut page = Page {
+            mode,
+            prefix,
             observed: None,
-            target: (route.id().clone(), None),
+            target: (route.id().clone(), fixed_repo),
             route,
-            default_scope,
             pending: None,
             removing: None,
+            clearing: false,
             layers: None,
-            scope: default_scope,
+            scope: None,
             form: None,
             busy: false,
             error: None,
@@ -64,11 +121,14 @@ struct Destination {
 }
 
 struct Page {
+    mode: Mode,
+    prefix: String,
     observed: Option<(ScopeId, Option<String>)>,
     route: Route,
-    default_scope: Option<Scope>,
     pending: Option<Destination>,
     removing: Option<String>,
+    /// Whether "No environments" waits for a yes.
+    clearing: bool,
     target: (ScopeId, Option<String>),
     scope: Option<Scope>,
     layers: Option<Interest<[Profiles; 2]>>,
@@ -80,19 +140,31 @@ struct Page {
 }
 
 impl Page {
+    fn id(&self, name: &str) -> SharedString {
+        super::prefixed(&self.prefix, name)
+    }
+
     fn follow(&mut self, cx: &mut Context<Self>) {
+        if self.mode != Mode::Global {
+            let route = Workspace::get(cx).scope().clone();
+            if route.id() != &self.target.0 {
+                self.target.0 = route.id().clone();
+                self.route = route;
+            }
+            cx.notify();
+            return;
+        }
         let route = Workspace::get(cx).scope().clone();
         let checkout = super::target_repo(cx);
         let target = (route.id().clone(), checkout.clone());
         if self.observed.as_ref() != Some(&target) {
             self.observed = Some(target.clone());
             if self.target != target {
-                let scope = checkout.as_ref().and(self.default_scope);
                 self.navigate(
                     Destination {
                         route,
                         checkout,
-                        scope,
+                        scope: None,
                     },
                     cx,
                 );
@@ -102,10 +174,14 @@ impl Page {
     }
 
     fn scope_label(&self) -> &'static str {
-        match self.scope {
-            None => "everywhere",
-            Some(Scope::Repository) => "in this repository",
-            Some(Scope::Worktree) => "in this checkout",
+        match &self.mode {
+            Mode::WorkspaceDefault => "for repositories here",
+            Mode::RepoException(_) => "for this repository",
+            Mode::Global => match self.scope {
+                None => "everywhere",
+                Some(Scope::Repository) => "in this repository",
+                Some(Scope::Worktree) => "in this checkout",
+            },
         }
     }
 
@@ -157,16 +233,29 @@ impl Page {
     }
 
     fn profiles(&self, cx: &App) -> Profiles {
-        match self.scope {
-            None => Settings::in_scope(cx, &self.target.0)
-                .and_then(|s| s.block(secrets::BLOCK))
+        let saved = Settings::in_scope(cx, &self.target.0);
+        match &self.mode {
+            Mode::WorkspaceDefault => saved
+                .map(|s| repo_defaults::defaults_of(s, &self.target.0.workspace).environments)
                 .unwrap_or_default(),
-            Some(scope) => self
-                .layers
-                .as_ref()
-                .and_then(|r| r.read(cx).value.as_ref())
-                .map(|layers| layers[usize::from(scope == Scope::Worktree)].clone())
+            Mode::RepoException(repo) => saved
+                .map(|s| {
+                    repo_defaults::effective(s, &self.target.0.workspace, repo)
+                        .environments
+                        .value
+                })
                 .unwrap_or_default(),
+            Mode::Global => match self.scope {
+                None => saved
+                    .and_then(|s| s.block(secrets::BLOCK))
+                    .unwrap_or_default(),
+                Some(scope) => self
+                    .layers
+                    .as_ref()
+                    .and_then(|r| r.read(cx).value.as_ref())
+                    .map(|layers| layers[usize::from(scope == Scope::Worktree)].clone())
+                    .unwrap_or_default(),
+            },
         }
     }
 
@@ -229,27 +318,55 @@ impl Page {
             .map(|(n, v)| (text(n).trim().to_string(), text(v)))
             .filter(|(n, _)| !n.is_empty())
             .collect();
-        let edit = match self.scope.zip(self.target.1.clone()) {
-            Some((scope, checkout)) => EnvEdit::SaveOverride {
-                checkout,
-                scope,
+        let ws = self.target.0.workspace.clone();
+        let edit = match &self.mode {
+            Mode::WorkspaceDefault => EnvEdit::SaveShared {
+                workspace: ws,
                 profile,
                 vars,
             },
-            None => EnvEdit::SaveProfile { profile, vars },
+            Mode::RepoException(repo) => EnvEdit::SaveOwn {
+                workspace: ws,
+                repo: repo.clone(),
+                profile,
+                vars,
+            },
+            Mode::Global => match self.scope.zip(self.target.1.clone()) {
+                Some((scope, checkout)) => EnvEdit::SaveOverride {
+                    checkout,
+                    scope,
+                    profile,
+                    vars,
+                },
+                None => EnvEdit::SaveProfile { profile, vars },
+            },
         };
         self.run(cx, edit);
     }
 
     fn remove(&mut self, profile: String, cx: &mut Context<Self>) {
-        let edit = match self.scope.zip(self.target.1.clone()) {
-            Some((scope, checkout)) => EnvEdit::SaveOverride {
-                checkout,
-                scope,
+        let ws = self.target.0.workspace.clone();
+        let edit = match &self.mode {
+            Mode::WorkspaceDefault => EnvEdit::SaveShared {
+                workspace: ws,
                 profile,
                 vars: vec![],
             },
-            None => EnvEdit::RemoveProfile(profile),
+            Mode::RepoException(repo) => EnvEdit::SaveOwn {
+                workspace: ws,
+                repo: repo.clone(),
+                profile,
+                vars: vec![],
+            },
+            Mode::Global => match self.scope.zip(self.target.1.clone()) {
+                Some((scope, checkout)) => EnvEdit::SaveOverride {
+                    checkout,
+                    scope,
+                    profile,
+                    vars: vec![],
+                },
+                None => EnvEdit::RemoveProfile(profile),
+            },
         };
         self.run(cx, edit);
     }
@@ -311,11 +428,12 @@ impl Page {
 
     fn editor(&self, f: &Form, cx: &Context<Self>) -> impl IntoElement + use<> {
         let name = f.profile.is_none().then(|| {
-            let name = field("env.name", &f.name, "Name");
-            setting("env.name.row", "Name").control(div().w(width::letters(40)).child(name))
+            let name = field(self.id("env.name"), &f.name, "Name");
+            setting(self.id("env.name.row"), "Name")
+                .control(div().w(width::letters(40)).child(name))
         });
         let vars = f.vars.iter().enumerate().map(|(i, (name, value))| {
-            let id = |what| SharedString::from(format!("env.var.{i}.{what}"));
+            let id = |what| self.id(&format!("env.var.{i}.{what}"));
             row()
                 .w_full()
                 .py(space::XS)
@@ -325,14 +443,24 @@ impl Page {
         let acts = row()
             .w_full()
             .py(space::SM)
-            .child(self.button("env.add", "Add a variable", |p, w, cx| p.add(w, cx), cx))
+            .child(self.button(
+                self.id("env.add"),
+                "Add a variable",
+                |p, w, cx| p.add(w, cx),
+                cx,
+            ))
             .child(div().flex_1())
             .child(
-                self.button("env.cancel", "Cancel", |p, _, cx| p.leave_form(cx), cx)
-                    .quiet(),
+                self.button(
+                    self.id("env.cancel"),
+                    "Cancel",
+                    |p, _, cx| p.leave_form(cx),
+                    cx,
+                )
+                .quiet(),
             )
             .child(
-                self.button("env.save", "Save", |p, _, cx| p.save(cx), cx)
+                self.button(self.id("env.save"), "Save", |p, _, cx| p.save(cx), cx)
                     .main(),
             );
         let title = match &f.profile {
@@ -344,12 +472,15 @@ impl Page {
             .about("An empty value keeps the one it has")
             .children(name)
             .children(vars)
-            .children((self.error.clone()).map(|e| said("env.error", e, Tone::Bad)))
+            .children((self.error.clone()).map(|e| said(self.id("env.error"), e, Tone::Bad)))
             .child(acts)
     }
 
     /// What stops being so when `name` goes.
     fn effect(&self, name: &str, cx: &App) -> String {
+        if self.mode != Mode::Global {
+            return format!("Nothing will be named {name} here");
+        }
         let layers = (self.layers.as_ref()).and_then(|l| l.read(cx).value.as_ref());
         let shared = Settings::in_scope(cx, &self.target.0)
             .and_then(|s| s.block::<Profiles>(secrets::BLOCK));
@@ -366,7 +497,7 @@ impl Page {
     }
 
     fn profile(&self, name: &str, vars: &[String], cx: &Context<Self>) -> Setting {
-        let id = |what| SharedString::from(format!("env.{what}.{name}"));
+        let id = |what| self.id(&format!("env.{what}.{name}"));
         let of = name.to_owned();
         let row = setting(id("profile"), name.to_owned());
         if self.removing.as_deref() == Some(name) {
@@ -442,6 +573,9 @@ impl Page {
 
     /// The form is still about what was shown before.
     fn behind(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        if self.mode != Mode::Global {
+            return None;
+        }
         let behind = (self.observed.as_ref()).is_some_and(|now| *now != self.target);
         (behind && self.pending.is_none()).then(|| {
             let follow = |p: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
@@ -458,6 +592,9 @@ impl Page {
     }
 
     fn scopes(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        if self.mode != Mode::Global {
+            return None;
+        }
         const SCOPES: [Option<Scope>; 3] = [None, Some(Scope::Repository), Some(Scope::Worktree)];
         let path = self.target.1.clone()?;
         let pick = segmented(
@@ -478,23 +615,64 @@ impl Page {
 
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let new = (self.form.is_none())
-            .then(|| self.button("env.new", "New", |p, w, cx| p.edit(None, w, cx), cx));
-        // On a repository's page the row over it is its name.
-        let (head, new) = match self.default_scope {
-            None => (
+        let new = (self.form.is_none()).then(|| {
+            self.button(
+                self.id("env.new"),
+                "New",
+                |p, w, cx| p.edit(None, w, cx),
+                cx,
+            )
+        });
+        let (head, new) = match self.mode {
+            Mode::Global => (
                 Some(settings_page("settings.env", "Environments", new)),
                 None,
             ),
-            Some(_) => (None, new),
+            Mode::WorkspaceDefault | Mode::RepoException(_) => (None, new),
+        };
+        let off = match &self.mode {
+            Mode::RepoException(repo) if self.form.is_none() => {
+                let has_default = Settings::in_scope(cx, &self.target.0).is_some_and(|s| {
+                    !repo_defaults::defaults_of(s, &self.target.0.workspace)
+                        .environments
+                        .is_empty()
+                });
+                let cur_empty = self.profiles(cx).is_empty();
+                (has_default && !cur_empty).then(|| {
+                    let (id, repo) = (self.id("env.off"), repo.clone());
+                    let clear = cx.listener(move |p, _, _, cx| {
+                        let off = ExceptionEdit::EnvironmentsOff;
+                        p.clearing = !p.clearing && clears(&p.route, &repo, &off, cx);
+                        if !p.clearing {
+                            let edit = SettingsEdit::RepoException {
+                                workspace: p.target.0.workspace.clone(),
+                                repo: repo.clone(),
+                                edit: off,
+                            };
+                            super::notice_failure(p.route.edit_settings(cx, edit), cx);
+                        }
+                        cx.notify();
+                    });
+                    if self.clearing {
+                        let keep = cx.listener(|p, _, _, cx| {
+                            p.clearing = false;
+                            cx.notify();
+                        });
+                        return sure(&id, clear, keep);
+                    }
+                    let off = button(id, "No environments").quiet();
+                    row().child(off.disabled(self.busy).on_click(clear))
+                })
+            }
+            _ => None,
         };
         let fault = (self.scope.and(self.layers.as_ref()))
             .and_then(|layers| layers.read(cx).error.clone())
-            .map(|e| said("env.overrides.error", e, Tone::Bad));
+            .map(|e| said(self.id("env.overrides.error"), e, Tone::Bad));
         let profiles = self.profiles(cx);
         let none = profiles.is_empty().then(|| {
             said(
-                "env.none",
+                self.id("env.none"),
                 "None yet. An environment is a set of variables a mission or a terminal gets",
                 Tone::Dim,
             )
@@ -503,17 +681,24 @@ impl Render for Page {
             .map(|(name, vars)| self.profile(name, vars, cx))
             .collect();
         let error = (self.error.clone().filter(|_| self.form.is_none()))
-            .map(|e| said("env.error", e, Tone::Bad));
+            .map(|e| said(self.id("env.error"), e, Tone::Bad));
         let list = settings().children(none).children(rows).children(error);
         let note = "Values are kept encrypted. A log shows one of 4 characters or more as \
                     [redacted]; a shorter one is seen by agents that read the log";
+        let actions = (new.is_some() || off.is_some()).then(|| {
+            row()
+                .justify_end()
+                .gap(space::SM)
+                .children(off)
+                .children(new)
+        });
         let body = column()
             .gap(space::MD)
             .children(self.behind(cx))
             .children(self.switching(cx))
             .children(self.scopes(cx))
             .children(fault)
-            .children(new.map(|new| row().justify_end().child(new)))
+            .children(actions)
             .child(list)
             .children(self.form.as_ref().map(|f| self.editor(f, cx)))
             .child(small(note).faint().wraps());

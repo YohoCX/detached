@@ -14,6 +14,7 @@ use crate::types::{EnvInfo, RepoInfo};
 
 mod keymap;
 pub mod remote_nat;
+pub mod repo_defaults;
 mod upgrade;
 mod work_limit;
 pub use keymap::{Keymap, TerminalKeys};
@@ -227,6 +228,7 @@ impl Settings {
         check!(Goes::BLOCK, BTreeMap<String, Goes>);
         check!(crate::usage::BLOCK, crate::usage::Pricing);
         check!(remote_nat::BLOCK, remote_nat::NatMappings);
+        check!(repo_defaults::BLOCK, repo_defaults::Block);
         names
     }
 
@@ -528,7 +530,9 @@ impl AppState {
         self.update_field("workspaces", |s| {
             s.workspaces.retain(|w| w.id != id);
             crate::knowledge::prune_workspace(s, &id);
+            repo_defaults::prune_workspace(s, &id);
         })?;
+        let _ = crate::secrets::set_workspace(self, &id, Default::default());
         let _ = crate::chat_index::archive_workspace(self, &id, &folders);
         Ok(())
     }

@@ -183,6 +183,7 @@ fn each_page_opens_by_its_id(cx: &mut TestAppContext) {
         ("remote", "settings.remote"),
         ("alerts", "settings.alerts"),
         ("workspace", "settings.workspace"),
+        ("repositories", "settings.repositories"),
         ("files", "settings.files"),
         ("plugins", "settings.plugins"),
     ];
@@ -282,6 +283,7 @@ fn the_pages_list_by_group_and_a_registered_one_shows_in_its_own(cx: &mut TestAp
         "Network",
         "Environments",
         "Stub",
+        "Repositories",
         "Installed",
         "Catalog",
     ];
@@ -332,7 +334,7 @@ fn hidden_names_round_trip_through_the_files_page(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn sharing_can_pick_a_workspaces_own_remote_and_include_forks(cx: &mut TestAppContext) {
-    use detached_core::council::marks::{self, Council, Mark};
+    use detached_core::council::marks::{self, Mark};
 
     let cx = &mut open_app_with(cx, |sb| {
         let repo = sb.path("repos/r");
@@ -356,9 +358,9 @@ fn sharing_can_pick_a_workspaces_own_remote_and_include_forks(cx: &mut TestAppCo
     choose(cx, "sharing.marks.workspace.Default.remote", "upstream");
     wait_until(cx, |cx| {
         cx.settings(|s| {
-            s.block::<Council>(marks::BLOCK)
-                .and_then(|c| c.workspaces.into_iter().next())
-                .is_some_and(|w| w.remote.as_deref() == Some("upstream"))
+            let ws = &s.workspaces[0].id;
+            let trust = detached_core::settings::repo_defaults::defaults_of(s, ws).trust;
+            trust.trusted && trust.remote.as_deref() == Some("upstream")
         })
     });
     cx.update(|_, cx| settings::open(cx, "workspace"));
@@ -367,8 +369,9 @@ fn sharing_can_pick_a_workspaces_own_remote_and_include_forks(cx: &mut TestAppCo
     cx.click("settings.workspace.forks");
     wait_until(cx, |cx| {
         cx.settings(|s| {
-            s.block::<Council>(marks::BLOCK)
-                .is_some_and(|c| c.workspaces.first().is_some_and(|w| w.forks))
+            let ws = &s.workspaces[0].id;
+            let trust = detached_core::settings::repo_defaults::defaults_of(s, ws).trust;
+            trust.trusted && trust.forks && trust.remote.as_deref() == Some("upstream")
         })
     });
 }
@@ -755,31 +758,19 @@ fn settings_repo_picker_switches_repository_env_and_follows_focused_view(cx: &mu
     app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
     settle(app);
 
-    let pick_project = |app: &mut VisualTestContext, name: &str| {
-        let item = (0usize..8)
-            .find(|&i| {
-                app.find(("settings.nav.project", i))
-                    .and_then(|e| e.label().map(str::to_owned))
-                    .as_deref()
-                    == Some(name)
-            })
-            .expect("project nav item");
-        app.click(("settings.nav.project", item));
-    };
-
-    // Switch Projects nav to `web`: Project page reloads in place and saves to `web`.
+    // Opening a repository's Settings tab shows its accounts and saves to that repo only.
     app.update(|_, cx| settings::open(cx, "repository"));
     wait_until(app, |cx| {
-        cx.find("settings.project")
-            .is_some_and(|e| e.label() == Some("api"))
+        cx.find("project.overview.path")
+            .is_some_and(|e| e.label() == Some(api.as_str()))
             && cx
                 .find(("settings.account", 0usize))
                 .is_some_and(|e| e.value() == Some("API Account"))
     });
-    pick_project(app, "web");
+    app.update(|_, cx| settings::open_project(cx, web.clone()));
     wait_until(app, |cx| {
-        cx.find("settings.project")
-            .is_some_and(|e| e.label() == Some("web"))
+        cx.find("project.overview.path")
+            .is_some_and(|e| e.label() == Some(web.as_str()))
             && cx
                 .find(("settings.account", 0usize))
                 .is_some_and(|e| e.value() == Some("Web Account"))
@@ -800,7 +791,8 @@ fn settings_repo_picker_switches_repository_env_and_follows_focused_view(cx: &mu
         api::get_settings(&core).repo_accounts.contains_key(&web)
     });
     assert!(!api::get_settings(&core).repo_accounts.contains_key(&api));
-    app.click("settings.nav.env");
+    app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
+    app.update(|_, cx| settings::open_repo(cx, "env", web.clone()));
     wait_until(app, |cx| cx.find("env.new").is_some());
     app.update(|w, cx| w.within("env.scope").click(("option", 1usize), cx));
     wait_until(app, |cx| cx.find("env.new").is_some());
@@ -830,19 +822,17 @@ fn settings_repo_picker_switches_repository_env_and_follows_focused_view(cx: &mu
     app.update(|_, cx| settings::close(cx));
     wait_until(app, |cx| cx.find("settings").is_none());
 
-    // Reopening Repository on `api` must not reuse the cached model mutated to `web`.
+    // Reopening Repository on `api` shows `api`, not `web`.
     app.update(|_, cx| settings::open(cx, "repository"));
     wait_until(app, |cx| {
-        cx.find("settings.project")
-            .is_some_and(|e| e.label() == Some("api"))
+        cx.find("project.overview.path")
+            .is_some_and(|e| e.label() == Some(api.as_str()))
             && cx
                 .find(("settings.account", 0usize))
                 .is_some_and(|e| e.value() == Some("API Account"))
     });
-    app.update(|_, cx| settings::close(cx));
-    wait_until(app, |cx| cx.find("settings").is_none());
 
-    // Opening Settings while a `web`-picked view is focused defaults Settings to `web`.
+    // Opening Repository settings while a `web`-picked view is focused opens `web`.
     open_tab(app, "bottom.Log");
     wait_until(app, |cx| cx.find("log.repo").is_some());
     app.click("log.repo");
@@ -859,13 +849,9 @@ fn settings_repo_picker_switches_repository_env_and_follows_focused_view(cx: &mu
     });
     app.update(|_, cx| settings::open(cx, "repository"));
     wait_until(app, |cx| {
-        cx.find("settings.project")
-            .is_some_and(|e| e.label() == Some("web"))
+        cx.find("project.overview.path")
+            .is_some_and(|e| e.label() == Some(web.as_str()))
     });
-    assert_eq!(
-        app.workspace(|w, _| w.current().map(String::from)),
-        Some(api)
-    );
 }
 
 #[gpui_kit::test]
@@ -1019,27 +1005,72 @@ fn settings_nav_moves_with_j_k_filters_pages_and_traps_focus(cx: &mut TestAppCon
 
 #[gpui_kit::test]
 fn project_list_filters_in_settings_nav(cx: &mut TestAppContext) {
+    use detached_core::settings::repo_defaults::{self, ExceptionEdit};
+
     let cx = &mut open_app_with(cx, |sb| {
         repo(sb, "api");
         repo(sb, "web");
         repo(sb, "docs");
     });
     wait_until(cx, |cx| cx.workspace(|w, _| w.repos().len() == 3));
+    let (ws, web) = cx.workspace(|w, _| {
+        let ws = w.scope().id().workspace.clone();
+        let web = w
+            .repos()
+            .iter()
+            .find(|r| r.name == "web")
+            .unwrap()
+            .path
+            .clone();
+        (ws, web)
+    });
+    // The menu has Repositories once; individual repositories leave the menu.
     cx.press("secondary-,");
     wait_until(cx, |cx| cx.find("settings").is_some());
     let items = nav(cx);
-    assert!(items.contains(&"api".to_string()));
-    assert!(items.contains(&"web".to_string()));
-    assert!(items.contains(&"docs".to_string()));
+    assert_eq!(
+        items
+            .iter()
+            .filter(|i| i.as_str() == "Repositories")
+            .count(),
+        1
+    );
+    assert!(!items.contains(&"api".to_string()));
+    assert!(!items.contains(&"web".to_string()));
+    assert!(!items.contains(&"docs".to_string()));
 
+    // Search finds shared settings by their names.
     cx.press("/");
+    cx.input("Finished work");
+    wait_until(cx, |cx| {
+        cx.find("settings.nav.repositories")
+            .is_some_and(|e| e.selected() == Some(true))
+            && cx.find("settings.repositories").is_some()
+    });
+
+    // Adding an exception for `web` makes search find `web` by its name and unfold it.
+    cx.update(|_, cx| {
+        let edit = kernel::calls::SettingsEdit::RepoException {
+            workspace: ws.clone(),
+            repo: web.clone(),
+            edit: ExceptionEdit::Fetch(Some(false)),
+        };
+        kernel::workspace::Workspace::get(cx)
+            .scope()
+            .edit_settings(cx, edit)
+            .detach();
+    });
+    wait_until(cx, |cx| {
+        cx.settings(|s| repo_defaults::effective(s, &ws, &web).has_own())
+    });
+    cx.press("secondary-a");
     cx.input("web");
     wait_until(cx, |cx| {
-        cx.find("settings.project")
+        cx.find(("settings.nav.exception", 0usize))
             .is_some_and(|e| e.label() == Some("web"))
+            && cx.find(("repos.exception.body", 0usize)).is_some()
     });
     let filtered = nav(cx);
-    assert!(filtered.contains(&"web".to_string()));
     assert!(!filtered.contains(&"api".to_string()));
     assert!(!filtered.contains(&"docs".to_string()));
 }
@@ -1057,46 +1088,40 @@ fn project_page_shows_its_sections_for_the_selected_repo(cx: &mut TestAppContext
 
     cx.update(|_, cx| settings::open_project(cx, api.clone()));
     wait_until(cx, |cx| {
-        cx.find("settings.project")
-            .is_some_and(|e| e.label() == Some("api"))
+        cx.find("repository.settings").is_some()
+            && cx.find("settings.repo.none").is_some()
             && cx
-                .find("project.section.processes")
-                .is_some_and(|e| e.label() == Some("Processes"))
+                .find("project.overview.path")
+                .is_some_and(|e| e.label() == Some(api.as_str()))
     });
     for sec in [
-        "project.overview",
-        "settings.repo",
-        "project.section.worktrees",
-        "project.section.env",
+        "repository.settings.shared",
+        "project.overview.place",
+        "settings.repo.none",
         "project.section.processes",
-        "project.section.skills",
-        "project.section.sharing",
+        "repository.settings.worktrees",
+        "repository.settings.sharing",
+        "project.remove.row",
     ] {
         assert!(cx.find(sec).is_some(), "missing {sec}");
     }
     assert_eq!(
-        cx.find("project.overview.path")
-            .and_then(|e| e.label().map(String::from)),
-        Some(api)
+        cx.find("repository.settings.shared.state")
+            .and_then(|e| e.label().map(String::from))
+            .as_deref(),
+        Some("Uses the shared settings")
     );
-    let web_idx = (0usize..4)
-        .find(|&i| {
-            cx.find(("settings.nav.project", i))
-                .and_then(|e| e.label().map(str::to_owned))
-                .as_deref()
-                == Some("web")
-        })
-        .unwrap();
-    cx.click(("settings.nav.project", web_idx));
+    // The link opens Settings › Repositories.
+    cx.click("repository.settings.shared.open");
+    wait_until(cx, |cx| cx.find("settings.repositories").is_some());
+
+    cx.update(|_, cx| settings::open_project(cx, web.clone()));
     wait_until(cx, |cx| {
-        cx.find("settings.project")
-            .is_some_and(|e| e.label() == Some("web"))
+        cx.find("settings").is_none()
             && cx
                 .find("project.overview.path")
                 .is_some_and(|e| e.label() == Some(web.as_str()))
     });
-    cx.click("project.section.env.toggle");
-    wait_until(cx, |cx| cx.find("env.new").is_some());
 }
 
 #[gpui_kit::test]
@@ -1113,20 +1138,17 @@ fn project_settings_from_repo_context_menu_and_palette_opens_that_repo(cx: &mut 
     open_repositories(cx);
     pick_for_repo(cx, &web, "settings");
     wait_until(cx, |cx| {
-        cx.find("settings.project")
-            .is_some_and(|e| e.label() == Some("web"))
+        cx.find("repository.settings").is_some()
+            && cx
+                .find("project.overview.path")
+                .is_some_and(|e| e.label() == Some(web.as_str()))
     });
-    assert_eq!(
-        cx.workspace(|w, _| w.current().map(String::from)),
-        Some(api.clone())
-    );
 
-    cx.press("escape");
-    wait_until(cx, |cx| cx.find("settings").is_none());
+    cx.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "settings.project"));
     wait_until(cx, |cx| {
-        cx.find("settings.project")
-            .is_some_and(|e| e.label() == Some("api"))
+        cx.find("project.overview.path")
+            .is_some_and(|e| e.label() == Some(api.as_str()))
     });
 }
 
@@ -1135,35 +1157,61 @@ fn a_section_with_its_own_environments_says_so(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         repo(sb, "api");
     });
-    let api = cx.workspace(|w, _| w.repos()[0].path.clone());
-    cx.update(|_, cx| settings::open_project(cx, api));
-    wait_until(cx, |cx| cx.find("project.section.env.toggle").is_some());
-    assert!(cx.find("project.changed.env").is_none());
-
-    reveal_setting(cx, "project.section.env.toggle");
-    cx.click("project.section.env.toggle");
-    wait_until(cx, |cx| cx.find("env.new").is_some());
-    reveal_setting(cx, "env.new");
-    cx.click("env.new");
+    cx.update(|_, cx| settings::open(cx, "repositories"));
+    wait_until(cx, |cx| cx.find("repos.exceptions.empty").is_some());
+    reveal_setting(cx, "repos.exceptions.add");
+    cx.click("repos.exceptions.add");
+    wait_until(cx, |cx| {
+        cx.find(("repos.exceptions.pick", 0usize)).is_some()
+    });
+    cx.click(("repos.exceptions.pick", 0usize));
+    wait_until(cx, |cx| {
+        cx.find(("repos.exception.env.toggle", 0usize)).is_some()
+    });
+    reveal(cx, "settings.body", ("repos.exception.env.toggle", 0usize));
+    cx.click(("repos.exception.env.toggle", 0usize));
+    wait_until(cx, |cx| cx.find("ex.0.env.new").is_some());
+    reveal_setting(cx, "ex.0.env.new");
+    cx.click("ex.0.env.new");
     for (field, text) in [
-        ("env.name", "dev"),
-        ("env.var.0.name", "PORT"),
-        ("env.var.0.value", "4001"),
+        ("ex.0.env.name", "dev"),
+        ("ex.0.env.var.0.name", "PORT"),
+        ("ex.0.env.var.0.value", "4001"),
     ] {
         reveal_setting(cx, field);
         cx.click(field);
         cx.input(text);
     }
-    reveal_setting(cx, "env.save");
-    cx.click("env.save");
-    let said = |cx: &mut VisualTestContext, id: &'static str| {
-        cx.find(id).and_then(|e| e.label().map(String::from))
+    reveal_setting(cx, "ex.0.env.save");
+    cx.click("ex.0.env.save");
+    wait_until(cx, |cx| {
+        cx.find(("repos.exception.diff", 0usize))
+            .and_then(|e| e.label().map(String::from))
+            .as_deref()
+            == Some("Environments: dev")
+    });
+    assert!(cx.find("repos.exception.0.env.reset").is_some());
+
+    // Values that go for good are asked about first.
+    let has_values = |cx: &mut gpui_kit::VisualTestContext| {
+        let repo = cx.workspace(|w, _| w.repos()[0].path.clone());
+        let core = cx.update(|_, cx| kernel::core(cx).clone());
+        detached_core::secrets::values_for(&core, "dev", repo.as_ref()).is_ok()
     };
-    wait_until_or(
-        cx,
-        |cx| said(cx, "project.changed.env").as_deref() == Some("Set here"),
-        |cx| format!("{:?}", said(cx, "env.error")),
-    );
+    for (answer, kept) in [
+        ("repos.exception.0.all.reset.keep", true),
+        ("repos.exception.0.all.reset.confirm", false),
+    ] {
+        reveal_setting(cx, "repos.exception.0.all.reset");
+        cx.click("repos.exception.0.all.reset");
+        wait_until(cx, |cx| cx.find(answer).is_some());
+        assert!(has_values(cx));
+        cx.click(answer);
+        settle(cx);
+        wait_until(cx, |cx| {
+            has_values(cx) == kept && cx.find("repos.exceptions.empty").is_none() == kept
+        });
+    }
 }
 
 #[gpui_kit::test]
@@ -1245,15 +1293,13 @@ fn project_settings_normalizes_worktrees_to_their_main_repo(cx: &mut TestAppCont
     open_repositories(cx);
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "settings.project"));
     wait_until(cx, |cx| {
-        cx.find("settings.project")
-            .is_some_and(|e| e.label() == Some("api"))
+        cx.find("repository.settings").is_some()
             && cx
                 .find("project.overview.path")
                 .is_some_and(|e| e.label() == Some(main.as_str()))
     });
 
-    cx.press("escape");
-    wait_until(cx, |cx| cx.find("settings").is_none());
+    cx.update(|w, cx| pages::open(pages::REPOSITORIES, w, cx));
     cx.update(|_, cx| settings::open_project(cx, wt));
     wait_until(cx, |cx| {
         cx.find("project.overview.path")
@@ -1289,50 +1335,134 @@ fn a_workspace_with_nothing_removed_says_nothing_of_it_and_hidden_rows_are_one_l
 fn a_repository_says_where_finished_work_goes_and_what_it_passes(cx: &mut TestAppContext) {
     use std::path::Path;
 
+    use detached_core::git::pull::auto_fetches;
     use detached_core::processes::{self, Agents, gate};
     use detached_core::sessions::tasks::Goes;
 
     let cx = &mut open_app_with(cx, |sb| {
         let api = repo(sb, "api");
+        let web = repo(sb, "web");
         let scripts = r#"{"scripts":{"test":"node test.js"}}"#;
         sb.commit(&api, "package.json", scripts, "scripts");
+        sb.commit(&web, "README.md", "web\n", "web");
     });
-    let api = cx.workspace(|w, _| w.repos()[0].path.clone());
-    let check = |cx: &mut TestApp| {
+    wait_until(cx, |cx| cx.workspace(|w, _| w.repos().len() == 2));
+    let (api, web) = cx.workspace(|w, _| {
+        let find = |n| w.repos().iter().find(|r| r.name == n).unwrap().path.clone();
+        (find("api"), find("web"))
+    });
+    let check = |cx: &mut TestApp, path: &str| {
         let core = cx.update(|_, cx| kernel::core(cx).clone());
-        let entry = processes::entry(&core, Path::new(&api), gate::NAME).unwrap();
+        let entry = processes::entry(&core, Path::new(path), gate::NAME).unwrap();
         entry.map(|e| e.def.unwrap()).map(|d| (d.command, d.agents))
     };
     let state = |cx: &mut VisualTestContext| {
-        let state = cx.find("project.check.state");
-        state.and_then(|e| e.label().map(String::from))
+        cx.find("repos.default.check.state")
+            .and_then(|e| e.label().map(String::from))
     };
-    cx.update(|_, cx| settings::open_project(cx, api.clone()));
-    wait_until(cx, |cx| cx.find("project.goes.row").is_some());
-    reveal_setting(cx, "project.goes.row");
-    cx.update(|w, cx| w.within("project.goes").click(("option", 1usize), cx));
-    wait_until(cx, |cx| cx.settings(|s| Goes::of(s, &api) == Goes::Main));
-    cx.update(|w, cx| w.within("project.goes").click(("option", 0usize), cx));
+
+    // Changing the shared defaults at the top changes both repositories at once.
+    cx.update(|_, cx| settings::open(cx, "repositories"));
+    wait_until(cx, |cx| cx.find("repos.default.goes.row").is_some());
+    assert_eq!(
+        cx.find("repos.exceptions.empty")
+            .and_then(|e| e.label().map(String::from))
+            .as_deref(),
+        Some("Every repository uses these settings.")
+    );
+    reveal_setting(cx, "repos.default.goes.row");
+    cx.update(|w, cx| w.within("repos.default.goes").click(("option", 1usize), cx));
     wait_until(cx, |cx| {
-        cx.settings(|s| Goes::of(s, &api) == Goes::MergeRequest)
+        cx.settings(|s| Goes::of(s, &api) == Goes::Main && Goes::of(s, &web) == Goes::Main)
+    });
+    cx.click("repos.default.fetch");
+    wait_until(cx, |cx| {
+        cx.settings(|s| !auto_fetches(s, &api) && !auto_fetches(s, &web))
     });
 
-    reveal_setting(cx, "project.check.change");
-    cx.click("project.check.change");
-    wait_until(cx, |cx| cx.find(("project.check.script", 0usize)).is_some());
-    cx.click(("project.check.script", 0usize));
-    wait_until(cx, |cx| state(cx).as_deref() == Some("npm run test"));
-    assert_eq!(check(cx), Some(("npm run test".into(), Agents::Start)));
-
-    cx.click("project.check.change");
-    cx.click("project.check.command");
-    cx.press("secondary-a");
+    reveal_setting(cx, "repos.default.check.change");
+    cx.click("repos.default.check.change");
+    wait_until(cx, |cx| cx.find("repos.default.check.command").is_some());
+    cx.click("repos.default.check.command");
     cx.input("make check");
     cx.press("enter");
     wait_until(cx, |cx| state(cx).as_deref() == Some("make check"));
+    assert_eq!(check(cx, &api), Some(("make check".into(), Agents::Start)));
+    assert_eq!(check(cx, &web), Some(("make check".into(), Agents::Start)));
 
-    cx.click("project.check.change");
-    cx.click("project.check.remove");
+    // Add an exception for `web`: it keeps its own value when defaults change, then goes back.
+    reveal_setting(cx, "repos.exceptions.add");
+    cx.click("repos.exceptions.add");
+    wait_until(cx, |cx| {
+        cx.find(("repos.exceptions.pick", 0usize)).is_some()
+    });
+    let web_item = (0usize..4)
+        .find(|&i| {
+            cx.find(("repos.exceptions.pick", i))
+                .and_then(|e| e.label().map(str::to_owned))
+                .as_deref()
+                == Some("web")
+        })
+        .unwrap();
+    cx.click(("repos.exceptions.pick", web_item));
+    wait_until(cx, |cx| cx.find(("repos.exception.body", 0usize)).is_some());
+
+    reveal(cx, "settings.body", ("repos.exception.fetch", 0usize));
+    cx.click(("repos.exception.fetch", 0usize));
+    wait_until(cx, |cx| cx.settings(|s| auto_fetches(s, &web)));
+    reveal_setting(cx, "repos.exception.0.check.change");
+    cx.click("repos.exception.0.check.change");
+    wait_until(cx, |cx| {
+        cx.find("repos.exception.0.check.command").is_some()
+    });
+    reveal_setting(cx, "repos.exception.0.check.command");
+    cx.click("repos.exception.0.check.command");
+    cx.press("secondary-a");
+    cx.input("make test");
+    cx.press("enter");
+    wait_until(cx, |cx| {
+        cx.find(("repos.exception.diff", 0usize))
+            .and_then(|e| e.label().map(String::from))
+            .as_deref()
+            == Some("Check: make test, fetch on")
+    });
+
+    // Changing the top default again moves `api`, while `web` keeps its exception.
+    reveal_setting(cx, "repos.default.fetch");
+    cx.click("repos.default.fetch");
+    wait_until(cx, |cx| cx.settings(|s| auto_fetches(s, &api)));
+    cx.click("repos.default.fetch");
+    wait_until(cx, |cx| cx.settings(|s| !auto_fetches(s, &api)));
+    assert!(cx.settings(|s| auto_fetches(s, &web)));
+    assert_eq!(check(cx, &web), Some(("make test".into(), Agents::Start)));
+    assert_eq!(check(cx, &api), Some(("make check".into(), Agents::Start)));
+
+    // The repository's own Settings tab shows what it has of its own.
+    cx.update(|_, cx| settings::open_project(cx, web.clone()));
+    wait_until(cx, |cx| {
+        cx.find("repository.settings.shared.state")
+            .and_then(|e| e.label().map(String::from))
+            .as_deref()
+            == Some("Check: make test, fetch on")
+    });
+    cx.click("repository.settings.shared.open");
+    wait_until(cx, |cx| cx.find(("repos.exception.body", 0usize)).is_some());
+
+    // Going back to the default restores shared values and empties Exceptions.
+    reveal_setting(cx, "repos.exception.0.fetch.reset");
+    cx.click("repos.exception.0.fetch.reset");
+    wait_until(cx, |cx| cx.settings(|s| !auto_fetches(s, &web)));
+    reveal_setting(cx, "repos.exception.0.check.reset");
+    cx.click("repos.exception.0.check.reset");
+    wait_until(cx, |cx| cx.find("repos.exceptions.empty").is_some());
+    assert_eq!(check(cx, &web), Some(("make check".into(), Agents::Start)));
+
+    // Clearing the default check removes it from both repositories.
+    reveal_setting(cx, "repos.default.check.change");
+    cx.click("repos.default.check.change");
+    wait_until(cx, |cx| cx.find("repos.default.check.remove").is_some());
+    cx.click("repos.default.check.remove");
     wait_until(cx, |cx| state(cx).is_some_and(|s| s.starts_with("None.")));
-    assert_eq!(check(cx), None);
+    assert_eq!(check(cx, &api), None);
+    assert_eq!(check(cx, &web), None);
 }

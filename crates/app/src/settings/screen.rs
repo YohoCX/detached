@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use detached_core::settings::repo_defaults::Resolver;
 use gpui_kit::base::{FocusTrapElement, POPUP_PRIORITY, TestSupportExt};
 use gpui_kit::{
     AnyView, App, AppContext, Context, DismissEvent, Entity, EntityId, EventEmitter, FocusHandle,
@@ -9,6 +10,7 @@ use gpui_kit::{
     Role, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window, anchored,
     deferred, div, point, prelude::FluentBuilder, px,
 };
+use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, column, row};
 use kit::controls::icon_button;
@@ -17,15 +19,12 @@ use kit::input::{Enter, Escape, InputEvent, InputState, MoveDown, MoveUp};
 use kit::tokens::{space, width};
 
 use super::host::{AgentPageKey, DraftContext, Drafts};
-use super::{
-    Group, Open, OpenTarget, PROJECT_PAGE, Page, Pages, RepoTarget, agents, env, nav, project,
-    project_of, set_repo_target, sharing, target_repo,
-};
+use super::{Open, OpenTarget, Page, Pages, REPOSITORIES_PAGE, agents, nav, project, sharing};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum NavTarget {
     Page(&'static str),
-    Project(String),
+    Exception(String),
 }
 
 pub(super) struct Screen {
@@ -36,15 +35,16 @@ pub(super) struct Screen {
     scroll: ScrollHandle,
     offsets: HashMap<&'static str, Point<Pixels>>,
     pub(super) page: &'static str,
+    selected_exception: Option<String>,
     /// By group, each page's view made when the screen opened.
     pub(super) pages: Vec<(Page, AnyView)>,
-    project: Entity<project::Page>,
     pub(super) agent_pages: HashMap<AgentPageKey, AnyView>,
     agent_target: Option<AgentPageKey>,
     /// Whether the menu is over the page of a narrow window.
     pub(super) menu: bool,
     _filter: Subscription,
     _workspace: Subscription,
+    _settings: Subscription,
     _lost: Subscription,
 }
 
@@ -87,26 +87,10 @@ impl Screen {
                 (p, view)
             })
             .collect();
-        let view_of = |id: &str| {
-            pages
-                .iter()
-                .find(|(p, _)| p.id == id)
-                .map(|(_, v)| v.clone())
-        };
-        let embedded = project::Embedded {
-            worktrees: view_of("worktrees"),
-            env: env::project_page(window, cx),
-            skills: view_of("skills"),
-            sharing: view_of("sharing"),
-        };
-        let project = cx.new(|cx| project::Page::new(embedded, cx));
         let known = pages.iter().find(|p| p.0.id == id);
-        let initial_page = if id == PROJECT_PAGE {
-            PROJECT_PAGE
-        } else {
-            known.or(pages.first()).map_or(id, |p| p.0.id)
-        };
+        let initial_page = known.or(pages.first()).map_or(id, |p| p.0.id);
         let _workspace = Workspace::observe(cx, |_, cx| cx.notify());
+        let _settings = cx.observe(&Settings::global(cx), |_, _, cx| cx.notify());
         // A form that closes takes the keyboard with it, and Escape would not close Settings.
         let _lost = cx.on_focus_lost(window, |s, window, cx| s.focus.focus(window, cx));
         Screen {
@@ -117,64 +101,56 @@ impl Screen {
             scroll: ScrollHandle::new(),
             offsets: HashMap::new(),
             page: initial_page,
+            selected_exception: None,
             pages,
-            project,
             agent_pages: drafts.agents,
             agent_target: None,
             menu: false,
             _filter,
             _workspace,
+            _settings,
             _lost,
         }
     }
 
-    pub(super) fn projects(&self, cx: &App) -> Vec<detached_core::types::RepoInfo> {
-        Workspace::get(cx)
-            .repos()
+    pub(super) fn exception_repos(&self, cx: &App) -> Vec<detached_core::types::RepoInfo> {
+        let w = Workspace::get(cx);
+        let scope = w.scope().id();
+        let Some(saved) = Settings::in_scope(cx, scope) else {
+            return Vec::new();
+        };
+        let saved = Resolver::new(saved, &scope.workspace);
+        w.repos()
             .iter()
-            .filter(|r| r.worktree_of.is_none())
+            .filter(|r| r.worktree_of.is_none() && saved.of(&r.path).has_own())
             .cloned()
             .collect()
     }
 
-    fn is_repo_page(&self, id: &str) -> bool {
-        id == "repository"
-            || (self.pages.iter()).any(|(p, _)| p.id == id && p.group == Group::Section)
-    }
-
-    fn active_project(&self, cx: &App) -> Option<String> {
-        Some(project_of(target_repo(cx)?, cx))
-    }
-
     pub(super) fn selected_nav(&self, cx: &App) -> Option<NavTarget> {
-        if self.page == PROJECT_PAGE {
-            self.active_project(cx).map(NavTarget::Project)
-        } else {
-            Some(NavTarget::Page(self.page))
+        if self.page == REPOSITORIES_PAGE
+            && !self.filter.read(cx).value().trim().is_empty()
+            && let Some(repo) = &self.selected_exception
+        {
+            return Some(NavTarget::Exception(repo.clone()));
         }
+        Some(NavTarget::Page(self.page))
     }
 
     pub(super) fn select_nav(&mut self, target: NavTarget, cx: &mut Context<Self>) {
         match target {
-            NavTarget::Page(id) => self.show(id, cx),
-            NavTarget::Project(repo) => self.select_project(repo, None, cx),
+            NavTarget::Page(id) => {
+                self.selected_exception = None;
+                self.show(id, cx);
+            }
+            NavTarget::Exception(repo) => {
+                self.selected_exception = Some(repo.clone());
+                self.show(REPOSITORIES_PAGE, cx);
+                if let Some(page) = self.repositories() {
+                    page.update(cx, |p, cx| p.open_exception(repo, cx));
+                }
+            }
         }
-    }
-
-    fn select_project(
-        &mut self,
-        repo: String,
-        focus_section: Option<&'static str>,
-        cx: &mut Context<Self>,
-    ) {
-        self.offsets.insert(self.page, self.scroll.offset());
-        self.context.1 = Some(repo.clone());
-        set_repo_target(RepoTarget::Pinned(repo), cx);
-        self.page = PROJECT_PAGE;
-        self.project
-            .update(cx, |p, cx| p.set_focus_section(focus_section, cx));
-        self.scroll.set_offset(point(px(0.), px(0.)));
-        cx.notify();
     }
 
     pub(super) fn step_page(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -206,11 +182,8 @@ impl Screen {
         }
     }
 
-    pub(super) fn page_ids(&self, cx: &App) -> HashSet<EntityId> {
-        let mut ids: HashSet<_> = self.pages.iter().map(|(_, v)| v.entity_id()).collect();
-        ids.insert(self.project.entity_id());
-        ids.insert(self.project.read(cx).env_entity_id());
-        ids
+    pub(super) fn page_ids(&self, _cx: &App) -> HashSet<EntityId> {
+        self.pages.iter().map(|(_, v)| v.entity_id()).collect()
     }
 
     pub(super) fn sharing(&self) -> Option<Entity<sharing::Page>> {
@@ -218,32 +191,20 @@ impl Screen {
         view.clone().downcast().ok()
     }
 
+    fn repositories(&self) -> Option<Entity<project::Page>> {
+        let (_, view) = self.pages.iter().find(|(p, _)| p.id == REPOSITORIES_PAGE)?;
+        view.clone().downcast().ok()
+    }
+
     pub(super) fn open(&mut self, request: &Open, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = false;
-        if request.0 == PROJECT_PAGE {
-            let repo = self
-                .active_project(cx)
-                .or_else(|| self.projects(cx).first().map(|r| r.path.clone()));
-            if let Some(repo) = repo {
-                self.select_project(repo, None, cx);
-            } else {
-                self.page = PROJECT_PAGE;
-                self.project
-                    .update(cx, |p, cx| p.set_focus_section(None, cx));
-            }
-        } else if self.is_repo_page(request.0) {
-            if let Some(repo) = target_repo(cx) {
-                self.offsets.insert(self.page, self.scroll.offset());
-                self.context.1 = Some(repo);
-                self.page = PROJECT_PAGE;
-                self.project
-                    .update(cx, |p, cx| p.set_focus_section(Some(request.0), cx));
-                self.scroll.set_offset(point(px(0.), px(0.)));
-            } else {
-                self.show(request.0, cx);
-            }
-        } else {
-            self.show(request.0, cx);
+        self.selected_exception = None;
+        self.show(request.0, cx);
+        if request.0 == REPOSITORIES_PAGE
+            && let Some(OpenTarget::Repo(repo)) = &request.2
+            && let Some(page) = self.repositories()
+        {
+            page.update(cx, |p, cx| p.open_exception(repo.clone(), cx));
         }
         match &request.2 {
             Some(OpenTarget::Agent {
@@ -282,9 +243,6 @@ impl Screen {
     }
 
     fn shown(&self) -> Option<AnyView> {
-        if self.page == PROJECT_PAGE {
-            return Some(self.project.clone().into());
-        }
         let agent = (self.agent_target.as_ref())
             .filter(|_| self.page == "agents")
             .and_then(|key| self.agent_pages.get(key));

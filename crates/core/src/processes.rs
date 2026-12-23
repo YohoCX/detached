@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::proc::pty::{self, CommandBuilder, Pty, PtySize};
 use crate::secrets;
+use crate::settings::repo_defaults;
 use crate::state::{AppState, Cancel};
 use crate::store::{self, Item, Kind, RepoStore, Scope};
 
@@ -66,23 +67,20 @@ pub fn list(state: &AppState, repo: &Path) -> Result<Vec<Entry>> {
     let store = RepoStore::open(state, repo)?;
     let items = store.list(state, Kind::Processes)?.into_iter();
     let items = items.filter(|i| !i.overridden && i.name.ends_with(EXT));
-    Ok(items
+    let found = items
         .map(|item| {
-            let name = item
-                .name
-                .strip_suffix(EXT)
-                .unwrap_or(&item.name)
-                .to_string();
+            let name = item.name.strip_suffix(EXT).unwrap_or(&item.name).to_owned();
             let def = load(&item).map(|d| Definition {
                 name: name.clone(),
                 ..d
             });
             Entry { name, item, def }
         })
-        .collect())
+        .collect();
+    Ok(repo_defaults::with_check(state, repo, found))
 }
 
-fn load(item: &Item) -> std::result::Result<Definition, String> {
+pub(crate) fn load(item: &Item) -> std::result::Result<Definition, String> {
     if !item.trusted {
         return Err("Accept it on the Sharing page first.".into());
     }
@@ -122,12 +120,13 @@ pub fn create(state: &AppState, repo: &Path, def: &Definition) -> Result<()> {
     let lock = state.locks.get(&store.local);
     let _guard = lock.lock().unwrap();
     for scope in [Scope::Local, Scope::Shared] {
-        if store
-            .path(state, Kind::Processes, scope, &name)?
-            .try_exists()?
-        {
+        let path = store.path(state, Kind::Processes, scope, &name)?;
+        if path.try_exists()? {
             return Err(Error::ProcessExists(def.name.clone()));
         }
+    }
+    if repo_defaults::own_check(state, &store, def)? {
+        return Ok(());
     }
     match store.write_locked(state, Kind::Processes, &name, &files) {
         Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -142,6 +141,7 @@ pub fn save(state: &AppState, repo: &Path, def: &Definition) -> Result<()> {
     crate::knowledge::require_writable(state, repo)?;
     let files = definition_file(def)?;
     let store = RepoStore::open(state, repo)?;
+    let name = format!("{}{EXT}", def.name);
     match find(state, &store, &def.name)? {
         Some(item) if !item.trusted => Err(Error::Other(format!(
             "Accept {} on the Sharing page before changing it.",
@@ -151,12 +151,8 @@ pub fn save(state: &AppState, repo: &Path, def: &Definition) -> Result<()> {
             store::atomic(&item.path, &files[Path::new("")])?;
             store::remember(state, &item.path, &store::hash(&files, &Default::default()))
         }
-        None => store.write(
-            state,
-            Kind::Processes,
-            &format!("{}{EXT}", def.name),
-            &files,
-        ),
+        None if repo_defaults::own_check(state, &store, def)? => Ok(()),
+        None => store.write(state, Kind::Processes, &name, &files),
     }
 }
 
@@ -179,6 +175,7 @@ pub fn remove(state: &AppState, repo: &Path, name: &str) -> Result<()> {
             }
             store::revoke(state, &item.path.to_string_lossy())
         }
+        None if name == gate::NAME && repo_defaults::no_check(state, &store.repo)? => Ok(()),
         None => Err(Error::Other(format!("No process \"{name}\"."))),
     }
 }

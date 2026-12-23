@@ -13,7 +13,7 @@ pub const BLOCK: &str = "knowledge";
 /// Workspace id -> read-only repository or folder paths.
 pub type Map = BTreeMap<String, Vec<String>>;
 
-fn norm(path: &Path) -> PathBuf {
+pub(crate) fn norm(path: &Path) -> PathBuf {
     if let Ok(real) = crate::os::canonical(path) {
         return real;
     }

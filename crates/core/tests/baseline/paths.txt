@@ -192,7 +192,6 @@ path_dock crates/app/src/sessions/mod.rs 1
 path_dock crates/app/src/settings/api.rs 1
 path_dock crates/app/src/settings/host.rs 2
 path_dock crates/app/src/settings/mod.rs 2
-path_dock crates/app/src/settings/project.rs 1
 path_dock crates/app/src/settings/updates.rs 2
 path_dock crates/app/src/shell.rs 17
 path_dock crates/app/src/shell/controls.rs 10

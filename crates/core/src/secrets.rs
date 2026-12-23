@@ -9,7 +9,12 @@ use ring::rand::{SecureRandom, SystemRandom};
 
 use crate::base64;
 use crate::error::{Error, Result};
+use crate::settings::repo_defaults;
 use crate::state::AppState;
+
+mod defaults;
+pub(crate) use defaults::{Layers, clear_repository, names, set_workspace};
+pub use defaults::{save_repository, save_workspace};
 
 /// Settings' block: profile -> its variables' names.
 pub const BLOCK: &str = "envProfiles";
@@ -18,7 +23,7 @@ const FILE: &str = "secrets";
 #[cfg(target_os = "linux")]
 const HOST_KEY: &str = "env-store.key";
 
-type Values = BTreeMap<String, BTreeMap<String, String>>;
+pub(crate) type Values = BTreeMap<String, BTreeMap<String, String>>;
 pub type Profiles = BTreeMap<String, Vec<String>>;
 
 /// Each profile's variable names.
@@ -227,23 +232,31 @@ fn scope_root(state: &AppState, path: &Path, scope: Scope) -> Result<std::path::
     }
 }
 
+/// The names a checkout has over those of everywhere: its repository's, shared ones too, and its own.
 pub fn overrides(state: &AppState, path: &Path) -> Result<[Profiles; 2]> {
-    let repo = scope_key(
-        &scope_root(state, path, Scope::Repository)?,
-        Scope::Repository,
-    )?;
     let tree = scope_key(&scope_root(state, path, Scope::Worktree)?, Scope::Worktree)?;
     let all = read(state)?;
-    Ok([repo, tree].map(|key| {
-        all.iter()
-            .filter_map(|(k, v)| {
-                Some((
-                    k.strip_prefix(&key)?.to_owned(),
-                    v.keys().cloned().collect(),
-                ))
-            })
-            .collect()
-    }))
+    let repo = defaults::repository(state, &all, path)?;
+    Ok([repo, names(&defaults::layer(&all, &tree))])
+}
+
+/// `vars` as they are saved over `old`: an empty value keeps the one it has.
+fn merged(
+    old: Option<&BTreeMap<String, String>>,
+    vars: &[(String, String)],
+) -> Result<BTreeMap<String, String>> {
+    let mut values = BTreeMap::new();
+    for (name, value) in vars {
+        let value = if value.is_empty() {
+            old.and_then(|old| old.get(name))
+                .cloned()
+                .ok_or_else(|| Error::Other(format!("{name} needs a value.")))?
+        } else {
+            value.clone()
+        };
+        values.insert(name.clone(), value);
+    }
+    Ok(values)
 }
 
 pub fn save_override(
@@ -253,24 +266,18 @@ pub fn save_override(
     profile: &str,
     vars: &[(String, String)],
 ) -> Result<()> {
+    if scope == Scope::Repository
+        && let Some((ws, repo)) = repo_defaults::place(&state.get_settings(), path)
+    {
+        return save_repository(state, &ws, &repo, profile, vars);
+    }
     check_profile(profile)?;
     check_vars(vars)?;
     let lock = state.locks.get(&state.data_dir.join(FILE));
     let _guard = lock.lock().unwrap();
     let key = scope_key(&scope_root(state, path, scope)?, scope)? + profile;
     let mut all = read(state)?;
-    let mut values = BTreeMap::new();
-    for (name, value) in vars {
-        let value = if value.is_empty() {
-            all.get(&key)
-                .and_then(|old| old.get(name))
-                .cloned()
-                .ok_or_else(|| Error::Other(format!("{name} needs a value.")))?
-        } else {
-            value.clone()
-        };
-        values.insert(name.clone(), value);
-    }
+    let values = merged(all.get(&key), vars)?;
     if values.is_empty() {
         if all.remove(&key).is_none() {
             return Ok(());
@@ -310,13 +317,15 @@ pub fn values_for(state: &AppState, profile: &str, path: &Path) -> Result<Vec<(S
                 .filter(|(k, _)| names.contains(k)),
         );
     }
+    let mut layers = vec![defaults::shared(state, &all, path).remove(profile)];
     for scope in [Scope::Repository, Scope::Worktree] {
-        if let Ok(root) = scope_root(state, path, scope)
-            && let Some(layer) = all.remove(&(scope_key(&root, scope)? + profile))
-        {
-            found = true;
-            values.extend(layer);
+        if let Ok(root) = scope_root(state, path, scope) {
+            layers.push(all.remove(&(scope_key(&root, scope)? + profile)));
         }
+    }
+    for layer in layers.into_iter().flatten() {
+        found = true;
+        values.extend(layer);
     }
     if !found {
         return Err(Error::Other(format!("No env profile \"{profile}\".")));

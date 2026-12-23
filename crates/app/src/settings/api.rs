@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use detached_core::state::AppState;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, EntityId, Global, IntoElement, Render, Subscription, Task,
-    Window, WindowId,
+    AnyView, App, AppContext, Context, EntityId, Global, IntoElement, Render, SharedString,
+    Subscription, Task, Window, WindowId,
 };
 use kernel::calls::{Machine, Scope, ScopeId, SettingsPage};
 use kernel::settings::Settings;
@@ -93,6 +93,14 @@ pub(crate) fn save(
     let core = kernel::core(cx).clone();
     let saved = kernel::blocking::run(cx, move || write(&core));
     notice_failure(saved, cx);
+}
+
+pub(super) fn prefixed(prefix: &str, name: &str) -> SharedString {
+    if prefix.is_empty() {
+        SharedString::from(name.to_owned())
+    } else {
+        SharedString::from(format!("{prefix}{name}"))
+    }
 }
 
 pub(crate) fn notice_failure<T: 'static>(
@@ -205,9 +213,34 @@ pub(super) fn project_of(repo: String, cx: &App) -> String {
         .unwrap_or(repo)
 }
 
-/// Opens Settings on the project page for `repo` without changing `Workspace::current()`.
+/// Opens the repository's own Settings tab.
+type OpenRepository = fn(&str, &mut Window, &mut App);
+
+struct GlobalOpenRepository(OpenRepository);
+
+impl Global for GlobalOpenRepository {}
+
+pub fn register_open_repository(cx: &mut App, open: OpenRepository) {
+    cx.set_global(GlobalOpenRepository(open));
+}
+
+pub(super) fn open_repository_page(repo: &str, window: &mut Window, cx: &mut App) {
+    if let Some(open) = cx.try_global::<GlobalOpenRepository>().map(|g| g.0) {
+        open(repo, window, cx);
+    }
+}
+
+/// Opens Settings on the repository's own Settings tab without changing Settings' page.
 pub fn open_project(cx: &mut App, repo: String) {
-    open_repo(cx, super::PROJECT_PAGE, project_of(repo, cx));
+    open_repo(cx, super::REPOSITORY_TARGET, project_of(repo, cx));
+}
+
+/// Opens Settings › Repositories, unfolding `repo` when given.
+pub fn open_repositories(cx: &mut App, repo: Option<String>) {
+    match repo {
+        Some(repo) => open_repo(cx, super::REPOSITORIES_PAGE, project_of(repo, cx)),
+        None => open(cx, super::REPOSITORIES_PAGE),
+    }
 }
 
 /// Switches pages inside an open Settings dialog without changing its pinned repo.
@@ -290,8 +323,16 @@ fn show_agent(scope: Scope, provider: &'static str, log_in: bool, window: &Windo
     }
 }
 
-pub(super) fn open_shared_skill(name: String, scope: detached_core::store::Scope, cx: &mut App) {
+pub(super) fn open_shared_skill(
+    repo: Option<String>,
+    name: String,
+    scope: detached_core::store::Scope,
+    cx: &mut App,
+) {
     let window = crate::window::main_window(cx).map(|w| w.window_id());
+    if let Some(repo) = repo {
+        super::set_repo_target(RepoTarget::Pinned(repo), cx);
+    }
     if let Some(o) = cx.try_global::<GlobalOpener>() {
         let item = super::sharing::ItemFocus { name, scope };
         o.0.clone().update(cx, |_, cx| {

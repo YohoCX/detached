@@ -21,8 +21,10 @@ fn extension_changes(before: &settings::Settings, after: &settings::Settings) ->
         changes.push(On::Plugins);
     }
     let key = detached_core::skills::BLOCK;
+    let shared = settings::repo_defaults::BLOCK;
     if before.block::<detached_core::skills::Config>(key)
         != after.block::<detached_core::skills::Config>(key)
+        || before.other.get(shared) != after.other.get(shared)
     {
         changes.push(On::Skills);
     }
@@ -236,6 +238,9 @@ pub(crate) fn refresh(cx: &mut App) {
                 .chain(value.mr_remotes.keys().filter(|repo| !before.contains_key(*repo)))
                 .cloned()
                 .collect::<Vec<_>>();
+            let shared = settings::repo_defaults::BLOCK;
+            let checks_changed =
+                snapshot.read(cx).other.get(shared) != value.other.get(shared);
             let changes = extension_changes(snapshot.read(cx), &value);
             snapshot.update(cx, |s, cx| {
                 *s = Settings {
@@ -248,6 +253,17 @@ pub(crate) fn refresh(cx: &mut App) {
             });
             for on in changes {
                 resource::input(cx, Input::Machine(&Machine::Local, on));
+            }
+            if checks_changed {
+                let w = Workspace::get(cx);
+                let scope = w.local_id().clone();
+                let paths: Vec<_> = (w.local_repos().iter())
+                    .filter(|r| r.worktree_of.is_none())
+                    .map(|r| r.path.clone())
+                    .collect();
+                for repo in paths {
+                    crate::invalidate::process_definitions_changed(cx, &scope, &repo);
+                }
             }
             for repo in remotes {
                 crate::invalidate::mr_remote(cx, repo);

@@ -16,6 +16,7 @@ use crate::state::{AppState, Cancel};
 use crate::store;
 
 pub const NAME: &str = "check";
+pub(crate) const FILE: &str = "check.toml";
 const PREFIX: &str = "gate-";
 const ID_LEN: usize = 16;
 const PAGE: usize = 64 * 1024;

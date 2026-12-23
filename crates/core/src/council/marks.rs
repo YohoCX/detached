@@ -14,6 +14,7 @@ use crate::env::Env;
 use crate::error::Result;
 use crate::git::runner::{self, Kind, Opts, out};
 use crate::settings::Workspace;
+use crate::settings::repo_defaults::{self, ExceptionEdit, TrustSetting};
 use crate::state::AppState;
 
 /// The settings block.
@@ -175,6 +176,15 @@ pub fn mark_repo(core: &AppState, repo: &str) -> Result<()> {
     if whole(core, &load(core), repo).is_some() {
         return Ok(());
     }
+    let place = repo_defaults::place(&core.get_settings(), Path::new(repo));
+    if let Some((ws, at)) = place.filter(|(_, at)| repo_path(at) == repo_path(repo)) {
+        let trust = TrustSetting {
+            trusted: true,
+            ..TrustSetting::default()
+        };
+        let edit = ExceptionEdit::Trust(Some(trust));
+        return repo_defaults::edit_exception(core, &ws, &at, edit).map(drop);
+    }
     change(core, |p| {
         p.repos.push(Mark {
             name: repo.into(),
@@ -213,26 +223,8 @@ fn repo_path(path: &str) -> PathBuf {
 }
 
 /// The mark that trusts `repo` as a whole, with its words.
-fn whole<'a>(core: &AppState, p: &'a Council, repo: &str) -> Option<(&'a Mark, String)> {
-    let path = repo_path(repo);
-    if let Some(m) = p
-        .repos
-        .iter()
-        .find(|m| m.name == repo)
-        .or_else(|| p.repos.iter().find(|m| repo_path(&m.name) == path))
-    {
-        return Some((m, "trusted by repo".into()));
-    }
-    let settings = core.get_settings();
-    let ws = settings.workspaces.iter().filter(|w| {
-        w.folders.iter().any(|f| path.starts_with(repo_path(f)))
-            && !w.excluded_repos.iter().any(|r| repo_path(r) == path)
-    });
-    ws.filter_map(|w| {
-        p.workspace_mark(&w.id, &w.name)
-            .map(|m| (m, format!("trusted by workspace {}", w.name)))
-    })
-    .next()
+fn whole(core: &AppState, p: &Council, repo: &str) -> Option<(Mark, String)> {
+    repo_defaults::trust_for(core, p, repo)
 }
 
 pub fn classify(core: &AppState, p: &Council, s: &Subject) -> Result<Trust> {
@@ -540,13 +532,12 @@ mod tests {
         change(core, |p| p.workspaces.clear()).unwrap();
         assert!(!covers(core, &repo));
         mark_repo(core, &repo).unwrap();
-        assert_eq!(
-            load(core).repos,
-            [Mark {
-                name: repo,
-                ..Mark::default()
-            }]
-        );
+        let mark = Mark {
+            name: repo.clone(),
+            ..Mark::default()
+        };
+        let marked = whole(core, &load(core), &repo);
+        assert_eq!(marked, Some((mark, "trusted by repo".into())));
     }
 
     #[test]

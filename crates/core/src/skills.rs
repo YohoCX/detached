@@ -127,7 +127,7 @@ impl Skills {
         let env = core.env();
         let get = proc::parent(&env);
         let home = claude::home(&get);
-        let config: Config = core.get_settings().block(BLOCK).unwrap_or_default();
+        let config = crate::settings::repo_defaults::skills_for(core, workspace, repo);
         let mut s = Skills::default();
         if let Some(repo) = repo {
             let store = RepoStore::open(core, repo.as_ref())?;

@@ -59,6 +59,19 @@ const PAGES: &[(&str, &[&str])] = &[
         &["Devices", "Pairing", "Relay server", "Network check"],
     ),
     ("env", &["Variables", "Secrets"]),
+    (
+        "repositories",
+        &[
+            "Fetch in the background",
+            "Finished work",
+            "Check",
+            "Council trust",
+            "Include forks",
+            "Skills",
+            "Environments",
+            "Exceptions",
+        ],
+    ),
     ("plugins", &["Catalog", "MCP tools", "Hooks"]),
 ];
 
@@ -112,21 +125,24 @@ impl Screen {
     fn matches(&self, group: Group, cx: &App) -> Vec<(NavTarget, Option<&'static str>)> {
         let query = self.filter.read(cx).value();
         let query = query.trim();
-        if group == Group::Repositories {
-            let projects = self.projects(cx);
-            return kit::fuzzy::filter(&projects, query, |r| r.name.as_str())
-                .into_iter()
-                .map(|hit| (NavTarget::Project(hit.item.path.clone()), None))
-                .collect();
-        }
-        (self.pages.iter())
+        let mut found: Vec<_> = (self.pages.iter())
             .filter(|(p, _)| p.group == group)
             .filter_map(|(p, _)| {
                 let titled = !kit::fuzzy::filter(&[p.title], query, |t| t).is_empty();
                 let setting = named(p.id, query).filter(|_| !titled);
                 (titled || setting.is_some()).then_some((NavTarget::Page(p.id), setting))
             })
-            .collect()
+            .collect();
+        if group == Group::Repositories && !query.is_empty() {
+            let exceptions = self.exception_repos(cx);
+            for hit in kit::fuzzy::filter(&exceptions, query, |r| r.name.as_str()) {
+                found.push((
+                    NavTarget::Exception(hit.item.path.clone()),
+                    Some("Repositories"),
+                ));
+            }
+        }
+        found
     }
 
     pub(super) fn visible_nav(&self, cx: &App) -> Vec<NavTarget> {
@@ -151,10 +167,10 @@ impl Screen {
                     None => row,
                 }
             }
-            NavTarget::Project(path) => {
-                let projects = self.projects(cx);
-                let i = projects.iter().position(|r| r.path == *path)?;
-                list_row(("settings.nav.project", i), projects[i].name.clone())
+            NavTarget::Exception(path) => {
+                let exceptions = self.exception_repos(cx);
+                let i = exceptions.iter().position(|r| r.path == *path)?;
+                list_row(("settings.nav.exception", i), exceptions[i].name.clone())
             }
         };
         let row = match setting {

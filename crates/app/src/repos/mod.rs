@@ -5,6 +5,7 @@ pub(crate) mod branches;
 mod list;
 mod picker;
 mod places;
+mod repo_settings;
 mod repository;
 pub(crate) mod status;
 mod sync;
@@ -83,6 +84,21 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         },
     };
     register_tab(cx, tab);
+    register_tab(
+        cx,
+        RepoTab {
+            name: "settings",
+            title: "Settings",
+            order: 70,
+            view: |repo, _, cx| {
+                cx.new(|cx| repo_settings::SettingsTab::new(repo.to_owned(), cx))
+                    .into()
+            },
+        },
+    );
+    settings::register_open_repository(cx, |repo, w, cx| {
+        repository::open_tab(repo, "settings", w, cx);
+    });
     window::foot(cx, Foot::Branch, 0, branches);
     window::foot(cx, Foot::Right, 1, |_, cx| sync_buttons(cx));
     vec![]

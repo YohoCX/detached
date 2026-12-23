@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use detached_core::sessions::acceptance::{Merge, Row};
 use detached_core::sessions::tasks::Goes;
 use detached_core::sessions::{MAIN, Workset};
+use detached_core::settings::repo_defaults::effective;
 use detached_core::types::{Job, MergeRequest, MrState, Pipeline, PipelineStatus, Stage};
 use gpui_kit::{App, AppContext, Context, Entity, Global, Subscription, WeakEntity};
 use kernel::calls::{MrDetail, PipelineHosts, ScopeId};
@@ -253,8 +254,9 @@ fn named<'a>(id: &str, cx: &'a App) -> Option<&'a Workset> {
 
 /// Whether the work of `repo` joins its main branch without a merge request.
 fn goes_to_main(repo: &str, cx: &App) -> bool {
-    let settings = Settings::in_scope(cx, Workspace::get(cx).scope().id());
-    settings.is_some_and(|s| Goes::of(s, repo) == Goes::Main)
+    let scope = Workspace::get(cx).scope().id();
+    let settings = Settings::in_scope(cx, scope);
+    settings.is_some_and(|s| effective(s, &scope.workspace, repo).work_goes.value == Goes::Main)
 }
 
 struct Shown(WeakEntity<Facts>);

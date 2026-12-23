@@ -272,6 +272,9 @@ mod tests {
         let mut want = old;
         want["agents"]["council"] = "free".into();
         want["council"].as_object_mut().unwrap().remove("cap");
+        want["council"]["workspaces"] = json!([]);
+        want["repoDefaults"] = json!({"upgraded": true,
+            "workspaces": {"office01": {"defaults": {"trust": {"trusted": true}}}}});
         assert_eq!(saved(&sb), want);
         let s = sb.state.get_settings();
         assert_eq!((s.text_size(), auto_fetch_period(&s)), (120, 0));

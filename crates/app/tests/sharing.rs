@@ -1,6 +1,7 @@
 use crate::common::*;
 use detached_app::settings;
-use detached_core::council::marks::{self, Council};
+use detached_core::council::marks;
+use detached_core::settings::repo_defaults::effective;
 use detached_core::store::{Files, Kind, RepoStore, Scope};
 use gpui_kit::TestAppContext;
 use std::path::PathBuf;
@@ -250,28 +251,23 @@ fn a_long_remote_and_an_untrusted_item_hold_layout_at_130_percent(cx: &mut TestA
         let path = r.join(".detached/roles").join(long);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "role body").unwrap();
+        marks::mark_repo(&sb.state, &r.display().to_string()).unwrap();
     });
     cx.simulate_resize(gpui_kit::size(gpui_kit::px(900.), gpui_kit::px(768.)));
     let main = cx.sb.path("repos/main").display().to_string();
-    cx.workspace(|w, cx| w.set_current(Some(main), cx));
+    cx.workspace(|w, cx| w.set_current(Some(main.clone()), cx));
     cx.update(|_, cx| settings::open(cx, "sharing"));
 
     let accept_id = format!("sharing.roles.{long}.Shared.accept");
-    wait_until(cx, |cx| cx.find(accept_id.clone()).is_some());
-
-    reveal_setting(cx, "project.overview.trust");
-    cx.click("project.overview.trust");
     wait_until(cx, |cx| {
-        cx.find("project.overview.forks").is_some()
-            && cx.find("sharing.marks.repo.remote").is_some()
+        cx.find(accept_id.clone()).is_some() && cx.find("sharing.marks.repo.remote").is_some()
     });
     reveal_setting(cx, "sharing.marks.repo.remote");
     choose(cx, "sharing.marks.repo.remote", long_remote);
     wait_until(cx, |cx| {
         cx.settings(|s| {
-            s.block::<Council>(marks::BLOCK).is_some_and(|c| {
-                c.repos.first().and_then(|m| m.remote.as_deref()) == Some(long_remote)
-            })
+            let trust = effective(s, &s.workspaces[0].id, &main).trust;
+            trust.is_own() && trust.value.remote.as_deref() == Some(long_remote)
         })
     });
     settle(cx);
@@ -320,19 +316,10 @@ fn sharing_repo_picker_switches_to_other_repo_and_writes_without_changing_curren
 
     cx.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
     cx.update(|_, cx| settings::open(cx, "sharing"));
-    wait_until(cx, |cx| {
-        cx.find("settings.project")
-            .is_some_and(|e| e.label() == Some("api"))
-    });
+    wait_until(cx, |cx| cx.find("sharing.local").is_some());
     assert!(cx.find("sharing.roles.web-role.md.Shared.accept").is_none());
 
-    let chosen = (0usize..4)
-        .find(|&n| {
-            cx.find(("settings.nav.project", n))
-                .is_some_and(|e| e.label() == Some("web"))
-        })
-        .unwrap();
-    cx.click(("settings.nav.project", chosen));
+    cx.update(|_, cx| settings::open_repo(cx, "sharing", web.clone()));
     wait_until(cx, |cx| {
         cx.find("sharing.local")
             .and_then(|e| e.label().map(String::from))

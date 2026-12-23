@@ -327,25 +327,13 @@ fn worktrees_repo_picker_switches_to_other_repo_and_creates_worktree(cx: &mut Te
     });
     let api = cx.sb.path("repos/api").display().to_string();
     let web = cx.sb.path("repos/web");
+    let web_path = web.display().to_string();
     cx.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
     cx.update(|_, cx| settings::open(cx, "worktrees"));
-    wait_until(cx, |cx| {
-        cx.find("settings.project")
-            .is_some_and(|e| e.label() == Some("api"))
-            && cx.find("worktrees.branch").is_some()
-    });
+    wait_until(cx, |cx| cx.find("worktrees.branch").is_some());
 
-    let chosen = (0usize..4)
-        .find(|&n| {
-            cx.find(("settings.nav.project", n))
-                .is_some_and(|e| e.label() == Some("web"))
-        })
-        .unwrap();
-    cx.click(("settings.nav.project", chosen));
-    wait_until(cx, |cx| {
-        cx.find("settings.project")
-            .is_some_and(|e| e.label() == Some("web"))
-    });
+    cx.update(|_, cx| settings::open_repo(cx, "worktrees", web_path));
+    wait_until(cx, |cx| cx.find("worktrees.branch").is_some());
 
     reveal_setting(cx, "worktrees.branch");
     cx.click("worktrees.branch");

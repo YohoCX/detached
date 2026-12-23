@@ -2,6 +2,7 @@ use detached_core::api;
 use detached_core::error::Result;
 use detached_core::git::pull::{set_auto_fetch_seconds, set_auto_fetches};
 use detached_core::sessions::tasks::Goes;
+use detached_core::settings::repo_defaults::{self, DefaultEdit, ExceptionEdit};
 use detached_core::settings::{Settings, WorkLimit};
 use detached_core::state::AppState;
 use detached_core::types::{Account, AccountInput, EnvInfo, ForgeHosts, HostAccount, VerifyResult};
@@ -50,6 +51,15 @@ pub enum SettingsEdit {
     WorkGoes {
         repo: String,
         goes: Goes,
+    },
+    RepoDefault {
+        workspace: String,
+        edit: DefaultEdit,
+    },
+    RepoException {
+        workspace: String,
+        repo: String,
+        edit: ExceptionEdit,
     },
 }
 
@@ -132,6 +142,18 @@ pub(super) fn edit(edit: SettingsEdit, cx: &App) -> Task<Result<Reply>> {
             }
             SettingsEdit::Workers(limit) => limit.save(&core)?,
             SettingsEdit::WorkGoes { repo, goes } => drop(goes.set(&core, repo)?),
+            SettingsEdit::RepoDefault { workspace, edit } => {
+                drop(repo_defaults::edit_default(&core, &workspace, edit)?);
+            }
+            SettingsEdit::RepoException {
+                workspace,
+                repo,
+                edit,
+            } => {
+                drop(repo_defaults::edit_exception(
+                    &core, &workspace, &repo, edit,
+                )?);
+            }
             SettingsEdit::RemoteRelays(relays) => {
                 core.set_block("remote_relays", relays)?;
             }

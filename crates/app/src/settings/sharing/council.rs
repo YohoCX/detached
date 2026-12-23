@@ -1,38 +1,46 @@
 //! What councils may trust besides the repository itself, and how much they may take.
 
-use detached_core::council::marks::{Council, Mark};
+use detached_core::council::marks::Council;
+use detached_core::settings::repo_defaults::{DefaultEdit, ExceptionEdit, TrustSetting, effective};
 use detached_core::store;
 use gpui_kit::{Context, IntoElement, ParentElement, SharedString, Styled, div};
+use kernel::calls::SettingsEdit;
 use kernel::settings::Settings;
-use kernel::sharing::{SharingEdit, TrustEdit, TrustTarget};
+use kernel::sharing::SharingEdit;
+use kernel::workspace::Workspace;
 use kit::controls::{field, select};
 use kit::patterns::{Setting, setting, settings};
 use kit::tokens::width;
 
 use super::Page;
+use crate::settings::notice_failure;
 
 impl Page {
     /// The remote whose branches a trusted repository or workspace calls its own.
     fn own_remote(
         &self,
         (name, of): (String, String),
-        mark: &Mark,
-        target: TrustTarget,
+        trust: TrustSetting,
+        edit: impl Fn(TrustSetting) -> SettingsEdit + 'static,
         remotes: &[String],
         cx: &Context<Self>,
     ) -> Setting {
         let id = |what| SharedString::from(format!("sharing.marks.{of}.{what}"));
         let names = std::iter::once("Default (origin)".to_owned()).chain(remotes.iter().cloned());
-        let at = (mark.remote.as_ref()).map(|own| remotes.iter().position(|r| r == own));
+        let at = (trust.remote.as_ref()).map(|own| remotes.iter().position(|r| r == own));
         let remotes = remotes.to_vec();
+        let scope = Workspace::get(cx).scope().clone();
         let pick = select(id("remote"), "Remote", names.collect::<Vec<_>>())
             .picked(at.map_or(Some(0), |at| at.map(|n| n + 1)))
             .disabled(self.busy || remotes.is_empty())
-            .on_pick(cx.processor(move |p, n: usize, _, cx| {
+            .on_pick(move |n: usize, _, cx| {
                 let remote = n.checked_sub(1).map(|n| remotes[n].clone());
-                let (target, edit) = (target.clone(), TrustEdit::Remote(remote));
-                p.write("marks", cx, SharingEdit::Trust { target, edit });
-            }));
+                let edit = edit(TrustSetting {
+                    remote,
+                    ..trust.clone()
+                });
+                notice_failure(scope.edit_settings(cx, edit), cx);
+            });
         setting(id("row"), name)
             .about("Branches of this remote are trusted")
             .control(pick)
@@ -45,27 +53,43 @@ impl Page {
         cx: &Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let repo = self.target.1.as_ref()?;
-        let own = (council.repos.iter().find(|m| m.name == *repo)).map(|mark| {
-            let target = TrustTarget::Repo(repo.clone());
-            let name = ("This repository".to_owned(), "repo".to_owned());
-            self.own_remote(name, mark, target, remotes, cx)
-        });
         let saved = Settings::in_scope(cx, &self.target.0);
         let holds = |w: &&detached_core::settings::Workspace| {
             let inside = (w.folders.iter()).any(|f| std::path::Path::new(repo).starts_with(f));
             inside && !w.excluded_repos.contains(repo)
         };
-        let workspaces = (saved.into_iter())
-            .flat_map(|s| s.workspaces.iter().filter(holds))
-            .filter_map(|w| {
-                let mark = council.workspace_mark(&w.id, &w.name)?;
-                let target = TrustTarget::Workspace(w.id.clone());
-                let name = (
-                    format!("Workspace {}", w.name),
-                    format!("workspace.{}", w.name),
-                );
-                Some(self.own_remote(name, mark, target, remotes, cx))
-            });
+        let found: Vec<_> = (saved.into_iter())
+            .flat_map(|s| s.workspaces.iter().filter(holds).map(move |w| (s, w)))
+            .map(|(s, w)| (w, effective(s, &w.id, repo).trust))
+            .collect();
+        // One answer of its own decides for every workspace.
+        let own = found.iter().any(|(_, trust)| trust.is_own());
+        let marks = (found.into_iter())
+            .filter(|(_, trust)| trust.is_own() == own && trust.value.trusted)
+            .map(|(w, trust)| {
+                let (workspace, repo) = (w.id.clone(), repo.clone());
+                let (name, of) = match own {
+                    true => ("This repository".to_owned(), "repo".to_owned()),
+                    false => (
+                        format!("Workspace {}", w.name),
+                        format!("workspace.{}", w.name),
+                    ),
+                };
+                let edit = move |trust| match own {
+                    true => SettingsEdit::RepoException {
+                        workspace: workspace.clone(),
+                        repo: repo.clone(),
+                        edit: ExceptionEdit::Trust(Some(trust)),
+                    },
+                    false => SettingsEdit::RepoDefault {
+                        workspace: workspace.clone(),
+                        edit: DefaultEdit::Trust(trust),
+                    },
+                };
+                self.own_remote((name, of), trust.value, edit, remotes, cx)
+            })
+            .take(if own { 1 } else { usize::MAX });
+        let marks: Vec<_> = marks.collect();
         let branches = council
             .branches
             .iter()
@@ -82,7 +106,7 @@ impl Page {
                     .about(format!("As it was at {}", kit::fmt::short_sha(&b.head, 8)))
                     .control(self.button(id, "Stop trusting", forget, cx).quiet())
             });
-        let rows: Vec<_> = own.into_iter().chain(workspaces).chain(branches).collect();
+        let rows: Vec<_> = marks.into_iter().chain(branches).collect();
         let fault = self.fault("marks");
         (!rows.is_empty() || fault.is_some()).then(|| {
             settings()

@@ -13,6 +13,7 @@ use crate::git::remotes::{lfs_cred, network};
 use crate::git::runner::{Kind, Opts, out, run};
 use crate::git::status::status;
 use crate::settings::Settings;
+use crate::settings::repo_defaults::{self, ExceptionEdit};
 use crate::state::{AppState, Cancel};
 use crate::types::{PullResult, RepoStatus};
 
@@ -39,6 +40,22 @@ impl Default for Config {
     }
 }
 
+/// The answers of single repositories that earlier versions kept here.
+pub(crate) fn own(settings: &Settings) -> BTreeMap<String, bool> {
+    let config = settings.block::<Config>(BLOCK).unwrap_or_default();
+    config.auto_fetch_repos
+}
+
+pub(crate) fn forget(settings: &mut Settings, repo: &str) -> Result<()> {
+    if let Some(mut config) = settings.block::<Config>(BLOCK)
+        && config.auto_fetch_repos.remove(repo).is_some()
+    {
+        let config = serde_json::to_value(config)?;
+        settings.other.insert(BLOCK.into(), config);
+    }
+    Ok(())
+}
+
 pub fn auto_fetch_seconds(settings: &Settings) -> u32 {
     settings
         .block::<Config>(BLOCK)
@@ -50,18 +67,29 @@ pub fn auto_fetch_seconds(settings: &Settings) -> u32 {
 pub fn auto_fetch_period(settings: &Settings) -> u32 {
     let config = settings.block::<Config>(BLOCK).unwrap_or_default();
     match config.auto_fetch_seconds {
-        0 if config.auto_fetch_repos.values().any(|on| *on) => FETCH_PERIOD,
+        0 if config.auto_fetch_repos.values().any(|on| *on)
+            || repo_defaults::any_fetch_on(settings) =>
+        {
+            FETCH_PERIOD
+        }
         seconds => seconds,
     }
 }
 
 pub fn auto_fetches(settings: &Settings, repo: &str) -> bool {
+    if let Some(own) = repo_defaults::effective_at(settings, Path::new(repo)) {
+        return own.fetch.value;
+    }
     let config = settings.block::<Config>(BLOCK).unwrap_or_default();
     let all = config.auto_fetch_seconds > 0;
     *config.auto_fetch_repos.get(repo).unwrap_or(&all)
 }
 
 pub fn set_auto_fetches(state: &AppState, repo: String, on: bool) -> Result<Settings> {
+    if let Some((ws, repo)) = repo_defaults::place(&state.get_settings(), Path::new(&repo)) {
+        let edit = ExceptionEdit::Fetch(Some(on));
+        return repo_defaults::edit_exception(state, &ws, &repo, edit);
+    }
     state.change_block(BLOCK, |config: &mut Config| {
         if on == (config.auto_fetch_seconds > 0) {
             config.auto_fetch_repos.remove(&repo);

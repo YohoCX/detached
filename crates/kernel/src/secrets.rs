@@ -23,6 +23,19 @@ pub enum EnvEdit {
         profile: String,
         vars: Vec<(String, String)>,
     },
+    /// Shared by the workspace's repositories; without variables it goes.
+    SaveShared {
+        workspace: String,
+        profile: String,
+        vars: Vec<(String, String)>,
+    },
+    /// Of one repository alone; without variables it goes.
+    SaveOwn {
+        workspace: String,
+        repo: String,
+        profile: String,
+        vars: Vec<(String, String)>,
+    },
 }
 
 pub(crate) fn edit(core: &AppState, edit: EnvEdit) -> Result<()> {
@@ -35,6 +48,17 @@ pub(crate) fn edit(core: &AppState, edit: EnvEdit) -> Result<()> {
             profile,
             vars,
         } => secrets::save_override(core, checkout.as_ref(), scope, &profile, &vars),
+        EnvEdit::SaveShared {
+            workspace,
+            profile,
+            vars,
+        } => secrets::save_workspace(core, &workspace, &profile, &vars),
+        EnvEdit::SaveOwn {
+            workspace,
+            repo,
+            profile,
+            vars,
+        } => secrets::save_repository(core, &workspace, &repo, &profile, &vars),
     }
 }
 

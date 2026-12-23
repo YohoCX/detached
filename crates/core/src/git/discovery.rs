@@ -64,7 +64,7 @@ fn walk(
 }
 
 /// A linked worktree's `.git` file reads `gitdir: <main>/.git/worktrees/<name>`.
-fn worktree_of(dir: &Path, dot_git: &Path) -> Option<String> {
+pub(crate) fn worktree_of(dir: &Path, dot_git: &Path) -> Option<String> {
     let text = std::fs::read_to_string(dot_git).ok()?;
     let gitdir = dir.join(text.strip_prefix("gitdir:")?.trim());
     let common = gitdir

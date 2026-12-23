@@ -1,15 +1,14 @@
 //! Workspaces: each with its repositories, and for the one in use its knowledge base and what
 //! Councils may trust.
 
-use detached_core::council::marks::{self, Council};
 use detached_core::settings::Workspace as Saved;
+use detached_core::settings::repo_defaults::{self, DefaultEdit, TrustSetting};
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window,
     div, prelude::FluentBuilder,
 };
-use kernel::calls::{Scope, ScopeId, WorkspaceEdit};
+use kernel::calls::{Scope, ScopeId, SettingsEdit, WorkspaceEdit};
 use kernel::settings::Settings;
-use kernel::sharing::{SharingEdit, TrustEdit, TrustTarget};
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::controls::{FieldEvent, FieldState, button, field, toggle};
@@ -43,10 +42,12 @@ fn edit(scope: &Scope, edit: WorkspaceEdit, cx: &App) {
     workspace_then(scope, edit, cx, |_, _| {}).detach();
 }
 
-fn trust(scope: &Scope, workspace: String, edit: TrustEdit, cx: &mut App) {
-    let target = TrustTarget::Workspace(workspace);
-    let done = scope.edit_sharing(cx, SharingEdit::Trust { target, edit });
-    notice_failure(done, cx);
+fn trust(scope: &Scope, workspace: String, trust: TrustSetting, cx: &mut App) {
+    let edit = SettingsEdit::RepoDefault {
+        workspace,
+        edit: DefaultEdit::Trust(trust),
+    };
+    notice_failure(scope.edit_settings(cx, edit), cx);
 }
 
 fn count(n: usize) -> String {
@@ -163,6 +164,58 @@ impl Page {
             .children((self.naming.as_ref()).map(|(_, field)| self.name_row(field, cx)))
             .children(rows.collect::<Vec<_>>())
     }
+    fn councils(
+        &self,
+        scope: &Scope,
+        id: &str,
+        name: &str,
+        saved: Option<&detached_core::settings::Settings>,
+    ) -> impl IntoElement + use<> {
+        let current_trust = saved
+            .map(|s| repo_defaults::defaults_of(s, id).trust)
+            .unwrap_or_default();
+        let forks = current_trust.trusted.then(|| {
+            let (of, scope, cur) = (id.to_owned(), scope.clone(), current_trust.clone());
+            let forks = toggle("settings.workspace.forks", "Include forks")
+                .on(cur.forks)
+                .on_change(move |on, _, cx| {
+                    trust(
+                        &scope,
+                        of.clone(),
+                        TrustSetting {
+                            forks: on,
+                            ..cur.clone()
+                        },
+                        cx,
+                    );
+                });
+            setting("settings.workspace.forks.row", "Include forks")
+                .about("Merge requests from forks too")
+                .control(forks)
+        });
+        let (of, scope, cur) = (id.to_owned(), scope.clone(), current_trust);
+        let trusted = toggle("settings.workspace.trust", "Council trust")
+            .on(cur.trusted)
+            .on_change(move |on, _, cx| {
+                trust(
+                    &scope,
+                    of.clone(),
+                    TrustSetting {
+                        trusted: on,
+                        ..cur.clone()
+                    },
+                    cx,
+                );
+            });
+        settings()
+            .title("Councils")
+            .child(
+                setting("settings.workspace.trust.row", format!("Trust {name}"))
+                    .about("Councils over its repositories work without a sandbox")
+                    .control(trusted),
+            )
+            .children(forks)
+    }
 }
 
 impl Render for Page {
@@ -230,33 +283,7 @@ impl Render for Page {
             })
             .collect();
 
-        let council: Council = saved
-            .and_then(|s| s.block(marks::BLOCK))
-            .unwrap_or_default();
-        let mark = council.workspace_mark(&id, &name);
-        let forks = mark.map(|mark| {
-            let (of, scope) = (id.clone(), scope.clone());
-            let forks = toggle("settings.workspace.forks", "Include forks")
-                .on(mark.forks)
-                .on_change(move |on, _, cx| trust(&scope, of.clone(), TrustEdit::Forks(on), cx));
-            setting("settings.workspace.forks.row", "Include forks")
-                .about("Merge requests from forks too")
-                .control(forks)
-        });
-        let trusted = {
-            let scope = scope.clone();
-            toggle("settings.workspace.trust", "Council trust")
-                .on(mark.is_some())
-                .on_change(move |on, _, cx| trust(&scope, id.clone(), TrustEdit::Trusted(on), cx))
-        };
-        let councils = settings()
-            .title("Councils")
-            .child(
-                setting("settings.workspace.trust.row", format!("Trust {name}"))
-                    .about("Councils over its repositories work without a sandbox")
-                    .control(trusted),
-            )
-            .children(forks);
+        let councils = self.councils(&scope, &id, &name, saved);
 
         let new = button("settings.workspace.new", "New workspace")
             .disabled(self.naming.is_some())

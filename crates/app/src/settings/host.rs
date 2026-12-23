@@ -79,6 +79,24 @@ impl Host {
         if e.1.is_some_and(|target| target != self.window) {
             return;
         }
+        if e.0 == super::REPOSITORY_TARGET {
+            let repo = match &e.2 {
+                Some(OpenTarget::Repo(repo)) => Some(repo.clone()),
+                _ => super::target_repo(cx).or_else(|| {
+                    Workspace::get(cx)
+                        .repos()
+                        .iter()
+                        .find(|r| r.worktree_of.is_none())
+                        .map(|r| r.path.clone())
+                }),
+            };
+            self.close(cx);
+            if let Some(repo) = repo {
+                let repo = super::project_of(repo, cx);
+                super::open_repository_page(&repo, window, cx);
+            }
+            return;
+        }
         let keep_repo = matches!(
             e.2,
             Some(OpenTarget::KeepRepo | OpenTarget::Agent { .. } | OpenTarget::SharedSkill(_))

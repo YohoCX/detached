@@ -1,39 +1,79 @@
-//! The command a repository's finished work has to pass, a row of its page.
+//! The command finished work has to pass, shared by a workspace or set as a repo exception.
 
 use detached_core::processes::scripts::Candidate;
-use detached_core::processes::{Agents, Definition, Entry, gate};
-use gpui_kit::{
-    AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window, div,
+use detached_core::processes::{Agents, Entry, gate};
+use detached_core::settings::repo_defaults::{
+    self, CheckException, CheckSpec, DefaultEdit, ExceptionEdit, Origin,
 };
-use kernel::calls::Scope;
-use kernel::proc::{self, Edit};
+use detached_core::store::Scope as StoreScope;
+use gpui_kit::{
+    AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window,
+    div, prelude::FluentBuilder,
+};
+use kernel::calls::{Scope, SettingsEdit};
+use kernel::proc;
 use kernel::resource::Interest;
+use kernel::settings::Settings;
+use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{column, row};
 use kit::controls::{FieldEvent, FieldState, button, field};
-use kit::patterns::{setting, settings};
+use kit::patterns::{Setting, setting};
 use kit::tokens::space;
 
 use super::notice_failure;
 
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum CheckTarget {
+    Default,
+    Exception { repo: String, index: usize },
+}
+
 pub(super) struct Check {
     scope: Scope,
-    repo: String,
-    defs: Interest<Vec<Entry>>,
-    scripts: Interest<Vec<Candidate>>,
+    target: CheckTarget,
+    defs: Option<Interest<Vec<Entry>>>,
+    scripts: Option<Interest<Vec<Candidate>>>,
     writing: Option<Entity<FieldState>>,
 }
 
 impl Check {
-    pub(super) fn new(scope: Scope, repo: String, cx: &mut Context<Self>) -> Self {
-        let defs = proc::definitions_in(cx, scope.clone(), &repo);
-        let scripts = proc::check_scripts(cx, scope.clone(), &repo);
+    pub(super) fn new(scope: Scope, target: CheckTarget, cx: &mut Context<Self>) -> Self {
+        cx.observe(&Settings::global(cx), |_, _, cx| cx.notify())
+            .detach();
+        Workspace::observe(cx, |_, cx| cx.notify()).detach();
+        let (defs, scripts) = match &target {
+            CheckTarget::Default => (None, None),
+            CheckTarget::Exception { repo, .. } => {
+                let defs = proc::definitions_in(cx, scope.clone(), repo);
+                let scripts = proc::check_scripts(cx, scope.clone(), repo);
+                (
+                    Some(Interest::view(defs, cx)),
+                    Some(Interest::view(scripts, cx)),
+                )
+            }
+        };
         Self {
-            defs: Interest::view(defs, cx),
-            scripts: Interest::view(scripts, cx),
             scope,
-            repo,
+            target,
+            defs,
+            scripts,
             writing: None,
+        }
+    }
+
+    pub(super) fn set_index(&mut self, index: usize) {
+        if let CheckTarget::Exception { index: cur, .. } = &mut self.target {
+            *cur = index;
+        }
+    }
+
+    fn id(&self, what: &str) -> SharedString {
+        match &self.target {
+            CheckTarget::Default => SharedString::from(format!("repos.default.check.{what}")),
+            CheckTarget::Exception { index, .. } => {
+                SharedString::from(format!("repos.exception.{index}.check.{what}"))
+            }
         }
     }
 
@@ -54,77 +94,148 @@ impl Check {
         cx.notify();
     }
 
-    fn entry<'a>(&self, cx: &'a Context<Self>) -> Option<&'a Entry> {
-        let defs = self.defs.read(cx).value.as_ref()?;
-        defs.iter().find(|e| e.name == gate::NAME)
+    /// The check of the repository's store, which goes before the settings.
+    fn stored<'a>(&self, cx: &'a Context<Self>) -> Option<&'a Entry> {
+        let defs = self.defs.as_ref()?.read(cx).value.as_ref()?;
+        let check = defs.iter().find(|e| e.name == gate::NAME)?;
+        (!check.item.path.as_os_str().is_empty()).then_some(check)
     }
 
-    fn now(&self, cx: &Context<Self>) -> Option<Definition> {
-        self.entry(cx)?.def.as_ref().ok().cloned()
+    /// One that only the repository's files or the Sharing page change.
+    fn committed<'a>(&self, cx: &'a Context<Self>) -> Option<&'a Entry> {
+        self.stored(cx)
+            .filter(|e| e.item.scope == StoreScope::Shared || !e.item.trusted)
+    }
+
+    fn current(&self, cx: &Context<Self>) -> (Option<CheckSpec>, Origin) {
+        if let Some(own) = self.stored(cx).and_then(|e| e.def.as_ref().ok()) {
+            return (Some(CheckSpec::from_def(own)), Origin::Own);
+        }
+        let saved = Settings::in_scope(cx, self.scope.id());
+        let ws = &self.scope.id().workspace;
+        match &self.target {
+            CheckTarget::Default => (
+                saved.and_then(|s| repo_defaults::defaults_of(s, ws).check),
+                Origin::Default,
+            ),
+            CheckTarget::Exception { repo, .. } => match saved {
+                Some(s) => {
+                    let eff = repo_defaults::effective(s, ws, repo).check;
+                    (eff.value, eff.origin)
+                }
+                None => (None, Origin::Default),
+            },
+        }
     }
 
     fn apply(&mut self, cx: &mut Context<Self>) {
         let typed = self.writing.as_ref().map(|f| f.read(cx).value());
         let command = typed.unwrap_or_default().trim().to_owned();
         if !command.is_empty() {
-            let folder = self.now(cx).map(|d| d.folder).unwrap_or_default();
+            let folder = self.current(cx).0.map(|d| d.folder).unwrap_or_default();
             self.set(command, folder, cx);
         }
     }
 
     fn set(&mut self, command: String, folder: String, cx: &mut Context<Self>) {
-        let def = Definition {
+        let spec = CheckSpec {
             command,
             folder,
+            profile: self.current(cx).0.and_then(|s| s.profile),
             agents: Agents::Start,
-            ..self.now(cx).unwrap_or_default()
         };
-        let name = gate::NAME.to_owned();
-        let edit = match self.entry(cx) {
-            Some(_) => Edit::Save { name, def },
-            None => Edit::Create { name, def },
+        let workspace = self.scope.id().workspace.clone();
+        let edit = match &self.target {
+            CheckTarget::Default => SettingsEdit::RepoDefault {
+                workspace,
+                edit: DefaultEdit::Check(Some(spec)),
+            },
+            CheckTarget::Exception { repo, .. } => SettingsEdit::RepoException {
+                workspace,
+                repo: repo.clone(),
+                edit: ExceptionEdit::Check(Some(CheckException::Set(spec))),
+            },
         };
-        self.edit(edit, cx);
+        self.send(edit, cx);
     }
 
-    fn edit(&mut self, edit: Edit, cx: &mut Context<Self>) {
+    fn clear(&mut self, cx: &mut Context<Self>) {
+        let workspace = self.scope.id().workspace.clone();
+        let edit = match &self.target {
+            CheckTarget::Default => SettingsEdit::RepoDefault {
+                workspace,
+                edit: DefaultEdit::Check(None),
+            },
+            CheckTarget::Exception { repo, .. } => SettingsEdit::RepoException {
+                workspace,
+                repo: repo.clone(),
+                edit: ExceptionEdit::Check(Some(CheckException::None)),
+            },
+        };
+        self.send(edit, cx);
+    }
+
+    fn reset(&mut self, cx: &mut Context<Self>) {
+        if let CheckTarget::Exception { repo, .. } = &self.target {
+            let edit = SettingsEdit::RepoException {
+                workspace: self.scope.id().workspace.clone(),
+                repo: repo.clone(),
+                edit: ExceptionEdit::Check(None),
+            };
+            self.send(edit, cx);
+        }
+    }
+
+    fn send(&mut self, edit: SettingsEdit, cx: &mut Context<Self>) {
         self.writing = None;
         cx.notify();
-        notice_failure(self.scope.edit_process(cx, self.repo.clone(), edit), cx);
+        notice_failure(self.scope.edit_settings(cx, edit), cx);
     }
 
     fn form(&self, writing: &Entity<FieldState>, cx: &Context<Self>) -> impl IntoElement + use<> {
         let empty = writing.read(cx).value().trim().is_empty();
-        let scripts = self.scripts.read(cx).value.as_deref().unwrap_or_default();
-        let scripts = scripts.iter().enumerate().map(|(n, script)| {
-            let place = match script.folder.is_empty() {
-                true => script.command.clone(),
-                false => format!("{} in {}", script.command, script.folder),
+        let scripts = self
+            .scripts
+            .as_ref()
+            .and_then(|s| s.read(cx).value.as_deref())
+            .unwrap_or_default();
+        let scripts: Vec<_> = scripts
+            .iter()
+            .enumerate()
+            .map(|(n, script)| {
+                let place = match script.folder.is_empty() {
+                    true => script.command.clone(),
+                    false => format!("{} in {}", script.command, script.folder),
+                };
+                let script = script.clone();
+                button(self.id(&format!("script.{n}")), place)
+                    .quiet()
+                    .on_click(cx.listener(move |check, _, _, cx| {
+                        check.set(script.command.clone(), script.folder.clone(), cx);
+                    }))
+            })
+            .collect();
+        let (now, _) = self.current(cx);
+        let clear = now.is_some().then(|| {
+            let label = match self.target {
+                CheckTarget::Default => "Remove",
+                CheckTarget::Exception { .. } => "No check",
             };
-            let script = script.clone();
-            button(("project.check.script", n), place)
+            button(self.id("remove"), label)
                 .quiet()
-                .on_click(cx.listener(move |check, _, _, cx| {
-                    check.set(script.command.clone(), script.folder.clone(), cx);
-                }))
-        });
-        let remove = self.entry(cx).map(|_| {
-            button("project.check.remove", "Remove")
-                .quiet()
-                .on_click(cx.listener(|check, _, _, cx| {
-                    check.edit(Edit::Delete(gate::NAME.into()), cx);
-                }))
+                .on_click(cx.listener(|check, _, _, cx| check.clear(cx)))
         });
         let command = row()
             .gap(space::SM)
-            .child(div().flex_1().min_w_0().child(field(
-                "project.check.command",
-                writing,
-                "Command",
-            )))
-            .children(remove)
             .child(
-                button("project.check.cancel", "Cancel")
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(field(self.id("command"), writing, "Command")),
+            )
+            .children(clear)
+            .child(
+                button(self.id("cancel"), "Cancel")
                     .quiet()
                     .on_click(cx.listener(|check, _, _, cx| {
                         check.writing = None;
@@ -132,7 +243,7 @@ impl Check {
                     })),
             )
             .child(
-                button("project.check.save", "Use it")
+                button(self.id("save"), "Use it")
                     .main()
                     .disabled(empty)
                     .on_click(cx.listener(|check, _, _, cx| check.apply(cx))),
@@ -141,35 +252,53 @@ impl Check {
             .gap(space::SM)
             .pb(space::MD)
             .child(command)
-            .child(row().flex_wrap().gap(space::XS).children(scripts))
+            .when(!scripts.is_empty(), |col| {
+                col.child(row().flex_wrap().gap(space::XS).children(scripts))
+            })
     }
 }
 
 impl Render for Check {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let entry = self.entry(cx);
-        let (line, tone) = match entry.map(|e| &e.def) {
+        if let Some(entry) = self.committed(cx) {
+            let (line, tone) = match &entry.def {
+                Err(why) => (why.clone(), Tone::Waits),
+                Ok(def) => (
+                    format!("{} (from .detached/processes/check.toml)", def.command),
+                    Tone::Dim,
+                ),
+            };
+            return setting(self.id("row"), "Check")
+                .says(self.id("state"), line)
+                .tone(tone);
+        }
+        let (spec, origin) = self.current(cx);
+        let (line, tone) = match &spec {
             None => (
                 "None. Agents run it before finished work goes on".into(),
                 Tone::Dim,
             ),
-            Some(Err(why)) => (why.clone(), Tone::Waits),
-            Some(Ok(def)) if def.agents != Agents::Start => {
-                let line = format!("{}, but agents may not start it", def.command);
-                (line, Tone::Waits)
-            }
-            Some(Ok(def)) => (def.command.clone(), Tone::Dim),
+            Some(spec) if spec.agents != Agents::Start => (
+                format!("{}, but agents may not start it", spec.command),
+                Tone::Waits,
+            ),
+            Some(spec) => (spec.command.clone(), Tone::Dim),
         };
-        let name = if entry.is_some() { "Change" } else { "Set up" };
-        let now = self.now(cx).map(|d| d.command).unwrap_or_default();
-        let change = button("project.check.change", name)
+        let name = if spec.is_some() { "Change" } else { "Set up" };
+        let now = spec.map(|s| s.command).unwrap_or_default();
+        let change = button(self.id("change"), name)
             .on_click(cx.listener(move |check, _, window, cx| check.write(&now, window, cx)));
-        let row = setting("project.check", "Check")
-            .says("project.check.state", line)
+        let reset = (origin == Origin::Own).then(|| {
+            button(self.id("reset"), "Back to the default")
+                .quiet()
+                .on_click(cx.listener(|check, _, _, cx| check.reset(cx)))
+        });
+        let row = setting(self.id("row"), "Check")
+            .says(self.id("state"), line)
             .tone(tone);
-        settings().child(match &self.writing {
+        match &self.writing {
             Some(writing) => row.under(self.form(writing, cx)),
-            None => row.control(change),
-        })
+            None => row.when_some(reset, Setting::control).control(change),
+        }
     }
 }

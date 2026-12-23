@@ -4,7 +4,7 @@ use std::path::Path;
 
 use crate::common::*;
 use detached_app::settings;
-use detached_core::council::marks::{self, Council, Mark};
+use detached_core::council::marks::{self, Mark};
 use detached_forge_fake::{Forge, Kind, Mr, MrState, Project, Seed};
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt;
@@ -311,8 +311,9 @@ fn workspace_trust_persists_across_workspace_rename(cx: &mut TestAppContext) {
     app.click("settings.workspace.trust");
     wait_until(&mut app, |cx| {
         cx.settings(|s| {
-            s.block::<Council>(marks::BLOCK)
-                .is_some_and(|c| c.workspaces.iter().any(|m| m.name == ws_id))
+            detached_core::settings::repo_defaults::defaults_of(s, &ws_id)
+                .trust
+                .trusted
         })
     });
     wait_until(&mut app, |cx| cx.find("settings.workspace.forks").is_some());
