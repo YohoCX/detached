@@ -34,6 +34,7 @@ pub struct Split {
     least: (Pixels, Pixels),
     below: bool,
     first: bool,
+    closed: bool,
     on_resize: Resize,
 }
 
@@ -55,6 +56,7 @@ pub fn split(
         least: (Pixels::ZERO, Pixels::ZERO),
         below: false,
         first: false,
+        closed: false,
         on_resize: Rc::new(on_resize),
     }
 }
@@ -69,6 +71,12 @@ impl Split {
     /// `side` stands at the left of `main`.
     pub fn first(mut self) -> Self {
         self.first = true;
+        self
+    }
+
+    /// Without `side`: `main` keeps what it had open, such as a menu, when `side` comes or goes.
+    pub fn closed(mut self, closed: bool) -> Self {
+        self.closed = closed;
         self
     }
 
@@ -170,7 +178,7 @@ impl Split {
 
 impl RenderOnce for Split {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let grip = self.grip(window, cx);
+        let grip = (!self.closed).then(|| self.grip(window, cx));
         let c = colors(cx);
         let (id, below, least, resize) = (self.id.clone(), self.below, self.least, self.on_resize);
         let first = self.first;
@@ -205,7 +213,7 @@ impl RenderOnce for Split {
                     })
                     .child(self.main),
             )
-            .child(
+            .children((!self.closed).then(|| {
                 part()
                     .relative()
                     .flex_initial()
@@ -221,8 +229,8 @@ impl RenderOnce for Split {
                         }),
                     })
                     .child(self.side)
-                    .child(grip),
-            )
+                    .children(grip)
+            }))
     }
 }
 
@@ -234,7 +242,8 @@ mod tests {
     use gpui_kit::{TestAppContext, point, px};
 
     use super::*;
-    use crate::stage::stage;
+    use crate::controls::context_menu;
+    use crate::stage::{settle, stage};
 
     #[gpui_kit::test]
     fn the_edge_goes_with_the_pointer_and_stops_at_the_least(cx: &mut TestAppContext) {
@@ -260,6 +269,29 @@ mod tests {
             assert_eq!(drag(-50.), px(250.));
             assert_eq!(drag(400.), px(100.));
             assert_eq!(drag(-700.), px(500.));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_menu_in_the_main_part_stays_open_when_the_side_comes(cx: &mut TestAppContext) {
+        let open = Rc::new(Cell::new(false));
+        let shown = open.clone();
+        let mut cx = stage(cx, move |_, _| {
+            let set = shown.clone();
+            let line = div().id("line").test_support().size(px(40.));
+            let line = context_menu("menu", line, move |_| {
+                set.set(true);
+                menu().item(item("copy", "Copy"))
+            });
+            let side = div().id("side").test_support().size(px(40.));
+            split("split", px(200.), line, side, |_, _, _| {}).closed(!shown.get())
+        });
+        assert!(cx.update(|w, _| w.try_find("side").is_none()));
+        cx.update(|w, cx| w.right_click("line", cx));
+        settle(&mut cx);
+        cx.update(|w, _| {
+            assert!(w.try_find("side").is_some());
+            assert!(w.try_find("copy").is_some());
         });
     }
 

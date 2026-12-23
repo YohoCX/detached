@@ -80,8 +80,11 @@ impl Opener {
         self.0.as_ref().map_or(0, |o| o.levels.len())
     }
 
-    /// Opened by a key, its first item is lit.
+    /// Opened by a key, its first item is lit. An empty one does not open.
     pub fn show(&mut self, menu: Menu, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        if menu.0.is_empty() {
+            return;
+        }
         let find = menu.is_long().then(|| {
             let find = cx.new(|cx| FieldState::new(window, cx).placeholder("Find"));
             let typed = cx.subscribe(&find, |s, find, e: &FieldEvent, cx| {

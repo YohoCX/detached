@@ -246,6 +246,7 @@ fn the_keyboard_comes_back_past_a_sheet_the_menu_opened(cx: &mut TestAppContext)
 #[gpui_kit::test]
 fn the_menu_key_opens_the_menu_of_a_line_under_it_after_a_scroll_too(cx: &mut TestAppContext) {
     const LINE: Pixels = px(20.);
+    const NONE: usize = usize::MAX;
     let (at, picked) = (Rc::new(Cell::new(1_usize)), Rc::new(Cell::new(None)));
     let (lit, log) = (at.clone(), picked.clone());
     let handle = UniformListScrollHandle::new();
@@ -271,6 +272,9 @@ fn the_menu_key_opens_the_menu_of_a_line_under_it_after_a_scroll_too(cx: &mut Te
             .child(rows.track(&scroll));
         let (scroll, log) = (scroll.clone(), log.clone());
         let make = move |_: &mut App| {
+            if at == NONE {
+                return menu();
+            }
             scroll.scroll_to_item(at, ScrollStrategy::Nearest);
             let log = log.clone();
             menu().item(item("copy", "Copy").on_click(move |_, _| log.set(Some(at))))
@@ -293,4 +297,8 @@ fn the_menu_key_opens_the_menu_of_a_line_under_it_after_a_scroll_too(cx: &mut Te
         assert_eq!(picked.take(), Some(line));
         assert!(cx.update(|w, _| focus.is_focused(w)));
     }
+    at.set(NONE);
+    settle(&mut cx);
+    press(&mut cx, &["menu"]);
+    assert!(cx.update(|w, _| w.try_find(("menu", 0_usize)).is_none() && focus.is_focused(w)));
 }
