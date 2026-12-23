@@ -167,7 +167,7 @@ impl ChatView {
                 this.changed.get_or_insert(now);
                 this.keep(cx);
                 if let Some(prompt) = super::session::returned(&session, cx) {
-                    this.take_back(prompt, window, cx);
+                    this.put_back(prompt, window, cx);
                 } else {
                     this.refresh_slash(cx);
                 }

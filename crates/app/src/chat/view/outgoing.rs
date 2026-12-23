@@ -177,12 +177,7 @@ impl ChatView {
     }
 
     /// Puts a message that did not go back into the box, over what is written there.
-    pub(super) fn take_back(
-        &mut self,
-        prompt: Prompt,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn put_back(&mut self, prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) {
         let Prompt { text, parts, .. } = prompt;
         let parts = parts.into_iter().map(Attached::restored);
         self.attached.extend(parts);
