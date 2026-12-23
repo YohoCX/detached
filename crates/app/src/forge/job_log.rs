@@ -1,24 +1,26 @@
-use std::ops::Range;
 use std::time::Duration;
 
-use detached_core::types::{Job, JobLogChunk, PipelineStatus, Project, Step};
-use gpui_kit::base::TestSupportExt;
+use detached_core::types::{Job, JobLogChunk, Project, Step};
+use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ListHorizontalSizingBehavior,
-    ParentElement, Pixels, Render, Role, StatefulInteractiveElement, Styled, Task,
-    UniformListScrollHandle, Window, div, prelude::FluentBuilder, px, rgb, uniform_list,
+    AnyElement, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Task,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder, rgb,
 };
-
-use super::ansi::{Color, LogParser, Span, visible};
-use super::pipelines::status;
-use super::{glyph, labeled, note};
 use kernel::calls::Scope;
 use kernel::doc::Doc;
-use kernel::forge;
+use kernel::forge::{self, active};
 use kernel::workspace::Workspace;
-use ui::key_hints::HintClick;
-use ui::theme::{Theme, mono};
-use ui::{self, Icon, text, theme};
+use kit::Tone;
+use kit::basis::{Icon, column, row, scroll, small, target, tiny};
+use kit::code::log;
+use kit::controls::{button, icon_button, tip};
+use kit::patterns::{banner, empty};
+use kit::theme::{Colors, colors};
+use kit::tokens::{CHEVRON, height, space};
+
+use super::ansi::{Color, LogParser, Span, visible};
+use super::pipelines::status_dot;
 
 const MB: usize = 1 << 20;
 
@@ -84,7 +86,7 @@ impl JobLog {
             error: None,
             scroll: UniformListScrollHandle::new(),
             stick: true,
-            offset: px(0.),
+            offset: Pixels::ZERO,
             _fetch: Task::ready(()),
         };
         this.start(cx);
@@ -94,7 +96,8 @@ impl JobLog {
     pub(super) fn start(&mut self, cx: &mut Context<Self>) {
         (self.parser, self.rows, self.widest) = (LogParser::default(), vec![], 0);
         (self.following, self.cut, self.error) = (true, false, None);
-        (self.scroll, self.stick, self.offset) = (UniformListScrollHandle::new(), true, px(0.));
+        (self.scroll, self.stick, self.offset) =
+            (UniformListScrollHandle::new(), true, Pixels::ZERO);
         self.next = 0;
         self.tail.clear();
         self.received = None;
@@ -273,184 +276,121 @@ impl JobLog {
     }
 
     fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let t = theme(cx);
         let at = format!("{} #{}", self.project.path, self.id);
+        let live = self.job.as_ref().is_none_or(|job| job.live_log);
+        let news = match (self.retrying, self.following) {
+            (true, _) => Some(said("job.retrying", "Retrying on the host…")),
+            (_, true) if live => Some(said("job.following", "Following live output…")),
+            (_, true) => Some(said("job.following", "Refreshing job steps…")),
+            _ => None,
+        };
+        let cut = self.cut.then(|| {
+            let stamp = self.received.map(crate::util::when).unwrap_or_default();
+            let words = format!("Log snapshot · last 1 MB · {stamp}");
+            said("job.cut", words).child(
+                icon_button("job.refresh", Icon::Refresh, "Refresh log")
+                    .on_click(cx.listener(|this, _, _, cx| this.fetch(true, cx))),
+            )
+        });
+        let job = self.job.as_ref();
+        let open = job.filter(|job| !job.web_url.is_empty()).map(|job| {
+            let url = job.web_url.clone();
+            let label = match self.cut && live && active(&job.status) {
+                true => "Open live log",
+                false => "Open in Browser",
+            };
+            button("job.open", label).on_click(move |_, _, cx| crate::util::open_link(&url, cx))
+        });
         let name = self.name.clone();
-        let (name_tip, at_tip) = (name.clone(), at.clone());
-        let url = self
-            .job
-            .as_ref()
-            .map(|j| j.web_url.clone())
-            .filter(|u| !u.is_empty());
-        div()
+        row()
             .id("job.header")
             .test_support()
-            .flex()
             .flex_none()
-            .items_center()
-            .gap(ui::space::MD)
-            .h(theme::forge::bar())
-            .px(ui::space::XL)
-            .border_b_1()
-            .border_color(t.line)
-            .min_w_0()
-            .overflow_hidden()
-            .whitespace_nowrap()
+            .h(height::head())
+            .px(space::LG)
             .child(
-                div()
-                    .flex()
+                row()
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    .items_center()
-                    .gap(ui::space::MD)
-                    .children(self.job.as_ref().map(|j| status(&j.status, cx)))
+                    .children(job.map(|job| status_dot(&job.status)))
                     .child(
                         div()
                             .id("job.name")
                             .test_support()
                             .aria_label(name.clone())
                             .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .tooltip(ui::tooltip::for_text(name_tip))
-                            .child(name),
+                            .tooltip(tip(name.clone()))
+                            .child(small(name).strong()),
                     )
-                    .child(
-                        labeled("job.at", at)
-                            .min_w_0()
-                            .truncate()
-                            .text_color(t.muted)
-                            .tooltip(ui::tooltip::for_text(at_tip)),
-                    ),
+                    .child(said("job.at", at.clone()).tooltip(tip(at))),
             )
             .child(
-                div()
-                    .flex()
+                row()
                     .flex_none()
-                    .items_center()
-                    .gap(ui::space::MD)
-                    .when(self.following, |d| {
-                        let label = if self.job.as_ref().is_some_and(|job| !job.live_log) {
-                            "Refreshing job steps…"
-                        } else {
-                            "Following live output…"
-                        };
-                        d.child(labeled("job.following", label).text_color(t.muted))
-                    })
-                    .when(self.cut, |d| {
-                        let stamp = self.received.map(crate::util::when).unwrap_or_default();
-                        d.child(
-                            labeled("job.cut", format!("Log snapshot · last 1 MB · {stamp}"))
-                                .text_color(t.warning),
-                        )
-                        .child(
-                            ui::quiet_button("job.refresh", "Refresh log", cx)
-                                .test_support()
-                                .tab_index(0)
-                                .on_hint_click(cx.listener(|this, _, _, cx| this.fetch(true, cx))),
-                        )
-                    })
-                    .when_some(url, |d, url| {
-                        let live = self.cut
-                            && self.job.as_ref().is_some_and(|job| {
-                                job.live_log
-                                    && matches!(
-                                        job.status,
-                                        PipelineStatus::Pending | PipelineStatus::Running
-                                    )
-                            });
-                        let label = if live {
-                            "Open live log"
-                        } else {
-                            "Open in Browser"
-                        };
-                        d.child(
-                            ui::button("job.open", label, cx)
-                                .test_support()
-                                .role(Role::Button)
-                                .aria_label(label)
-                                .on_hint_click(move |_, _, cx| crate::util::open_link(&url, cx)),
-                        )
-                    }),
+                    .children(news)
+                    .children(cut)
+                    .children(open),
             )
     }
 
     fn line(&self, i: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let t = theme(cx);
-        let l = &self.parser.lines[i];
-        let text: String = l.spans.iter().map(|s| s.text.as_str()).collect();
-        let spans = l.spans.iter().enumerate().map(|(k, s)| span(k, s, &t));
+        let c = colors(cx);
+        let line = &self.parser.lines[i];
+        let text: String = line.spans.iter().map(|s| s.text.as_str()).collect();
+        let spans = line.spans.iter().enumerate().map(|(k, s)| span(k, s, c));
         div()
             .id(("line", i))
             .test_support()
-            .aria_label(text)
+            .aria_label(text.clone())
+            .relative()
             .flex()
             .items_center()
-            .h(theme::scale(px(18.)))
-            .pl(ui::space::LG + ui::space::XL * l.depth)
-            .pr(ui::space::LG)
-            .when_some(l.head, |d, h| {
-                let chevron = if h.open { Icon::Down } else { Icon::Chevron };
-                d.aria_expanded(h.open)
+            .h(height::line())
+            .pl(space::LG * (line.depth + 1))
+            .when_some(line.head, |d, head| {
+                let chevron = if head.open { Icon::Down } else { Icon::Chevron };
+                d.aria_expanded(head.open)
                     .cursor_pointer()
-                    .hover(|s| s.bg(t.hover))
-                    .on_hint_click(cx.listener(move |this, _, _, cx| this.toggle(i, cx)))
+                    .hover(|s| s.bg(c.hov))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(i, cx)))
+                    .child(target(None, Some(text.into())))
                     .child(
                         div()
                             .flex_none()
-                            .w(ui::theme::control::ICON)
-                            .ml(-ui::theme::control::ICON)
-                            .text_color(t.muted)
-                            .child(chevron.size(px(11.))),
+                            .w(space::LG)
+                            .ml(-space::LG)
+                            .text_color(c.t3)
+                            .child(chevron.size(CHEVRON)),
                     )
             })
             .children(spans)
     }
 
     fn lines(&self, cx: &mut Context<Self>) -> AnyElement {
-        let row = cx.processor(|this, range: Range<usize>, _, cx| {
-            range
-                .map(|k| this.line(this.rows[k], cx))
-                .collect::<Vec<_>>()
-        });
-        uniform_list("job.lines", self.rows.len(), row)
-            .track_scroll(&self.scroll)
-            .with_width_from_item(Some(self.widest))
-            .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-            .flex_1()
-            .bg(theme(cx).code)
-            .font_family(mono(cx))
-            .text_size(text::small())
-            .line_height(theme::scale(px(18.)))
-            .whitespace_nowrap()
-            .into_any_element()
+        let line = cx.processor(|this, k: usize, _, cx| this.line(this.rows[k], cx));
+        let size = (self.rows.len(), self.widest);
+        log("job.lines", size, &self.scroll, line, cx).into_any_element()
     }
 
-    fn steps(&self, steps: &[Step], cx: &Context<Self>) -> AnyElement {
+    fn steps(&self, steps: &[Step]) -> AnyElement {
         let note = "GitHub serves the log once the job has finished.";
         let step = |(i, s): (usize, &Step)| {
-            div()
+            row()
                 .id(("step", i))
                 .test_support()
-                .aria_label(format!("{}{}", glyph(&s.status), s.name))
-                .flex()
-                .gap(ui::space::MD)
-                .child(status(&s.status, cx))
-                .child(s.name.clone())
+                .aria_label(s.name.clone())
+                .child(status_dot(&s.status))
+                .child(small(s.name.clone()))
         };
-        div()
+        let steps = column()
             .id("job.steps")
             .test_support()
             .aria_label(note)
-            .flex()
-            .flex_col()
-            .gap(ui::space::SM)
-            .px(ui::space::XL)
-            .py(ui::space::LG)
-            .child(div().text_color(theme(cx).muted).child(note))
-            .children(steps.iter().enumerate().map(step))
-            .into_any_element()
+            .px(space::LG)
+            .child(small(note).dim().wraps())
+            .children(steps.iter().enumerate().map(step));
+        scroll("job.body", steps).into_any_element()
     }
 }
 
@@ -461,64 +401,66 @@ impl Render for JobLog {
             (s.base_handle.offset().y, s.base_handle.max_offset().y)
         };
         if at != self.offset {
-            (self.offset, self.stick) = (at, -at >= max - px(4.));
+            (self.offset, self.stick) = (at, -at >= max - space::XS);
         }
-        let t = theme(cx);
+        let error = self.error.clone().map(|error| {
+            let retry = button("job.retry", "Try again")
+                .on_click(cx.listener(|this, _, _, cx| this.fetch(this.cut, cx)));
+            let banner = banner("job.error", error).tone(Tone::Bad).button(retry);
+            div().flex_none().px(space::LG).pb(space::SM).child(banner)
+        });
         let github = self.job.as_ref().filter(|j| self.following && !j.live_log);
-        let body = if let Some(j) = github.filter(|_| self.error.is_none()) {
-            self.steps(&j.steps, cx)
-        } else if self.rows.is_empty() {
-            let empty = if self.following {
-                "Waiting for output…"
-            } else {
-                "Empty log"
-            };
-            if self.error.is_some() {
-                gpui_kit::Empty.into_any_element()
-            } else {
-                note("job.empty", empty, t.muted)
+        let body = match github.filter(|_| error.is_none()) {
+            Some(job) => Some(self.steps(&job.steps)),
+            None if !self.rows.is_empty() => Some(self.lines(cx)),
+            None if error.is_some() => None,
+            None => {
+                let words = match self.following {
+                    true => "Waiting for output…",
+                    false => "Empty log",
+                };
+                Some(empty(words).id("job.empty").into_any_element())
             }
-        } else {
-            self.lines(cx)
         };
-        div()
-            .flex()
-            .flex_col()
+        column()
             .size_full()
+            .gap_0()
             .child(self.header(cx))
-            .when_some(self.error.as_ref(), |d, error| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(ui::space::SM)
-                        .child(note("job.error", error.clone(), t.error))
-                        .when(self.retrying, |d| {
-                            d.child(
-                                labeled("job.retrying", "Retrying on the host…")
-                                    .text_color(t.muted),
-                            )
-                        })
-                        .child(
-                            ui::quiet_button("job.retry", "Retry", cx)
-                                .test_support()
-                                .tab_index(0)
-                                .on_hint_click(
-                                    cx.listener(|this, _, _, cx| this.fetch(this.cut, cx)),
-                                ),
-                        ),
-                )
-            })
-            .child(body)
+            .children(error)
+            .children(body)
+    }
+}
+
+/// Small words with a name of their own.
+fn said(id: &'static str, words: impl Into<SharedString>) -> ObservedElement<Stateful<Div>> {
+    let words = words.into();
+    row()
+        .id(id)
+        .test_support()
+        .aria_label(words.clone())
+        .min_w_0()
+        .child(tiny(words).dim())
+}
+
+/// One of a terminal's 16 colors, by what the theme has for it.
+fn ansi(n: u8, c: Colors) -> Hsla {
+    match n % 8 {
+        0 => c.t3,
+        1 => c.bad,
+        2 => c.good,
+        3 => c.wait_word,
+        4 => c.run_word,
+        5 => c.kw,
+        6 => c.ty,
+        _ => c.t1,
     }
 }
 
 /// A span's text in its style; a link opens in the browser. Its color is its description.
-fn span(k: usize, s: &Span, t: &Theme) -> impl IntoElement + use<> {
+fn span(k: usize, s: &Span, c: Colors) -> impl IntoElement + use<> {
     let st = &s.style;
-    let hsla = |c: Color| match c {
-        Color::Ansi(n) => t.ansi[n as usize],
+    let hsla = |color: Color| match color {
+        Color::Ansi(n) => ansi(n, c),
         Color::Rgb(r, g, b) => rgb(u32::from_be_bytes([0, r, g, b])).into(),
     };
     let href = st.href.clone();
@@ -526,22 +468,25 @@ fn span(k: usize, s: &Span, t: &Theme) -> impl IntoElement + use<> {
         .id(k)
         .test_support()
         .aria_label(s.text.clone())
-        .when_some(st.fg, |d, c| {
-            d.aria_description(c.to_string()).text_color(hsla(c))
+        .relative()
+        .when_some(st.fg, |d, color| {
+            d.aria_description(color.to_string())
+                .text_color(hsla(color))
         })
-        .when_some(st.bg, |d, c| d.bg(hsla(c)))
+        .when_some(st.bg, |d, color| d.bg(hsla(color).opacity(0.3)))
         .when(st.bold, |d| d.font_weight(FontWeight::BOLD))
         .when(st.dim, |d| d.opacity(0.6))
         .when(st.italic, |d| d.italic())
         .when(st.underline, |d| d.underline())
         .when_some(href, |d, href| {
             d.underline()
-                .when(st.fg.is_none(), |d| d.text_color(t.accent))
+                .when(st.fg.is_none(), |d| d.text_color(c.run_word))
                 .cursor_pointer()
-                .on_hint_click(move |_, _, cx| {
+                .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     crate::util::open_link(&href, cx);
                 })
+                .child(target(None, Some(s.text.clone().into())))
         })
         .child(s.text.clone())
 }

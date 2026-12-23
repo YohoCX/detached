@@ -51,7 +51,7 @@ fn pipeline_ref(ref_: &str) -> SharedString {
     ref_.to_owned().into()
 }
 
-fn status_dot(status: &PipelineStatus) -> AnyElement {
+pub(in super::super) fn status_dot(status: &PipelineStatus) -> AnyElement {
     if *status == PipelineStatus::Skipped {
         return div().flex_none().size(ICON_SMALL).into_any_element();
     }

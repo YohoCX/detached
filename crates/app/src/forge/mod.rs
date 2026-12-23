@@ -18,8 +18,8 @@ pub use api::*;
 use detached_core::error::Result;
 use detached_core::types::PipelineStatus;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, Div, Focusable, Hsla, IntoElement, ParentElement,
-    SharedString, Styled, Window, div,
+    AnyView, App, AppContext, Div, Focusable, IntoElement, ParentElement, SharedString, Styled,
+    Window, div,
 };
 use kit::Tone;
 use kit::basis::{column, row, small};
@@ -37,7 +37,6 @@ use crate::window::{self, Foot};
 use kernel::activity::{Level, Notice};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
-use ui::page::labeled;
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     let mrs = ToolSpec {
@@ -250,15 +249,6 @@ fn action_notice<T>(result: &Result<T>, success: &str, failure: &str, cx: &mut A
             );
         }
     }
-}
-
-/// A line of text in place of content.
-fn note(id: &'static str, text: impl Into<SharedString>, color: Hsla) -> AnyElement {
-    labeled(id, text)
-        .px(ui::space::XL)
-        .py(ui::space::LG)
-        .text_color(color)
-        .into_any_element()
 }
 
 fn pipeline_tone(s: &PipelineStatus) -> Tone {

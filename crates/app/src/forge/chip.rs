@@ -3,11 +3,9 @@ mod form;
 use std::collections::HashMap;
 
 use detached_core::types::MergeRequest;
-use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, Context, Global, InteractiveElement, IntoElement, ParentElement, Render, Role,
-    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowId, div,
-    prelude::FluentBuilder,
+    App, Context, Global, IntoElement, Render, Styled, Subscription, WeakEntity, Window, WindowId,
+    div,
 };
 
 use self::form::{FORM, Form, MrSheet};
@@ -21,8 +19,9 @@ use kernel::forge;
 use kernel::repo::Repo;
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
-use ui::key_hints::HintClick;
-use ui::{self, Icon, text, theme};
+use kit::basis::Icon;
+use kit::controls::button;
+use kit::tokens::width;
 
 #[derive(Default)]
 struct ActiveChips(HashMap<WindowId, WeakEntity<MrChip>>);
@@ -381,70 +380,25 @@ impl Render for MrChip {
         let (Some(repo), Some(Some(mr))) = (self.repo.clone(), self.mr(cx)) else {
             return div().hidden().into_any_element();
         };
-        let t = theme(cx);
         let w = Workspace::get(cx);
         let repo_name = (w.repos_at_hand().len() >= 2).then(|| w.name_of(&repo).to_string());
-        let num = super::mr::number(&mr);
-        let title = super::mr::bare_title(&mr);
-        let label = format!("{num} {title}");
-        let base_tip = if mr.draft {
-            format!("Draft {label}")
-        } else {
-            label.clone()
-        };
+        let (sign, title) = (super::mr::number(&mr), super::mr::bare_title(&mr));
+        let draft = if mr.draft { "Draft " } else { "" };
         let tip = match &repo_name {
-            Some(name) => format!("{base_tip} · {name}"),
-            None => base_tip,
+            Some(name) => format!("{draft}{sign} {title} · {name}"),
+            None => format!("{draft}{sign} {title}"),
+        };
+        let words = match repo_name {
+            Some(name) => format!("{name} {sign}"),
+            None => sign,
         };
         let number = mr.number;
-        ui::pressable("mr.chip")
-            .test_support()
-            .role(Role::Button)
-            .aria_label(label)
-            .aria_description(tip.clone())
-            .tab_index(0)
-            .gap(ui::space::SM)
-            .h(ui::theme::control::height())
-            .px(ui::space::MD)
-            .rounded(ui::radius::WIDGET)
-            .whitespace_nowrap()
-            .hover(|s| s.bg(t.hover))
-            .tooltip(ui::tooltip::for_text(tip))
-            .on_hint_click(move |_, w, cx| show_mr(cx, w, repo.clone(), number))
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_none()
-                    .text_color(if mr.draft { t.muted } else { t.accent })
-                    .child(Icon::Mr.size(theme::control::ICON))
-                    .when(mr.draft, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .right_0()
-                                .size(ui::space::XS)
-                                .rounded_full()
-                                .bg(t.muted),
-                        )
-                    }),
-            )
-            .when_some(repo_name, |d, name| {
-                d.child(
-                    div()
-                        .text_size(text::small())
-                        .text_color(t.muted)
-                        .child(name),
-                )
-            })
-            .child(
-                div()
-                    .font_family(theme::mono(cx))
-                    .text_size(text::small())
-                    .text_color(if mr.draft { t.muted } else { t.fg })
-                    .child(num),
-            )
+        button("mr.chip", words)
+            .quiet()
+            .icon(Icon::Mr)
+            .shrinks(width::tag())
+            .tip(tip)
+            .on_click(move |_, window, cx| show_mr(cx, window, repo.clone(), number))
             .into_any_element()
     }
 }

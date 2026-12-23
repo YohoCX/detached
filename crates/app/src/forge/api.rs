@@ -1,8 +1,7 @@
 //! What other verticals and tests call on `forge`.
 
 use detached_core::types::PipelineStatus;
-use gpui_kit::{App, Hsla, Window};
-use ui::theme;
+use gpui_kit::{App, Window};
 
 pub use super::chip::{MrChip, create_mr_for};
 pub use super::job_log::JobLog;
@@ -16,31 +15,6 @@ pub(crate) use super::runs::{Runs, runs, watch_runs};
 pub(crate) fn show_runs(repo: String, window: &mut Window, cx: &mut App) {
     if let Some(view) = crate::dock::open_view::<Pipelines>("pipelines", window, cx) {
         view.update(cx, |p, cx| p.show_repo(repo, cx));
-    }
-}
-
-pub fn glyph(s: &PipelineStatus) -> &'static str {
-    use PipelineStatus::*;
-    match s {
-        Success => "✓",
-        Failed => "✕",
-        Running => "●",
-        Pending => "○",
-        Manual => "▶",
-        Canceled => "⊘",
-        Skipped => "»",
-    }
-}
-
-pub fn color(s: &PipelineStatus, cx: &App) -> Hsla {
-    use PipelineStatus::*;
-    let t = theme(cx);
-    match s {
-        Success => t.success,
-        Failed => t.error,
-        Running => t.accent,
-        Pending => t.warning,
-        Manual | Canceled | Skipped => t.muted,
     }
 }
 

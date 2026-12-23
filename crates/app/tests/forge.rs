@@ -742,7 +742,7 @@ fn the_checks_tab_says_that_a_run_goes_and_is_quiet_once_it_passed(cx: &mut Test
 
     open_tab(cx, "tab.checks");
     wait_until(cx, |cx| {
-        label(cx, "mr.chip").as_deref() == Some("!1 Add feature")
+        label(cx, "mr.chip").as_deref() == Some("gitlab !1")
             && tab_state(cx, "tab.checks").is_some_and(|s| s.contains("#100: running"))
     });
     let gitlab = repo_path(cx, "gitlab");
