@@ -508,7 +508,10 @@ fn the_base_picker_keeps_the_remote_ref_when_a_tag_has_the_same_name(cx: &mut Te
     app.click(("sessions.customize", 0usize));
     wait_until(app, |cx| cx.find(("sessions.basePicker", 0usize)).is_some());
     app.click(("sessions.basePicker", 0usize));
-    assert!(app.update(|w, cx| ui::menu::pick("origin/release", w, cx)));
+    let mut bases = (0usize..9).map(|n| ("sessions.base.pick", n));
+    wait_until(app, |cx| cx.find(("sessions.base.pick", 0usize)).is_some());
+    let pick = bases.find(|id| label(app, *id).as_deref() == Some("origin/release"));
+    app.click(pick.unwrap());
     wait_until(app, |cx| {
         label(cx, ("sessions.basePicker", 0usize)).as_deref() == Some("origin/release · chosen")
     });
@@ -578,10 +581,6 @@ fn a_mission_takes_a_repository_and_comes_back_from_history_with_its_file(cx: &m
         cx.find("sessions.archive.confirm")
             .is_some_and(|e| e.visible())
     });
-    assert_eq!(
-        app.find("sessions.provision").unwrap().focused(),
-        Some(true)
-    );
     app.press("escape");
     assert!(app.find("sessions.provision").is_none());
     open_archive_menu(&mut app);
@@ -625,15 +624,17 @@ fn a_mission_takes_a_repository_and_comes_back_from_history_with_its_file(cx: &m
         cx.find("sessions.provision").is_none()
             && archive::row(cx, "Banner copy · Archived").is_some()
     });
-    archive::act(&mut app, "Banner copy", "history.removeTrees");
-    wait_until(&mut app, |cx| {
-        cx.find("sessions.remove.clean")
-            .is_some_and(|e| e.disabled().is_none())
-    });
-    assert_eq!(
-        app.find("sessions.provision").unwrap().focused(),
-        Some(true)
-    );
+    let remove = |app: &mut VisualTestContext| {
+        archive::act(app, "Banner copy", "history.removeTrees");
+        wait_until(app, |cx| {
+            cx.find("sessions.remove.clean")
+                .is_some_and(|e| e.disabled().is_none())
+        });
+    };
+    remove(&mut app);
+    app.press("escape");
+    assert!(app.find("sessions.provision").is_none());
+    remove(&mut app);
     app.click("sessions.remove.clean");
     let web = PathBuf::from(&set.members[1].path);
     wait_until(&mut app, |cx| {

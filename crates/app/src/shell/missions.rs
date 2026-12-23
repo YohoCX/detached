@@ -277,9 +277,9 @@ pub(super) fn acts(set: &Workset, spot: Spot, shell: WeakEntity<Shell>, cx: &App
     if set.members.iter().any(|member| member.claims_path()) {
         let set = set.clone();
         acts = acts.item(
-            item("worktrees", "Remove worktrees…").on_click(move |window, cx| {
+            item("worktrees", "Remove worktrees…").on_click(move |_, cx| {
                 let scope = Workspace::get(cx).scope().clone();
-                sessions::provision::cleanup(scope, set.clone(), window, cx);
+                sessions::provision::cleanup(scope, set.clone(), cx);
             }),
         );
     }
@@ -291,7 +291,7 @@ pub(super) fn acts(set: &Workset, spot: Spot, shell: WeakEntity<Shell>, cx: &App
             let of = set.id.clone();
             let less = move |window: &mut Window, cx: &mut App| {
                 sessions::select(&of, window, cx);
-                sessions::provision::remove_member(repo.clone(), window, cx);
+                sessions::provision::remove_member(repo.clone(), cx);
             };
             menu.item(item(id, name).on_click(less))
         });

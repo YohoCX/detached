@@ -158,14 +158,9 @@ impl Archive {
     }
 
     /// One mission's worktrees, in the sheet that can force the changed ones when it is there.
-    pub(super) fn remove_trees(
-        &mut self,
-        entry: Entry,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn remove_trees(&mut self, entry: Entry, _: &mut Window, cx: &mut Context<Self>) {
         match (reach(&entry.scope, cx), workset(&entry, cx)) {
-            (Some(scope), Some(set)) => provision::cleanup(scope, set, window, cx),
+            (Some(scope), Some(set)) => provision::cleanup(scope, set, cx),
             _ => self.ask_trees(vec![entry], cx),
         }
     }

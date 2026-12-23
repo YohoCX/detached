@@ -403,6 +403,24 @@ fn many_changed_files_are_a_few_rows_and_the_rest_in_changes(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn a_worktree_that_is_gone_is_made_again_from_the_mission(cx: &mut TestAppContext) {
+    let mut of = None;
+    let app = &mut open_app_with(cx, |sb| {
+        let topic = topic(sb, &["api", "web"]);
+        fs::remove_dir_all(&topic.trees[1]).unwrap();
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    open(app, &topic.set.id, "mission");
+    press(app, "mission.recover");
+    wait_until(app, |app| shown(app, "1 of 2 repositories have worktrees."));
+    assert!(app.find(("sessions.retry", 0usize)).is_none());
+    app.click(("sessions.retry", 1usize));
+    wait_until(app, |app| app.find("sessions.provision").is_none());
+    assert!(topic.trees[1].join("src/retry.rs").exists());
+}
+
+#[gpui_kit::test]
 fn changes_keep_what_was_seen_and_send_notes_to_the_agent(cx: &mut TestAppContext) {
     let mut of = None;
     let app = &mut open_app_with(cx, |sb| {
