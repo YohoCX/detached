@@ -196,7 +196,7 @@ impl RenderOnce for Frame {
         let strip = beside.is_none() && (lights || back.is_some());
         let on_page = self.solid.unwrap_or(c);
         let (under_page, under_panel) = self.dims.unzip();
-        let view = within(on_page, self.page).into_any_element();
+        let view = within(on_page.panel(), self.page).into_any_element();
         let corner = radius::PANE - HAIR;
         let panes = match self.panel {
             Some(side) => {

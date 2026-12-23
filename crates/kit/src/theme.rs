@@ -188,7 +188,7 @@ impl Colors {
         }
     }
 
-    /// For the panel, whose light mist would hide a white fill.
+    /// For the page and the panel, whose light mist would hide a white fill.
     pub fn panel(self) -> Self {
         match self.grounded && !self.dark() {
             true => Self {
