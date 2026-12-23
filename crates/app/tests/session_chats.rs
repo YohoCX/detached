@@ -5,8 +5,8 @@ use detached_core::sessions;
 use gpui_kit::base::dock::{DockAreaState, PanelInfo, PanelState};
 use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Entity, SharedString, TestAppContext, VisualTestContext};
-use kernel::doc::Doc;
+use gpui_kit::{Axis, Entity, SharedString, TestAppContext, VisualTestContext, px};
+use kernel::doc::{Doc, Location};
 use kernel::session::Item;
 use serde_json::json;
 use ui::menu;
@@ -359,6 +359,76 @@ fn restored_chats_start_nothing_until_their_mission_is_opened(cx: &mut TestAppCo
             && cx.update(|_, cx| chat::find(&checkout, 0, cx).is_some())
     });
     assert_eq!(cx.workspace(|w, _| w.session_id().to_string()), session);
+}
+
+#[gpui_kit::test]
+fn a_mission_laid_out_in_0_10_keeps_its_chat_files_and_tools(cx: &mut TestAppContext) {
+    let mut session = String::new();
+    let mut repo = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let set = adopted(sb);
+        (session, repo) = (set.id, set.members[0].path.clone());
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let half = |docs: Vec<Doc>| PanelState {
+            info: PanelInfo::tabs(docs.len() - 1),
+            children: docs
+                .into_iter()
+                .map(|doc| PanelState {
+                    info: PanelInfo::panel(
+                        json!({"doc": doc, "keep": true, "workspace": ws, "session": session}),
+                    ),
+                    ..PanelState::new("doc")
+                })
+                .collect(),
+            ..PanelState::new("TabPanel")
+        };
+        let of = |repo: &str| repo.to_owned();
+        let chat = Doc::Chat {
+            repo: of(&repo),
+            n: 0,
+        };
+        let file = Doc::File(Location {
+            repo: of(&repo),
+            rev: None,
+            path: "README.md".into(),
+            line: None,
+            doc: None,
+        });
+        let dock = DockAreaState {
+            version: Some(2),
+            center: PanelState {
+                info: PanelInfo::stack(vec![px(600.), px(400.)], Axis::Horizontal),
+                children: vec![
+                    half(vec![Doc::SessionOverview, chat]),
+                    half(vec![
+                        file,
+                        Doc::Process { repo: of(&repo) },
+                        Doc::Log { repo: of(&repo) },
+                    ]),
+                ],
+                ..PanelState::new("StackPanel")
+            },
+            ..DockAreaState::default()
+        };
+        let ui = json!({format!("session.{ws}.{session}.layout"): {"dock": dock, "focus": 1}});
+        write(&sb.state.config_dir, [("ui.json", ui.to_string())]);
+    });
+    enter_room(app, &session);
+    assert!(app.update(|_, cx| chat::find(&repo, 0, cx).is_some()));
+    let tools = app.update(|_, cx| {
+        let area = dock::current_area(cx).unwrap();
+        let docs = dock::docs(area.read(cx));
+        let docs = docs.into_iter().map(|(_, tab)| tab.read(cx).doc.clone());
+        docs.collect::<Vec<_>>()
+    });
+    let of = || repo.clone();
+    for doc in [Doc::Log { repo: of() }, Doc::Process { repo: of() }] {
+        assert_eq!(tools.iter().filter(|d| **d == doc).count(), 1, "{tools:?}");
+    }
+    act(app, "panel.log");
+    assert_eq!(app.find("doc.log").unwrap().selected(), Some(true));
+    act(app, "panel.project");
+    wait_until(app, |app| app.find("doc.file.README.md").is_some());
 }
 
 #[gpui_kit::test]
