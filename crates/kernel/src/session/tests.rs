@@ -1431,15 +1431,19 @@ fn two_asks_in_one_acp_session_have_own_ids_and_stale_or_duplicate_answers_are_r
 ) {
     let f = boot(cx, &[]);
     let s = open(&f, Kind::Chat, cx);
+    // By title: each is checked on its own, so the second may come up first.
     let asks = |s: &Entity<Session>, cx: &App| -> Vec<(String, Answer)> {
-        s.read(cx)
-            .items
-            .iter()
+        let items = s.read(cx).items.iter();
+        let mut asks: Vec<_> = items
             .filter_map(|i| match i {
-                Item::Ask { id, answer, .. } => Some((id.clone(), *answer)),
+                Item::Ask {
+                    id, answer, tool, ..
+                } => Some((tool.title.clone(), id.clone(), *answer)),
                 _ => None,
             })
-            .collect()
+            .collect();
+        asks.sort_by(|a, b| a.0.cmp(&b.0));
+        asks.into_iter().map(|(_, id, a)| (id, a)).collect()
     };
     s.update(cx, |s, cx| s.prompt("ask-two".into(), cx));
     wait_until(cx, |cx| asks(&s, cx).len() == 2);
