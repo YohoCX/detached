@@ -39,6 +39,7 @@ use kernel::doc::Location;
 use kernel::nav;
 use kernel::waiting::{Entry, Waiting};
 use kernel::workspace::{Event, Workspace};
+use kit::controls::Spot;
 
 #[derive(Clone)]
 enum Item {
@@ -171,6 +172,8 @@ pub struct Palette {
     ext_docs_notified: HashSet<String>,
     mr: Option<MrSearch>,
     scroll: UniformListScrollHandle,
+    /// Where the lit row stands.
+    spot: Spot,
     /// A move to the same place (content scrolled under a resting pointer) does not select.
     mouse: Option<Point<Pixels>>,
     _subscriptions: Vec<Subscription>,
@@ -266,6 +269,7 @@ impl Palette {
             ext_docs_notified: HashSet::new(),
             mr: None,
             scroll: UniformListScrollHandle::new(),
+            spot: Spot::default(),
             mouse: None,
             _subscriptions: subscriptions,
             _actions: actions,
