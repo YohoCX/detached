@@ -13,9 +13,8 @@ use kit::controls::{Button, FieldState, button, dot};
 use kit::patterns::{ListRow, list_row};
 use kit::tokens::{ICON_SMALL, space};
 
-use super::super::{Manage, Sheet, archive_now, drop_members_now, manage, select};
+use super::super::{Manage, Sheet, archive_now, drop_members_now, manage};
 use super::{named, progress, quiet, warning};
-use crate::dock;
 use crate::util::folder_name;
 
 fn whole(m: &Member) -> bool {
@@ -181,10 +180,12 @@ fn terminal(i: usize, m: &Member, scope: &Scope, set: &Workset, cx: &Context<She
     let (path, scope, id) = (m.path.clone(), scope.clone(), set.id.clone());
     button(("sessions.term", i), "Terminal there")
         .quiet()
-        .on_click(cx.listener(move |s, _, window, cx| {
-            select(&scope, &id, cx);
+        .on_click(cx.listener(move |s, _, _, cx| {
             s.close(cx);
-            dock::show(Doc::terminal(0, path.clone()), window, cx);
+            let (scope, doc) = (scope.id().clone(), Doc::terminal(0, path.clone()));
+            Workspace::global(cx).update(cx, |w, cx| {
+                w.show_in_scope(scope, id.clone(), doc, false, cx);
+            });
         }))
 }
 

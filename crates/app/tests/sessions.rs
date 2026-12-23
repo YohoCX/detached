@@ -1,7 +1,11 @@
 use crate::archive;
 use crate::common::*;
 use detached_app::{actions, panel};
+#[cfg(unix)]
+use detached_core::git::worktree::RECIPE;
 use detached_core::sessions;
+#[cfg(unix)]
+use detached_core::store::{Kind, RepoStore};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext};
 use kernel::doc::{Doc, Location};
@@ -521,6 +525,25 @@ fn the_base_picker_keeps_the_remote_ref_when_a_tag_has_the_same_name(cx: &mut Te
     let member = &set.members[1];
     assert_eq!(member.base.as_deref(), Some("refs/remotes/origin/release"));
     assert_eq!(member.base_sha, release);
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_worktree_whose_install_failed_says_so_and_has_a_terminal(cx: &mut TestAppContext) {
+    let (app, _) = &mut mission_of_api(cx, |sb| {
+        let web = repo(sb, "web");
+        let recipe = "install = \"exit 3\"\n";
+        let files = [(PathBuf::new(), recipe.as_bytes().to_vec())].into();
+        let store = RepoStore::open(&sb.state, &web).unwrap();
+        (store.write(&sb.state, Kind::Recipes, RECIPE, &files)).unwrap();
+    });
+    add_form(app);
+    app.click("sessions.create.submit");
+    wait_until(app, |cx| cx.find(("sessions.term", 1usize)).is_some());
+    assert!(app.find(("sessions.retry", 1usize)).is_some());
+    app.click(("sessions.term", 1usize));
+    wait_until(app, |cx| cx.find("terminal").is_some());
+    assert!(app.find("sessions.provision").is_none());
 }
 
 fn code_open(cx: &mut VisualTestContext) -> bool {

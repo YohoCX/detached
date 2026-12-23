@@ -214,7 +214,6 @@ path_dock crates/app/src/sessions/finish/plan.rs 2
 path_dock crates/app/src/sessions/finish/steps.rs 3
 path_dock crates/app/src/sessions/mission.rs 4
 path_dock crates/app/src/sessions/mod.rs 1
-path_dock crates/app/src/sessions/provision/view/result.rs 1
 path_dock crates/app/src/settings/api.rs 1
 path_dock crates/app/src/settings/host.rs 2
 path_dock crates/app/src/settings/mod.rs 2
