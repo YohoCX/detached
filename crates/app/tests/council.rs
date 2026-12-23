@@ -8,7 +8,7 @@ use std::path::Path;
 
 use crate::common::*;
 use gpui_kit::base::test_support::texts;
-use gpui_kit::test::TestWindowExt;
+use gpui_kit::test::{ElementSnapshot, TestWindowExt};
 use gpui_kit::{
     Bounds, ClipboardItem, ElementId, Pixels, ScrollDelta, ScrollEvent, TestAppContext,
     VisualTestContext, point, px,
@@ -71,6 +71,11 @@ fn diff_follows_the_width(app: &mut TestApp, line: usize) {
     wait_until(app, |cx| sides(cx) == [true, true]);
     app.simulate_resize(gpui_kit::size(px(900.), px(900.)));
     wait_until(app, |cx| sides(cx) == [false, true]);
+}
+
+/// The last thing a round can show; the choice itself is not one element for a test.
+fn last_mode(cx: &mut VisualTestContext) -> Option<ElementSnapshot> {
+    find_in(cx, "council.modes", ("option", 2usize))
 }
 
 fn show(app: &mut TestApp, mode: usize) {
@@ -1519,11 +1524,11 @@ fn council_header_findings_edits_and_task_loop_stay_stable_with_long_text(cx: &m
     open_tab(&mut app, "tab.council");
 
     open_round(&mut app, &long_task, "01-raw");
-    wait_until(&mut app, |cx| cx.find("council.modes").is_some());
+    wait_until(&mut app, |cx| last_mode(cx).is_some());
     let header = app.find("council.header").unwrap().bounds();
     let title = app.find("council.title").unwrap().bounds();
     let state = app.find("council.state").unwrap().bounds();
-    let modes = app.find("council.modes").unwrap().bounds();
+    let modes = last_mode(&mut app).unwrap().bounds();
     assert!(title.right() <= state.left() + px(1.));
     assert!(state.right() <= header.right() + px(1.));
     assert!(
@@ -1535,7 +1540,7 @@ fn council_header_findings_edits_and_task_loop_stay_stable_with_long_text(cx: &m
     open_round(&mut app, "branch-task", "01-review");
     wait_until(&mut app, |cx| cx.find("council.detail.sources").is_some());
     let header = app.find("council.header").unwrap().bounds();
-    let modes = app.find("council.modes").unwrap().bounds();
+    let modes = last_mode(&mut app).unwrap().bounds();
     assert!(
         modes.right() <= header.right() + px(1.),
         "{modes:?} vs {header:?}"

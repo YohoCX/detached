@@ -6,7 +6,7 @@ use detached_app::files::{self, DiffDoc, Side};
 use detached_core::api;
 use detached_core::types::{AccountInput, MrAction, Provider};
 use detached_forge_fake::{Forge, Kind, Pipeline, Request, Status};
-use gpui_kit::test::{ElementSnapshot, TestWindowExt};
+use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     ElementId, ScrollDelta, SharedString, TestAppContext, VisualContext, VisualTestContext,
     WindowVisibility, point, px,
@@ -81,20 +81,6 @@ fn shown_mr(cx: &mut VisualTestContext) -> Option<u64> {
 
 fn said(cx: &mut VisualTestContext) -> Option<String> {
     cx.activity(|s, _| s.message.clone().map(|m| m.text))
-}
-
-/// `id` below `scope` in a fresh frame.
-fn find_in(
-    cx: &mut VisualTestContext,
-    scope: impl Into<ElementId>,
-    id: impl Into<ElementId>,
-) -> Option<ElementSnapshot> {
-    let (scope, id) = (scope.into(), id.into());
-    cx.update(|w, cx| {
-        w.render_frame(cx);
-        let mut all = w.find_all(id).into_iter();
-        all.find(|e| e.path().contains(&scope))
-    })
 }
 
 fn click_in(cx: &mut VisualTestContext, scope: impl Into<ElementId>, id: impl Into<ElementId>) {
