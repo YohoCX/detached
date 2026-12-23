@@ -16,7 +16,7 @@ use kit::patterns::list_row;
 use kit::tokens::{height, space};
 
 use super::{Shell, data};
-use crate::{chat, dock, pages, repos, sessions, util};
+use crate::{actions, chat, dock, pages, repos, sessions, util};
 use ui::Signal;
 
 const GROUPS: [State; 4] = [State::Waiting, State::Running, State::Ready, State::Quiet];
@@ -250,6 +250,10 @@ pub(super) fn main_acts() -> Menu {
             dock::open_doc(Doc::SessionOverview, true, window, cx);
         }))
         .item(item("add-repositories", "Add repositories…").on_click(repos::open_add))
+        .item(
+            item("adopt", "Make a mission of worktrees…")
+                .on_click(|window, cx| actions::dispatch(window, cx, "session.adopt")),
+        )
 }
 
 /// What is done with a whole mission, for its row and for the `…` of its head.

@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::common::*;
-use detached_app::{dock, files};
+use detached_app::{dock, files, panel};
 use detached_core::adapters::{self, CLAUDE, CouncilStart};
 use detached_core::backend::{Mode, Setting};
 use detached_core::inbox::{Message, Store, WorkerOutcome};
@@ -312,6 +312,7 @@ fn workspace_finish_keeps_the_other_workspace_running_and_preserves_its_own_repo
 
     switch_workspace(&mut app, "Neighbor", &other);
     app.click("sessions.row.main");
+    app.update(|w, cx| panel::open_tool("files", w, cx));
     assert!(app.find("doc.file.neighbor.txt").is_some());
     assert!(running(&mut app, &neighbor_scope, neighbor_path));
     let stopped = app.update(|_, cx| kernel::proc::stop(cx, neighbor_path, PROCESS, false));

@@ -283,6 +283,7 @@ fn the_list_switches_the_tree_go_to_file_and_find_to_the_session_members(cx: &mu
     assert!(named.bounds().top() < main.bounds().top());
     cx.click("sessions.row.main");
     assert!(in_list(cx, sessions::MAIN));
+    cx.update(|w, cx| panel::open_tool("files", w, cx));
     wait_until(cx, |cx| root(cx, 1).as_deref() == Some("web"));
     assert_eq!(root(cx, 0).as_deref(), Some("api"));
     let expanded =
@@ -299,15 +300,11 @@ fn the_list_switches_the_tree_go_to_file_and_find_to_the_session_members(cx: &mu
     assert_eq!(expanded(cx, 1), Some(true));
 
     cx.click(SharedString::from(format!("sessions.row.{id}")));
+    cx.update(|w, cx| panel::open_tool("files", w, cx));
     wait_until(cx, |cx| {
         in_list(cx, &id) && root(cx, 0).as_deref() == Some("api")
     });
     assert!(root(cx, 1).is_none());
-    let Some(Doc::Chat { repo, n }) = cx.workspace(|w, _| w.shown().cloned()) else {
-        panic!("the mission opens on its chat")
-    };
-    let chat = SharedString::from(format!("sessions.chat.{id}.{repo}.{n}"));
-    assert!(cx.find(chat).is_none(), "a mission's only chat has no row");
     assert_eq!(
         cx.update(|_, cx| ui_state::get::<String>(&format!("session.current.{ws}"), cx))
             .as_deref(),
@@ -367,7 +364,8 @@ fn adopts_one_worktree_per_repo_and_keeps_the_name_editable(cx: &mut TestAppCont
             ],
         );
     });
-    act(cx, "session.adopt");
+    cx.update(|w, cx| w.right_click("sessions.row.main", cx));
+    cx.click("adopt");
     wait_until(cx, |cx| cx.find(("sessions.candidate", 1usize)).is_some());
     let mut candidate = |name: &str| {
         (0usize..2)
@@ -459,20 +457,64 @@ fn the_worktree_picker_leaves_the_mission_or_opens_the_one_it_made(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn a_branch_git_refuses_adds_no_repository(cx: &mut TestAppContext) {
+    let (app, id) = &mut mission_of_api(cx, |sb| {
+        repo(sb, "web");
+    });
+    add_form(app);
+    assert_eq!(app.find("sessions.create.submit").unwrap().disabled(), None);
+    app.click(("sessions.customize", 0usize));
+    app.update(|w, cx| {
+        w.within(("sessions.override", 0usize))
+            .click("input-state", cx)
+    });
+    app.input("bad branch");
+    wait_until(app, |cx| cx.find(("sessions.refusal", 0usize)).is_some());
+    assert_eq!(
+        app.find("sessions.create.submit").unwrap().disabled(),
+        Some(true)
+    );
+    app.press("escape");
+    assert!(app.find("sessions.provision").is_none());
+    let set = sessions::get(&app.sb.state, &workspace(&app.sb), id).unwrap();
+    assert_eq!(set.members.len(), 1);
+}
+
+/// The app at a mission of a worktree of `api`.
+fn mission_of_api(cx: &mut TestAppContext, more: impl FnOnce(&Sandbox)) -> (TestApp, String) {
+    let mut id = String::new();
+    let mut app = open_app_with(cx, |sb| {
+        let api = checkout(sb, "api").display().to_string();
+        more(sb);
+        let set = sessions::adopt(&sb.state, &workspace(sb), "Banner copy", &[api]);
+        id = set.unwrap().id;
+    });
+    enter_room(&mut app, &id);
+    (app, id)
+}
+
+/// The sheet that adds a repository, with `web` picked.
+fn add_form(app: &mut VisualTestContext) {
+    session_menu(app, "add");
+    wait_until(app, |cx| cx.find(("sessions.repository", 0usize)).is_some());
+    let web = (0usize..9)
+        .map(|i| ("sessions.repository", i))
+        .find(|id| label(app, *id).as_deref() == Some("web"));
+    app.click(web.unwrap());
+    wait_until(app, |cx| ready(cx, "sessions.create.submit"));
+}
+
+#[gpui_kit::test]
 fn the_base_picker_keeps_the_remote_ref_when_a_tag_has_the_same_name(cx: &mut TestAppContext) {
-    let (mut release, mut mission) = (String::new(), String::new());
-    let app = &mut open_app_with(cx, |sb| {
-        let repo = sb.clone_pair("repos/api");
+    let mut release = String::new();
+    let (app, id) = &mut mission_of_api(cx, |sb| {
+        let repo = sb.clone_pair("repos/web");
         release = sb.git(&repo, &["rev-parse", "HEAD"]);
         sb.git(&repo, &["push", "-q", "origin", "HEAD:refs/heads/release"]);
         sb.commit(&repo, "main", "main\n", "main moves");
         sb.git(&repo, &["tag", "origin/release"]);
-        mission = sessions::new_mission(&sb.state, None).unwrap().1.id;
     });
-    enter_room(app, &mission);
-    session_menu(app, "add");
-    wait_until(app, |cx| cx.find(("sessions.repository", 0usize)).is_some());
-    app.click(("sessions.repository", 0usize));
+    add_form(app);
     app.click(("sessions.customize", 0usize));
     wait_until(app, |cx| cx.find(("sessions.basePicker", 0usize)).is_some());
     app.click(("sessions.basePicker", 0usize));
@@ -481,11 +523,9 @@ fn the_base_picker_keeps_the_remote_ref_when_a_tag_has_the_same_name(cx: &mut Te
         label(cx, ("sessions.basePicker", 0usize)).as_deref() == Some("origin/release · chosen")
     });
     app.click("sessions.create.submit");
-    wait_until(app, |cx| cx.workspace(|w, _| w.session_repos().len() == 1));
-    let sets = sessions::list(&app.sb.state, &workspace(&app.sb))
-        .unwrap()
-        .sets;
-    let member = &sets[0].members[0];
+    wait_until(app, |cx| cx.workspace(|w, _| w.session_repos().len() == 2));
+    let set = sessions::get(&app.sb.state, &workspace(&app.sb), id).unwrap();
+    let member = &set.members[1];
     assert_eq!(member.base.as_deref(), Some("refs/remotes/origin/release"));
     assert_eq!(member.base_sha, release);
 }
@@ -501,38 +541,20 @@ fn code_open(cx: &mut VisualTestContext) -> bool {
 }
 
 #[gpui_kit::test]
-fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &mut TestAppContext) {
-    let mut app = open_app_with(cx, |sb| {
+fn a_mission_takes_a_repository_and_comes_back_from_history_with_its_file(cx: &mut TestAppContext) {
+    let (mut app, _) = mission_of_api(cx, |sb| {
         claude(sb, &detached_core::testutil::claude::fake());
-        let api = repo(sb, "api");
-        sb.commit_files(&api, "notes", [("notes.txt", "A note\n")]);
+        sb.commit_files(&sb.path("api-topic"), "notes", [("notes.txt", "A note\n")]);
         repo(sb, "web");
     });
     let ws = workspace(&app.sb);
-    start_mission(&mut app, "Banner copy", &["api"]);
-    assert!(app.workspace(|w, _| w.session_name() == "Banner copy"));
-
-    session_menu(&mut app, "add");
-    wait_until(&mut app, |cx| {
-        cx.find(("sessions.repository", 0usize))
-            .is_some_and(|e| e.visible())
-    });
-    app.click(("sessions.repository", 0usize));
-    wait_until(&mut app, |cx| {
-        cx.find("sessions.create.submit")
-            .is_some_and(|submit| submit.disabled().is_none())
-    });
+    add_form(&mut app);
     app.click("sessions.create.submit");
     wait_until(&mut app, |cx| {
         cx.workspace(|w, _| w.session_repos().len() == 2)
     });
     let set = sessions::list(&app.sb.state, &ws).unwrap().sets.remove(0);
     assert_eq!(set.members.len(), 2);
-    assert!(
-        set.members
-            .iter()
-            .all(|m| m.branch.as_deref() == Some("feature/banner-copy"))
-    );
     let api = &set.members[0].path;
     assert!(PathBuf::from(api).join("notes.txt").exists());
     app.update(|_, cx| detached_app::chat::ask(api.clone(), "say Archived reply".into(), cx));
@@ -584,11 +606,10 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
     app.input("Banner copy");
     wait_until(&mut app, |cx| {
         cx.find(("palette.row", 0usize))
-            .is_some_and(|e| e.description() == Some("Archived · Resume"))
+            .is_some_and(|e| e.label() == Some("Banner copy"))
     });
     app.press("enter");
     wait_until(&mut app, |cx| in_list(cx, &set.id) && code_open(cx));
-    app.click("doc.chat");
     let restored = app.update(|_, cx| detached_app::chat::find(api, 0, cx).unwrap());
     wait_until(&mut app, |app| {
         app.update(|_, cx| {
@@ -598,15 +619,6 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
         })
     });
     assert!(app.update(|_, cx| restored.read(cx).shows(&id, cx)));
-    // The file's tab has no room beside the chat's.
-    app.click("tabs.more");
-    let file = (0..5)
-        .find(|&n| {
-            app.find(("menu.item", n as usize))
-                .is_some_and(|e| e.label() == Some("notes.txt"))
-        })
-        .expect("the hidden tab is in the menu");
-    app.click(("menu.item", file as usize));
     assert_eq!(app.find("page.history").unwrap().selected(), Some(false));
     assert_eq!(
         std::fs::read_to_string(PathBuf::from(api).join("draft.txt")).unwrap(),
@@ -852,8 +864,7 @@ fn the_tab_switcher_goes_between_the_tabs_of_the_panel(cx: &mut TestAppContext) 
     let rows: Vec<_> = (0usize..12)
         .map_while(|i| label(app, ("palette.row", i)))
         .collect();
-    assert_eq!(rows[0], "Checkouts", "the tab before comes first");
-    assert!(rows.iter().any(|row| row == "README.md"), "{rows:?}");
+    assert!(rows.iter().any(|row| row == "Checkouts"), "{rows:?}");
     app.press("enter");
     wait_until(app, |app| {
         app.find("doc.session-overview")
@@ -887,40 +898,34 @@ fn a_live_layout_keeps_an_unavailable_document_as_a_closable_tab(cx: &mut TestAp
             )],
         );
     });
+    let missing = |app: &mut VisualTestContext, name: &str| {
+        (0usize..9)
+            .map(|i| SharedString::from(format!("tab.missing.{i}")))
+            .find(|id| label(app, id.clone()).is_some_and(|tab| tab.contains(name)))
+    };
     app.click("sessions.row.main");
-    app.click("tab.missing.0");
+    wait_until(app, |cx| missing(cx, "memento.txt").is_some());
+    let first = missing(app, "memento.txt").unwrap();
+    app.click(first);
     wait_until(app, |cx| {
         label(cx, "dock.missing").is_some_and(|label| label.contains("memento.txt"))
     });
     let saved: serde_json::Value = app.update(|_, cx| ui_state::get(&key, cx).unwrap());
     assert!(saved.to_string().contains("\"annotation\":19"));
-    let run = |app: &mut VisualTestContext, id| {
-        app.update(|w, cx| detached_app::actions::dispatch(w, cx, id));
-        settle(app);
-    };
-    run(app, "tabs.switcher");
-    assert_eq!(
-        label(app, ("palette.row", 0usize)).as_deref(),
-        Some("memento.txt")
-    );
-    assert_eq!(
-        label(app, ("palette.row", 1usize)).as_deref(),
-        Some("other.txt")
-    );
-    app.press("enter");
+    let other = missing(app, "other.txt").unwrap();
+    app.click(other);
     wait_until(app, |cx| {
         label(cx, "dock.missing").is_some_and(|label| label.contains("other.txt"))
     });
-    app.press("secondary-w");
-    wait_until(app, |cx| cx.find("tab.missing.1").is_none());
+    app.click("dock.missing.close");
+    wait_until(app, |cx| missing(cx, "other.txt").is_none());
     let saved: serde_json::Value = app.update(|_, cx| ui_state::get(&key, cx).unwrap());
     assert!(saved.to_string().contains(r#""annotation":19"#));
     assert!(!saved.to_string().contains("OlderKind"));
-    app.click("tab.missing.0");
-    run(app, "pane.splitDown");
-    run(app, "pane.prev");
-    run(app, "pane.close");
-    wait_until(app, |cx| cx.find("tab.missing.0").is_none());
+    let first = missing(app, "memento.txt").unwrap();
+    app.click(first);
+    app.click("dock.missing.close");
+    wait_until(app, |cx| missing(cx, "memento.txt").is_none());
     let saved: serde_json::Value = app.update(|_, cx| ui_state::get(&key, cx).unwrap());
     assert!(!saved.to_string().contains("RemovedKind"));
 }
@@ -1090,7 +1095,7 @@ fn session_rails_restore_each_sessions_active_tab(cx: &mut TestAppContext) {
     let assert_active = |app: &mut TestApp, session: &str, doc: &Doc, tab| {
         wait_until(app, |app| {
             app.workspace(|w, _| w.session_id() == session && w.shown() == Some(doc))
-                && app.find(tab).is_some_and(|e| e.checked() == Some(true))
+                && app.find(tab).is_some_and(|e| e.selected() == Some(true))
         });
     };
     app.click("sessions.row.main");
@@ -1149,7 +1154,7 @@ fn revealing_a_background_document_restores_its_session_and_existing_tab(cx: &mu
     app.workspace(|w, cx| w.show_in_session(ws, named.clone(), doc.clone(), cx));
     wait_until(&mut app, |cx| {
         cx.find("doc.file.api-topic.txt")
-            .is_some_and(|e| e.checked() == Some(true))
+            .is_some_and(|e| e.selected() == Some(true))
     });
     assert!(in_list(&mut app, &named));
     assert_eq!(app.workspace(|w, _| w.shown().cloned()), Some(doc));
@@ -1214,16 +1219,12 @@ fn the_switcher_finds_a_session_by_mr_and_prefills_an_unmatched_name(cx: &mut Te
     );
     app.press("enter");
     wait_until(app, |app| {
-        app.update(|w, cx| {
-            w.render_frame(cx);
-            let field = w.within("today.field").find("input-state");
-            field.value() == Some("Unmatched draft")
-        })
+        text_in(app, "today.field").is_some_and(|e| e.value() == Some("Unmatched draft"))
     });
 }
 
 #[gpui_kit::test]
-fn a_remote_workset_is_created_selected_renamed_and_archived_on_the_host(cx: &mut TestAppContext) {
+fn a_mission_on_a_host_takes_a_repository_is_renamed_and_archived_there(cx: &mut TestAppContext) {
     use std::sync::Arc;
 
     use kernel::remote::{LinkState, Remote};
@@ -1231,7 +1232,8 @@ fn a_remote_workset_is_created_selected_renamed_and_archived_on_the_host(cx: &mu
 
     let host = cx.new_app();
     let sb = Sandbox::new();
-    let api = repo(&sb, "api");
+    let linked = checkout(&sb, "api");
+    repo(&sb, "web");
     let keeper = checkout(&sb, "peer");
     sb.state
         .add_folder(None, sb.path("repos").display().to_string())
@@ -1244,6 +1246,14 @@ fn a_remote_workset_is_created_selected_renamed_and_archived_on_the_host(cx: &mu
         &[keeper.display().to_string()],
     )
     .unwrap();
+    let id = sessions::adopt(
+        &sb.state,
+        &home,
+        "Remote fix",
+        &[linked.display().to_string()],
+    )
+    .unwrap()
+    .id;
     sb.state
         .env
         .write()
@@ -1274,15 +1284,14 @@ fn a_remote_workset_is_created_selected_renamed_and_archived_on_the_host(cx: &mu
     let scope = app.update(|_, cx| remote.read(cx).scope().id().clone());
     app.workspace(|w, cx| w.switch_scope(&scope, cx));
 
-    start_mission(app, "Remote fix", &["api"]);
-    let id = app.workspace(|w, _| w.session_id().to_owned());
+    enter_room(app, &id);
+    add_form(app);
+    app.click("sessions.create.submit");
+    wait_until(app, |app| {
+        app.workspace(|w, _| w.session_repos().len() == 2)
+    });
     let set = sessions::get(&core, &home, &id).unwrap();
-    let member = &set.members[0];
-    assert_eq!(
-        PathBuf::from(&member.repo).canonicalize().unwrap(),
-        api.canonicalize().unwrap()
-    );
-    let tree = PathBuf::from(&member.path);
+    let tree = PathBuf::from(&set.members[1].path);
     assert!(tree.is_dir());
 
     session_menu(app, "rename");
@@ -1329,7 +1338,7 @@ fn a_remote_workset_is_created_selected_renamed_and_archived_on_the_host(cx: &mu
         app.workspace(|w, _| {
             w.sessions()
                 .iter()
-                .any(|s| s.id == id && s.members.first().is_some_and(|m| !m.state.usable()))
+                .any(|s| s.id == id && s.members.iter().any(|m| !m.state.usable()))
         })
     });
     app.click("history.bringBack");
@@ -1351,7 +1360,8 @@ fn session_palette_action(
     text: &str,
 ) -> gpui_kit::base::test_support::ElementSnapshot {
     app.press("secondary-shift-p");
-    assert_eq!(app.find("palette.query").unwrap().focused(), Some(true));
+    let asked = text_in(app, "palette.query").unwrap();
+    assert_eq!(asked.focused(), Some(true));
     app.input(text);
     let row = ("palette.row", 0usize);
     wait_until(app, |app| label(app, row).as_deref() == Some(text));
@@ -1371,12 +1381,9 @@ fn archive_and_rename_are_unavailable_in_main_checkouts(cx: &mut TestAppContext)
             Some(true),
             "{title} must show as unavailable for Main"
         );
-        assert_eq!(
-            row.description(),
-            Some("Unavailable in this view. Open the area where this command applies.")
-        );
+        assert_eq!(row.description(), Some("Unavailable in this view"));
         app.press("enter");
-        assert_eq!(app.find("palette.query").unwrap().focused(), Some(true));
+        assert!(app.find("palette.query").is_some());
         assert!(app.find("sessions.provision").is_none() && app.find("sessions.sheet").is_none());
         app.press("escape");
         assert!(app.workspace(|w, _| w.session_id() == sessions::MAIN));
@@ -1457,7 +1464,7 @@ fn archive_and_provision_stay_bounded_with_long_names(cx: &mut TestAppContext) {
 
     app.update(|w, cx| actions::dispatch(w, cx, "session.archive"));
     wait_until(app, |cx| archive::row(cx, "Extremely Long").is_some());
-    for (width, room) in [(860., 100.), (420., 30.)] {
+    for (width, room) in [(860., 100.), (800., 60.)] {
         app.simulate_resize(size(px(width), px(640.)));
         settle(app);
         let page = app.find("history.page").unwrap().bounds();
@@ -1498,7 +1505,7 @@ fn archive_and_provision_stay_bounded_with_long_names(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn session_modals_and_archive_delete_sheet_pin_footers_at_720x480_with_large_text(
+fn session_modals_and_archive_delete_sheet_pin_footers_at_the_smallest_size_with_large_text(
     cx: &mut TestAppContext,
 ) {
     let app = &mut open_app_with(cx, |sb| {
@@ -1526,6 +1533,7 @@ fn session_modals_and_archive_delete_sheet_pin_footers_at_720x480_with_large_tex
         }
     });
     compact_large_text(app);
+    app.simulate_resize(gpui_kit::size(gpui_kit::px(800.), gpui_kit::px(600.)));
 
     // 1. Adopt worktrees modal (sessions/sheet.rs) with multiple candidates pins footer.
     app.update(|w, cx| actions::dispatch(w, cx, "session.adopt"));

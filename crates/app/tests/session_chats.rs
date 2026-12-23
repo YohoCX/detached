@@ -1,4 +1,3 @@
-
 use crate::common::*;
 use detached_app::{actions, chat, dock};
 use detached_core::chat_settings::Preset;
