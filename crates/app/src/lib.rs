@@ -69,7 +69,6 @@ impl ui::Host for UiHost {
 pub fn register(cx: &mut App) {
     kit::init(cx);
     ui::set_host(UiHost, cx);
-    ui::set_key_tips(keymap::Tips, cx);
     window::register(cx);
     council::register(cx);
     let kept = [

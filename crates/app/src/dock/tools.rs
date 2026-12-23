@@ -6,13 +6,15 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::base::dock::{Panel, PanelEvent, PanelInfo, PanelState, PanelView};
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, div,
 };
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
-use ui::key_hints::HintClick;
-use ui::{self, space, theme};
+use kit::basis::{body, column, row, small};
+use kit::controls::button;
+use kit::patterns::empty;
+use kit::tokens::space;
 
 use super::{DocKind, DocTab, close_doc, current_area, doc, open, panes};
 use crate::pages::Badge;
@@ -142,43 +144,32 @@ impl Render for ToolStub {
         } else {
             "This tool is unavailable in this build."
         };
-        div()
+        let open = self.live_tool(cx).map(|name| {
+            button("dock.tool.openLive", "Open in the mission").on_click(cx.listener(
+                move |this, _, w, cx| {
+                    if this.live_tool(cx) == Some(name) {
+                        open(name, w, cx);
+                    }
+                },
+            ))
+        });
+        let close = button("dock.tool.close", "Close saved tab")
+            .quiet()
+            .on_click(cx.listener(|this, _, w, cx| {
+                if let Some(tab) = this.owner.as_ref().and_then(WeakEntity::upgrade) {
+                    close_doc(tab, w, cx);
+                }
+            }));
+        column()
             .id("dock.toolUnavailable")
             .test_support()
             .aria_label(format!("{}: {reason}", self.name))
             .p(space::XL)
-            .flex()
-            .flex_col()
             .items_start()
             .gap(space::MD)
-            .child(self.name.clone())
-            .child(div().text_color(theme(cx).muted).child(reason))
-            .when_some(self.live_tool(cx), |d, name| {
-                d.child(
-                    ui::button("dock.tool.openLive", "Open in the mission", cx)
-                        .role(Role::Button)
-                        .aria_label("Open in the mission")
-                        .test_support()
-                        .tab_index(0)
-                        .on_hint_click(cx.listener(move |this, _, w, cx| {
-                            if this.live_tool(cx) == Some(name) {
-                                open(name, w, cx);
-                            }
-                        })),
-                )
-            })
-            .child(
-                ui::quiet_button("dock.tool.close", "Close saved tab", cx)
-                    .role(Role::Button)
-                    .aria_label("Close saved tab")
-                    .test_support()
-                    .tab_index(0)
-                    .on_hint_click(cx.listener(|this, _, w, cx| {
-                        if let Some(tab) = this.owner.as_ref().and_then(WeakEntity::upgrade) {
-                            close_doc(tab, w, cx);
-                        }
-                    })),
-            )
+            .child(body(self.name.clone()))
+            .child(small(reason).dim().wraps())
+            .child(row().gap(space::SM).children(open).child(close))
     }
 }
 
@@ -226,35 +217,21 @@ impl Render for Missing {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let text = SharedString::from(format!("“{}” is not in this build", self.title()));
         let missing = cx.weak_entity();
-        div()
-            .id("dock.missing")
-            .test_support()
-            .aria_label(text.clone())
+        let close = button("dock.missing.close", "Close saved tab")
+            .quiet()
+            .on_click(move |_, window, cx| {
+                if let Some(area) = current_area(cx)
+                    && let Some(missing) = missing.upgrade()
+                {
+                    let id = missing.panel_id(cx);
+                    panes::confirm_close(area, vec![id], None, window, cx);
+                }
+            });
+        column()
             .track_focus(&self.focus)
-            .flex()
-            .flex_col()
             .size_full()
-            .items_center()
             .justify_center()
-            .gap(space::MD)
-            .p(space::XL)
-            .text_color(theme(cx).muted)
-            .child(text)
-            .child(
-                ui::quiet_button("dock.missing.close", "Close saved tab", cx)
-                    .role(Role::Button)
-                    .aria_label("Close saved tab")
-                    .test_support()
-                    .tab_index(0)
-                    .on_hint_click(move |_, window, cx| {
-                        if let Some(area) = current_area(cx)
-                            && let Some(missing) = missing.upgrade()
-                        {
-                            let id = missing.panel_id(cx);
-                            panes::confirm_close(area, vec![id], None, window, cx);
-                        }
-                    }),
-            )
+            .child(empty(text).id("dock.missing").button(close))
     }
 }
 

@@ -35,6 +35,5 @@ settings sessions 1
 settings shell 1
 settings terminal 2
 terminal remote 4
-tour keymap 1
 tour settings 2
 tour shell 2

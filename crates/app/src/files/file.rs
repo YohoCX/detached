@@ -281,7 +281,7 @@ impl FileView {
             Err(_) => return self.placeholder(format!("Could not read {}", self.loc.path), cx),
         };
         let (path, line) = (&self.loc.path, self.loc.line.unwrap_or(1));
-        let shown = reveal && crate::dock::can_focus_doc_view(self.viewer, window, cx);
+        let shown = reveal && crate::dock::can_focus_doc_view(self.viewer, cx);
         let restored = self.restored.take();
         let file = editable.then(|| (self.scope.clone(), self.source()));
         let observed = observed.as_ref().map(|text| text.as_deref());

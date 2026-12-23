@@ -136,7 +136,6 @@ path_component crates/app/src/chat/view/queue.rs 1
 path_component crates/app/src/council/fix/view.rs 1
 path_component crates/app/src/council/round/actions.rs 1
 path_component crates/app/src/council/timeline.rs 1
-path_component crates/app/src/dock/skin/rename.rs 2
 path_component crates/app/src/history/log/acts.rs 1
 path_component crates/app/src/remote/pair/connect.rs 1
 path_component crates/app/src/repos/branches/sheets.rs 1

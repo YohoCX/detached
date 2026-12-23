@@ -31,7 +31,7 @@ pub(crate) struct ClosePolicy {
 pub(crate) struct PathReveal {
     pub bind: fn(&FocusHandle, PathBuf, &mut App),
     pub unbind: fn(&FocusHandle, &mut App),
-    pub menu_item: fn(ui::Menu, PathBuf) -> ui::Menu,
+    pub items: fn(Menu, &str, &App) -> Menu,
 }
 
 /// What stands in the panel's first strip before its tabs and after them.
@@ -201,9 +201,10 @@ pub(super) fn unbind_reveal(focus: &FocusHandle, cx: &mut App) {
     }
 }
 
-pub(super) fn add_reveal_item(menu: ui::Menu, path: PathBuf, cx: &App) -> ui::Menu {
+/// Adds to a tab's menu what can be done with the file at `path`.
+pub(super) fn path_items(menu: Menu, path: &str, cx: &App) -> Menu {
     match cx.try_global::<Hooks>().and_then(|h| h.path_reveal) {
-        Some(reveal) => (reveal.menu_item)(menu, path),
+        Some(reveal) => (reveal.items)(menu, path, cx),
         None => menu,
     }
 }

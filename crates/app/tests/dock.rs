@@ -205,13 +205,14 @@ fn a_tool_kept_in_every_mission_stands_in_the_next_one(cx: &mut TestAppContext) 
         settle(cx);
     };
     docs(cx);
-    let turn = |cx: &mut VisualTestContext, word: &str| {
+    let turn = |cx: &mut VisualTestContext, kept: bool| {
         cx.update(|w, cx| w.right_click("tab.docs", cx));
         settle(cx);
-        cx.update(|w, cx| assert!(ui::menu::pick(word, w, cx)));
+        assert_eq!(cx.find("tab.keep").unwrap().checked(), Some(kept));
+        cx.click("tab.keep");
         settle(cx);
     };
-    turn(cx, "Keep in every mission");
+    turn(cx, false);
 
     cx.click(gpui_kit::SharedString::from(format!(
         "sessions.row.{mission}"
@@ -226,7 +227,7 @@ fn a_tool_kept_in_every_mission_stands_in_the_next_one(cx: &mut TestAppContext) 
     docs(cx);
     act(cx, "tab.close");
     assert!(cx.find("tab.docs").is_some(), "a kept tool stays");
-    turn(cx, "Only in this mission");
+    turn(cx, true);
     act(cx, "tab.close");
     assert!(cx.find("tab.docs").is_none());
 }

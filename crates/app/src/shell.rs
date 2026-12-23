@@ -37,7 +37,7 @@ use kernel::{invalidate, proc, session};
 use crate::actions::{self, Group, Registration};
 use crate::notices::Notices;
 use crate::{dock, keymap, pages, window};
-use ui::key_hints::Labels;
+use kit::frame::Labels;
 
 pub use crate::window::{Foot, ShellView, foot, main_window, overlay};
 pub(crate) use crate::window::{active_view, main_active};
@@ -324,7 +324,7 @@ impl Shell {
                     cx.notify();
                 }
             }),
-            cx.observe_window_bounds(window, |this, _, cx| _ = this.labels.clear(cx)),
+            cx.observe_window_bounds(window, |this, _, _| _ = this.labels.clear()),
             cx.observe_window_appearance(window, |_, window, cx| ui::theme::sync(window, cx)),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
@@ -334,7 +334,7 @@ impl Shell {
                         dock::sync_chat_visibility(cx);
                     });
                 } else {
-                    if this.labels.clear(cx) {
+                    if this.labels.clear() {
                         window.refresh();
                     }
                     invalidate::deactivated(cx);

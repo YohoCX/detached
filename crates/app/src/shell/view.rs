@@ -8,17 +8,17 @@ use gpui_kit::{
     ParentElement, Render, StyleRefinement, Styled, WeakEntity, Window, div,
     prelude::FluentBuilder,
 };
+use kernel::activity::Activity;
 use kernel::council::{self as kernel_council, fixes, live};
 use kernel::resource::Interest;
 use kernel::session;
 use kernel::workspace::Workspace;
 use kit::basis::column;
-use kit::frame::{frame, grab};
+use kit::frame::{frame, grab, next_keys};
 use kit::tokens::{height, space, window as size};
 
 use super::{Shell, current_view, data, ground, menu, mission, remote_state};
 use crate::{actions, chat, dock, keymap, pages, settings, window};
-use ui::key_hints;
 
 /// All but the ground, so that a ground that moves draws nothing else again.
 pub(super) struct Content(WeakEntity<Shell>);
@@ -283,8 +283,8 @@ impl Shell {
             // Wait for the underlying controls to paint after the palette closes.
             window.on_next_frame(|window, cx| actions::dispatch(window, cx, "hints.open"));
         }
-        let label_scroll = cx.listener(|this, _, w, cx| {
-            if this.labels.clear(cx) {
+        let label_scroll = cx.listener(|this, _, w, _| {
+            if this.labels.clear() {
                 w.refresh();
             }
         });
@@ -294,6 +294,8 @@ impl Shell {
             false => self.framed(window, cx),
         };
         let labels = self.labels.render(window, cx, label_scroll);
+        let hinting = labels.is_some();
+        Activity::global(cx).update(cx, |a, cx| a.set_notice_hint_mode(hinting, cx));
         // Without the menu there is no foot for what runs.
         let menu = super::menu_beside(window, cx)
             || self.menu_is_over(window)
@@ -312,7 +314,7 @@ impl Shell {
             .track_focus(&self.focus)
             .capture_any_mouse_down(cx.listener(|this, _, w, cx| {
                 keymap::DoubleShift::reset(cx);
-                if this.labels.clear(cx) {
+                if this.labels.clear() {
                     w.refresh();
                 }
             }))
@@ -329,7 +331,7 @@ impl Shell {
             .children(self.overlays.iter().cloned())
             .child(self.notices.clone())
             .children(labels)
-            .children(key_hints::which_key(keymap::continuations(window, cx), cx))
+            .children(next_keys(keymap::continuations(window, cx), cx))
             .into_any_element()
     }
 }

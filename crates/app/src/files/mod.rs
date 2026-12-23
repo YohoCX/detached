@@ -192,7 +192,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         dock::PathReveal {
             bind: |focus, path, cx| bind_reveal(focus, RevealTarget::Path(path), cx),
             unbind: unbind_reveal,
-            menu_item: |menu, path| menu.item(REVEAL_LABEL, reveal_menu_item(path)),
+            items: |menu, path, cx| path_items(menu, None, path, cx),
         },
     );
     vec![

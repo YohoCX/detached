@@ -48,8 +48,8 @@ use gpui_kit::base::dock::{
     register_panel,
 };
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, EntityId, Global, IntoElement, ParentElement,
-    Render, SharedString, Styled, Window, WindowId, div,
+    AnyView, App, AppContext, Context, Entity, EntityId, Global, IntoElement, Render, SharedString,
+    Window, WindowId,
 };
 
 use crate::actions::{self, Group, Registration};
@@ -57,7 +57,6 @@ use crate::panel;
 use kernel::doc::Doc;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
-use ui::{self, space};
 
 const VERSION: usize = 2;
 
@@ -313,8 +312,8 @@ fn tool_doc(name: &str, cx: &App) -> Option<Doc> {
         })
 }
 
-pub(crate) fn can_focus_doc_view(view: EntityId, window: &Window, cx: &App) -> bool {
-    if hooks::focus_blocked(cx) || ui::menu_open(window, cx) {
+pub(crate) fn can_focus_doc_view(view: EntityId, cx: &App) -> bool {
+    if hooks::focus_blocked(cx) {
         return false;
     }
     let (Some(area), Some(doc)) = (current_area(cx), Workspace::get(cx).shown()) else {
@@ -368,10 +367,7 @@ pub struct DragDoc {
 
 impl Render for DragDoc {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        ui::glass(div(), cx)
-            .px(ui::theme::segment::PAD)
-            .py(space::XS)
-            .child(self.title.clone())
+        skin::dragged(self.title.clone(), cx)
     }
 }
 
