@@ -1,10 +1,16 @@
 //! The Council tool: a repository's tasks and the start form.
 
+use detached_core::council::Run;
+use kit::basis::{scroll, small, tiny};
+use kit::controls::{dot, icon_button};
+use kit::patterns::{ListRow, banner, empty, list_row, section};
+
 use super::*;
+use crate::repos::{RepoScope, repo_menu};
 
 pub(super) struct List {
     scope: Option<ScopeId>,
-    repo_scope: crate::repos::RepoScope,
+    repo_scope: RepoScope,
     pub(super) repo: Option<String>,
     rounds: Option<Interest<Rounds>>,
     form: Option<(Entity<live::Form>, Subscription)>,
@@ -15,7 +21,7 @@ impl List {
     pub(super) fn new(cx: &mut Context<Self>) -> Self {
         let mut list = Self {
             scope: None,
-            repo_scope: crate::repos::RepoScope::Follow,
+            repo_scope: RepoScope::Follow,
             repo: None,
             rounds: None,
             form: None,
@@ -28,7 +34,7 @@ impl List {
         list
     }
 
-    fn set_repo_scope(&mut self, scope: crate::repos::RepoScope, cx: &mut Context<Self>) {
+    fn set_repo_scope(&mut self, scope: RepoScope, cx: &mut Context<Self>) {
         crate::repos::apply_repo_scope(self, scope, |v| &mut v.repo_scope, Self::follow, cx);
     }
 
@@ -36,7 +42,7 @@ impl List {
         let workspace = Workspace::get(cx);
         let scope = workspace.scope().id().clone();
         if self.scope.as_ref() != Some(&scope) {
-            self.repo_scope = crate::repos::RepoScope::Follow;
+            self.repo_scope = RepoScope::Follow;
         }
         let repo = self.repo_scope.resolve(workspace).map(String::from);
         if self.scope.as_ref() == Some(&scope) && self.repo == repo {
@@ -72,244 +78,193 @@ impl List {
     }
 }
 
-impl Render for List {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
-        let mut rows = vec![];
-        let mut error = None;
-        let mut message = "Select a repository".to_string();
-        if let Some(interest) = &self.rounds {
-            let resource = interest.read(cx);
-            error = resource.error.clone().filter(|_| resource.value.is_some());
-            message = resource.error.clone().unwrap_or_else(|| {
-                if resource.loading() {
-                    "Loading rounds…"
-                } else {
-                    "No imported rounds"
-                }
-                .into()
-            });
-            if let Some(rounds) = &resource.value {
-                let mut tasks: Vec<_> = rounds.runs.iter().map(|r| r.task.clone()).collect();
-                tasks.sort();
-                tasks.dedup();
-                tasks.sort_by_key(|task| {
-                    std::cmp::Reverse(
-                        rounds
-                            .runs
-                            .iter()
-                            .filter(|r| &r.task == task)
-                            .map(|r| (r.started_at, r.round.clone()))
-                            .max(),
-                    )
-                });
-                let now = crate::util::now();
-                let shown = match Workspace::get(cx).shown() {
-                    Some(Doc::CouncilTask { repo, task } | Doc::Council { repo, task, .. })
-                        if self.repo.as_deref() == Some(repo.as_str()) =>
-                    {
-                        Some(task)
+/// How the latest round of a task stands.
+fn stands(run: &Run) -> (Tone, &'static str) {
+    let counts = run.counts();
+    if run.participants.iter().any(|p| p.degraded) || !run.warnings.is_empty() {
+        (Tone::Waits, "Degraded: an agent failed or warned")
+    } else if counts.critical + counts.major > 0 {
+        (Tone::Bad, "Critical or major findings")
+    } else {
+        (Tone::Good, "No critical or major findings")
+    }
+}
+
+impl List {
+    /// The latest round of each task with how many there are, the newest first.
+    fn tasks(rounds: &Rounds) -> Vec<(&Run, usize)> {
+        let mut tasks: Vec<(&Run, usize)> = Vec::new();
+        for run in &rounds.runs {
+            match tasks.iter_mut().find(|(r, _)| r.task == run.task) {
+                Some((last, n)) => {
+                    *n += 1;
+                    if (run.started_at, &run.round) > (last.started_at, &last.round) {
+                        *last = run;
                     }
-                    _ => None,
-                };
-                let mut shown_day = "";
-                for task in tasks {
-                    let mut runs: Vec<_> = rounds.runs.iter().filter(|r| r.task == task).collect();
-                    runs.sort_by(|a, b| (b.started_at, &b.round).cmp(&(a.started_at, &a.round)));
-                    let Some(run) = runs.first() else { continue };
-                    let doc = Doc::CouncilTask {
-                        repo: self.repo.clone().unwrap_or_default(),
-                        task: task.clone(),
-                    };
-                    let counts = run.counts();
-                    let (color, state) = if run.participants.iter().any(|p| p.degraded)
-                        || !run.warnings.is_empty()
-                    {
-                        (t.warning, "Degraded: an agent failed or warned")
-                    } else if counts.critical + counts.major > 0 {
-                        (t.error, "Critical or major findings")
-                    } else {
-                        (t.success, "No critical or major findings")
-                    };
-                    let ago = match run.started_at {
-                        0 => String::new(),
-                        t => format!(" · {}", crate::util::ago_text(t / 1000, now)),
-                    };
-                    let n = runs.len();
-                    let label = format!("{task} · {n} rounds{ago}");
-                    let count = format!("{n} round{}", if n == 1 { "" } else { "s" });
-                    let group = day(run.started_at, now);
-                    if group != shown_day {
-                        shown_day = group;
-                        rows.push(
-                            div()
-                                .px(space::MD)
-                                .pt(space::MD)
-                                .pb(space::XS)
-                                .text_size(text::label())
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.muted)
-                                .child(group.to_uppercase())
-                                .into_any_element(),
-                        );
-                    }
-                    let row = ui::row(
-                        SharedString::from(format!("council.task.{task}")),
-                        shown == Some(&task),
-                        cx,
-                    )
-                    .test_support()
-                    .aria_label(label)
-                    .h(theme::scale(px(28.)))
-                    .min_w_0()
-                    .overflow_hidden()
-                    .child(
-                        ui::dot(color)
-                            .id("state")
-                            .tooltip(ui::tooltip::for_text(state)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(task.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(text::small())
-                            .text_color(t.muted)
-                            .child(format!("{count}{ago}")),
-                    )
-                    .on_hint_click(move |_, _, cx| {
-                        Workspace::global(cx).update(cx, |w, cx| w.show(doc.clone(), cx));
-                    });
-                    let id = format!("council.in.{task}");
-                    rows.push(ui::appear(id, row, 2., ui::motion::FAST).into_any_element());
                 }
-                rows.extend(rounds.errors.iter().map(|e| {
-                    div()
-                        .px(space::MD)
-                        .text_size(text::small())
-                        .text_color(t.error)
-                        .child(e.clone())
-                        .into_any_element()
-                }));
+                None => tasks.push((run, 1)),
             }
         }
-        let picker = crate::repos::repo_picker(
-            "council.repo",
-            &self.repo_scope,
-            false,
-            {
-                let entity = cx.entity();
-                move |next, _, cx| {
-                    entity.update(cx, |this, cx| this.set_repo_scope(next, cx));
+        tasks.sort_by(|(a, _), (b, _)| {
+            (b.started_at, &b.round, &a.task).cmp(&(a.started_at, &a.round, &b.task))
+        });
+        tasks
+    }
+
+    fn task_row(&self, run: &Run, n: usize, now: i64, cx: &App) -> ListRow {
+        let repo = self.repo.clone().unwrap_or_default();
+        let shown = match Workspace::get(cx).shown() {
+            Some(Doc::CouncilTask { repo: r, task } | Doc::Council { repo: r, task, .. }) => {
+                *r == repo && *task == run.task
+            }
+            _ => false,
+        };
+        let ago = match run.started_at {
+            0 => String::new(),
+            t => format!(" · {}", crate::util::ago_text(t / 1000, now)),
+        };
+        let facts = format!("{}{ago}", ui::fmt::count(n, "round", "rounds"));
+        let (tone, state) = stands(run);
+        let task = run.task.clone();
+        list_row(
+            SharedString::from(format!("council.task.{task}")),
+            task.clone(),
+        )
+        .says(format!("{task} · {facts}"))
+        .tip(format!("{task}\n{state}"))
+        .leading(dot(tone, state))
+        .aside(facts)
+        .picked(shown)
+        .on_click(move |_, _, cx| {
+            let doc = Doc::CouncilTask {
+                repo: repo.clone(),
+                task: task.clone(),
+            };
+            Workspace::global(cx).update(cx, |w, cx| w.show(doc, cx));
+        })
+    }
+
+    fn tasks_by_day(&self, rounds: &Rounds, cx: &App) -> impl IntoElement + use<> {
+        let now = crate::util::now();
+        let tasks = Self::tasks(rounds);
+        let days = ["Today", "Yesterday", "Earlier"].map(|name| {
+            let of = tasks
+                .iter()
+                .filter(|(run, _)| day(run.started_at, now) == name);
+            let rows: Vec<_> = of.map(|(run, n)| self.task_row(run, *n, now, cx)).collect();
+            let id = SharedString::from(format!("council.day.{name}"));
+            (!rows.is_empty()).then(|| section(id, name).rows(rows))
+        });
+        let faults = rounds.errors.iter().map(|e| {
+            div()
+                .px(space::SM)
+                .child(tiny(e.clone()).tone(Tone::Bad).wraps())
+        });
+        column()
+            .gap(space::MD)
+            .children(days.into_iter().flatten())
+            .children(faults)
+    }
+
+    fn head(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let view = cx.entity();
+        let pick = move |next, _: &mut Window, cx: &mut App| {
+            view.update(cx, |v, cx| v.set_repo_scope(next, cx));
+        };
+        let repo = repo_menu("council.repo", &self.repo_scope, false, pick, cx);
+        let name = match repo {
+            Some(repo) => repo.into_any_element(),
+            None => small("Council").strong().into_any_element(),
+        };
+        let reads = |r: &str| Workspace::get(cx).is_read_only(r);
+        let new = (!self.repo.as_deref().is_some_and(reads)).then(|| {
+            let shown = self.form.is_some();
+            let new = button("council.new", if shown { "Cancel" } else { "Start" });
+            let new = if shown { new } else { new.main() };
+            new.tip("Start a Council on this repository")
+                .disabled(self.repo.is_none())
+                .on_click(cx.listener(|v, _, window, cx| v.toggle_form(window, cx)))
+        });
+        let stats = icon_button("council.list.stats", Icon::Chart, "Statistics of roles").on_click(
+            cx.listener(|v, _, window, cx| {
+                if let Some(repo) = &v.repo {
+                    crate::usage::open_council(repo.clone(), window, cx);
                 }
-            },
-            window,
-            cx,
+            }),
         );
-        div()
+        let refresh = icon_button("council.refresh", Icon::Refresh, "Refresh rounds").on_click(
+            cx.listener(|v, _, _, cx| {
+                if let Some(r) = &v.rounds {
+                    r.refresh(cx);
+                }
+            }),
+        );
+        row()
+            .id("council.list.header")
+            .test_support()
+            .flex_none()
+            .min_w_0()
+            .overflow_hidden()
+            .justify_between()
+            .gap(space::XS)
+            .pl(space::MD)
+            .pr(space::SM)
+            .py(space::XS)
+            .child(div().min_w_0().overflow_hidden().child(name))
+            .child(
+                row()
+                    .flex_none()
+                    .gap(space::XS)
+                    .child(refresh)
+                    .child(stats)
+                    .children(new),
+            )
+    }
+
+    fn body(&self, cx: &Context<Self>) -> AnyElement {
+        let Some(interest) = &self.rounds else {
+            return empty("Pick a repository.").into_any_element();
+        };
+        let resource = interest.read(cx);
+        match (&resource.value, &resource.error) {
+            (Some(rounds), _) if !rounds.runs.is_empty() || !rounds.errors.is_empty() => {
+                self.tasks_by_day(rounds, cx).into_any_element()
+            }
+            (Some(_), _) => {
+                empty("Several agents look at a branch, a merge request or a question and check each other's findings.")
+                    .into_any_element()
+            }
+            (None, Some(error)) => empty(error.clone()).into_any_element(),
+            (None, None) => empty("Loading rounds…").into_any_element(),
+        }
+    }
+}
+
+impl Render for List {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let stale = self.rounds.as_ref().and_then(|rounds| {
+            let resource = rounds.read(cx);
+            resource.error.clone().filter(|_| resource.value.is_some())
+        });
+        let list = column()
             .id("council.list")
             .test_support()
-            .flex()
-            .flex_col()
             .size_full()
-            .child(
-                ui::band(div(), cx)
-                    .id("council.list.header")
-                    .test_support()
-                    .flex()
-                    .flex_none()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .items_center()
-                    .gap(space::XS)
-                    .h(theme::council::header_min())
-                    .px(space::MD)
-                    .mb(space::XS)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(text::title())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Council"),
-                    )
-                    .children(picker)
-                    .when(
-                        !self
-                            .repo
-                            .as_deref()
-                            .is_some_and(|r| Workspace::get(cx).is_read_only(r)),
-                        |h| {
-                            h.child(
-                                ui::titled(
-                                    ui::icon_button("council.new", ui::Icon::Plus, cx),
-                                    "New run",
-                                )
-                                .test_support()
-                                .on_hint_click(
-                                    cx.listener(|v, _, window, cx| v.toggle_form(window, cx)),
-                                ),
-                            )
-                        },
-                    )
-                    .child(
-                        ui::titled(
-                            ui::icon_button("council.list.stats", ui::Icon::Chart, cx),
-                            "Stats",
-                        )
-                        .test_support()
-                        .on_hint_click(cx.listener(|v, _, _, cx| {
-                            if let Some(repo) = &v.repo {
-                                stats::open(repo, cx);
-                            }
-                        })),
-                    )
-                    .child(
-                        ui::titled(
-                            ui::icon_button("council.refresh", ui::Icon::Refresh, cx),
-                            "Refresh rounds",
-                        )
-                        .test_support()
-                        .on_hint_click(cx.listener(|v, _, _, cx| {
-                            if let Some(r) = &v.rounds {
-                                r.refresh(cx);
-                            }
-                        })),
-                    ),
-            )
-            .when_some(error, |d, e| {
-                d.child(
-                    div()
-                        .id("council.list.stale")
-                        .test_support()
-                        .aria_label(e.clone())
-                        .px(GAP)
-                        .text_size(text::small())
-                        .text_color(t.error)
-                        .child(e),
-                )
-            })
-            .when_some(self.form.as_ref().map(|f| f.0.clone()), |d, f| d.child(f))
-            .child(
+            .min_h_0()
+            .gap(space::XS)
+            .child(self.head(cx))
+            .children(stale.map(|e| {
                 div()
-                    .id("council.rounds")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(space::XS)
-                    .pb(space::SM)
-                    .when(rows.is_empty(), |d| {
-                        d.child(div().px(space::SM).text_color(t.muted).child(message))
-                    })
-                    .children(rows),
-            )
+                    .px(space::SM)
+                    .child(banner("council.list.stale", e).tone(Tone::Bad))
+            }));
+        match &self.form {
+            Some((form, _)) => list.child(form.clone()),
+            None => {
+                let body = self.body(cx);
+                list.child(scroll("council.rounds", div().px(space::XS).child(body)))
+            }
+        }
     }
 }
 

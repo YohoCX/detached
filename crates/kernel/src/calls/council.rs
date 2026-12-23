@@ -18,7 +18,7 @@ pub struct CouncilRef {
     pub run: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum CouncilAction {
     Stop,
     Resume,

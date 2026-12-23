@@ -41,14 +41,6 @@ fn bounds_of(app: &mut TestApp, id: impl Into<ElementId>) -> Bounds<Pixels> {
     app.find(id).unwrap().bounds()
 }
 
-fn split_council_list(app: &mut TestApp) {
-    open_tab(app, "tab.council");
-    app.update(|w, _| w.resize(gpui_kit::size(px(2400.), px(900.))));
-    settle(app);
-    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "pane.splitRight"));
-    settle(app);
-}
-
 fn open_round(app: &mut TestApp, task: &str, round: &str) {
     wait_until(app, |cx| cx.find(format!("council.task.{task}")).is_some());
     let repo = app.sb.path("repos/reviewed").display().to_string();
@@ -66,45 +58,52 @@ fn open_round(app: &mut TestApp, task: &str, round: &str) {
 }
 
 fn diff_line(app: &mut VisualTestContext, side: &'static str, line: usize) -> Option<String> {
-    app.update(|w, cx| {
-        w.render_frame(cx);
-        w.find_all("source")
-            .into_iter()
-            .filter(|e| e.path().contains(&ElementId::from((side, line - 1))))
-            .find_map(|e| e.label().map(Into::into))
-    })
+    let id = ElementId::from((ElementId::from(("text", line)), side));
+    app.find(id).and_then(|e| e.label().map(Into::into))
 }
 
-fn switch_diff_modes(app: &mut VisualTestContext, line: usize) {
-    app.update(|w, cx| {
-        w.scroll(
-            "council.findings.detail",
-            ScrollDelta::Pixels(point(px(0.), px(-5000.))),
-            cx,
-        )
+/// `line`, which did not change, stands on both sides where there is room, and once where not.
+fn diff_follows_the_width(app: &mut TestApp, line: usize) {
+    let sides = move |cx: &mut VisualTestContext| {
+        ["old", "new"].map(|side| diff_line(cx, side, line).is_some())
+    };
+    app.simulate_resize(gpui_kit::size(px(1900.), px(900.)));
+    wait_until(app, |cx| sides(cx) == [true, true]);
+    app.simulate_resize(gpui_kit::size(px(900.), px(900.)));
+    wait_until(app, |cx| sides(cx) == [false, true]);
+}
+
+fn show(app: &mut TestApp, mode: usize) {
+    app.update(|w, cx| w.within("council.modes").click(("option", mode), cx));
+    settle(app);
+}
+
+fn pick(app: &mut TestApp, select: &'static str, option: usize) {
+    app.click(select);
+    app.update(|w, cx| w.within(("menu", 0usize)).click(("option", option), cx));
+    settle(app);
+}
+
+/// Picks what a new Council is over.
+fn subject(app: &mut TestApp, kind: usize) {
+    pick(app, "council.form.subject", kind);
+}
+
+fn only(app: &mut TestApp, filter: usize) {
+    pick(app, "council.findings.filter", filter);
+}
+
+/// Scrolls the findings until `id` is in the middle.
+fn bring(app: &mut VisualTestContext, id: impl Into<ElementId>) {
+    let list = app.find("council.findings.list").unwrap().bounds();
+    let dy = list.center().y - app.find(id).unwrap().bounds().center().y;
+    // On the list's edge: a field under its middle would take the wheel.
+    app.simulate_event(ScrollEvent {
+        position: point(list.left() + px(2.), list.center().y),
+        delta: ScrollDelta::Pixels(point(px(0.), dy)),
+        ..Default::default()
     });
     settle(app);
-    wait_until(app, |cx| diff_line(cx, "old", line).is_some());
-    app.update(|w, cx| {
-        w.render_frame(cx);
-        let old = w
-            .within(("old", line - 1))
-            .find(("line", line - 1))
-            .bounds();
-        let new = w
-            .within(("new", line - 1))
-            .find(("line", line - 1))
-            .bounds();
-        let pane = w.find("council.diff").bounds();
-        assert!(new.origin.x > old.origin.x);
-        assert!(new.origin.x < pane.origin.x + pane.size.width);
-    });
-    app.update(|w, cx| w.within("diff.mode").click(1usize, cx));
-    settle(app);
-    assert!(diff_line(app, "old", line).is_none());
-    assert!(diff_line(app, "new", line).is_some());
-    app.update(|w, cx| w.within("diff.mode").click(0usize, cx));
-    wait_until(app, |cx| diff_line(cx, "old", line).is_some());
 }
 
 #[gpui_kit::test]
@@ -146,21 +145,19 @@ fn finding_location_opens_a_diff_in_the_run(cx: &mut TestAppContext) {
     open_tab(&mut app, "tab.council");
     open_round(&mut app, "foundation-8-watcher", "03-after-fix-retry");
     wait_until(&mut app, |cx| {
-        cx.find("council.location.bugs+impl-2").is_some()
+        cx.find("council.finding.bugs+impl-2").is_some()
     });
-    app.click("council.location.bugs+impl-2");
-    wait_until(&mut app, |cx| current_line(cx).contains("changed line 228"));
+    app.click("council.finding.bugs+impl-2");
+    wait_until(&mut app, |cx| {
+        diff_line(cx, "new", 228).as_deref() == Some("changed line 228")
+    });
     assert_eq!(
         app.find("council.diff.range").unwrap().label(),
         Some("Archive has no pinned revisions. Diff: HEAD → working tree.")
     );
-    assert_eq!(
-        app.find("diff.pill").unwrap().label(),
-        Some("HEAD ↔ Working tree")
-    );
     assert!(app.find("council.diff").is_some());
     assert!(app.find("council.run").is_some());
-    switch_diff_modes(&mut app, 229);
+    diff_follows_the_width(&mut app, 229);
 }
 
 #[gpui_kit::test]
@@ -203,13 +200,11 @@ fn finding_diff_shows_the_reviewed_commits_once_they_resolve(cx: &mut TestAppCon
     open_tab(&mut app, "tab.council");
     open_round(&mut app, "foundation-8-watcher", "03-after-fix-retry");
     wait_until(&mut app, |cx| {
-        cx.find("council.location.bugs+impl-2").is_some()
+        cx.find("council.finding.bugs+impl-2").is_some()
     });
-    app.click("council.location.bugs+impl-2");
+    app.click("council.finding.bugs+impl-2");
     wait_until(&mut app, |cx| {
-        cx.find("diff.pill")
-            .and_then(|e| e.label().map(String::from))
-            == Some("HEAD ↔ Working tree".into())
+        label(cx, "council.diff.range").is_some_and(|r| r.contains("no pinned revisions"))
     });
     let repo = app.sb.path("repos/reviewed");
     app.sb.git(&repo, &["tag", "reviewed-a", &a]);
@@ -218,22 +213,18 @@ fn finding_diff_shows_the_reviewed_commits_once_they_resolve(cx: &mut TestAppCon
     app.click("council.refresh");
     open_round(&mut app, "foundation-8-watcher", "03-after-fix-retry");
     wait_until(&mut app, |cx| {
-        current_line(cx).contains("reviewed line 228")
+        diff_line(cx, "new", 228).as_deref() == Some("reviewed line 228")
     });
     assert_eq!(
         app.find("council.diff.range").unwrap().label(),
         Some(format!("Reviewed range: {a}..{b}").as_str())
-    );
-    assert_eq!(
-        app.find("diff.pill").unwrap().label(),
-        Some(format!("{} ↔ {}", &a[..10], &b[..10]).as_str())
     );
     assert_eq!(diff_line(&mut app, "old", 228).as_deref(), Some("line 228"));
     assert_eq!(
         diff_line(&mut app, "new", 228).as_deref(),
         Some("reviewed line 228")
     );
-    switch_diff_modes(&mut app, 229);
+    diff_follows_the_width(&mut app, 229);
     let link = |cx: &mut VisualTestContext| {
         cx.update(|w, cx| {
             w.render_frame(cx);
@@ -292,7 +283,7 @@ fn repo_switch_and_refresh_load_the_selected_repos_rounds(cx: &mut TestAppContex
             .unwrap()
             .label()
             .unwrap()
-            .contains("agent-host-plan · 1 rounds")
+            .contains("agent-host-plan · 1 round")
     );
     let repo = app.sb.path("repos/reviewed");
     copy_round(&repo, "foundation-8-watcher/02-after-fix");
@@ -332,7 +323,7 @@ fn failed_refresh_is_shown_beside_cached_rounds_and_findings(cx: &mut TestAppCon
         let repo = repo(sb, "reviewed");
         copy_round(&repo, "foundation-8-watcher/03-after-fix-retry");
     });
-    split_council_list(&mut app);
+    open_tab(&mut app, "tab.council");
     open_round(&mut app, "foundation-8-watcher", "03-after-fix-retry");
     let repo = app.sb.path("repos/reviewed").display().to_string();
     let rounds = app.update(|_, cx| kernel::council::rounds(cx, &repo));
@@ -353,20 +344,20 @@ fn failed_refresh_is_shown_beside_cached_rounds_and_findings(cx: &mut TestAppCon
     let tasks = app.sb.path("repos/reviewed/.revmux/tasks");
     fs::rename(&tasks, tasks.with_file_name("tasks-backup")).unwrap();
     fs::write(&tasks, "not a directory").unwrap();
+    open_tab(&mut app, "tab.council");
     app.click("council.refresh");
-    wait_until(&mut app, |cx| {
-        cx.find("council.list.stale").is_some() && cx.find("council.stale").is_some()
-    });
-    let error = app.update(|_, cx| rounds.read(cx).error.clone().unwrap());
-    for id in ["council.list.stale", "council.stale"] {
-        assert_eq!(app.find(id).unwrap().label(), Some(error.as_str()));
-    }
+    wait_until(&mut app, |cx| cx.find("council.list.stale").is_some());
+    let error = app.update(|_, cx| rounds.read(cx).error.clone());
+    assert_eq!(label(&mut app, "council.list.stale"), error);
     assert!(app.find("council.task.foundation-8-watcher").is_some());
+    open_round(&mut app, "foundation-8-watcher", "03-after-fix-retry");
+    wait_until(&mut app, |cx| cx.find("council.stale").is_some());
+    assert_eq!(label(&mut app, "council.stale"), error);
     assert!(app.find("council.finding.bugs+impl-2").is_some());
 }
 
 #[gpui_kit::test]
-fn finding_location_reveals_the_line_in_a_conflict_editor(cx: &mut TestAppContext) {
+fn a_finding_in_a_file_with_conflicts_leads_to_where_they_are_resolved(cx: &mut TestAppContext) {
     use detached_core::git::runner::{Kind, Opts, run};
 
     let mut app = open_app_with(cx, |sb| {
@@ -392,16 +383,13 @@ fn finding_location_reveals_the_line_in_a_conflict_editor(cx: &mut TestAppContex
     open_tab(&mut app, "tab.council");
     open_round(&mut app, "foundation-8-watcher", "03-after-fix-retry");
     wait_until(&mut app, |cx| {
-        cx.find("council.location.bugs+impl-2").is_some()
+        cx.find("council.finding.bugs+impl-2").is_some()
     });
-    app.click("council.location.bugs+impl-2");
+    app.click("council.finding.bugs+impl-2");
+    wait_until(&mut app, |cx| cx.find("council.diff.open").is_some());
+    bring(&mut app, "council.diff.open");
+    app.click("council.diff.open");
     wait_until(&mut app, |cx| cx.find("viewer.conflict").is_some());
-    app.press("shift-end");
-    app.press("secondary-c");
-    assert_eq!(
-        app.read_from_clipboard().and_then(|c| c.text()).as_deref(),
-        Some("line 228")
-    );
 }
 
 #[gpui_kit::test]
@@ -456,15 +444,13 @@ fn round_modes_remember_and_flow_selects_a_finding(cx: &mut TestAppContext) {
     open_tab(&mut app, "tab.council");
     open_round(&mut app, "agent-host-plan", "16-codex");
     wait_until(&mut app, |cx| cx.find("council.findings").is_some());
-    app.update(|w, cx| w.within("council.modes").click(0usize, cx));
-    settle(&app);
+    show(&mut app, 2);
     assert!(app.find("council.flow").is_some());
     assert_eq!(
         app.update(|_, cx| kernel::ui_state::get::<usize>("council.mode", cx)),
         Some(0)
     );
-    app.update(|w, cx| w.within("council.modes").click(1usize, cx));
-    settle(&app);
+    show(&mut app, 1);
     assert!(app.find("council.timeline.lane.fit").is_some());
     assert!(app.find("council.timeline.lane.merge").is_some());
     assert!(app.find("council.timeline.lane.verify").is_some());
@@ -474,8 +460,7 @@ fn round_modes_remember_and_flow_selects_a_finding(cx: &mut TestAppContext) {
     assert!(app.find("council.findings").is_none());
     open_tab(&mut app, "tab.council");
     open_round(&mut app, "agent-host-plan", "16-codex");
-    app.update(|w, cx| w.within("council.modes").click(0usize, cx));
-    settle(&app);
+    show(&mut app, 2);
     app.click("council.flow.1.risk-1");
     assert!(app.find("council.findings").is_some());
     let repo = app.sb.path("repos/reviewed").display().to_string();
@@ -507,12 +492,14 @@ fn refresh_replaces_a_removed_selection_and_clears_empty_details(cx: &mut TestAp
         .unwrap();
     };
     let mut app = open_app_with(cx, |sb| write(&repo(sb, "reviewed"), &["first", "second"]));
-    split_council_list(&mut app);
+    open_tab(&mut app, "tab.council");
     open_round(&mut app, "task", "round");
     wait_until(&mut app, |cx| cx.find("council.finding.second").is_some());
     app.click("council.finding.second");
     let repo = app.sb.path("repos/reviewed");
     let key = format!("council.selection.{}.task.round", repo.display());
+    let path = repo.display().to_string();
+    let refresh = |app: &mut TestApp| app.update(|_, cx| kernel::council::refresh(cx, &path));
     let body = |app: &mut gpui_kit::VisualTestContext, value: &str| {
         app.update(|w, cx| {
             w.render_frame(cx);
@@ -523,7 +510,7 @@ fn refresh_replaces_a_removed_selection_and_clears_empty_details(cx: &mut TestAp
     };
     wait_until(&mut app, |cx| body(cx, "Body second"));
     write(&repo, &["first"]);
-    app.click("council.refresh");
+    refresh(&mut app);
     wait_until(&mut app, |cx| {
         cx.update(|_, cx| kernel::ui_state::get::<String>(&key, cx)) == Some("first".into())
     });
@@ -531,7 +518,7 @@ fn refresh_replaces_a_removed_selection_and_clears_empty_details(cx: &mut TestAp
     assert!(!body(&mut app, "Body second"));
     assert!(app.find("council.diff").is_some());
     write(&repo, &[]);
-    app.click("council.refresh");
+    refresh(&mut app);
     wait_until(&mut app, |cx| cx.find("council.diff").is_none());
     assert!(app.find("markdown").is_none());
     assert!(!body(&mut app, "Body first"));
@@ -552,8 +539,7 @@ fn flow_shows_verified_findings_without_synthesis(cx: &mut TestAppContext) {
     open_tab(&mut app, "tab.council");
     open_round(&mut app, "agent-host-plan", "16-codex");
     wait_until(&mut app, |cx| cx.find("council.findings").is_some());
-    app.update(|w, cx| w.within("council.modes").click(0usize, cx));
-    settle(&app);
+    show(&mut app, 2);
     assert!(app.find("council.flow.1.risk-1").is_some());
     assert!(app.find("council.flow.3.risk-1").is_some());
     app.update(|w, cx| {
@@ -577,7 +563,7 @@ fn flow_shows_verified_findings_without_synthesis(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn unchanged_finding_diff_supports_both_modes(cx: &mut TestAppContext) {
+fn an_unchanged_file_is_shown_at_the_line_of_its_finding(cx: &mut TestAppContext) {
     let mut app = open_app_with(cx, |sb| {
         let repo = repo(sb, "reviewed");
         let text = (1..=300).map(|i| format!("line {i}\n")).collect::<String>();
@@ -595,14 +581,16 @@ fn unchanged_finding_diff_supports_both_modes(cx: &mut TestAppContext) {
     open_tab(&mut app, "tab.council");
     open_round(&mut app, "foundation-8-watcher", "03-after-fix-retry");
     wait_until(&mut app, |cx| {
-        cx.find("council.location.bugs+impl-2").is_some()
+        cx.find("council.finding.bugs+impl-2").is_some()
     });
-    app.click("council.location.bugs+impl-2");
-    switch_diff_modes(&mut app, 229);
+    app.click("council.finding.bugs+impl-2");
+    wait_until(&mut app, |cx| {
+        diff_line(cx, "new", 228).as_deref() == Some("line 228")
+    });
 }
 
 #[gpui_kit::test]
-fn long_findings_stay_in_their_column_and_columns_scroll_independently(cx: &mut TestAppContext) {
+fn a_picked_finding_opens_under_its_row_at_the_top_of_the_list(cx: &mut TestAppContext) {
     let title = "A finding title that extends far beyond the list column ".repeat(10);
     let mut app = open_app_with(cx, |sb| {
         let repo = repo(sb, "reviewed");
@@ -631,28 +619,28 @@ fn long_findings_stay_in_their_column_and_columns_scroll_independently(cx: &mut 
     });
     let row = app.find("council.finding.finding-0").unwrap();
     assert!(row.label().unwrap().contains(&title));
-    let list = app.find("council.findings.list").unwrap().bounds();
-    let detail = app.find("council.findings.detail").unwrap().bounds();
+    let list = bounds_of(&mut app, "council.findings.list");
+    let detail = bounds_of(&mut app, "council.findings.detail");
     assert!(row.bounds().right() <= list.right());
-    assert!(list.right() <= detail.origin.x);
-    assert!(row.bounds().size.height < px(100.));
-    let before = app.find("council.diff").unwrap().bounds();
-    let down = ScrollDelta::Pixels(point(px(0.), px(-5000.)));
-    app.update(|w, cx| w.scroll("council.findings.list", down, cx));
-    settle(&app);
-    assert_eq!(app.find("council.diff").unwrap().bounds(), before);
-    let row = app.find("council.finding.finding-39").unwrap().bounds();
-    app.update(|w, cx| w.scroll("council.findings.detail", down, cx));
-    settle(&app);
-    assert_eq!(
-        app.find("council.finding.finding-39").unwrap().bounds(),
-        row
-    );
-    assert_eq!(
-        app.find("council.diff").unwrap().bounds(),
-        before,
-        "the diff has its own pane"
-    );
+    assert!(detail.top() >= row.bounds().bottom());
+    assert!(row.bounds().size.height < px(40.));
+    assert!(app.find("council.finding.finding-1").is_some());
+    app.click("council.finding.finding-0");
+    for (keys, id) in [
+        (["j"].as_slice(), "council.finding.finding-1"),
+        (&["j", "j"], "council.finding.finding-3"),
+    ] {
+        keys.iter().for_each(|key| app.press(key));
+        settle(&app);
+        settle(&app);
+        assert!(app.find(id).unwrap().selected() == Some(true));
+        let row = bounds_of(&mut app, id);
+        assert!(
+            (row.top() - list.top()).abs() <= px(2.),
+            "{row:?} in {list:?}"
+        );
+        assert!(bounds_of(&mut app, "council.findings.detail").top() >= row.bottom());
+    }
 }
 
 #[gpui_kit::test]
@@ -853,8 +841,6 @@ fn flow_layout_anchors_edges_in_adjacent_gutters_and_aligns_verdicts() {
 fn timeline_layout_shares_stages_and_keeps_marks_inside_lanes() {
     use detached_app::council::timeline::layout;
     use detached_core::council::{self, Event};
-    use ui::theme::graph::{row, timeline_mark};
-
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/fixtures/revmux");
     let mut run = council::import(&fixtures.join("agent-host-plan/16-codex")).unwrap();
     let event = |kind: &str, agent: &str, stage: &str, at: &str| Event {
@@ -900,11 +886,13 @@ fn timeline_layout_shares_stages_and_keeps_marks_inside_lanes() {
         let lane = data.lanes.iter().find(|l| l.name == name).unwrap();
         assert_eq!(lane.diamonds.len(), 2);
         assert_eq!(lane.diamonds[1].events.len(), 2);
-        let half_mark = f32::from(timeline_mark()) / 2.;
+        let half_mark = f32::from(kit::tokens::text::body()) / 2.;
         for lane in &data.lanes {
             for diamond in &lane.diamonds {
                 assert!(diamond.y - half_mark >= lane.y);
-                assert!(diamond.y + half_mark <= lane.y + f32::from(row()));
+                assert!(
+                    diamond.y + half_mark <= lane.y + f32::from(kit::tokens::height::row()) * 2.
+                );
                 assert!(diamond.x - half_mark >= data.name_width);
                 assert!(diamond.x + half_mark < width);
             }
@@ -1194,35 +1182,20 @@ fn dismiss_supports_cancel_escape_enter_and_findings_support_filter_and_jk(
         Some(true)
     );
 
-    // j/k do not hijack input inside DiffView's Go to Line field.
-    wait_until(&mut app, |cx| diff_line(cx, "new", 1).is_some());
-    app.press("secondary-l");
-    wait_until(&mut app, |cx| {
-        cx.update(|w, cx| {
-            w.render_frame(cx);
-            w.find_all("input-state")
-                .into_iter()
-                .any(|e| e.focused() == Some(true))
-        })
-    });
-    app.press("j");
-    app.press("k");
-    assert_eq!(
-        app.find("council.finding.f1").unwrap().selected(),
-        Some(true)
-    );
-    app.press("escape");
-    settle(&app);
-
-    // Dismiss: Cancel button and Escape abort, Enter confirms and returns focus to the list.
+    // Dismiss: Cancel and Escape leave it, Enter dismisses and gives the keyboard back to the list.
     app.click("council.dismiss");
-    assert!(app.find("council.dismiss.cancel").is_some());
     app.click("council.dismiss.cancel");
     assert!(app.find("council.dismiss.cancel").is_none());
     assert!(app.find("council.dismiss").is_some());
 
     app.click("council.dismiss");
     assert!(app.find("council.dismiss.confirm").is_some());
+    app.press("j");
+    assert_eq!(
+        app.find("council.finding.f1").unwrap().selected(),
+        Some(true),
+        "a letter goes into the reason"
+    );
     app.press("escape");
     assert!(app.find("council.dismiss.confirm").is_none());
     assert!(app.find("council.dismiss").is_some());
@@ -1244,8 +1217,7 @@ fn dismiss_supports_cancel_escape_enter_and_findings_support_filter_and_jk(
     );
 
     // Filter All / Open / Verified keeps selection and keyboard focus in sync.
-    app.update(|w, cx| w.within("council.findings.filter").click(1usize, cx));
-    settle(&app);
+    only(&mut app, 1);
     assert!(app.find("council.finding.f1").is_none());
     assert_eq!(
         app.find("council.finding.f2").unwrap().selected(),
@@ -1253,8 +1225,7 @@ fn dismiss_supports_cancel_escape_enter_and_findings_support_filter_and_jk(
     );
     assert!(app.find("council.reopen").is_none());
 
-    app.update(|w, cx| w.within("council.findings.filter").click(2usize, cx));
-    settle(&app);
+    only(&mut app, 2);
     assert_eq!(
         app.find("council.finding.f1").unwrap().selected(),
         Some(true)
@@ -1262,8 +1233,7 @@ fn dismiss_supports_cancel_escape_enter_and_findings_support_filter_and_jk(
     assert!(app.find("council.finding.f2").is_none());
     assert!(app.find("council.reopen").is_some());
 
-    app.update(|w, cx| w.within("council.findings.filter").click(0usize, cx));
-    settle(&app);
+    only(&mut app, 0);
     assert!(app.find("council.finding.f1").is_some());
     assert!(app.find("council.finding.f2").is_some());
     app.press("j");
@@ -1277,14 +1247,13 @@ fn dismiss_supports_cancel_escape_enter_and_findings_support_filter_and_jk(
     open_round(&mut app, "triage-ui", "02-unverified");
     wait_until(&mut app, |cx| cx.find("council.finding.u1").is_some());
     assert!(app.find("council.diff").is_some());
-    app.update(|w, cx| w.within("council.findings.filter").click(2usize, cx));
-    settle(&app);
+    only(&mut app, 2);
     assert!(app.find("council.findings.empty").is_some());
     assert!(app.find("council.diff").is_none());
 }
 
 #[gpui_kit::test]
-fn non_code_outcome_takes_full_height_without_empty_findings(cx: &mut TestAppContext) {
+fn the_outcome_of_a_question_stands_without_findings(cx: &mut TestAppContext) {
     use detached_core::council::record::{End, Event, Of, Record, Started, Subject};
     use detached_core::council::run;
     use detached_core::host::Synthesis;
@@ -1348,11 +1317,6 @@ fn non_code_outcome_takes_full_height_without_empty_findings(cx: &mut TestAppCon
     open_round(&mut app, "question-ui", "01-dialectic");
     wait_until(&mut app, |cx| cx.find("council.outcome").is_some());
     assert!(app.find("council.findings").is_none());
-    let h = app.find("council.outcome").unwrap().bounds().size.height;
-    assert!(
-        h > ui::theme::graph::CHART * 2.,
-        "expected full height, got {h:?}"
-    );
 
     // Switching back to a non-code round tab keeps global shortcuts working (no unmounted focus).
     let tab_id = format!(
@@ -1560,24 +1524,22 @@ fn council_header_findings_edits_and_task_loop_stay_stable_with_long_text(cx: &m
     let title = app.find("council.title").unwrap().bounds();
     let state = app.find("council.state").unwrap().bounds();
     let modes = app.find("council.modes").unwrap().bounds();
-    assert!(title.size.width <= ui::theme::council::title_max() + px(1.));
+    assert!(title.right() <= state.left() + px(1.));
+    assert!(state.right() <= header.right() + px(1.));
     assert!(
         modes.right() <= header.right() + px(1.),
         "{modes:?} vs {header:?}"
     );
-    assert!((state.center().y - modes.center().y).abs() <= px(4.));
 
     open_tab(&mut app, "tab.council");
     open_round(&mut app, "branch-task", "01-review");
     wait_until(&mut app, |cx| cx.find("council.detail.sources").is_some());
     let header = app.find("council.header").unwrap().bounds();
-    let state = app.find("council.state").unwrap().bounds();
     let modes = app.find("council.modes").unwrap().bounds();
     assert!(
         modes.right() <= header.right() + px(1.),
         "{modes:?} vs {header:?}"
     );
-    assert!((state.center().y - modes.center().y).abs() <= px(4.));
 
     let meta = app.find("council.detail.meta").unwrap().bounds();
     let loc = app.find("council.detail.location").unwrap().bounds();
@@ -1624,13 +1586,8 @@ fn council_header_findings_edits_and_task_loop_stay_stable_with_long_text(cx: &m
     let head = app.find("council.edits.head").unwrap().bounds();
     let edits_title = app.find("council.edits.title").unwrap().bounds();
     let edits_empty = app.find("council.edits.empty").unwrap().bounds();
-    assert!(edits_title.right() <= edits_empty.left() + px(1.));
-    assert!(
-        edits_empty.right() <= head.right() + px(1.),
-        "{edits_empty:?} vs {head:?}"
-    );
-    assert!(edits_empty.size.width > px(80.));
-    assert!((edits_title.center().y - edits_empty.center().y).abs() <= px(2.));
+    assert!(edits_title.right() <= head.right() + px(1.));
+    assert!(edits_empty.top() >= head.bottom());
 }
 
 fn description(app: &mut VisualTestContext, id: impl Into<ElementId>) -> String {
@@ -1856,28 +1813,20 @@ fn finding_rows_are_one_line_hide_clean_unverified_and_keep_details_on_hover(
 
     let u1 = app.find("council.finding.u1").unwrap();
     let v1 = app.find("council.finding.v1").unwrap();
-    assert!(u1.bounds().size.height <= ui::theme::room::row() + px(1.));
-    assert!(v1.bounds().size.height <= ui::theme::room::row() + px(1.));
+    assert!(u1.bounds().size.height <= kit::tokens::height::row() + px(1.));
+    assert!(v1.bounds().size.height <= kit::tokens::height::row() + px(1.));
     assert_eq!(u1.label(), Some("major · unverified · Unverified open bug"));
     assert!(app.find("council.mark.u1").is_none());
     assert_eq!(
         label(&mut app, "council.mark.v1").as_deref(),
         Some("confirmed · open")
     );
-    let title_w = app.update(|w, _| {
-        w.within("council.finding.v1")
-            .find("title")
-            .bounds()
-            .size
-            .width
-    });
-    assert!(
-        title_w >= ui::theme::control::repo_chip_max(),
-        "{title_w:?}"
-    );
-    let loc = app.find("council.location.u1").unwrap();
-    assert_eq!(loc.label(), Some("crates/deep/path/watch.rs:42"));
-    assert!((loc.bounds().center().y - u1.bounds().center().y).abs() <= px(2.));
+    let whole =
+        app.update(|w, _| (texts(w).iter()).any(|t| t.visible() && t.text() == "Confirmed bug"));
+    assert!(whole, "the title is not cut");
+    let loc = app.find("council.location.v1").unwrap();
+    assert_eq!(loc.label(), Some("crates/deep/path/session_room.rs:9"));
+    assert!((loc.bounds().center().y - v1.bounds().center().y).abs() <= px(2.));
     let tip = description(&mut app, "council.finding.u1");
     assert!(tip.contains("Unverified open bug"), "{tip}");
     assert!(tip.contains("crates/deep/path/watch.rs:42"), "{tip}");

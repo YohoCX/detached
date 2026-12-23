@@ -1,421 +1,339 @@
-//! The four steps and bottom bar of Council's start form.
+//! The parts of Council's start form.
 
 use detached_core::council::marks::Branch;
 use detached_core::council::mode;
 use detached_core::council::run::Preview;
-use gpui_kit::base::{TestSupportExt, TestTextExt};
-use gpui_kit::component::input::InputState;
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div,
 };
-use ui::key_hints::HintClick;
-use ui::theme::{GAP, text};
-use ui::{self, theme};
+use kit::Tone;
+use kit::basis::{column, row, small, tiny};
+use kit::controls::{Button, button, field, segmented, select, tip};
+use kit::patterns::choice;
+use kit::tokens::space;
 
 use super::super::{current_route, start};
 use super::{Form, SUBJECTS};
+use crate::repos::{RepoScope, repo_menu};
+use crate::window;
+
+fn step(id: &'static str, name: &'static str) -> impl ParentElement + IntoElement {
+    column()
+        .id(id)
+        .test_support()
+        .min_w_0()
+        .gap(space::SM)
+        .child(small(name).strong())
+}
 
 impl Form {
-    /// Step 1: the subject, and what it is of.
-    pub(super) fn subject(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let kinds: Vec<(usize, &str)> = SUBJECTS.iter().map(|s| s.0).enumerate().collect();
-        let me = cx.entity().downgrade();
+    /// The subject, and what it is of.
+    pub(super) fn subject(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let form = cx.entity();
-        let repo_picker = crate::repos::repo_picker(
+        let repo = repo_menu(
             "council.form.repo",
-            &crate::repos::RepoScope::Pinned(self.repo.clone()),
+            &RepoScope::Pinned(self.repo.clone()),
             false,
             move |next, window, cx| {
-                if let crate::repos::RepoScope::Pinned(repo) = next {
+                if let RepoScope::Pinned(repo) = next {
                     form.update(cx, |f, cx| f.switch_repo(repo, window, cx));
                 }
             },
-            window,
             cx,
         );
-        let field =
-            |input: &Entity<InputState>| div().flex_1().min_w_0().child(ui::input(input, cx));
-        ui::step("council.form.step.1", 1, "What to review", cx)
-            .children(repo_picker)
-            .child(
-                ui::segmented(
-                    "council.form.subject",
-                    &kinds,
-                    self.kind,
-                    move |kind, _, cx| {
-                        me.update(cx, |f, cx| {
-                            (f.kind, f.mode) = (kind, SUBJECTS[kind].1[0].0);
-                            f.check(cx);
-                        })
-                        .ok();
-                    },
-                    cx,
-                )
-                .flex_wrap(),
-            )
-            .child(
-                div()
-                    .flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_center()
-                    .gap(GAP)
-                    .when(self.kind != 1, |d| d.child(field(&self.branch)))
-                    .when(self.kind == 0, |d| {
-                        d.child(div().flex_none().text_color(theme(cx).muted).child("→"))
-                            .child(field(&self.base))
-                    })
-                    .when(self.kind != 0, |d| {
-                        d.child(
-                            div()
-                                .id("council.form.item")
-                                .test_support()
-                                .flex_1()
-                                .min_w_0()
-                                .child(ui::input(&self.item, cx)),
-                        )
-                    }),
-            )
-    }
-
-    /// Step 2: the modes of the subject, each with what it does.
-    pub(super) fn modes(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
-        let rows = SUBJECTS[self.kind]
-            .1
-            .iter()
-            .enumerate()
-            .map(|(i, &(mode, title, about))| {
-                let on = mode == self.mode;
-                ui::pressable(i)
-                    .aria_toggled(on.into())
-                    .test_support()
-                    .w_full()
-                    .min_w_0()
-                    .items_start()
-                    .gap(GAP)
-                    .on_hint_click(cx.listener(move |f, _, _, cx| {
-                        f.mode = mode;
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(if on { t.accent } else { t.muted })
-                            .child(if on { "●" } else { "○" }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title.test_text(title)),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .text_size(text::small())
-                                    .text_color(t.muted)
-                                    .child(about),
-                            ),
-                    )
-            });
-        ui::step("council.form.step.2", 2, "How", cx).child(
-            div()
-                .id("council.form.mode")
-                .flex()
-                .flex_col()
-                .w_full()
-                .min_w_0()
-                .gap(GAP)
-                .children(rows),
+        let form = cx.entity();
+        let kinds = select(
+            "council.form.subject",
+            "What to review",
+            SUBJECTS.map(|(name, _)| name),
         )
-    }
-
-    /// Step 3: who finds and who verifies, and under "change" the verifier and the budget.
-    pub(super) fn who(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let providers = kernel::chat::provider_config_in(self.scope.id(), cx);
-        let who = SharedString::from(mode::who_for(
-            &providers,
-            self.mode,
-            self.codex,
-            self.verifies(),
-        ));
-        let me = cx.entity().downgrade();
-        ui::step("council.form.step.3", 3, "Who", cx)
+        .picked(self.kind)
+        .on_pick(move |kind, _, cx| {
+            form.update(cx, |f, cx| {
+                (f.kind, f.mode) = (kind, SUBJECTS[kind].1[0].0);
+                f.check(cx);
+            });
+        });
+        let room = |field: AnyElement| div().flex_1().min_w_0().child(field);
+        let branch = (self.kind != 1).then(|| {
+            let branch = field("council.form.branch", &self.branch, "Branch");
+            room(branch.into_any_element())
+        });
+        let base = (self.kind == 0).then(|| {
+            let base = field("council.form.base", &self.base, "Base");
+            [
+                div().flex_none().child(small("→").faint()),
+                room(base.into_any_element()),
+            ]
+        });
+        let item = (self.kind != 0).then(|| {
+            let name = match self.kind {
+                1 => "MR number",
+                2 => "Issue number",
+                3 => "Document's path",
+                _ => "Your question",
+            };
+            div().id("council.form.item").test_support().child(field(
+                "council.form.item.text",
+                &self.item,
+                name,
+            ))
+        });
+        step("council.form.step.1", "What to review")
+            .child(row().min_w_0().child(kinds).children(repo))
             .child(
-                div()
-                    .flex()
-                    .w_full()
+                row()
                     .min_w_0()
-                    .items_center()
-                    .gap(GAP)
-                    .child(
-                        div()
-                            .id("council.form.who")
-                            .test_support()
-                            .aria_label(who.clone())
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .tooltip(ui::tooltip::for_text(who.clone()))
-                            .child(who),
-                    )
-                    .child(
-                        ui::button("council.form.change", "change", cx)
-                            .test_support()
-                            .on_hint_click(cx.listener(|f, _, _, cx| {
-                                f.change = !f.change;
-                                cx.notify();
-                            })),
-                    ),
+                    .children(branch)
+                    .children(base.into_iter().flatten()),
             )
-            .when(
-                self.change && mode::can_switch_verifier(&providers) && self.verifies(),
-                |s| {
-                    s.child(ui::segmented(
-                        "council.form.verifier",
-                        &mode::VERIFIER_OPTIONS,
-                        self.codex,
-                        move |codex, _, cx| {
-                            me.update(cx, |f, cx| {
-                                f.codex = codex;
-                                cx.notify();
-                            })
-                            .ok();
-                        },
-                        cx,
-                    ))
-                },
-            )
-            .when(self.change, |s| {
-                s.child(
-                    div()
-                        .id("council.form.budget")
-                        .test_support()
-                        .child(ui::input(&self.budget, cx)),
-                )
-                .when_some(self.budget_of(cx).err(), |s, e| {
-                    s.child(
-                        div()
-                            .id("council.form.budget.error")
-                            .test_support()
-                            .aria_label(e.clone())
-                            .text_color(theme(cx).error)
-                            .child(e),
-                    )
-                })
-            })
+            .children(item)
     }
 
-    /// Step 4: the trust of the subject, and what to do about it.
-    pub(super) fn access(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
-        let mut s = ui::step("council.form.step.4", 4, "Access", cx);
-        match &self.preview {
-            None => s = s.child(div().text_color(t.muted).child("Checking…")),
+    /// The modes of the subject, each with what it does.
+    pub(super) fn modes(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let all = SUBJECTS[self.kind].1.iter().enumerate();
+        let all = all.map(|(i, &(mode, title, about))| {
+            choice(i, title)
+                .note(about)
+                .picked(mode == self.mode)
+                .on_click(cx.listener(move |f, _, _, cx| {
+                    f.mode = mode;
+                    cx.notify();
+                }))
+        });
+        let all = column()
+            .id("council.form.mode")
+            .min_w_0()
+            .gap(space::XS / 2.)
+            .children(all);
+        step("council.form.step.2", "How").child(all)
+    }
+
+    /// Who finds and who verifies, and under Change the verifier and the budget.
+    pub(super) fn who(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let providers = kernel::chat::provider_config_in(self.scope.id(), cx);
+        let verifies = self.verifies();
+        let who = mode::who_for(&providers, self.mode, self.codex, verifies);
+        let who = SharedString::from(who);
+        let change = button("council.form.change", "Change")
+            .quiet()
+            .toggles(self.change)
+            .on_click(cx.listener(|f, _, _, cx| {
+                f.change = !f.change;
+                cx.notify();
+            }));
+        let form = cx.entity();
+        let options = mode::VERIFIER_OPTIONS;
+        let verifier = self.change && verifies && mode::can_switch_verifier(&providers);
+        let verifier = verifier.then(|| {
+            let picked = options.iter().position(|(codex, _)| *codex == self.codex);
+            segmented("council.form.verifier", "Verifier", options.map(|o| o.1))
+                .picked(picked.unwrap_or(0))
+                .on_pick(move |n, _, cx| {
+                    form.update(cx, |f, cx| {
+                        f.codex = options[n].0;
+                        cx.notify();
+                    });
+                })
+        });
+        let budget = self.change.then(|| {
+            let fault = self.budget_of(cx).err().map(|e| {
+                div()
+                    .id("council.form.budget.error")
+                    .test_support()
+                    .aria_label(e.clone())
+                    .child(small(e).tone(Tone::Bad).wraps())
+            });
+            column()
+                .gap(space::XS)
+                .child(div().id("council.form.budget").test_support().child(field(
+                    "council.form.budget.text",
+                    &self.budget,
+                    "Budget",
+                )))
+                .children(fault)
+        });
+        let words = div()
+            .id("council.form.who")
+            .test_support()
+            .aria_label(who.clone())
+            .tooltip(tip(who.clone()))
+            .flex_1()
+            .min_w_0()
+            .child(small(who).dim());
+        step("council.form.step.3", "Who works")
+            .child(row().min_w_0().child(words).child(change))
+            .children(verifier)
+            .children(budget)
+    }
+
+    /// The trust of the subject, and what to do about it.
+    pub(super) fn access(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let step = step("council.form.step.4", "What it may do");
+        let p = match &self.preview {
+            None => return step.child(small("Checking…").faint()),
             Some(Err(e)) => {
-                s = s.child(
+                return step.child(
                     div()
                         .id("council.form.error")
                         .test_support()
                         .aria_label(e.clone())
-                        .text_color(t.error)
-                        .child(e.clone()),
-                )
+                        .child(small(e.clone()).tone(Tone::Bad).wraps()),
+                );
             }
-            Some(Ok(p)) => {
-                let color = if p.trust.trusted {
-                    t.success
-                } else {
-                    t.warning
-                };
-                let how = match p.trust.trusted {
-                    true => format!(
-                        "Trusted ({}): participants work unsandboxed in worktrees of their own",
-                        p.trust.why
-                    ),
-                    false => format!("Untrusted ({}): a sandboxed, read-only review", p.trust.why),
-                };
-                let theirs = p.authors.iter().filter(|a| !a.2).count();
-                s = s
-                    .child(
-                        div()
-                            .id("council.form.trust")
-                            .test_support()
-                            .aria_label(how.clone())
-                            .text_color(color)
-                            .child(how),
-                    )
-                    .child(div().text_color(t.muted).child(format!(
-                        "{} commits, {theirs} not by your identities. Authorship can be forged.",
-                        p.authors.len()
-                    )))
-                    .children(
-                        p.authors
-                            .iter()
-                            .filter(|a| !a.2)
-                            .take(5)
-                            .map(|(sha, who, _)| {
-                                div()
-                                    .min_w_0()
-                                    .text_size(text::small())
-                                    .truncate()
-                                    .child(format!("{sha} {who}"))
-                            }),
-                    )
-                    .children(self.trust_actions(p, cx));
-            }
-        }
-        s
+            Some(Ok(p)) => p,
+        };
+        let why = &p.trust.why;
+        let (how, tone) = match p.trust.trusted {
+            true => (
+                format!("Trusted ({why}): participants work unsandboxed in worktrees of their own"),
+                Tone::Ink,
+            ),
+            false => (
+                format!("Untrusted ({why}): a sandboxed, read-only review"),
+                Tone::Waits,
+            ),
+        };
+        let theirs: Vec<_> = p.authors.iter().filter(|a| !a.2).collect();
+        let authors = format!(
+            "{}, {} not by your identities. Authorship can be forged.",
+            ui::fmt::count(p.authors.len(), "commit", "commits"),
+            theirs.len()
+        );
+        let theirs = theirs.into_iter().take(5);
+        step.child(
+            div()
+                .id("council.form.trust")
+                .test_support()
+                .aria_label(how.clone())
+                .child(small(how).tone(tone).wraps()),
+        )
+        .child(tiny(authors).dim().wraps())
+        .children(theirs.map(|(sha, who, _)| tiny(format!("{sha} {who}")).faint()))
+        .children(self.trust_actions(p, cx))
     }
 
     fn trust_actions(&self, p: &Preview, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let t = theme(cx);
         let mut out = Vec::new();
         if !p.items.is_empty() && !p.accepted {
-            out.push(
-                div()
-                    .text_color(t.warning)
-                    .child("Its agent settings are not accepted:")
-                    .into_any_element(),
-            );
-            out.extend(p.items.iter().map(|i| {
-                div()
-                    .text_size(text::small())
-                    .child(i.clone())
-                    .into_any_element()
-            }));
-            if p.trust.trusted {
-                let shown = p.clone();
-                out.push(
-                    ui::button("council.form.accept", "Accept these settings", cx)
-                        .test_support()
-                        .on_hint_click(cx.listener(move |f, _, _, cx| {
-                            let t = current_route(&f.scope, cx).accept_council(cx, shown.clone());
-                            f.after(t, cx);
-                        }))
-                        .into_any_element(),
-                );
-            }
+            let asks = small("Its agent settings are not accepted:").tone(Tone::Waits);
+            out.push(asks.into_any_element());
+            let items = p.items.iter().map(|i| tiny(i.clone()).dim().wraps());
+            out.extend(items.map(IntoElement::into_any_element));
         }
-        if !p.trust.trusted && !p.subject.remote && !self.untrusted {
-            let (repo, branch, head) = (
-                p.subject.repo.clone(),
-                p.subject.branch.clone(),
-                p.subject.head_sha.clone(),
-            );
-            out.push(
-                ui::button("council.form.mark", "Mark this branch trusted", cx)
-                    .test_support()
-                    .on_hint_click(cx.listener(move |f, _, _, cx| {
-                        let b = Branch {
-                            repo: repo.clone(),
-                            branch: branch.clone(),
-                            head: head.clone(),
-                            ..Default::default()
-                        };
-                        let t = current_route(&f.scope, cx).mark_council_branch(cx, b);
-                        f.after(t, cx);
-                    }))
-                    .into_any_element(),
-            );
-        }
-        if p.trust.trusted || self.untrusted {
-            let label = if self.untrusted {
-                "Read-only for this run"
-            } else {
-                "Run it read-only"
+        let accept = (p.trust.trusted && !p.items.is_empty() && !p.accepted).then(|| {
+            let shown = p.clone();
+            button("council.form.accept", "Accept these settings").on_click(cx.listener(
+                move |f, _, _, cx| {
+                    let t = current_route(&f.scope, cx).accept_council(cx, shown.clone());
+                    f.after(t, cx);
+                },
+            ))
+        });
+        let mark = (!p.trust.trusted && !p.subject.remote && !self.untrusted).then(|| {
+            let mark = Branch {
+                repo: p.subject.repo.clone(),
+                branch: p.subject.branch.clone(),
+                head: p.subject.head_sha.clone(),
+                ..Default::default()
             };
-            out.push(
-                ui::button("council.form.untrusted", label, cx)
-                    .test_support()
-                    .on_hint_click(cx.listener(|f, _, _, cx| {
-                        f.untrusted = !f.untrusted;
-                        f.check(cx);
-                    }))
-                    .into_any_element(),
-            );
-        }
+            button("council.form.mark", "Mark this branch trusted").on_click(cx.listener(
+                move |f, _, _, cx| {
+                    let t = current_route(&f.scope, cx).mark_council_branch(cx, mark.clone());
+                    f.after(t, cx);
+                },
+            ))
+        });
+        let only = (p.trust.trusted || self.untrusted).then(|| {
+            let label = match self.untrusted {
+                true => "Read-only for this run",
+                false => "Run it read-only",
+            };
+            button("council.form.untrusted", label)
+                .quiet()
+                .toggles(self.untrusted)
+                .on_click(cx.listener(|f, _, _, cx| {
+                    f.untrusted = !f.untrusted;
+                    f.check(cx);
+                }))
+        });
+        let acts = row()
+            .flex_wrap()
+            .gap(space::XS)
+            .children(accept)
+            .children(mark)
+            .children(only);
+        out.push(acts.into_any_element());
         out
     }
 
-    /// The estimate and Start, below the steps.
-    pub(super) fn bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
-        let estimate = self
-            .estimate(cx)
-            .map_or("No estimate: no earlier run of this mode".into(), |e| {
-                format!("About {} tokens, from earlier runs", ui::fmt::tokens(e))
-            });
-        let ready = !self.busy
-            && self.budget_of(cx).is_ok()
-            && matches!(&self.preview, Some(Ok(p)) if !p.trust.trusted || p.accepted || p.items.is_empty());
+    pub(super) fn estimated(&self, cx: &App) -> impl IntoElement + use<> {
+        let words = match self.estimate(cx) {
+            Some(e) => format!("About {} tokens, from earlier runs", ui::fmt::tokens(e)),
+            None => "No estimate: no earlier run of this mode".into(),
+        };
         div()
+            .id("council.form.estimate")
+            .test_support()
+            .tooltip(tip(words.clone()))
+            .flex_1()
+            .min_w_0()
+            .child(tiny(words).dim())
+    }
+
+    pub(super) fn starts(&self, cx: &mut Context<Self>) -> Button {
+        let known = matches!(
+            &self.preview,
+            Some(Ok(p)) if !p.trust.trusted || p.accepted || p.items.is_empty()
+        );
+        button("council.form.start", "Start")
+            .main()
+            .busy(self.busy)
+            .disabled(!known || self.budget_of(cx).is_err())
+            .on_click(cx.listener(Self::launch))
+    }
+
+    fn launch(&mut self, _: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(mut s) = self.start(cx) else { return };
+        if let Some(Ok(p)) = &self.preview {
+            s.head = Some(p.subject.head_sha.clone());
+        }
+        let started = start(&self.scope, s, cx);
+        self.busy = true;
+        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            let result = started.await;
+            _ = this.update_in(cx, |f, window, cx| {
+                f.busy = false;
+                match result {
+                    Ok(()) => {
+                        f.done = true;
+                        if f.floats {
+                            window::sink(window, cx);
+                        }
+                    }
+                    Err(e) => f.preview = Some(Err(e.to_string())),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// The estimate and Start, below the rest.
+    pub(super) fn bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        row()
             .id("council.form.bar")
             .test_support()
-            .flex()
             .flex_none()
-            .w_full()
             .min_w_0()
             .overflow_hidden()
-            .items_center()
-            .gap(GAP)
-            .pt(GAP)
-            .border_t_1()
-            .border_color(t.line)
-            .child(
-                div()
-                    .id("council.form.estimate")
-                    .test_support()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(t.muted)
-                    .tooltip(ui::tooltip::for_text(estimate.clone()))
-                    .child(estimate),
-            )
-            .child(
-                ui::disabled(
-                    ui::primary_button("council.form.start", "Start", cx)
-                        .when(!ready, |b| b.opacity(0.5))
-                        .when(ready, |b| {
-                            b.on_hint_click(cx.listener(|f, _, window, cx| {
-                                let Ok(mut s) = f.start(cx) else { return };
-                                if let Some(Ok(p)) = &f.preview {
-                                    s.head = Some(p.subject.head_sha.clone());
-                                }
-                                let started = start(&f.scope, s, cx);
-                                f.busy = true;
-                                f._tasks.push(cx.spawn_in(window, async move |this, cx| {
-                                    let result = started.await;
-                                    this.update_in(cx, |f, window, cx| {
-                                        f.busy = false;
-                                        match result {
-                                            Ok(()) => {
-                                                f.done = true;
-                                                if let Some(done) = f.on_done.take() {
-                                                    done(window, cx);
-                                                }
-                                            }
-                                            Err(e) => f.preview = Some(Err(e.to_string())),
-                                        }
-                                        cx.notify();
-                                    })
-                                    .ok();
-                                }));
-                                cx.notify();
-                            }))
-                        }),
-                    !ready,
-                )
-                .test_support(),
-            )
+            .p(space::SM)
+            .border_t(kit::tokens::HAIR)
+            .border_color(kit::colors(cx).line)
+            .child(self.estimated(cx))
+            .child(self.starts(cx))
     }
 }

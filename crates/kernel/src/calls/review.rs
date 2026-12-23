@@ -48,7 +48,7 @@ impl FindingRef {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum FixAction {
     Preview,
     Start {

@@ -1,9 +1,29 @@
-use super::*;
+//! How the findings of a round came to be: who raised them, what they merged into and the verdicts.
+
 use detached_core::council::{Finding, Run};
-use gpui_kit::{AnyElement, AvailableSpace, canvas, px, size};
-use theme::graph::{FLOW_COLUMN, FLOW_GUTTER, flow_card, flow_header, row as row_height};
-use ui::graph::{self, Edge};
-use ui::key_hints::HintClick;
+use gpui_kit::{AvailableSpace, PathBuilder, Pixels, canvas, point, px, size};
+use kit::basis::{small, tiny};
+use kit::controls::dot;
+use kit::patterns::list_row;
+use kit::tokens::{HAIR, height, radius};
+
+use super::*;
+
+const COLUMN: f32 = 240.;
+const GUTTER: f32 = 64.;
+const LINE: Pixels = px(1.5);
+
+fn head() -> f32 {
+    f32::from(height::row()) + f32::from(space::MD)
+}
+
+fn card() -> f32 {
+    f32::from(height::row()) * 2.
+}
+
+fn step() -> f32 {
+    card() + f32::from(space::SM)
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Rect {
@@ -47,11 +67,11 @@ pub struct Layout {
 }
 
 pub fn layout(run: &Run, width: f32) -> Layout {
-    let width = width.max(FLOW_COLUMN * 4. + FLOW_GUTTER * 3.);
-    let column = (width - FLOW_GUTTER * 3.) / 4.;
+    let width = width.max(COLUMN * 4. + GUTTER * 3.);
+    let column = (width - GUTTER * 3.) / 4.;
     let mut layout = Layout {
         width,
-        height: flow_header(),
+        height: head(),
         nodes: vec![],
         edges: vec![],
     };
@@ -62,12 +82,12 @@ pub fn layout(run: &Run, width: f32) -> Layout {
     };
     let mut add = |col, row: f32, finding: Option<&Finding>, agent, status: Option<String>| {
         let rect = Rect {
-            x: col as f32 * (column + FLOW_GUTTER),
-            y: flow_header() + row * f32::from(row_height()),
+            x: col as f32 * (column + GUTTER),
+            y: head() + row * step(),
             w: column,
-            h: flow_card(),
+            h: card(),
         };
-        layout.height = layout.height.max(rect.y + rect.h + f32::from(GAP));
+        layout.height = layout.height.max(rect.y + rect.h + f32::from(space::SM));
         layout.nodes.push(Node {
             column: col,
             rect,
@@ -218,241 +238,188 @@ pub fn layout(run: &Run, width: f32) -> Layout {
     layout
 }
 
-fn cards(
+/// The lines between the cards; those of the picked card are stronger.
+fn edges(links: Vec<Link>, picked: Option<usize>) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |b, _, window, cx| {
+            let at = |(x, y): (f32, f32)| b.origin + point(px(x), px(y));
+            let ink = Tone::Ink.color(cx);
+            for link in &links {
+                let mid = (link.from.0 + link.to.0) / 2.;
+                let mut path = PathBuilder::stroke(LINE);
+                path.move_to(at(link.from));
+                path.cubic_bezier_to(at(link.to), at((mid, link.from.1)), at((mid, link.to.1)));
+                let near = picked.is_some_and(|n| n == link.source || n == link.target);
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, ink.opacity(if near { 0.7 } else { 0.2 }));
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+fn finding_card(
     run: &Run,
-    layout: Layout,
-    view: &mut round::RunView,
+    i: usize,
+    n: &Node,
+    f: &Finding,
+    picked: bool,
     cx: &Context<round::RunView>,
 ) -> AnyElement {
-    let edges = layout
-        .edges
-        .iter()
-        .map(|e| Edge {
-            from: e.from,
-            to: e.to,
-            color: e
-                .agent
-                .map(|a| theme(cx).lane(a as u32))
-                .unwrap_or(theme(cx).muted),
-        })
-        .collect();
-    div()
-        .relative()
-        .w(px(layout.width))
-        .h(px(layout.height))
-        .child(graph::edges(edges))
-        .children(
-            ["Agents", "Raw findings", "Merged findings", "Verdict"]
-                .into_iter()
-                .enumerate()
-                .map(|(i, title)| {
-                    div()
-                        .absolute()
-                        .left(px(
-                            i as f32 * ((layout.width - FLOW_GUTTER * 3.) / 4. + FLOW_GUTTER)
-                        ))
-                        .child(title)
-                }),
-        )
-        .children(layout.nodes.into_iter().enumerate().map(|(i, n)| {
-            let r = n.rect;
-            let card = div()
-                .absolute()
-                .left(px(r.x))
-                .top(px(r.y))
-                .w(px(r.w))
-                .h(px(r.h))
-                .flex()
-                .flex_col()
-                .justify_center()
-                .pl(GAP)
-                .pr(GAP)
-                .rounded(theme::radius::ITEM)
-                .bg(theme(cx).header_bg)
-                .border_1()
-                .border_color(gpui_kit::transparent_black())
-                .text_size(text::small())
-                .overflow_hidden();
-            if let Some(f) = n.finding {
-                let status = n.status.as_deref();
-                let muted =
-                    status.is_some_and(|s| !matches!(s, "confirmed" | "refined" | "unverified"));
-                let tip = format!(
-                    "{}\n{}:{}{}",
-                    f.title,
-                    f.file,
-                    f.line,
-                    status
-                        .map(|s| format!("\n{s}: {}", f.body))
-                        .unwrap_or_default()
-                );
-                let finding = run
-                    .findings
-                    .iter()
-                    .chain(&run.set_aside)
-                    .find(|v| v.id == f.id)
-                    .unwrap_or(&f)
-                    .clone();
-                let focus = view.flow_focus(i, cx);
-                let selected = view.flow_selection == Some(i);
-                let importance = f.severity.clone();
-                let tone = if muted {
-                    theme(cx).muted
-                } else {
-                    severity(&importance, cx)
-                };
-                let label = format!(
-                    "{} · {}{}",
-                    f.title,
-                    importance,
-                    status.map(|s| format!(" · {s}")).unwrap_or_default()
-                );
-                let ring = theme(cx).selected_ring;
-                card.id(SharedString::from(format!(
-                    "council.flow.{}.{}",
-                    n.column, f.id
-                )))
-                .test_support()
-                .aria_label(label)
-                .aria_selected(selected)
-                .track_focus(&focus)
-                .focus_visible(move |d| d.border_color(ring))
-                .bg(tone.opacity(if selected { 0.2 } else { 0.1 }))
-                .text_color(if muted { theme(cx).muted } else { theme(cx).fg })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .child(ui::dot(tone))
-                        .child(div().min_w_0().truncate().child(f.title)),
-                )
-                .child(
-                    div().w_full().truncate().text_color(tone).child(
-                        status.map_or(importance.clone(), |s| format!("{importance} · {s}")),
-                    ),
-                )
-                .tooltip(ui::tooltip::for_text(tip))
-                .on_hint_click(cx.listener(move |v, _, _, cx| {
-                    v.select(&finding, cx);
-                    v.flow_selection = Some(i);
-                }))
-                .into_any_element()
-            } else {
-                let i = n.agent.unwrap_or_default();
-                let p = &run.participants[i];
-                let model = if p.actual_model.is_empty() {
-                    &p.requested_model
-                } else {
-                    &p.actual_model
-                };
-                let tip = format!("{}\n{model}", p.name);
-                card.id(("council.flow.agent", i))
-                    .test_support()
-                    .aria_label(tip.clone())
-                    .bg(theme(cx).lane(i as u32).opacity(0.10))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::SM)
-                            .child(ui::dot(theme(cx).lane(i as u32)))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(p.name.clone()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .truncate()
-                            .text_color(theme(cx).muted)
-                            .child(model.clone()),
-                    )
-                    .tooltip(ui::tooltip::for_text(tip))
-                    .into_any_element()
-            }
+    let status = n.status.as_deref();
+    let settled = status.is_some_and(|s| !matches!(s, "confirmed" | "refined" | "unverified"));
+    let sort = match status {
+        Some(s) => format!("{} · {s}", f.severity),
+        None => f.severity.clone(),
+    };
+    let why = status.map(|s| format!("\n{s}: {}", f.body));
+    let tip = format!(
+        "{}\n{}:{}{}",
+        f.title,
+        f.file,
+        f.line,
+        why.unwrap_or_default()
+    );
+    let mut shown = run.findings.iter().chain(&run.set_aside);
+    let shown = shown.find(|v| v.id == f.id).unwrap_or(f).clone();
+    let tone = if settled {
+        Tone::Dim
+    } else {
+        finding::tone(&f.severity)
+    };
+    let id = SharedString::from(format!("council.flow.{}.{}", n.column, f.id));
+    list_row(id, f.title.clone())
+        .under(sort.clone())
+        .says(format!("{} · {sort}", f.title))
+        .tip(tip)
+        .tone(if settled { Tone::Dim } else { Tone::Ink })
+        .leading(dot(tone, f.severity.clone()))
+        .picked(picked)
+        .on_click(cx.listener(move |v, _, _, cx| {
+            v.select(&shown, cx);
+            v.flow_selection = Some(i);
         }))
         .into_any_element()
 }
 
-pub(super) fn render(run: &Run, cx: &Context<round::RunView>) -> AnyElement {
-    let verified: Vec<_> = if run.stages.verified.is_empty() {
-        run.findings.iter().chain(&run.set_aside).collect()
-    } else {
-        run.stages.verified.iter().collect()
+fn agent_card(run: &Run, i: usize) -> AnyElement {
+    let p = &run.participants[i];
+    let model = match p.actual_model.as_str() {
+        "" => &p.requested_model,
+        model => model,
     };
-    let rejected = verified
-        .iter()
-        .filter(|f| f.verdict.as_deref() == Some("rejected"))
-        .count();
-    let confirmed = verified
-        .iter()
-        .filter(|f| matches!(f.verdict.as_deref(), Some("confirmed" | "refined")))
-        .count();
-    let raw = &run.stages.raw;
-    let agent_rows = run
-        .participants
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| !raw.iter().any(|f| f.sources.contains(&p.name)))
-        .map(|(i, _)| raw.len() + i + 1)
-        .max()
-        .unwrap_or(0);
-    let dropped = (0..raw.len())
-        .filter(|&i| {
-            !run.stages
-                .lineage
-                .iter()
-                .any(|l| l.raw == i && l.merged.is_some_and(|m| m < run.stages.merged.len()))
-        })
-        .count();
-    let unlinked = if run.stages.merged_available {
-        0
-    } else {
-        verified
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| {
-                !run.stages
-                    .lineage
-                    .iter()
-                    .any(|l| l.raw < raw.len() && l.verified == Some(*i))
-            })
-            .count()
+    let tip = format!("{}\n{model}", p.name);
+    list_row(("council.flow.agent", i), p.name.clone())
+        .under(model.to_owned())
+        .says(tip.clone())
+        .tip(tip)
+        .leading(Icon::Agent.size(kit::tokens::ICON_SMALL))
+        .into_any_element()
+}
+
+fn cards(
+    run: &Run,
+    layout: Layout,
+    picked: Option<usize>,
+    cx: &Context<round::RunView>,
+) -> AnyElement {
+    let column = (layout.width - GUTTER * 3.) / 4. + GUTTER;
+    let heads = ["Agents", "Raised", "Merged", "Verdict"];
+    let heads = heads.into_iter().enumerate().map(|(i, name)| {
+        div()
+            .absolute()
+            .left(px(i as f32 * column))
+            .pl(space::SM)
+            .child(tiny(name).faint())
+    });
+    let nodes = layout.nodes.iter().enumerate().map(|(i, n)| {
+        let inner = match &n.finding {
+            Some(f) => finding_card(run, i, n, f, picked == Some(i), cx),
+            None => agent_card(run, n.agent.unwrap_or_default()),
+        };
+        div()
+            .absolute()
+            .left(px(n.rect.x))
+            .top(px(n.rect.y))
+            .w(px(n.rect.w))
+            .h(px(n.rect.h))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .overflow_hidden()
+            .rounded(radius::ROW)
+            .border(HAIR)
+            .border_color(kit::colors(cx).line)
+            .bg(kit::colors(cx).pane)
+            .child(inner)
+    });
+    let nodes: Vec<_> = nodes.collect();
+    div()
+        .relative()
+        .w(px(layout.width))
+        .h(px(layout.height))
+        .child(edges(layout.edges, picked))
+        .children(heads)
+        .children(nodes)
+        .into_any_element()
+}
+
+/// "12 found → 8 merged → 5 confirmed · 2 rejected".
+fn summary(run: &Run) -> String {
+    let verified: Vec<_> = match run.stages.verified.is_empty() {
+        true => run.findings.iter().chain(&run.set_aside).collect(),
+        false => run.stages.verified.iter().collect(),
     };
-    let rows = raw
-        .len()
-        .max(agent_rows)
-        .max(run.stages.merged.len() + dropped + unlinked);
-    let height = flow_header() + rows.max(1) as f32 * f32::from(row_height());
+    let of = |words: &[&str]| {
+        let verdict = |f: &&&Finding| f.verdict.as_deref().is_some_and(|v| words.contains(&v));
+        verified.iter().filter(verdict).count()
+    };
+    let rejected = match of(&["rejected"]) {
+        0 => String::new(),
+        n => format!(" · {n} rejected"),
+    };
+    format!(
+        "{} found → {} merged → {} confirmed{rejected}",
+        run.stages.raw.len(),
+        run.stages.merged.len(),
+        of(&["confirmed", "refined"]),
+    )
+}
+
+pub(super) fn render(run: &Run, picked: Option<usize>, cx: &Context<round::RunView>) -> AnyElement {
+    let least = COLUMN * 4. + GUTTER * 3.;
+    // The height is the same at any width.
+    let high = layout(run, least).height;
     let view = cx.entity();
     let data = run.clone();
-    div()
+    let chart = canvas(
+        move |bounds, window, cx| {
+            let layout = layout(&data, bounds.size.width.into());
+            let mut content = view.update(cx, |_, cx| cards(&data, layout, picked, cx));
+            let room = size(
+                AvailableSpace::Definite(bounds.size.width),
+                AvailableSpace::Definite(bounds.size.height),
+            );
+            content.prepaint_as_root(bounds.origin, room, window, cx);
+            content
+        },
+        |_, mut content, window, cx| content.paint(window, cx),
+    )
+    .w_full()
+    .min_w(px(least))
+    .h(px(high));
+    let raw = run.stages.raw.is_empty();
+    column()
         .id("council.flow")
         .test_support()
-        .flex()
-        .flex_col()
-        .gap(GAP)
-        .child(format!(
-            "{} found → {} merged → {confirmed} confirmed{}",
-            run.stages.raw.len(),
-            run.stages.merged.len(),
-            match rejected {
-                0 => String::new(),
-                n => format!(" · {n} rejected"),
-            }
-        ))
-        .when(run.stages.raw.is_empty(), |d| {
-            d.child(
-                div()
-                    .text_color(theme(cx).muted)
-                    .child("Raw stage unavailable in this archive"),
-            )
-        })
+        .gap(space::MD)
+        .child(div().px(space::SM).child(match raw {
+            true => tiny("The archive has no first findings of the agents.").dim(),
+            false => small(summary(run)).dim(),
+        }))
         .child(
             div()
                 .id("council.flow.scroll")
@@ -461,29 +428,7 @@ pub(super) fn render(run: &Run, cx: &Context<round::RunView>) -> AnyElement {
                 .min_w_0()
                 .overflow_x_scroll()
                 .restrict_scroll_to_axis()
-                .child(
-                    canvas(
-                        move |bounds, window, cx| {
-                            let layout = layout(&data, bounds.size.width.into());
-                            let mut content =
-                                view.update(cx, |view, cx| cards(&data, layout, view, cx));
-                            content.prepaint_as_root(
-                                bounds.origin,
-                                size(
-                                    AvailableSpace::Definite(bounds.size.width),
-                                    AvailableSpace::Definite(bounds.size.height),
-                                ),
-                                window,
-                                cx,
-                            );
-                            content
-                        },
-                        |_, mut content, window, cx| content.paint(window, cx),
-                    )
-                    .w_full()
-                    .min_w(px(FLOW_COLUMN * 4. + FLOW_GUTTER * 3.))
-                    .h(px(height)),
-                ),
+                .child(chart),
         )
         .into_any_element()
 }
