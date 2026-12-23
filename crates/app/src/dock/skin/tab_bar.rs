@@ -219,15 +219,17 @@ impl Group {
                     .child(l.title.clone())
                     .into_any_element(),
             })
-            .children(says.map(|says| match says {
-                Badge::Count(n) => small(n.to_string()).faint().into_any_element(),
-                Badge::State(tone, words) => div()
-                    .id("tab.state")
-                    .test_support()
-                    .aria_label(words.clone())
-                    .flex_none()
-                    .child(dot(tone, words))
-                    .into_any_element(),
+            .children(says.map(|says| {
+                match says {
+                    Badge::Count(n) => small(n.to_string()).faint().into_any_element(),
+                    Badge::State(tone, words) => div()
+                        .id("tab.state")
+                        .test_support()
+                        .aria_label(words.clone())
+                        .flex_none()
+                        .child(dot(tone, words))
+                        .into_any_element(),
+                }
             }))
             .when(!closable && l.unsaved, |d| {
                 d.child(div().id("tab.dirty").test_support().flex_none().child("•"))

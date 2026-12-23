@@ -95,12 +95,18 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             Group::View,
             screens::toggle_pipelines,
         ),
-        actions::register(cx, "pipeline.run", "Run Pipeline…", Group::Vcs, |w, cx| {
-            let target = dock::active_repo(cx);
-            if let Some(view) = dock::open_view::<Pipelines>("pipelines", w, cx) {
-                view.update(cx, |p, cx| p.open_run_for(target, w, cx));
-            }
-        }),
+        actions::register(
+            cx,
+            "pipeline.run",
+            "Run Pipeline…",
+            Group::Vcs,
+            |w, cx| {
+                let target = dock::active_repo(cx);
+                if let Some(view) = dock::open_view::<Pipelines>("pipelines", w, cx) {
+                    view.update(cx, |p, cx| p.open_run_for(target, w, cx));
+                }
+            },
+        ),
     ]
 }
 
