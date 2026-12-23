@@ -38,7 +38,7 @@ pub fn register(cx: &mut App) {
             id: "tab.council",
             title: "Council",
             icon: kit::basis::Icon::Conductor,
-            shelf: Shelf::Add(40),
+            shelf: Shelf::Hidden,
             action: None,
             badge: None,
             view: |_, cx| cx.new(list::List::new).into(),

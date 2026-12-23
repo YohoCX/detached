@@ -2,19 +2,21 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::base::Placement;
-use gpui_kit::base::TestSupportExt;
 use gpui_kit::base::dock::{
     DockArea, DockPlacement, InsertTarget, NodeId, PaneNode, PaneRef, PanelId, PanelView,
 };
 use gpui_kit::{
-    AnyView, App, AppContext, Bounds, Context, Entity, Global, IntoElement, ParentElement, Pixels,
-    Point, PromptLevel, Render, SharedString, Styled, Window, div, px,
+    AnyView, App, AppContext, Bounds, Context, Entity, Global, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Point, PromptLevel, Render, SharedString, Styled, Window, div, px,
 };
 use kernel::{doc::Doc, workspace::Workspace};
-use ui::{self, DrawnMenu, theme};
+use kit::basis::Icon;
+use kit::controls::{Menu, icon_button, item, menu, menu_button};
 
 use super::{DocKind, DocTab, hooks};
 use crate::actions::{self, Group, Registration};
+use crate::panel::Shelf;
+use ui::theme;
 
 mod split;
 
@@ -796,7 +798,7 @@ fn close_half(w: &mut Window, cx: &mut App) {
     }
 }
 
-pub(super) fn menu_items(menu: DrawnMenu, node: NodeId, cx: &App) -> DrawnMenu {
+fn menu_items(menu: Menu, node: NodeId, cx: &App) -> Menu {
     [
         ("Second tool under this one", "pane.splitDown"),
         ("Over the whole window", "pane.maximize"),
@@ -804,29 +806,26 @@ pub(super) fn menu_items(menu: DrawnMenu, node: NodeId, cx: &App) -> DrawnMenu {
     ]
     .into_iter()
     .fold(menu, |menu, (title, id)| {
-        menu.item(title, move |w, cx| {
+        let act = item(id, title).on_click(move |w, cx| {
             click(node, w, cx);
             actions::dispatch(w, cx, id);
-        })
-        .hint_text(crate::keymap::chord_for(id, cx))
+        });
+        menu.item(act.keys(crate::keymap::chord_for(id, cx)))
     })
 }
 
-pub(super) fn menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
-    let trigger = ui::titled(
-        ui::icon_button("pane.menu", ui::Icon::PanelRight, cx)
-            .h(theme::segment::height())
-            .min_w(theme::segment::height())
-            .px(ui::space::XS),
-        "Pane actions",
-    )
-    .test_support();
-    menu_items(DrawnMenu::default(), node, cx).button(
-        ("pane.menu", node.as_u64() as usize),
-        trigger,
-        w,
-        cx,
-    )
+/// What stands at the right of a half's tabs, under an id of its own.
+fn at_strip(id: &'static str, node: NodeId, button: impl IntoElement) -> impl IntoElement {
+    div()
+        .id((id, node.as_u64() as usize))
+        .flex_none()
+        .child(button)
+}
+
+pub(super) fn pane_menu(node: NodeId) -> impl IntoElement {
+    let button = icon_button("pane.menu", Icon::More, "This half");
+    let items = move |cx: &mut App| menu_items(menu(), node, cx);
+    at_strip("pane.menu", node, menu_button(button, items))
 }
 
 type OpenCheckout = fn(String, &mut Window, &mut App);
@@ -855,62 +854,40 @@ pub(super) fn choose_for_pane(
     hooks::choose_checkout(title, writable, Box::new(run), w, cx);
 }
 
-fn repo_doc_items(mut menu: DrawnMenu, target: hooks::PaneTarget, cx: &App) -> DrawnMenu {
-    if Workspace::get(cx).session_repos().is_empty() {
-        return menu;
-    }
-    let actions: [(_, _, OpenCheckout); 2] = [
-        ("Log", "Choose checkout for log", |repo, w, cx| {
-            super::open_doc(Doc::Log { repo }, true, w, cx);
-        }),
-        (
-            "Processes",
-            "Choose checkout for processes",
-            |repo, w, cx| {
-                super::open_doc(Doc::Process { repo }, true, w, cx);
-            },
-        ),
-    ];
-    for (label, title, open) in actions {
-        menu = menu.item(label, move |w, cx| {
-            target.choose_checkout(title, false, open, w, cx);
+/// The tools that are not in the panel yet, each named as its tab.
+fn tool_items(menu: Menu, target: hooks::PaneTarget, cx: &mut App) -> Menu {
+    let held = super::current_area(cx).map_or(vec![], |area| super::docs(area.read(cx)));
+    let is_held = |name: &str| {
+        let doc = super::tool_doc(name, cx);
+        held.iter()
+            .any(|(_, tab)| Some(&tab.read(cx).doc) == doc.as_ref())
+    };
+    let mut tools: Vec<_> = crate::panel::tools(cx)
+        .into_iter()
+        .filter(|tool| tool.shelf != Shelf::Hidden && !is_held(tool.name))
+        .collect();
+    tools.sort_by_key(|tool| tool.shelf);
+    tools.into_iter().fold(menu, |menu, tool| {
+        let open = item(tool.name, tool.title).on_click(move |w, cx| {
+            target.focus(w, cx);
+            super::open(tool.name, w, cx);
         });
-    }
-    menu
+        let keys = tool.action.map(|id| crate::keymap::chord_for(id, cx));
+        let open = open.icon(tool.icon);
+        menu.item(match keys.filter(|keys| !keys.is_empty()) {
+            Some(keys) => open.keys(keys),
+            None => open,
+        })
+    })
 }
 
-pub(super) fn new_menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
-    let open = move |menu: DrawnMenu, label: &'static str, name: &'static str| {
-        menu.item(label, move |w, cx| {
-            click(node, w, cx);
-            super::open(name, w, cx);
-        })
+pub(super) fn new_menu(node: NodeId) -> impl IntoElement {
+    let button = icon_button("pane.new", Icon::Plus, "Add a tool");
+    let items = move |cx: &mut App| {
+        let tools = hooks::build_new_tab_menu(menu(), node, cx);
+        menu_items(tools.line(), node, cx)
     };
-    let run = move |menu: DrawnMenu, label: &'static str, action: &'static str| {
-        menu.item(label, move |w, cx| {
-            click(node, w, cx);
-            actions::dispatch(w, cx, action);
-        })
-    };
-    let mut menu = hooks::build_new_tab_menu(DrawnMenu::default(), node, cx).section("Review");
-    menu = open(menu, "Council", "council");
-    menu = open(menu, "Compare changes", "changes");
-    menu = open(menu, "Merge requests", "mrs");
-    menu = run(menu, "Create merge request…", "mr.create");
-    menu = open(menu, "Pipelines", "pipelines").section("Browse");
-    menu = run(menu, "Find in session", "find.inFiles");
-    menu = open(menu, "Files", "project");
-    menu = open(menu, "Docs", "docs");
-    menu = menu_items(menu.separator(), node, cx);
-    let trigger = ui::titled(
-        ui::icon_button("pane.new", ui::Icon::Plus, cx)
-            .h(theme::segment::height())
-            .min_w(theme::segment::height())
-            .px(ui::space::XS),
-        "New tab",
-    )
-    .test_support();
-    menu.button(("pane.new", node.as_u64() as usize), trigger, w, cx)
+    at_strip("pane.new", node, menu_button(button, items))
 }
 
 type Run = fn(&mut Window, &mut App);
@@ -966,7 +943,7 @@ const ACTIONS: [(&str, &str, Run); 16] = [
 
 pub(super) fn register(cx: &mut App) -> Vec<Registration> {
     super::register_doc(cx, "new-tab", EmptyDoc);
-    hooks::register_new_tab(cx, "dock.repo-docs", 50, repo_doc_items);
+    hooks::register_new_tab(cx, "dock.tools", 20, tool_items);
     let register = |(id, title, run)| actions::register(cx, id, title, Group::View, run);
     ACTIONS.into_iter().map(register).collect()
 }

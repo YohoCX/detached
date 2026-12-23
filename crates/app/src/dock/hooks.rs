@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use gpui_kit::base::dock::NodeId;
 use gpui_kit::{AnyElement, AnyWindowHandle, App, FocusHandle, Global, Window};
-use ui::DrawnMenu;
+use kit::controls::Menu;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HostView {
@@ -49,7 +49,7 @@ pub(crate) struct TerminalBelow {
 
 pub(crate) type CheckoutCallback = Box<dyn FnOnce(String, &mut Window, &mut App)>;
 pub(crate) type CheckoutPicker = fn(&'static str, bool, CheckoutCallback, &mut Window, &mut App);
-pub(crate) type NewTabBuilder = fn(DrawnMenu, PaneTarget, &App) -> DrawnMenu;
+pub(crate) type NewTabBuilder = fn(Menu, PaneTarget, &mut App) -> Menu;
 pub(crate) type ChatVisibilityFn = fn(&[(String, u32)], &mut App);
 pub(crate) type LiveWorkFn = fn(&App) -> Vec<String>;
 pub(crate) type FocusBlockerFn = fn(&App) -> bool;
@@ -259,14 +259,11 @@ pub(super) fn opener(name: &str, cx: &App) -> Option<AppOpenerFn> {
     cx.try_global::<Hooks>()?.openers.get(name).copied()
 }
 
-pub(super) fn build_new_tab_menu(menu: DrawnMenu, node: NodeId, cx: &App) -> DrawnMenu {
-    let Some(hooks) = cx.try_global::<Hooks>() else {
-        return menu;
-    };
+pub(super) fn build_new_tab_menu(menu: Menu, node: NodeId, cx: &mut App) -> Menu {
     let target = PaneTarget::new(node);
-    hooks
-        .new_tab
-        .iter()
+    let parts = cx.default_global::<Hooks>().new_tab.clone();
+    parts
+        .into_iter()
         .fold(menu, |menu, (_, _, build)| build(menu, target, cx))
 }
 

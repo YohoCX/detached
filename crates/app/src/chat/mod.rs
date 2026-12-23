@@ -23,27 +23,6 @@ use crate::actions::{self, Registration};
 use crate::dock;
 use crate::panel::{self, Shelf, ToolSpec};
 
-fn chat_new_tab_items(menu: ui::DrawnMenu, target: dock::PaneTarget, cx: &App) -> ui::DrawnMenu {
-    let w = kernel::workspace::Workspace::get(cx);
-    let named = w.session_id() != detached_core::sessions::MAIN;
-    let has_writable = w.session_repos().iter().any(|r| !r.read_only);
-    menu.item_if(named || has_writable, "New chat", move |w, cx| {
-        target.focus(w, cx);
-        new_session_chat(cx);
-    })
-    .item_if(has_writable, "New chat in a repo…", move |w, cx| {
-        target.choose_checkout(
-            "Choose checkout for new chat",
-            true,
-            |repo, _, cx| {
-                new_chat(repo, cx);
-            },
-            w,
-            cx,
-        );
-    })
-}
-
 fn register_dock(cx: &mut App) {
     // Saved layouts still resolve the Chats tool by name.
     let chats = ToolSpec {
@@ -62,7 +41,6 @@ fn register_dock(cx: &mut App) {
     dock::register_doc(cx, "chat", tabs::ChatDocs);
     dock::register_live_work(cx, "chat", live);
     dock::register_chat_visibility(cx, visibility);
-    dock::register_new_tab(cx, "chat.session", 30, chat_new_tab_items);
 }
 
 pub fn register(cx: &mut App) -> Vec<Registration> {

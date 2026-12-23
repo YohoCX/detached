@@ -1,6 +1,8 @@
 use gpui_kit::App;
 use kernel::remote::LinkState;
 use kernel::workspace::Workspace;
+use kit::basis::Icon;
+use kit::controls::item;
 
 use super::{active_host, machines, network, ports};
 
@@ -33,6 +35,14 @@ pub(super) fn register(cx: &mut App) -> Vec<crate::actions::Registration> {
             }],
         },
     );
+    crate::dock::register_new_tab(cx, "ports", 40, |menu, target, cx| {
+        let ports = item("ports", "Ports").icon(Icon::Server);
+        let keys = crate::keymap::chord_for("ports.open", cx);
+        menu.item(ports.keys(keys).on_click(move |w, cx| {
+            target.focus(w, cx);
+            crate::actions::dispatch(w, cx, "ports.open");
+        }))
+    });
     vec![crate::actions::register(
         cx,
         "ports.open",

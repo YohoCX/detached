@@ -8,11 +8,13 @@ pub(crate) use api::*;
 
 use detached_core::error::Error;
 use detached_core::plugins::{ActionOutput, NoticeLevel, Plugin, Scope, State};
-use gpui_kit::{App, ClipboardItem, PromptLevel, Window};
+use gpui_kit::{App, ClipboardItem, PromptLevel, SharedString, Window};
 use kernel::activity::{Level, Notice, ToastAction};
 use kernel::plugins::{ActionResult, GlobalActionRef};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
+use kit::basis::Icon;
+use kit::controls::{Menu, item};
 
 use crate::actions::Registration;
 use crate::{dock, shell};
@@ -23,6 +25,7 @@ const LOG_WORKSPACE: &str = "__log_workspace";
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_doc(cx, "plugin", tab::Docs);
+    dock::register_new_tab(cx, "plugins", 30, tab_items);
     dock::register_doc(cx, "external-doc", ext_doc::Docs);
     crate::settings::register_page(
         cx,
@@ -209,6 +212,26 @@ fn show_output(out: ActionResult, cx: &mut App) {
             }
         }
     }
+}
+
+/// The tabs of the plugins that are on, behind the panel's `+`.
+fn tab_items(menu: Menu, target: dock::PaneTarget, cx: &mut App) -> Menu {
+    let scope = Workspace::get(cx).scope().clone();
+    let plugins = kernel::plugins::list(cx, scope).read(cx).value.clone();
+    let on = plugins
+        .iter()
+        .flat_map(|plugins| plugins.iter())
+        .filter(|p| p.state == State::On && !p.shadowed);
+    let tabs = on.flat_map(|p| p.manifest.tabs.iter().map(|tab| (&p.manifest.id, tab)));
+    tabs.fold(menu, |menu, (plugin, tab)| {
+        let (plugin, id) = (plugin.clone(), tab.id.clone());
+        let name = SharedString::from(format!("{plugin}.{id}"));
+        let row = item(name, tab.title.clone()).icon(Icon::Plugin);
+        menu.item(row.on_click(move |w, cx| {
+            target.focus(w, cx);
+            open(&plugin, &id, w, cx);
+        }))
+    })
 }
 
 fn open(plugin: &str, tab: &str, window: &mut Window, cx: &mut App) {

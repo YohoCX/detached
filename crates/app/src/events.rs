@@ -324,7 +324,10 @@ impl Render for Events {
             cx.defer(move |cx| activity.update(cx, |a, cx| a.read_log_through(None, last, cx)));
         }
         let this = cx.weak_entity();
-        let anchor = div().relative().w_full().child(ui::anchor("events"));
+        let above = column()
+            .relative()
+            .child(ui::anchor("events"))
+            .child(self.above.view.clone());
         let mut view = page("events", "Events");
         if let Some(last) = last {
             view = view.action(button("events.clear", "Clear").quiet().on_click(
@@ -339,11 +342,11 @@ impl Render for Events {
             ));
         }
         let quiet = !(self.above.any)(cx);
-        view = view.child(anchor.child(self.above.view.clone()));
         if entries.is_empty() {
             let nothing = "Nothing has gone wrong.";
             let line = div().id("events.empty").test_support().aria_label(nothing);
-            return view.children(quiet.then(|| line.w_full().child(empty(nothing))));
+            let line = quiet.then(|| line.w_full().child(empty(nothing)));
+            return view.child(above.children(line));
         }
         let today = local_day(crate::util::now());
         let mut by_day: BTreeMap<std::cmp::Reverse<Day>, Vec<Logged>> = BTreeMap::new();
@@ -366,7 +369,7 @@ impl Render for Events {
                 self.day_section(day_ix, heading, &list, &mut row_ix, &subjects, cx)
             })
             .collect();
-        view.children(sections)
+        view.child(above).children(sections)
     }
 }
 
