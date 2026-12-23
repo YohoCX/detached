@@ -4,15 +4,15 @@ use detached_core::error::Error;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::Escape;
 use gpui_kit::{
-    App, ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
+    ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement, ScrollStrategy,
     StatefulInteractiveElement, Styled, Window, div,
 };
 use kernel::activity::{Activity, Level, Notice};
 use kernel::calls::{BranchEdit, BranchResult, CommitComparison};
 use kernel::invalidate;
 use kit::basis::{code, row, small};
-use kit::controls::{button, checkbox, field};
-use kit::tokens::{height, space, width};
+use kit::controls::{Menu, button, checkbox, field, item, menu};
+use kit::tokens::{space, width};
 
 use super::Log;
 use crate::history::Pick;
@@ -23,34 +23,28 @@ pub(super) struct NewBranch {
     pub(super) checkout: bool,
 }
 
-/// What a context menu item does with the repo and the row's SHA.
-type Item = fn(&mut Log, &str, &str, &mut Window, &mut Context<Log>);
+/// What an item of the menu does with the repo and the row's SHA.
+type Act = fn(&mut Log, &str, &str, &mut Window, &mut Context<Log>);
 
 impl Log {
-    pub(super) fn keyboard_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((index, row)) = self
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| self.sel.contains(&row.sha))
-            .min_by_key(|(index, _)| index.abs_diff(self.anchor))
-        else {
-            return;
-        };
-        let sha = row.sha.clone();
-        let at = ui::menu::list_anchor(&self.scroll, index, height::row());
-        self.menu(&sha, at, window, cx);
+    /// The selected row nearest to where the arrows start.
+    pub(super) fn lit(&self) -> Option<usize> {
+        let picked = (0..self.rows.len()).filter(|i| self.sel.contains(&self.rows[*i].sha));
+        picked.min_by_key(|i| i.abs_diff(self.anchor))
     }
 
-    pub(super) fn menu(
-        &mut self,
-        sha: &str,
-        at: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn keyboard_menu(&mut self, cx: &mut Context<Self>) -> Menu {
+        let Some(lit) = self.lit() else {
+            return menu();
+        };
+        self.scroll.scroll_to_item(lit, ScrollStrategy::Nearest);
+        let sha = self.rows[lit].sha.clone();
+        self.menu(&sha, cx)
+    }
+
+    pub(super) fn menu(&mut self, sha: &str, cx: &mut Context<Self>) -> Menu {
         let (Some(repo), Some(i)) = (self.filters.repo.clone(), self.index(sha)) else {
-            return;
+            return menu();
         };
         if !self.sel.contains(sha) {
             self.choose(i, Pick::One, false, cx);
@@ -59,31 +53,43 @@ impl Log {
         let short = ui::fmt::short_sha(&sha, 8).to_owned();
         let scope = self.scope.id().clone();
         let log = cx.weak_entity();
-        let item = move |f: Item| {
+        let act = move |id: &'static str, name: String, f: Act| {
             let (log, repo, sha) = (log.clone(), repo.clone(), sha.clone());
             let scope = scope.clone();
-            move |window: &mut Window, cx: &mut App| {
+            item(id, name).on_click(move |window, cx| {
                 log.update(cx, |this, cx| {
                     if this.scope.id() == &scope && this.filters.repo.as_ref() == Some(&repo) {
                         f(this, &repo, &sha, window, cx);
                     }
                 })
                 .ok();
-            }
+            })
         };
-        ui::Menu::default()
-            .item(format!("Copy revision {short}"), item(Self::copy))
-            .item(format!("New branch from {short}…"), item(Self::new_branch))
-            .item(format!("Checkout {short}"), item(Self::checkout))
-            .item(format!("Compare {short} with local"), item(Self::compare))
-            .item_if(
-                self.sel.len() == 2,
-                "Compare Selected Revisions",
-                item(Self::compare_selected),
+        let branch = format!("New branch from {short}…");
+        let local = format!("Compare {short} with local");
+        let both = "Compare selected revisions".to_owned();
+        menu()
+            .item(act(
+                "log.copy",
+                format!("Copy revision {short}"),
+                Self::copy,
+            ))
+            .item(act("log.newBranch", branch, Self::new_branch))
+            .item(act(
+                "log.check",
+                format!("Checkout {short}"),
+                Self::checkout,
+            ))
+            .item(act("log.compare", local, Self::compare))
+            .item(
+                act("log.compareBoth", both, Self::compare_selected).disabled(self.sel.len() != 2),
             )
-            .separator()
-            .item(format!("Open {short} in browser"), item(Self::browse))
-            .show(at, window, cx);
+            .line()
+            .item(act(
+                "log.browse",
+                format!("Open {short} in browser"),
+                Self::browse,
+            ))
     }
 
     fn copy(&mut self, _: &str, sha: &str, _: &mut Window, cx: &mut Context<Self>) {

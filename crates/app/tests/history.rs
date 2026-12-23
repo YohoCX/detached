@@ -27,7 +27,6 @@ use kernel::activity::Level;
 use kernel::doc::{DiffDoc, Doc, Location};
 use kernel::invalidate;
 use kernel::ui_state;
-use ui::menu;
 
 fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
     cx.find(id).and_then(|e| e.label().map(String::from))
@@ -640,7 +639,7 @@ fn field(cx: &mut VisualTestContext, name: &'static str) -> Option<String> {
 
 /// Whether the commit details side pane is currently mounted.
 fn side_open(cx: &mut VisualTestContext) -> bool {
-    cx.find("details").is_some() || cx.find("log.side").is_some()
+    cx.find("details").is_some() || cx.find("grip").is_some()
 }
 
 /// Hovers `id` inside `details` and returns the words that come up.
@@ -1266,12 +1265,28 @@ fn worktree_mode_compares_the_commit_with_the_working_tree(cx: &mut TestAppConte
     assert_eq!(shown(w), Some(Doc::Diff(want)));
 }
 
+/// Clicks the enabled `item` in the open menu of a row.
+fn pick_act(cx: &mut VisualTestContext, item: &str) {
+    let acts = [
+        "log.copy",
+        "log.newBranch",
+        "log.check",
+        "log.compare",
+        "log.compareBoth",
+        "log.browse",
+    ];
+    let act = acts.into_iter().find(|id| {
+        cx.find(*id)
+            .is_some_and(|e| e.label() == Some(item) && e.disabled() != Some(true))
+    });
+    cx.click(act.unwrap_or_else(|| panic!("no {item}")));
+}
+
 /// Right-clicks row `i` and picks `item` in its menu.
 fn right_click(cx: &mut VisualTestContext, i: usize, item: &str) {
     cx.update(|w, cx| w.right_click(("log.row", i), cx));
     settle(cx);
-    assert!(cx.update(|w, cx| menu::pick(item, w, cx)), "no {item}");
-    settle(cx);
+    pick_act(cx, item);
 }
 
 fn said(cx: &mut VisualTestContext) -> Option<(String, bool)> {
@@ -1409,8 +1424,10 @@ fn the_context_menu_keys_use_the_selected_commit(cx: &mut TestAppContext) {
     let action = format!("Copy revision {}", &revision[..8]);
     for key in ["shift-f10", "menu"] {
         cx.press(key);
-        assert!(cx.update(|w, cx| menu::pick(&action, w, cx)), "{key}");
-        settle(cx);
+        let row = cx.find(("log.row", 1usize)).unwrap().bounds();
+        let menu = cx.find(("menu", 0usize)).unwrap().bounds();
+        assert!(menu.top() >= row.bottom() && menu.top() < row.bottom() + row.size.height);
+        pick_act(cx, &action);
         assert_eq!(
             cx.read_from_clipboard().and_then(|v| v.text()).as_ref(),
             Some(&revision)
@@ -1443,7 +1460,7 @@ fn comparing_selected_revisions_uses_both_exact_commits(cx: &mut TestAppContext)
     wait_for_status(cx, "3 commits");
     click_row(cx, 0, Modifiers::none());
     click_row(cx, 1, Modifiers::shift());
-    right_click(cx, 1, "Compare Selected Revisions");
+    right_click(cx, 1, "Compare selected revisions");
     let endpoints = format!("{} → {}", &oldest[..10], &newest[..10]);
     wait_until(cx, |cx| {
         label(cx, "details.range").as_deref() == Some(endpoints.as_str())
