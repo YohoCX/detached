@@ -429,7 +429,10 @@ impl RepoFacts {
             let approved = mr.approved_by.len() as u32;
             let said = mr.blocking.as_deref().unwrap_or_default();
             return At::Open {
-                checks: checks_of(&self.last_runs(cx), &self.checks(cx)),
+                checks: match &self.runs {
+                    Some(runs) if runs.list.loaded(cx).is_none() => Checks::Unread,
+                    _ => checks_of(&self.last_runs(cx), &self.checks(cx)),
+                },
                 conflict: mr.has_conflicts || said == "conflicts",
                 review: mr.approvals_required.is_some_and(|n| approved < n)
                     || said == "not approved"

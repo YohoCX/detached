@@ -6,6 +6,8 @@ use gpui_kit::SharedString;
 pub(in crate::sessions) enum Checks {
     #[default]
     None,
+    /// Not read yet.
+    Unread,
     Running {
         done: usize,
         total: usize,
@@ -81,7 +83,7 @@ fn act(at: &At) -> Option<Act> {
             ..
         } => Act::Fix,
         At::Open {
-            checks: Checks::Running { .. },
+            checks: Checks::Unread | Checks::Running { .. },
             ..
         } => Act::Run,
         At::Open { review: true, .. } => Act::Review,
@@ -151,6 +153,13 @@ pub(in crate::sessions) fn next(stands: &[Stand]) -> Option<Next> {
             let commits = plural(*commits as usize, "commit");
             place(format!("In {target}, {commits} not pushed"))
         }
+        (
+            Act::Run,
+            At::Open {
+                checks: Checks::Unread,
+                ..
+            },
+        ) => "Reading the checks".into(),
         (Act::Run, _) => {
             let (mut ended, mut all) = (0, 0);
             for s in on() {
@@ -264,6 +273,10 @@ mod tests {
         assert_eq!(one(conflict), is("Conflict in api", Act::Resolve));
         assert_eq!(one(open(Checks::Passed)), is("Checks passed", Act::Merge));
         assert_eq!(one(open(Checks::None)), is("Ready to merge", Act::Merge));
+        assert_eq!(
+            one(open(Checks::Unread)),
+            is("Reading the checks", Act::Run)
+        );
         assert_eq!(one(At::Merged), is("Merged", Act::Finish));
         let unpushed = At::Unpushed {
             target: "main".into(),

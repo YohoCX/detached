@@ -2,7 +2,6 @@ use std::time::Duration;
 
 use crate::common::*;
 use detached_app::terminal::{Rgb, Session, Terminals};
-use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     Bounds, Modifiers, MouseButton, Pixels, Role, ScrollDelta, TestAppContext, VisualTestContext,
@@ -1286,7 +1285,9 @@ fn terminal_keybindings_and_remote_menu_follow_active_repo_and_choose_checkout(
     let there = |cx: &mut VisualTestContext| {
         cx.update(|w, cx| {
             w.render_frame(cx);
-            texts(w).iter().any(|t| t.text() == "Terminal on Home")
+            gpui_kit::base::test_support::texts(w)
+                .iter()
+                .any(|t| t.text() == "Terminal on Home")
         })
     };
     wait_until(app, there);

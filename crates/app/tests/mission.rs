@@ -424,7 +424,7 @@ fn a_finished_mission_brought_back_has_its_worktree_and_its_chat(cx: &mut TestAp
     let topic = of.unwrap();
     let core = core(app);
     open(app, &topic.set.id, "mission");
-    stands(app, "Ready to merge");
+    stands(app, "Checks passed");
     app.click(SharedString::from(format!("sessions.row.{}", topic.set.id)));
     press(app, "chat.input");
     app.input("say It waits longer");
