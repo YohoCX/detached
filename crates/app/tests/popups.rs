@@ -1,9 +1,8 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use crate::common::*;
-use detached_app::{chat, shell};
 use detached_core::council::record::{End, Event, Gate, Record, Started, Subject};
 use detached_core::council::run;
 use detached_core::host::{Class, Finding as HostFinding, Judged, Severity, Verdict};
@@ -13,7 +12,6 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, TestAppContext, VisualTestContext, px, size};
 use kernel::activity::{Level, Notice, ToastAction, ToastSignal};
 use kernel::doc::Doc;
-use kernel::waiting::Waiting;
 
 /// Minimal valid 1x1 PNG for Quick Look image preview tests.
 const PNG_1X1: &[u8] = &[
@@ -107,32 +105,6 @@ fn seed_council_finding(sb: &Sandbox, repo: &Path) {
         }),
     )
     .unwrap();
-}
-
-#[gpui_kit::test]
-fn the_background_hud_answers_and_goes_away_when_the_queue_clears(cx: &mut TestAppContext) {
-    let app = &mut open_app_with(cx, |sb| {
-        repo(sb, "api");
-        claude(sb, &detached_core::testutil::claude::fake());
-    });
-    let repo = app.workspace(|w, _| w.repos()[0].path.clone());
-    let main = app.update(|w, cx| {
-        shell::start_waiting_alerts(cx);
-        chat::ask(repo, "ask Bash {\"command\":\"echo waiting\"}".into(), cx);
-        w.window_handle()
-    });
-    let hud = |app: &mut VisualTestContext| {
-        app.update(|_, cx| cx.windows().into_iter().find(|w| *w != main))
-    };
-    wait_until(app, |app| hud(app).is_some());
-    let mut popup = VisualTestContext::from_window(hud(app).unwrap(), cx);
-    assert_eq!(
-        label(&mut popup, "ask.sheet.command").as_deref(),
-        Some("echo waiting")
-    );
-    popup.click("ask.sheet.allow");
-    wait_until(app, |app| hud(app).is_none());
-    assert!(app.update(|_, cx| Waiting::get(cx).entries().next().is_none()));
 }
 
 #[gpui_kit::test]
@@ -523,64 +495,12 @@ fn toasts_draw_above_settings_and_overlays_and_actionable_info_logs(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-fn hud_header_footer_and_toast_hold_bounds_at_130_percent(cx: &mut TestAppContext) {
+fn a_toast_and_the_events_head_hold_their_bounds_at_130_percent(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| {
         repo(sb, "api");
-        repo(sb, "web");
-        claude(sb, &detached_core::testutil::claude::fake());
         sb.state.change_text_size(|_| 130).unwrap();
     });
     app.simulate_resize(size(px(1400.), px(900.)));
-
-    let repos = app.workspace(|w, _| w.repos().iter().map(|r| r.path.clone()).collect::<Vec<_>>());
-    let main = app.update(|w, cx| {
-        shell::start_waiting_alerts(cx);
-        for (i, repo) in repos.into_iter().enumerate() {
-            chat::ask(
-                repo,
-                format!("ask Bash {{\"command\":\"echo waiting-{i}\"}}"),
-                cx,
-            );
-        }
-        w.window_handle()
-    });
-    wait_until(app, |app| {
-        app.update(|_, cx| Waiting::get(cx).entries().count() == 2)
-    });
-    let hud = |app: &mut VisualTestContext| {
-        app.update(|_, cx| cx.windows().into_iter().find(|w| *w != main))
-    };
-    wait_until(app, |app| hud(app).is_some());
-    let mut popup = VisualTestContext::from_window(hud(app).unwrap(), cx);
-    wait_until(&mut popup, |p| p.find("ask.sheet.next").is_some());
-
-    let hud_vp = popup.update(|w, _| w.viewport_size());
-    let close = popup.find("waiting.hud.close").unwrap().bounds();
-    let open_btn = popup.find("waiting.hud.open").unwrap().bounds();
-    let next = popup.find("ask.sheet.next").unwrap().bounds();
-    let allow = popup.find("ask.sheet.allow").unwrap().bounds();
-    assert!(
-        close.right() <= hud_vp.width + px(0.5),
-        "HUD close clipped: {close:?} in {hud_vp:?}"
-    );
-    assert!(
-        open_btn.right() <= close.left() + px(0.5),
-        "HUD open overlaps close: {open_btn:?} vs {close:?}"
-    );
-    assert!(
-        (open_btn.center().y - next.center().y).abs() <= px(4.),
-        "HUD header items wrapped: {open_btn:?} vs {next:?}"
-    );
-    assert!(
-        allow.right() <= hud_vp.width + px(0.5) && allow.bottom() <= hud_vp.height + px(0.5),
-        "HUD Allow once clipped: {allow:?} in {hud_vp:?}"
-    );
-    popup.click("ask.sheet.allow");
-    wait_until(app, |app| {
-        app.update(|_, cx| Waiting::get(cx).entries().count() == 1)
-    });
-    popup.click("ask.sheet.allow");
-    wait_until(app, |app| hud(app).is_none());
 
     // Toast with Show in folder keeps identical height on hover at 130%.
     let reveal_path = app.sb.path("repos/api");

@@ -2,17 +2,17 @@
 
 use std::path::Path;
 
-use detached_app::chat;
+use detached_app::{chat, pages};
 use detached_core::adapters::CLAUDE;
 use detached_core::chat_settings::Preset;
 use detached_core::sessions;
 use detached_core::testutil::claude::fake;
-use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext, px, size};
 use kernel::doc::Doc;
 use kernel::session::Item;
 use kernel::ui_state;
 use kernel::waiting::Waiting;
+use kernel::workspace::Workspace;
 
 use crate::common::mission::topic;
 use crate::common::*;
@@ -38,6 +38,10 @@ fn open(cx: &mut TestAppContext, names: &[&str]) -> TestApp {
     });
     app.simulate_resize(size(px(1400.), px(900.)));
     app
+}
+
+fn hour_ago() -> i64 {
+    detached_core::os::now() as i64 - 3600
 }
 
 fn waits(app: &mut VisualTestContext) {
@@ -66,7 +70,7 @@ fn new_work_starts_in_the_chat_with_the_picked_repositories(cx: &mut TestAppCont
     app.press("secondary-n");
     app.input("say Ready to work");
     app.press("enter");
-    wait_until(app, |app| label(app, "doc.chat").is_some());
+    wait_until(app, |app| app.find("mission.chat").is_some());
     wait_until(app, |app| {
         app.workspace(|w, _| {
             let set = w.sessions().iter().find(|s| s.id == w.session_id());
@@ -214,13 +218,45 @@ fn work_at_hand_and_news_follow_the_workspace(cx: &mut TestAppContext) {
     app.workspace(|w, cx| w.switch(ws.clone(), cx));
     wait_until(app, |app| app.find(main()).is_some());
 
-    let hour_ago = detached_core::os::now() as i64 - 3600;
-    app.update(|_, cx| ui_state::set("today.since", hour_ago, cx));
+    app.update(|_, cx| ui_state::set("today.since", hour_ago(), cx));
     std::fs::write(app.sb.path("claude/gate"), "").unwrap();
     wait_until(app, |app| app.find("today.away").is_some());
     assert!(app.find(main()).is_none());
     app.click("today.away.read");
     assert!(app.find("today.away").is_none());
+}
+
+#[gpui_kit::test]
+fn news_open_their_chat_when_main_has_the_same_tab_number(cx: &mut TestAppContext) {
+    let mut mission = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        claude(sb, &fake());
+        let ws = &sb.state.get_settings().workspaces[0].id;
+        mission = sessions::new_mission(&sb.state, Some(ws)).unwrap().1.id;
+    });
+    let (ws, repo) = app.workspace(|w, _| (w.id().unwrap().to_owned(), w.repos()[0].path.clone()));
+    app.update(|_, cx| {
+        chat::session(&repo, 0, cx);
+        let chat = kernel::chat::local(ws, mission.clone(), repo.clone(), 0, vec![], cx);
+        assert!(chat.update(cx, |c, cx| c.send("say mission complete", cx)));
+    });
+    app.click("page.today");
+    app.update(|_, cx| ui_state::set("today.since", hour_ago(), cx));
+    let id = app.update(|_, cx| {
+        let chats = kernel::chat::all(Workspace::get(cx).scope().id(), cx);
+        let mut chats = chats.filter(|c| c.read(cx).owner().is_some_and(|o| o.1 == mission));
+        chats.next().unwrap().read(cx).id().to_owned()
+    });
+    let row = SharedString::from(format!("today.away.{id}"));
+    wait_until(app, |app| app.find(row.clone()).is_some());
+    app.click(row);
+    wait_until(app, |app| {
+        app.workspace(|w, _| {
+            w.session_id() == mission
+                && matches!(w.shown(), Some(Doc::Chat { repo: shown, n: 0 }) if shown == &repo)
+        })
+    });
 }
 
 #[gpui_kit::test]
@@ -253,5 +289,36 @@ fn finished_work_is_merged_from_its_row(cx: &mut TestAppContext) {
     for repo in &topic.repos {
         let log = app.sb.git(repo, &["log", "--format=%s", "main"]);
         assert!(log.contains("Back off twice as long"), "{log}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_long_ask_stays_in_the_page_at_800_with_large_text(cx: &mut TestAppContext) {
+    let app = &mut open(
+        cx,
+        &["a-repository-with-a-very-long-name-for-one-button", "web"],
+    );
+    app.update(|_, cx| {
+        let core = kernel::core(cx).clone();
+        core.change_text_size(|_| 130).unwrap();
+    });
+    app.simulate_resize(size(px(800.), px(600.)));
+    let repo = app.workspace(|w, _| w.repos()[0].path.clone());
+    let input = serde_json::json!({"command": "cargo test --workspace -- ".repeat(20)});
+    app.update(|_, cx| chat::ask(repo, format!("ask Bash {input}"), cx));
+    waits(app);
+    app.update(|w, cx| pages::open(pages::TODAY, w, cx));
+    let page = app.find("today").unwrap().bounds();
+    for id in [
+        "today.field",
+        "today.start",
+        "today.allow.0",
+        "today.deny.0",
+    ] {
+        let at = app.find(id).unwrap().bounds();
+        assert!(
+            at.left() >= page.left() && at.right() <= page.right(),
+            "{id}: {at:?} in {page:?}"
+        );
     }
 }

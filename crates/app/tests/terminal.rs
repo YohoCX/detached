@@ -310,7 +310,7 @@ fn leader_works_from_a_focused_terminal(cx: &mut TestAppContext) {
 
     cx.press("secondary-shift-space");
     cx.press("o");
-    wait_until(cx, |cx| cx.find("overview.page").is_some());
+    wait_until(cx, |cx| cx.find("today").is_some());
 }
 
 #[gpui_kit::test]
@@ -1335,7 +1335,7 @@ fn hiding_terminal_pauses_memory_poll(cx: &mut TestAppContext) {
 
     cx.press("secondary-shift-space");
     cx.press("o");
-    wait_until(cx, |cx| cx.find("overview.page").is_some());
+    wait_until(cx, |cx| cx.find("today").is_some());
     wait_until(cx, |cx| cx.update(|_, cx| !term.read(cx).polling_memory()));
 
     cx.press("secondary-t");
@@ -1455,7 +1455,7 @@ fn a_local_hosted_terminal_shows_memory_and_pauses_when_hidden(cx: &mut TestAppC
 
     cx.press("secondary-shift-space");
     cx.press("o");
-    wait_until(cx, |cx| cx.find("overview.page").is_some());
+    wait_until(cx, |cx| cx.find("today").is_some());
     wait_until(cx, |cx| cx.update(|_, cx| !term.read(cx).polling_memory()));
 
     cx.press("secondary-t");

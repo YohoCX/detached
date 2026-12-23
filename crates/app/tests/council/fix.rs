@@ -511,18 +511,6 @@ fn fix_diff_button_and_commit_row_open_fix_branch_changes(cx: &mut TestAppContex
                 Some(Doc::Log { .. })
             )
     });
-
-    app.click("page.today");
-    wait_until(&mut app, |cx| cx.find(("needs.diffFix", 0usize)).is_some());
-    app.click(("needs.diffFix", 0usize));
-    wait_until(
-        &mut app,
-        |cx| matches!(cx.workspace(|w, _| w.shown().cloned()), Some(Doc::Diff(d)) if d.path == "a.txt"),
-    );
-    wait_until(&mut app, |cx| {
-        diff_line(cx, "new", 1).as_deref() == Some("let x = 2")
-    });
-    assert_eq!(diff_line(&mut app, "old", 1).as_deref(), Some("let x = 1"));
 }
 
 #[gpui_kit::test]

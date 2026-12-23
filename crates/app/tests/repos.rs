@@ -12,7 +12,7 @@ use detached_core::types::{AccountInput, Provider};
 use detached_forge_fake::{Forge, Seed};
 use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{ElementId, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext, px, size};
 use kernel::activity::{Activity, Level, Message, Notice};
 use kernel::remote::{LinkState, Remote};
 use kernel::repo::Repo;
@@ -297,13 +297,17 @@ fn a_mission_starts_from_the_menu_of_a_repository_and_from_its_page(cx: &mut Tes
     let lib = path(cx.sb.repo("lib"));
     open_repositories(cx);
     pick_for_repo(cx, &lib, "new-mission");
-    assert!(cx.find("today.start").is_some());
+    let picked = |cx: &mut TestApp, name: &str| {
+        let id = SharedString::from(format!("today.repo.{name}"));
+        cx.find(id).and_then(|e| e.checked()) == Some(true)
+    };
+    assert!(picked(cx, "lib"));
     open_repositories(cx);
     let api = path(cx.sb.repo("group/api"));
     let id = row(cx, &api);
     cx.click(id);
     cx.click("repository.mission");
-    assert!(cx.find("today.start").is_some());
+    assert!(picked(cx, "api"));
 }
 
 #[gpui_kit::test]
@@ -632,6 +636,10 @@ fn the_switcher_swaps_the_sidebar_a_rename_keeps_the_id_and_a_delete_leaves_the_
     cx.press("enter");
     wait_until(cx, |cx| label(cx, "workspaces") == "Home");
     assert!(cx.find("places").is_none(), "a new one is switched to");
+    assert!(
+        cx.find("today").is_some(),
+        "workspace switch lands on Today"
+    );
     open_repositories(cx);
     wait_until(cx, |cx| paths(cx).is_empty());
     cx.click("add");
@@ -650,6 +658,10 @@ fn the_switcher_swaps_the_sidebar_a_rename_keeps_the_id_and_a_delete_leaves_the_
     cx.click("workspaces");
     pick_place(cx, "Default");
     wait_until(cx, |cx| label(cx, "workspaces") == "Default");
+    assert!(
+        cx.find("today").is_some(),
+        "switching workspace lands on Today"
+    );
     open_repositories(cx);
     wait_until(cx, |cx| paths(cx).len() == 6);
     assert_eq!(label(cx, "workspaces"), "Default");
@@ -2290,7 +2302,7 @@ fn workspaces_detail_and_inspect_exclude_worktrees(cx: &mut TestAppContext) {
                 && w.current() == Some(sick_path.as_str())
         })
     });
-    assert!(cx.find("overview.page").is_none());
+    assert!(cx.find("today").is_none());
 
     // Mod+1..Mod+9 pick visible rows in Places without leaking to window shortcuts.
     cx.press("secondary-o");

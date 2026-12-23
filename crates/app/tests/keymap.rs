@@ -428,7 +428,7 @@ fn bare_override_stays_out_of_composer_and_leader_opens_find_action(cx: &mut Tes
     // Leader works from the composer.
     app.press("secondary-shift-space");
     app.press("o");
-    wait_until(app, |cx| cx.find("overview.page").is_some());
+    wait_until(app, |cx| cx.find("today").is_some());
 
     // Leader + Space opens Find Action; removed legacy aliases do not.
     app.press("secondary-shift-space");

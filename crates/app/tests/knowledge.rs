@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use crate::common::*;
-use detached_app::{actions, settings};
+use detached_app::settings;
 use detached_core::adapters::{self, CLAUDE};
 use detached_core::backend::{Kind, Spec};
 use gpui_kit::TestAppContext;
@@ -97,13 +97,10 @@ fn ui_marks_repo_read_only_hides_write_actions_excludes_from_sessions_and_passes
     wait_until(cx, |cx| cx.find("worktrees.readOnly").is_some());
     assert!(cx.find("worktrees.create").is_none());
 
-    // New session picker excludes the read-only repo (only `api` appears).
-    cx.update(|w, cx| {
-        actions::dispatch(w, cx, "session.new");
-    });
-    wait_until(cx, |cx| cx.find("sessions.provision").is_some());
-    assert!(cx.find(("sessions.repository", 0usize)).is_some());
-    assert!(cx.find(("sessions.repository", 1usize)).is_none());
+    // New work cannot take the read-only repository.
+    act(cx, "mission.new");
+    wait_until(cx, |cx| cx.find("today.repo.api").is_some());
+    assert!(cx.find("today.repo.docs").is_none());
 
     // Starting a chat directly on the read-only repo is refused by the UI.
     cx.update(|_, cx| detached_app::chat::new_chat(docs.clone(), cx));

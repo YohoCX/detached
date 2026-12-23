@@ -26,7 +26,6 @@ use gpui_kit::{
 };
 use kernel::activity::Activity;
 use kernel::calls::Pipe;
-use kernel::doc::Doc;
 use kernel::repo::Repo;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
@@ -742,8 +741,28 @@ pub fn act(cx: &mut VisualTestContext, id: &str) {
     settle(cx);
 }
 
-pub fn new_session_form(cx: &mut VisualTestContext) {
-    act(cx, "session.new");
+/// Starts a mission on Today over the named repositories and waits for its worktrees. Its name is
+/// the message until the agent gives another.
+pub fn start_mission(cx: &mut VisualTestContext, message: &str, repos: &[&str]) {
+    act(cx, "mission.new");
+    for name in repos {
+        let id = SharedString::from(format!("today.repo.{name}"));
+        wait_until(cx, |cx| cx.find(id.clone()).is_some());
+        if cx.find(id.clone()).unwrap().checked() != Some(true) {
+            cx.click(id);
+        }
+    }
+    act(cx, "mission.new");
+    cx.input(message);
+    cx.press("enter");
+    wait_until(cx, |cx| {
+        cx.workspace(|w, _| {
+            let set = w.sessions().iter().find(|s| s.id == w.session_id());
+            set.is_some_and(|s| {
+                s.members.len() == repos.len() && s.members.iter().all(|m| m.state.usable())
+            })
+        }) && cx.find("chat.preparing").is_none()
+    });
 }
 
 fn app_name(cx: &mut VisualTestContext, id: &str) -> &'static str {

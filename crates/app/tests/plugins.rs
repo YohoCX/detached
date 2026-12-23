@@ -252,7 +252,7 @@ fn terminal_has(cx: &mut gpui_kit::VisualTestContext, text: &str) -> bool {
 }
 
 #[gpui_kit::test]
-fn a_new_worktree_chat_opens_after_its_database_is_provisioned(cx: &mut TestAppContext) {
+fn a_mission_opens_after_its_database_is_provisioned(cx: &mut TestAppContext) {
     use detached_core::plugins::{self, Scope};
     use kernel::doc::Doc;
 
@@ -264,9 +264,7 @@ fn a_new_worktree_chat_opens_after_its_database_is_provisioned(cx: &mut TestAppC
         plugins::accept(&sb.state, &p).unwrap();
         plugins::set_on(&sb.state, &p, true).unwrap();
     });
-    app.press("secondary-n");
-    app.input("Database checkout");
-    app.press("enter");
+    start_mission(app, "Database checkout", &["api"]);
     let ready = |cx: &mut gpui_kit::VisualTestContext| {
         cx.workspace(|w, _| {
             w.session_name() == "Database checkout"

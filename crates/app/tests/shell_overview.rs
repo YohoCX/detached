@@ -1,8 +1,7 @@
-use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::common::*;
-use detached_app::{actions, chat};
+use detached_app::actions;
 use detached_core::adapters::{BLOCK, CLAUDE, CODEX, Config};
 use detached_core::backend::Limit;
 use detached_core::limits;
@@ -108,6 +107,8 @@ fn the_menu_shows_antigravity_s_limit_after_the_agents_scan(cx: &mut TestAppCont
     });
     app.simulate_resize(size(px(1400.), px(900.)));
     app.update(|_, cx| detached_app::settings::open(cx, "agents"));
+    wait_until(app, |app| app.find("settings.agents").is_some());
+    act(app, "mission.new");
     wait_until(app, |app| label(app, "rail.limit.antigravity").is_some());
     assert_eq!(
         label(app, "rail.limit.antigravity").as_deref(),
@@ -272,48 +273,21 @@ fn the_menu_shows_a_row_a_provider_whose_limit_is_near_with_all_of_them_on_hover
 }
 
 #[gpui_kit::test]
-fn a_done_row_opens_its_chat_when_main_has_the_same_tab_number(cx: &mut TestAppContext) {
-    let mut mission = String::new();
-    let app = &mut open_app_with(cx, |sb| {
-        repo(sb, "api");
-        claude(sb, &detached_core::testutil::claude::fake());
-        let ws = &sb.state.get_settings().workspaces[0].id;
-        mission = sessions::new_mission(&sb.state, Some(ws)).unwrap().1.id;
-    });
-    let (ws, repo) = app.workspace(|w, _| (w.id().unwrap().to_owned(), w.repos()[0].path.clone()));
-    app.update(|_, cx| {
-        chat::session(&repo, 0, cx);
-        let chat = kernel::chat::local(ws, mission.clone(), repo.clone(), 0, vec![], cx);
-        assert!(chat.update(cx, |c, cx| c.send("say mission complete", cx)));
-    });
-    wait_until(app, |app| {
-        label(app, ("overview.completed.open", 0usize)).is_some_and(|s| s == "say mission complete")
-    });
-    app.click(("overview.completed.open", 0usize));
-    wait_until(app, |app| {
-        app.workspace(|w, _| {
-            w.session_id() == mission
-                && matches!(w.shown(), Some(Doc::Chat { repo: shown, n: 0 }) if shown == &repo)
-        })
-    });
-    app.click("page.today");
-    assert!(app.find("overview.completed").is_none());
-}
-
-#[gpui_kit::test]
 fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
+    let mut id = String::new();
     let app = &mut open_app_with(cx, |sb| {
         repo(sb, "api");
         claude(sb, &detached_core::testutil::claude::fake());
+        id = sessions::new_mission(&sb.state, None).unwrap().1.id;
     });
     app.simulate_resize(size(px(1400.), px(900.)));
-    app.click("menu.new");
+    app.click(SharedString::from(format!("sessions.row.{id}")));
     wait_until(app, |app| app.find("chat.composer").is_some());
-    let (id, doc) = app.workspace(|w, _| {
+    let doc = app.workspace(|w, _| {
         assert!(w.session_tab_only());
         assert!(w.session_repos().is_empty());
         assert!(matches!(w.shown(), Some(Doc::Chat { n: 0, .. })));
-        (w.session_id().to_owned(), w.shown().cloned())
+        w.shown().cloned()
     });
     assert_eq!(label(app, "title.session").as_deref(), Some("New mission"));
     assert!(app.find("mission.chat").is_some());
@@ -325,8 +299,7 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
 
     app.click("page.today");
     assert!(app.find(row.clone()).is_some());
-    assert!(app.find("overview.ready").is_none());
-    assert!(app.find("overview.working").is_some());
+    assert!(app.find("today.ready").is_none());
     app.click("sessions.row.main");
     app.update(|w, cx| actions::dispatch(w, cx, "session.next"));
     assert!(app.workspace(|w, _| w.session_id() == id));
@@ -362,12 +335,6 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
     wait_until(app, |app| app.find("chat.composer").is_some());
     assert!(app.workspace(|w, _| w.session_id() == id && w.shown() == doc.as_ref()));
 
-    app.click("page.today");
-    app.click("menu.new");
-    wait_until(app, |app| {
-        app.workspace(|w, _| w.session_tab_only() && w.session_id() != id)
-            && app.find("chat.composer").is_some()
-    });
     app.press("secondary-w");
     wait_until(app, |app| {
         app.workspace(|w, _| w.session_id() == sessions::MAIN)
@@ -382,8 +349,6 @@ fn the_conductor_names_its_mission_once(cx: &mut TestAppContext) {
     });
     app.simulate_resize(size(px(1400.), px(900.)));
     app.click("menu.new");
-    wait_until(app, |app| app.find("chat.composer").is_some());
-    app.click("chat.composer");
     app.input(r#"act {"action": "name", "args": {"name": "Faster search"}}"#);
     app.press("enter");
     wait_until(app, |app| {
@@ -457,7 +422,7 @@ fn the_menu_scrolls_many_missions_between_its_pages_and_its_foot(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
-fn docs_and_history_open_on_leader_move_and_act(cx: &mut TestAppContext) {
+fn the_leader_opens_docs_and_history(cx: &mut TestAppContext) {
     use detached_core::sessions;
     use kernel::doc::Doc;
 
@@ -494,26 +459,10 @@ fn docs_and_history_open_on_leader_move_and_act(cx: &mut TestAppContext) {
         }
     });
 
-    // Leader D opens Docs screen, loads docs via Interest, j/k/Ctrl+N/P move, Enter opens file.
     app.press("secondary-shift-space");
     app.press("d");
-    wait_until(app, |cx| cx.find(("docs.screen.row", 1usize)).is_some());
-    assert_eq!(
-        app.find(("docs.screen.row", 0usize)).unwrap().selected(),
-        Some(true)
-    );
-    app.press("j");
-    assert_eq!(
-        app.find(("docs.screen.row", 1usize)).unwrap().selected(),
-        Some(true)
-    );
-    app.press("ctrl-p");
-    assert_eq!(
-        app.find(("docs.screen.row", 0usize)).unwrap().selected(),
-        Some(true)
-    );
-    app.press("enter");
-    assert!(app.find("docs.screen").is_none());
+    wait_until(app, |cx| cx.find("docs.open.docs/arch.md").is_some());
+    app.click("docs.open.docs/arch.md");
     wait_until(app, |cx| {
         matches!(cx.workspace(|w, _| w.shown().cloned()), Some(Doc::File(_)))
             && cx.find("markdown").is_some()
