@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 
 use super::tip;
-use crate::basis::{Icon, edged, focus_of, ring, row, small, spinner, target, unfocused};
+use crate::basis::{Icon, edged, focus_of, ring, small, spinner_in, target, unfocused};
 use crate::theme::{Colors, colors};
 use crate::tokens::{CHEVRON, HAIR, ICON, ICON_SMALL, height, radius, space};
 
@@ -199,14 +199,7 @@ impl Button {
     fn lead(&self, ink: Hsla) -> Option<AnyElement> {
         let size = if self.bare { ICON } else { ICON_SMALL };
         match self.busy {
-            true => Some(
-                row()
-                    .flex_none()
-                    .justify_center()
-                    .size(size)
-                    .child(spinner(ink))
-                    .into_any_element(),
-            ),
+            true => Some(spinner_in(size, ink).into_any_element()),
             false => self.icon.map(|i| match i {
                 Icon::Down => i.size(CHEVRON).into_any_element(),
                 _ => i.size(size).into_any_element(),

@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 use kernel::session::{Item, State};
 use kit::Tone;
-use kit::basis::{Icon, column, row, small, spinner};
+use kit::basis::{Icon, column, row, small, spinner, spinner_in};
 use kit::code::card;
 use kit::controls::{button, context_menu, copy, counts};
 use kit::patterns::{happened, list_row, work};
@@ -225,11 +225,7 @@ impl ChatView {
         let line = row()
             .gap(space::SM)
             .h(height::prose())
-            .child(
-                (div().flex().flex_none().items_center().justify_center())
-                    .size(CHEVRON)
-                    .child(spinner(Tone::Runs.color(cx))),
-            )
+            .child(spinner_in(CHEVRON, Tone::Runs.color(cx)))
             .child(small(words.clone()).dim())
             .child(small(note).faint());
         Some(working(words).pt(space::LG).child(line).into_any_element())

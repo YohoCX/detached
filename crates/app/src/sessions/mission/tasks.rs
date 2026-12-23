@@ -12,7 +12,7 @@ use kernel::resource::Interest;
 use kernel::workset::tasks::{self, Tasks as All};
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::{Icon, column, row, small, spinner};
+use kit::basis::{Icon, column, row, small, spinner_in};
 use kit::controls::{
     FieldEvent, FieldState, Menu, button, context_menu, dot, field, icon_button, item, menu,
 };
@@ -342,7 +342,7 @@ fn line(task: &Task, list: &List, cx: &App) -> ListRow {
     let row = match task.state {
         State::Later => row.leading(dot(Tone::Dim, "Later")).aside("later"),
         State::Next => row.leading(dot(Tone::Dim, "Next")).aside("next"),
-        State::Now => row.leading(div().size(ICON_SMALL).child(spinner(Tone::Runs.color(cx)))),
+        State::Now => row.leading(spinner_in(ICON_SMALL, Tone::Runs.color(cx))),
         State::Done => {
             let mark = div().text_color(Tone::Good.color(cx));
             row.leading(mark.child(Icon::Check.size(ICON_SMALL)))

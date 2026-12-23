@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    Animation, AnimationExt, App, Hsla, IntoElement, Pixels, RenderOnce, Styled, Transformation,
-    Window, percentage, svg,
+    Animation, AnimationExt, App, Div, Hsla, IntoElement, ParentElement, Pixels, RenderOnce,
+    Styled, Transformation, Window, div, percentage, svg,
 };
 
 use crate::tokens;
@@ -137,4 +137,11 @@ pub fn spinner(color: Hsla) -> impl IntoElement {
             Animation::new(Duration::from_millis(800)).repeat(),
             |s, t| s.with_transformation(Transformation::rotate(percentage(t))),
         )
+}
+
+/// The ring in the room of an icon of `size`.
+pub fn spinner_in(size: Pixels, color: Hsla) -> Div {
+    (div().flex().flex_none().items_center().justify_center())
+        .size(size)
+        .child(spinner(color))
 }
