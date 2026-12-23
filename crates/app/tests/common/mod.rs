@@ -838,6 +838,47 @@ pub fn text_in(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<E
     })
 }
 
+/// This machine in the list of workspaces.
+pub const HERE: &str = if cfg!(target_os = "macos") {
+    "This Mac"
+} else {
+    "This machine"
+};
+
+/// The row of the open list `list` that reads `label`.
+pub fn row_of(cx: &mut VisualTestContext, list: &'static str, label: &str) -> Option<ElementId> {
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        let mut ids = (0..40usize).map(|n| ElementId::from((list, n)));
+        ids.find(|id| (w.try_find(id.clone())).is_some_and(|e| e.label() == Some(label)))
+    })
+}
+
+/// Clicks `label` in the list of workspaces, opening it if needed.
+pub fn pick_place(cx: &mut VisualTestContext, label: &str) {
+    if cx.find("places").is_none() {
+        cx.press("secondary-o");
+    }
+    wait_until(cx, |cx| row_of(cx, "places.row", label).is_some());
+    let row = row_of(cx, "places.row", label).unwrap();
+    cx.click(row);
+    settle(cx);
+}
+
+/// Goes into the workspace `name` and picks `act` there.
+pub fn in_place(cx: &mut VisualTestContext, name: &str, act: &str) {
+    if cx.find("places").is_none() {
+        cx.press("secondary-o");
+    }
+    cx.input(name);
+    let first = ("places.row", 0usize);
+    wait_until(cx, |cx| {
+        cx.find(first).is_some_and(|r| r.label() == Some(name))
+    });
+    cx.press("right");
+    pick_place(cx, act);
+}
+
 /// Opens a repository picker by id and clicks the item matching `label`.
 pub fn pick_repo(cx: &mut VisualTestContext, picker: &'static str, label: &str) {
     cx.click(picker);

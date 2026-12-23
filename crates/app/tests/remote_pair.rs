@@ -426,11 +426,6 @@ fn paired_host_reconnects_after_restart_and_remove_survives_it(cx: &mut TestAppC
     let mut app = boot_app(&mut second, &sb);
     app.update(|_, cx| remote::install(false, cx));
     app.press("secondary-o");
-    let host_header = format!("places.machine.host.{host_id}");
-    let host_more = format!("places.machine.more.{host_id}");
-    wait_until(&mut app, |cx| {
-        label(cx, host_header.clone()).as_deref() == Some("Home · linux")
-    });
     wait_until(&mut app, |cx| {
         cx.update(|_, cx| {
             remote::hosts(cx).iter().any(|host| {
@@ -442,15 +437,11 @@ fn paired_host_reconnects_after_restart_and_remove_survives_it(cx: &mut TestAppC
         })
     });
     assert!(app.workspace(|w, _| w.scope().id().is_local()));
-    app.click(host_more);
-    app.update(|w, cx| assert!(ui::menu::pick("Remove host…", w, cx)));
+    pick_place(&mut app, "Home · linux");
+    pick_place(&mut app, "Disconnect…");
     assert!(has_saved_host(&mut app, &host_id));
-    app.click("places.host.remove.confirm");
+    app.click("places.host.remove.go");
     wait_until(&mut app, |cx| !has_saved_host(cx, &host_id));
-    assert_eq!(
-        label(&mut app, ("places.row", 1usize)).as_deref(),
-        Some("Connect a device…")
-    );
     drop(app);
     second.quit();
     drop(second);
@@ -461,10 +452,7 @@ fn paired_host_reconnects_after_restart_and_remove_survives_it(cx: &mut TestAppC
     settle(&third);
     app.press("secondary-o");
     assert!(app.find("places").is_some());
-    assert_eq!(
-        label(&mut app, ("places.row", 1usize)).as_deref(),
-        Some("Connect a device…")
-    );
+    assert_eq!(row_of(&mut app, "places.row", "Home · linux"), None);
     assert!(!has_saved_host(&mut app, &host_id));
     host.foreground_executor().block_test(link.close());
 }

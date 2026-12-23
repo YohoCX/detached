@@ -1,51 +1,30 @@
-//! Places switcher (Mod+O): a popover of machines, workspaces and sessions under the workspace's name.
+//! The workspaces of every machine (Mod+O), and going to one of them.
 
-mod entries;
-mod popover;
+mod list;
 mod sheets;
 
 use detached_core::sessions::MAIN;
-use gpui_kit::{App, AppContext, Entity, IntoElement, Pixels, Point, Window};
+use gpui_kit::{App, Entity, Window};
 use kernel::calls::{Machine, ScopeId};
 use kernel::remote::devices::Access;
 use kernel::remote::{LinkState, Remote};
 use kernel::settings::Settings;
 use kernel::waiting::{Kind as WaitKind, Waiting};
 use kernel::workspace::Workspace;
-use ui::overlay::{self, Kind as LayerKind, Layer};
-use ui::screen;
-use ui::theme::rail;
-use ui::{self, Signal, fuzzy, space};
+use ui::fuzzy;
 
 use super::State;
 use crate::remote::{self, HostView, Hosts};
 use crate::util::{count_label, repo_counts, shorten_home};
-use crate::{actions, shell};
-use popover::PlacesPopover;
-use sheets::sessions_screen;
+use crate::{actions, shell, terminal, window};
 
-const SCREEN_ID: &str = "places";
-const LATENCY_WARN_MS: u32 = 250;
-const POPOVER_MAX_HEIGHT_FRAC: f32 = 0.7;
+const LIST: &str = "places";
 
 pub(crate) const LOCAL_NAME: &str = if cfg!(target_os = "macos") {
     "This Mac"
 } else {
     "This machine"
 };
-
-fn host_signal(host: &HostView) -> Signal {
-    if host.state == LinkState::Online
-        && host
-            .path
-            .as_ref()
-            .and_then(|p| p.latency_ms)
-            .is_some_and(|ms| ms > LATENCY_WARN_MS)
-    {
-        return Signal::Wait;
-    }
-    host.signal()
-}
 
 fn host_link_state(host: &HostView, now: i64) -> String {
     match &host.state {
@@ -72,70 +51,20 @@ fn host_link_state(host: &HostView, now: i64) -> String {
     }
 }
 
-fn is_open(window: &Window, cx: &App) -> bool {
-    overlay::of(window, cx).is_some_and(|o| {
-        o.read(cx)
-            .active()
-            .is_some_and(|id| id == SCREEN_ID || id.starts_with("places."))
-    })
-}
-
-fn popover_anchor(window: &Window, cx: &App) -> Point<Pixels> {
-    if let Some(b) = ui::anchors::bounds("workspaces", window, cx) {
-        Point {
-            x: b.left(),
-            y: b.bottom() + space::XS,
-        }
-    } else {
-        Point {
-            x: space::XL,
-            y: rail::titlebar() + space::XS,
-        }
-    }
-}
-
-fn open_popover(initial_query: String, window: &mut Window, cx: &mut App) {
-    let Some(overlay) = overlay::of(window, cx) else {
-        return;
-    };
-    let at = popover_anchor(window, cx);
-    let view = cx.new(|cx| PlacesPopover::new(initial_query, window, cx));
-    let focus_view = view.clone();
-    let mut layer = Layer::new(SCREEN_ID, "Places", LayerKind::popover(at), move |_, _| {
-        view.clone().into_any_element()
-    })
-    .no_header()
-    .max_height_frac(POPOVER_MAX_HEIGHT_FRAC)
-    .fixed()
-    .focus_with(move |cx| focus_view.read(cx).focus_handle(cx));
-    if let Some(trigger) = ui::keystroke_for("workspace.switch", cx) {
-        layer = layer.trigger_key(trigger);
-    }
-    overlay.update(cx, |o, cx| o.open(layer, window, cx));
-}
-
-/// Toggles the Places popover anchored under the title-bar pill.
+/// Opens the list of workspaces, or closes it.
 pub(crate) fn toggle(window: &mut Window, cx: &mut App) {
-    if is_open(window, cx) {
-        overlay::close(window, cx);
-        return;
+    match window::afloat(window, cx) {
+        Some(name) if name.starts_with("places") => window::sink(window, cx),
+        _ => list::show("", None, window, cx),
     }
-    open_popover(String::new(), window, cx);
 }
 
-/// Opens Places from Mod+K Tab handover: with a query filters all places, otherwise opens sessions.
-pub(crate) fn open_sessions(query: String, window: &mut Window, cx: &mut App) {
-    if !query.is_empty() {
-        open_popover(query, window, cx);
-        return;
-    }
-    let active = Workspace::get(cx).scope().id().clone();
-    open_popover(String::new(), window, cx);
-    screen::open(
-        sessions_screen(active.machine, active.workspace, String::new(), cx),
-        window,
-        cx,
-    );
+/// What the search of missions hands over: `typed` is looked for in every workspace; with nothing
+/// typed, the missions of this one.
+pub(crate) fn open_sessions(typed: String, window: &mut Window, cx: &mut App) {
+    let here = Workspace::get(cx).scope().id().clone();
+    let within = typed.is_empty().then_some(&here);
+    list::show(&typed, within, window, cx);
 }
 
 #[derive(Clone)]
@@ -147,16 +76,10 @@ enum Landing {
     NewMission,
 }
 
-/// Switches from any scope to any local or host workspace, landing on Overview (or on `session`).
+/// To a workspace of any machine, and there to `session` if given.
 pub(crate) fn open(target: ScopeId, session: Option<String>, window: &mut Window, cx: &mut App) {
-    overlay::close(window, cx);
     let landing = session.map_or(Landing::Overview, Landing::Session);
     open_target(target, landing, Some(window), cx);
-}
-
-fn open_new_session(target: ScopeId, window: &mut Window, cx: &mut App) {
-    overlay::close(window, cx);
-    open_target(target, Landing::NewMission, Some(window), cx);
 }
 
 /// Switches to `target` without changing the active shell view (for folder additions).
@@ -345,22 +268,6 @@ fn host_workspaces(host: &HostView, cx: &App) -> Vec<(String, String, Option<Vec
         .collect()
 }
 
-fn workspace_folders(target: &ScopeId, cx: &App) -> Option<Vec<String>> {
-    match &target.machine {
-        Machine::Local => Settings::get(cx)
-            .workspaces
-            .iter()
-            .find(|w| w.id == target.workspace)
-            .map(|w| w.folders.clone()),
-        Machine::Host(host_id) => host_by_id(host_id, cx).and_then(|h| {
-            host_workspaces(&h, cx)
-                .into_iter()
-                .find(|(id, _, _)| id == &target.workspace)
-                .and_then(|(_, _, folders)| folders)
-        }),
-    }
-}
-
 fn display_path(path: &str, local: bool) -> String {
     if local {
         return shorten_home(path);
@@ -417,28 +324,36 @@ fn asks_for_scope(scope: &ScopeId, cx: &App) -> usize {
         .count()
 }
 
-fn workspace_row_detail(
-    folders: Option<&[String]>,
-    target: &ScopeId,
-    asks: usize,
-    cx: &App,
-) -> Option<String> {
-    let mut parts = Vec::new();
+fn workspace_detail(folders: Option<usize>, target: &ScopeId, cx: &App) -> Option<String> {
     let ws = Workspace::get(cx);
     if ws.loaded_in(target) {
         let (repos, _) = repo_counts(ws.repos_in(target));
-        parts.push(count_label(repos, "repo", "repos"));
-    } else if let Some(folders) = folders {
-        if folders.is_empty() {
-            parts.push("Empty".into());
-        } else {
-            parts.push(count_label(folders.len(), "folder", "folders"));
+        return Some(count_label(repos, "repository", "repositories"));
+    }
+    folders.map(|n| match n {
+        0 => "Empty".into(),
+        n => count_label(n, "folder", "folders"),
+    })
+}
+
+/// A terminal on `machine`.
+fn open_terminal(machine: &Machine, window: &mut Window, cx: &mut App) {
+    match machine {
+        Machine::Local => {
+            if !Workspace::get(cx).scope().id().is_local() {
+                remote::switch_to_local(cx);
+            }
+            shell::enter_session(window, cx);
+            terminal::open_local(window, cx);
+        }
+        Machine::Host(id) => {
+            let host = host_by_id(id, cx).filter(|h| h.state == LinkState::Online);
+            let Some(host) = host else { return };
+            remote::switch_to_host(host.remote, cx);
+            shell::enter_session(window, cx);
+            terminal::open_current(None, window, cx);
         }
     }
-    if asks > 0 {
-        parts.push(format!("{asks}!"));
-    }
-    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 fn fuzzy_indices(text: &str, query: &str) -> Option<Vec<usize>> {

@@ -6,11 +6,11 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::Enter;
 use gpui_kit::{
     App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
+    Render, StatefulInteractiveElement, Styled, Subscription, Window, div,
 };
 use kernel::calls::{BranchEdit, BranchResult};
 use kit::basis::{code, column, row, small, tiny};
-use kit::controls::{Button, FieldState, button, checkbox, field};
+use kit::controls::{FieldState, button, checkbox, field};
 use kit::patterns::sheet;
 use kit::tokens::space;
 
@@ -18,19 +18,16 @@ use super::edits::{self, delete_local, run_edit};
 use super::list;
 use super::state::BranchState;
 use crate::repos::api::{branch_before, finish_checkout};
-use crate::window;
+use crate::window::{self, confirm};
 
 const NEW: &str = "branches.new";
-const NOT_MERGED: &str = "branches.notMerged";
-const DELETE_REMOTE: &str = "branches.deleteRemote";
 
-/// Back to the list the sheet came from.
-fn cancel(state: &Entity<BranchState>) -> Button {
-    let state = state.clone();
-    button("branches.cancel", "Cancel").on_click(move |_, window, cx| match state.read(cx).listed {
+/// To the list the sheet came from.
+fn back_to_list(state: &Entity<BranchState>, window: &mut Window, cx: &mut App) {
+    match state.read(cx).listed {
         true => list::open(state.clone(), window, cx),
         false => window::sink(window, cx),
-    })
+    }
 }
 
 struct NewBranch {
@@ -117,7 +114,11 @@ impl Render for NewBranch {
                     cx.notify();
                 })),
         )
-        .act(cancel(&self.state))
+        .act({
+            let state = self.state.clone();
+            button("branches.cancel", "Cancel")
+                .on_click(move |_, window, cx| back_to_list(&state, window, cx))
+        })
         .act(
             button("branches.create", "Create")
                 .main()
@@ -134,58 +135,6 @@ impl Render for NewBranch {
     }
 }
 
-/// Asks before what cannot be brought back.
-struct Confirm {
-    id: &'static str,
-    title: String,
-    says: String,
-    /// The commits that would be lost.
-    commits: Vec<CommitSummary>,
-    state: Entity<BranchState>,
-    /// The id and the words of the button that does it.
-    go: (&'static str, &'static str),
-    run: Box<dyn Fn(&mut Window, &mut App)>,
-}
-
-impl Confirm {
-    fn show(self, window: &mut Window, cx: &mut App) {
-        let id = self.id;
-        let view = cx.new(|cx| {
-            cx.observe(&self.state, |_, _, cx| cx.notify()).detach();
-            self
-        });
-        window::float(id, view, window, cx);
-    }
-}
-
-impl Render for Confirm {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let commits = self.commits.iter().enumerate().map(|(n, c)| {
-            let sha = ui::fmt::short_sha(&c.sha, 8);
-            row()
-                .id(("branches.commit", n))
-                .test_support()
-                .aria_label(format!("{sha} {} {}", c.subject, c.author))
-                .child(code(sha.to_owned()).dim())
-                .child(div().flex_1().min_w_0().child(small(c.subject.clone())))
-                .child(div().max_w_1_3().child(tiny(c.author.clone()).faint()))
-        });
-        let (id, label) = self.go;
-        sheet(self.id, self.title.clone(), |w, cx| window::sink(w, cx))
-            .child(small(self.says.clone()).dim().wraps())
-            .when(!self.commits.is_empty(), |s| {
-                s.child(column().gap(space::SM).children(commits))
-            })
-            .act(cancel(&self.state))
-            .act(
-                button(id, label)
-                    .bad()
-                    .busy(self.state.read(cx).busy)
-                    .on_click(cx.listener(|this, _, window, cx| (this.run)(window, cx))),
-            )
-    }
-}
-
 pub(super) fn not_merged(
     state: Entity<BranchState>,
     name: String,
@@ -193,18 +142,31 @@ pub(super) fn not_merged(
     window: &mut Window,
     cx: &mut App,
 ) {
-    Confirm {
-        id: NOT_MERGED,
-        title: format!("{name} is not fully merged"),
-        says: format!("These commits are only on {name}; deleting it loses them:"),
-        commits,
-        state: state.clone(),
-        go: ("branches.force", "Delete anyway"),
-        run: Box::new(move |window, cx| {
-            delete_local(state.clone(), name.clone(), true, window, cx);
-        }),
-    }
-    .show(window, cx);
+    let title = format!("{name} is not fully merged");
+    let says = format!("These commits are only on {name}; deleting it loses them:");
+    let back = state.clone();
+    let go = move |window: &mut Window, cx: &mut App| {
+        delete_local(state.clone(), name.clone(), true, window, cx);
+    };
+    confirm("branches.notMerged", title, says, ("Delete anyway", go))
+        .below(move |_, _| {
+            let rows = commits.iter().enumerate().map(lost);
+            column().gap(space::SM).children(rows).into_any_element()
+        })
+        .on_cancel(move |window, cx| back_to_list(&back, window, cx))
+        .show(window, cx);
+}
+
+/// A commit that would be lost.
+fn lost((n, c): (usize, &CommitSummary)) -> impl IntoElement + use<> {
+    let sha = ui::fmt::short_sha(&c.sha, 8);
+    row()
+        .id(("branches.commit", n))
+        .test_support()
+        .aria_label(format!("{sha} {} {}", c.subject, c.author))
+        .child(code(sha.to_owned()).dim())
+        .child(div().flex_1().min_w_0().child(small(c.subject.clone())))
+        .child(div().max_w_1_3().child(tiny(c.author.clone()).faint()))
 }
 
 pub(super) fn delete_remote(
@@ -214,17 +176,16 @@ pub(super) fn delete_remote(
     window: &mut Window,
     cx: &mut App,
 ) {
-    Confirm {
-        id: DELETE_REMOTE,
-        title: format!("Delete {} on {}?", b.name, b.remote),
-        says: format!("This deletes {full} on the remote."),
-        commits: Vec::new(),
-        state: state.clone(),
-        go: ("branches.confirm", "Delete on remote"),
-        run: Box::new(move |window, cx| {
-            window::sink(window, cx);
-            edits::delete_remote(&state, &b, &full, cx);
-        }),
-    }
+    let title = format!("Delete {} on {}?", b.name, b.remote);
+    let says = format!("This deletes {full} on the remote.");
+    let back = state.clone();
+    let go = move |_: &mut Window, cx: &mut App| edits::delete_remote(&state, &b, &full, cx);
+    confirm(
+        "branches.deleteRemote",
+        title,
+        says,
+        ("Delete on remote", go),
+    )
+    .on_cancel(move |window, cx| back_to_list(&back, window, cx))
     .show(window, cx);
 }

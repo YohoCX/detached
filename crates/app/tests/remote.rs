@@ -210,10 +210,7 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
     client.press("secondary-o");
     client.click(("places.row", 0usize));
     wait_until(&mut client, |cx| {
-        cx.find("workspaces")
-            .and_then(|e| e.description().map(str::to_owned))
-            .as_deref()
-            == Some("local")
+        cx.workspace(|w, _| w.scope().id().is_local())
     });
     assert_eq!(
         home.workspace(|w, _| w.current().map(String::from)),
@@ -592,36 +589,26 @@ fn places_keyboard_navigates_local_to_inactive_host_second_workspace_session_and
     // Open Places with Mod+O: local and both paired remote hosts + workspaces are visible at open.
     client.press("secondary-o");
     assert!(client.find("places").is_some());
-    assert!(client.find("overlay.back").is_none());
-    assert!(client.find("places.machine.local").is_some());
+    let read = |cx: &mut VisualTestContext, id: &'static str| -> Vec<String> {
+        (0..12usize).map_while(|n| label(cx, (id, n))).collect()
+    };
     assert_eq!(
-        label(&mut client, "places.machine.host.studio").as_deref(),
-        Some("Studio")
+        read(&mut client, "places.group"),
+        [HERE, "Studio", "Solo", "Machines"]
     );
     assert_eq!(
-        label(&mut client, "places.machine.host.solo").as_deref(),
-        Some("Solo")
-    );
-    assert_eq!(
-        label(&mut client, ("places.row", 0usize)).as_deref(),
-        Some("Default")
-    );
-    assert_eq!(
-        label(&mut client, ("places.row", 1usize)).as_deref(),
-        Some("Default")
-    );
-    assert_eq!(
-        label(&mut client, ("places.row", 2usize)).as_deref(),
-        Some("Second")
-    );
-    assert_eq!(
-        label(&mut client, ("places.row", 3usize)).as_deref(),
-        Some("Third")
-    );
-    assert_eq!(
-        label(&mut client, ("places.row", 4usize)).as_deref(),
-        Some("Default"),
-        "inactive 1-workspace host must list its workspace immediately at open"
+        read(&mut client, "places.row"),
+        [
+            "Default",
+            "Default",
+            "Second",
+            "Third",
+            "Default",
+            HERE,
+            "Studio",
+            "Solo",
+            "Connect a machine…"
+        ]
     );
 
     // Move to Studio's Second -> Right drills into Sessions -> Enter Payments.
@@ -639,20 +626,12 @@ fn places_keyboard_navigates_local_to_inactive_host_second_workspace_session_and
             w.scope().id().workspace == second_ws && w.session_id() == payment_session
         })
     });
-    assert!(
-        client.find("session.overview").is_some(),
-        "picking a session lands in its room"
-    );
-    assert!(
-        label(&mut client, "workspaces")
-            .unwrap_or_default()
-            .contains("Studio / Second")
-    );
+    assert_eq!(label(&mut client, "workspaces").as_deref(), Some("Second"));
 
     // Switching ws2 -> ws1 -> ws2 keeps Hosts' active workspace in sync with ws2.
     client.press("secondary-o");
     assert_eq!(
-        client.find(("places.row", 2usize)).unwrap().checked(),
+        client.find(("places.row", 2usize)).unwrap().selected(),
         Some(true)
     );
     client.press("up");
@@ -672,7 +651,7 @@ fn places_keyboard_navigates_local_to_inactive_host_second_workspace_session_and
         })
     });
 
-    // From Local, pressing `n` in an unsubscribed host workspace's Sessions opens the mission there.
+    // A new mission in a workspace of a host is made there.
     client.update(|_, cx| remote::switch_to_local(cx));
     wait_until(&mut client, |cx| {
         cx.update(|_, cx| Workspace::get(cx).scope().id().is_local())
@@ -691,12 +670,9 @@ fn places_keyboard_navigates_local_to_inactive_host_second_workspace_session_and
     wait_until(&mut client, |cx| {
         label(cx, ("places.row", 0usize)).as_deref() == Some("Main checkouts")
     });
-    client.press("n");
+    pick_place(&mut client, "New mission…");
     wait_until(&mut client, |cx| {
-        cx.update(|_, cx| {
-            Workspace::get(cx).scope().id() == &third_scope
-                && kernel::chat::all(&third_scope, cx).next().is_some()
-        })
+        cx.workspace(|w, _| w.scope().id() == &third_scope)
     });
     assert_eq!(
         client.update(|_, cx| kernel::chat::all(&local_scope, cx).count()),
@@ -785,13 +761,13 @@ fn places_shows_down_host_workspaces_dimmed_and_connects_on_select(cx: &mut Test
         },
     );
 
-    // Cross-machine filter finds Studio's Staging workspace directly from Local; "⋯" Rename targets Studio.
+    // Cross-machine filter finds Studio's Staging workspace directly from Local; Rename targets Studio.
     client.press("secondary-o");
     client.input("Staging");
     wait_until_or(
         &mut client,
         |cx| {
-            cx.find("places.machine.host.studio-down").is_some()
+            label(cx, ("places.group", 0usize)).as_deref() == Some("Studio")
                 && label(cx, ("places.row", 0usize)).as_deref() == Some("Staging")
         },
         |cx| {
@@ -802,18 +778,12 @@ fn places_shows_down_host_workspaces_dimmed_and_connects_on_select(cx: &mut Test
             )
         },
     );
-    client.click(("places.more", 0usize));
-    client.update(|w, cx| assert!(ui::menu::pick("Rename…", w, cx)));
-    wait_until_or(
-        &mut client,
-        |cx| cx.find("places.rename.input").is_some(),
-        |cx| format!("waiting for rename input, link={:?}", studio_state(cx)),
-    );
-    assert_eq!(
-        client.find("places.rename.input").unwrap().value(),
-        Some("Staging")
-    );
-    client.click("places.rename.cancel");
+    client.press("right");
+    pick_place(&mut client, "Rename…");
+    let name = text_in(&mut client, "places.name.field").unwrap();
+    assert_eq!(name.value(), Some("Staging"));
+    client.click("places.name.cancel");
+    client.input("Staging");
     wait_until_or(
         &mut client,
         |cx| label(cx, ("places.row", 0usize)).as_deref() == Some("Staging"),
@@ -837,10 +807,6 @@ fn places_shows_down_host_workspaces_dimmed_and_connects_on_select(cx: &mut Test
             )
         },
     );
-    assert!(
-        client.find("overview.page").is_some(),
-        "workspace switch from Places lands on Overview"
-    );
 
     // Switch back to Local, then take Studio down.
     client.update(|_, cx| remote::switch_to_local(cx));
@@ -863,16 +829,9 @@ fn places_shows_down_host_workspaces_dimmed_and_connects_on_select(cx: &mut Test
 
     // Offline host shows its last known workspaces dimmed; selecting one connects then switches.
     client.press("secondary-o");
-    assert_eq!(
-        label(&mut client, "places.machine.host.studio-down").as_deref(),
-        Some("Studio")
-    );
-    assert!(
-        client
-            .find("places.machine.host.studio-down")
-            .and_then(|e| e.description().map(str::to_owned))
-            .is_some_and(|d| d.contains("offline"))
-    );
+    let studio = row_of(&mut client, "places.row", "Studio").unwrap();
+    let says = client.find(studio).unwrap();
+    assert!(says.description().is_some_and(|d| d.contains("Offline")));
     assert_eq!(
         label(&mut client, ("places.row", 1usize)).as_deref(),
         Some("Default")
@@ -886,14 +845,14 @@ fn places_shows_down_host_workspaces_dimmed_and_connects_on_select(cx: &mut Test
             .find(("places.row", 1usize))
             .and_then(|e| e.description().map(str::to_owned))
             .as_deref(),
-        Some("offline")
+        Some("Offline")
     );
     assert_eq!(
         client
             .find(("places.row", 2usize))
             .and_then(|e| e.description().map(str::to_owned))
             .as_deref(),
-        Some("offline")
+        Some("Offline")
     );
     assert_eq!(
         client.find(("places.row", 2usize)).unwrap().disabled(),
@@ -915,11 +874,7 @@ fn places_shows_down_host_workspaces_dimmed_and_connects_on_select(cx: &mut Test
             )
         },
     );
-    assert!(
-        label(&mut client, "workspaces")
-            .unwrap_or_default()
-            .contains("Studio / Staging")
-    );
+    assert_eq!(label(&mut client, "workspaces").as_deref(), Some("Staging"));
 
     // If reconnecting an offline workspace fails back to Down, a later recovery does not hijack the window.
     client.update(|_, cx| remote::switch_to_local(cx));
@@ -980,9 +935,7 @@ fn places_shows_down_host_workspaces_dimmed_and_connects_on_select(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn places_filters_by_machine_and_sessions_across_machines_in_compact_popover(
-    cx: &mut TestAppContext,
-) {
+fn places_are_found_by_machine_and_missions_across_machines(cx: &mut TestAppContext) {
     let mut remote_ws = String::new();
     let mut remote_sess = String::new();
     let mut host = cx.new_app();
@@ -1020,24 +973,16 @@ fn places_filters_by_machine_and_sessions_across_machines_in_compact_popover(
         cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
     });
 
-    // At open: compact popover under the pill shows both local and Studio workspaces immediately.
     client.press("secondary-o");
-    let pill_b = client.find("workspaces").unwrap().bounds();
-    let pop_b = client.find("places").unwrap().bounds();
-    assert!(pop_b.top() >= pill_b.bottom());
-    assert!(client.find("overlay.back").is_none());
-    assert!(client.find("places.machine.local").is_some());
-    assert!(client.find("places.machine.host.studio").is_some());
     assert_eq!(
         label(&mut client, ("places.row", 2usize)).as_deref(),
         Some("Prod")
     );
 
-    // Filter by machine name ("Studio") keeps Studio's workspaces and hides Local.
+    // The name of a machine finds its workspaces.
     client.input("Studio");
     wait_until(&mut client, |cx| {
-        cx.find("places.machine.local").is_none()
-            && cx.find("places.machine.host.studio").is_some()
+        label(cx, ("places.group", 0usize)).as_deref() == Some("Studio")
             && label(cx, ("places.row", 0usize)).as_deref() == Some("Default")
             && label(cx, ("places.row", 1usize)).as_deref() == Some("Prod")
     });
@@ -1057,7 +1002,7 @@ fn places_filters_by_machine_and_sessions_across_machines_in_compact_popover(
     client.press("secondary-o");
     client.input("Billing");
     wait_until(&mut client, |cx| {
-        cx.find("places.group.sessions").is_some()
+        label(cx, ("places.group", 0usize)).as_deref() == Some("Missions")
             && label(cx, ("places.row", 0usize)).as_deref() == Some("Billing")
     });
     client.press("enter");

@@ -919,20 +919,12 @@ fn a_workspace_with_a_docked_terminal_is_not_deleted_and_otherwise_its_tabs_go(
             .count()
     });
     assert_eq!(terms, 1);
-    cx.click("workspaces");
-    let other_ix = (0usize..8)
-        .find(|&i| {
-            cx.find(("places.row", i))
-                .is_some_and(|e| e.label() == Some("Other"))
-        })
-        .unwrap();
-    cx.click(("places.more", other_ix));
-    cx.update(|w, cx| assert!(ui::menu::pick("Delete…", w, cx)));
-    cx.click("places.delete.confirm");
+    in_place(cx, "Other", "Delete…");
+    cx.click("places.delete.go");
     settle(cx);
     assert!(cx.settings(|s| s.workspaces.iter().any(|w| w.name == "Other")));
     let said = cx.activity(|a, _| a.message.clone()).map(|m| m.text);
-    assert!(said.is_some_and(|t| t.starts_with("Close its terminal tabs first")));
+    assert!(said.is_some_and(|t| t.starts_with("Close its terminals first")));
     cx.press("escape");
 
     let docked = cx.update(|_, cx| Terminals::global(cx).read(cx).docked.clone());
@@ -943,16 +935,8 @@ fn a_workspace_with_a_docked_terminal_is_not_deleted_and_otherwise_its_tabs_go(
     cx.update(|w, cx| w.within(id).click("tab.close", cx));
     settle(cx);
     switch(cx, "Default");
-    cx.click("workspaces");
-    let other_ix = (0usize..8)
-        .find(|&i| {
-            cx.find(("places.row", i))
-                .is_some_and(|e| e.label() == Some("Other"))
-        })
-        .unwrap();
-    cx.click(("places.more", other_ix));
-    cx.update(|w, cx| assert!(ui::menu::pick("Delete…", w, cx)));
-    cx.click("places.delete.confirm");
+    in_place(cx, "Other", "Delete…");
+    cx.click("places.delete.go");
     wait_until(cx, |cx| {
         cx.settings(|s| s.workspaces.len() == 1)
             && cx.update(|_, cx| dock::tabs_of(&other, cx).is_empty())
