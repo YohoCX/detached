@@ -11,9 +11,9 @@ use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, column, row, tiny};
 use kit::controls::{FieldEvent, FieldState, Menu, button, dot, item, menu, search};
+use kit::fuzzy;
 use kit::patterns::{ListRow, empty, list_row, section};
 use kit::tokens::{ICON_SMALL, space};
-use ui::fuzzy;
 
 use super::Intent;
 use super::acts::{Act, acts};

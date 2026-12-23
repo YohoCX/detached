@@ -142,7 +142,7 @@ impl Transcript {
 
     fn work(&self, n: usize, tools: &[Tool], cx: &mut Context<Self>) -> AnyElement {
         let open = self.open.contains(&n);
-        let steps = ui::fmt::count(tools.len(), "step", "steps");
+        let steps = kit::fmt::count(tools.len(), "step", "steps");
         let line = work(("archive.work", n), "Worked", steps)
             .open(open)
             .on_click(cx.listener(move |this, _, _, cx| {

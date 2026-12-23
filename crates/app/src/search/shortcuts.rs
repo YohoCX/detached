@@ -2,8 +2,8 @@
 
 use gpui_kit::{App, AppContext, Window};
 use kit::basis::Icon;
+use kit::fuzzy;
 use kit::patterns::{Chooser, Line, group, level, line};
-use ui::fuzzy;
 
 use super::palette::{GROUPS, action_group, action_icon};
 use crate::{actions, keymap, settings, window};

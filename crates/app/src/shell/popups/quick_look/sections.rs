@@ -59,7 +59,7 @@ impl QuickLook {
         let message = details.message.trim();
         let (first, rest) = message.split_once('\n').unwrap_or((message, ""));
         let rest = rest.trim();
-        let sha = ui::fmt::short_sha(&details.sha, 7);
+        let sha = kit::fmt::short_sha(&details.sha, 7);
         let when = util::when(details.author_time);
         let by = format!("{} <{}> · {when}", details.author, details.author_email);
         let says = column()

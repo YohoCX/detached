@@ -10,10 +10,10 @@ use kernel::calls::{Earlier, HistoryEdit, Scope, ScopeId};
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, column, list, row, small, title};
 use kit::controls::{Button, button, select, tip};
+use kit::fmt::tokens;
 use kit::patterns::{empty, list_row, section};
 use kit::theme::Tone;
 use kit::tokens::space;
-use ui::fmt::tokens;
 
 use super::chats::{Chats, earlier};
 use super::missions::{Entry, State, enter};
@@ -378,7 +378,7 @@ fn facts(entry: &Entry, cx: &App) -> AnyElement {
     let spent = [
         format!("{} tokens", tokens(line.spent.total_tokens())),
         cost(&line.spent),
-        ui::fmt::count(line.spent.turns as usize, "turn", "turns"),
+        kit::fmt::count(line.spent.turns as usize, "turn", "turns"),
     ];
     let mut place: Vec<String> = vec![entry.machine.to_string()];
     if !line.repos.is_empty() {

@@ -339,7 +339,7 @@ fn follow(
     canvas(
         |_, _, _| {},
         move |_, _, w, cx| {
-            if ui::anchors::bounds(target, w, cx) == Some(drawn) {
+            if kit::basis::anchors::bounds(target, w, cx) == Some(drawn) {
                 return;
             }
             w.defer(cx, move |w, cx| {
@@ -357,7 +357,7 @@ impl TourOverlay {
     fn target(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Bounds<Pixels>> {
         let active = self.active.as_mut()?;
         let target = active.steps[active.index].target;
-        if let Some(bounds) = ui::anchors::bounds(target, window, cx) {
+        if let Some(bounds) = kit::basis::anchors::bounds(target, window, cx) {
             active.waits = None;
             return Some(bounds);
         }
@@ -366,7 +366,7 @@ impl TourOverlay {
                 for _ in 0..LOOKS {
                     cx.background_executor().timer(LOOK).await;
                     let found = this.update_in(cx, |_, window, cx| {
-                        let found = ui::anchors::bounds(target, window, cx).is_some();
+                        let found = kit::basis::anchors::bounds(target, window, cx).is_some();
                         if found {
                             cx.notify();
                         }

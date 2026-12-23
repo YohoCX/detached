@@ -129,7 +129,7 @@ impl RunView {
 
     fn facts(&self, run: &Run, record: Option<&State>, cx: &App) -> impl IntoElement + use<> {
         let started = record.and_then(|s| s.started.as_ref());
-        let at = started.map(|s| format!("at {}", ui::fmt::short_sha(&s.subject.head_sha, 8)));
+        let at = started.map(|s| format!("at {}", kit::fmt::short_sha(&s.subject.head_sha, 8)));
         let live = self.live.as_ref().map(|(p, ..)| p.read(cx));
         let tokens = live.map_or(run.tokens, |p| p.tokens(cx));
         let facts = [
@@ -138,7 +138,7 @@ impl RunView {
             at,
             (!run.profile.is_empty()).then(|| run.profile.clone()),
             lasted(run, record),
-            Some(format!("{} tokens", ui::fmt::tokens(tokens))),
+            Some(format!("{} tokens", kit::fmt::tokens(tokens))),
         ];
         let facts = facts.into_iter().flatten().collect::<Vec<_>>().join(" · ");
         let all = run.participants.len();

@@ -123,7 +123,7 @@ impl List {
             0 => String::new(),
             t => format!(" · {}", crate::util::ago_text(t / 1000, now)),
         };
-        let facts = format!("{}{ago}", ui::fmt::count(n, "round", "rounds"));
+        let facts = format!("{}{ago}", kit::fmt::count(n, "round", "rounds"));
         let (tone, state) = stands(run);
         let task = run.task.clone();
         list_row(

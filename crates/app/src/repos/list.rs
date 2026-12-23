@@ -207,7 +207,7 @@ fn repository(ix: usize, r: &Row, cx: &App) -> ListRow {
         let (arrows, commits) = ahead_behind(s);
         let changed = match s.changes.len() {
             0 => SharedString::default(),
-            n => ui::fmt::count(n, "change", "changes").into(),
+            n => kit::fmt::count(n, "change", "changes").into(),
         };
         row()
             .flex_none()
@@ -274,7 +274,7 @@ impl Render for Repositories {
                 .icon(Icon::Pull)
                 .busy(pulls.is_some())
                 .disabled(running.is_some())
-                .tip(ui::fmt::count(
+                .tip(kit::fmt::count(
                     behind.len(),
                     "repository has commits to pull",
                     "repositories have commits to pull",

@@ -11,8 +11,8 @@ use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::Icon;
 use kit::controls::{Button, button, tag};
+use kit::fmt::count;
 use kit::patterns::{page, said, setting, settings};
-use ui::fmt::count;
 
 use crate::pages::{self, Page, PageSpec, Place};
 use crate::{remote, repos, settings, tour};

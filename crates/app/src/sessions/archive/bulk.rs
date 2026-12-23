@@ -148,7 +148,7 @@ impl Archive {
 
     pub(super) fn ask_clear(&mut self, chats: Vec<Past>, cx: &mut Context<Self>) {
         let scope = Workspace::get(cx).scope().clone();
-        let count = ui::fmt::count(chats.len(), "chat", "chats");
+        let count = kit::fmt::count(chats.len(), "chat", "chats");
         self.ask(
             format!("Delete {count}?"),
             Asks::Clear(scope, chats),
@@ -324,7 +324,7 @@ impl Asks {
                 .then(|| ("history.sheet.delete", "Delete".into())),
             Asks::Trees(trees) => {
                 let clean = trees.as_deref().map_or(0, clean);
-                let count = ui::fmt::count(clean, "worktree", "worktrees");
+                let count = kit::fmt::count(clean, "worktree", "worktrees");
                 (clean > 0).then(|| ("history.sheet.remove", format!("Remove {count}")))
             }
             Asks::Erase(..) => Some(("history.sheet.erase", "Erase".into())),
@@ -364,7 +364,7 @@ fn clean(trees: &[Trees]) -> usize {
 }
 
 fn ignored(n: usize) -> String {
-    ui::fmt::count(n, "ignored path", "ignored paths")
+    kit::fmt::count(n, "ignored path", "ignored paths")
 }
 
 fn tree_lines(rows: &InspectWorktrees) -> Vec<String> {

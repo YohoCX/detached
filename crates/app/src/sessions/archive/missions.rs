@@ -15,10 +15,10 @@ use kernel::calls::ScopeId;
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, column, row, small, tiny};
 use kit::controls::{Menu, button, icon_button, item, menu, menu_button, search, select, tip};
+use kit::fmt::tokens;
 use kit::patterns::{Sort, col, empty, table};
 use kit::theme::Tone;
 use kit::tokens::space;
-use ui::fmt::tokens;
 
 use super::Archive;
 use crate::actions;
@@ -503,7 +503,7 @@ fn foot(shown: &[Entry]) -> impl IntoElement {
     }
     let words = format!(
         "{} · {} tokens · {}",
-        ui::fmt::count(shown.len(), "mission", "missions"),
+        kit::fmt::count(shown.len(), "mission", "missions"),
         tokens(sum.input_tokens),
         cost(&sum)
     );

@@ -74,7 +74,7 @@ impl Pipelines {
         p: &Pipeline,
         cx: &Context<Self>,
     ) -> ListRow {
-        let sha = ui::fmt::short_sha(&p.sha, 8).to_string();
+        let sha = kit::fmt::short_sha(&p.sha, 8).to_string();
         let end = p.finished.unwrap_or_else(now);
         let dur_text = p.started.map(|s| took(Some((end - s).max(0) as u64)));
         let age_text = (p.created > 0).then(|| ago(p.created, now()));

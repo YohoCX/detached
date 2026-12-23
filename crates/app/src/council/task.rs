@@ -185,7 +185,7 @@ impl TaskView {
             };
             let what = if due { "Re-check" } else { "Next round" };
             let estimate = match rounds.estimate("gate") {
-                Some(e) => format!("about {} tokens", ui::fmt::tokens(e)),
+                Some(e) => format!("about {} tokens", kit::fmt::tokens(e)),
                 None => "estimate unknown".into(),
             };
             let scope = self.scope.clone();
@@ -217,7 +217,7 @@ impl TaskView {
         let major = |c: Option<&Counts>| c.map_or(0, |c| c.major);
         let facts = format!(
             "{} · majors {} → {}",
-            ui::fmt::count(task.rounds.len(), "round", "rounds"),
+            kit::fmt::count(task.rounds.len(), "round", "rounds"),
             major(task.counts.first()),
             major(task.counts.last())
         );

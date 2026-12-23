@@ -70,7 +70,12 @@ impl Shell {
             .children(rest.into_iter().flatten())
             .children(unfolded.then_some(tabs).into_iter().flatten())
             .when(any, |d| {
-                d.child(div().relative().child(fold).child(ui::anchor("menu.more")))
+                d.child(
+                    div()
+                        .relative()
+                        .child(fold)
+                        .child(kit::basis::anchor("menu.more")),
+                )
             })
     }
 
@@ -165,7 +170,7 @@ fn top(cx: &App) -> impl IntoElement + use<> {
         .relative()
         .min_w_0()
         .child(agent("workspaces", name, "").on_click(move |_, w, cx| places(w, cx)))
-        .child(ui::anchor("workspaces"));
+        .child(kit::basis::anchor("workspaces"));
     let search = icon_button("menu.search", Icon::Search, "Search")
         .on_click(|_, w, cx| actions::dispatch(w, cx, "search.everywhere"));
     let new = icon_button("menu.new", Icon::Edit, "New mission")
@@ -190,7 +195,7 @@ pub(super) fn marked(control: impl IntoElement, anchor: &'static str) -> impl In
         .relative()
         .flex_none()
         .child(control)
-        .child(ui::anchor(anchor))
+        .child(kit::basis::anchor(anchor))
 }
 
 /// The row of a page that stands behind More until the person keeps it in the menu.
@@ -231,7 +236,7 @@ fn place(page: PageSpec, open: &pages::Page, cx: &App) -> AnyElement {
             Place::More(_) => movable(page.id.clone(), row, cx),
             _ => row.into_any_element(),
         })
-        .child(ui::anchor(format!("page.{}", page.id)))
+        .child(kit::basis::anchor(format!("page.{}", page.id)))
         .into_any_element()
 }
 

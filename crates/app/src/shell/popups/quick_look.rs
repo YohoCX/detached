@@ -309,14 +309,14 @@ impl QuickLook {
             Loaded::Loading => "Loading…".into(),
             Loaded::Diff(_) => "Diff".into(),
             Loaded::Code { lang, bytes, .. } => {
-                format!("{lang} · {}", ui::fmt::human_bytes(*bytes))
+                format!("{lang} · {}", kit::fmt::human_bytes(*bytes))
             }
             Loaded::Markdown { bytes, .. } => {
-                format!("Markdown · {}", ui::fmt::human_bytes(*bytes))
+                format!("Markdown · {}", kit::fmt::human_bytes(*bytes))
             }
             Loaded::Image { ext, .. } => format!("Image · {}", ext.to_ascii_uppercase()),
             Loaded::Commit(preview) => {
-                let sha = ui::fmt::short_sha(&preview.commit.sha, 7);
+                let sha = kit::fmt::short_sha(&preview.commit.sha, 7);
                 match self.current() {
                     Some(QuickLookItem::Commit { repo_name, .. }) => format!("{repo_name} · {sha}"),
                     _ => sha.into(),
@@ -468,14 +468,14 @@ fn load_file(scope: &Scope, cx: &App, source: FileSource) -> Task<RawLoaded> {
                 Ok(FileData::Content(Content::TooLarge { size })) => {
                     RawLoaded::Placeholder(format!(
                         "File too large to preview ({}).",
-                        ui::fmt::human_bytes(size as usize)
+                        kit::fmt::human_bytes(size as usize)
                     ))
                 }
                 Ok(FileData::Content(Content::Missing)) => {
                     RawLoaded::Placeholder("File is no longer present.".into())
                 }
                 Ok(FileData::Content(Content::Submodule { commit })) => RawLoaded::Placeholder(
-                    format!("Submodule at {}", ui::fmt::short_sha(&commit, 7)),
+                    format!("Submodule at {}", kit::fmt::short_sha(&commit, 7)),
                 ),
                 Err(e) => RawLoaded::Placeholder(e.to_string()),
             }

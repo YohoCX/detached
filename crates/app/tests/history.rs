@@ -73,7 +73,7 @@ fn refs(cx: &mut VisualTestContext, subject: &str) -> BTreeSet<String> {
 }
 
 fn commits(n: usize) -> String {
-    ui::fmt::count(n, "commit", "commits")
+    kit::fmt::count(n, "commit", "commits")
 }
 
 /// What the log should count for `repo`.

@@ -7,9 +7,9 @@ use gpui_kit::{Context, Entity, IntoElement, ParentElement, SharedString, Styled
 use kit::Tone;
 use kit::basis::{code, column, row, small};
 use kit::controls::{Button, FieldState, button, field};
+use kit::fmt::short_sha;
 use kit::patterns::{said, setting};
 use kit::tokens::space;
-use ui::fmt::short_sha;
 
 use super::{GitForm, Page, SecretsForm, TestResult, UpdateView};
 

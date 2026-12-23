@@ -1,5 +1,6 @@
 //! What every component is made of: text, icons, surfaces and the lines things stand in.
 
+pub mod anchors;
 mod appear;
 mod focus;
 mod ground;
@@ -11,6 +12,7 @@ mod surface;
 mod target;
 mod text;
 
+pub use anchors::anchor;
 pub use appear::appear;
 pub(crate) use focus::{focus_of, ring, ring_inside, unfocused};
 pub(crate) use ground::still;

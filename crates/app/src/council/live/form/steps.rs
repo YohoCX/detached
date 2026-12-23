@@ -200,7 +200,7 @@ impl Form {
         let theirs: Vec<_> = p.authors.iter().filter(|a| !a.2).collect();
         let authors = format!(
             "{}, {} not by your identities. Authorship can be forged.",
-            ui::fmt::count(p.authors.len(), "commit", "commits"),
+            kit::fmt::count(p.authors.len(), "commit", "commits"),
             theirs.len()
         );
         let theirs = theirs.into_iter().take(5);
@@ -272,7 +272,7 @@ impl Form {
 
     pub(super) fn estimated(&self, cx: &App) -> impl IntoElement + use<> {
         let words = match self.estimate(cx) {
-            Some(e) => format!("About {} tokens, from earlier runs", ui::fmt::tokens(e)),
+            Some(e) => format!("About {} tokens, from earlier runs", kit::fmt::tokens(e)),
             None => "No estimate: no earlier run of this mode".into(),
         };
         div()

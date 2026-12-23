@@ -4,8 +4,8 @@ use detached_core::types::LocalBranch;
 use gpui_kit::{AnyElement, App, AppContext, ElementId, Entity, IntoElement, SharedString, Window};
 use kit::Tone;
 use kit::basis::Icon;
+use kit::fuzzy;
 use kit::patterns::{Chooser, Level, Line, group, level, line};
-use ui::fuzzy;
 
 use super::acts::{Act, acts};
 use super::edits::{checkout_branch, delete_local, set_upstream};
@@ -189,7 +189,7 @@ fn more(state: &Entity<BranchState>) -> [Line; 3] {
 fn inside(state: Entity<BranchState>, b: Branch) -> Level {
     let name = b.full().to_owned();
     let last = b.last();
-    let commit = format!("{} {}", ui::fmt::short_sha(&last.sha, 8), last.subject);
+    let commit = format!("{} {}", kit::fmt::short_sha(&last.sha, 8), last.subject);
     level(name, "What to do with it", move |typed, _| {
         let found = matching(acts_of(&b, &state), typed);
         let head = (!found.is_empty()).then(|| group(commit.clone()));

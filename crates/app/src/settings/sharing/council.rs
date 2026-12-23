@@ -79,7 +79,7 @@ impl Page {
                 };
                 let row = SharedString::from(format!("sharing.marks.branch.{}.row", b.branch));
                 setting(row, format!("Branch {}", b.branch))
-                    .about(format!("As it was at {}", ui::fmt::short_sha(&b.head, 8)))
+                    .about(format!("As it was at {}", kit::fmt::short_sha(&b.head, 8)))
                     .control(self.button(id, "Stop trusting", forget, cx).quiet())
             });
         let rows: Vec<_> = own.into_iter().chain(workspaces).chain(branches).collect();

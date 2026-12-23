@@ -1303,7 +1303,7 @@ fn patterns() {
         let ui_side = matches!(file.crate_name.as_str(), "app" | "ui" | "render" | "kit");
         let is_activity_home = file.key == "crates/kernel/src/activity.rs";
         let is_tooltip_home = file.key == "crates/ui/src/tooltip.rs";
-        let is_fmt_home = file.key == "crates/ui/src/fmt.rs";
+        let is_fmt_home = file.key == "crates/kit/src/fmt.rs";
 
         let mut comment_run = 0usize;
         for (i, lex) in lexed.iter().enumerate() {

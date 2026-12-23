@@ -346,7 +346,7 @@ impl Render for Network {
 }
 
 fn computers(n: usize) -> String {
-    ui::fmt::count(n, "computer", "computers")
+    kit::fmt::count(n, "computer", "computers")
 }
 
 fn relays(scope: &Scope, cx: &App) -> Relays {

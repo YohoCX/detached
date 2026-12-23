@@ -194,7 +194,7 @@ fn participant(council: &Entity<Council>, i: usize, l: &Live, cx: &App) -> ListR
         "{} · {} · {state} · {raised} found · {} · attempt {}",
         l.name,
         actual.as_deref().unwrap_or(&l.model),
-        ui::fmt::tokens(tokens),
+        kit::fmt::tokens(tokens),
         l.attempt
     );
     let activity = recorded.map(|r| r.activity.as_str());
@@ -205,9 +205,9 @@ fn participant(council: &Entity<Council>, i: usize, l: &Live, cx: &App) -> ListR
     };
     let did = match (raised, tokens) {
         (0, 0) => String::new(),
-        (0, n) => ui::fmt::tokens(n),
+        (0, n) => kit::fmt::tokens(n),
         (r, 0) => format!("{r} found"),
-        (r, n) => format!("{r} found · {}", ui::fmt::tokens(n)),
+        (r, n) => format!("{r} found · {}", kit::fmt::tokens(n)),
     };
     let word = match l.status {
         Status::Degraded => "degraded".into(),

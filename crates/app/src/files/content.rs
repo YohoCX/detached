@@ -195,7 +195,7 @@ pub(super) fn describe(c: &Content) -> String {
         }
         Content::Missing => "No file here".into(),
         Content::Submodule { commit } => {
-            format!("Submodule at {}", ui::fmt::short_sha(commit, 10))
+            format!("Submodule at {}", kit::fmt::short_sha(commit, 10))
         }
         _ => "Text".into(),
     }

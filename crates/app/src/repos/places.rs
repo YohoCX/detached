@@ -10,7 +10,7 @@ use kernel::remote::{LinkState, Remote};
 use kernel::settings::Settings;
 use kernel::waiting::{Kind as WaitKind, Waiting};
 use kernel::workspace::Workspace;
-use ui::fuzzy;
+use kit::fuzzy;
 
 use super::State;
 use crate::remote::{self, HostView, Hosts};
