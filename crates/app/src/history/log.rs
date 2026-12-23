@@ -26,7 +26,7 @@ use kernel::calls::{CommitComparison, Scope, ScopeId};
 use kernel::doc::Doc;
 use kernel::repo::Repo;
 use kernel::workspace::{Event, Workspace};
-use kit::controls::{FieldEvent, FieldState};
+use kit::controls::{FieldEvent, FieldState, Spot};
 
 const DEBOUNCE: Duration = Duration::from_millis(300);
 
@@ -72,6 +72,8 @@ pub struct Log {
     seq: u64,
     query: Option<(QueryId, Task<()>)>,
     scroll: UniformListScrollHandle,
+    /// Of the row whose menu the keyboard opens.
+    spot: Spot,
     /// The list's width, which decides whether rows show the author.
     width: Pixels,
     /// The whole log's width: a narrow one stacks its parts.
@@ -160,6 +162,7 @@ impl Log {
             seq: 0,
             query: None,
             scroll: UniformListScrollHandle::new(),
+            spot: Spot::default(),
             width: px(0.),
             room: px(0.),
             filters: Filters::default(),

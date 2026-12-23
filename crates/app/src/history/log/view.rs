@@ -13,7 +13,7 @@ use kernel::ui_state;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, column, list, row, tiny};
-use kit::controls::{button, field, icon_button, select, tip};
+use kit::controls::{button, field, icon_button, line_menu, menu, select, tip};
 use kit::frame::split;
 use kit::tokens::{space, width};
 
@@ -187,13 +187,18 @@ impl Log {
         Some(none.into_any_element())
     }
 
-    fn list(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn list(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity();
         let rows = list("log.rows", self.rows.len(), move |ix, window, cx| {
             let row = this.update(cx, |this, cx| this.row(ix, window, cx));
             div().pr(space::SM).child(row)
         });
-        column()
+        let this = cx.weak_entity();
+        let make = move |cx: &mut App| {
+            this.update(cx, |this, cx| this.keyboard_menu(cx))
+                .unwrap_or_else(|_| menu())
+        };
+        let list = column()
             .id("log.list")
             .test_support()
             .track_focus(&self.focus)
@@ -204,14 +209,13 @@ impl Log {
             .pl(space::SM)
             .child(measure(|log| &mut log.width, cx))
             .on_key_down(cx.listener(Self::key))
-            .child(rows.track(&self.scroll))
-            .into_any_element()
+            .child(rows.track(&self.scroll));
+        line_menu("log.menu", list, self.spot.clone(), make, window, cx).into_any_element()
     }
 
     fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keys = &e.keystroke.modifiers;
         match e.keystroke.key.as_str() {
-            _ if ui::menu::is_trigger(e) => self.keyboard_menu(window, cx),
             "space" if !keys.control && !keys.alt && !keys.platform => self.look(window, cx),
             "down" => self.step(true, cx),
             "up" => self.step(false, cx),
@@ -250,11 +254,9 @@ impl Log {
     }
 
     /// The list, and a picked commit's details beside it or under it.
-    fn parts(&self, list: AnyElement, cx: &App) -> AnyElement {
+    fn parts(&self, list: AnyElement, cx: &App) -> impl IntoElement + use<> {
         let list = div().flex().size_full().min_h_0().child(list);
-        let Some((_, _, details)) = &self.details else {
-            return list.into_any_element();
-        };
+        let details = self.details.as_ref().map(|(_, _, view)| view.clone());
         let wide = self.wide();
         let (id, key, usual, least) = match wide {
             true => ("log.side", "size.log.side", 420., 260.),
@@ -270,13 +272,13 @@ impl Log {
             id,
             px(size.clamp(least, MOST)),
             list,
-            details.clone(),
+            div().size_full().children(details.clone()),
             resize,
         )
+        .closed(details.is_none())
         .least(px(LIST_LEAST), px(least))
         .usual(px(usual))
         .map(|s| if wide { s } else { s.below() })
-        .into_any_element()
     }
 }
 
@@ -288,7 +290,7 @@ impl Render for Log {
         self.jira.sync(&self.scope, cx);
         let bar = self.bar(window, cx);
         let branch = self.branch.as_ref().map(|b| self.branch_bar(b, cx));
-        let body = self.instead(cx).unwrap_or_else(|| self.list(cx));
+        let body = self.instead(cx).unwrap_or_else(|| self.list(window, cx));
         let parts = div().flex_1().min_h_0().child(self.parts(body, cx));
         column()
             .relative()

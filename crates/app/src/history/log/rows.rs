@@ -1,13 +1,13 @@
 //! The rows of the log.
 
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    AnyElement, App, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use kit::Tone;
 use kit::basis::{row, small, tiny};
-use kit::controls::{tag, tip};
+use kit::controls::{context_menu, menu, tag, tip};
 use kit::tokens::{space, width};
 
 use super::Log;
@@ -46,7 +46,11 @@ impl Log {
                     .min_w_0()
                     .child(small(commit.subject.clone())),
             );
-        line(("log.row", ix), &commit.subject, picked, focused, cx)
+        let spot = (self.lit() == Some(ix)).then(|| self.spot.clone());
+        let line = line(("log.row", ix), &commit.subject, picked, focused, cx)
+            .when_some(spot, |d, spot| {
+                d.on_prepaint(move |bounds, _, _| spot.set(bounds))
+            })
             .gap(space::MD)
             .children(graph.map(|wide| {
                 div()
@@ -89,12 +93,13 @@ impl Log {
                 if let Some(ix) = this.index(&sha) {
                     this.choose(ix, how, false, cx);
                 }
-            }))
-            .on_aux_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                if e.is_secondary() {
-                    this.menu(&of_menu, e.position(), window, cx)
-                }
-            }))
+            }));
+        let this = cx.weak_entity();
+        let make = move |cx: &mut App| {
+            this.update(cx, |this, cx| this.menu(&of_menu, cx))
+                .unwrap_or_else(|_| menu())
+        };
+        context_menu(("log.menu", ix), line, make)
     }
 
     fn issue(
