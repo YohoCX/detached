@@ -15,7 +15,6 @@ mod tell;
 pub(crate) use api::*;
 pub(crate) use mission::open as open_mission;
 
-use detached_core::sessions::MAIN;
 use gpui_kit::{App, Window};
 
 use crate::actions::{self, Group, Registration};
@@ -113,29 +112,9 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         ("room.processes", "Processes", |w, cx| {
             pages::over(Page::new(pages::PROCESSES), w, cx)
         }),
-        ("session.next", "Next Mission", |w, cx| step(1, w, cx)),
-        ("session.prev", "Previous Mission", |w, cx| step(-1, w, cx)),
     ]
     .into_iter()
     .map(|(id, title, f)| actions::register(cx, id, title, Group::View, f))
     .chain(session_actions)
     .collect()
-}
-
-fn step(by: isize, window: &mut Window, cx: &mut App) {
-    let w = Workspace::get(cx);
-    let ids: Vec<_> = std::iter::once(MAIN)
-        .chain(
-            w.sessions()
-                .iter()
-                .filter(|s| s.visible())
-                .map(|s| s.id.as_str()),
-        )
-        .collect();
-    let ix = ids
-        .iter()
-        .position(|id| *id == w.session_id())
-        .unwrap_or_default();
-    let next = ids[(ix as isize + by).rem_euclid(ids.len() as isize) as usize].to_string();
-    resume(&next, window, cx);
 }

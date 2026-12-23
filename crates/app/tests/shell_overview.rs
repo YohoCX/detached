@@ -441,7 +441,7 @@ fn the_menu_scrolls_many_missions_between_its_pages_and_its_foot(cx: &mut TestAp
                 &[tree.display().to_string()],
             )
             .unwrap();
-            if i == 15 {
+            if i == 0 {
                 last_id = set.id;
             }
         }

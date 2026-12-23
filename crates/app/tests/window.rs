@@ -117,7 +117,7 @@ fn pages_behind_more_unfold_and_stay_visible_when_open(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
-fn missions_stand_under_what_they_need(cx: &mut TestAppContext) {
+fn missions_stand_newest_first_with_ready_counted_in_the_head(cx: &mut TestAppContext) {
     let mut ids = vec![];
     let app = &mut open_app_with(cx, |sb| {
         ids = vec![
@@ -131,7 +131,13 @@ fn missions_stand_under_what_they_need(cx: &mut TestAppContext) {
         assert!(row.visible());
         row.bounds().top()
     };
-    wait_until(app, |app| top(app, &ids[1]) < top(app, &ids[0]));
+    wait_until(app, |app| {
+        app.find("missions.filter.ready")
+            .and_then(|e| e.label().map(String::from))
+            .as_deref()
+            == Some("Ready 1")
+    });
+    assert!(top(app, &ids[1]) < top(app, &ids[0]));
     let about = SharedString::from(format!("sessions.about.{}", ids[1]));
     let about = app.find(about).unwrap();
     assert_eq!(about.label(), Some("work · 1 repo · Ready for review"));

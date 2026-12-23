@@ -46,6 +46,8 @@ pub struct SessionRowMeta {
     pub signal: Tone,
     /// What its agents are at.
     pub work: Option<String>,
+    /// What the first of them asks.
+    pub asks: Option<String>,
     pub repositories: String,
 }
 
@@ -127,10 +129,8 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
     SessionRowMeta {
         // A broken checkout is said over what its agents are at.
         signal,
-        work: at.words().map(|words| match waiting_summary(id, cx) {
-            Some(what) => format!("{words} · {what}"),
-            None => words,
-        }),
+        work: at.words(),
+        asks: waiting_summary(id, cx),
         repositories: [place, state]
             .into_iter()
             .filter(|part| !part.is_empty())

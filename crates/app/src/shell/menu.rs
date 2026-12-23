@@ -24,7 +24,7 @@ const MORE: &str = "menu.more";
 
 impl Shell {
     pub(super) fn menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Rail {
-        let missions = missions::groups(self, window, cx);
+        let missions = missions::list(self, window, cx);
         rail()
             .corner(hide_button())
             .top(top(cx))

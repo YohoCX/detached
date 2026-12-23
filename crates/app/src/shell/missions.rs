@@ -1,26 +1,94 @@
-//! The missions in the menu, by what they need.
+//! The missions in the menu: one steady list with state filters.
+
+use std::collections::HashSet;
 
 use detached_core::sessions::{MAIN, Stage, Workset};
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{Button as BaseButton, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    WeakEntity, Window, div,
+    AnyElement, App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, WeakEntity, Window, div, prelude::FluentBuilder,
 };
-use kernel::calls::EditSession;
+use kernel::calls::{EditSession, ScopeId};
+use kernel::ui_state;
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::{On, column, tiny};
+use kit::basis::{On, column, ring_inside, row, target, tiny};
 use kit::controls::{
-    FieldEvent, FieldState, Menu, State, context_menu, field, item, mark, menu, tip,
+    FieldEvent, FieldState, Menu, State, button, context_menu, field, item, mark, menu, tip,
 };
-use kit::patterns::list_row;
-use kit::tokens::{height, space};
+use kit::patterns::{empty, list_row, movable};
+use kit::tokens::{height, space, width};
+use serde::{Deserialize, Serialize};
 
 use super::{Shell, data};
 use crate::{actions, chat, dock, pages, repos, sessions, util};
 
-const GROUPS: [State; 4] = [State::Waiting, State::Running, State::Ready, State::Quiet];
+const ORDER_PREFIX: &str = "missions.order";
+const FILTER_PREFIX: &str = "missions.filter";
+const FILTERS: [Filter; 3] = [Filter::Waiting, Filter::Running, Filter::Ready];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Filter {
+    Waiting,
+    Running,
+    Ready,
+}
+
+impl Filter {
+    fn state(self) -> State {
+        match self {
+            Self::Waiting => State::Waiting,
+            Self::Running => State::Running,
+            Self::Ready => State::Ready,
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Waiting => "missions.filter.waiting",
+            Self::Running => "missions.filter.running",
+            Self::Ready => "missions.filter.ready",
+        }
+    }
+
+    fn empty_words(self) -> &'static str {
+        match self {
+            Self::Waiting => "Nothing waits for you",
+            Self::Running => "Nothing works",
+            Self::Ready => "Nothing is ready",
+        }
+    }
+}
+
+/// Rows that fit the active filter stay visible until the filter changes.
+#[derive(Default)]
+struct Held {
+    scope: Option<ScopeId>,
+    filter: Option<Filter>,
+    ids: HashSet<String>,
+}
+
+impl Global for Held {}
+
+#[derive(Clone)]
+struct Moved(String);
+
+struct Entry {
+    set: Option<Workset>,
+    id: String,
+    state: State,
+    meta: data::SessionRowMeta,
+}
+
+struct Plan {
+    counts: [usize; 3],
+    filter: Option<Filter>,
+    rows: Vec<Entry>,
+    picked: Option<String>,
+    has_any: bool,
+}
 
 /// Where a mission's name is edited.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -135,90 +203,339 @@ pub(super) fn mark_of(id: &str, cx: &App) -> State {
     state(data::session_signal(cx, sets.iter().find(|set| set.id == id)).signal)
 }
 
-pub(super) fn groups(
+fn order_key(scope: &ScopeId) -> String {
+    scope.ui_key(ORDER_PREFIX, &[])
+}
+
+fn filter_key(scope: &ScopeId) -> String {
+    scope.ui_key(FILTER_PREFIX, &[])
+}
+
+fn set_filter(filter: Option<Filter>, cx: &mut App) {
+    let scope = Workspace::get(cx).scope().id().clone();
+    ui_state::set(&filter_key(&scope), filter, cx);
+    if cx.has_global::<Held>() {
+        let held = cx.global_mut::<Held>();
+        held.scope = Some(scope);
+        held.filter = filter;
+        held.ids.clear();
+    }
+}
+
+fn toggle_filter(filter: Filter, cx: &mut App) {
+    let key = filter_key(Workspace::get(cx).scope().id());
+    let current: Option<Filter> = ui_state::get(&key, cx);
+    let next = (current != Some(filter)).then_some(filter);
+    set_filter(next, cx);
+}
+
+/// Unknown ids go first in newest-first order, then the saved order.
+fn ordered_ids(newest_first: &[&str], saved: &[String]) -> Vec<usize> {
+    let mut seen = HashSet::with_capacity(newest_first.len());
+    let mut out = Vec::with_capacity(newest_first.len());
+    for (ix, id) in newest_first.iter().enumerate() {
+        if !saved.iter().any(|s| s == id) && seen.insert(*id) {
+            out.push(ix);
+        }
+    }
+    for id in saved {
+        if let Some(ix) = newest_first.iter().position(|n| n == id)
+            && seen.insert(newest_first[ix])
+        {
+            out.push(ix);
+        }
+    }
+    out
+}
+
+/// Moves `from` to `onto`'s slot: after it from above, before it from below.
+fn reorder(ids: &mut Vec<String>, from: &str, onto: &str) -> bool {
+    let Some(a) = ids.iter().position(|id| id == from) else {
+        return false;
+    };
+    let Some(b) = ids.iter().position(|id| id == onto) else {
+        return false;
+    };
+    if a == b {
+        return false;
+    }
+    let item = ids.remove(a);
+    ids.insert(b, item);
+    true
+}
+
+fn move_mission(from: &str, onto: &str, cx: &mut App) {
+    let (scope, mut ids) = {
+        let w = Workspace::get(cx);
+        let scope = w.scope().id().clone();
+        let saved: Vec<String> = ui_state::get(&order_key(&scope), cx).unwrap_or_default();
+        let newest: Vec<&str> = w
+            .sessions()
+            .iter()
+            .filter(|s| s.visible())
+            .rev()
+            .map(|s| s.id.as_str())
+            .collect();
+        let ids: Vec<String> = ordered_ids(&newest, &saved)
+            .into_iter()
+            .map(|ix| newest[ix].to_owned())
+            .collect();
+        (scope, ids)
+    };
+    if reorder(&mut ids, from, onto) {
+        ui_state::set(&order_key(&scope), ids, cx);
+    }
+}
+
+fn apply_filter(
+    all: Vec<Entry>,
+    scope: &ScopeId,
+    filter: Option<Filter>,
+    picked: Option<&str>,
+    cx: &mut App,
+) -> Vec<Entry> {
+    let Some(active) = filter else {
+        if cx.has_global::<Held>() {
+            let held = cx.global_mut::<Held>();
+            held.filter = None;
+            held.ids.clear();
+        }
+        return all;
+    };
+    let want = active.state();
+    let held = cx.default_global::<Held>();
+    if held.scope.as_ref() != Some(scope) || held.filter != Some(active) {
+        held.scope = Some(scope.clone());
+        held.filter = Some(active);
+        held.ids.clear();
+    }
+    for entry in &all {
+        if entry.state == want {
+            held.ids.insert(entry.id.clone());
+        }
+    }
+    held.ids.retain(|id| all.iter().any(|e| &e.id == id));
+    let kept = held.ids.clone();
+    all.into_iter()
+        .filter(|e| e.state == want || kept.contains(&e.id) || picked == Some(e.id.as_str()))
+        .collect()
+}
+
+fn plan(window: &Window, cx: &mut App) -> Plan {
+    let (scope, newest, checkouts, picked) = {
+        let w = Workspace::get(cx);
+        let scope = w.scope().id().clone();
+        let visible = w.sessions().iter().filter(|s| s.visible());
+        let newest: Vec<Workset> = visible.rev().cloned().collect();
+        // Without a repository they still hold the files left open.
+        let checkouts = !w.repos().is_empty() || dock::has_files(MAIN, cx);
+        let picked = pages::is_open(pages::MISSION, window, cx).then(|| w.session_id().to_owned());
+        (scope, newest, checkouts, picked)
+    };
+    let saved: Vec<String> = ui_state::get(&order_key(&scope), cx).unwrap_or_default();
+    let filter: Option<Filter> = ui_state::get(&filter_key(&scope), cx);
+    let newest_ids: Vec<&str> = newest.iter().map(|s| s.id.as_str()).collect();
+    let order = ordered_ids(&newest_ids, &saved);
+    let mut counts = [0; 3];
+    let mut all = Vec::with_capacity(order.len() + usize::from(checkouts));
+    for set in order
+        .into_iter()
+        .map(|ix| Some(newest[ix].clone()))
+        .chain(checkouts.then_some(None))
+    {
+        let meta = data::session_signal(cx, set.as_ref());
+        let at = state(meta.signal);
+        match at {
+            State::Waiting => counts[0] += 1,
+            State::Running => counts[1] += 1,
+            State::Ready => counts[2] += 1,
+            State::Quiet => {}
+        }
+        let id = set
+            .as_ref()
+            .map_or_else(|| MAIN.to_owned(), |s| s.id.clone());
+        all.push(Entry {
+            set,
+            id,
+            state: at,
+            meta,
+        });
+    }
+    let has_any = !all.is_empty();
+    let rows = apply_filter(all, &scope, filter, picked.as_deref(), cx);
+    Plan {
+        counts,
+        filter,
+        rows,
+        picked,
+        has_any,
+    }
+}
+
+pub(super) fn step(by: isize, window: &mut Window, cx: &mut App) {
+    let rows = plan(window, cx).rows;
+    if rows.is_empty() {
+        return;
+    }
+    let current = Workspace::get(cx).session_id();
+    let next = match rows.iter().position(|row| row.id == current) {
+        Some(ix) => &rows[(ix as isize + by).rem_euclid(rows.len() as isize) as usize].id,
+        None if by < 0 => &rows[rows.len() - 1].id,
+        None => &rows[0].id,
+    }
+    .clone();
+    sessions::resume(&next, window, cx);
+}
+
+pub(super) fn list(
     shell: &Shell,
     window: &mut Window,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement + use<> {
-    let sets: Vec<_> = Workspace::get(cx)
-        .sessions()
-        .iter()
-        .filter(|set| set.visible())
-        .cloned()
+    let Plan {
+        counts,
+        filter,
+        rows,
+        picked,
+        has_any,
+    } = plan(window, cx);
+    let show_head = has_any || filter.is_some();
+    let empty_view = rows.is_empty().then_some(filter).flatten().map(|active| {
+        let show_all = button("missions.show-all", "Show all").on_click(|_, window, cx| {
+            set_filter(None, cx);
+            window.refresh();
+        });
+        empty(active.empty_words())
+            .id("missions.empty")
+            .button(show_all)
+    });
+    let rows: Vec<AnyElement> = rows
+        .into_iter()
+        .enumerate()
+        .map(|(at, entry)| mission(shell, at, entry, picked.as_deref(), cx))
         .collect();
-    // Without a repository they still hold the files left open.
-    let checkouts = !Workspace::get(cx).repos().is_empty() || dock::has_files(MAIN, cx);
-    let checkouts = checkouts.then_some(None);
-    let on_mission = pages::is_open(pages::MISSION, window, cx);
-    let picked = on_mission.then(|| Workspace::get(cx).session_id().to_string());
-    let mut found: [Vec<AnyElement>; 4] = Default::default();
-    for set in sets.iter().map(Some).chain(checkouts) {
-        let meta = data::session_signal(cx, set);
-        let at = state(meta.signal);
-        let row = mission(shell, set, at, meta, picked.as_deref(), cx);
-        found[GROUPS.iter().position(|g| *g == at).unwrap_or(3)].push(row);
-    }
-    let groups = GROUPS.into_iter().zip(found);
-    let groups = groups.filter(|(_, rows)| !rows.is_empty());
     column()
         .id("sessions.rows")
         .test_support()
         .role(gpui_kit::Role::List)
         .aria_label("Missions")
         .relative()
-        .gap(space::LG)
+        .gap_0()
         .child(kit::basis::anchor("missions"))
-        .children(groups.map(|(state, rows)| group(state, rows)))
+        .children(show_head.then(|| head(counts, filter, cx)))
+        .children(rows)
+        .children(empty_view)
 }
 
-fn group(state: State, rows: Vec<AnyElement>) -> Div {
-    column()
-        .gap_0()
+fn head(counts: [usize; 3], active: Option<Filter>, cx: &App) -> impl IntoElement + use<> {
+    let marks = FILTERS
+        .into_iter()
+        .zip(counts)
+        .filter(|&(filter, count)| count > 0 || active == Some(filter))
+        .map(|(filter, count)| filter_mark(filter, count, active == Some(filter), cx));
+    row()
+        .id("missions.head")
+        .test_support()
+        .flex_none()
+        .h(height::tag())
+        .mb(space::XS)
+        .pl(space::SM)
+        .pr(space::XS)
+        .justify_between()
+        .child(tiny("Missions").faint())
         .child(
-            div()
+            row()
+                .id("missions.filters")
+                .test_support()
                 .flex_none()
-                .h(height::words())
-                .mb(space::XS)
-                .px(space::SM)
-                .child(tiny(state.word()).faint()),
+                .h_full()
+                .gap(space::XS)
+                .children(marks),
         )
-        .children(rows)
+}
+
+fn filter_mark(filter: Filter, n: usize, pressed: bool, cx: &App) -> impl IntoElement + use<> {
+    let c = kit::colors(cx);
+    let state = filter.state();
+    let word = state.word();
+    let label: SharedString = format!("{word} {n}").into();
+    let count_view = div()
+        .flex()
+        .flex_none()
+        .justify_center()
+        .min_w(width::letters(1))
+        .child(tiny(n.to_string()).tone(if pressed { Tone::Ink } else { Tone::Dim }));
+    BaseButton::new(filter.id())
+        .accessibility_label(label.clone())
+        .selected(pressed)
+        .aria_toggled(pressed.into())
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .relative()
+        .flex_none()
+        .h(height::tag())
+        .px(space::XS)
+        .gap(space::XS)
+        .rounded_full()
+        .cursor_pointer()
+        .text_color(if pressed { c.t1 } else { c.t2 })
+        .when(pressed, |b| b.bg(c.sel))
+        .hover(move |s| s.bg(if pressed { c.sel } else { c.hov }).text_color(c.t1))
+        .focus_visible(move |s| ring_inside(s, c))
+        .tooltip(tip(word))
+        .child(target(None, Some(label)))
+        .child(mark(state))
+        .child(count_view)
+        .on_click(move |_, window, cx| {
+            toggle_filter(filter, cx);
+            window.refresh();
+        })
 }
 
 fn mission(
     shell: &Shell,
-    set: Option<&Workset>,
-    at: State,
-    meta: data::SessionRowMeta,
+    at: usize,
+    entry: Entry,
     picked: Option<&str>,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    let (id, name) = set.map_or((MAIN, "Main checkouts"), |set| (&set.id, &set.name));
-    if let Some(name) = shell.name_field(id, Spot::Menu, cx) {
+    let Entry {
+        set,
+        id,
+        state: at_state,
+        meta,
+    } = entry;
+    let name = set
+        .as_ref()
+        .map_or("Main checkouts", |set| set.name.as_str());
+    if let Some(name) = shell.name_field(&id, Spot::Menu, cx) {
         return name.into_any_element();
     }
-    let since = data::touched(id, cx).map(|at| util::age((util::now() - at / 1000).max(0)));
+    let since = data::touched(&id, cx).map(|at| util::age((util::now() - at / 1000).max(0)));
+    let aside = meta.work.clone().or(since);
     let row = list_row(
         SharedString::from(format!("sessions.row.{id}")),
-        name.to_string(),
+        name.to_owned(),
     )
     .on(On::Ground)
-    .leading(mark(at))
-    .picked(picked == Some(id))
-    .unread(matches!(at, State::Waiting | State::Ready));
-    let row = match since {
-        Some(since) => row.aside(since),
+    .leading(mark(at_state))
+    .picked(picked == Some(id.as_str()))
+    .unread(matches!(at_state, State::Waiting | State::Ready));
+    let row = match aside {
+        Some(aside) => row.aside(aside),
         None => row,
     };
-    let tasks = set.and_then(|set| kernel::workset::tasks::progress(cx, &set.id));
+    let tasks = set
+        .as_ref()
+        .and_then(|set| kernel::workset::tasks::progress(cx, &set.id));
     let about = tasks
         .map(|(done, total)| format!("{done} of {total} tasks done"))
         .into_iter()
         .chain(meta.work)
+        .chain(meta.asks)
         .chain([meta.repositories])
         .collect::<Vec<_>>()
         .join("\n");
-    let open = id.to_string();
+    let open = id.clone();
     let row = row.on_click(move |_, window, cx| {
         sessions::resume(&open, window, cx);
     });
@@ -230,13 +547,29 @@ fn mission(
         .tooltip(tip(words))
         .child(row);
     let shell = cx.entity().downgrade();
-    let about = set.cloned();
-    context_menu(
+    let title = SharedString::from(name.to_owned());
+    let is_named = set.is_some();
+    let row = context_menu(
         SharedString::from(format!("sessions.menu.{id}")),
         row,
-        move |cx| match &about {
+        move |cx| match &set {
             Some(set) => acts(set, Spot::Menu, shell.clone(), cx),
             None => main_acts(),
+        },
+    );
+    if !is_named {
+        return row.into_any_element();
+    }
+    let target_id = id.clone();
+    let place = SharedString::from(format!("sessions.place.{id}"));
+    movable(
+        place,
+        at,
+        (Moved(id), title),
+        row,
+        move |Moved(from), window, cx| {
+            move_mission(from, &target_id, cx);
+            window.refresh();
         },
     )
     .into_any_element()
@@ -337,4 +670,43 @@ pub(super) fn acts(set: &Workset, spot: Spot, shell: WeakEntity<Shell>, cx: &App
                 .danger()
                 .on_click(move |_, cx| sessions::ask_delete(&delete, cx)),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ordered_ids_puts_new_missions_first_then_saved_order_and_drops_gone() {
+        let newest = ["d", "c", "b", "a"];
+        let saved: Vec<String> = ["b", "gone", "a", "b", "c"].map(String::from).into();
+        let got: Vec<&str> = ordered_ids(&newest, &saved)
+            .into_iter()
+            .map(|ix| newest[ix])
+            .collect();
+        assert_eq!(got, ["d", "b", "a", "c"]);
+        let fresh: Vec<&str> = ordered_ids(&newest, &[])
+            .into_iter()
+            .map(|ix| newest[ix])
+            .collect();
+        assert_eq!(fresh, ["d", "c", "b", "a"]);
+    }
+
+    #[test]
+    fn reorder_moves_after_from_above_and_before_from_below() {
+        let mut ids: Vec<String> = ["a", "b", "c", "d"].map(String::from).into();
+        assert!(reorder(&mut ids, "a", "c"));
+        assert_eq!(ids, ["b", "c", "a", "d"]);
+        assert!(reorder(&mut ids, "d", "b"));
+        assert_eq!(ids, ["d", "b", "c", "a"]);
+        assert!(!reorder(&mut ids, "b", "b"));
+        assert!(!reorder(&mut ids, "missing", "b"));
+    }
+
+    #[test]
+    fn empty_filter_words_match_each_state() {
+        assert_eq!(Filter::Waiting.empty_words(), "Nothing waits for you");
+        assert_eq!(Filter::Running.empty_words(), "Nothing works");
+        assert_eq!(Filter::Ready.empty_words(), "Nothing is ready");
+    }
 }

@@ -131,6 +131,12 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             "Only the Chat, and Back",
             toggle_chat_alone,
         ),
+        view(cx, "session.next", "Next Mission", |w, cx| {
+            missions::step(1, w, cx)
+        }),
+        view(cx, "session.prev", "Previous Mission", |w, cx| {
+            missions::step(-1, w, cx)
+        }),
         actions::register(
             cx,
             "hints.open",

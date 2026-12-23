@@ -29,6 +29,7 @@ mod popups;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod ports;
 mod processes;
+mod rail;
 mod remote;
 mod remote_pair;
 mod remote_settings;
