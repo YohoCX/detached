@@ -3,8 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use detached_core::types::{MergeRequest, MrFilter, MrState, PipelineStatus};
-use gpui_kit::base::TestSupportExt;
-use gpui_kit::base::actions::Confirm;
+use gpui_kit::base::{TestSupportExt, actions::Confirm};
 use gpui_kit::{
     AnyElement, App, AppContext, Axis, Context, Div, ElementId, Entity, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role, ScrollStrategy,
