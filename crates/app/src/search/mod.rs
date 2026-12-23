@@ -51,7 +51,6 @@ struct Search {
     find: bool,
     tab_step: Cell<isize>,
     checkout: Option<CheckoutAction>,
-    chat_session: Option<(kernel::calls::ScopeId, String)>,
 }
 
 impl Default for Search {
@@ -62,7 +61,6 @@ impl Default for Search {
             find: false,
             tab_step: Cell::new(0),
             checkout: None,
-            chat_session: None,
         }
     }
 }
@@ -73,7 +71,6 @@ impl Global for Search {}
 fn open(mode: Mode, cx: &mut App) {
     let s = cx.global_mut::<Search>();
     s.checkout = None;
-    s.chat_session = None;
     if s.mode == Some(mode) && mode == Mode::File {
         s.scope = if s.scope.is_all() {
             RepoScope::Follow
@@ -103,6 +100,14 @@ fn close(cx: &mut App) {
 }
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
+    window::gives_way(
+        |cx| {
+            let search = cx.global_mut::<Search>();
+            search.find = false;
+            close(cx);
+        },
+        cx,
+    );
     window::overlay(cx, palette);
     window::overlay(cx, find);
     dock::register_focus_blocker(cx, "search.overlay", overlay_open);
