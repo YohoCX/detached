@@ -10,7 +10,8 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Axis, Entity, SharedString, TestAppContext, VisualTestContext, px};
 use kernel::doc::{Doc, Location};
 use kernel::session::Item;
-use serde_json::json;
+use kernel::ui_state;
+use serde_json::{Value, json};
 
 fn switcher(cx: &mut VisualTestContext) {
     cx.update(|w, cx| actions::dispatch(w, cx, "session.switch"));
@@ -421,8 +422,8 @@ fn a_mission_laid_out_in_0_10_keeps_its_chat_files_and_tools(cx: &mut TestAppCon
         let set = adopted(sb);
         (session, repo) = (set.id, set.members[0].path.clone());
         let ws = sb.state.get_settings().workspaces[0].id.clone();
-        let half = |docs: Vec<Doc>| PanelState {
-            info: PanelInfo::tabs(docs.len() - 1),
+        let half = |front: usize, docs: Vec<Value>| PanelState {
+            info: PanelInfo::tabs(front),
             children: docs
                 .into_iter()
                 .map(|doc| PanelState {
@@ -439,24 +440,34 @@ fn a_mission_laid_out_in_0_10_keeps_its_chat_files_and_tools(cx: &mut TestAppCon
             repo: of(&repo),
             n: 0,
         };
-        let file = Doc::File(Location {
-            repo: of(&repo),
-            rev: None,
-            path: "README.md".into(),
-            line: None,
-            doc: None,
-        });
+        let file = |line| {
+            json!(Doc::File(Location {
+                repo: of(&repo),
+                rev: None,
+                path: "README.md".into(),
+                line,
+                doc: None,
+            }))
+        };
         let dock = DockAreaState {
             version: Some(2),
             center: PanelState {
                 info: PanelInfo::stack(vec![px(600.), px(400.)], Axis::Horizontal),
                 children: vec![
-                    half(vec![Doc::SessionOverview, chat]),
-                    half(vec![
-                        file,
-                        Doc::Process { repo: of(&repo) },
-                        Doc::Log { repo: of(&repo) },
-                    ]),
+                    half(
+                        2,
+                        vec![
+                            json!(chat),
+                            json!(Doc::SessionOverview),
+                            json!(Doc::Log { repo: of(&repo) }),
+                            json!("SessionArchive"),
+                            file(None),
+                        ],
+                    ),
+                    half(
+                        0,
+                        vec![file(Some(1)), json!(Doc::Process { repo: of(&repo) })],
+                    ),
                 ],
                 ..PanelState::new("StackPanel")
             },
@@ -477,10 +488,13 @@ fn a_mission_laid_out_in_0_10_keeps_its_chat_files_and_tools(cx: &mut TestAppCon
     for doc in [Doc::Log { repo: of() }, Doc::Process { repo: of() }] {
         assert_eq!(tools.iter().filter(|d| **d == doc).count(), 1, "{tools:?}");
     }
-    act(app, "panel.log");
+    assert!(!tools.contains(&Doc::NewTab), "the archive is History now");
     assert_eq!(app.find("doc.log").unwrap().selected(), Some(true));
     act(app, "panel.project");
     wait_until(app, |app| app.find("doc.file.README.md").is_some());
+    let key = app.workspace(|w, _| w.scope().id().ui_key("session", &[&session, "layout"]));
+    let saved = app.update(|_, cx| ui_state::get::<Value>(&key, cx).unwrap());
+    assert_eq!(saved["files"]["tabs"].as_array().unwrap().len(), 1);
 }
 
 #[gpui_kit::test]

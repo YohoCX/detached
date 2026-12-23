@@ -24,11 +24,21 @@ pub(super) struct Saved {
 
 impl Held {
     pub(super) fn load(saved: Saved, cx: &mut App) -> Self {
-        let tabs = saved.tabs.iter();
+        let mut tabs: Vec<Entity<DocTab>> = vec![];
+        for state in &saved.tabs {
+            let tab = doc::load(state, cx).and_then(|tab| tab.view().downcast::<DocTab>().ok());
+            // Before 0.11 one document could stand in both halves.
+            if let Some(tab) = tab
+                && !tabs.iter().any(|t| {
+                    let t = t.read(cx);
+                    t.kind.same(&t.doc, &tab.read(cx).doc)
+                })
+            {
+                tabs.push(tab);
+            }
+        }
         Self {
-            tabs: tabs
-                .filter_map(|state| doc::load(state, cx)?.view().downcast().ok())
-                .collect(),
+            tabs,
             shown: saved.shown,
             focused: saved.focused,
         }
@@ -81,8 +91,14 @@ pub(super) fn take(
     wanted: &dyn Fn(&PanelState) -> bool,
 ) -> Vec<PanelState> {
     let (mut out, mut rest) = (vec![], vec![]);
-    for mut child in std::mem::take(&mut panel.children) {
+    let front = match panel.info {
+        PanelInfo::Tabs { active_index } => active_index,
+        _ => 0,
+    };
+    let mut before = 0;
+    for (at, mut child) in std::mem::take(&mut panel.children).into_iter().enumerate() {
         if wanted(&child) {
+            before += usize::from(at < front);
             out.push(child);
         } else {
             out.extend(take(&mut child, wanted));
@@ -90,7 +106,7 @@ pub(super) fn take(
         }
     }
     if let PanelInfo::Tabs { active_index } = &mut panel.info {
-        *active_index = (*active_index).min(rest.len().saturating_sub(1));
+        *active_index = (front - before).min(rest.len().saturating_sub(1));
     }
     panel.children = rest;
     out
