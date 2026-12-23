@@ -407,7 +407,7 @@ fn a_trust_save_failure_before_send_reports_a_status_error(cx: &mut TestAppConte
     cx.click("chat.trust.accept");
     wait_until(cx, |cx| {
         cx.activity(|a, _| {
-            a.message
+            a.message()
                 .as_ref()
                 .is_some_and(|m| m.error && m.text.starts_with("Cannot save the trust"))
         })

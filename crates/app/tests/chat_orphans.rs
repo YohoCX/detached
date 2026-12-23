@@ -196,7 +196,7 @@ fn reopening_a_chat_whose_folder_is_gone_opens_read_only_with_one_notice_and_pru
             "gone-folder chat must never open a live chat or start an agent"
         );
         let activity = kernel::activity::Activity::global(cx).read(cx);
-        let msg = activity.message.as_ref().expect("short notice shown");
+        let msg = activity.message().expect("short notice shown");
         assert!(msg.text.contains("read-only from archive"));
         assert!(!msg.error);
         assert!(activity.log.is_empty());

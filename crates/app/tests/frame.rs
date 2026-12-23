@@ -198,37 +198,23 @@ fn a_crash_report_newer_than_the_last_noticed_raises_a_notice_once(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn an_error_lands_in_events_and_its_message_goes_after_10_s(cx: &mut TestAppContext) {
+fn an_error_lands_in_events_and_moves_nothing(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
-    assert!(
-        cx.find("status.bar").is_none(),
-        "empty status bar collapses"
-    );
-    let initial_page = cx.find("shell.page").unwrap().bounds();
+    let page = cx.find("shell.page").unwrap().bounds();
     cx.activity(|s, cx| s.say("Boom", true, cx));
-    assert!(cx.find("status.events").is_none());
-    assert_eq!(unread(cx), 1);
-    let menu = cx.find("rail").unwrap().bounds();
-    let status = cx.find("status.bar").unwrap().bounds();
-    assert_eq!(
-        cx.find("shell.page").unwrap().bounds(),
-        initial_page,
-        "the status does not shift layout"
-    );
-    assert!(menu.contains(&status.center()), "at the foot of the menu");
-    cx.executor().advance_clock(Duration::from_secs(11));
     settle(cx);
-    assert!(cx.find("status.message").is_none(), "gone after 10 s");
-    assert!(cx.find("status.bar").is_none(), "nothing left to say");
+    assert_eq!(unread(cx), 1);
+    assert_eq!(cx.find("shell.page").unwrap().bounds(), page);
+    let card = cx.find("notices").unwrap().bounds();
+    assert!(card.left() > page.center().x && card.top() > page.center().y);
 
     act(cx, "panel.events");
-    let row = cx
-        .find(("events.row", 0usize))
-        .and_then(|e| e.label().map(String::from));
-    assert_eq!(row.as_deref(), Some("Boom"), "kept in Events");
+    assert_eq!(
+        label(cx, ("events.row", 0usize)).as_deref(),
+        Some("Boom"),
+        "kept in Events"
+    );
     assert_eq!(unread(cx), 0, "read");
-    cx.click("events.clear");
-    assert!(cx.find("status.bar").is_none());
 }
 
 fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
@@ -240,7 +226,7 @@ fn unread(cx: &mut VisualTestContext) -> usize {
 }
 
 #[gpui_kit::test]
-fn the_menu_s_top_foot_and_status_stay_inside_it_at_130_percent(cx: &mut TestAppContext) {
+fn the_menu_s_top_foot_and_jobs_stay_inside_it_at_130_percent(cx: &mut TestAppContext) {
     use kernel::activity::Op;
 
     let long_ws = "Very Long Workspace Name That Would Overflow A Narrow Title Bar";
@@ -286,11 +272,18 @@ fn the_menu_s_top_foot_and_status_stay_inside_it_at_130_percent(cx: &mut TestApp
         cx.notify();
     });
     settle(app);
-    assert_eq!(label(app, "status.ops.more").as_deref(), Some("+1 op"));
+    let more = |app: &mut VisualTestContext| {
+        app.update(|w, _| {
+            gpui_kit::base::test_support::texts(w)
+                .iter()
+                .any(|t| t.text() == "+1 more" && t.visible())
+        })
+    };
+    assert!(more(app));
     assert!(app.find(("op.cancel", 101usize)).is_some());
     assert!(app.find(("op.cancel", 102usize)).is_none());
 
-    let bar_b = app.find("status.bar").unwrap().bounds();
+    let bar_b = app.find(("op", 101usize)).unwrap().bounds();
     assert!(bar_b.left() >= menu.left() && bar_b.right() <= menu.right());
     assert!(bar_b.bottom() <= settings.top());
     assert!(app.find(("op.cancel", 101usize)).unwrap().visible());

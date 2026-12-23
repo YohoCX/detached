@@ -468,37 +468,6 @@ fn show_diff_focuses_the_diff_only_when_asked(cx: &mut TestAppContext) {
     wait_until(cx, |cx| diff_focused(cx) == Some(true));
 }
 
-#[gpui_kit::test]
-fn the_path_of_what_is_open_goes_on_another_page(cx: &mut TestAppContext) {
-    let cx = &mut open_app_with(cx, layout);
-    let doc = readme(cx);
-    show(cx, doc.clone(), false);
-    wait_until(cx, |cx| cx.find("status.path").is_some());
-    cx.click("page.today");
-    assert!(cx.find("status.path").is_none());
-    show(cx, doc, false);
-    assert!(cx.find("status.path").is_some());
-}
-
-#[gpui_kit::test]
-fn a_status_message_covers_neither_the_path_nor_the_center(cx: &mut TestAppContext) {
-    let long = "a/deeply/nested/directory/structure/with/a_very_long_status_path_filename_for_layout_testing.txt";
-    let cx = &mut open_app_with(cx, |sb| {
-        let root = repo(sb, "app");
-        sb.commit_files(&root, "long", [(long, "base\n")]);
-    });
-    let root = cx.sb.root().join("repos/app");
-    open(cx, &root, None, long, Some(1));
-    wait_until(cx, |cx| cx.find("status.path").is_some());
-    cx.activity(|s, cx| s.say("Fetched", false, cx));
-    let path = cx.find("status.path").unwrap();
-    let msg = cx.find("status.message").unwrap();
-    assert!(path.visible());
-    assert!(msg.visible());
-    assert!(!path.bounds().intersects(&msg.bounds()));
-    assert!(msg.bounds().size.width > px(0.));
-}
-
 struct Note;
 
 impl Render for Note {

@@ -496,9 +496,7 @@ fn council_sidebar_and_start_form_fit_narrow_pane_at_130_text(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn council_live_participants_status_bar_and_stats_toggle_keep_stable_bounds(
-    cx: &mut TestAppContext,
-) {
+fn council_live_participants_and_stats_toggle_keep_stable_bounds(cx: &mut TestAppContext) {
     use detached_core::council::record::{End, Event, Gate, Record, Started, Subject};
     use detached_core::council::run;
     use detached_core::host::{Class, Finding as HostFinding, Severity};
@@ -614,7 +612,7 @@ fn council_live_participants_status_bar_and_stats_toggle_keep_stable_bounds(
     wait_until(&mut app, |cx| {
         cx.find(("council.participant.live", 0usize)).is_some()
     });
-    assert!(app.find("status.bar").is_none(), "a run stays on its page");
+    assert!(app.find("notices").is_none(), "a run stays on its page");
     let card_plain = bounds_of(&mut app, ("council.participant.live", 0usize));
 
     app.update(|w, cx| {

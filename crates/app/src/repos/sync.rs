@@ -123,7 +123,7 @@ fn failure(operation: &str, name: &str, error: String, cx: &mut App) {
         ..Notice::default()
     };
     Activity::global(cx).update(cx, |a, cx| {
-        a.report(notice, (summary != error).then_some(error), cx);
+        a.notify_with_details(notice, (summary != error).then_some(error), cx);
     });
 }
 
@@ -257,7 +257,7 @@ fn sync_batch(
                 ..Notice::default()
             };
             Activity::global(cx).update(cx, |a, cx| {
-                a.report(
+                a.notify_with_details(
                     notice,
                     (!details.is_empty()).then(|| details.join("\n")),
                     cx,
@@ -336,7 +336,7 @@ pub(super) fn prune_repos_in(scope: Scope, repos: Vec<String>, cx: &mut App) {
                 ..Notice::default()
             };
             Activity::global(cx).update(cx, |a, cx| {
-                a.report(
+                a.notify_with_details(
                     notice,
                     (!details.is_empty()).then(|| details.join("\n")),
                     cx,

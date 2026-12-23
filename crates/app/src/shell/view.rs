@@ -70,7 +70,6 @@ impl Shell {
             }
             cx.defer(move |cx| dock::set_on_mission(on, cx));
         });
-        self.path.update(cx, |_, cx| cx.notify());
     }
 
     fn menu_is_over(&self, window: &Window) -> bool {
@@ -295,17 +294,17 @@ impl Shell {
             false => self.framed(window, cx),
         };
         let labels = self.labels.render(window, cx, label_scroll);
-        // Without the menu there is no foot to say it in.
+        // Without the menu there is no foot for what runs.
         let menu = super::menu_beside(window, cx)
             || self.menu_is_over(window)
             || settings::shown(window, cx);
-        let status = (!menu).then(|| {
+        let jobs = (!menu).then(|| {
             div()
                 .absolute()
                 .left(space::LG)
                 .bottom(space::LG)
                 .max_w(size::rail())
-                .child(self.status.clone())
+                .child(self.jobs.clone())
         });
 
         div()
@@ -326,7 +325,7 @@ impl Shell {
             .size_full()
             .text_color(ui::theme(cx).fg)
             .child(framed)
-            .children(status)
+            .children(jobs)
             .children(self.overlays.iter().cloned())
             .child(self.overlay_layer.clone())
             .child(self.notices.clone())

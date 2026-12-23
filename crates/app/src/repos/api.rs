@@ -109,7 +109,7 @@ pub(crate) fn finish_checkout(
         }
     };
     Activity::global(cx).update(cx, |activity, cx| {
-        activity.report(notice, details, cx);
+        activity.notify_with_details(notice, details, cx);
     });
 }
 

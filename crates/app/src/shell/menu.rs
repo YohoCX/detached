@@ -117,7 +117,7 @@ impl Shell {
         column()
             .gap(space::XS)
             .pt(space::SM)
-            .child(self.status.clone())
+            .child(self.jobs.clone())
             .children(update(cx))
             .children(self.limits(cx))
             .child(

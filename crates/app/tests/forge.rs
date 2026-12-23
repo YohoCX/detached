@@ -81,7 +81,7 @@ fn shown_mr(cx: &mut VisualTestContext) -> Option<u64> {
 }
 
 fn said(cx: &mut VisualTestContext) -> Option<String> {
-    cx.activity(|s, _| s.message.clone().map(|m| m.text))
+    cx.activity(|s, _| s.message().map(|m| m.text))
 }
 
 fn click_in(cx: &mut VisualTestContext, scope: impl Into<ElementId>, id: impl Into<ElementId>) {

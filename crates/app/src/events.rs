@@ -259,7 +259,7 @@ impl Render for Events {
         };
         if let Some(last) = unread_last {
             let activity = activity.clone();
-            // Notify the status bar after the rows have been drawn.
+            // Notify the menu after the rows have been drawn.
             cx.defer(move |cx| activity.update(cx, |a, cx| a.read_log_through(None, last, cx)));
         }
         let this = cx.weak_entity();

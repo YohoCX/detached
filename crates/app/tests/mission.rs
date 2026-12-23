@@ -46,7 +46,7 @@ fn stands(app: &mut VisualTestContext, words: &str) {
         app,
         |app| label(app, "mission.next").as_deref() == Some(words),
         |app| {
-            let said = app.activity(|a, _| a.message.as_ref().map(|m| m.text.clone()));
+            let said = app.activity(|a, _| a.message().as_ref().map(|m| m.text.clone()));
             let next = label(app, "mission.next");
             format!("{next:?}, said {said:?}")
         },

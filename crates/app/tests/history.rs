@@ -616,7 +616,7 @@ fn file_history_of_a_diff_opens_repo_bound_log_without_changing_current_repo(
 fn file_history_without_a_shown_file_says_so(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
     assert!(cx.update(|w, cx| actions::run(w, cx, "vcs.fileHistory")));
-    let said = cx.activity(|s, _| s.message.clone().map(|m| (m.text, m.error)));
+    let said = cx.activity(|s, _| s.message().map(|m| (m.text, m.error)));
     assert_eq!(
         said,
         Some(("Open a file to show its history".into(), false))
@@ -1275,7 +1275,7 @@ fn right_click(cx: &mut VisualTestContext, i: usize, item: &str) {
 }
 
 fn said(cx: &mut VisualTestContext) -> Option<(String, bool)> {
-    cx.activity(|s, _| s.message.clone().map(|m| (m.text, m.error)))
+    cx.activity(|s, _| s.message().map(|m| (m.text, m.error)))
 }
 
 fn selection(cx: &mut VisualTestContext, n: usize) -> Vec<bool> {

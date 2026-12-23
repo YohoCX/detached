@@ -655,7 +655,7 @@ fn archive_remove_all_worktrees_removes_clean_and_ignored_trees_and_keeps_sessio
         cx.read(|cx| {
             kernel::activity::Activity::global(cx)
                 .read(cx)
-                .message
+                .message()
                 .as_ref()
                 .is_some_and(|m| m.error && m.text.contains("has changes"))
         })

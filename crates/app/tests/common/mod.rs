@@ -24,7 +24,7 @@ use gpui_kit::{
     AnyWindowHandle, App, Context, ElementId, HeadlessAppContext, Role, ScrollDelta, SharedString,
     TestAppContext, VisualTestContext, point, px,
 };
-use kernel::activity::Activity;
+use kernel::activity::{Activity, Level};
 use kernel::calls::Pipe;
 use kernel::repo::Repo;
 use kernel::ui_state;
@@ -687,6 +687,26 @@ pub fn open_tab(cx: &mut VisualTestContext, id: &str) {
 pub fn on_page(cx: &mut VisualTestContext, id: &str) -> bool {
     let row = cx.find(format!("page.{id}"));
     row.is_some_and(|row| row.selected() == Some(true))
+}
+
+/// What was said last, while it is in sight.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Message {
+    pub text: String,
+    pub error: bool,
+}
+
+pub trait Said {
+    fn message(&self) -> Option<Message>;
+}
+
+impl Said for Activity {
+    fn message(&self) -> Option<Message> {
+        self.notices.last().map(|n| Message {
+            text: n.title.clone(),
+            error: n.level == Level::Error,
+        })
+    }
 }
 
 /// Opens the page of repositories.

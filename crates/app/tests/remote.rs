@@ -882,7 +882,7 @@ fn places_shows_down_host_workspaces_dimmed_and_connects_on_select(cx: &mut Test
             cx.update(|_, cx| {
                 kernel::activity::Activity::global(cx)
                     .read(cx)
-                    .message
+                    .message()
                     .as_ref()
                     .is_some_and(|m| m.error && m.text.contains("Studio"))
             })
@@ -891,7 +891,7 @@ fn places_shows_down_host_workspaces_dimmed_and_connects_on_select(cx: &mut Test
             let msg = cx.update(|_, cx| {
                 kernel::activity::Activity::global(cx)
                     .read(cx)
-                    .message
+                    .message()
                     .as_ref()
                     .map(|m| (m.error, m.text.clone()))
             });
