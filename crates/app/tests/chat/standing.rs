@@ -71,3 +71,67 @@ fn a_newer_agent_is_a_quiet_line_and_restart_moves_the_chat_to_it(cx: &mut TestA
     wait_for_item(cx, "Restarted on Claude 2.1.401.");
     assert!(cx.find("chat.newer").is_none());
 }
+
+#[gpui_kit::test]
+fn another_agent_goes_on_while_a_limit_is_out(cx: &mut TestAppContext) {
+    let cx = &mut open_seeded(cx, codex);
+    say(cx, "say The plan is ready");
+    wait_for_item(cx, "The plan is ready");
+    idle(cx);
+    let until = detached_core::os::now_ms() / 1000 + 5000;
+    say(cx, &format!("limited-until {until}"));
+    wait_until(cx, |cx| cx.find("chat.goOnWith").is_some());
+    assert_eq!(
+        label(cx, "chat.goOnWith").as_deref(),
+        Some("Go on with Codex")
+    );
+    cx.click("chat.goOnWith");
+    wait_for_item(cx, "Went on with Codex");
+    wait_until(cx, |cx| cx.find("chat.limited").is_none());
+    idle(cx);
+    let solo = cx.sb.solo().display().to_string();
+    cx.update(|_, cx| {
+        let chat = chat::find(&solo, 0, cx).unwrap();
+        let chat = chat.read(cx);
+        assert_eq!(chat.provider.id, "codex");
+        assert_eq!(chat.sessions.len(), 2, "one chat, two conversations");
+    });
+    wait_for_item(cx, "The plan is ready");
+}
+
+#[gpui_kit::test]
+fn an_agent_whose_limit_is_out_too_does_not_go_on(cx: &mut TestAppContext) {
+    let cx = &mut open_seeded(cx, |sb| {
+        codex(sb);
+        let week = detached_core::backend::Limit {
+            name: "Week".into(),
+            used: 100.,
+            resets: None,
+            read_at: detached_core::os::now_ms(),
+        };
+        detached_core::limits::record(&sb.state, "codex", None, &[week]).unwrap();
+    });
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| kernel::agents::Agents::global(cx).read(cx).loaded())
+    });
+    let until = detached_core::os::now_ms() / 1000 + 5000;
+    say(cx, &format!("limited-until {until}"));
+    wait_until(cx, |cx| cx.find("chat.limited").is_some());
+    settle(cx);
+    assert!(cx.find("chat.goOnWith").is_none());
+}
+
+#[gpui_kit::test]
+fn an_agent_that_is_not_logged_in_says_so_and_logs_in(cx: &mut TestAppContext) {
+    let cx = &mut open_seeded(cx, |sb| {
+        std::fs::write(sb.path("claude/fake-logged-out"), "").unwrap();
+    });
+    wait_until(cx, |cx| cx.find("chat.loggedOut").is_some());
+    assert_eq!(
+        label(cx, "chat.loggedOut").as_deref(),
+        Some("Claude is not logged in")
+    );
+    cx.click("chat.logIn");
+    wait_until(cx, |cx| cx.find("agents.claude.row").is_some());
+    wait_until(cx, |cx| cx.find("console").is_some());
+}

@@ -134,6 +134,8 @@ pub enum ChatAction {
     TogglePlugin(String),
     SaveDefaults,
     Provider(String),
+    /// Goes on with this agent, as the limit of the chat's own is out.
+    GoOnWith(String),
     Trust {
         fingerprint: String,
         accept: bool,
@@ -575,6 +577,12 @@ fn apply(chat: &mut Chat, action: ChatAction, cx: &mut gpui::Context<Chat>) -> R
                 return Err(error("This agent is no longer available for the chat"));
             }
             chat.set_provider(p, cx);
+        }
+        ChatAction::GoOnWith(id) => {
+            let p = provider(&id)?;
+            if !chat.go_on_with(p, cx) {
+                return Err(error(&format!("{} cannot go on here now", p.name)));
+            }
         }
         ChatAction::Prepare => chat.prepare(cx),
         _ => return Err(error("The chat has changed")),

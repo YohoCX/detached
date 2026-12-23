@@ -101,11 +101,19 @@ pub fn record(
     Ok(previous)
 }
 
+fn full(limit: &Limit, now: u64) -> bool {
+    limit.used >= 100. && limit.resets.is_none_or(|reset| reset > now)
+}
+
+pub fn used_up(windows: &[Limit], now: u64) -> bool {
+    windows.iter().any(|l| full(l, now))
+}
+
 /// When the full windows reset: the latest reset, while each full one has one after `now`.
 pub fn reset(windows: &[Limit], now: u64) -> Option<u64> {
     windows
         .iter()
-        .filter(|l| l.used >= 100. && l.resets.is_none_or(|reset| reset > now))
+        .filter(|l| full(l, now))
         .try_fold(0, |latest, limit| Some(latest.max(limit.resets?)))
         .filter(|&latest| latest != 0)
 }

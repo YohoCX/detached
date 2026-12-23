@@ -28,13 +28,14 @@ use crate::terminal::{self, Closed, Console, console};
 const LOGIN_EVERY: Duration = Duration::from_secs(4);
 
 pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
-    agent_page(Workspace::get(cx).scope().clone(), None, window, cx)
+    agent_page(Workspace::get(cx).scope().clone(), None, false, window, cx)
 }
 
-/// The agents of the machine of `scope`, with the details of `open` in sight.
+/// The agents of the machine of `scope`, with the details of `open` in sight or its login begun.
 pub(super) fn agent_page(
     scope: Scope,
     open: Option<&'static str>,
+    log_in: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyView {
@@ -60,14 +61,21 @@ pub(super) fn agent_page(
         if let Some(settings) = Settings::entity_in(cx, scope.id()) {
             cx.observe(&settings, |_, _, cx| cx.notify()).detach();
         }
-        Page {
+        let login = (agents.read(cx).rows.iter())
+            .find(|r| log_in && Some(r.provider.id) == open)
+            .and_then(|r| Some(adapters::login(r.provider, &r.cli.as_ref()?.path)));
+        let mut page = Page {
             agents,
             scope,
-            open,
+            open: open.filter(|_| !log_in),
             paths,
             at_work: None,
             loaded: false,
+        };
+        if let (Some(agent), Some(line)) = (open, login) {
+            page.run(agent, false, &line, window, cx);
         }
+        page
     })
     .into()
 }

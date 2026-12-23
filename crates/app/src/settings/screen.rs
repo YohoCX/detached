@@ -246,10 +246,17 @@ impl Screen {
             self.show(request.0, cx);
         }
         match &request.2 {
-            Some(OpenTarget::Agent { scope, provider }) => {
+            Some(OpenTarget::Agent {
+                scope,
+                provider,
+                log_in,
+            }) => {
                 let key = (scope.id().clone(), *provider);
+                if *log_in {
+                    self.agent_pages.remove(&key);
+                }
                 self.agent_pages.entry(key.clone()).or_insert_with(|| {
-                    agents::agent_page(scope.clone(), Some(*provider), window, cx)
+                    agents::agent_page(scope.clone(), Some(*provider), *log_in, window, cx)
                 });
                 self.agent_target = Some(key);
             }

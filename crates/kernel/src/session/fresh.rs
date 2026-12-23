@@ -1,9 +1,9 @@
-//! A new conversation under the same chat, once the old one's context is nearly full. It goes on
-//! from the mission's memory and the last messages.
+//! A new conversation under the same chat, once the old one's context is nearly full or its agent's
+//! limit is out. It goes on from the mission's memory and the last messages.
 
 use detached_core::sessions::tasks::memory;
 use detached_core::state::AppState;
-use gpui::Context;
+use gpui::{App, Context};
 use serde::{Deserialize, Serialize};
 
 use super::access::Room;
@@ -23,6 +23,9 @@ pub(super) struct Fresh {
     from: Option<String>,
     /// The last messages, until the first prompt took them.
     last: String,
+    /// Another agent has it.
+    #[serde(default)]
+    pub(super) handed: bool,
 }
 
 impl Session {
@@ -40,9 +43,30 @@ impl Session {
         self.renewal.fresh = Some(Fresh {
             from: Some(id),
             last: last(&self.items),
+            handed: false,
         });
         self.swap(cx);
         true
+    }
+
+    /// Whether another agent can take the turn that waits for the limit's reset.
+    pub fn can_hand_over(&self, cx: &App) -> bool {
+        self.resume_at.is_some()
+            && self.state == State::Idle
+            && !self.is_worker()
+            && self.id.as_ref().is_some_and(|id| !inbox::awaited(cx, id))
+    }
+
+    /// Ends the conversation for another agent to go on with its turn in a new one.
+    pub(crate) fn hand_over(&mut self, cx: &mut Context<Self>) {
+        self.resume_at = None;
+        self.resume = self.wake_due.is_none();
+        self.renewal.fresh = Some(Fresh {
+            from: self.id.clone(),
+            last: last(&self.items),
+            handed: true,
+        });
+        self.swap(cx);
     }
 
     /// The conversation a new process goes on with.
@@ -85,8 +109,8 @@ impl Session {
 pub(super) fn opening(core: &AppState, room: Option<&Room>, last: &str) -> String {
     let memory = room.and_then(|r| memory::read(core, &r.owner.0, &r.owner.1).ok());
     format!(
-        "\n\nThis conversation goes on from an earlier one, whose context was full. What the \
-         mission remembers:\n\n{}\n## The last messages\n\n{last}",
+        "\n\nThis conversation goes on from an earlier one. What the mission \
+         remembers:\n\n{}\n## The last messages\n\n{last}",
         memory.unwrap_or_default()
     )
 }

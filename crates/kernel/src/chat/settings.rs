@@ -393,7 +393,7 @@ pub fn cached_efforts<'a>(
     }
 }
 
-fn choices(preset: &Preset, p: &Provider) -> Choices {
+pub(super) fn choices(preset: &Preset, p: &Provider) -> Choices {
     let mut choices = preset.providers.get(p.id).cloned().unwrap_or_default();
     choices.mode = choices
         .mode

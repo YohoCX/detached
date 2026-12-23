@@ -505,14 +505,11 @@ fn pick(cx: &mut VisualTestContext, trigger: &'static str, label: &str) {
 }
 
 fn new_chat(cx: &mut VisualTestContext) {
-    let here = cx.workspace(|w, _| {
-        let repo = w.session_current().map(|r| r.to_string());
-        repo.filter(|_| w.session_id() == detached_core::sessions::MAIN)
-    });
-    match here {
-        Some(repo) => cx.update(|_, cx| chat::new_chat(repo, cx)),
-        None => act(cx, "agent.chat"),
+    if cx.workspace(|w, _| w.session_id() != detached_core::sessions::MAIN) {
+        return act(cx, "agent.chat");
     }
+    let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
+    cx.update(|_, cx| chat::new_chat(repo, cx));
     settle(cx);
 }
 

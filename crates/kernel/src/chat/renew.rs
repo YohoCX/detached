@@ -1,13 +1,16 @@
-//! Chats that run on an older version of their agent than the installed one.
+//! Chats that move to another process: a newer version of their agent, or another agent.
 
 use detached_core::adapters::Provider;
-use gpui::{App, Entity};
+use detached_core::chat_settings::Preset;
+use gpui::{App, Context, Entity};
 
 use super::registry::Chats;
-use super::{Chat, locals};
+use super::settings::choices;
+use super::{Chat, locals, provider_config};
 use crate::agents::Agents;
 use crate::calls::Machine;
 use crate::session::Session;
+use crate::settings::Settings;
 
 pub(super) fn init(cx: &mut App) {
     cx.observe(&Agents::global(cx), |_, cx| {
@@ -34,6 +37,23 @@ pub fn outdated(machine: &Machine, provider: &Provider, cx: &App) -> Vec<Entity<
         })
         .cloned()
         .collect()
+}
+
+impl Chat {
+    /// Goes on in a new conversation with `p`, as its own agent's limit is out.
+    pub(crate) fn go_on_with(&mut self, p: &'static Provider, cx: &mut Context<Self>) -> bool {
+        let limited = self.live(cx).filter(|s| s.read(cx).can_hand_over(cx));
+        let Some(s) = limited.filter(|_| {
+            !self.is_mirror() && p.id != self.provider.id && provider_config(cx).shows(p)
+        }) else {
+            return false;
+        };
+        let mode = self.provider.parse_mode(self.mode());
+        self.apply(p, choices(&Preset::read(Settings::get(cx)), p));
+        self.mode = mode.map(|m| m.as_str().into());
+        s.update(cx, |s, cx| s.hand_over(cx));
+        true
+    }
 }
 
 pub(crate) fn renew_all(provider: &Provider, cx: &mut App) {

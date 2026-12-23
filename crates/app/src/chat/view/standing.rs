@@ -1,7 +1,10 @@
-//! What stands over the box while it is so: a limit that is out, an agent that stopped or has a
-//! newer version.
+//! What stands over the box while it is so: an agent that is not logged in, stopped or has a newer
+//! version, a limit that is out.
 
-use gpui_kit::{AnyElement, Context, IntoElement};
+use detached_core::adapters::Provider;
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::{AnyElement, App, Context, IntoElement};
+use kernel::calls::ChatAction;
 use kit::Tone;
 use kit::controls::{Button, button};
 use kit::patterns::{banner, happened};
@@ -12,6 +15,21 @@ impl ChatView {
     pub(super) fn standing(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let chat = self.session.read(cx);
         let provider = chat.provider;
+        if self.agents.read(cx).logged_out(provider) {
+            let scope = crate::chat::route(chat.scope(), cx)?;
+            let log_in = button("chat.logIn", "Log in").on_click(move |_, window, cx| {
+                crate::settings::log_in(scope.clone(), provider.id, window, cx)
+            });
+            return Some(
+                banner(
+                    "chat.loggedOut",
+                    format!("{} is not logged in", provider.short_name),
+                )
+                .tone(Tone::Waits)
+                .button(log_in)
+                .into_any_element(),
+            );
+        }
         if chat.can_restart(cx) {
             return Some(
                 happened("chat.stopped", "The agent stopped")
@@ -40,6 +58,9 @@ impl ChatView {
             return Some(
                 banner("chat.limited", words)
                     .tone(Tone::Waits)
+                    .when_some(self.stand_in(cx), |band, p| {
+                        band.button(self.go_on_with(p, !s.tasks.is_empty(), cx))
+                    })
                     .into_any_element(),
             );
         }
@@ -55,6 +76,29 @@ impl ChatView {
                 .action(restart("chat.renew", cx))
                 .into_any_element(),
         })
+    }
+
+    /// Who can go on while the limit of the chat's own agent is out.
+    fn stand_in(&self, cx: &App) -> Option<&'static Provider> {
+        let chat = self.session.read(cx);
+        if !chat.current()?.read(cx).can_hand_over(cx) {
+            return None;
+        }
+        let config = kernel::chat::provider_config_in(chat.scope(), cx);
+        let limits = self.quota.as_ref()?.read(cx).value.as_ref()?;
+        (self.agents.read(cx)).stand_in(chat.provider, &config, limits)
+    }
+
+    fn go_on_with(&self, p: &'static Provider, cuts: bool, cx: &Context<Self>) -> Button {
+        button("chat.goOnWith", format!("Go on with {}", p.short_name))
+            .when(cuts, |b| {
+                b.tip("Ends the commands that run in the background")
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let go = ChatAction::GoOnWith(p.id.into());
+                crate::chat::command(&this.session, go, cx);
+                this.focus(window, cx);
+            }))
     }
 }
 
