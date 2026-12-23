@@ -5,7 +5,7 @@ use kit::basis::Icon;
 use kit::patterns::{Chooser, Line, group, level, line};
 use ui::fuzzy;
 
-use super::palette::{GROUPS, action_group};
+use super::palette::{GROUPS, action_group, action_icon};
 use crate::{actions, keymap, settings, window};
 
 const SHEET: &str = "keymap.sheet";
@@ -46,6 +46,7 @@ fn lines(typed: &str, terminal: bool, cx: &App) -> Vec<Line> {
             let id = action.id;
             let letters = hit.indices.into_iter();
             line(action.title)
+                .icon(action_icon(action))
                 .typed(letters.filter(|n| *n < action.title.len()).collect())
                 .keys(keys.clone())
                 .off((!can).then_some("Not here"))

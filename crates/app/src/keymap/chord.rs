@@ -134,7 +134,13 @@ pub(super) fn format_key(k: &Keys, mac: bool) -> String {
         .filter(|(_, on)| *on)
         .map(|(n, _)| *n)
         .collect();
-    parts.push(&k.label);
+    parts.push(match k.key.as_str() {
+        "up" if mac => "↑",
+        "down" if mac => "↓",
+        "left" if mac => "←",
+        "right" if mac => "→",
+        _ => &k.label,
+    });
     parts.join(if mac { "" } else { "+" })
 }
 

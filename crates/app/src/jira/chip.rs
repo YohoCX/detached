@@ -9,9 +9,9 @@ use detached_core::tracker::{Board, TrackerSource, extract_keys};
 use detached_core::types::RepoStatus;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, AppContext, Context, Div, ElementId, Entity, Global, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Render, Role,
-    StatefulInteractiveElement, Styled, Subscription, Window, div,
+    App, AppContext, Context, Div, ElementId, Entity, Global, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription,
+    Window, div,
 };
 use kernel::calls::{JiraIssueDetail, Scope, ScopeId};
 use kernel::jira as kernel_jira;

@@ -437,9 +437,10 @@ impl Render for Find {
             false => None,
         };
         let query = field("find.text", &self.input, "Text to find");
+        let glob = field("find.glob", &self.glob, "File mask").bare();
         let mut face = palette("find", "Find in Files", query, |_, cx| show(false, cx))
             .wide()
-            .under(field("find.glob", &self.glob, "File mask").bare())
+            .under(div().flex_1().min_w_0().child(glob))
             .under(said("find.status", self.status(cx)))
             .hint(self.error.clone().or(note));
         for toggle in toggles {
@@ -451,6 +452,7 @@ impl Render for Find {
         if let Some(picker) = picker {
             face = face.end(picker);
         }
+        let none = self.count == 0 && !self.running && !self.input.read(cx).value().is_empty();
         let this = cx.weak_entity();
         let face = face.rows(
             "find.list",
@@ -463,6 +465,10 @@ impl Render for Find {
                 div().children(row.ok().flatten())
             },
         );
+        let face = match none {
+            true => face.none("find.none", "No matches"),
+            false => face,
+        };
         div()
             .capture_action(cx.listener(|_, _: &Escape, _, cx| {
                 show(false, cx);

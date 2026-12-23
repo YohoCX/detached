@@ -6,6 +6,7 @@ use kernel::calls::ScopeId;
 use kernel::doc::{Doc, Location};
 use kernel::waiting::{Entry, Waiting};
 use kernel::workspace::Workspace;
+use kit::basis::Icon;
 use kit::patterns::walk;
 
 use super::{Item, Mode, Palette, Row, Search, close, hits};
@@ -37,6 +38,15 @@ pub(in crate::search) fn action_group(a: &Action) -> &'static str {
         actions::Group::View => "Window",
         actions::Group::Vcs | actions::Group::Diff => "Git",
         actions::Group::Plugins => "Plugins",
+    }
+}
+
+pub(in crate::search) fn action_icon(a: &Action) -> Icon {
+    match a.group {
+        actions::Group::Navigate | actions::Group::Search => Icon::Search,
+        actions::Group::View => Icon::Overview,
+        actions::Group::Vcs | actions::Group::Diff => Icon::Branch,
+        actions::Group::Plugins => Icon::Plugin,
     }
 }
 
