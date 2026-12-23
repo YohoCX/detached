@@ -24,6 +24,7 @@ use kit::{Tone, colors};
 
 use super::mr::{bare_title, location, number};
 use super::{name, now};
+use crate::actions;
 use crate::repos::{self, RepoScope};
 use crate::settings;
 use crate::util::{ago, fuzzy};
@@ -50,6 +51,10 @@ fn open_mr(repo: String, number: u64, window: &mut Window, cx: &mut App) {
     let loc = location(repo, number);
     nav::visit(cx, &loc);
     crate::dock::open_beside(loc.into(), true, window, cx);
+}
+
+fn create(window: &mut Window, cx: &mut App) {
+    actions::dispatch(window, cx, "mr.create");
 }
 
 fn pipeline_explanation(status: Option<&PipelineStatus>) -> &'static str {
@@ -299,6 +304,7 @@ impl MrList {
         );
         let refresh = icon_button("mrs.refresh", Icon::Refresh, "Refresh")
             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+        let create = button("mrs.create", "Create").on_click(|_, w, cx| create(w, cx));
         row()
             .gap(space::LG)
             .child(div().flex_1().min_w_0().child(title("Merge requests")))
@@ -307,7 +313,8 @@ impl MrList {
                     .flex_none()
                     .gap(space::XS)
                     .children(picker)
-                    .child(refresh),
+                    .child(refresh)
+                    .child(create),
             )
     }
 
@@ -507,6 +514,18 @@ impl MrList {
     fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if e.keystroke.modifiers.modified() || !self.focus.is_focused(window) {
             return;
+        }
+        match e.keystroke.key.as_str() {
+            "r" => {
+                self.refresh(cx);
+                return cx.stop_propagation();
+            }
+            "c" => {
+                // The action reads this list.
+                window.defer(cx, create);
+                return cx.stop_propagation();
+            }
+            _ => {}
         }
         let MrItems::Rows(rows) = &self.ensure_cache(cx).items else {
             return;

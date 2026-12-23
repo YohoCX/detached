@@ -166,8 +166,10 @@ fn a_repo_off_any_forge_says_so_as_mrs_do_and_its_actions_only_hint(cx: &mut Tes
 fn pipeline_run_opens_the_panel_with_the_form(cx: &mut TestAppContext) {
     let (mut app, _forge, _) = open_forge(cx);
     let cx = &mut app;
+    enter_room(cx, "main");
     show(cx, "gitlab");
-    assert!(cx.update(|w, cx| actions::run(w, cx, "pipeline.run")));
+    act(cx, "pipeline.run");
+    pick_checkout(cx, "gitlab");
     settle(cx);
     assert!(on_screen(cx, "bottom.Pipelines"));
     wait_until(cx, |cx| {
@@ -175,6 +177,33 @@ fn pipeline_run_opens_the_panel_with_the_form(cx: &mut TestAppContext) {
     });
     cx.click("run.cancel");
     assert!(cx.find("run.branch").is_none());
+}
+
+#[gpui_kit::test]
+fn pipeline_run_on_the_page_is_for_the_project_picked_there(cx: &mut TestAppContext) {
+    let (mut app, _forge, _) = open_forge(cx);
+    let cx = &mut app;
+    show(cx, "gitlab");
+    act(cx, "panel.pipelines");
+    let at = cx.workspace(|w, _| w.session_repos().iter().position(|r| r.name == "github"));
+    let github = ("pipelines.project", at.unwrap());
+    wait_until(cx, |cx| cx.find(github).is_some());
+    let form_of_github = |cx: &mut VisualTestContext| {
+        wait_until(cx, |cx| {
+            value(cx, "run.project").as_deref() == Some("github")
+        });
+        assert!(cx.update(|w, cx| pages::is_open(pages::PIPELINES, w, cx)));
+        cx.click("run.cancel");
+    };
+
+    cx.click(github);
+    act(cx, "pipeline.run");
+    form_of_github(cx);
+
+    cx.click("pipelines.project.all");
+    act(cx, "pipeline.run");
+    pick_checkout(cx, "github");
+    form_of_github(cx);
 }
 
 #[gpui_kit::test]

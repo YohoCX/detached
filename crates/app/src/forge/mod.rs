@@ -47,13 +47,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         badge: None,
         view: |w, cx| cx.new(|cx| MrList::new(w, cx)).into(),
         shown: None,
-        repo: Some(|v, cx| {
-            v.clone()
-                .downcast::<MrList>()
-                .ok()?
-                .read(cx)
-                .picked_repo(cx)
-        }),
+        repo: Some(mrs_repo),
     };
     let pipelines = ToolSpec {
         name: "pipelines",
@@ -65,16 +59,12 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         badge: None,
         view: |w, cx| cx.new(|cx| Pipelines::new(None, None, false, w, cx)).into(),
         shown: None,
-        repo: Some(|v, cx| {
-            v.clone()
-                .downcast::<Pipelines>()
-                .ok()?
-                .read(cx)
-                .picked_repo(cx)
-        }),
+        repo: Some(pipelines_repo),
     };
     panel::register_tool(cx, mrs);
     panel::register_tool(cx, pipelines);
+    pages::picks_repo(cx, pages::MERGE_REQUESTS, mrs_repo);
+    pages::picks_repo(cx, pages::PIPELINES, pipelines_repo);
     dock::register_doc(cx, "mr", MrDocs);
     dock::register_doc(cx, "job", JobDocs);
     window::foot(cx, Foot::Center, 0, |w, cx| {
@@ -101,14 +91,29 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             "pipeline.run",
             "Run Pipeline…",
             Group::Vcs,
-            |w, cx| {
-                let target = dock::active_repo(cx);
-                if let Some(view) = dock::open_view::<Pipelines>("pipelines", w, cx) {
-                    view.update(cx, |p, cx| p.open_run_for(target, w, cx));
-                }
-            },
+            |w, cx| dock::with_active_repo("Run Pipeline", run_pipeline, w, cx),
         ),
     ]
+}
+
+fn mrs_repo(view: &AnyView, cx: &App) -> Option<String> {
+    let list = view.clone().downcast::<MrList>().ok()?;
+    list.read(cx).picked_repo(cx)
+}
+
+fn pipelines_repo(view: &AnyView, cx: &App) -> Option<String> {
+    let list = view.clone().downcast::<Pipelines>().ok()?;
+    list.read(cx).picked_repo(cx)
+}
+
+/// Asks what to run in `repo`: on the page of pipelines when it is open, else in the panel.
+fn run_pipeline(repo: String, window: &mut Window, cx: &mut App) {
+    let page = pages::is_open(pages::PIPELINES, window, cx)
+        .then(|| pages::view(window, cx)?.downcast::<Pipelines>().ok())
+        .flatten();
+    if let Some(view) = page.or_else(|| dock::open_view::<Pipelines>("pipelines", window, cx)) {
+        view.update(cx, |p, cx| p.open_run_for(Some(repo), window, cx));
+    }
 }
 
 /// An MR's page.

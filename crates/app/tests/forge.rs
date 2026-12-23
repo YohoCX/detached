@@ -3,6 +3,7 @@ use std::time::Duration;
 use crate::common::*;
 use detached_app::actions;
 use detached_app::files::{self, DiffDoc, Side};
+use detached_app::pages;
 use detached_core::api;
 use detached_core::types::{AccountInput, MrAction, Provider};
 use detached_forge_fake::{Forge, Kind, Pipeline, Request, Status};
@@ -782,7 +783,7 @@ fn forge_headers_merge_thread_and_run_form_stay_stable_at_narrow_130_text(cx: &m
     forge.reset(seed.clone());
 
     cx.simulate_resize(size(px(920.), px(760.)));
-    cx.update(|w, cx| detached_app::pages::open(detached_app::pages::MISSION, w, cx));
+    cx.update(|w, cx| pages::open(pages::MISSION, w, cx));
     settle(cx);
     show(cx, "gitlab");
     enter_room(cx, "main");
@@ -1117,10 +1118,8 @@ fn mr_list_open_settings_targets_picked_repo_without_changing_current(cx: &mut T
     );
 }
 
-#[gpui_kit::test]
-fn mr_create_targets_focused_view_repo_and_switches_repo_in_form(cx: &mut TestAppContext) {
-    let (mut app, forge, _) = open_forge(cx);
-    let cx = &mut app;
+/// Puts both repositories on a pushed branch without a merge request, gitlab current; their paths.
+fn on_topic(cx: &mut TestApp) -> (String, String) {
     for dir in ["gitlab", "github"] {
         let repo = cx.sb.forge_dir().join(dir);
         cx.sb.git(&repo, &["switch", "-qc", "topic"]);
@@ -1147,6 +1146,21 @@ fn mr_create_targets_focused_view_repo_and_switches_repo_in_form(cx: &mut TestAp
             })
         })
     });
+    (gitlab, github)
+}
+
+fn pick_checkout(cx: &mut VisualTestContext, name: &str) {
+    wait_until(cx, |cx| row_of(cx, "palette.row", name).is_some());
+    assert!(cx.find("mr.form").is_none() && cx.find("run.form").is_none());
+    let row = row_of(cx, "palette.row", name).unwrap();
+    cx.click(row);
+}
+
+#[gpui_kit::test]
+fn mr_create_targets_focused_view_repo_and_switches_repo_in_form(cx: &mut TestAppContext) {
+    let (mut app, forge, _) = open_forge(cx);
+    let cx = &mut app;
+    let (gitlab, github) = on_topic(cx);
 
     // Focus MrList pinned to github while current repo stays gitlab.
     open_tab(cx, "tool.MRs");
@@ -1206,43 +1220,7 @@ fn mr_create_targets_focused_view_repo_and_switches_repo_in_form(cx: &mut TestAp
 fn mr_create_asks_checkout_from_all_repos_and_overview(cx: &mut TestAppContext) {
     let (mut app, _forge, _) = open_forge(cx);
     let cx = &mut app;
-    for dir in ["gitlab", "github"] {
-        let repo = cx.sb.forge_dir().join(dir);
-        cx.sb.git(&repo, &["switch", "-qc", "topic"]);
-        cx.sb
-            .commit_files(&repo, &format!("{dir} topic"), [("topic.txt", "topic\n")]);
-        cx.sb
-            .git(&repo, &["update-ref", "refs/remotes/origin/topic", "HEAD"]);
-        cx.sb.git(
-            &repo,
-            &["branch", "-q", "--set-upstream-to", "origin/topic"],
-        );
-    }
-    show(cx, "gitlab");
-    let (gitlab, github) = (repo_path(cx, "gitlab"), repo_path(cx, "github"));
-    cx.update(|_, cx| invalidate::rescan(cx));
-    wait_until(cx, |cx| {
-        [&gitlab, &github].iter().all(|path| {
-            cx.update(|_, cx| {
-                Repo::get(cx, path)
-                    .and_then(Repo::status)
-                    .and_then(|s| s.upstream.clone())
-                    .as_deref()
-                    == Some("origin/topic")
-            })
-        })
-    });
-
-    let pick_checkout = |cx: &mut VisualTestContext, name: &str| {
-        wait_until(cx, |cx| {
-            (0..4usize).any(|i| label(cx, ("palette.row", i)).as_deref() == Some(name))
-        });
-        assert!(cx.find("mr.form").is_none());
-        let row = (0..4usize)
-            .find(|&i| label(cx, ("palette.row", i)).as_deref() == Some(name))
-            .expect("checkout row");
-        cx.click(("palette.row", row));
-    };
+    let (gitlab, github) = on_topic(cx);
 
     // With nothing in focus it asks which checkout to use.
     act(cx, "mr.create");
@@ -1292,6 +1270,44 @@ fn mr_create_asks_checkout_from_all_repos_and_overview(cx: &mut TestAppContext) 
         cx.workspace(|w, _| w.current().map(String::from)),
         Some(gitlab)
     );
+}
+
+#[gpui_kit::test]
+fn the_page_of_merge_requests_creates_in_its_repository(cx: &mut TestAppContext) {
+    let (mut app, forge, _) = open_forge(cx);
+    let cx = &mut app;
+    on_topic(cx);
+    let form_of = |cx: &mut VisualTestContext, repo: &str| {
+        wait_until(cx, |cx| label(cx, "mr.repo").as_deref() == Some(repo));
+        cx.click("mr.cancel");
+        wait_until(cx, |cx| cx.find("mr.form").is_none());
+    };
+
+    act(cx, "panel.mergeRequests");
+    pick_repo(cx, "mrs.repo", "github");
+    cx.click("mrs.create");
+    form_of(cx, "github");
+
+    // The list has the keyboard: C creates, R reads again.
+    act(cx, "panel.mergeRequests");
+    cx.press("c");
+    form_of(cx, "github");
+    act(cx, "panel.mergeRequests");
+    let before = requested(&forge, "/ghe/api/graphql");
+    cx.press("r");
+    wait_until(cx, |_| requested(&forge, "/ghe/api/graphql") > before);
+
+    // In a field they are letters.
+    cx.click("mrs.search");
+    cx.press("c");
+    cx.press("r");
+    assert_eq!(value(cx, "mrs.search").as_deref(), Some("cr"));
+    assert!(cx.find("mr.form").is_none());
+
+    pick_repo(cx, "mrs.repo", "All repos");
+    act(cx, "mr.create");
+    pick_checkout(cx, "github");
+    form_of(cx, "github");
 }
 
 #[gpui_kit::test]
@@ -1402,8 +1418,6 @@ fn pipelines_run_form_and_mr_bar_pin_actions_at_720x480_with_large_text(cx: &mut
 
 #[gpui_kit::test]
 fn mrs_and_pipelines_open_their_pages_on_the_leader(cx: &mut TestAppContext) {
-    use detached_app::pages;
-
     let (mut app, _forge, _) = open_forge(cx);
     let cx = &mut app;
     show(cx, "gitlab");
@@ -1523,7 +1537,6 @@ fn mr_list_merges_toolbar_and_renders_one_line_rows_with_hover_tooltip(cx: &mut 
 
 #[gpui_kit::test]
 fn mr_list_page_fits_wide_and_narrow_clears_search_and_retries_errors(cx: &mut TestAppContext) {
-    use detached_app::pages;
     use detached_forge_fake::{Mr, MrState, Seed};
     use gpui_kit::{Role, size};
 

@@ -665,6 +665,12 @@ fn focused_doc_tab(cx: &App) -> Option<Entity<DocTab>> {
     focused_tab(cx).filter(|tab| w.shown().is_none_or(|doc| *doc == tab.read(cx).doc))
 }
 
+/// What the page in front is on, when a repository is picked there: one, or none for all.
+fn page_repo(cx: &App) -> Option<Option<String>> {
+    (hooks::active_view(cx)? == HostView::Other).then_some(())?;
+    crate::pages::picked_repo(hooks::main_window(cx)?.window_id(), cx)
+}
+
 /// Whether the current focus is Overview or an "All repos" view in a multi-repo session.
 pub fn repo_ambiguous(cx: &App) -> bool {
     let w = Workspace::get(cx);
@@ -676,7 +682,7 @@ pub fn repo_ambiguous(cx: &App) -> bool {
         return true;
     }
     if view.is_some_and(|v| v != HostView::Session) {
-        return false;
+        return page_repo(cx) == Some(None);
     }
     let focused = focused_doc_tab(cx);
     w.shown() == Some(&Doc::SessionOverview)
@@ -685,7 +691,7 @@ pub fn repo_ambiguous(cx: &App) -> bool {
         })
 }
 
-/// The repo for a global action: focused view's picked repo, else shown `Doc::repo()`, else
+/// The repo for a global action: the page's or the focused view's picked repo, else shown `Doc::repo()`, else
 /// `Workspace::session_current()`.
 pub fn active_repo(cx: &App) -> Option<String> {
     let w = Workspace::get(cx);
@@ -717,7 +723,9 @@ pub fn active_repo(cx: &App) -> Option<String> {
             return Some(repo);
         }
     }
-    w.session_current().map(String::from)
+    (page_repo(cx).flatten())
+        .filter(|path| in_session(path))
+        .or_else(|| w.session_current().map(String::from))
 }
 
 /// Runs `f` on the focused view's repo, or asks via `choose_checkout` when focus is on
