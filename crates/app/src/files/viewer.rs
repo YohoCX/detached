@@ -56,7 +56,6 @@ impl Viewer {
                 none,
             ),
             register(cx, "file.save", "Save", Group::View, none),
-            register(cx, "diff.show", "Show Diff", Group::Diff, diff_shown),
         ];
         Viewer {
             shown: None,
@@ -124,7 +123,7 @@ impl Render for Viewer {
 
 /// Show Diff: the selected change, or the shown file against its ref, or against HEAD from where
 /// the status says it was.
-fn diff_shown(window: &mut Window, cx: &mut App) {
+pub(super) fn diff_shown(window: &mut Window, cx: &mut App) {
     if let Some((doc, from_changes)) = changes::selected_diff(window, cx) {
         if from_changes {
             return super::api::show_companion_diff(doc, false, window, cx);

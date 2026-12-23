@@ -513,8 +513,8 @@ impl Render for Changes {
                     return;
                 }
                 match e.keystroke.key.as_str() {
-                    "j" | "down" => this.step(1, cx),
-                    "k" | "up" => this.step(-1, cx),
+                    "j" => this.step(1, cx),
+                    "k" => this.step(-1, cx),
                     "escape" => this.pick(None, cx),
                     _ => return,
                 }
