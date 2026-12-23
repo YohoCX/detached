@@ -4,6 +4,10 @@ Bugs and shortcuts found after milestone 1, newest first. Features go to [BACKLO
 
 | Issue | Where | Notes |
 | --- | --- | --- |
+| 0.11.0 never ran with a real agent | the whole client | Built and checked on the fakes only: a mission, its tasks, a restart of the CLI and asks wait for a run on a real `claude` and `codex`. |
+| A window on a second monitor is unchecked | `shell/place.rs` | The place, size and state come back in tests; two real monitors were not tried. |
+| Messages held while a mission is prepared may be lost when the app quits | `chat/view/preparing.rs` | They live in memory until the mission's chat exists. |
+| "Waiting for your review" on Today has no test | `today/work.rs` | The fake forge returns no reviewers. |
 | Manual platform checks never recorded | macOS menus, `make check-linux-docker`, accounts, terminal | macOS menu items (Hide, Hide Others, Show All, Minimize, Zoom, Quit) never signed off; `make check-linux-docker` never run from a Mac's Docker; the Keychain across a real signed update unchecked; terminal frame pacing on a 95 Hz display unmeasured; native Mozc/IBus IME in the terminal untested; the macOS PTY broker surviving a real crash and update unchecked on a Mac. |
 | `archive_reads_session_history_and_clears_only_legacy_chats` fails when the checkout lives inside the app's data directory | `crates/app` `tests/archive.rs` | Not reproduced from a temp directory laid out as `com.w-devs.detached/data/worktrees/x/crates/app`, nor with `TMPDIR` there; the sandbox sets its own config, data and cache directories, so the checkout's location reaches nothing the test reads. Rerun from a real managed worktree and keep the output. |
 | chrono is unmaintained | gpui-pre, gpui-kit; `deny.toml` | RUSTSEC-2026-0543; our crates moved to `time`, the kit still pulls chrono in, so `deny.toml` ignores it with that reason. gpui-kit 1.1.0 and gpui-pre 0.3.16 no longer depend on it directly: try with the kit upgrade. |
