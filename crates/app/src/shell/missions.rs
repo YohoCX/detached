@@ -88,6 +88,8 @@ struct Plan {
     rows: Vec<Entry>,
     picked: Option<String>,
     has_any: bool,
+    /// Something can be filtered, not the quiet main checkouts alone.
+    has_marks: bool,
 }
 
 /// Where a mission's name is edited.
@@ -362,6 +364,7 @@ fn plan(window: &Window, cx: &mut App) -> Plan {
         });
     }
     let has_any = !all.is_empty();
+    let has_marks = filter.is_some() || newest.len() + counts.iter().sum::<usize>() > 0;
     let rows = apply_filter(all, &scope, filter, picked.as_deref(), cx);
     Plan {
         counts,
@@ -369,6 +372,7 @@ fn plan(window: &Window, cx: &mut App) -> Plan {
         rows,
         picked,
         has_any,
+        has_marks,
     }
 }
 
@@ -398,6 +402,7 @@ pub(super) fn list(
         rows,
         picked,
         has_any,
+        has_marks,
     } = plan(window, cx);
     let show_head = has_any || filter.is_some();
     let empty_view = rows.is_empty().then_some(filter).flatten().map(|active| {
@@ -422,14 +427,21 @@ pub(super) fn list(
         .relative()
         .gap_0()
         .child(kit::basis::anchor("missions"))
-        .children(show_head.then(|| head(counts, filter, cx)))
+        .children(show_head.then(|| head(counts, filter, has_marks, cx)))
         .children(rows)
         .children(empty_view)
 }
 
-fn head(counts: [usize; 3], active: Option<Filter>, cx: &App) -> impl IntoElement + use<> {
-    let marks = FILTERS
-        .into_iter()
+fn head(
+    counts: [usize; 3],
+    active: Option<Filter>,
+    has_marks: bool,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let filters = if has_marks { &FILTERS[..] } else { &[] };
+    let marks = filters
+        .iter()
+        .copied()
         .zip(counts)
         .map(|(filter, count)| filter_mark(filter, count, active == Some(filter), cx));
     row()
