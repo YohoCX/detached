@@ -45,7 +45,7 @@ impl Session {
         let free = !mode.alt_screen && !mode.synced;
         let row = cursor.map_or(self.grid.rows, |c| c.row);
         let look = Look {
-            color: ui::theme(cx).fg,
+            color: kit::colors(cx).t1,
             glide: (self.typing).glide(row, free, cx.background_executor().now()),
             fades: shown.is_some_and(|c| c.blinks),
         };

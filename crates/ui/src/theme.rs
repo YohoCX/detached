@@ -21,7 +21,6 @@ use gpui_kit::{App, Global, Hsla, Pixels, SharedString, Window, px};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use bundled::ensure_nerd_font;
 pub use layout::*;
 pub use metrics::*;
 pub use parse::{Syntax, Theme};

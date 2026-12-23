@@ -191,18 +191,6 @@ pub mod jira {
     }
 }
 
-pub mod usage {
-    use gpui_kit::{Pixels, px};
-
-    pub const CHART_H: Pixels = px(112.);
-    pub const BAR_MIN_W: Pixels = px(4.);
-    pub const BAR_MAX_W: Pixels = px(28.);
-
-    pub fn price_w() -> Pixels {
-        super::scale(px(80.))
-    }
-}
-
 pub mod files {
     use gpui_kit::{Pixels, px};
 

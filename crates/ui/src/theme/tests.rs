@@ -329,6 +329,8 @@ fn the_kit_follows_the_theme_the_mode_and_the_text_size(cx: &mut gpui_kit::TestA
             sync_kit(cx);
             let (ours, its) = (theme(cx), ::kit::colors(cx));
             assert_eq!((its.t1, its.pane), (ours.fg, ours.panel));
+            let its = ::kit::theme(cx);
+            assert_eq!((its.ansi, its.lanes), (ours.ansi, ours.lanes));
         }
         set_text_size(150, cx);
         assert_eq!(px(::kit::theme(cx).text), text::body());

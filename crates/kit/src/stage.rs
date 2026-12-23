@@ -6,7 +6,7 @@ use gpui_kit::{
     TestAppContext, VisualTestContext, Window, WindowOptions, div,
 };
 
-use crate::theme::{Theme, colors_of};
+use crate::theme::Theme;
 
 pub const FIND: &str = match cfg!(target_os = "macos") {
     true => "cmd-f",
@@ -27,13 +27,7 @@ impl Render for Stage {
 pub fn dress(cx: &mut App) {
     gpui_kit::init(cx);
     crate::init(cx);
-    Theme {
-        colors: colors_of("Graphite", true).unwrap(),
-        font: "Inter".into(),
-        mono: "JetBrains Mono".into(),
-        text: 13.,
-    }
-    .install(cx);
+    Theme::default().install(cx);
 }
 
 pub fn stage<E: IntoElement>(
