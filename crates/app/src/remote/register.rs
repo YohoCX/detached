@@ -27,6 +27,6 @@ pub(super) fn register(cx: &mut App) -> Vec<crate::actions::Registration> {
         "ports.open",
         "Ports",
         crate::actions::Group::View,
-        ports::toggle,
+        ports::open,
     )]
 }

@@ -245,10 +245,6 @@ fn ports_screen_forwards_bytes_shows_pill_and_survives_workspace_switch(cx: &mut
     let edited_local = client.update(|_, cx| ports::get(&host_id, web_port, cx).unwrap().local);
     assert_eq!(echo_round_trip(edited_local, "edited port"), "edited port");
 
-    // Asked for once more, the page goes back to the one before it.
-    client.update(|w, cx| actions::dispatch(w, cx, "ports.open"));
-    wait_until(&mut client, |cx| cx.find("ports").is_none());
-
     // The machine says how many ports are forwarded from it.
     client.press("secondary-o");
     wait_until(&mut client, |cx| {
