@@ -36,11 +36,12 @@ use kit::patterns::{banner, empty};
 use kit::tokens::{height, space, width};
 
 use super::merge::MergeWidget;
-use super::mr::{bare_title, links};
+use super::mr::{bare_title, links, number};
 use super::thread::{DraftKey, Thread};
 use super::{Pipelines, action_notice};
 use crate::files::{DiffView, Links, markdown_options};
 use crate::history::CommitDetails;
+use crate::util::first_line;
 use review::PendingReview;
 
 /// How wide the list of files or commits was left.
@@ -121,8 +122,9 @@ impl MrPage {
     }
 
     /// None until the MR loads.
-    pub fn title(&self) -> Option<&str> {
-        self.mr.as_ref().map(bare_title)
+    pub fn title(&self) -> Option<String> {
+        let named = |mr| format!("{} {}", number(mr), first_line(bare_title(mr)));
+        self.mr.as_ref().map(named)
     }
 
     pub fn raise(&self, cx: &App) {

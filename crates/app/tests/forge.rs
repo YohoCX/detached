@@ -990,7 +990,7 @@ fn mr_list_repo_picker_all_repos_disambiguated_tabs_and_settings(cx: &mut TestAp
     let gh_tab = mr_tab_id(&github, 1);
     let gl_tab = mr_tab_id(&gitlab, 1);
     wait_until(cx, |cx| {
-        label(cx, gh_tab.clone()).as_deref() == Some("github · !1 Add feature")
+        label(cx, gh_tab.clone()).as_deref() == Some("github · #1 Add feature")
     });
     assert_eq!(
         cx.workspace(|w, _| w.current().map(String::from)),
@@ -1040,7 +1040,7 @@ fn mr_list_repo_picker_all_repos_disambiguated_tabs_and_settings(cx: &mut TestAp
     cx.click(gl_row);
     wait_until(cx, |cx| {
         label(cx, gl_tab.clone()).as_deref() == Some("gitlab · !1 Add feature")
-            && label(cx, gh_tab.clone()).as_deref() == Some("github · !1 Add feature")
+            && label(cx, gh_tab.clone()).as_deref() == Some("github · #1 Add feature")
     });
     assert_eq!(
         cx.workspace(|w, _| w.current().map(String::from)),
