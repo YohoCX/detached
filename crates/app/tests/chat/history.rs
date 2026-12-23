@@ -363,7 +363,7 @@ fn an_empty_chat_brings_forward_the_chat_that_already_shows_a_past_conversation(
 fn a_chat_that_needs_you_while_the_window_is_away_notifies_and_the_notice_shows_it(
     cx: &mut TestAppContext,
 ) {
-    let cx = &mut open(cx);
+    let cx = &mut open_seeded(cx, step_by_step);
     cx.update(|w, cx| {
         detached_app::shell::start_waiting_alerts(cx);
         w.activate_window();
@@ -406,7 +406,7 @@ fn a_chat_that_needs_you_while_the_window_is_away_notifies_and_the_notice_shows_
 fn a_chat_that_needs_you_while_the_window_is_away_opens_a_hud_with_the_ask(
     cx: &mut TestAppContext,
 ) {
-    let app = &mut open(cx);
+    let app = &mut open_seeded(cx, step_by_step);
     let main = app.update(|w, cx| {
         detached_app::shell::start_waiting_alerts(cx);
         w.activate_window();
@@ -966,7 +966,7 @@ fn the_keys_walk_the_chats_archive_and_delete_and_the_filter_splits_active_from_
 
 #[gpui_kit::test]
 fn an_open_chat_shows_whether_it_waits_for_you_or_is_done(cx: &mut TestAppContext) {
-    let cx = &mut with_saved_chats(cx, |_| {});
+    let cx = &mut with_saved_chats(cx, step_by_step);
     let state = |cx: &mut VisualTestContext| {
         cx.find(("chats.open", 0usize))
             .and_then(|e| e.description().map(String::from))

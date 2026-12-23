@@ -84,6 +84,16 @@ pub fn claude(sb: &Sandbox, cli: &Path) -> PathBuf {
     dir
 }
 
+/// New chats ask before each act.
+pub fn step_by_step(sb: &Sandbox) {
+    detached_core::chat_settings::Preset::save(&sb.state, |p| {
+        for agent in ["claude", "codex"] {
+            p.choices(agent).mode = Some("ask".into());
+        }
+    })
+    .unwrap();
+}
+
 /// `repos/<name>` with one commit on main.
 pub fn repo(sb: &Sandbox, name: &str) -> PathBuf {
     static TEMPLATE: OnceLock<Template> = OnceLock::new();
