@@ -5,7 +5,7 @@ use detached_core::sessions;
 use gpui_kit::base::dock::{DockAreaState, PanelInfo, PanelState};
 use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{SharedString, TestAppContext, VisualTestContext};
+use gpui_kit::{Entity, SharedString, TestAppContext, VisualTestContext};
 use kernel::doc::Doc;
 use kernel::session::Item;
 use serde_json::json;
@@ -13,6 +13,25 @@ use ui::menu;
 
 fn switcher(cx: &mut VisualTestContext) {
     cx.update(|w, cx| actions::dispatch(w, cx, "session.switch"));
+    settle(cx);
+}
+
+/// The chat in `repo` once it answered `prompt`.
+fn answered(cx: &mut VisualTestContext, repo: &str, prompt: &str) -> Entity<kernel::chat::Chat> {
+    cx.update(|_, cx| chat::ask(repo.into(), prompt.into(), cx));
+    let chat = cx.update(|_, cx| chat::find(repo, 0, cx).unwrap());
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| chat.read(cx).state(cx) == chat::State::Done)
+    });
+    chat
+}
+
+/// Opens the menu of the first chat the switcher finds by `query`.
+fn chat_menu(cx: &mut VisualTestContext, query: &str) {
+    switcher(cx);
+    cx.input(query);
+    wait_until(cx, |cx| cx.find(("palette.row", 0usize)).is_some());
+    cx.update(|w, cx| w.right_click(("palette.row", 0usize), cx));
     settle(cx);
 }
 
@@ -72,6 +91,40 @@ fn search_reopens_a_closed_chat_in_its_owner(cx: &mut TestAppContext) {
             w.session_id() == session
                 && matches!(w.shown(), Some(Doc::Chat { repo: shown, .. }) if *shown == repo)
         })
+    });
+}
+
+#[gpui_kit::test]
+fn a_working_chat_is_ended_from_the_switcher_but_neither_archived_nor_deleted(
+    cx: &mut TestAppContext,
+) {
+    let mut session = String::new();
+    let app = &mut open_app_with(cx, |sb| session = adopted(sb).id);
+    enter_room(app, &session);
+    let repo = app.workspace(|w, _| w.session_current().unwrap().to_owned());
+    let chat = answered(app, &repo, "history target");
+    let pick = |app: &mut VisualTestContext, act: &str| {
+        chat_menu(app, "history target");
+        let picked = app.update(|w, cx| menu::pick(act, w, cx));
+        settle(app);
+        picked
+    };
+    app.update(|_, cx| chat.update(cx, |c, cx| c.send("wait history-test", cx)));
+    wait_until(app, |app| app.update(|_, cx| chat.read(cx).busy(cx)));
+    assert!(!pick(app, "Archive conversation"));
+    app.press("escape");
+    assert!(!pick(app, "Delete conversation…"));
+    app.press("escape");
+    std::fs::write(app.sb.path("claude/history-test"), "").unwrap();
+    wait_until(app, |app| app.update(|_, cx| !chat.read(cx).busy(cx)));
+    let id = app.update(|_, cx| chat.read(cx).conversation(cx).unwrap().to_owned());
+    assert!(pick(app, "Delete conversation…"));
+    app.simulate_prompt_answer("Cancel");
+    settle(app);
+    assert!(detached_core::chat_index::index(&app.sb.state).contains_key(&id));
+    assert!(pick(app, "End chat"));
+    wait_until(app, |app| {
+        app.update(|_, cx| chat::find(&repo, 0, cx).is_none())
     });
 }
 

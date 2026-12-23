@@ -234,19 +234,19 @@ fn tool_question(tool: &Tool) -> String {
         .file_path()
         .map(|(path, _)| folder_name(path).to_owned());
     let on = |verb: &str| match &file {
-        Some(name) => format!("{verb} {name}?"),
-        None => format!("{verb} a file?"),
+        Some(name) => format!("{} {name}?", capitalize(verb)),
+        None => format!("{} a file?", capitalize(verb)),
     };
     match tool.tool_kind() {
         Some(ToolKind::Execute) => match description(tool) {
             Some(said) => format!("{}?", capitalize(said)),
             None => "Run this command?".into(),
         },
-        Some(ToolKind::Read) => on("Read"),
-        Some(kind) if kind.edits() => on("Edit"),
-        Some(ToolKind::Write) => on("Write"),
-        Some(ToolKind::Delete) => on("Delete"),
-        Some(ToolKind::Move) => on("Move"),
+        Some(ToolKind::Read) => on("read"),
+        Some(kind) if kind.edits() => on("edit"),
+        Some(ToolKind::Write) => on("write"),
+        Some(ToolKind::Delete) => on("delete"),
+        Some(ToolKind::Move) => on("move"),
         Some(ToolKind::Fetch) => "Open this page?".into(),
         Some(ToolKind::Search) => "Search for this?".into(),
         _ => format!("Use {}?", kind(tool)),

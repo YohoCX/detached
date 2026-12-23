@@ -19,7 +19,7 @@ fn the_draft_outlives_the_app_and_a_cut_off_turn_goes_on(cx: &mut TestAppContext
     });
     settle(app);
     let solo = app.sb.solo().display().to_string();
-    app.cx.update(|_, cx| {
+    app.cx.cx.update(|cx| {
         let chat = chat::find(&solo, 0, cx).unwrap();
         kernel::chat::close(&chat, cx);
     });
@@ -52,7 +52,7 @@ fn a_limit_that_is_out_says_when_the_chat_goes_on(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_newer_agent_is_a_quiet_line_and_restart_moves_the_chat_to_it(cx: &mut TestAppContext) {
-    let cx = &mut open_seeded(cx, manual);
+    let cx = &mut open_seeded(cx, step_by_step);
     say(cx, "hello");
     wait_for_item(cx, "said hello");
     idle(cx);

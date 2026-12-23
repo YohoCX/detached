@@ -49,7 +49,7 @@ fn back_to_the_chat(cx: &mut TestApp) {
 
 /// Every start waits for an answer: by the setting, and by the chat's own mode.
 fn asking(sb: &Sandbox) {
-    manual(sb);
+    step_by_step(sb);
     councils_per(CouncilStart::Ask)(sb);
 }
 
@@ -596,7 +596,7 @@ fn the_env_file_is_denied_to_the_agent_s_reads(cx: &mut TestAppContext) {
 fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut TestAppContext) {
     let cx = &mut open_mission(cx, |sb| {
         councils_per(CouncilStart::Free)(sb);
-        manual(sb);
+        step_by_step(sb);
     });
     let session = cx.workspace(|w, _| {
         assert!(w.session_tab_only());
@@ -910,7 +910,7 @@ fn plan_loop_confirmation(cx: &mut TestAppContext, revoke_trust: bool) {
 
     let cx = &mut open_mission(cx, |sb| {
         councils_per(CouncilStart::Free)(sb);
-        manual(sb);
+        step_by_step(sb);
         let repo = sb.repo("app");
         marks::mark_repo(&sb.state, repo.to_str().unwrap()).unwrap();
         processes::save(

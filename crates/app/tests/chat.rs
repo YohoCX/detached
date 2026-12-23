@@ -58,6 +58,7 @@ fn a_host_chat_shows_the_full_permission_card_and_opens_host_files(cx: &mut Test
         .to_string();
     sb.state.add_folder(None, path.clone()).unwrap();
     claude(&sb, &detached_core::testutil::claude::fake());
+    step_by_step(&sb);
     let ws = sb.state.get_settings().workspaces[0].id.clone();
     let Sandbox { dir: _host, state } = sb;
     host.update(|cx| kernel::init(Arc::new(state), cx));
@@ -657,14 +658,6 @@ fn paste_files(cx: &mut VisualTestContext, paths: &[&Path]) {
     paste_item(cx, ClipboardEntry::ExternalPaths(paths));
 }
 
-/// New chats in Manual mode, where an agent's action cards wait for an answer.
-fn manual(sb: &Sandbox) {
-    Preset::save(&sb.state, |p| {
-        p.choices(CLAUDE.id).mode = Some("ask".into())
-    })
-    .unwrap();
-}
-
 fn focus_composer_field(cx: &mut VisualTestContext) {
     let b = composer(cx).bounds();
     let origin = cx.find("chat.composer").unwrap().bounds().origin;
@@ -946,7 +939,7 @@ fn a_crash_says_why_and_the_next_message_resumes(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn restart_reopens_an_exited_agent_without_sending_a_prompt(cx: &mut TestAppContext) {
-    let cx = &mut open_seeded(cx, manual);
+    let cx = &mut open_seeded(cx, step_by_step);
     say(cx, "hello");
     wait_for_item(cx, "said hello");
     idle(cx);

@@ -126,42 +126,7 @@ impl ChatView {
     pub fn new(session: Entity<Chat>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let p = session.read(cx).provider;
         let local = !session.read(cx).is_mirror();
-        if local {
-            super::session::track(&session, cx);
-            cx.on_release(|view: &mut Self, cx| {
-                if let Some(edit) = view.queue_edit.take() {
-                    view.session
-                        .update(cx, |chat, cx| chat.requeue(edit.original, cx));
-                }
-                let chat = view.session.read(cx);
-                if kernel::chat::by_id(chat.scope(), chat.id(), cx).is_none() {
-                    kept::forget(&view.session.clone(), cx);
-                }
-            })
-            .detach();
-        }
-        let Composer { draft, outgoing } = if local {
-            restored(&session, cx)
-        } else {
-            let chat = session.read(cx);
-            let key = (chat.scope().clone(), chat.id().to_owned());
-            let saved = cx
-                .default_global::<HostDrafts>()
-                .0
-                .remove(&key)
-                .unwrap_or_else(|| restored(&session, cx));
-            cx.on_release(move |view: &mut Self, cx| {
-                let draft = view.take_draft(cx);
-                if !draft.is_empty() || !view.outgoing.is_empty() {
-                    let outgoing = std::mem::take(&mut view.outgoing);
-                    cx.default_global::<HostDrafts>()
-                        .0
-                        .insert(key, Composer { draft, outgoing });
-                }
-            })
-            .detach();
-            saved
-        };
+        let Composer { draft, outgoing } = Self::take_up(&session, cx);
         let mut kept = kept::kept(&session, cx);
         let mut draft = draft;
         let files = match draft.is_empty() {
@@ -316,6 +281,43 @@ impl ChatView {
             view.attach(files, false, cx);
         }
         view
+    }
+
+    /// Takes over what was typed for `session` before, and leaves it behind on release.
+    fn take_up(session: &Entity<Chat>, cx: &mut Context<Self>) -> Composer {
+        if !session.read(cx).is_mirror() {
+            super::session::track(session, cx);
+            cx.on_release(|view: &mut Self, cx| {
+                if let Some(edit) = view.queue_edit.take() {
+                    view.session
+                        .update(cx, |chat, cx| chat.requeue(edit.original, cx));
+                }
+                let chat = view.session.read(cx);
+                if kernel::chat::by_id(chat.scope(), chat.id(), cx).is_none() {
+                    kept::forget(&view.session.clone(), cx);
+                }
+            })
+            .detach();
+            return restored(session, cx);
+        }
+        let chat = session.read(cx);
+        let key = (chat.scope().clone(), chat.id().to_owned());
+        let saved = cx
+            .default_global::<HostDrafts>()
+            .0
+            .remove(&key)
+            .unwrap_or_else(|| restored(session, cx));
+        cx.on_release(move |view: &mut Self, cx| {
+            let draft = view.take_draft(cx);
+            if !draft.is_empty() || !view.outgoing.is_empty() {
+                let outgoing = std::mem::take(&mut view.outgoing);
+                cx.default_global::<HostDrafts>()
+                    .0
+                    .insert(key, Composer { draft, outgoing });
+            }
+        })
+        .detach();
+        saved
     }
 
     /// Follows a change of the chat's provider: the box's placeholder and the past conversations.

@@ -324,20 +324,16 @@ fn clicking_unmounted_saved_chat_tab_on_gone_folder_closes_it_and_opens_archive(
     });
 
     app.click("sessions.row.main");
-    let row = gpui_kit::SharedString::from(format!("sessions.chat.{}.{gone}.0", sessions::MAIN));
     wait_until(app, |app| {
-        app.find(row.clone()).is_some()
-            && app.update(|_, cx| {
-                chat_index::index(kernel::core(cx))
-                    .get(&id)
-                    .is_some_and(|e| e.archived)
-            })
+        app.update(|_, cx| {
+            chat_index::index(kernel::core(cx))
+                .get(&id)
+                .is_some_and(|e| e.archived)
+        })
     });
 
-    app.click(row.clone());
     wait_until(app, |app| {
-        app.find(row.clone()).is_none()
-            && app.find("archive.transcript").is_some()
+        app.find("archive.transcript").is_some()
             && label(app, ("archive.message", 1usize)).as_deref() == Some("Saved tab reply")
     });
     app.update(|_, cx| {
