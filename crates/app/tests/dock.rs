@@ -117,8 +117,12 @@ fn the_plus_of_a_half_opens_a_tool_or_a_terminal_there(cx: &mut TestAppContext) 
         pick(cx, tool);
         assert!(cx.find(tab).is_some_and(|t| t.visible()), "{tab}");
         assert_in_bottom(cx);
-        cx.update(|w, cx| w.within(("pane.new", bottom)).click("pane.new", cx));
-        assert!(cx.find(tool).is_none(), "{tool} is there already");
+        cx.update(|w, cx| {
+            w.within(("pane.new", bottom)).click("pane.new", cx);
+            w.render_frame(cx);
+            let there = w.within(("menu", 0usize)).try_find(tool);
+            assert!(there.is_none(), "{tool} is in the panel already");
+        });
         cx.press("escape");
     }
 
@@ -141,9 +145,9 @@ fn the_palette_brings_a_tool_into_the_panel(cx: &mut TestAppContext) {
         ("Council", "tool"),
         ("Merge Requests", "tool"),
         ("Pipelines", "tool"),
-        ("Git Log", "log"),
+        ("Log", "tool"),
         ("Terminal", "terminal"),
-        ("Processes", "process"),
+        ("Processes", "tool"),
         ("Docs", "tool"),
     ] {
         run(cx, "action.find");

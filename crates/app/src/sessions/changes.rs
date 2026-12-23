@@ -338,8 +338,9 @@ impl Changes {
         let faults: Vec<_> = faults.collect();
         let repos: Vec<_> = self.repos.iter().map(|repo| repo.path.clone()).collect();
         let again = button("changes.again", "Try again").on_click(move |_, _, cx| {
+            let scope = Workspace::get(cx).scope().id().clone();
             for repo in &repos {
-                invalidate::status(cx, repo).detach();
+                invalidate::status_in(cx, &scope, repo).detach();
             }
         });
         (!faults.is_empty()).then(|| {
