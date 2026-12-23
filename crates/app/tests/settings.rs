@@ -3,6 +3,7 @@
 use crate::common::*;
 use detached_app::pages;
 use detached_app::settings::{self, Group};
+use detached_core::api;
 use detached_core::os::KeepAwake;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::test::TestWindowExt;
@@ -88,6 +89,10 @@ fn nav(cx: &mut TestApp) -> Vec<String> {
     })
 }
 
+fn asks_a_choice(cx: &mut TestApp, id: &'static str) -> bool {
+    cx.update(|w, _| w.within(id).try_find(("option", 0usize)).is_some())
+}
+
 #[gpui_kit::test]
 fn an_act_that_asks_is_let_through_and_an_always_is_taken_back(cx: &mut TestAppContext) {
     use detached_core::asks::{self, Allowed, Row, Rule, Rules};
@@ -102,8 +107,8 @@ fn an_act_that_asks_is_let_through_and_an_always_is_taken_back(cx: &mut TestAppC
     });
     let rules = |cx: &mut VisualTestContext| cx.settings(Rules::read);
     app.update(|_, cx| settings::open(cx, "asks"));
-    wait_until(app, |cx| cx.find("asks.main").is_some());
-    assert!(app.find("asks.access").is_none(), "it always asks");
+    wait_until(app, |cx| cx.find("asks.main.row").is_some());
+    assert!(asks_a_choice(app, "asks.main.row") && !asks_a_choice(app, "asks.access.row"));
     app.update(|w, cx| w.within("asks.lost").click(("option", 1usize), cx));
     wait_until(app, |cx| rules(cx).row(Row::Lost) == Rule::Do);
     assert_eq!(rules(app).row(Row::Main), Rule::Ask);
@@ -131,8 +136,11 @@ fn the_ground_is_picked_among_its_pictures(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn first_start_opens_with_nothing_here_and_starts_with_a_repository(cx: &mut TestAppContext) {
-    let app = &mut open_app(cx);
-    app.update(|_, cx| detached_app::today::welcome(cx));
+    let app = &mut open_app_with(cx, |sb| {
+        let id = api::get_settings(&sb.state).workspaces[0].id.clone();
+        api::remove_workspace(&sb.state, id).unwrap();
+    });
+    app.cx.cx.update(detached_app::today::welcome);
     wait_until(app, |cx| cx.find("first.agents.state").is_some());
     let disabled = |app: &mut TestApp| app.find("first.start").unwrap().disabled();
     assert_eq!(disabled(app), Some(true));
@@ -140,12 +148,16 @@ fn first_start_opens_with_nothing_here_and_starts_with_a_repository(cx: &mut Tes
     wait_until(app, |cx| cx.find("settings.accounts").is_some());
     app.update(|_, cx| settings::close(cx));
 
+    let api = repo(&app.sb, "api");
     app.click("first.repositories");
-    wait_until(app, |cx| cx.find("repositories").is_some());
-    let api = repo(&app.sb, "api").display().to_string();
-    let core = app.update(|_, cx| kernel::core(cx).clone());
-    detached_core::api::add_folder(&core, None, api).unwrap();
-    app.update(|_, cx| kernel::invalidate::rescan(cx));
+    wait_until(app, |cx| cx.find("add.choose").is_some());
+    app.click("add.choose");
+    app.simulate_path_prompt_response(|_| Some(vec![api]));
+    wait_until(app, |cx| {
+        cx.find("add.go")
+            .is_some_and(|b| b.disabled() != Some(true))
+    });
+    app.click("add.go");
     wait_until(app, |cx| cx.find("first.start").is_some());
     assert!(app.find("first.need").is_none());
     app.click("first.start");
@@ -784,7 +796,7 @@ fn settings_repo_picker_switches_repository_env_and_follows_focused_view(cx: &mu
     });
     assert!(!api::get_settings(&core).repo_accounts.contains_key(&api));
     app.click("settings.nav.env");
-    wait_until(app, |cx| cx.find("env.scope").is_some());
+    wait_until(app, |cx| cx.find("env.new").is_some());
     app.update(|w, cx| w.within("env.scope").click(("option", 1usize), cx));
     wait_until(app, |cx| cx.find("env.new").is_some());
     app.click("env.new");
@@ -1142,7 +1154,7 @@ fn an_agent_that_is_off_is_one_line(cx: &mut TestAppContext) {
     cx.click("agents.codex.enabled");
     wait_until(cx, |cx| cx.find("agents.codex.more").is_some());
     cx.click("agents.codex.more");
-    wait_until(cx, |cx| cx.find("agents.codex.backend").is_some());
+    wait_until(cx, |cx| cx.find("agents.codex.through").is_some());
     assert!(cx.find("agents.codex.path").is_some());
 }
 

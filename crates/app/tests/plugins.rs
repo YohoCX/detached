@@ -73,6 +73,7 @@ fn open_configurable(app: &mut TestApp) {
 
 /// A plugin that was added is shown among the installed; the next one is added from the catalog.
 fn to_catalog(app: &mut TestApp) {
+    wait_until(app, |cx| cx.find("settings.plugins").is_some());
     app.update(|_, cx| detached_app::settings::open(cx, "catalog"));
     wait_until(app, |cx| {
         cx.find("plugins.add")
@@ -848,14 +849,20 @@ run = ["pg-dev", "args", "pong"]
             .all(|(a, _)| a.id != "plugin.ws-only.ping")
     }));
 
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "search.everywhere"));
+    wait_until(app, |cx| cx.find("palette.query").is_some());
+    app.input("Copy Ref");
+    wait_until(app, |cx| {
+        (0usize..8).any(|i| {
+            cx.find(("palette.group", i))
+                .is_some_and(|e| e.label() == Some("Plugins"))
+        })
+    });
+    app.press("escape");
+    wait_until(app, |cx| cx.find("palette.query").is_none());
+
     app.update(|w, cx| detached_app::actions::dispatch(w, cx, "action.find"));
     wait_until(app, |cx| cx.find("palette.query").is_some());
-    assert!((0usize..8).any(|i| {
-        app.find(("palette.group", i))
-            .and_then(|e| e.label().map(String::from))
-            .as_deref()
-            == Some("Plugins")
-    }));
     app.input("Copy Ref");
     wait_until(app, |cx| {
         cx.find(("palette.row", 0usize))
@@ -2365,8 +2372,7 @@ source = ["pg-dev", "env", "--values"]
             && cx
                 .find("plugins.setting.global.configurable.format")
                 .is_some_and(|e| e.value() == Some("json"))
-            && cx
-                .find("plugins.setting.global.configurable.query")
+            && text_in(cx, "plugins.setting.global.configurable.query")
                 .is_some_and(|e| e.value().is_some_and(|v| v.contains("status:active")))
     });
 

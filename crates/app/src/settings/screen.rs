@@ -45,6 +45,7 @@ pub(super) struct Screen {
     pub(super) menu: bool,
     _filter: Subscription,
     _workspace: Subscription,
+    _lost: Subscription,
 }
 
 impl EventEmitter<DismissEvent> for Screen {}
@@ -106,6 +107,8 @@ impl Screen {
             known.or(pages.first()).map_or(id, |p| p.0.id)
         };
         let _workspace = Workspace::observe(cx, |_, cx| cx.notify());
+        // A form that closes takes the keyboard with it, and Escape would not close Settings.
+        let _lost = cx.on_focus_lost(window, |s, window, cx| s.focus.focus(window, cx));
         Screen {
             context,
             focus,
@@ -121,6 +124,7 @@ impl Screen {
             menu: false,
             _filter,
             _workspace,
+            _lost,
         }
     }
 
