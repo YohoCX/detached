@@ -112,7 +112,7 @@ pub fn show_diff(cx: &mut App, doc: DiffDoc, focus: bool) {
 
 pub(crate) fn show_companion_diff(doc: DiffDoc, focus: bool, w: &mut Window, cx: &mut App) {
     cx.set_global(FocusDiff(focus));
-    crate::dock::open_beside(Doc::Diff(doc), focus, w, cx);
+    crate::dock::open_companion(Doc::Diff(doc), focus, w, cx);
 }
 
 type PlanCouncilOpener = Rc<dyn Fn(Scope, String, String, &mut Window, &mut App)>;

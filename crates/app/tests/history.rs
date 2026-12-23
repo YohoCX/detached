@@ -1139,14 +1139,6 @@ fn arrows_and_enter_step_through_the_files_and_show_each_diff(cx: &mut TestAppCo
         .collect();
     assert_eq!(rows, [Some(false), Some(false), Some(true), Some(false)]);
 
-    let file = Location {
-        repo: cx.workspace(|w, _| w.current().unwrap().to_string()),
-        rev: None,
-        path: "notes.txt".into(),
-        line: None,
-        doc: None,
-    };
-    cx.workspace(|w, cx| w.show(Doc::File(file), cx));
     cx.press("enter");
     assert_eq!(
         path(cx).as_deref(),

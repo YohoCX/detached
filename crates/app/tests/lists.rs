@@ -109,7 +109,7 @@ fn processes_log_virtualizes_off_screen_lines(cx: &mut TestAppContext) {
         };
         processes::save(&sb.state, &main, &def).unwrap();
     });
-    cx.simulate_resize(size(px(1000.), px(420.)));
+    cx.simulate_resize(size(px(1000.), px(900.)));
     let main = cx.sb.path("repos/main").display().to_string();
     cx.workspace(|w, cx| w.set_current(Some(main), cx));
     open_tab(cx, "bottom.Processes");

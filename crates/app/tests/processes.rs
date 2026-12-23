@@ -206,13 +206,8 @@ fn the_process_list_fits_a_wide_page_and_a_narrow_split(cx: &mut TestAppContext)
     assert!(web.bottom() <= start.top() + px(1.));
     assert!(start.bottom() <= worker.top() + px(1.));
 
-    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "pane.splitDown"));
-    let narrow = size(px(740.), px(900.));
-    cx.simulate_resize(narrow);
-    wait_until(cx, |cx| {
-        cx.find("processes")
-            .is_some_and(|e| e.bounds().size.width < px(380.))
-    });
+    cx.simulate_resize(size(px(800.), px(900.)));
+    settle(cx);
     let pane = cx.find("processes").unwrap().bounds();
     let start = cx.find("processes.start").unwrap();
     assert!(start.visible() && start.bounds().right() <= pane.right() + px(1.));

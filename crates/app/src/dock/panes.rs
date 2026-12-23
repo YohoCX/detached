@@ -18,6 +18,7 @@ use crate::actions::{self, Group, Registration};
 
 mod split;
 
+pub(crate) use split::open_companion;
 pub(super) use split::{adjust_split, open_beside, stack};
 use split::{other_half, split};
 
