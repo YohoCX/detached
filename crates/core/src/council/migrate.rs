@@ -7,13 +7,8 @@ use std::path::{Path, PathBuf};
 use crate::error::Result;
 use crate::state::AppState;
 
-/// The settings block `panels` and the chord of `panel.panels` in `keymap.json`.
-pub fn run(core: &AppState) -> Result<()> {
-    run_reporting(core).map(|_| ())
-}
-
-/// Runs migrations and reports whether `keymap.json` was updated.
-pub(crate) fn run_reporting(core: &AppState) -> Result<bool> {
+/// The settings block `panels`.
+pub(crate) fn run(core: &AppState) -> Result<()> {
     let settings = core.get_settings();
     if settings.block::<super::marks::Council>("panels").is_some()
         && (!settings.other.contains_key(super::marks::BLOCK)
@@ -28,19 +23,7 @@ pub(crate) fn run_reporting(core: &AppState) -> Result<bool> {
             Ok(())
         })?;
     }
-    super::marks::migrate(core)?;
-    let mut keymap_changed = false;
-    if let Ok(keymap) = core.read_keymap()
-        && let Some(chord) = keymap.overrides.get("panel.panels").cloned()
-    {
-        let mut cur = keymap;
-        if !cur.overrides.contains_key("panel.council") {
-            cur = core.write_keymap_override(&cur, "panel.council", Some(&chord))?;
-        }
-        core.write_keymap_override(&cur, "panel.panels", None)?;
-        keymap_changed = true;
-    }
-    Ok(keymap_changed)
+    super::marks::migrate(core).map(drop)
 }
 
 /// `<git common dir>/detached/council`, with the repo's `detached/panels` moved in on first use.
@@ -65,25 +48,13 @@ mod tests {
     use crate::git::testutil::Sandbox;
 
     #[test]
-    fn the_panels_block_and_chord_move_once() {
+    fn the_panels_block_moves_once() {
         let sb = Sandbox::new();
         sb.state.set_block("panels", json!({"cap": 2})).unwrap();
-        let keymap = sb.state.config_dir.join("keymap.json");
-        fs::write(
-            &keymap,
-            r#"{"panel.panels": "Cmd+7", "panel.log": "Cmd+9"}"#,
-        )
-        .unwrap();
         run(&sb.state).unwrap();
         run(&sb.state).unwrap();
-
-        let s = sb.state.get_settings();
-        assert!(!s.other.contains_key("panels"));
+        assert!(!sb.state.get_settings().other.contains_key("panels"));
         assert_eq!(marks::load(&sb.state).cap, Some(2));
-        let keys = sb.state.keymap_overrides();
-        assert_eq!(keys.get("panel.council").map(String::as_str), Some("Cmd+7"));
-        assert_eq!(keys.get("panel.log").map(String::as_str), Some("Cmd+9"));
-        assert!(!keys.contains_key("panel.panels"));
     }
 
     #[test]
@@ -101,39 +72,16 @@ mod tests {
     }
 
     #[test]
-    fn what_council_already_has_wins_and_nothing_else_is_written() {
+    fn what_council_already_has_wins_and_is_not_written_again() {
         let sb = Sandbox::new();
         sb.state.set_block("panels", json!({"cap": 2})).unwrap();
         sb.state.set_block("council", json!({"cap": 6})).unwrap();
-        let keymap = sb.state.config_dir.join("keymap.json");
-        fs::write(
-            &keymap,
-            r#"{"panel.panels": "Cmd+7", "panel.council": "Cmd+8"}"#,
-        )
-        .unwrap();
         run(&sb.state).unwrap();
         assert!(!sb.state.get_settings().other.contains_key("panels"));
         assert_eq!(marks::load(&sb.state).cap, Some(6));
-        assert_eq!(sb.state.keymap_overrides()["panel.council"], "Cmd+8");
-
-        let unrelated = r#"{"panel.log": "Cmd+9"}"#;
-        fs::write(&keymap, unrelated).unwrap();
         let revision = sb.state.revision();
         run(&sb.state).unwrap();
-        assert_eq!(fs::read_to_string(&keymap).unwrap(), unrelated);
         assert_eq!(sb.state.revision(), revision, "settings.json not rewritten");
-    }
-
-    #[test]
-    fn a_broken_keymap_is_left_alone() {
-        let sb = Sandbox::new();
-        let file = sb.state.config_dir.join("keymap.json");
-        let bad = r#"{"panel.panels": "Cmd+7", "panel.log": 9}"#;
-        fs::create_dir_all(&sb.state.config_dir).unwrap();
-        fs::write(&file, bad).unwrap();
-        run(&sb.state).unwrap();
-        assert_eq!(fs::read_to_string(&file).unwrap(), bad);
-        assert_eq!(sb.state.read_keymap().unwrap_err().file, file);
     }
 
     #[test]

@@ -18,15 +18,46 @@ pub(crate) fn upgrade(core: &AppState) -> Result<()> {
     .map(drop)
 }
 
+/// An action that is gone, and the one that does its work now.
+const MOVED: [(&str, &str); 6] = [
+    ("panel.panels", "chat.workers"),
+    ("room.council", "chat.workers"),
+    ("panel.council", "chat.workers"),
+    ("session.new", "mission.new"),
+    ("panel.overview", "mission.new"),
+    ("pane.splitRight", "pane.splitDown"),
+];
+
+/// Own chords go on with what their actions became; true when `keymap.json` changed.
+pub(crate) fn move_chords(core: &AppState) -> Result<bool> {
+    let Ok(mut keymap) = core.read_keymap() else {
+        return Ok(false);
+    };
+    let mut changed = false;
+    for (old, new) in MOVED {
+        let Some(chord) = keymap.overrides.get(old).cloned() else {
+            continue;
+        };
+        if !chord.is_empty() && !keymap.overrides.contains_key(new) {
+            keymap = core.write_keymap_override(&keymap, new, Some(&chord))?;
+        }
+        keymap = core.write_keymap_override(&keymap, old, None)?;
+        changed = true;
+    }
+    Ok(changed)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
 
     use super::*;
     use crate::adapters::{CLAUDE, CODEX};
+    use crate::chat_index;
     use crate::chat_settings::{Preset, Works};
     use crate::git::pull::{auto_fetch_period, auto_fetches, set_auto_fetches};
     use crate::git::testutil::Sandbox;
+    use crate::sessions::{self, tasks::State};
     use crate::settings::{Settings, WorkLimit};
 
     /// A start of this version on what an earlier one saved.
@@ -175,5 +206,143 @@ mod tests {
                 .map(String::as_str),
             Some("Cmd+9")
         );
+    }
+
+    fn put(file: std::path::PathBuf, text: String) {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+
+    fn saved(sb: &Sandbox) -> Value {
+        let file = std::fs::read(sb.state.config_dir.join("settings.json")).unwrap();
+        serde_json::from_slice(&file).unwrap()
+    }
+
+    #[test]
+    fn everything_0_10_1_saved_opens_and_only_what_changed_its_meaning_is_written() {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("api");
+        let tree = sb.path("tree");
+        let (repo_path, tree_path) = (repo.to_str().unwrap(), tree.to_str().unwrap());
+        sb.git(&repo, &["worktree", "add", "-qb", "ship", tree_path]);
+        let mut old: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/settings-0.10.1.json"))
+                .unwrap();
+        old["workspaces"][0]["folders"] = json!([repo_path]);
+        put(sb.state.config_dir.join("settings.json"), old.to_string());
+        put(
+            sb.state.config_dir.join("keymap.json"),
+            json!({"panel.log": "Cmd+9", "session.new": "Cmd+Alt+N", "terminal": {"app": ["Cmd+K"]}})
+                .to_string(),
+        );
+        let data = &sb.state.data_dir;
+        let mission = data.join("workspaces/office01/sessions/abc123");
+        put(
+            mission.join("manifest.json"),
+            json!({"id": "abc123", "name": "Ship", "branch": "ship", "archived": null,
+                "draft": false, "created": 5, "members": [{
+                    "repo": repo_path, "path": tree_path, "branch": "ship",
+                    "base_sha": sb.git(&repo, &["rev-parse", "HEAD"]), "state": "ready",
+                    "stage": "ready", "error": null, "base": null, "steps": [],
+                    "registration": null, "generation": null}]})
+            .to_string(),
+        );
+        put(
+            mission.join("tasks.json"),
+            json!({"next": 2, "tasks": [
+                {"id": 1, "title": "Parse", "done": true},
+                {"id": 2, "title": "Test", "done": false}]})
+            .to_string(),
+        );
+        put(data.join(".chat-homes"), String::new());
+        let chat = |mode: &str, archived: bool| {
+            json!({"archived": archived, "owner": "claude", "cwd": tree_path, "title": "Ship it",
+                "home": {"workspace": "office01", "session": "abc123", "provider": "claude",
+                    "tab": 0, "mode": mode, "model": "opus", "effort": "high", "at": 7}})
+        };
+        put(
+            data.join("sessions.json"),
+            json!({"live": chat("plan", false), "past": chat("full", true)}).to_string(),
+        );
+
+        sb.state.update(|_| Ok(())).unwrap();
+        assert!(sb.state.run_startup_chores(), "the chords moved");
+        assert!(!sb.state.run_startup_chores(), "and once only");
+
+        let mut want = old;
+        want["agents"]["council"] = "free".into();
+        want["council"].as_object_mut().unwrap().remove("cap");
+        assert_eq!(saved(&sb), want);
+        let s = sb.state.get_settings();
+        assert_eq!((s.text_size(), auto_fetch_period(&s)), (120, 0));
+        assert_eq!(WorkLimit::read(&s), WorkLimit::NoLimit);
+        let preset = Preset::read(&s);
+        assert_eq!(preset.works(CLAUDE.id), Works::OnItsOwn);
+        assert_eq!(preset.works(CODEX.id), Works::StepByStep);
+
+        let keymap = sb.state.read_keymap().unwrap();
+        let chords = [("mission.new", "Cmd+Alt+N"), ("panel.log", "Cmd+9")];
+        let chords = chords.map(|(id, chord)| (id.to_owned(), chord.to_owned()));
+        assert_eq!(keymap.overrides, chords.into());
+        assert_eq!(keymap.terminal.app, ["Cmd+K"]);
+
+        let missions = sessions::list(&sb.state, "office01").unwrap();
+        assert!(missions.problems.is_empty(), "{:?}", missions.problems);
+        let ship = missions.sets.iter().find(|m| m.id == "abc123").unwrap();
+        assert!(ship.listed() && ship.members[0].state.usable());
+        let tasks = sessions::tasks::list(&sb.state, "office01", "abc123").unwrap();
+        let states: Vec<_> = tasks.tasks.iter().map(|t| t.state).collect();
+        assert_eq!(states, [State::Done, State::Later]);
+
+        let chats = chat_index::index(&sb.state);
+        for (id, mode, archived) in [("live", "plan", false), ("past", "full", true)] {
+            let chat = &chats[id];
+            let home = chat.home.as_ref().unwrap();
+            assert_eq!(
+                (chat.archived, chat.title.as_deref()),
+                (archived, Some("Ship it"))
+            );
+            assert_eq!(
+                (home.mode.as_deref(), home.model.as_deref()),
+                (Some(mode), Some("opus"))
+            );
+            assert_eq!(home.session, "abc123");
+        }
+    }
+
+    #[test]
+    fn an_own_chord_goes_to_what_its_action_became_unless_that_has_one() {
+        for (old, new) in [
+            (
+                json!({"panel.panels": "Cmd+7"}),
+                json!({"chat.workers": "Cmd+7"}),
+            ),
+            (
+                json!({"panel.council": "Cmd+7", "chat.workers": "Cmd+8"}),
+                json!({"chat.workers": "Cmd+8"}),
+            ),
+            (json!({"pane.splitRight": ""}), json!({})),
+        ] {
+            let sb = Sandbox::new();
+            let file = sb.state.config_dir.join("keymap.json");
+            put(file.clone(), old.to_string());
+            assert!(move_chords(&sb.state).unwrap());
+            let now: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            assert_eq!(now, new);
+        }
+    }
+
+    #[test]
+    fn a_keymap_that_is_broken_or_needs_nothing_is_left_alone() {
+        let sb = Sandbox::new();
+        let file = sb.state.config_dir.join("keymap.json");
+        for text in [
+            r#"{"panel.panels": "Cmd+7", "panel.log": 9}"#,
+            r#"{"panel.log": "Cmd+9"}"#,
+        ] {
+            put(file.clone(), text.into());
+            assert!(!move_chords(&sb.state).unwrap());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        }
     }
 }

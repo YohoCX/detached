@@ -17,7 +17,7 @@ pub mod remote_nat;
 mod upgrade;
 mod work_limit;
 pub use keymap::{Keymap, TerminalKeys};
-pub(crate) use upgrade::upgrade;
+pub(crate) use upgrade::{move_chords, upgrade};
 pub use work_limit::WorkLimit;
 
 /// `settings.json`. `AppState::update` is its one writer; a save anywhere else does not compile:

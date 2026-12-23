@@ -575,8 +575,9 @@ fn a_run_keeps_its_stop_when_its_definition_changes_or_goes(cx: &mut TestAppCont
         wait_until(cx, |cx| cx.find("processes.untrusted").is_some());
         cx.click("processes.stop");
         let p = cx.update(|_, cx| kernel::proc::get(cx, &path, name).unwrap());
-        wait_until(cx, |cx| cx.update(|_, cx| !p.read(cx).running()));
-        assert!(!row_has(cx, &row, "Running"), "{name}");
+        wait_until(cx, |cx| {
+            cx.update(|_, cx| !p.read(cx).running()) && !row_has(cx, &row, "Running")
+        });
     }
 }
 
