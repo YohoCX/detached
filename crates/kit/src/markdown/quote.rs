@@ -12,8 +12,8 @@ use gpui_kit::{
 use markdown::ParseOptions;
 
 use super::prepare::{Def, visit};
-use super::{Markdown, acts, style};
-use crate::basis::column;
+use super::{Markdown, style};
+use crate::basis::row;
 use crate::controls::{Menu, Shared, copy, item, menu};
 use crate::theme::colors;
 use crate::tokens::{prose, space};
@@ -104,17 +104,14 @@ pub(super) fn quote(
     let shared = Shared::of(SharedString::from(id("menu")).into(), make, window, cx);
     let drawn_menu = shared.drawn(window, cx);
     let owner = this.clone();
-    let head = acts(
-        None,
-        copy("md.copy", "Copy the quote", clean_quote(&text)),
-        cx,
-    );
-    column()
+    let copy = copy("md.copy", "Copy the quote", clean_quote(&text));
+    row()
         .id(("md.quote", quoted.start))
         .test_support()
         .relative()
         .w_full()
-        .gap(space::XS)
+        .items_start()
+        .gap(space::SM)
         .border_l(prose::QUOTE)
         .border_color(colors(cx).line)
         .pl(space::MD)
@@ -125,8 +122,8 @@ pub(super) fn quote(
                 shared.at(e.position, window, cx);
             }
         })
-        .child(head)
-        .child(body)
+        .child(div().flex_1().min_w_0().child(body))
+        .child(div().flex_none().child(copy))
         .children(drawn_menu)
         .into_any_element()
 }
