@@ -2,16 +2,19 @@
 
 mod avatars;
 mod detail;
+mod keys;
+mod list;
+
+pub(super) use list::{issue_menu, status_tone};
 
 use detached_core::capped::CapMap;
 use detached_core::jira::DEFAULT_JQL;
 use detached_core::tracker::{Issue, SearchPage, TrackerInfo, TrackerSource};
-use gpui_kit::base::{TestSupportExt, TestTextExt};
-use gpui_kit::component::input::{Enter as InputEnter, InputEvent, InputState};
+use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
+    AnyElement, App, AppContext, Context, Div, ElementId, Entity, FocusHandle, InteractiveElement,
+    IntoElement, ParentElement, Pixels, Render, Role, Stateful, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use kernel::calls::{JiraIssueDetail, Scope, ScopeId};
 use kernel::jira as kernel_jira;
@@ -19,15 +22,18 @@ use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
-use kit::markdown::{Markdown, Options};
-use ui::key_hints::HintClick;
-use ui::{self, DrawnMenu, Icon, radius, space, text, theme, theme::mono};
+use kit::basis::{Icon, column, row, scroll, title};
+use kit::controls::{
+    FieldEvent, FieldState, button, icon_button, item, menu, menu_button, search, segmented,
+};
+use kit::frame::split;
+use kit::markdown::Markdown;
+use kit::patterns::empty;
+use kit::tokens::{space, width};
 
 use super::board::{BoardState, VIEW_STATE_KEY};
-use super::{open_in_browser, status_bg, status_color};
-use crate::actions::{self, Group, Registration};
+use crate::actions::{self, Registration};
 use crate::settings;
-use crate::util::{ago, now};
 use avatars::{AVATAR_CAP, AvatarKey, AvatarState};
 
 type DetailKey = (ScopeId, Option<TrackerSource>, String);
@@ -38,24 +44,34 @@ pub(super) enum ViewMode {
     Board,
 }
 
+pub(super) fn tagged(id: impl Into<ElementId>) -> ObservedElement<Stateful<Div>> {
+    div().id(id).test_support()
+}
+
+pub(super) fn middle(inner: impl IntoElement) -> Div {
+    let inner = div().w_full().min_w_0().max_w(width::page()).child(inner);
+    row().w_full().justify_center().px(space::XL).child(inner)
+}
+
 pub struct JiraView {
     pub(super) scope: Scope,
     sources_res: Option<(Interest<Vec<TrackerInfo>>, Subscription)>,
     pub(super) source: Option<TrackerSource>,
     pub(super) mode: ViewMode,
-    jql_input: Entity<InputState>,
+    jql_input: Entity<FieldState>,
     pub(super) active_jql: String,
     pending_query_sync: Option<String>,
-    page_offset: u32,
-    cursor: Option<String>,
-    page_history: Vec<(u32, Option<String>)>,
-    search: Option<(Interest<SearchPage>, Subscription)>,
+    pub(super) page_offset: u32,
+    pub(super) cursor: Option<String>,
+    pub(super) page_history: Vec<(u32, Option<String>)>,
+    pub(super) search: Option<(Interest<SearchPage>, Subscription)>,
     pub(super) selected_key: Option<String>,
     pub(super) detail: Option<(DetailKey, Interest<JiraIssueDetail>)>,
     description_md: Option<(String, Entity<Markdown>)>,
     comment_mds: Vec<(String, Entity<Markdown>)>,
     avatars: CapMap<AvatarKey, AvatarState, AVATAR_CAP>,
     pub(super) board: BoardState,
+    list_width: Option<Pixels>,
     pub(super) focus: FocusHandle,
     _actions: Vec<Registration>,
     _settings: Option<Subscription>,
@@ -72,7 +88,7 @@ impl JiraView {
         let initial_query = Self::default_query_for(initial_source.as_ref());
         let placeholder = Self::placeholder_for(initial_source.as_ref());
         let jql_input = cx.new(|cx| {
-            InputState::new(window, cx)
+            FieldState::new(window, cx)
                 .placeholder(placeholder)
                 .default_value(initial_query.clone())
         });
@@ -84,10 +100,10 @@ impl JiraView {
         let board = BoardState::new(initial_key.is_some() && mode == ViewMode::Board, window, cx);
         let subscriptions = vec![
             Workspace::observe(cx, |this, cx| this.sync(cx)),
-            cx.subscribe_in(&jql_input, window, |this, _, e: &InputEvent, _, cx| {
-                if matches!(e, InputEvent::PressEnter { .. }) {
-                    this.run_jql(cx);
-                }
+            cx.subscribe(&jql_input, |this, _, e: &FieldEvent, cx| match e {
+                FieldEvent::PressEnter { .. } => this.run_jql(cx),
+                FieldEvent::Change => cx.notify(),
+                _ => {}
             }),
             cx.on_focus_in(&board.focus, window, |this, _, cx| {
                 actions::raise(&this._actions, cx);
@@ -115,6 +131,7 @@ impl JiraView {
             comment_mds: Vec::new(),
             avatars: CapMap::default(),
             board,
+            list_width: None,
             focus,
             _actions,
             _settings,
@@ -123,90 +140,6 @@ impl JiraView {
         this.watch_sources(cx);
         this.sync(cx);
         this
-    }
-
-    fn register_board_actions(cx: &mut Context<Self>) -> Vec<Registration> {
-        let on_board = |view: gpui_kit::WeakEntity<Self>| {
-            move |window: Option<&Window>, cx: &App| {
-                view.upgrade().is_some_and(|v| {
-                    let this = v.read(cx);
-                    if this.mode != ViewMode::Board || this.board.pending_choice.is_some() {
-                        return false;
-                    }
-                    window.is_none_or(|w| this.board.focus.contains_focused(w, cx))
-                })
-            }
-        };
-        let reg = |id: &'static str,
-                   title: &'static str,
-                   group: Group,
-                   f: fn(&mut Self, &mut Window, &mut Context<Self>),
-                   cx: &mut Context<Self>| {
-            let weak = cx.weak_entity();
-            let avail = on_board(weak.clone());
-            actions::register_with_context(cx, id, title, group, avail, move |w, cx| {
-                weak.update(cx, |this, cx| {
-                    if this.mode == ViewMode::Board
-                        && this.board.pending_choice.is_none()
-                        && this.board.focus.contains_focused(w, cx)
-                    {
-                        f(this, w, cx);
-                    }
-                })
-                .ok();
-            })
-        };
-        vec![
-            reg(
-                "jira.board.up",
-                "Previous Card on Jira Board",
-                Group::Navigate,
-                |this, _, cx| this.board_step_card(-1, cx),
-                cx,
-            ),
-            reg(
-                "jira.board.down",
-                "Next Card on Jira Board",
-                Group::Navigate,
-                |this, _, cx| this.board_step_card(1, cx),
-                cx,
-            ),
-            reg(
-                "jira.board.left",
-                "Previous Column on Jira Board",
-                Group::Navigate,
-                |this, _, cx| this.board_step_column(-1, cx),
-                cx,
-            ),
-            reg(
-                "jira.board.right",
-                "Next Column on Jira Board",
-                Group::Navigate,
-                |this, _, cx| this.board_step_column(1, cx),
-                cx,
-            ),
-            reg(
-                "jira.board.open",
-                "Open Selected Jira Card",
-                Group::Navigate,
-                |this, _, cx| this.board_open_selected(cx),
-                cx,
-            ),
-            reg(
-                "jira.board.moveLeft",
-                "Move Jira Card Left",
-                Group::Vcs,
-                |this, w, cx| this.board_move_selected(-1, w, cx),
-                cx,
-            ),
-            reg(
-                "jira.board.moveRight",
-                "Move Jira Card Right",
-                Group::Vcs,
-                |this, w, cx| this.board_move_selected(1, w, cx),
-                cx,
-            ),
-        ]
     }
 
     pub(super) fn focus_handle(&self) -> FocusHandle {
@@ -323,7 +256,7 @@ impl JiraView {
         cx.notify();
     }
 
-    fn watch_search(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn watch_search(&mut self, cx: &mut Context<Self>) {
         if self.sources(cx).is_empty() {
             self.search = None;
             return;
@@ -418,491 +351,175 @@ impl JiraView {
             .unwrap_or_default()
     }
 
-    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let issues = self.issues(cx);
-        if issues.is_empty() {
-            return;
-        }
-        let cur = self
-            .selected_key
-            .as_deref()
-            .and_then(|k| issues.iter().position(|i| i.key == k));
-        let next = match cur {
-            Some(i) => (i as isize + delta).clamp(0, issues.len() as isize - 1) as usize,
-            None => 0,
-        };
-        self.watch_detail(issues[next].key.clone(), cx);
-    }
-
-    fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.board.pending_choice.is_some() {
-            if e.keystroke.key == "escape" {
-                self.board.pending_choice = None;
-                cx.stop_propagation();
-                cx.notify();
-            }
-            return;
-        }
-        if self.jql_input.focus_handle(cx).contains_focused(window, cx)
-            || self
-                .board
-                .filter_input
-                .focus_handle(cx)
-                .contains_focused(window, cx)
-        {
-            return;
-        }
-        if e.keystroke.modifiers.modified() {
-            return;
-        }
-        if self.mode == ViewMode::Board {
-            match e.keystroke.key.as_str() {
-                "r" => {
-                    self.refresh(cx);
-                    cx.stop_propagation();
-                }
-                "/" => {
-                    self.board
-                        .filter_input
-                        .update(cx, |s, cx| s.focus(window, cx));
-                    cx.stop_propagation();
-                }
-                "o" => {
-                    let url = self
-                        .selected_key
-                        .as_deref()
-                        .and_then(|key| {
-                            self.board_data(cx)
-                                .and_then(|d| d.issues.into_iter().find(|i| i.key == key))
-                                .map(|i| i.web_url)
-                        })
-                        .or_else(|| self.current_detail(cx).map(|d| d.issue.web_url));
-                    if let Some(url) = url {
-                        open_in_browser(url, cx);
-                        cx.stop_propagation();
-                    }
-                }
-                _ => {}
-            }
-            return;
-        }
-        match e.keystroke.key.as_str() {
-            "down" | "j" => {
-                self.step(1, cx);
-                cx.stop_propagation();
-            }
-            "up" | "k" => {
-                self.step(-1, cx);
-                cx.stop_propagation();
-            }
-            "r" => {
-                self.refresh(cx);
-                cx.stop_propagation();
-            }
-            "/" => {
-                self.jql_input.update(cx, |s, cx| s.focus(window, cx));
-                cx.stop_propagation();
-            }
-            "o" => {
-                if let Some(detail) = self.current_detail(cx) {
-                    open_in_browser(detail.issue.web_url, cx);
-                    cx.stop_propagation();
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn current_detail(&self, cx: &App) -> Option<JiraIssueDetail> {
+    pub(super) fn current_detail(&self, cx: &App) -> Option<JiraIssueDetail> {
         self.detail.as_ref()?.1.read(cx).value.clone()
     }
 
-    fn sync_markdown(&mut self, issue: &Issue, cx: &mut Context<Self>) {
-        if issue.description.trim().is_empty() {
-            self.description_md = None;
-        } else {
-            let desc_key = format!("{}\0{}", issue.key, issue.description);
-            if self
-                .description_md
-                .as_ref()
-                .is_none_or(|(k, _)| k != &desc_key)
-            {
-                let body = issue.description.clone();
-                let opts = Options {
-                    breaks: true,
-                    escape_html: true,
-                    ..Options::default()
-                };
-                let md = cx.new(|cx| Markdown::new(body, opts, cx));
-                self.description_md = Some((desc_key, md));
-            }
+    fn switch_source(&mut self, src: TrackerSource, window: &mut Window, cx: &mut Context<Self>) {
+        let next_default = Self::default_query_for(Some(&src));
+        let next_placeholder = Self::placeholder_for(Some(&src));
+        if self.source.as_ref().is_none_or(TrackerSource::is_jira) != src.is_jira() {
+            self.active_jql = next_default.clone();
+            self.jql_input.update(cx, |input, cx| {
+                input.set_placeholder(next_placeholder, window, cx);
+                input.set_value(next_default, window, cx);
+            });
         }
-        let wanted: Vec<(String, String)> = issue
-            .comments
-            .iter()
-            .map(|c| {
-                (
-                    format!("{}\0{}\0{}", issue.key, c.id, c.body),
-                    c.body.clone(),
-                )
-            })
-            .collect();
-        let same = self.comment_mds.len() == wanted.len()
-            && self
-                .comment_mds
-                .iter()
-                .zip(&wanted)
-                .all(|((a, _), (b, _))| a == b);
-        if !same {
-            self.comment_mds = wanted
-                .into_iter()
-                .map(|(k, body)| {
-                    let opts = Options {
-                        breaks: true,
-                        escape_html: true,
-                        ..Options::default()
-                    };
-                    let md = cx.new(|cx| Markdown::new(body, opts, cx));
-                    (k, md)
-                })
-                .collect();
+        self.source = Some(src);
+        self.reset_page();
+        self.detail = None;
+        self.selected_key = None;
+        self.board.reset_account();
+        self.watch_search(cx);
+        if self.mode == ViewMode::Board {
+            self.ensure_board_loaded(cx);
         }
+        cx.notify();
     }
 
-    fn render_header(
-        &self,
-        sources: &[TrackerInfo],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let t = theme(cx);
-        let source_picker = (!sources.is_empty()).then(|| {
-            let cur_name = sources
-                .iter()
-                .find(|s| Some(&s.source) == self.source.as_ref())
-                .map(|s| s.label.clone())
-                .unwrap_or_else(|| "Source".into());
-            let mut menu = DrawnMenu::default();
-            for info in sources {
-                let src = info.source.clone();
-                let checked = self.source.as_ref() == Some(&info.source);
-                let label = info.label.clone();
-                let view = cx.entity();
-                menu = menu
-                    .item(label, move |window, cx| {
-                        view.update(cx, |this, cx| {
-                            let next_default = Self::default_query_for(Some(&src));
-                            let next_placeholder = Self::placeholder_for(Some(&src));
-                            if this.source.as_ref().is_none_or(TrackerSource::is_jira)
-                                != src.is_jira()
-                            {
-                                this.active_jql = next_default.clone();
-                                this.jql_input.update(cx, |input, cx| {
-                                    input.set_placeholder(next_placeholder, window, cx);
-                                    input.set_value(next_default, window, cx);
+    fn source_picker(&self, sources: &[TrackerInfo], cx: &mut Context<Self>) -> Option<AnyElement> {
+        if sources.is_empty() {
+            return None;
+        }
+        let cur_name = sources
+            .iter()
+            .find(|s| Some(&s.source) == self.source.as_ref())
+            .map(|s| s.label.clone())
+            .unwrap_or_else(|| "Source".into());
+        let list = sources.to_vec();
+        let current = self.source.clone();
+        let view = cx.entity();
+        let trigger = button("jira.account", cur_name)
+            .quiet()
+            .shrinks(width::tag())
+            .opens();
+        Some(
+            menu_button(trigger, move |_| {
+                list.iter().enumerate().fold(menu(), |m, (i, info)| {
+                    let src = info.source.clone();
+                    let checked = current.as_ref() == Some(&info.source);
+                    let view = view.clone();
+                    m.item(
+                        item(("menu.item", i), info.label.clone())
+                            .checked(checked)
+                            .on_click(move |window, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.switch_source(src.clone(), window, cx);
                                 });
-                            }
-                            this.source = Some(src.clone());
-                            this.reset_page();
-                            this.detail = None;
-                            this.selected_key = None;
-                            this.board.reset_account();
-                            this.watch_search(cx);
-                            if this.mode == ViewMode::Board {
-                                this.ensure_board_loaded(cx);
-                            }
-                            cx.notify();
-                        });
-                    })
-                    .checked(checked);
-            }
-            let trigger = ui::quiet_button("jira.account", format!("{cur_name} ▾"), cx)
-                .test_support()
-                .aria_label(cur_name);
-            menu.button("jira.account.menu", trigger, window, cx)
-        });
-        let mode_view = cx.entity();
+                            }),
+                    )
+                })
+            })
+            .into_any_element(),
+        )
+    }
+
+    fn render_header(&self, sources: &[TrackerInfo], cx: &mut Context<Self>) -> Div {
         let mode_switch = (!sources.is_empty()).then(|| {
-            ui::segmented(
-                "jira.mode",
-                &[(ViewMode::List, "List"), (ViewMode::Board, "Board")],
-                self.mode,
-                move |next, window, cx| {
-                    mode_view.update(cx, |this, cx| this.set_mode(next, window, cx));
-                },
-                cx,
-            )
-            .test_support()
+            let picked = usize::from(self.mode == ViewMode::Board);
+            let view = cx.entity();
+            segmented("jira.mode", "View", ["List", "Board"])
+                .picked(picked)
+                .on_pick(move |ix, window, cx| {
+                    let next = if ix == 1 {
+                        ViewMode::Board
+                    } else {
+                        ViewMode::List
+                    };
+                    view.update(cx, |this, cx| this.set_mode(next, window, cx));
+                })
         });
-        let middle: AnyElement = if self.mode == ViewMode::Board && !sources.is_empty() {
-            self.render_board_header_controls(window, cx)
+        let left = row()
+            .flex_1()
+            .min_w_0()
+            .gap(space::MD)
+            .child(title("Issues"))
+            .children(mode_switch);
+        let right = row()
+            .flex_none()
+            .gap(space::XS)
+            .children(self.source_picker(sources, cx))
+            .child(
+                icon_button("jira.refresh", Icon::Refresh, "Refresh")
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+            );
+        row()
+            .flex_none()
+            .w_full()
+            .gap(space::LG)
+            .px(space::XL)
+            .pt(space::XL)
+            .pb(space::LG)
+            .child(left)
+            .child(right)
+    }
+
+    fn render_controls(&self, cx: &mut Context<Self>) -> Div {
+        let inner: AnyElement = if self.mode == ViewMode::Board {
+            self.render_board_controls(cx)
         } else {
-            div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .items_center()
+            let placeholder = Self::placeholder_for(self.source.as_ref());
+            row()
+                .w_full()
                 .gap(space::SM)
+                .child(div().flex_1().min_w_0().child(search(
+                    "jira.jql",
+                    &self.jql_input,
+                    placeholder,
+                    cx,
+                )))
                 .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .capture_action(cx.listener(|this, _: &InputEnter, _, cx| {
-                            this.run_jql(cx);
-                            cx.stop_propagation();
-                        }))
-                        .child(ui::input(&self.jql_input, cx).id("jira.jql")),
-                )
-                .child(
-                    ui::button("jira.search", "Search", cx)
-                        .test_support()
-                        .on_hint_click(cx.listener(|this, _, _, cx| this.run_jql(cx))),
-                )
-                .child(
-                    ui::icon_button("jira.refresh", Icon::Refresh, cx)
-                        .test_support()
-                        .tooltip(ui::tooltip::for_text("Refresh"))
-                        .on_hint_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    button("jira.search", "Search")
+                        .on_click(cx.listener(|this, _, _, cx| this.run_jql(cx))),
                 )
                 .into_any_element()
         };
-        ui::band(div(), cx)
-            .flex()
+        div()
             .flex_none()
-            .items_center()
-            .gap(space::SM)
-            .h(theme::forge::bar())
+            .w_full()
             .px(space::XL)
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(text::title())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.fg)
-                    .child("Issues"),
-            )
-            .children(mode_switch)
-            .children(source_picker)
-            .child(middle)
+            .pb(space::MD)
+            .child(inner)
     }
 
-    fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme(cx);
-        let Some((search, _)) = &self.search else {
-            return div().into_any_element();
-        };
-        let state = search.read(cx);
-        if state.value.is_none() && state.loading() {
-            return div()
-                .id("jira.loading")
-                .test_support()
-                .p(space::XL)
-                .text_color(t.muted)
-                .child("Loading issues…")
-                .into_any_element();
-        }
-        if let Some(err) = &state.error
-            && state.value.is_none()
-        {
-            return div()
-                .id("jira.error")
-                .test_support()
-                .aria_label(err.clone())
-                .p(space::XL)
-                .text_color(t.error)
-                .child(err.clone())
-                .into_any_element();
-        }
-        let Some(page) = &state.value else {
-            return div().into_any_element();
-        };
-        if page.issues.is_empty() {
-            return div()
-                .id("jira.empty")
-                .test_support()
-                .p(space::XL)
-                .text_color(t.muted)
-                .child("No issues match this query.")
-                .into_any_element();
-        }
-        let selected = self.selected_key.as_deref();
-        let rows = page.issues.iter().enumerate().map(|(i, issue)| {
-            let is_selected = selected == Some(issue.key.as_str());
-            let key = issue.key.clone();
-            let ink = status_color(issue.status_category, cx);
-            let bg = status_bg(issue.status_category, cx);
-            let mut meta_parts = Vec::new();
-            if !issue.issue_type.is_empty() {
-                meta_parts.push(issue.issue_type.clone());
-            }
-            if let Some(p) = &issue.priority {
-                meta_parts.push(p.clone());
-            }
-            if let Some(a) = &issue.assignee {
-                meta_parts.push(a.clone());
-            }
-            let tip = SharedString::from(if meta_parts.is_empty() {
-                format!("{} · {}", issue.key, issue.summary)
-            } else {
-                format!(
-                    "{} · {} — {}",
-                    issue.key,
-                    issue.summary,
-                    meta_parts.join(" · ")
-                )
-            });
-            let aria = format!("{} {} ({})", issue.key, issue.summary, issue.status);
-            ui::row(("jira.row", i), is_selected, cx)
-                .test_support()
-                .role(Role::ListItem)
-                .aria_label(aria)
-                .aria_description(tip.clone())
-                .aria_selected(is_selected)
-                .tooltip(ui::tooltip::for_text(tip))
-                .flex_col()
-                .items_stretch()
-                .gap(space::XXS)
-                .mx(space::SM)
-                .mb(space::XXS)
-                .py(space::XS)
-                .on_hint_click(cx.listener(move |this, _, _, cx| {
-                    this.watch_detail(key.clone(), cx);
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .min_w_0()
-                        .child(
-                            div()
-                                .flex_none()
-                                .font_family(mono(cx))
-                                .text_size(text::small())
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.accent)
-                                .child(issue.key.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .px(space::SM)
-                                .rounded(radius::BADGE)
-                                .bg(bg)
-                                .text_size(text::label())
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(ink)
-                                .child(issue.status.clone()),
-                        )
-                        .when(issue.updated > 0, |d| {
-                            let when = ago(issue.updated, now());
-                            d.child(
-                                div()
-                                    .flex_none()
-                                    .ml_auto()
-                                    .text_size(text::label())
-                                    .text_color(t.muted)
-                                    .child(when.clone().test_text(when)),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(text::body())
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(t.fg)
-                        .child(issue.summary.clone()),
-                )
+    fn render_setup(&self) -> AnyElement {
+        let connect = button("jira.openSettings", "Connect…").on_click(|_, _, cx| {
+            settings::open(cx, "accounts");
         });
+        let text = "Connect Jira or add a tracker plugin to see issues";
+        let words = empty(text).id("jira.setup").button(connect);
+        scroll("jira.empty", middle(words).pb(space::XL)).into_any_element()
+    }
 
-        let page_len = page.issues.len() as u32;
-        let next_cursor = page.next_cursor.clone();
-        let has_prev = !self.page_history.is_empty();
-        let has_next = next_cursor.is_some();
+    fn render_list_split(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let (min_w, max_w) = (width::menu(), width::chat());
+        let list_w = self
+            .list_width
+            .unwrap_or_else(|| {
+                ui_state::get::<f32>("size.jira.list", cx)
+                    .map(px)
+                    .unwrap_or_else(kit::tokens::window::panel)
+            })
+            .clamp(min_w, max_w);
+        let view = cx.entity();
+        let list = self.render_list(cx);
+        let detail = self.render_detail(window, cx);
         div()
-            .flex()
-            .flex_col()
             .flex_1()
+            .min_w_0()
             .min_h_0()
             .child(
-                div()
-                    .id("jira.list")
-                    .test_support()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .py(space::SM)
-                    .children(rows),
+                split("jira.split", list_w, detail, list, move |next, _, cx| {
+                    let next = next.clamp(min_w, max_w);
+                    ui_state::set("size.jira.list", f32::from(next), cx);
+                    view.update(cx, |this, cx| {
+                        this.list_width = Some(next);
+                        cx.notify();
+                    });
+                })
+                .first()
+                .least(width::letters(16), min_w),
             )
-            .when(has_prev || has_next, |d| {
-                let showing = match page.total {
-                    Some(total) => format!(
-                        "{}–{} of {total}",
-                        self.page_offset + 1,
-                        self.page_offset as usize + page.issues.len(),
-                    ),
-                    None => format!(
-                        "{}–{}",
-                        self.page_offset + 1,
-                        self.page_offset as usize + page.issues.len(),
-                    ),
-                };
-                d.child(
-                    div()
-                        .id("jira.pager")
-                        .test_support()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_between()
-                        .gap(space::SM)
-                        .px(space::MD)
-                        .py(space::SM)
-                        .border_t_1()
-                        .border_color(t.line)
-                        .text_size(text::label())
-                        .text_color(t.muted)
-                        .child(showing)
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(space::XS)
-                                .when(has_prev, |r| {
-                                    r.child(
-                                        ui::quiet_button("jira.prevPage", "Prev", cx)
-                                            .test_support()
-                                            .on_hint_click(cx.listener(|this, _, _, cx| {
-                                                if let Some((offset, cur)) = this.page_history.pop()
-                                                {
-                                                    this.page_offset = offset;
-                                                    this.cursor = cur;
-                                                }
-                                                this.watch_search(cx);
-                                                cx.notify();
-                                            })),
-                                    )
-                                })
-                                .when(has_next, |r| {
-                                    r.child(
-                                        ui::quiet_button("jira.nextPage", "Next", cx)
-                                            .test_support()
-                                            .on_hint_click(cx.listener(move |this, _, _, cx| {
-                                                this.page_history
-                                                    .push((this.page_offset, this.cursor.clone()));
-                                                this.page_offset += page_len.max(1);
-                                                this.cursor = next_cursor.clone();
-                                                this.watch_search(cx);
-                                                cx.notify();
-                                            })),
-                                    )
-                                }),
-                        ),
-                )
-            })
             .into_any_element()
     }
 }
@@ -923,92 +540,33 @@ impl Render for JiraView {
                 }
             });
         }
-        let t = theme(cx);
         let sources = self.sources(cx);
         let body = if sources.is_empty() && self.sources_loading(cx) {
-            div()
-                .id("jira.loading")
-                .test_support()
-                .p(space::XL)
-                .text_color(t.muted)
-                .child("Loading trackers…")
-                .into_any_element()
+            scroll(
+                "jira.empty",
+                middle(empty("Loading trackers…").id("jira.loading")).pb(space::XL),
+            )
+            .into_any_element()
         } else if sources.is_empty() {
-            div()
-                .id("jira.setup")
-                .test_support()
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap(space::MD)
-                .p(space::XL)
-                .child(
-                    div().text_color(t.muted).child(
-                        "No issue tracker configured. Add a Jira account in Settings › Accounts or enable a tracker plugin in Settings › Installed.",
-                    ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .child(
-                            ui::button("jira.openSettings", "Open Accounts", cx)
-                                .test_support()
-                                .on_hint_click(|_, w, cx| {
-                                    ui::overlay::close(w, cx);
-                                    settings::open(cx, "accounts");
-                                }),
-                        )
-                        .child(
-                            ui::quiet_button("jira.openPlugins", "Open Plugins", cx)
-                                .test_support()
-                                .on_hint_click(|_, w, cx| {
-                                    ui::overlay::close(w, cx);
-                                    settings::open(cx, "plugins");
-                                }),
-                        ),
-                )
-                .into_any_element()
+            self.render_setup()
         } else if self.mode == ViewMode::Board {
             self.render_board(window, cx)
         } else {
-            let list = self.render_list(cx);
-            let detail = self.render_detail(window, cx);
-            div()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .child(
-                    ui::pane(
-                        "jira.list",
-                        ui::Edge::Right,
-                        f32::from(ui::theme::room::LEFT),
-                        200.,
-                        640.,
-                    )
-                    .named("Issues list divider")
-                    .flex()
-                    .flex_col()
-                    .min_h_0()
-                    .border_r_1()
-                    .border_color(t.line)
-                    .child(list),
-                )
-                .child(detail)
-                .into_any_element()
+            self.render_list_split(window, cx)
         };
-        div()
+        column()
             .id("jira.view")
             .test_support()
+            .role(Role::Main)
+            .aria_label("Issues")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
-            .flex()
-            .flex_col()
             .size_full()
             .min_h_0()
-            .child(self.render_header(&sources, window, cx))
+            .gap_0()
+            .overflow_hidden()
+            .child(self.render_header(&sources, cx))
+            .when(!sources.is_empty(), |d| d.child(self.render_controls(cx)))
             .child(body)
     }
 }

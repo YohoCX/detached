@@ -2,12 +2,14 @@ use std::sync::Arc;
 
 use detached_core::tracker::{Issue, TrackerSource};
 use gpui_kit::{
-    App, Context, Div, ElementId, FontWeight, Image, ImageFormat, InteractiveElement, ObjectFit,
-    ParentElement, Stateful, StatefulInteractiveElement, Styled, StyledImage, div, img,
+    App, Context, Div, ElementId, Image, ImageFormat, InteractiveElement, ObjectFit, ParentElement,
+    Stateful, StatefulInteractiveElement, Styled, StyledImage, div, img,
 };
 use kernel::calls::ScopeId;
 use kernel::jira as kernel_jira;
-use ui::{text, theme};
+use kit::basis::tiny;
+use kit::colors;
+use kit::tokens::height;
 
 use super::super::board::initials;
 use super::JiraView;
@@ -82,7 +84,6 @@ impl JiraView {
         url: Option<&str>,
         cx: &App,
     ) -> Stateful<Div> {
-        let t = theme(cx);
         let loaded = url.and_then(|u| {
             let key: AvatarKey = (self.scope.id().clone(), self.source.clone(), u.to_string());
             match self.avatars.get(&key) {
@@ -97,10 +98,10 @@ impl JiraView {
             .flex_none()
             .items_center()
             .justify_center()
-            .size(theme::jira::avatar())
+            .size(height::words())
             .rounded_full()
             .overflow_hidden()
-            .bg(t.card_inset);
+            .bg(colors(cx).at);
         match loaded {
             Some(image) => base.aria_description("image").child(
                 img(image)
@@ -110,10 +111,7 @@ impl JiraView {
             ),
             None => base
                 .aria_description("initials")
-                .text_size(text::letter())
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.fg)
-                .child(initials(name)),
+                .child(tiny(initials(name)).strong()),
         }
     }
 }
