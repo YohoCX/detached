@@ -156,7 +156,9 @@ pub(super) fn groups(
         .test_support()
         .role(gpui_kit::Role::List)
         .aria_label("Missions")
+        .relative()
         .gap(space::LG)
+        .child(ui::anchor("missions"))
         .children(groups.map(|(state, rows)| group(state, rows)))
 }
 

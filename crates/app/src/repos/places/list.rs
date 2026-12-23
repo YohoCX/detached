@@ -17,8 +17,8 @@ use ui::fuzzy;
 use super::sheets::{delete_workspace, new_workspace, remove_host, rename_workspace};
 use super::{
     HostView, Hosts, LIST, LOCAL_NAME, Landing, asks_for_machine, asks_for_scope, display_path,
-    fuzzy_indices, host_link_state, host_workspaces, machine_name, open, open_target,
-    open_terminal, remote, workspace_detail, workspace_name,
+    fuzzy_indices, host_workspaces, machine_name, open, open_target, open_terminal, remote,
+    workspace_detail, workspace_name,
 };
 use crate::remote::pair::InviteTarget;
 use crate::util::count_label;
@@ -326,7 +326,7 @@ fn knock(knock: Knock) -> Line {
 }
 
 fn host(host: &HostView, cx: &App) -> Line {
-    let state = host_link_state(host, crate::util::now());
+    let state = host.link_line(crate::util::now());
     let tone = match &host.state {
         LinkState::Online => Tone::Good,
         LinkState::Connecting | LinkState::Reconnecting => Tone::Runs,

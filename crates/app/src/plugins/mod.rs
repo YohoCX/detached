@@ -63,7 +63,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
                     prepare: Some(|w, cx| crate::tour::prepare_settings("plugins", w, cx)),
                 },
                 crate::tour::Step {
-                    target: "status.bar",
+                    target: "menu.search",
                     title: "Plugin actions in Find Action",
                     body: "Enabled plugins register their global actions and tabs in Find Action and the keymap without changing default shortcuts.",
                     chord: Some(crate::tour::Chord::Action("action.find")),

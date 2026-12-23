@@ -6,11 +6,11 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 use gpui_kit::{
-    App, Bounds, ElementId, Global, Hitbox, HitboxBehavior, IntoElement, Pixels, Styled, Window,
-    WindowId, canvas, px,
+    App, Bounds, ElementId, Global, Hitbox, HitboxBehavior, IntoElement, Pixels, SharedString,
+    Styled, Window, WindowId, canvas, px,
 };
 
-type Key = (WindowId, &'static str);
+type Key = (WindowId, SharedString);
 
 #[derive(Default)]
 struct Anchors(Rc<RefCell<HashMap<Key, Weak<Anchor>>>>);
@@ -33,17 +33,18 @@ impl Drop for Anchor {
 }
 
 /// Zero-layout child that records its parent's clipped screen bounds under `id` while mounted.
-pub fn anchor(id: &'static str) -> impl IntoElement {
+pub fn anchor(id: impl Into<SharedString>) -> impl IntoElement {
+    let id = id.into();
     canvas(
         |bounds, w, _| w.insert_hitbox(bounds, HitboxBehavior::Normal),
         move |_, hitbox, w, cx| {
             w.with_global_id(
                 ElementId::Name(format!("ui-anchor.{id}").into()),
                 |gid, w| {
-                    let key = (w.window_handle().window_id(), id);
+                    let key = (w.window_handle().window_id(), id.clone());
                     let registry = cx.default_global::<Anchors>().0.clone();
                     let entry = Rc::new(Anchor {
-                        key,
+                        key: key.clone(),
                         registry: registry.clone(),
                         hitbox,
                     });
@@ -61,12 +62,12 @@ pub fn anchor(id: &'static str) -> impl IntoElement {
 }
 
 /// Visible, clipped bounds of the mounted anchor `id` in `window`, if any.
-pub fn bounds(id: &'static str, window: &Window, cx: &App) -> Option<Bounds<Pixels>> {
+pub fn bounds(id: &str, window: &Window, cx: &App) -> Option<Bounds<Pixels>> {
     let entry = cx
         .try_global::<Anchors>()?
         .0
         .borrow()
-        .get(&(window.window_handle().window_id(), id))
+        .get(&(window.window_handle().window_id(), id.to_owned().into()))
         .and_then(Weak::upgrade)?;
     let visible = entry
         .hitbox

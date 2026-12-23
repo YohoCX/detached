@@ -86,7 +86,7 @@ pub(super) fn layer(window: &mut Window, cx: &mut App) -> AnyView {
         TourOverlay {
             focus: cx.focus_handle(),
             return_focus: None,
-            page: None,
+            began: None,
             active: None,
             _start,
             _bounds,
@@ -110,8 +110,8 @@ struct Active {
 struct TourOverlay {
     focus: FocusHandle,
     return_focus: Option<FocusHandle>,
-    /// The page the tour began on.
-    page: Option<Page>,
+    /// The page the tour began on, and whether the menu was in sight.
+    began: Option<(Page, bool)>,
     active: Option<Active>,
     _start: Subscription,
     _bounds: Subscription,
@@ -132,7 +132,8 @@ impl TourOverlay {
         settings::close(cx);
         if self.active.is_none() {
             self.return_focus = window.focused(cx);
-            self.page = Some(pages::current(window, cx));
+            let page = pages::current(window, cx);
+            self.began = Some((page, shell::menu_shown(window, cx)));
         }
         self.active = Some(Active {
             guide_ids,
@@ -224,10 +225,9 @@ impl TourOverlay {
         record_finished(&active.guide_ids, active.store_version.as_deref(), cx);
         settings::close(cx);
         shell::close_overlay(window, cx);
-        if let Some(page) = self.page.take()
-            && pages::is_open(pages::HISTORY, window, cx)
-        {
+        if let Some((page, menu)) = self.began.take() {
             pages::open_page(page, window, cx);
+            shell::set_menu(menu, window, cx);
         }
         if let Some(focus) = self.return_focus.take() {
             window.focus(&focus, cx);
@@ -317,7 +317,11 @@ impl Render for TourOverlay {
         let vp = window.viewport_size();
         if active.viewport != vp {
             active.viewport = vp;
-            active.pending = active.pending.max(2);
+            active.pending = active.pending.max(3);
+            // A narrow window hides the menu.
+            if let Some(prepare) = step.prepare {
+                window.defer(cx, prepare);
+            }
         }
 
         let me = cx.weak_entity();

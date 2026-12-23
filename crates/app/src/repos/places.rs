@@ -6,7 +6,6 @@ mod sheets;
 use detached_core::sessions::MAIN;
 use gpui_kit::{App, Entity, Window};
 use kernel::calls::{Machine, ScopeId};
-use kernel::remote::devices::Access;
 use kernel::remote::{LinkState, Remote};
 use kernel::settings::Settings;
 use kernel::waiting::{Kind as WaitKind, Waiting};
@@ -25,31 +24,6 @@ pub(crate) const LOCAL_NAME: &str = if cfg!(target_os = "macos") {
 } else {
     "This machine"
 };
-
-fn host_link_state(host: &HostView, now: i64) -> String {
-    match &host.state {
-        LinkState::Online => match host.path_label() {
-            Some(path) => format!("Online · {path}"),
-            None => "Online".into(),
-        },
-        LinkState::Connecting => "Connecting…".into(),
-        LinkState::Reconnecting => {
-            if host.attempt > 0 {
-                format!("Reconnecting… ({})", host.attempt)
-            } else {
-                "Reconnecting…".into()
-            }
-        }
-        LinkState::Down => match host.last_seen_at {
-            Some(ts) => format!("Offline · seen {}", crate::util::ago_text(ts, now)),
-            None => "Offline".into(),
-        },
-        LinkState::Refused(Access::Revoked) => "Revoked".into(),
-        LinkState::Refused(Access::Off) => "Remote off".into(),
-        LinkState::Refused(Access::Unknown) => "Not paired".into(),
-        LinkState::Incompatible { .. } => "Version mismatch".into(),
-    }
-}
 
 /// Opens the list of workspaces, or closes it.
 pub(crate) fn toggle(window: &mut Window, cx: &mut App) {

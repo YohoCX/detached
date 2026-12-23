@@ -683,7 +683,7 @@ pub fn parse_ready_port(line: &str) -> Option<u16> {
 }
 
 // ---------------------------------------------------------------------------
-// Title-bar `⇄ n` pill
+// The `⇄ n` pill
 // ---------------------------------------------------------------------------
 
 pub(crate) fn pill(_window: &mut Window, cx: &mut App) -> AnyView {

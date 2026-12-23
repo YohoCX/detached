@@ -22,7 +22,7 @@ pub(in crate::settings) fn register_tours(
                 title: tour.title,
                 steps: vec![
                     crate::tour::Step {
-                        target: "rail.quota",
+                        target: "settings.usage",
                         title: tour.title,
                         body: tour.quota_body,
                         chord: None,

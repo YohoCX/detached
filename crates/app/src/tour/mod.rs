@@ -116,14 +116,15 @@ pub fn completed(cx: &App) -> Vec<String> {
     ui_state::get(COMPLETED_KEY, cx).unwrap_or_default()
 }
 
-/// Closes modals and returns to Overview so shell chrome targets are visible.
+/// Closes modals and opens Today with the menu in sight.
 pub fn prepare_overview(window: &mut Window, cx: &mut App) {
     settings::close(cx);
     shell::close_overlay(window, cx);
     shell::show_overview(window, cx);
+    shell::set_menu(true, window, cx);
 }
 
-/// Closes modals and enters Session view.
+/// Closes modals and opens the mission.
 pub fn prepare_session(window: &mut Window, cx: &mut App) {
     settings::close(cx);
     shell::close_overlay(window, cx);

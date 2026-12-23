@@ -16,8 +16,10 @@ pub enum Foot {
     Branch,
     /// The merge request and the pipelines, after the branch.
     Center,
-    /// Fetch and pull, ports.
+    /// Fetch and pull.
     Right,
+    /// Beside the machine in the menu, on every page.
+    Machine,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,12 +47,11 @@ impl Global for ActiveShellView {}
 #[derive(Clone, Copy)]
 pub(crate) struct Controls {
     pub enter_session: fn(&mut Window, &mut App),
-    pub show_menu: fn(&mut Window, &mut App),
 }
 
 impl Global for Controls {}
 
-/// Adds a view to the foot of the panel, placed by `order` in its `slot`.
+/// Adds a view to the foot of the panel or of the menu, placed by `order` in its `slot`.
 pub fn foot(cx: &mut App, slot: Foot, order: i32, view: SlotView) {
     cx.default_global::<Slots>().foot.push((slot, order, view));
 }
@@ -106,12 +107,6 @@ pub(crate) fn set_active_view(view: ShellView, cx: &mut App) {
 pub(crate) fn enter_session(window: &mut Window, cx: &mut App) {
     if let Some(c) = cx.try_global::<Controls>().copied() {
         (c.enter_session)(window, cx);
-    }
-}
-
-pub(crate) fn show_menu(window: &mut Window, cx: &mut App) {
-    if let Some(c) = cx.try_global::<Controls>().copied() {
-        (c.show_menu)(window, cx);
     }
 }
 
