@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 mod assembly;
 mod journal;
 mod lifecycle;
+mod restart;
 pub use assembly::{Assembly, ProposedWorktree, assemble, assembly_repositories, preview_assembly};
 use journal::{ProvisionJournal, find_expected};
 pub use lifecycle::{

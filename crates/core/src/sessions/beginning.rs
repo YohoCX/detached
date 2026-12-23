@@ -188,6 +188,79 @@ mod tests {
     }
 
     #[test]
+    fn a_branch_without_work_of_its_own_starts_again_from_another_base() {
+        let sb = Sandbox::new();
+        let api = sb.clone_pair("api");
+        let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+        let folder = api.display().to_string();
+        sb.state.add_folder(Some(ws.clone()), folder).unwrap();
+        let main = sb.git(&api, &["rev-parse", "HEAD"]);
+        sb.git(&api, &["switch", "-qc", "someone-elses"]);
+        let other = sb.commit(&api, "other.txt", "other\n", "Another feature");
+
+        let (_, set) = new_mission(&sb.state, Some(&ws)).unwrap();
+        let repo = assembly_repositories(&sb.state, &ws).unwrap()[0]
+            .path
+            .clone();
+        let start = Beginning {
+            repos: vec![repo.clone()],
+            branch: None,
+            name: "Faster search".into(),
+        };
+        let quiet = |_: &str| {};
+        let cancel = Cancel::default();
+        let made = begin_worktrees(&sb.state, &ws, &set.id, &start, &cancel, &quiet).unwrap();
+        assert_eq!(made.members[0].base_sha, other);
+        let tree = PathBuf::from(&made.members[0].path);
+
+        let again = |base: &str| {
+            let act = AssembleAct {
+                branch: None,
+                repos: vec![AssembleRepo {
+                    repo: repo.clone(),
+                    branch: None,
+                    base: Some(base.into()),
+                }],
+                scope: None,
+            };
+            let plan = preview_assembly(&sb.state, &ws, &set.id, &act)?;
+            assert_eq!(
+                plan.worktrees[0].decision,
+                format!("Starts again from {base}")
+            );
+            assemble(&sb.state, &ws, &set.id, &act, &plan, &cancel, &quiet)
+        };
+        assert!(again("nowhere").is_err());
+        let moved = again("origin/main").unwrap();
+        let member = &moved.members[0];
+        assert_eq!(
+            (member.stage, member.error.as_deref()),
+            (Stage::Ready, None)
+        );
+        assert_eq!(member.base_sha, main);
+        assert_eq!(
+            member.base_ref(),
+            ComparisonBase::Selected {
+                reference: "origin/main".into(),
+                sha: Ok(main.clone()),
+            }
+        );
+        assert_eq!(
+            sb.git(&tree, &["branch", "--show-current"]),
+            "feature/faster-search"
+        );
+        assert!(!tree.join("other.txt").exists());
+
+        fs::write(tree.join("f"), "changed\n").unwrap();
+        let changed = again("someone-elses").unwrap_err().to_string();
+        assert!(changed.contains("commit its changes"), "{changed}");
+        let own = sb.commit(&tree, "f", "changed\n", "Work");
+        let refused = again("someone-elses").unwrap_err().to_string();
+        assert!(refused.contains("commits of its own"), "{refused}");
+        assert_eq!(sb.git(&tree, &["rev-parse", "HEAD"]), own);
+    }
+
+    #[test]
     fn a_branch_named_feature_leaves_the_folder_out() {
         let sb = Sandbox::new();
         let repos = ["api", "web"].map(|name| sb.clone_pair(name));

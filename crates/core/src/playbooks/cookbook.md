@@ -258,7 +258,9 @@ The result arrives in your inbox when the run ends; read one run's findings (or 
 {"action": "assemble", "args": {"branch": "<session branch>", "repos": [{"repo": "<main checkout path>", "base": "origin/main"}]}}
 ```
 The owner confirms first unless you are in Auto or Full mode. Answers each worktree's path, branch
-and state; read them at once.
+and state; read them at once. Without `base` the branch starts from what the main checkout stands on.
+For a repository already in the session the same call with `base` starts its branch again from there,
+while the branch has no commits of its own and no uncommitted changes.
 
 A mission's chat puts work on its list with `track` (below); `work` and `loop` are for a session's
 other chats.

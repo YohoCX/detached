@@ -74,6 +74,27 @@ fn plan_assembly(
             .members
             .iter()
             .position(|m| real(Path::new(&m.repo)) == key);
+        if let (Some(i), Some(base)) = (old, &row.base)
+            && set.members[i].stage == Stage::Ready
+        {
+            let moved = restart::plan(core, ws, &set, i, base)?;
+            let recipe = worktree::saved_recipe(core, main, moved.provider.as_ref())?;
+            worktrees.push(ProposedWorktree {
+                request: Request {
+                    repo: moved.repo.clone(),
+                    branch: moved.branch.clone().unwrap_or_default(),
+                    base: moved.base.clone(),
+                },
+                name: repo.name.clone(),
+                path: moved.path.clone(),
+                decision: format!("Starts again from {base}"),
+                copies: recipe.copies,
+                install: recipe.install,
+                provider: moved.provider.clone(),
+            });
+            set.members[i] = moved;
+            continue;
+        }
         if old.is_some_and(|i| set.members[i].stage != Stage::Pending) {
             return Err(Error::Other(format!(
                 "{} is already in the session",
@@ -151,6 +172,12 @@ pub fn assemble(
             ));
         }
         worktree::cancelled(cancel)?;
+        for row in &plan.worktrees {
+            let member = set.members.iter().find(|m| m.repo == row.request.repo);
+            if let Some(member) = member.filter(|m| m.stage == Stage::Adding) {
+                restart::switch(core, member)?;
+            }
+        }
         save(&path, &set)?;
         (set, plan)
     };

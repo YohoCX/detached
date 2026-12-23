@@ -17,7 +17,9 @@ yours and the owner's: no plan and no task needs an approval, so do not propose 
 ## Start
 
 1. Read `{ workspace { repos { name path branch } available { name path } } }`; `assemble` adds what
-   is missing. Ask only for what the repos, the tracker and the docs do not answer; decide the rest
+   is missing. Look what each branch started from (`git log -1`): when the work belongs on another
+   place (`origin/main`, a release branch), `assemble` its repository with that `base` before the
+   first commit. Ask only for what the repos, the tracker and the docs do not answer; decide the rest
    and record it.
 2. Set the `goal` with `track`: what the owner wants, what may change and how it is known to be done.
 3. Add the tasks. A small thing you do yourself, without a task.

@@ -179,7 +179,9 @@ pub(super) fn assemble() -> Value {
     let checkout = object(
         json!({"repo": text("The main checkout's absolute path from the workspace list"),
             "branch": text("Override the shared branch for this repo"),
-            "base": text("Starting ref for a new branch; defaults to the worktree recipe or HEAD")}),
+            "base": text("What the branch starts from: `origin/main`, a release branch, another mission's branch; \
+                the worktree recipe's or what the main checkout stands on when left out. For a repository already in the \
+                mission it moves a branch with no work of its own there")}),
         &["repo"],
     );
     object(
