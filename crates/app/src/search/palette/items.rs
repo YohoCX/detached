@@ -2,7 +2,8 @@
 
 use detached_core::sessions::MAIN;
 use gpui_kit::{App, Context, Focusable, ScrollStrategy, Window};
-use kernel::doc::Doc;
+use kernel::calls::ScopeId;
+use kernel::doc::{Doc, Location};
 use kernel::waiting::{Entry, Waiting};
 use kernel::workspace::Workspace;
 use kit::patterns::walk;
@@ -308,32 +309,7 @@ impl Palette {
                     && (self.mode == Some(Mode::Recent)
                         || self.input.read(cx).value().is_empty()) =>
             {
-                let w = Workspace::get(cx);
-                let session = w.session_id().to_owned();
-                let scope = self.scope.clone();
-                let ready = w.scope().available_files(cx, vec![loc.clone()]);
-                kernel::spawn(cx, async move |cx| {
-                    let ready = ready.await;
-                    cx.update(|cx| {
-                        let w = Workspace::get(cx);
-                        if w.scope().id() != &scope || w.session_id() != session {
-                            return;
-                        }
-                        let error = match ready {
-                            Ok(files)
-                                if !files.is_empty()
-                                    && w.session_repos().iter().any(|r| r.path == loc.repo) =>
-                            {
-                                files::open(cx, loc);
-                                return;
-                            }
-                            Ok(_) => "The recent file is outside the current session.".into(),
-                            Err(error) => error.to_string(),
-                        };
-                        kernel::activity::say(error, true, cx);
-                    });
-                })
-                .detach();
+                open_recent(loc, self.scope.clone(), cx);
             }
             Item::File(loc) => files::open(cx, loc),
             Item::Action(a, _) if a.id == "hints.open" => {
@@ -408,6 +384,35 @@ impl Palette {
             Item::Group(_) | Item::ExternalDocError(_) => {}
         }
     }
+}
+
+/// Opens a file of the list of recent ones, unless its session has left the screen by then.
+fn open_recent(loc: Location, scope: ScopeId, cx: &mut App) {
+    let w = Workspace::get(cx);
+    let session = w.session_id().to_owned();
+    let ready = w.scope().available_files(cx, vec![loc.clone()]);
+    kernel::spawn(cx, async move |cx| {
+        let ready = ready.await;
+        cx.update(|cx| {
+            let w = Workspace::get(cx);
+            if w.scope().id() != &scope || w.session_id() != session {
+                return;
+            }
+            let error = match ready {
+                Ok(files)
+                    if !files.is_empty()
+                        && w.session_repos().iter().any(|r| r.path == loc.repo) =>
+                {
+                    files::open(cx, loc);
+                    return;
+                }
+                Ok(_) => "The recent file is outside the current session.".into(),
+                Err(error) => error.to_string(),
+            };
+            kernel::activity::say(error, true, cx);
+        });
+    })
+    .detach();
 }
 
 fn all_actions(
