@@ -45,15 +45,6 @@ fn show(cx: &mut VisualTestContext, name: &str) {
     settle(cx);
 }
 
-fn click_in(cx: &mut VisualTestContext, scope: impl Into<ElementId>, id: impl Into<ElementId>) {
-    let (scope, id) = (scope.into(), id.into());
-    cx.update(|w, cx| {
-        w.render_frame(cx);
-        w.within(scope).click(id, cx)
-    });
-    settle(cx);
-}
-
 #[gpui_kit::test]
 fn processes_log_virtualizes_off_screen_lines(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {

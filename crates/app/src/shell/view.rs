@@ -235,9 +235,7 @@ impl Shell {
             return div().size_full().child(view).into_any_element();
         }
         let host = crate::remote::active_host(cx);
-        let band = host
-            .as_ref()
-            .and_then(|host| remote_state::link_banner(host));
+        let band = host.as_ref().and_then(remote_state::link_banner);
         let blocking = host.and_then(|host| remote_state::blocking_view(&host, cx));
         self.blocked = blocking.is_some();
         let beside = super::menu_beside(window, cx);

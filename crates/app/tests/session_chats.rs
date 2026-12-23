@@ -142,7 +142,7 @@ fn the_owner_and_the_agent_retitle_a_chat(cx: &mut TestAppContext) {
         app.update(|_, cx| chat.read(cx).state(cx) == chat::State::Done)
     });
     let shows = |app: &mut VisualTestContext, title: &str| {
-        app.update(|_, cx| chat.read(cx).title(cx).as_deref() == Some(title))
+        app.update(|_, cx| chat.read(cx).title(cx) == Some(title))
     };
     let act = |app: &mut VisualTestContext, title: &str| {
         app.click("chat.composer");

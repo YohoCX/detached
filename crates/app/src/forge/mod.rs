@@ -17,10 +17,9 @@ pub use api::*;
 
 use detached_core::error::Result;
 use detached_core::types::PipelineStatus;
-use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, Div, Hsla, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    AnyElement, AnyView, App, AppContext, Div, Hsla, IntoElement, ParentElement, SharedString,
+    Styled, Window, div,
 };
 use kit::Tone;
 use kit::basis::row;
@@ -248,11 +247,6 @@ fn action_notice<T>(result: &Result<T>, success: &str, failure: &str, cx: &mut A
             );
         }
     }
-}
-
-/// An element tests find by `id` and read by `label`.
-fn labelled(id: &'static str, label: impl Into<SharedString>) -> ObservedElement<Stateful<Div>> {
-    div().id(id).test_support().aria_label(label)
 }
 
 /// A line of text in place of content.
