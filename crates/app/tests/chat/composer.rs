@@ -276,7 +276,7 @@ fn saving_the_current_chat_as_default_persists_its_choices(cx: &mut TestAppConte
     );
     new_chat(cx);
     say(cx, "model; effort");
-    wait_for_item(cx, "opus manual");
+    wait_for_item(cx, "opus plan");
     wait_for_item(cx, "effort low");
 }
 
@@ -373,7 +373,7 @@ fn settings_chat_applies_to_an_untouched_blank_tab(cx: &mut TestAppContext) {
     cx.update(|_, cx| assert_eq!(kernel::session::all(cx).count(), 0));
     cx.click("chat.input");
     say(cx, "model; effort");
-    wait_for_item(cx, "opus plan");
+    wait_for_item(cx, "opus default");
     wait_for_item(cx, "effort high");
 }
 
@@ -385,10 +385,11 @@ fn settings_chat_reports_an_empty_model_cache_and_keeps_the_saved_model(cx: &mut
     });
     cx.update(|_, cx| detached_app::settings::open(cx, "chat"));
     settle(cx);
-    assert!(
-        cx.find("about")
-            .is_some_and(|e| e.label().is_some_and(|l| l.contains("first mission")))
-    );
+    let about = cx.update(|w, _| {
+        let row = w.within("chat.defaults.claude.model.row");
+        row.find("about").label().map(str::to_owned)
+    });
+    assert!(about.is_some_and(|l| l.contains("first mission")));
     let models = choices(cx, "chat.defaults.claude.model");
     assert_eq!(models, ["Default", "mine"], "the saved model stays");
 }
@@ -856,6 +857,10 @@ fn stop_by_keys_and_the_keys_of_a_queued_message(cx: &mut TestAppContext) {
     cx.click("chat.composer");
     cx.press("escape");
     idle(cx);
+    // What waited comes back to the box.
+    wait_until(cx, |cx| {
+        composer(cx).value() == Some("two via cmd-enter\nsecond line")
+    });
 
     cx.press("secondary-a");
     cx.press("backspace");

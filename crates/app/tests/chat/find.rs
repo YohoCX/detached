@@ -44,8 +44,7 @@ fn a_chat_that_went_on_out_of_sight_opens_at_the_first_unread_line(cx: &mut Test
     wait_for_item(cx, "Read before");
     idle(cx);
     let read = items(cx).len();
-    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "waiting.show"));
-    settle(cx);
+    cx.click("page.today");
     assert!(cx.find("chat").is_none());
     let solo = cx.sb.solo().display().to_string();
     let talk = |cx: &mut VisualTestContext, text: String| {
