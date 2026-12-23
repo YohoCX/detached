@@ -87,6 +87,9 @@ fn main() {
         };
         write_line(&mut stdout, &reply);
         let text = params["text"].as_str().unwrap_or("");
+        if method == "files/run" && text.starts_with("run once") {
+            return;
+        }
         if text.starts_with("deaf") {
             loop {
                 std::thread::park();
@@ -151,6 +154,8 @@ fn handle_read(prefix: &str, params: &Value) -> Value {
             colors.push(json!({ "line": num, "start": 0, "end": 3, "kind": "rainbow" }));
             problems.push(json!({ "line": 999, "level": "error", "message": "off" }));
             problems.push(json!({ "line": num, "level": "unknown", "message": "skip" }));
+        } else if line.starts_with("pastline") {
+            marks.push(json!({ "line": 99, "title": "past" }));
         } else if let Some(msg) = line.strip_prefix("warn ") {
             problems.push(json!({
                 "line": num,
@@ -253,6 +258,64 @@ fn handle_run<R: BufRead>(
             parts.push(json!({ "title": format!("Extra{i}"), "kind": "text", "text": "x" }));
         }
         return Ok(json!({ "title": "big", "state": "good", "parts": parts }));
+    }
+
+    if arg == "clean" || arg == "once" {
+        return Ok(json!({
+            "title": format!("{prefix}{arg}"),
+            "state": "good",
+            "parts": [
+                { "title": "Summary", "kind": "text", "text": "ok" },
+                { "title": "Rows", "kind": "table", "columns": ["k", "v"], "rows": [["a", "1"]] }
+            ]
+        }));
+    }
+    if arg == "uneven" {
+        return Ok(json!({
+            "title": "uneven",
+            "state": "good",
+            "parts": [
+                { "title": "Bad", "kind": "table", "columns": ["a", "b"], "rows": [["1", "2", "3"]] }
+            ]
+        }));
+    }
+    if arg == "test-host" {
+        let envs =
+            ask_host(lines, stdout, "h1", "host/environments", json!({})).ok_or("host closed")?;
+        let sent = ask_host(
+            lines,
+            stdout,
+            "h2",
+            "host/send",
+            json!({ "method": "GET", "url": "https://example.test" }),
+        )
+        .ok_or("host closed")?;
+        let wrote = ask_host(
+            lines,
+            stdout,
+            "h3",
+            "host/private/write",
+            json!({ "name": "saved.demo", "text": "run clean\n" }),
+        )
+        .ok_or("host closed")?;
+        let listed =
+            ask_host(lines, stdout, "h4", "host/private/list", json!({})).ok_or("host closed")?;
+        let summary = json!({
+            "envs": envs,
+            "sent": sent,
+            "wrote": wrote,
+            "listed": listed,
+        });
+        if let Ok(out) = std::env::var("FAKE_FILES_HOST_OUT") {
+            let _ = std::fs::write(out, summary.to_string());
+        }
+        return Ok(json!({
+            "title": "host-checked",
+            "state": "good",
+            "parts": [
+                { "title": "Host", "kind": "json", "text": summary.to_string() }
+            ]
+        }));
     }
 
     let reply = ask_host(

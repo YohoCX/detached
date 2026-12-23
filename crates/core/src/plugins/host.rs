@@ -14,6 +14,8 @@ use std::sync::Mutex;
 use serde_json::{Value, json};
 
 pub use env::names as environments;
+#[cfg(test)]
+pub(super) use send::Params as SendParams;
 
 use super::files::{ReadResult, RunResult};
 use super::{Plugin, Scope};

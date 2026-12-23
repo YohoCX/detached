@@ -553,7 +553,7 @@ fn plugin_check_test_and_git_diff_cover_files_section() {
         &Cancel::default(),
     )
     .unwrap();
-    assert_eq!(report.files, Some(1));
+    assert_eq!(report.files.as_ref().map(|f| f.handlers), Some(1));
 
     // Plugin with both [mcp] and [[files]] sharing [mcp] tests both in one run.
     let shared = tmp.path().join("shared-files");
@@ -579,7 +579,7 @@ fn plugin_check_test_and_git_diff_cover_files_section() {
     )
     .unwrap();
     assert_eq!(shared_rep.tools.len(), 1);
-    assert_eq!(shared_rep.files, Some(1));
+    assert_eq!(shared_rep.files.as_ref().map(|f| f.handlers), Some(1));
 
     // plugin check catches v2 + [[files]], bad extensions, slashes in names, unknown keys.
     let bad = tmp.path().join("bad-files");

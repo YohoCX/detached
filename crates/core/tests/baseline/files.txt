@@ -12,7 +12,6 @@ crates/core/src/git/diff.rs src 1185
 crates/core/src/git/worktree.rs src 1216
 crates/core/src/jira/markup.rs src 813
 crates/core/src/owner.rs src 856
-crates/core/src/plugins/check.rs src 1170
 crates/core/src/plugins/git.rs src 1390
 crates/core/src/plugins/mcp.rs src 1232
 crates/core/src/proc.rs src 844

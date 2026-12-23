@@ -23,13 +23,13 @@ use serde_json::Value;
 
 const USAGE: &str = "usage: detached-cli q <query>
        detached-cli env run <profile> -- <command> [args...]
-       detached-cli plugin new <id> --template <mcp|table|hook|skills|tracker>
+       detached-cli plugin new <id> --template <mcp|table|hook|skills|tracker|files>
        detached-cli plugin check [dir]
        detached-cli plugin test [dir] [--env K=V]... [--call <tool> <json> | --hook <event> | --tracker-smoke]
        detached-cli plugin dev <dir>
        detached-cli --version";
 
-const PLUGIN_USAGE: &str = "usage: detached-cli plugin new <id> --template <mcp|table|hook|skills|tracker>
+const PLUGIN_USAGE: &str = "usage: detached-cli plugin new <id> --template <mcp|table|hook|skills|tracker|files>
        detached-cli plugin check [dir]
        detached-cli plugin test [dir] [--env K=V]... [--call <tool> <json> | --hook <event> | --tracker-smoke]
        detached-cli plugin dev <dir>";
@@ -455,7 +455,9 @@ fn plugin_new(args: &[&str]) -> ExitCode {
         }
     }
     let (Some(id), Some(tpl)) = (id, template) else {
-        eprintln!("usage: detached-cli plugin new <id> --template <mcp|table|hook|skills|tracker>");
+        eprintln!(
+            "usage: detached-cli plugin new <id> --template <mcp|table|hook|skills|tracker|files>"
+        );
         return ExitCode::from(2);
     };
     let result = (|| -> Result<PathBuf> {
@@ -571,13 +573,10 @@ fn print_plugin_test_report(report: &plugin_check::TestReport) -> ExitCode {
     if let Some(tracker) = &report.tracker {
         return print_tracker_report(tracker, report);
     }
-    if let Some(files) = report.files
+    if let Some(files) = &report.files
         && report.protocol_version.is_none()
     {
-        println!(
-            "files/read: ok ({files} handler(s), {} ms)",
-            report.op_latency.as_millis()
-        );
+        print_files_report(files);
         println!("total: {} ms", report.total_latency.as_millis());
         if !report.stderr.trim().is_empty() {
             println!("stderr:\n{}", report.stderr.trim_end());
@@ -633,14 +632,43 @@ fn print_plugin_test_report(report: &plugin_check::TestReport) -> ExitCode {
             }
         }
     }
-    if let Some(files) = report.files {
-        println!("files/read: ok ({files} handler(s))");
+    if let Some(files) = &report.files {
+        print_files_report(files);
     }
     println!("total: {} ms", report.total_latency.as_millis());
     if !report.stderr.trim().is_empty() {
         println!("stderr:\n{}", report.stderr.trim_end());
     }
     exit
+}
+
+fn print_files_report(files: &plugin_check::FilesTestReport) {
+    println!(
+        "files: {} example(s) across {} handler(s)",
+        files.cases.len(),
+        files.handlers
+    );
+    for case in &files.cases {
+        println!(
+            "  {}: read ok ({} mark(s), {} color(s), {} problem(s), {} ms)",
+            case.path,
+            case.marks,
+            case.colors,
+            case.problems,
+            case.latency.as_millis()
+        );
+        if let Some(run) = &case.ran {
+            let state = match run.state {
+                detached_core::plugins::files::RunState::Good => "good",
+                detached_core::plugins::files::RunState::Warns => "warns",
+                detached_core::plugins::files::RunState::Bad => "bad",
+            };
+            println!(
+                "    run {:?}: {state} ({}, {} part(s))",
+                run.mark, run.title, run.parts
+            );
+        }
+    }
 }
 
 fn print_hook_report(

@@ -138,7 +138,27 @@ fn write_template(
             write("plugin.toml", &toml)?;
             write("tracker.py", &tracker_script(title))
         }
+        Template::Files => write_files_template(dir, plugin_id, title),
     }
+}
+
+fn write_files_template(dir: &Path, plugin_id: &str, title: &str) -> std::io::Result<()> {
+    let toml = format!(
+        "detached    = 3\n\
+         id          = \"{plugin_id}\"\n\
+         name        = \"{title}\"\n\
+         description = \"Show .csv files as a table.\"\n\
+         version     = \"0.1.0\"\n\
+         \n\
+         [[files]]\n\
+         extensions = [\"csv\"]\n\
+         run        = [\"python3\", \"{{plugin_dir}}/files.py\"]\n"
+    );
+    fs::write(dir.join("plugin.toml"), toml)?;
+    fs::write(dir.join("files.py"), FILES_SCRIPT)?;
+    let examples = dir.join("examples");
+    fs::create_dir_all(&examples)?;
+    fs::write(examples.join("people.csv"), FILES_EXAMPLE)
 }
 
 fn title_from_id(plugin_id: &str) -> String {
@@ -347,6 +367,157 @@ fn tracker_script(title: &str) -> String {
     )
 }
 
+const FILES_EXAMPLE: &str = "\
+name,role,city
+Ada,Engineer,London
+Grace,Scientist,New York
+Linus,Maintainer,Portland
+";
+
+const FILES_SCRIPT: &str = r#"#!/usr/bin/env python3
+import csv
+import json
+import sys
+
+
+def split_lines(text):
+    return [line.rstrip("\r") for line in text.split("\n")]
+
+
+def parse_row(line):
+    return next(csv.reader([line]), [])
+
+
+# files/read gets {path, text}; gives {marks, colors, problems, environments}.
+def handle_read(params):
+    lines = split_lines(params.get("text", ""))
+    if not lines or not lines[0].strip():
+        return {"marks": [], "colors": [], "problems": [], "environments": False}
+    header = parse_row(lines[0])
+    marks = [{"line": 1, "title": "Show as a table"}]
+    colors = [{"line": 1, "start": 0, "end": len(lines[0]), "kind": "keyword"}]
+    problems = []
+    for num, line in enumerate(lines[1:], start=2):
+        if not line.strip():
+            continue
+        cells = parse_row(line)
+        if len(cells) != len(header):
+            problems.append({
+                "line": num,
+                "level": "warning",
+                "message": f"Expected {len(header)} cells, found {len(cells)}",
+            })
+    return {
+        "marks": marks,
+        "colors": colors,
+        "problems": problems,
+        "environments": False,
+    }
+
+
+# files/run gets {path, text, mark, environment?}; gives {title, state, parts}.
+def handle_run(params):
+    lines = split_lines(params.get("text", ""))
+    if not lines or not lines[0].strip():
+        return {
+            "title": "0 rows",
+            "state": "warns",
+            "parts": [{"title": "Summary", "kind": "text", "text": "0 rows"}],
+        }
+    header = parse_row(lines[0])
+    width = len(header)
+    rows = []
+    uneven = False
+    for line in lines[1:]:
+        if not line.strip():
+            continue
+        cells = parse_row(line)
+        if len(cells) != width:
+            uneven = True
+            cells = (cells + [""] * width)[:width]
+        rows.append(cells)
+    count = len(rows)
+    summary = f"{count} row" if count == 1 else f"{count} rows"
+    return {
+        "title": summary,
+        "state": "warns" if uneven else "good",
+        "parts": [
+            {"title": "Table", "kind": "table", "columns": header, "rows": rows},
+            {"title": "Summary", "kind": "text", "text": summary},
+        ],
+    }
+
+
+# files/complete gets {path, text, line, column}; gives {items}.
+def handle_complete(params):
+    lines = split_lines(params.get("text", ""))
+    line_no = int(params.get("line", 1))
+    column = int(params.get("column", 0))
+    if line_no <= 1 or line_no > len(lines) or not lines[0].strip():
+        return {"items": []}
+    header = parse_row(lines[0])
+    before = lines[line_no - 1][:column]
+    typed = (parse_row(before) if before else [""]) or [""]
+    col = len(typed) - 1
+    prefix = typed[-1].lower()
+    about = header[col] if col < len(header) else None
+    seen = set()
+    items = []
+    for line in lines[1 : line_no - 1]:
+        if not line.strip():
+            continue
+        cells = parse_row(line)
+        if col >= len(cells):
+            continue
+        value = cells[col]
+        if not value or value in seen or not value.lower().startswith(prefix):
+            continue
+        seen.add(value)
+        item = {"label": value, "insert": value}
+        if about:
+            item["about"] = about
+        items.append(item)
+    return {"items": items}
+
+
+def handle(method, params):
+    if method == "files/read":
+        return handle_read(params)
+    if method == "files/run":
+        return handle_run(params)
+    if method == "files/complete":
+        return handle_complete(params)
+    return None
+
+
+def main():
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if "id" not in msg:
+            continue
+        result = handle(msg.get("method", ""), msg.get("params") or {})
+        if result is None:
+            reply = {
+                "jsonrpc": "2.0",
+                "id": msg["id"],
+                "error": {"code": -32601, "message": f"No method {msg.get('method')}"},
+            }
+        else:
+            reply = {"jsonrpc": "2.0", "id": msg["id"], "result": result}
+        sys.stdout.write(json.dumps(reply) + "\n")
+        sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    main()
+"#;
+
 fn plugin_readme(plugin_id: &str, title: &str, template: Template) -> String {
     let extra = match template {
         Template::Mcp => format!(
@@ -380,12 +551,18 @@ fn plugin_readme(plugin_id: &str, title: &str, template: Template) -> String {
              detached-cli plugin test ./{plugin_id} --tracker-smoke\n\
              ```\n"
         ),
+        Template::Files => format!(
+            "Run the file handler against `examples/`:\n\n\
+             ```sh\n\
+             detached-cli plugin test ./{plugin_id}\n\
+             ```\n"
+        ),
     };
     format!(
         "# {title}\n\n\
          A Detached plugin (`{plugin_id}`).\n\n\
          ## CLI commands\n\n\
-         Scaffold a new plugin folder (`mcp`, `table`, `hook`, `skills`, or `tracker`):\n\n\
+         Scaffold a new plugin folder (`mcp`, `table`, `hook`, `skills`, `tracker`, or `files`):\n\n\
          ```sh\n\
          detached-cli plugin new {plugin_id} --template mcp\n\
          ```\n\n\

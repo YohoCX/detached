@@ -4,14 +4,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::super::files;
-use super::super::mcp::Server;
-use super::super::pipe::RpcCall;
 use super::super::rpc::Daemon;
 use super::super::run::run_with_stdin;
 use super::super::{
-    FileHandler, HOOK_EVENTS, MAX, Manifest, PluginInbox, PluginNotice, expand_plugin_dir,
-    manifest, other, parse_output, program,
+    HOOK_EVENTS, MAX, PluginInbox, PluginNotice, expand_plugin_dir, manifest, other, parse_output,
+    program,
 };
 use super::{TestEnv, TestOptions, TestReport, test_env};
 use crate::error::{Error, Result};
@@ -189,96 +186,6 @@ pub(super) fn test_tracker_smoke(
         files: None,
         stderr,
     })
-}
-
-pub(super) fn test_files(
-    dir: &Path,
-    m: &Manifest,
-    opts: &TestOptions,
-    cancel: &Cancel,
-) -> Result<TestReport> {
-    let env_cfg = test_env(m, &opts.env)?;
-    let timeout = opts.timeout.unwrap_or(RUN_TIMEOUT);
-    let started = Instant::now();
-    let (checked, stderr) = check_files(dir, m, None, &env_cfg, timeout, cancel)?;
-    let total_latency = started.elapsed();
-    Ok(TestReport {
-        plugin_id: m.id.clone(),
-        prefix: m.mcp_prefix().to_owned(),
-        server_name: None,
-        server_version: None,
-        protocol_version: None,
-        init_latency: Duration::ZERO,
-        op_latency: total_latency,
-        total_latency,
-        tools: Vec::new(),
-        call: None,
-        hook: None,
-        tracker: None,
-        files: Some(checked),
-        stderr,
-    })
-}
-
-fn sample_file_path(h: &FileHandler) -> String {
-    match h.names.first() {
-        Some(name) => name.clone(),
-        None => format!("sample.{}", h.extensions[0]),
-    }
-}
-
-/// Reads an empty text with every `[[files]]`; how many there are, and what their processes wrote
-/// to stderr.
-pub(super) fn check_files(
-    dir: &Path,
-    m: &Manifest,
-    mcp_server: Option<&Server>,
-    env_cfg: &TestEnv,
-    timeout: Duration,
-    cancel: &Cancel,
-) -> Result<(usize, String)> {
-    let path_var = env_cfg
-        .vars
-        .iter()
-        .find(|(k, _)| k == "PATH")
-        .map(|(_, v)| v.as_os_str())
-        .unwrap_or_default();
-    let mut stderr = String::new();
-    for h in &m.files {
-        if cancel.load(Ordering::SeqCst) {
-            return Err(Error::Cancelled);
-        }
-        let params = json!({ "path": sample_file_path(h), "text": "" });
-        let val = if let Some(srv) = mcp_server
-            && m.files_shares_mcp(h)
-        {
-            srv.request("files/read", params, timeout, cancel, None)?
-        } else {
-            let run = h
-                .run
-                .as_ref()
-                .ok_or_else(|| other("[[files]] needs run or an [mcp] server"))?;
-            let spec = proc::Spec {
-                program: program(dir, &run[0], path_var)?,
-                args: run[1..].iter().map(|a| expand_plugin_dir(a, dir)).collect(),
-                cwd: dir.to_path_buf(),
-                env: env_cfg.vars.clone(),
-                temporary_dir: None,
-            };
-            let daemon = Daemon::spawn(&spec, String::new(), env_cfg.redact.clone())?;
-            let res = daemon.call_with(RpcCall::new("files/read", params, timeout, cancel), None);
-            let err_out = daemon.finish();
-            if !err_out.trim().is_empty() {
-                if !stderr.is_empty() {
-                    stderr.push('\n');
-                }
-                stderr.push_str(err_out.trim_end());
-            }
-            res?
-        };
-        files::parse_read_result(&val, "")?;
-    }
-    Ok((m.files.len(), stderr))
 }
 
 fn run_tracker_smoke(

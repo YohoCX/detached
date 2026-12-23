@@ -36,7 +36,7 @@ my-plugin/
 ## Authoring workflow (`detached-cli`)
 
 ```sh
-detached-cli plugin new my-plugin --template mcp     # or --template table
+detached-cli plugin new my-plugin --template mcp     # or table|hook|skills|tracker|files
 detached-cli plugin check ./my-plugin                # validate manifest, paths, skills, pins
 detached-cli plugin test ./my-plugin --env API_TOKEN=dev --call echo '{"text":"hi"}'
 detached-cli plugin dev ./my-plugin                  # link in memory into a running Detached
@@ -266,6 +266,129 @@ every command/server of the plugin as `PLUGIN_OPT_<UPPER_KEY>`.
   - `tracker/comment` `{key, body}` → `{"id", "key"}`
   - `tracker/assign` `{key, to: "me"|"none"}` → `{"key", "assignee"}`
   - `tracker/create` `{project, issueType, summary, description}` → `{"key", "status", "webUrl"}`
+
+---
+
+## Files
+
+A `[[files]]` plugin (`detached = 3`) handles files by extension or exact name over line-delimited
+JSON-RPC 2.0 on stdio. Detached draws marks, colors, problems, completions, and results; the plugin
+sends data only.
+
+### Manifest
+
+```toml
+detached    = 3
+id          = "my-files"
+name        = "My Files"
+description = "Handle .http and Makefile files."
+version     = "0.1.0"
+
+[[files]]
+extensions = ["http"]          # lowercase a-z0-9, 1-12 chars, max 32 across the manifest
+names      = ["Makefile"]      # exact file names, no slashes (need extensions or names)
+run        = ["python3", "{plugin_dir}/files.py"]  # omit to share [mcp]'s process
+private    = "Requests"        # optional single folder name for per-repo private files
+```
+
+### File calls
+
+Lines start at 1; `start`, `end`, and `column` are 0-based character offsets. Files over 2 MB are
+not sent. Calls run one at a time with a 30 s timeout (time spent in host calls does not count).
+
+`files/read` — request and answer:
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"files/read","params":{"path":"/repo/api.http","text":"### Ping\nGET {{HOST}}/ping\n"}}
+```
+```json
+{"jsonrpc":"2.0","id":1,"result":{"marks":[{"line":1,"title":"Ping"}],"colors":[{"line":2,"start":0,"end":3,"kind":"keyword"}],"problems":[{"line":2,"level":"warning","message":"No timeout"}],"environments":true}}
+```
+
+`files/run` — request (`mark` is a mark's line; `environment` is optional) and answer:
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"files/run","params":{"path":"/repo/api.http","text":"### Ping\nGET {{HOST}}/ping\n","mark":1,"environment":"dev"}}
+```
+```json
+{"jsonrpc":"2.0","id":2,"result":{"title":"200 OK · 12 ms","state":"good","parts":[{"title":"Body","kind":"json","text":"{\"ok\":true}"},{"title":"Headers","kind":"table","columns":["Name","Value"],"rows":[["content-type","application/json"]]}]}}
+```
+
+`files/complete` — request and answer:
+
+```json
+{"jsonrpc":"2.0","id":3,"method":"files/complete","params":{"path":"/repo/api.http","text":"GET {{H","line":1,"column":7}}
+```
+```json
+{"jsonrpc":"2.0","id":3,"result":{"items":[{"label":"HOST","insert":"HOST}}","about":"Environment variable"}]}}
+```
+
+- **Color kinds** (`colors[].kind`): `keyword`, `string`, `number`, `comment`, `name`, `variable`, `type`.
+- **Problem levels** (`problems[].level`): `error`, `warning`.
+- **Run states** (`state`): `good`, `warns`, `bad`.
+- **Part kinds** (`parts[].kind`): `json`, `text`, `markdown` (use `text`), and `table` (uses `columns` and `rows`; every row must have the same length as `columns`).
+
+### Host calls and secrets
+
+During a call the plugin may send up to 64 JSON-RPC requests (`id` and `method`) back to Detached on
+the same stdio pipe. `host/send` and `host/private/write` are allowed during `files/run` (or
+`tools/call`), not `files/read`.
+
+`host/environments` — environments from Detached profiles and `http-client[.private].env.json`:
+
+```json
+{"jsonrpc":"2.0","id":"h1","method":"host/environments","params":{"path":"/repo/api.http"}}
+```
+```json
+{"jsonrpc":"2.0","id":"h1","result":{"environments":[{"name":"dev","values":{"HOST":"https://api.example"},"secrets":["TOKEN"]}]}}
+```
+
+`host/send` — HTTP request with `{{SECRET}}` placeholders (`timeout_ms` and `redirects` optional):
+
+```json
+{"jsonrpc":"2.0","id":"h2","method":"host/send","params":{"environment":"dev","method":"GET","url":"{{HOST}}/ping","headers":[["Authorization","Bearer {{TOKEN}}"]],"body":null,"timeout_ms":30000,"redirects":true}}
+```
+```json
+{"jsonrpc":"2.0","id":"h2","result":{"status":200,"reason":"OK","url":"https://api.example/ping","ms":12,"headers":[["content-type","application/json"]],"body":"{\"auth\":\"Bearer ⟦TOKEN⟧\"}","base64":false,"cut":false}}
+```
+
+`host/private/list` and `host/private/write` — repository private files (requires `private` in manifest):
+
+```json
+{"jsonrpc":"2.0","id":"h3","method":"host/private/list","params":{}}
+```
+```json
+{"jsonrpc":"2.0","id":"h3","result":{"files":[{"name":"health.http","path":"/repo/.git/detached/local/private/Requests/health.http"}]}}
+```
+```json
+{"jsonrpc":"2.0","id":"h4","method":"host/private/write","params":{"name":"health.http","text":"GET {{HOST}}/health\n"}}
+```
+```json
+{"jsonrpc":"2.0","id":"h4","result":{"path":"/repo/.git/detached/local/private/Requests/health.http"}}
+```
+
+- **Secrets stay with Detached**: every value in an env profile or `http-client.private.env.json` is
+  a secret. Plugins receive secret names only, never values. Detached fills `{{NAME}}` in
+  `host/send`, redacts every form (plain, URL, JSON, HTML, Base64, UTF-16, Basic) as `⟦NAME⟧` in
+  what the plugin, agents, and logs get, and restores values only on the person's screen. A person's
+  run allows that secret for that origin; an agent asks once for each new origin. Same-origin
+  redirects follow automatically; cross-origin redirects are returned as-is.
+- **Private files**: declared with `private = "Requests"` (no slashes), stored per repository in the
+  git-dir store (local by default), and shown under **Files** with **Share** and **Make local** to
+  move files to and from `.detached/private/<name>`.
+
+### Try it
+
+```sh
+detached-cli plugin new my-csv --template files
+detached-cli plugin check ./my-csv
+detached-cli plugin test ./my-csv
+```
+
+`plugin test` reads every matching file in `examples/`, runs its first mark, checks both answers
+against the contract, and confirms a second `files/read` still answers (with fake environment `test`
+holding `HOST` and secret `TOKEN`, `host/send` refused, and a temporary private folder). Install in
+Detached from **Settings › Catalog › Install from a folder…** (or link live with `detached-cli plugin dev ./my-csv`).
 
 ---
 

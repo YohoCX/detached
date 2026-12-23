@@ -1,8 +1,11 @@
 //! Headless plugin scaffold, strict manifest validator, and fake-host runner.
 
+mod files;
 mod runner;
 mod sections;
 mod templates;
+#[cfg(test)]
+mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -12,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+pub use files::{FileCaseReport, FileRunReport, FilesTestReport};
 pub use runner::{HookRunReport, HookTestReport, TrackerSmokeReport};
 
 use super::mcp::{self, Server, ToolInfo};
@@ -21,7 +25,7 @@ use crate::proc;
 use crate::state::Cancel;
 use crate::store::{self, Files, Links};
 
-pub const SUPPORTED_TEMPLATES: &str = "mcp, table, hook, skills, tracker";
+pub const SUPPORTED_TEMPLATES: &str = "mcp, table, hook, skills, tracker, files";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Template {
@@ -30,6 +34,7 @@ pub enum Template {
     Hook,
     Skills,
     Tracker,
+    Files,
 }
 
 impl Template {
@@ -40,6 +45,7 @@ impl Template {
             "hook" => Ok(Self::Hook),
             "skills" => Ok(Self::Skills),
             "tracker" => Ok(Self::Tracker),
+            "files" => Ok(Self::Files),
             _ => Err(other(format!(
                 "Unknown template {name:?} (supported: {SUPPORTED_TEMPLATES})"
             ))),
@@ -83,8 +89,7 @@ pub struct TestReport {
     pub call: Option<CallReport>,
     pub hook: Option<HookTestReport>,
     pub tracker: Option<TrackerSmokeReport>,
-    /// How many `[[files]]` read an empty text.
-    pub files: Option<usize>,
+    pub files: Option<FilesTestReport>,
     pub stderr: String,
 }
 
@@ -480,7 +485,7 @@ pub fn test_plugin(dir: &Path, opts: &TestOptions, cancel: &Cancel) -> Result<Te
     let (files, links) = store::read_source(&dir, MAX)?;
     let m = manifest(&files, &links)?;
     if m.mcp.is_none() && !m.files.is_empty() && opts.call.is_none() {
-        return runner::test_files(&dir, &m, opts, cancel);
+        return files::test_files(&dir, &m, opts, cancel);
     }
     let mcp_def = m
         .mcp
@@ -531,7 +536,7 @@ pub fn test_plugin(dir: &Path, opts: &TestOptions, cancel: &Cancel) -> Result<Te
             let files_report = if m.files.is_empty() {
                 None
             } else {
-                Some(runner::check_files(&dir, &m, Some(&server), &env_cfg, timeout, cancel)?.0)
+                Some(files::check_files(&dir, &m, Some(&server), &env_cfg, timeout, cancel)?.0)
             };
             (tools, None, files_report)
         }
@@ -771,400 +776,4 @@ fn validate_call_result(result: &Value) -> Result<bool> {
         Some(_) => return Err(other("MCP tools/call `isError` must be a boolean")),
     };
     Ok(is_error)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::env::consts::EXE_SUFFIX;
-
-    use super::*;
-
-    pub(super) fn put(path: &Path, text: &str) {
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, text).unwrap();
-    }
-
-    pub(super) fn path_with(bin: &Path) -> String {
-        let mut dirs = vec![bin.to_path_buf()];
-        if let Some(existing) = std::env::var_os("PATH") {
-            dirs.extend(std::env::split_paths(&existing));
-        }
-        std::env::join_paths(dirs)
-            .unwrap()
-            .to_string_lossy()
-            .into_owned()
-    }
-
-    fn fake_mcp_bin(root: &Path) -> PathBuf {
-        let bin = root.join("bin");
-        fs::create_dir_all(&bin).unwrap();
-        fs::copy(
-            crate::testutil::fake_mcp(),
-            bin.join(format!("fake-mcp{EXE_SUFFIX}")),
-        )
-        .unwrap();
-        bin
-    }
-
-    #[test]
-    fn scaffold_creates_valid_plugins_for_every_template_and_rejects_unknown() {
-        let dir = tempfile::tempdir().unwrap();
-        for (id, tpl, expected_file) in [
-            ("demo-mcp", Template::Mcp, "server.py"),
-            ("demo-table", Template::Table, "items.py"),
-            ("demo-hook", Template::Hook, "hook.py"),
-            (
-                "demo-skills",
-                Template::Skills,
-                "skills/demo-skills/SKILL.md",
-            ),
-            ("demo-tracker", Template::Tracker, "tracker.py"),
-            (
-                "very-long-plugin-identifier-for-mcp-test",
-                Template::Mcp,
-                "server.py",
-            ),
-        ] {
-            let out = scaffold(dir.path(), id, tpl).unwrap();
-            assert!(out.join("plugin.toml").is_file());
-            assert!(out.join(expected_file).is_file(), "{id}: {expected_file}");
-            assert!(out.join("README.md").is_file());
-            let readme = fs::read_to_string(out.join("README.md")).unwrap();
-            assert!(readme.contains("detached-cli plugin new"));
-            assert!(readme.contains("detached-cli plugin check"));
-            let problems = check(&out);
-            assert!(problems.is_empty(), "{id}: {problems:?}");
-        }
-        assert!(scaffold(dir.path(), "demo-mcp", Template::Mcp).is_err());
-        for (name, want) in [
-            ("mcp", Template::Mcp),
-            ("table", Template::Table),
-            ("hook", Template::Hook),
-            ("skills", Template::Skills),
-            ("tracker", Template::Tracker),
-        ] {
-            assert_eq!(Template::parse(name).unwrap(), want);
-        }
-        let err = Template::parse("bogus").unwrap_err().to_string();
-        assert!(err.contains("Unknown template"), "{err}");
-    }
-
-    #[test]
-    fn check_accepts_good_manifests_and_reports_all_bad_keys() {
-        for example in ["outline", "slack-ci", "linear", "http"] {
-            let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../docs/plugins")
-                .join(example);
-            assert!(check(&dir).is_empty(), "{example}: {:?}", check(&dir));
-        }
-
-        let good = tempfile::tempdir().unwrap();
-        put(
-            &good.path().join("plugin.toml"),
-            "detached = 2\nid = \"good\"\nname = \"Good\"\n[mcp]\nrun = [\"python3\", \"{plugin_dir}/srv.py\"]\ntools = [\"ping\"]\nexposure = \"search\"\n",
-        );
-        put(&good.path().join("srv.py"), "");
-        put(
-            &good.path().join("skills/find-docs/SKILL.md"),
-            "---\nname: find-docs\ndescription: \"Search docs\"\n---\nUse it.\n",
-        );
-        assert!(check(good.path()).is_empty(), "{:?}", check(good.path()));
-
-        put(
-            &good.path().join("plugin.toml"),
-            "detached = 2\nid = \"good\"\nname = \"Good\"\n[mcp]\nrun = [\"python3\", \"{plugin_dir}/srv.py\"]\ntools = [\"ping\"]\nexposure = \"direct\"\n",
-        );
-        assert!(check(good.path()).is_empty(), "{:?}", check(good.path()));
-
-        let bad = tempfile::tempdir().unwrap();
-        put(
-            &bad.path().join("plugin.toml"),
-            "detached = 2\n\
-             id = \"Bad_Id\"\n\
-             name = \"\"\n\
-             extra_root = 1\n\
-             themes = [\"missing.json\"]\n\
-             [mcp]\n\
-             run = [\"uvx\", \"mcp-outline\", \"{plugin_dir}/missing.py\"]\n\
-             tools = [\"a_very_long_tool_name_that_exceeds_limit\"]\n\
-             bogus_mcp = true\n\
-             [[secrets]]\n\
-             name = \"DETACHED_LEAK\"\n\
-             title = \"Leak\"\n\
-             extra_sec = 2\n",
-        );
-        put(
-            &bad.path().join("skills/broken/SKILL.md"),
-            "---\nname: wrong-name\n---\nNo description.\n",
-        );
-        put(&bad.path().join("skills/no-md/notes.txt"), "hi");
-
-        let problems = check(bad.path());
-        let keys: Vec<&str> = problems.iter().map(|p| p.key.as_str()).collect();
-        for expected in [
-            "extra_root",
-            "mcp.bogus_mcp",
-            "secrets[0].extra_sec",
-            "id",
-            "name",
-            "themes[0]",
-            "mcp.run",
-            "mcp.run[2]",
-            "mcp.tools[0]",
-            "secrets[0].name",
-            "skills/broken/SKILL.md",
-            "skills/no-md",
-        ] {
-            assert!(
-                keys.contains(&expected),
-                "missing key {expected} in {problems:?}"
-            );
-        }
-
-        // Long id with [mcp], no prefix, and no tools cannot expose any tool under 36 chars.
-        let long_id = "a-long-plugin-id-with-34-chars-xyz";
-        assert_eq!(long_id.len(), 34);
-        let long_id_dir = tempfile::tempdir().unwrap();
-        put(
-            &long_id_dir.path().join("plugin.toml"),
-            &format!(
-                "detached = 2\nid = \"{long_id}\"\nname = \"Long\"\n[mcp]\nrun = [\"python3\", \"{{plugin_dir}}/srv.py\"]\n"
-            ),
-        );
-        put(&long_id_dir.path().join("srv.py"), "");
-        let long_problems = check(long_id_dir.path());
-        assert!(
-            long_problems.iter().any(|p| p.key == "mcp.prefix"),
-            "expected mcp.prefix problem in {long_problems:?}"
-        );
-    }
-
-    #[test]
-    fn check_validates_top_level_binaries_and_binary_placeholder() {
-        let sha = "a".repeat(64);
-        let good = tempfile::tempdir().unwrap();
-        put(
-            &good.path().join("plugin.toml"),
-            &format!(
-                "detached = 2\nid = \"native-hook\"\nname = \"Native Hook\"\n\
-                 [[hooks]]\nid = \"ci\"\non = [\"pipeline.failed\"]\nrun = [\"{{binary}}\"]\n\
-                 [binary.linux-x86_64]\nurl = \"https://example.test/bin\"\nsha256 = \"{sha}\"\nsize = 12\n"
-            ),
-        );
-        assert!(check(good.path()).is_empty(), "{:?}", check(good.path()));
-
-        let missing = tempfile::tempdir().unwrap();
-        put(
-            &missing.path().join("plugin.toml"),
-            "detached = 2\nid = \"no-bin\"\nname = \"No Bin\"\n\
-             [[hooks]]\nid = \"ci\"\non = [\"pipeline.failed\"]\nrun = [\"{binary}\"]\n",
-        );
-        let mp = check(missing.path());
-        assert!(
-            mp.iter().any(|p| p.key == "hooks[0].run[0]"),
-            "expected hooks[0].run[0] in {mp:?}"
-        );
-
-        let bad = tempfile::tempdir().unwrap();
-        put(
-            &bad.path().join("plugin.toml"),
-            &format!(
-                "detached = 2\nid = \"bad-bin\"\nname = \"Bad Bin\"\n\
-                 [mcp]\nrun = [\"{{binary}}\"]\n\
-                 [mcp.binary.linux-x86_64]\nurl = \"https://example.test/mcp\"\nsha256 = \"{sha}\"\nsize = 10\n\
-                 [binary.linux-x86_64]\nurl = \"\"\nsha256 = \"short\"\nsize = 0\nextra = true\n"
-            ),
-        );
-        let bp = check(bad.path());
-        let keys: Vec<&str> = bp.iter().map(|p| p.key.as_str()).collect();
-        for expected in [
-            "binary",
-            "binary.linux-x86_64.url",
-            "binary.linux-x86_64.size",
-            "binary.linux-x86_64.sha256",
-            "binary.linux-x86_64.extra",
-        ] {
-            assert!(keys.contains(&expected), "missing key {expected} in {bp:?}");
-        }
-    }
-
-    #[test]
-    fn test_plugin_runs_fake_mcp_validates_responses_and_redacts_stderr() {
-        let tmp = tempfile::tempdir().unwrap();
-        let bin = fake_mcp_bin(tmp.path());
-        let path_env = path_with(&bin);
-
-        let plugin_dir = tmp.path().join("demo");
-        put(
-            &plugin_dir.join("plugin.toml"),
-            "detached = 2\n\
-             id = \"demo\"\n\
-             name = \"Demo\"\n\
-             [mcp]\n\
-             run = [\"fake-mcp\", \"{plugin_dir}/arg.txt\"]\n\
-             tools = [\"read_item\", \"write_item\"]\n\
-             always_confirm = [\"write_item\"]\n\
-             [[secrets]]\n\
-             name = \"API_TOKEN\"\n\
-             title = \"Token\"\n\
-             required = true\n\
-             [[secrets]]\n\
-             name = \"API_URL\"\n\
-             title = \"URL\"\n\
-             default = \"https://default.example/api\"\n\
-             [[secrets]]\n\
-             name = \"OPTIONAL_KEY\"\n\
-             title = \"Optional\"\n\
-             required = false\n",
-        );
-        put(&plugin_dir.join("arg.txt"), "ok");
-
-        let cancel = Cancel::default();
-        // Missing required secret fails cleanly.
-        let missing = test_plugin(
-            &plugin_dir,
-            &TestOptions {
-                env: vec![("PATH".into(), path_env.clone())],
-                ..Default::default()
-            },
-            &cancel,
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(missing.contains("requires secret API_TOKEN"), "{missing}");
-
-        // tools/list works headlessly with env and reports latency + server info.
-        let secret = "super-secret-token-1234";
-        let list_report = test_plugin(
-            &plugin_dir,
-            &TestOptions {
-                env: vec![
-                    ("PATH".into(), path_env.clone()),
-                    ("API_TOKEN".into(), secret.into()),
-                ],
-                ..Default::default()
-            },
-            &cancel,
-        )
-        .unwrap();
-        assert_eq!(list_report.server_name.as_deref(), Some("fake-mcp"));
-        assert_eq!(list_report.tools.len(), 2);
-        assert!(list_report.tools[0].read_only);
-        assert!(list_report.tools[1].always_confirm);
-        assert!(list_report.stderr.contains("fake_mcp ready"));
-
-        // --call executes one tool, passes secret & default, and redacts secret from stderr.
-        let call_report = test_plugin(
-            &plugin_dir,
-            &TestOptions {
-                env: vec![
-                    ("PATH".into(), path_env.clone()),
-                    ("API_TOKEN".into(), secret.into()),
-                ],
-                call: Some(("read_item".into(), json!({"key": "stderr_env:API_TOKEN"}))),
-                ..Default::default()
-            },
-            &cancel,
-        )
-        .unwrap();
-        let call = call_report.call.as_ref().unwrap();
-        assert!(!call.is_error);
-        assert_eq!(call.result["content"][0]["text"], "logged");
-        assert!(
-            call_report.stderr.contains("leaked: [redacted]"),
-            "{}",
-            call_report.stderr
-        );
-        assert!(!call_report.stderr.contains(secret));
-        assert!(call_report.total_latency >= call_report.init_latency);
-
-        // Empty --env overrides fall back to secret defaults and keep empty optional secrets unset.
-        let env_report = test_plugin(
-            &plugin_dir,
-            &TestOptions {
-                env: vec![
-                    ("PATH".into(), path_env.clone()),
-                    ("API_TOKEN".into(), secret.into()),
-                    ("API_URL".into(), String::new()),
-                    ("OPTIONAL_KEY".into(), String::new()),
-                ],
-                call: Some(("read_item".into(), json!({"key": "env"}))),
-                ..Default::default()
-            },
-            &cancel,
-        )
-        .unwrap();
-        let child_env: BTreeMap<String, String> = serde_json::from_str(
-            env_report.call.unwrap().result["content"][0]["text"]
-                .as_str()
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            child_env.get("API_URL").map(String::as_str),
-            Some("https://default.example/api")
-        );
-        assert!(!child_env.contains_key("OPTIONAL_KEY"));
-
-        // {plugin_dir} expands to the canonical plugin path in MCP args.
-        let args_report = test_plugin(
-            &plugin_dir,
-            &TestOptions {
-                env: vec![
-                    ("PATH".into(), path_env.clone()),
-                    ("API_TOKEN".into(), secret.into()),
-                ],
-                call: Some(("read_item".into(), json!({"key": "args"}))),
-                ..Default::default()
-            },
-            &cancel,
-        )
-        .unwrap();
-        let child_args: Vec<String> = serde_json::from_str(
-            args_report.call.unwrap().result["content"][0]["text"]
-                .as_str()
-                .unwrap(),
-        )
-        .unwrap();
-        let expected_arg = crate::os::canonical(&plugin_dir)
-            .unwrap()
-            .join("arg.txt")
-            .to_string_lossy()
-            .into_owned();
-        assert_eq!(child_args, vec![expected_arg]);
-
-        // --hook on a plugin without hooks reports cleanly.
-        let hook_err = test_plugin(
-            &plugin_dir,
-            &TestOptions {
-                hook: Some("pipeline.failed".into()),
-                ..Default::default()
-            },
-            &cancel,
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(
-            hook_err.contains("has no hook listening on pipeline.failed"),
-            "{hook_err}"
-        );
-
-        // Exposed tool name over 36 chars fails tools/list validation.
-        let long_dir = tmp.path().join("long-name-plugin");
-        put(
-            &long_dir.join("plugin.toml"),
-            "detached = 2\nid = \"long-name-plugin\"\nname = \"Long\"\n[mcp]\nrun = [\"fake-mcp\", \"--long-tool\"]\n",
-        );
-        let long_err = test_plugin(
-            &long_dir,
-            &TestOptions {
-                env: vec![("PATH".into(), path_env)],
-                ..Default::default()
-            },
-            &cancel,
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(long_err.contains("max 36"), "{long_err}");
-    }
 }

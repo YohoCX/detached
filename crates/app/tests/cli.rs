@@ -621,6 +621,7 @@ fn plugin_new_check_and_test_work_headlessly() {
         ("demo-hook", "hook"),
         ("demo-skills", "skills"),
         ("demo-tracker", "tracker"),
+        ("demo-files", "files"),
     ] {
         let created = Command::new(cli())
             .args(["plugin", "new", id, "--template", template])
@@ -671,7 +672,7 @@ fn plugin_new_check_and_test_work_headlessly() {
     assert!(help.status.success());
     let help_out = String::from_utf8_lossy(&help.stdout);
     assert!(
-        help_out.contains("mcp|table|hook|skills|tracker"),
+        help_out.contains("mcp|table|hook|skills|tracker|files"),
         "{help_out}"
     );
     assert!(help_out.contains("--tracker-smoke"), "{help_out}");

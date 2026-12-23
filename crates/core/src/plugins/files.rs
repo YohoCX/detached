@@ -376,7 +376,7 @@ pub(super) fn parse_read_result(value: &Value, text: &str) -> Result<ReadResult>
     })
 }
 
-fn parse_run_result(value: &Value) -> Result<RunResult> {
+pub(super) fn parse_run_result(value: &Value) -> Result<RunResult> {
     object(value, "files/run")?;
     let mut parts = Vec::new();
     let mut truncated = None;
@@ -455,7 +455,7 @@ fn parse_table_part(item: &Value, limit: usize) -> (Part, usize) {
     (part, used)
 }
 
-fn parse_complete_result(value: &Value) -> Result<CompleteResult> {
+pub(super) fn parse_complete_result(value: &Value) -> Result<CompleteResult> {
     object(value, "files/complete")?;
     let completion = |item: &Value| {
         Some(Completion {

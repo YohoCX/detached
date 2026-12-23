@@ -27,7 +27,7 @@ pub(super) const MAX_BODY_BYTES: usize = 20 * 1024 * 1024;
 const TICK: Duration = Duration::from_millis(50);
 
 #[derive(Deserialize)]
-struct Params {
+pub(in crate::plugins) struct Params {
     #[serde(default)]
     environment: Option<String>,
     method: String,
