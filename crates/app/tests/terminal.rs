@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use crate::common::*;
 use detached_app::terminal::{Rgb, Session, Terminals};
+use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     Bounds, Modifiers, MouseButton, Pixels, Role, ScrollDelta, TestAppContext, VisualTestContext,
@@ -920,15 +921,8 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
     );
 
     client.click("pane.new");
-    assert_eq!(
-        client.find(("menu.item", 0usize)).unwrap().label(),
-        Some("Terminal on Home")
-    );
-    assert_eq!(
-        client.find(("menu.item", 1usize)).unwrap().label(),
-        Some("Local terminal")
-    );
-    client.click(("menu.item", 1usize));
+    wait_until(&mut client, |cx| cx.find("terminal.local").is_some());
+    client.click("terminal.local");
     wait_until(&mut client, |cx| {
         sessions(cx) == 2 && cx.find("terminal.link").is_none()
     });
@@ -1289,11 +1283,14 @@ fn terminal_keybindings_and_remote_menu_follow_active_repo_and_choose_checkout(
 
     let before = sessions(app);
     app.click("pane.new");
-    assert_eq!(
-        app.find(("menu.item", 0usize)).unwrap().label(),
-        Some("Terminal on Home")
-    );
-    app.click(("menu.item", 0usize));
+    let there = |cx: &mut VisualTestContext| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            texts(w).iter().any(|t| t.text() == "Terminal on Home")
+        })
+    };
+    wait_until(app, there);
+    app.click("terminal");
     wait_until(app, |cx| cx.find("palette").is_some());
     app.input("web");
     app.press("enter");

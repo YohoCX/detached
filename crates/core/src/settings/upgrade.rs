@@ -24,7 +24,7 @@ const MOVED: [(&str, &str); 6] = [
     ("room.council", "chat.workers"),
     ("panel.council", "chat.workers"),
     ("session.new", "mission.new"),
-    ("panel.overview", "mission.new"),
+    ("panel.overview", "waiting.show"),
     ("pane.splitRight", "pane.splitDown"),
 ];
 

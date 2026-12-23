@@ -7,7 +7,7 @@ use kernel::waiting::{Entry, Waiting};
 use kernel::workspace::Workspace;
 
 use crate::sessions::attention::{self, Attention, MissionAttention};
-use crate::{chat, sessions, waiting};
+use crate::{chat, pages, sessions, waiting};
 
 pub(super) enum What {
     Entry(Entry),
@@ -126,8 +126,7 @@ pub(crate) fn next(window: &mut Window, cx: &mut App) {
     let after = needs.iter().position(|need| need.key == *last);
     let at = after.map_or(0, |at| (at + 1) % needs.len());
     let Some(need) = needs.get(at) else {
-        kernel::activity::say("Nothing needs you", false, cx);
-        return;
+        return pages::open(pages::TODAY, window, cx);
     };
     cx.set_global(Last(need.key.clone()));
     need.open(window, cx);

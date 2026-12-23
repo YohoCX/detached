@@ -35,10 +35,10 @@ Press Cmd+Shift+Space (Ctrl+Shift+Space on Linux and Windows) to see the which-k
 
 Esc dismisses the hint.
 An override can be a sequence of chords separated by spaces, such as `"panel.events": "Ctrl+G E"`.
-Each override replaces all default chords for its action. The leader works everywhere, terminals and
-text fields included; a custom sequence starting with Cmd (Ctrl on Linux) works in text fields and
-in terminals when its first stroke passes the terminal rule, while one starting with a plain key
-works only from navigation.
+Each override replaces all default chords for its action; one of an action that is gone moves to
+what took its place. The leader works everywhere, terminals and text fields included; a custom
+sequence starting with Cmd (Ctrl on Linux) works in text fields and in terminals when its first
+stroke passes the terminal rule, while one starting with a plain key works only from navigation.
 
 Press **`f`** from navigation to label visible, enabled controls with two letters. The first letter
 narrows the labels and the second activates the matching control. Esc, any other key, a mouse press,
@@ -108,7 +108,7 @@ scrolling or a focus change dismisses the labels.
 | `session.switch` | Switch mission or tab | Cmd+K, Cmd+Shift+Space S | Sessions | F |
 | `hints.open` | Show Navigation Labels | F, Cmd+Shift+Space F | 0.8.0 | X4 |
 | `keymap.sheet` | Keyboard shortcuts sheet | Cmd+/, ?, Cmd+Shift+Space ? | 0.9.0 | F |
-| `waiting.show` | The next thing that waits for one, wherever it is | Cmd+J, Cmd+Shift+Space O | 0.8.0 | F |
+| `waiting.show` | The next thing that waits for one, wherever it is; Today when nothing does | Cmd+J, Cmd+Shift+Space O | 0.8.0 | F |
 | `session.next` | Next mission | Alt+Down | Sessions | F |
 | `session.prev` | Previous mission | Alt+Up | Sessions | F |
 | `pane.splitDown` | A second tool under the first | Cmd+\ (unbound on Linux), Cmd+Shift+Space Down | Sessions | F |
