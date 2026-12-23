@@ -824,6 +824,48 @@ pub enum PlatformInput {
 }
 
 impl PlatformInput {
+    /// The event of a window drawn `by` times larger, in the coordinates of its usual picture.
+    pub(crate) fn magnified(mut self, by: f32) -> Self {
+        let at = |p: &mut Point<Pixels>| *p = p.map(|v| v / by);
+        match &mut self {
+            Self::MouseDown(e) => at(&mut e.position),
+            Self::MouseUp(e) => at(&mut e.position),
+            Self::MousePressure(e) => at(&mut e.position),
+            Self::MouseMove(e) => at(&mut e.position),
+            Self::MouseExited(e) => at(&mut e.position),
+            Self::Pinch(e) => at(&mut e.position),
+            Self::Scroll(e) => {
+                at(&mut e.position);
+                if let ScrollDelta::Pixels(delta) = &mut e.delta {
+                    at(delta);
+                }
+            }
+            Self::FileDrop(
+                FileDropEvent::Entered { position, .. }
+                | FileDropEvent::Pending { position }
+                | FileDropEvent::Submit { position },
+            ) => at(position),
+            Self::Touch(e) => {
+                at(&mut e.position);
+                e.predicted_position.as_mut().map(at);
+            }
+            Self::LongPress(e) => {
+                at(&mut e.start_position);
+                at(&mut e.position);
+            }
+            Self::TouchDrag(e) => {
+                at(&mut e.start_position);
+                at(&mut e.position);
+            }
+            Self::BackGesture(e) => at(&mut e.start_position),
+            Self::FileDrop(_)
+            | Self::KeyDown(_)
+            | Self::KeyUp(_)
+            | Self::ModifiersChanged(_) => {}
+        }
+        self
+    }
+
     pub(crate) fn mouse_event(&self) -> Option<&dyn Any> {
         match self {
             PlatformInput::KeyDown { .. } => None,

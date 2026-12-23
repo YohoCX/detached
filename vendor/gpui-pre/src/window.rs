@@ -1264,6 +1264,7 @@ pub struct Window {
     modifiers: Modifiers,
     capslock: Capslock,
     scale_factor: f32,
+    magnification: (f32, Point<Pixels>),
     pub(crate) bounds_observers: SingleSubscriberSet<AnyObserver>,
     appearance: WindowAppearance,
     pub(crate) appearance_observers: SingleSubscriberSet<AnyObserver>,
@@ -2239,7 +2240,10 @@ impl Window {
             let mut cx = cx.to_async();
             Box::new(move |event| {
                 handle
-                    .update(&mut cx, |_, window, cx| window.dispatch_event(event, cx))
+                    .update(&mut cx, |_, window, cx| {
+                        let event = event.magnified(window.magnification.0);
+                        window.dispatch_event(event, cx)
+                    })
                     .with_context(|| {
                         format!("dispatching input for window {:?}", handle.window_id())
                     })
@@ -2387,6 +2391,7 @@ impl Window {
             modifiers,
             capslock,
             scale_factor,
+            magnification: (1., Point::default()),
             bounds_observers: SingleSubscriberSet::new(),
             appearance,
             appearance_observers: SingleSubscriberSet::new(),
@@ -2998,9 +3003,10 @@ impl Window {
     /// the platform window, then notifies observers. Normally called automatically
     /// by the platform's resize callback, but exposed publicly for test infrastructure.
     pub fn bounds_changed(&mut self, cx: &mut App) {
-        self.scale_factor = self.platform_window.scale_factor();
+        let magnified = self.magnification.0;
+        self.scale_factor = self.platform_window.scale_factor() * magnified;
         self.viewport_size = self.platform_window.content_size();
-        self.mouse_position = self.platform_window.mouse_position();
+        self.mouse_position = self.platform_window.mouse_position().map(|v| v / magnified);
 
         self.refresh();
 
@@ -3217,7 +3223,8 @@ impl Window {
 
     /// Opens the native title bar context menu, useful when implementing client side decorations (Wayland and X11)
     pub fn show_window_menu(&self, position: Point<Pixels>) {
-        self.platform_window.show_window_menu(position)
+        self.platform_window
+            .show_window_menu(position.map(|v| v * self.magnification.0))
     }
 
     /// Handle window movement for Linux and macOS.
@@ -3316,6 +3323,21 @@ impl Window {
     /// be rendered as two pixels on screen.
     pub fn scale_factor(&self) -> f32 {
         self.scale_factor
+    }
+
+    /// Draws the window's picture `by` times larger, sharp, with the point `at` of the usual picture
+    /// in its top left corner. The layout stays that of the usual size.
+    pub fn magnify(&mut self, by: f32, at: Point<Pixels>) {
+        let old = self.magnification.0;
+        self.magnification = (by, at);
+        self.scale_factor = self.scale_factor / old * by;
+        self.mouse_position = self.mouse_position.map(|v| v * old / by);
+        self.refresh();
+    }
+
+    /// How much larger the picture is drawn, and its point in the top left corner.
+    pub fn magnification(&self) -> (f32, Point<Pixels>) {
+        self.magnification
     }
 
     /// Overrides the display scale factor for tests.
@@ -3934,7 +3956,8 @@ impl Window {
             .as_mut()
             .unwrap()
             .stretch_auto_size_to_fill(root_layout_id, root_size, scale_factor);
-        root_element.prepaint_as_root(Point::default(), root_size.into(), self, cx);
+        let origin = self.magnification.1.map(|v| -v);
+        root_element.prepaint_as_root(origin, root_size.into(), self, cx);
 
         #[cfg(any(feature = "inspector", debug_assertions))]
         let inspector_element = self.prepaint_inspector(_inspector_width, cx);
@@ -3951,7 +3974,7 @@ impl Window {
                 .as_mut()
                 .unwrap()
                 .stretch_auto_size_to_fill(prompt_layout_id, root_size, scale_factor);
-            element.prepaint_as_root(Point::default(), root_size.into(), self, cx);
+            element.prepaint_as_root(origin, root_size.into(), self, cx);
             prompt_element = Some(element);
             self.prompt = Some(prompt);
         } else if let Some(active_drag) = cx.active_drag.take() {
@@ -6921,7 +6944,10 @@ impl Window {
         self.on_next_frame(|window, cx| {
             if let Some(mut input_handler) = window.platform_window.take_input_handler() {
                 if let Some(bounds) = input_handler.selected_bounds(window, cx) {
-                    window.platform_window.update_ime_position(bounds);
+                    let by = window.magnification.0;
+                    window
+                        .platform_window
+                        .update_ime_position(bounds.map(|v| v * by));
                 }
                 window.platform_window.set_input_handler(input_handler);
             }
