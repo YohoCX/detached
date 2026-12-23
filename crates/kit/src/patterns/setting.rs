@@ -13,6 +13,9 @@ use crate::basis::{column, heading, row, small, title};
 use crate::controls::Button;
 use crate::tokens::{height, space, width};
 
+/// The letters of room its words have at least; a control that leaves less goes under them.
+const WORDS: usize = 20;
+
 #[derive(IntoElement)]
 pub struct Setting {
     id: ElementId,
@@ -74,16 +77,23 @@ impl Setting {
 impl RenderOnce for Setting {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let words = column()
-            .flex_1()
+            .flex_grow(1.)
+            .flex_basis(width::letters(WORDS))
             .gap(space::XS / 2.)
             .child(small(self.name.clone()))
             .children(self.about.map(|(id, line)| said(id, line, self.tone)));
         let line = row()
+            .flex_1()
+            .flex_wrap()
+            .gap_x(space::MD)
+            .gap_y(space::XS)
+            .child(words)
+            .child(row().flex_none().max_w_full().children(self.controls));
+        let line = row()
             .min_h(height::bar())
             .gap(space::MD)
             .children(self.lead.map(|l| div().flex_none().child(l)))
-            .child(words)
-            .child(row().flex_none().max_w_2_3().children(self.controls));
+            .child(line);
         column()
             .id(self.id)
             .test_support()
@@ -219,7 +229,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt;
 
     use super::*;
-    use crate::controls::toggle;
+    use crate::controls::{segmented, toggle};
     use crate::stage::stage;
 
     #[gpui_kit::test]
@@ -239,6 +249,24 @@ mod tests {
             let (line, switch) = (w.find("alerts").bounds(), w.find("on").bounds());
             assert!(switch.right() <= line.right() && line.contains(&switch.origin));
             assert!(line.size.height > switch.size.height * 2.);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_wide_control_goes_under_the_words(cx: &mut TestAppContext) {
+        let mut cx = stage(cx, |_, _| {
+            div()
+                .w(gpui_kit::px(280.))
+                .child(setting("mode", "Mode").control(segmented(
+                    "modes",
+                    "Mode",
+                    ["System", "Light", "Dark"],
+                )))
+        });
+        cx.update(|w, _| {
+            let (row, last) = (w.find("mode").bounds(), w.find(("option", 2usize)).bounds());
+            assert!(last.right() <= row.right() && last.bottom() <= row.bottom());
+            assert!(last.center().y > row.center().y);
         });
     }
 }
