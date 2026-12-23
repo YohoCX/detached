@@ -134,7 +134,7 @@ pub struct DocTab {
     archived: bool,
     /// A preview tab takes the next file or diff shown; a double click on it keeps it.
     pub keep: bool,
-    kind: Rc<dyn DocKind>,
+    pub(super) kind: Rc<dyn DocKind>,
     /// Built when first on screen, so a restored tab loads nothing until it is looked at.
     pub(super) view: Option<AnyView>,
     position: Option<ViewPosition>,
