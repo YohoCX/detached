@@ -806,7 +806,7 @@ fn eight_repositories_thirty_agents_and_a_thousand_files_fit_900_px_without_a_sc
         },
     );
     stands(app, "8 repositories, 1008 files");
-    assert!(shown(app, "Ready for a merge request"));
+    assert!(shown(app, "Still at work"));
     assert!(app.find("mission.open").is_some());
     assert!(app.find("mission.team.more").is_some());
     assert!(app.find("mission.changes.all").is_some());

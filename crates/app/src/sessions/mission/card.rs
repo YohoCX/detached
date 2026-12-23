@@ -16,6 +16,7 @@ use kit::theme::colors;
 use kit::tokens::{radius, space};
 
 use super::super::finish;
+use super::super::state::{MissionState, mission_state};
 use super::super::tell::tell;
 use super::acts::{accept, fix, resolve_prompt, run_again};
 use super::facts::{Facts, RepoFacts, set};
@@ -37,10 +38,11 @@ impl Act {
         })
     }
 
-    fn headline(self) -> Option<&'static str> {
-        match self {
-            Act::Open => Some("Ready for a merge request"),
-            Act::Join => Some("Ready to merge"),
+    fn headline(self, at: &MissionState) -> Option<&'static str> {
+        match (self, at) {
+            (Act::Open | Act::Join, MissionState::Working(_)) => Some("Still at work"),
+            (Act::Open, MissionState::Ready) => Some("Ready for a merge request"),
+            (Act::Join, MissionState::Ready) => Some("Ready to merge"),
             _ => None,
         }
     }
@@ -62,6 +64,10 @@ fn method(m: &MergeMethod) -> &'static str {
         MergeMethod::Squash => "Squashed into one commit",
         MergeMethod::Rebase => "Rebased on the target",
     }
+}
+
+fn state(cx: &App) -> MissionState {
+    mission_state(set(cx), Workspace::get(cx).session_id(), cx)
 }
 
 fn can_join(row: &Row) -> bool {
@@ -122,7 +128,7 @@ impl Mission {
                 .child(self.act(next, cx))
                 .into_any_element();
         }
-        let text = match next.act.headline() {
+        let text = match next.act.headline(&state(cx)) {
             Some(head) => column()
                 .gap_0()
                 .w_full()
@@ -176,8 +182,11 @@ impl Mission {
         let step = next.clone();
         let waits = matches!(next.act, Act::Open | Act::Join | Act::Push)
             && !self.facts.read(cx).looked(cx);
-        let main = button(id, name)
-            .main()
+        let main = match state(cx) {
+            MissionState::Working(_) => button(id, name),
+            _ => button(id, name).main(),
+        };
+        let main = main
             .icon(icon)
             .disabled(waits || self.busy || self.joins(cx))
             .on_click(cx.listener(move |this, _, w, cx| this.go(&step, w, cx)));
