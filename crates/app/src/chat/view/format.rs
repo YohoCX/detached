@@ -147,7 +147,8 @@ pub(crate) fn ask_input(tool: &Tool) -> Option<(String, bool)> {
     let is_cmd = tool.is_command();
     if let Some(cmd) = tool.command() {
         let mut text = cmd.command;
-        for (k, v) in &cmd.extra {
+        // The question says it already.
+        for (k, v) in cmd.extra.iter().filter(|(k, _)| *k != "description") {
             text.push('\n');
             text.push_str(&format_field(k, v));
         }

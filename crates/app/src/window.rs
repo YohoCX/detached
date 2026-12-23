@@ -116,12 +116,6 @@ pub(crate) fn overlay_active(window: &Window, cx: &App) -> Option<String> {
     ui::overlay::of(window, cx).and_then(|o| o.read(cx).active().map(String::from))
 }
 
-pub(crate) fn open_overlay(layer: ui::Layer, window: &mut Window, cx: &mut App) {
-    if let Some(overlay) = ui::overlay::of(window, cx) {
-        overlay.update(cx, |o, cx| o.open(layer, window, cx));
-    }
-}
-
 /// Opens `layer`, replacing any active overlay in place instead of pushing to Back history.
 pub(crate) fn show_overlay(layer: ui::Layer, window: &mut Window, cx: &mut App) {
     if let Some(overlay) = ui::overlay::of(window, cx) {

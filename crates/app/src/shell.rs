@@ -39,9 +39,7 @@ use crate::{dock, keymap, pages, window};
 use ui::key_hints::Labels;
 
 pub use crate::window::{Foot, ShellView, foot, main_window, overlay};
-pub(crate) use crate::window::{
-    active_view, close_overlay, main_active, open_overlay, overlay_active,
-};
+pub(crate) use crate::window::{active_view, close_overlay, main_active, overlay_active};
 pub(crate) use controls::{
     current_view, enter_session, label_key, menu_shown, set_menu, show_labels_after_palette,
     show_overview,

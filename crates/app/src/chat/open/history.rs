@@ -3,8 +3,7 @@ use std::path::Path;
 
 use detached_core::adapters::{PROVIDERS, Provider};
 use detached_core::sessions::{self, MAIN};
-use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::{App, AppContext, Entity, IntoElement, ParentElement, Styled, Window, div};
+use gpui_kit::{App, Entity, Window};
 use kernel::calls::{ArchiveHistory, ChatAction, HistoryEdit, OpenChat, Scope, ScopeId};
 use kernel::chat::{self as model, State, provider, provider_config};
 use kernel::doc::Doc;
@@ -168,7 +167,7 @@ impl SessionChat {
 
     pub fn rename(&self, window: &mut Window, cx: &mut App) {
         if let Some(h) = self.history(cx).filter(|h| h.renamable) {
-            rename(h.scope, h.edit.id, &self.title(cx), window, cx);
+            super::rename::ask(h.scope, h.edit.id, &self.title(cx), window, cx);
         }
     }
 
@@ -313,19 +312,15 @@ impl SessionChat {
     }
 }
 
-pub(crate) fn history_menu(
-    edit: HistoryEdit,
-    tab: Option<Tab>,
-    enabled: bool,
-    cx: &App,
-) -> ui::Menu {
+/// What can be done with a past chat that no tab shows.
+pub(crate) fn history_menu(edit: HistoryEdit, cx: &App) -> ui::Menu {
     let scope = Workspace::get(cx).scope().clone();
     ConversationHistory {
-        enabled: enabled && scope.is_connected(),
+        enabled: scope.is_connected(),
         renamable: false,
         scope,
         edit,
-        tab,
+        tab: None,
     }
     .menu()
 }
@@ -382,44 +377,6 @@ impl ConversationHistory {
                 .detach();
             })
     }
-}
-
-/// Asks for conversation `id`'s new title and saves it.
-pub(crate) fn rename(scope: Scope, id: String, title: &str, window: &mut Window, cx: &mut App) {
-    let input = cx.new(|cx| InputState::new(window, cx).default_value(title.to_string()));
-    window
-        .subscribe(&input, cx, move |input, e: &InputEvent, window, cx| {
-            let title = input.read(cx).value().trim().to_string();
-            if !matches!(e, InputEvent::PressEnter { .. }) || title.is_empty() {
-                return;
-            }
-            let done = scope.retitle_chat(cx, id.clone(), title);
-            crate::shell::close_overlay(window, cx);
-            kernel::spawn(cx, async move |cx| {
-                if let Err(e) = done.await {
-                    cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
-                }
-            })
-            .detach();
-        })
-        .detach();
-    let field = input.clone();
-    let layer = ui::Layer::new(
-        "chat.rename",
-        "Rename conversation",
-        ui::overlay::Kind::sheet(ui::overlay::size::SHEET),
-        move |_, cx| {
-            div()
-                .p(ui::space::XL)
-                .child(ui::input(&field, cx).id("chat.rename.title"))
-                .into_any_element()
-        },
-    );
-    crate::shell::open_overlay(layer, window, cx);
-    input.update(cx, |s, cx| {
-        s.focus(window, cx);
-        s.select_all(window, cx);
-    });
 }
 
 fn edit_history(

@@ -14,7 +14,7 @@ use kernel::doc::{DiffDoc, Doc, Location};
 use kernel::session::{Back, Item, RestoreAction};
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::{column, row, small, tiny};
+use kit::basis::{code, column, row, small, tiny};
 use kit::controls::{Button, button, context_menu, counts, item, menu};
 use kit::patterns::{ask, list_row};
 use kit::tokens::{CHEVRON, space};
@@ -22,7 +22,7 @@ use kit::tokens::{CHEVRON, space};
 use super::layout::path_items;
 use super::transcript::{FocusSpec, RowCtx, bind_focus};
 use super::{At, ChatView};
-use crate::util::{count_label, status_of};
+use crate::util::{Status, count_label, letter, status_of};
 
 /// The names of files a question about them says.
 const NAMED: usize = 3;
@@ -50,7 +50,7 @@ impl ChatView {
                         Some(Item::Changes { repo, files, .. }) => {
                             if self.changed_files.contains(&at) {
                                 for (k, f) in files.iter().enumerate() {
-                                    let reveal = (status_of(f) != ui::Status::Deleted).then(|| {
+                                    let reveal = (status_of(f) != Status::Deleted).then(|| {
                                         PathBuf::from(ui::menu::checkout_path(repo, &f.path))
                                     });
                                     specs.push(FocusSpec {
@@ -294,6 +294,11 @@ impl ChatView {
             }
         });
         let status = status_of(f);
+        let tone = match status {
+            Status::Added | Status::Untracked => Tone::Good,
+            Status::Deleted | Status::Conflict => Tone::Bad,
+            Status::Renamed | Status::Modified => Tone::Dim,
+        };
         let (folder, name) = match f.path.rfind('/') {
             Some(at) => f.path.split_at(at + 1),
             None => ("", f.path.as_str()),
@@ -305,10 +310,10 @@ impl ChatView {
         )
         .beside_text()
         .folder(folder.to_owned())
-        .leading(ui::status(status, cx))
+        .leading(code(letter(status).to_string()).tone(tone))
         .on_click(move |_, w, cx| press(w, cx));
         let (rel, abs) = (f.path.clone(), ui::menu::checkout_path(repo, &f.path));
-        let on_disk = local && status != ui::Status::Deleted;
+        let on_disk = local && status != Status::Deleted;
         context_menu(("chat.file.menu", i * 1000 + j), line, move |_| {
             let open = open.clone();
             let menu = menu()
