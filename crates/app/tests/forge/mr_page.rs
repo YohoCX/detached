@@ -14,7 +14,7 @@ fn gitlab_overview_comment_approve_squash_merge(cx: &mut TestAppContext) {
         let approve = cx
             .find("mr.approve")
             .map(|e| (e.label().map(str::to_owned), e.disabled()));
-        let submit = cx.find("merge.submit").map(|e| e.disabled());
+        let submit = cx.find("merge.open").map(|e| e.disabled());
         let writes: Vec<_> = forge
             .writes()
             .into_iter()
@@ -79,25 +79,32 @@ fn gitlab_overview_comment_approve_squash_merge(cx: &mut TestAppContext) {
     assert_eq!(approved.as_deref(), Some("Approved by tester"));
 
     let picked = |cx: &mut VisualTestContext| {
-        let squash = find_in(cx, "merge.method", 1usize).and_then(|e| e.checked());
+        let squash = find_in(cx, "merge.method", ("option", 1usize)).and_then(|e| e.checked());
         (squash, cx.find("merge.delete").and_then(|e| e.checked()))
     };
     let pick = |cx: &mut VisualTestContext| {
-        click_in(cx, "merge.method", 1usize);
+        cx.click("merge.open");
+        click_in(cx, "merge.method", ("option", 1usize));
         cx.click("merge.delete");
         assert_eq!(picked(cx), (Some(true), Some(true)));
     };
     pick(cx);
-    click_in(cx, "mr.tabs", 3usize);
-    click_in(cx, "mr.tabs", 0usize);
+    cx.click("merge.cancel");
+    assert!(cx.find("merge.sheet").is_none());
+    cx.click("merge.open");
     assert_eq!(
         picked(cx),
         (Some(false), Some(false)),
-        "leaving Overview drops the choices"
+        "the choices go with the sheet"
     );
+    cx.press("escape");
+    assert!(cx.find("merge.sheet").is_none(), "Escape closes the sheet");
     pick(cx);
+    assert_eq!(
+        label(cx, "merge.submit").as_deref(),
+        Some("Merge and delete")
+    );
     cx.click("merge.submit");
-    cx.simulate_prompt_answer("Merge and delete");
     let merge = json!({ "squash": true, "should_remove_source_branch": true, "sha": head });
     let path = format!("{GL_MR}/merge");
     wait_until_or(cx, |_| sent(&forge, "PUT", &path, merge.clone()), mr_state);
@@ -106,7 +113,7 @@ fn gitlab_overview_comment_approve_squash_merge(cx: &mut TestAppContext) {
         |cx| label(cx, "mr.state").as_deref() == Some("merged"),
         mr_state,
     );
-    assert!(cx.find("merge.submit").is_none() && cx.find("mr.close").is_none());
+    assert!(cx.find("merge.open").is_none() && cx.find("mr.more").is_none());
 }
 
 #[gpui_kit::test]
@@ -179,6 +186,7 @@ fn github_request_changes_needs_text_approve_merge(cx: &mut TestAppContext) {
         "Approve hides once approved"
     );
 
+    cx.click("merge.open");
     cx.click("merge.submit");
     let merge = json!({ "merge_method": "merge", "sha": head });
     wait_until(cx, |_| {
@@ -270,6 +278,7 @@ fn draft_close_and_reopen(cx: &mut TestAppContext) {
     let cx = &mut app;
     open_mr(cx, "gitlab");
     assert!(cx.find("mr.draft_pill").is_none());
+    cx.click("mr.more");
     cx.click("mr.set_draft");
     wait_until(cx, |cx| cx.find("mr.draft_pill").is_some());
     assert!(sent(
@@ -279,14 +288,18 @@ fn draft_close_and_reopen(cx: &mut TestAppContext) {
         json!({ "title": "Draft: Add feature" })
     ));
     assert_eq!(label(cx, "mr.title").as_deref(), Some("Add feature"));
+    cx.click("mr.more");
     assert_eq!(label(cx, "mr.set_draft").as_deref(), Some("Mark as ready"));
+    cx.press("escape");
     let status = label(cx, "merge.status");
     assert_eq!(status.as_deref(), Some("Cannot merge: draft status"));
 
     // Close asks first; Cancel keeps it open.
+    cx.click("mr.more");
     cx.click("mr.close");
     cx.click("mr.close.cancel");
-    assert!(cx.find("mr.close.confirm").is_none() && cx.find("mr.close").is_some());
+    assert!(cx.find("mr.close.confirm").is_none() && cx.find("mr.more").is_some());
+    cx.click("mr.more");
     cx.click("mr.close");
     cx.click("mr.close.confirm");
     wait_until(cx, |cx| label(cx, "mr.state").as_deref() == Some("closed"));
@@ -296,7 +309,7 @@ fn draft_close_and_reopen(cx: &mut TestAppContext) {
         GL_MR,
         json!({ "state_event": "close" })
     ));
-    assert!(cx.find("merge.status").is_none() && cx.find("mr.close").is_none());
+    assert!(cx.find("merge.status").is_none() && cx.find("mr.more").is_none());
     cx.click("mr.reopen");
     wait_until(cx, |cx| label(cx, "mr.state").as_deref() == Some("open"));
     assert!(sent(
@@ -316,6 +329,7 @@ fn a_failed_action_shows_until_dismissed(cx: &mut TestAppContext) {
     let (core, repo) =
         cx.workspace(|w, cx| (kernel::core(cx).clone(), w.current().unwrap().to_string()));
     api::mr_action(&core, &repo, 1, &MrAction::Close).unwrap();
+    cx.click("merge.open");
     cx.click("merge.submit");
     wait_until(cx, |cx| cx.find("mr.failure").is_some());
     let failure = label(cx, "mr.failure").unwrap();
@@ -359,7 +373,7 @@ fn the_pipelines_tab_lists_the_mr_heads_pipelines(cx: &mut TestAppContext) {
     cx.click(mr_tab_id(&gitlab, 1));
     assert!(cx.find(("job", 101u64)).is_some());
     assert_eq!(requests(), 1);
-    click_in(cx, "mr.tabs", 0usize);
+    click_in(cx, "mr.tabs", ("option", 0usize));
     assert!(cx.find(("pipeline", 100u64)).is_none());
     assert!(cx.find("mr.description").is_some());
 }
@@ -386,7 +400,7 @@ fn the_changes_tab_lists_files_by_path_with_thread_badges(cx: &mut TestAppContex
         api::mr_action(&core, &repo, 1, &c).unwrap();
     }
     open_mr(cx, "gitlab");
-    click_in(cx, "mr.tabs", 2usize);
+    click_in(cx, "mr.tabs", ("option", 2usize));
     wait_until(cx, |cx| label(cx, "mr.files_head").is_some());
     assert_eq!(label(cx, "mr.files_head").as_deref(), Some("3 files"));
     let files: Vec<_> = (0..3usize).map(|i| label(cx, ("file", i))).collect();
@@ -413,13 +427,15 @@ fn the_mr_diff_allows_switching_to_unified(cx: &mut TestAppContext) {
     let (mut app, _forge, _seed) = open_forge(cx);
     let cx = &mut app;
     open_mr(cx, "gitlab");
-    click_in(cx, "mr.tabs", 2usize);
+    click_in(cx, "mr.tabs", ("option", 2usize));
     wait_until(cx, |cx| label(cx, "mr.files_head").is_some());
     cx.click(("file", 1usize));
-    wait_until(cx, |cx| find_in(cx, "diff.mode", 1usize).is_some());
-    click_in(cx, "diff.mode", 1usize);
+    wait_until(cx, |cx| {
+        find_in(cx, "diff.mode", ("option", 1usize)).is_some()
+    });
+    click_in(cx, "diff.mode", ("option", 1usize));
     assert_eq!(
-        find_in(cx, "diff.mode", 1usize).and_then(|e| e.checked()),
+        find_in(cx, "diff.mode", ("option", 1usize)).and_then(|e| e.checked()),
         Some(true)
     );
     assert_eq!(
@@ -434,7 +450,7 @@ fn the_commits_tab_lists_the_range_and_shows_details(cx: &mut TestAppContext) {
     let cx = &mut app;
     let head = &seed.projects[1].mrs[0].head_sha;
     open_mr(cx, "github");
-    click_in(cx, "mr.tabs", 1usize);
+    click_in(cx, "mr.tabs", ("option", 1usize));
     let first = ("commit", 0usize);
     wait_until(cx, |cx| cx.find(first).is_some());
     let want = format!("{} feature work", &head[..8]);
@@ -461,7 +477,7 @@ fn a_head_missing_here_is_fetched_and_its_failure_shows(cx: &mut TestAppContext)
     seed.projects[0].mrs[0].head_sha = "0123456789abcdef0123456789abcdef01234567".into();
     forge.reset(seed);
     open_mr(cx, "gitlab");
-    click_in(cx, "mr.tabs", 1usize);
+    click_in(cx, "mr.tabs", ("option", 1usize));
     wait_until(cx, |cx| {
         label(cx, "mr.refs").is_some_and(|l| l != "Loading…")
     });
@@ -502,9 +518,8 @@ fn gitlab_line_comments_go_under_their_lines_and_into_activity(cx: &mut TestAppC
     wait_until(cx, |cx| {
         zone(cx).as_deref() == Some("Changed line") && !draft(cx)
     });
-    let line = |cx: &mut VisualTestContext, n: usize| {
-        find_in(cx, ("new", n - 1), "source").unwrap().bounds()
-    };
+    let line =
+        |cx: &mut VisualTestContext, n: usize| cx.find(diff_line("new", n)).unwrap().bounds();
     let note = find_in(cx, "mr.diff", ("note", 0usize)).unwrap().bounds();
     assert!(line(cx, 3).bottom() <= note.top() && note.bottom() <= line(cx, 4).top());
 
@@ -532,7 +547,7 @@ fn gitlab_line_comments_go_under_their_lines_and_into_activity(cx: &mut TestAppC
     let body = json!({ "body": "Unchanged line", "position": position(Some(5), 5) });
     wait_until(cx, |_| sent(&forge, "POST", &discussions, body.clone()));
 
-    click_in(cx, "mr.tabs", 0usize);
+    click_in(cx, "mr.tabs", ("option", 0usize));
     let at = |cx: &mut VisualTestContext, i: usize| label_in(cx, ("thread", i), "thread.where");
     wait_until(cx, |cx| at(cx, 1).is_some());
     assert_eq!(
@@ -619,7 +634,7 @@ fn a_closed_mr_takes_no_line_comments(cx: &mut TestAppContext) {
     api::mr_action(&core, &repo, 1, &MrAction::Close).unwrap();
     cx.click("mr.refresh");
     wait_until(cx, |cx| label(cx, "mr.state").as_deref() == Some("closed"));
-    wait_until(cx, |cx| find_in(cx, ("new", 2usize), "source").is_some());
+    wait_until(cx, |cx| cx.find(diff_line("new", 3)).is_some());
     assert!(!plus_at(cx, "new", 3));
 }
 
@@ -653,7 +668,7 @@ fn the_mr_diff_takes_f7_and_go_to_line_from_the_viewer_while_shown(cx: &mut Test
     open_file(cx, 1);
     cx.press("secondary-l");
     assert!(
-        find_in(cx, "mr.diff", "input-state").is_some(),
+        find_in(cx, "mr.diff", "viewer.goto").is_some(),
         "Go to Line in the MR's diff"
     );
     cx.input("20");
@@ -677,7 +692,7 @@ fn the_mr_diff_takes_f7_and_go_to_line_from_the_viewer_while_shown(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn mr_overview_hides_empty_description_and_activity_and_inlines_merge_target(
+fn mr_overview_hides_empty_description_and_activity_and_the_sheet_says_what_a_merge_does(
     cx: &mut TestAppContext,
 ) {
     let (mut app, forge, _seed) = open_forge_setup(cx, |_, _, seed| {
@@ -711,23 +726,24 @@ fn mr_overview_hides_empty_description_and_activity_and_inlines_merge_target(
     cx.update(|w, cx| {
         w.render_frame(cx);
         assert!(gpui_kit::base::test_support::texts(w).iter().any(|t| {
-            t.visible()
-                && t.path().contains(&"tooltip-popup".into())
-                && t.text() == "Open in browser"
+            // The button itself has no words.
+            t.visible() && t.text() == "Open in browser"
         }));
     });
 
-    let status_b = cx.find("merge.status").unwrap().bounds();
-    let target_b = cx.find("merge.target").unwrap().bounds();
-    assert!(
-        (status_b.center().y - target_b.center().y).abs() <= px(2.),
-        "merge.target must sit inline with merge.status: status={status_b:?} target={target_b:?}"
+    let target = |cx: &mut VisualTestContext| label(cx, "merge.target");
+    assert!(target(cx).is_none(), "the page says only whether it can");
+    cx.click("merge.open");
+    assert_eq!(
+        target(cx).as_deref(),
+        Some("Merge now · Keep source branch")
     );
-    let target = label(cx, "merge.target").unwrap();
-    assert!(
-        !target.contains("→"),
-        "merge.target must not repeat branches: {target}"
+    cx.click("merge.delete");
+    assert_eq!(
+        target(cx).as_deref(),
+        Some("Merge now · Delete source branch")
     );
+    cx.press("escape");
 
     click_in(cx, "mr.comment", "thread.text");
     cx.input("First note");

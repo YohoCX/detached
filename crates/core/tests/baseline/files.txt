@@ -1,5 +1,4 @@
 crates/app/src/chat/list.rs src 1212
-crates/app/src/files/diff.rs src 936
 crates/app/src/files/markdown.rs src 1196
 crates/app/src/jira/board.rs src 1732
 crates/app/src/jira/view.rs src 1014

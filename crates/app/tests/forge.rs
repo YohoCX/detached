@@ -404,7 +404,7 @@ const GL_MR: &str = "/gitlab/api/v4/projects/group/app/merge_requests/1";
 fn hover(cx: &mut VisualTestContext, side: &'static str, n: usize) {
     cx.update(|w, cx| {
         w.render_frame(cx);
-        w.within((side, n - 1)).hover("source", cx)
+        w.hover(diff_line(side, n), cx)
     });
     settle(cx);
 }
@@ -417,10 +417,10 @@ fn plus_at(cx: &mut VisualTestContext, side: &'static str, n: usize) -> bool {
 
 /// Changes, then the file row `i`, until its diff shows line 1.
 fn open_file(cx: &mut VisualTestContext, i: usize) {
-    click_in(cx, "mr.tabs", 2usize);
+    click_in(cx, "mr.tabs", ("option", 2usize));
     wait_until(cx, |cx| cx.find(("file", i)).is_some());
     cx.click(("file", i));
-    wait_until(cx, |cx| find_in(cx, ("new", 0usize), "source").is_some());
+    wait_until(cx, |cx| cx.find(diff_line("new", 1)).is_some());
 }
 
 /// A line comment through the "+" on line `n` of `side`.
@@ -608,11 +608,11 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
         label_in(cx, ("thread", 0usize), ("note", 0usize)).as_deref(),
         Some("Host thread")
     );
-    click_in(cx, "mr.tabs", 1usize);
+    click_in(cx, "mr.tabs", ("option", 1usize));
     wait_until(cx, |cx| {
         label(cx, ("commit", 0usize)).is_some_and(|s| s.ends_with("host feature"))
     });
-    click_in(cx, "mr.tabs", 3usize);
+    click_in(cx, "mr.tabs", ("option", 3usize));
     let pipeline = ("pipeline", 100u64);
     wait_until(cx, |cx| cx.find(pipeline).is_some());
     click_in(cx, pipeline, "toggle");
@@ -653,7 +653,7 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
     assert!(cx.find("job.following").is_none());
 
     open_mr(cx, "project");
-    click_in(cx, "mr.tabs", 0usize);
+    click_in(cx, "mr.tabs", ("option", 0usize));
     cx.click("mr.open");
     assert_eq!(
         cx.opened_url(),
@@ -713,9 +713,10 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
     ));
 
     open_mr(cx, "project");
-    click_in(cx, "mr.tabs", 0usize);
+    click_in(cx, "mr.tabs", ("option", 0usize));
     host.read(|cx| api::mr_action(kernel::core(cx), &repo, 1, &MrAction::Close))
         .unwrap();
+    cx.click("merge.open");
     cx.click("merge.submit");
     wait_until(cx, |cx| {
         cx.activity(|a, _| {
@@ -825,7 +826,7 @@ fn forge_headers_merge_thread_and_run_form_stay_stable_at_narrow_130_text(cx: &m
     .unwrap();
     cx.click("mr.chip");
     wait_until(cx, |cx| {
-        cx.find("mr.open").is_some() && cx.find("merge.submit").is_some()
+        cx.find("mr.open").is_some() && cx.find("merge.open").is_some()
     });
     let header_b = cx.find("mr.header").unwrap().bounds();
     let refresh_b = cx.find("mr.refresh").unwrap().bounds();
@@ -834,13 +835,15 @@ fn forge_headers_merge_thread_and_run_form_stay_stable_at_narrow_130_text(cx: &m
     assert!(refresh_b.right() <= header_b.right() + px(1.));
     assert!(open_b.right() <= meta_b.right() + px(1.));
 
+    cx.click("merge.open");
     let submit_y = cx.find("merge.submit").unwrap().bounds().origin.y;
     cx.click("merge.delete");
     settle(cx);
     assert_eq!(cx.find("merge.submit").unwrap().bounds().origin.y, submit_y);
+    cx.press("escape");
 
     // Changes file row truncates long basename/dir so the comment count pill stays inside the list.
-    click_in(cx, "mr.tabs", 2usize);
+    click_in(cx, "mr.tabs", ("option", 2usize));
     wait_until(cx, |cx| label(cx, "mr.files_head").is_some());
     let long_row = (0usize..10)
         .map(|i| ("file", i))
@@ -852,8 +855,8 @@ fn forge_headers_merge_thread_and_run_form_stay_stable_at_narrow_130_text(cx: &m
     assert!(row_b.right() <= files_head.right() + px(1.));
     assert!(count_b.right() <= files_head.right() + px(1.));
 
-    // Thread cancel button keeps stable width across Cancel <-> Discard draft without shifting Reply.
-    click_in(cx, "mr.tabs", 0usize);
+    // Cancel becomes Discard draft without shifting Reply.
+    click_in(cx, "mr.tabs", ("option", 0usize));
     wait_until(cx, |cx| {
         find_in(cx, ("thread", 0usize), "thread.reply").is_some()
     });
@@ -876,7 +879,7 @@ fn forge_headers_merge_thread_and_run_form_stay_stable_at_narrow_130_text(cx: &m
     let send_after = find_in(cx, ("thread", 0usize), "thread.send")
         .unwrap()
         .bounds();
-    assert!((cancel_after.size.width - cancel_before.size.width).abs() <= px(1.));
+    assert!((cancel_after.right() - cancel_before.right()).abs() <= px(1.));
     assert!((send_after.origin.x - send_before.origin.x).abs() <= px(1.));
 
     // Job log header keeps trailing controls inside bounds with long job name.
@@ -1421,27 +1424,26 @@ fn pipelines_run_form_and_mr_bar_pin_actions_at_720x480_with_large_text(cx: &mut
     compact_large_text(cx);
 
     cx.click("mr.chip");
-    wait_until(cx, |cx| cx.find("merge.submit").is_some());
-    assert_reachable(cx, "merge.submit");
+    wait_until(cx, |cx| cx.find("merge.open").is_some());
+    assert_reachable(cx, "merge.open");
     assert_reachable(cx, "mr.approve");
-    assert_reachable(cx, "mr.set_draft");
-    assert_reachable(cx, "mr.close");
+    assert_reachable(cx, "mr.more");
     assert_reachable(cx, "mr.refresh");
 
     // GitHub PR with a pending inline review keeps merge and review actions reachable.
     cx.press("secondary-w");
     open_mr(cx, "github");
     wait_until(cx, |cx| cx.find("mr.review.submit").is_some());
-    assert_reachable(cx, "merge.submit");
+    assert_reachable(cx, "merge.open");
     assert_reachable(cx, "mr.approve");
     assert_reachable(cx, "mr.review.discard");
     assert_reachable(cx, "mr.review.submit");
-    assert_reachable(cx, "mr.set_draft");
-    assert_reachable(cx, "mr.close");
-    let body_h = cx.find("overlay.sheet.body").unwrap().bounds().size.height;
+    assert_reachable(cx, "mr.more");
+    let [head, body, bar] =
+        ["mr.header", "mr.body", "mr.bar"].map(|id| cx.find(id).unwrap().bounds());
     assert!(
-        body_h > px(20.),
-        "mr.overview body retains scroll space: {body_h:?}"
+        body.size.height > px(20.),
+        "the body keeps room to scroll: {body:?} between {head:?} and {bar:?}"
     );
 
     show(cx, "gitlab");

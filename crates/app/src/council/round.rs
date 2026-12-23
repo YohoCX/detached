@@ -90,7 +90,7 @@ impl RunView {
         let live = (!read_only)
             .then(|| live::find_in(scope.id(), cx, &repo, &task, &round))
             .flatten();
-        let patch = cx.new(Patch::new);
+        let patch = cx.new(|cx| Patch::new(scope.clone(), cx));
         Self {
             read_only,
             scope,

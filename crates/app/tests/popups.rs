@@ -139,8 +139,7 @@ fn quick_look_log(cx: &mut TestAppContext) -> TestApp {
 fn draws_line(cx: &mut VisualTestContext, inside: &'static str, wanted: &str) -> bool {
     cx.update(|w, cx| {
         w.render_frame(cx);
-        let lines = w.within(inside).find_all("source");
-        lines.into_iter().any(|e| e.label() == Some(wanted))
+        !w.within(inside).find_all_by_label(wanted).is_empty()
     })
 }
 

@@ -185,3 +185,37 @@ pub(super) fn image(data: &Arc<RenderImage>, label: &str, cx: &App) -> impl Into
                 .object_fit(ObjectFit::ScaleDown),
         )
 }
+
+/// What a side is when it is not text to show.
+pub(super) fn describe(c: &Content) -> String {
+    match c {
+        Content::Binary => "Binary file".into(),
+        Content::TooLarge { size } => {
+            format!("File too large to show ({:.1} MB)", *size as f64 / 1048576.)
+        }
+        Content::Missing => "No file here".into(),
+        Content::Submodule { commit } => {
+            format!("Submodule at {}", ui::fmt::short_sha(commit, 10))
+        }
+        _ => "Text".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn says_what_is_not_text() {
+        assert_eq!(describe(&Content::Binary), "Binary file");
+        let large = Content::TooLarge {
+            size: 6 * 1048576 + 104858,
+        };
+        assert_eq!(describe(&large), "File too large to show (6.1 MB)");
+        assert_eq!(describe(&Content::Missing), "No file here");
+        let sub = Content::Submodule {
+            commit: "0123456789abcdef".into(),
+        };
+        assert_eq!(describe(&sub), "Submodule at 0123456789");
+    }
+}

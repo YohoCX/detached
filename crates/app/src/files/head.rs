@@ -34,6 +34,8 @@ pub(super) fn head(path: &str, place: Option<&str>, read_only: bool) -> Div {
                     .test_support()
                     .aria_label(place.clone())
                     .min_w_0()
+                    // The name gives way last.
+                    .flex_shrink(100.)
                     .child(small(format!("{place} /")).faint()),
             )
         })
@@ -42,7 +44,7 @@ pub(super) fn head(path: &str, place: Option<&str>, read_only: bool) -> Div {
                 .id("viewer.name")
                 .test_support()
                 .aria_label(name.clone())
-                .flex_none()
+                .min_w_0()
                 .child(small(name).strong()),
         )
         .when(read_only, |d| {

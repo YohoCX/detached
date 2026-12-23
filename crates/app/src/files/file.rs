@@ -13,7 +13,6 @@ use gpui_kit::{
 use super::api::{Links, markdown_options_in};
 use super::code::Code;
 use super::content::{self, Loaded, TabContent};
-use super::diff::describe;
 use super::goto::{Goto, GotoLine};
 use super::{head, viewer};
 use crate::actions::{self, Group, Registration};
@@ -278,7 +277,7 @@ impl FileView {
             Ok(Loaded::File(Content::Missing)) => {
                 return self.placeholder(format!("File not found: {}", self.loc.path), cx);
             }
-            Ok(Loaded::File(c)) => return self.placeholder(describe(&c), cx),
+            Ok(Loaded::File(c)) => return self.placeholder(content::describe(&c), cx),
             Err(_) => return self.placeholder(format!("Could not read {}", self.loc.path), cx),
         };
         let (path, line) = (&self.loc.path, self.loc.line.unwrap_or(1));

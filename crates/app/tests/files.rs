@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use crate::common::*;
 use detached_app::actions::{self, Group, Registration};
 use detached_app::files::{
-    self, Annotation, DiffDoc, DiffOptions, DiffSide, DiffView, ImageFetch, Links, Location, Side,
+    self, Annotation, DiffDoc, DiffOptions, DiffView, ImageFetch, Links, Location, Side,
     markdown_options,
 };
 use detached_core::git::runner::{Kind, Opts, run};
@@ -28,6 +28,7 @@ use kernel::doc::Doc;
 use kernel::invalidate;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
+use kit::diff::{Line, Side as Half};
 use kit::markdown::Markdown;
 
 fn diff(app: &TestApp, path: &str, orig_path: Option<&str>) -> DiffDoc {
@@ -58,19 +59,8 @@ fn mount(app: &mut TestApp, doc: DiffDoc, options: DiffOptions) -> &mut VisualTe
 
 /// The text of line `n` on `side` ("old" or "new") as drawn; None when it is not.
 fn text(cx: &mut VisualTestContext, side: &'static str, n: usize) -> Option<String> {
-    let cell = ElementId::from((side, n - 1));
-    cx.update(|w, cx| {
-        w.render_frame(cx);
-        let line = w.find_all("source").into_iter();
-        line.filter(|e| e.path().contains(&cell))
-            .find_map(|e| e.label().map(Into::into))
-    })
-}
-
-/// The text of line `n` on `side` of the draft compared with the disk.
-fn compared(cx: &mut VisualTestContext, side: &'static str, n: usize) -> Option<String> {
-    let line = ElementId::from((ElementId::from(("text", n)), side));
-    cx.find(line).and_then(|e| e.label().map(Into::into))
+    cx.find(diff_line(side, n))
+        .and_then(|e| e.label().map(Into::into))
 }
 
 /// Whether the tab `id` says that its file is not saved.
@@ -84,7 +74,7 @@ fn is_dirty(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> bool {
 }
 
 fn hover(cx: &mut VisualTestContext, side: &'static str, n: usize) {
-    cx.update(|w, cx| w.within((side, n - 1)).hover("source", cx));
+    cx.update(|w, cx| w.hover(diff_line(side, n), cx));
     settle(cx);
 }
 
@@ -93,10 +83,6 @@ fn cursor(cx: &mut VisualTestContext) -> String {
     cx.press("secondary-c");
     let copied = cx.read_from_clipboard().and_then(|c| c.text());
     copied.unwrap_or_default()
-}
-
-fn focused(cx: &mut VisualTestContext) -> Option<bool> {
-    cx.find("diff-body").and_then(|e| e.focused())
 }
 
 fn label(cx: &mut VisualTestContext, id: &'static str) -> Option<String> {
@@ -272,7 +258,7 @@ fn the_readme_diff_starts_on_its_first_change_and_steps_with_f7(cx: &mut TestApp
     let cx = &mut open_app_with(cx, layout);
     let doc = readme(cx);
     show(cx, doc, true);
-    wait_until(cx, |cx| focused(cx) == Some(true));
+    wait_until(cx, |cx| diff_focused(cx) == Some(true));
     assert_eq!(
         label(cx, "diff.pill").as_deref(),
         Some("HEAD ↔ Working tree")
@@ -296,7 +282,7 @@ fn a_diff_mounted_later_takes_f7_until_it_goes(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, layout);
     let doc = readme(app);
     show(app, doc.clone(), true);
-    wait_until(app, |cx| focused(cx) == Some(true));
+    wait_until(app, |cx| diff_focused(cx) == Some(true));
     let later = mount(app, doc, DiffOptions::default());
     wait_until(later, |cx| text(cx, "new", 10).is_some());
     let later = later.window_handle();
@@ -319,7 +305,7 @@ fn unified_is_remembered_and_a_forced_side_by_side_ignores_it(cx: &mut TestAppCo
     let doc = readme(app);
     show(app, doc.clone(), false);
     wait_until(app, |cx| text(cx, "old", 10).is_some());
-    app.update(|w, cx| w.within("diff.mode").click(1usize, cx));
+    app.update(|w, cx| w.within("diff.mode").click(("option", 1usize), cx));
     settle(app);
     assert_eq!(
         text(app, "old", 10),
@@ -355,11 +341,7 @@ fn diff_view_scales_with_text_size(cx: &mut TestAppContext) {
     let line_height = |cx: &mut VisualTestContext| {
         cx.update(|w, cx| {
             w.render_frame(cx);
-            w.within(("new", 9usize))
-                .find("source")
-                .bounds()
-                .size
-                .height
+            w.find(diff_line("new", 10)).bounds().size.height
         })
     };
     let at_100 = line_height(app);
@@ -388,7 +370,7 @@ fn an_unchanged_file_side_by_side_copies_its_own_line_endings(cx: &mut TestAppCo
     let doc = diff(app, "crlf.txt", None);
     let cx = mount(app, doc, forced);
     wait_until(cx, |cx| text(cx, "new", 2).is_some());
-    cx.click("diff-body");
+    cx.click(diff_line("new", 1));
     cx.press("secondary-a");
     assert_eq!(cursor(cx), crlf);
 }
@@ -410,7 +392,7 @@ fn a_long_line_keeps_both_sides_of_side_by_side_on_screen(cx: &mut TestAppContex
     wait_until(cx, |cx| text(cx, "new", 10).is_some());
     let (cell, width) = cx.update(|w, cx| {
         w.render_frame(cx);
-        let gutter = w.within(("new", 9usize)).find(("line", 9usize)).bounds();
+        let gutter = w.find(("new", 10usize)).bounds();
         (gutter, w.viewport_size().width)
     });
     assert!(
@@ -440,7 +422,7 @@ fn a_binary_side_shows_what_each_side_is_and_the_next_text_diff_takes_focus(
     wait_until(cx, |cx| cx.find("diff.placeholder").is_some());
     assert_eq!(
         label(cx, "diff.placeholder").as_deref(),
-        Some("HEAD: No file here. Working tree: Binary file.")
+        Some("Before it was not there, now it is a binary file.")
     );
 
     let doc = readme(cx);
@@ -449,7 +431,7 @@ fn a_binary_side_shows_what_each_side_is_and_the_next_text_diff_takes_focus(
     wait_until(cx, |_| started.try_recv().is_ok());
     assert!(cx.find("diff.placeholder").is_some());
     release.send(()).unwrap();
-    wait_until(cx, |cx| focused(cx) == Some(true));
+    wait_until(cx, |cx| diff_focused(cx) == Some(true));
 }
 
 #[gpui_kit::test]
@@ -457,21 +439,21 @@ fn the_diff_reloads_in_place_on_a_status_refresh(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
     let doc = readme(cx);
     show(cx, doc, true);
-    wait_until(cx, |cx| focused(cx) == Some(true));
-    assert_eq!(text(cx, "new", 20).as_deref(), Some("line 20"));
+    wait_until(cx, |cx| diff_focused(cx) == Some(true));
     cx.press("f7");
+    assert_eq!(text(cx, "new", 52).as_deref(), Some("line 52"));
     assert_eq!(current_line(cx), "line 50 changed");
     let edits = [
         (5, "line 5 changed"),
-        (20, "line 20 edited"),
         (50, "line 50 changed"),
+        (52, "line 52 edited"),
     ];
     write(&cx.sb.repo("app"), [("README.md", readme_text(&edits))]);
     cx.update(|_, cx| invalidate::rescan(cx));
     wait_until(cx, |cx| {
-        text(cx, "new", 20).as_deref() == Some("line 20 edited")
+        text(cx, "new", 52).as_deref() == Some("line 52 edited")
     });
-    assert_eq!(focused(cx), Some(true), "the same view, still focused");
+    assert_eq!(diff_focused(cx), Some(true), "the same view, still focused");
     assert_eq!(current_line(cx), "line 50 changed", "the cursor stays");
 }
 
@@ -481,9 +463,9 @@ fn show_diff_focuses_the_diff_only_when_asked(cx: &mut TestAppContext) {
     let doc = readme(cx);
     show(cx, doc.clone(), false);
     wait_until(cx, |cx| text(cx, "new", 10).is_some());
-    assert_eq!(focused(cx), Some(false));
+    assert_eq!(diff_focused(cx), Some(false));
     show(cx, doc, true);
-    wait_until(cx, |cx| focused(cx) == Some(true));
+    wait_until(cx, |cx| diff_focused(cx) == Some(true));
 }
 
 #[gpui_kit::test]
@@ -531,8 +513,7 @@ fn an_annotation_draws_its_view_under_its_line(cx: &mut TestAppContext) {
     let note = app.update(|_, cx| cx.new(|_| Note));
     let options = DiffOptions {
         annotations: vec![Annotation {
-            side: DiffSide::Modified,
-            line: 5,
+            line: Line::new(Half::New, 5),
             view: note.into(),
         }],
         ..DiffOptions::default()
@@ -541,14 +522,7 @@ fn an_annotation_draws_its_view_under_its_line(cx: &mut TestAppContext) {
     let cx = mount(app, doc, options);
     wait_until(cx, |cx| cx.find("note").is_some());
     let bounds = |cx: &mut VisualTestContext, side: &'static str, n: usize| {
-        let cell = ElementId::from((side, n - 1));
-        cx.update(|w, _| {
-            let line = w
-                .find_all("source")
-                .into_iter()
-                .find(|e| e.path().contains(&cell));
-            line.unwrap().bounds()
-        })
+        cx.find(diff_line(side, n)).unwrap().bounds()
     };
     let note = cx.find("note").unwrap().bounds();
     assert!(bounds(cx, "new", 5).bottom() <= note.top());
@@ -561,10 +535,10 @@ fn a_commentable_lines_plus_or_number_adds_with_the_other_sides_line(cx: &mut Te
     let added = Rc::new(RefCell::new(vec![]));
     let sink = added.clone();
     let options = DiffOptions {
-        on_add: Some(Rc::new(move |side, line, other, _, _| {
-            sink.borrow_mut().push((side, line, other))
+        on_add: Some(Rc::new(move |line: Line, other, _, _| {
+            sink.borrow_mut().push((line.side, line.number, other))
         })),
-        commentable: Some(Rc::new(|_, line| line != 3)),
+        commentable: Some(Rc::new(|line| line.number != 3)),
         ..DiffOptions::default()
     };
     let doc = readme(app);
@@ -577,17 +551,17 @@ fn a_commentable_lines_plus_or_number_adds_with_the_other_sides_line(cx: &mut Te
         cx.click("diff.add");
     }
     for (side, n) in [("new", 3usize), ("new", 7), ("old", 5)] {
-        cx.update(|w, cx| w.within((side, n - 1)).click(("line", n - 1), cx));
+        cx.click((side, n));
         settle(cx);
     }
-    use DiffSide::{Modified, Original};
+    use Half::{New, Old};
     let want = [
-        (Modified, 4, Some(4)),
-        (Modified, 5, None),
-        (Original, 5, None),
-        (Original, 6, Some(6)),
-        (Modified, 7, Some(7)),
-        (Original, 5, None),
+        (New, 4, Some(4)),
+        (New, 5, None),
+        (Old, 5, None),
+        (Old, 6, Some(6)),
+        (New, 7, Some(7)),
+        (Old, 5, None),
     ];
     assert_eq!(*added.borrow(), want);
 }
@@ -655,19 +629,25 @@ fn viewer_diff_explorer_and_changes_stay_single_line_at_narrow_130_percent(
     if let Some(h) = loading_h {
         assert_eq!(dh.size.height, h);
     }
+    let name = cx.find("viewer.name").unwrap().bounds();
+    assert!(name.right() <= dh.right() + px(1.), "{name:?} in {dh:?}");
+    let mut left = dh.right();
     for id in ["viewer.name", "diff.pill", "diff.count", "diff.next"] {
         let b = cx.find(id).unwrap().bounds();
         assert!((b.center().y - dh.center().y).abs() < px(2.), "{id}");
-        assert!(b.right() <= dh.right() + px(1.), "{id}");
+        if id != "viewer.name" {
+            assert!(b.left() >= left - px(1.), "{id}");
+            left = b.right();
+        }
     }
     let mode_last = cx
         .update(|w, cx| {
             w.render_frame(cx);
-            w.within("diff.mode").find(1usize)
+            w.within("diff.mode").find(("option", 1usize))
         })
         .bounds();
     assert!((mode_last.center().y - dh.center().y).abs() < px(2.));
-    assert!(mode_last.right() <= dh.right() + px(1.));
+    assert!(mode_last.left() >= left - px(1.) && mode_last.right() <= px(800.));
 
     // The changes with the same long names.
     open_changes(cx);

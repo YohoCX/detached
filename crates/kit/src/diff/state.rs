@@ -130,7 +130,7 @@ impl State {
         if self.mode == mode {
             return;
         }
-        let top = self.line_from(self.list.logical_scroll_top().item_ix);
+        let top = self.top();
         self.clear_selection(cx);
         self.mode = mode;
         self.set_rows(cx);
@@ -221,6 +221,11 @@ impl State {
     }
 
     /// The first line at `row` or under it.
+    /// The line at the top.
+    pub fn top(&self) -> Option<Line> {
+        self.line_from(self.list.logical_scroll_top().item_ix)
+    }
+
     fn line_from(&self, row: usize) -> Option<Line> {
         let mut rows = self.rows.get(row..)?.iter();
         rows.find_map(|row| self.on(row, Side::New).or(self.on(row, Side::Old)))

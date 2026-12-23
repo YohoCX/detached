@@ -1,8 +1,7 @@
 //! The changed files of a mission, by repository.
 
-use gpui_kit::{App, IntoElement, Styled, div};
-use kit::Tone;
-use kit::basis::{Icon, tiny};
+use gpui_kit::{App, IntoElement, SharedString, Styled, div};
+use kit::basis::Icon;
 use kit::controls::counts;
 use kit::patterns::{ListRow, Section, list_row, section};
 use kit::tokens::ICON_SMALL;
@@ -10,7 +9,7 @@ use kit::tokens::ICON_SMALL;
 use super::super::changed::ChangedFile;
 use super::super::changes;
 use super::facts::Facts;
-use crate::util::{Status, status_of};
+use crate::files::changed_row;
 
 /// More of one repository are in Changes.
 const SHOWN: usize = 8;
@@ -44,34 +43,11 @@ fn file(id: String, file: &ChangedFile) -> ListRow {
 
 /// A changed file: where it is, its name and its lines.
 pub(in crate::sessions) fn row(id: String, file: &ChangedFile) -> ListRow {
-    let path = &file.doc.path;
-    let (folder, name) = path
-        .rsplit_once('/')
-        .map_or(("", path.as_str()), |(_, name)| {
-            path.split_at(path.len() - name.len())
-        });
     let end = match file.lines {
         Some((added, removed)) => counts(added, removed).columns().into_any_element(),
         None => div().into_any_element(),
     };
-    let status = status_of(&file.change);
-    let word = match status {
-        Status::Modified => "",
-        Status::Conflict => "conflict",
-        Status::Untracked | Status::Added => "new",
-        Status::Deleted => "deleted",
-        Status::Renamed => "renamed",
-    };
-    let tone = match status {
-        Status::Conflict | Status::Deleted => Tone::Bad,
-        _ => Tone::Faint,
-    };
-    let row = list_row(gpui_kit::SharedString::from(id), name.to_owned())
-        .facts(tiny(word).tone(tone))
+    changed_row(SharedString::from(id), &file.doc.path, &file.change)
         .leading(div().size(ICON_SMALL))
-        .trailing(end);
-    match folder {
-        "" => row,
-        folder => row.folder(folder.to_owned()),
-    }
+        .trailing(end)
 }

@@ -1,18 +1,30 @@
 //! What stands over every tab: the number, the title, the state and the branches.
 
-use detached_core::types::{MergeRequest, MrState};
+use detached_core::types::{MergeRequest, MrState, PipelineStatus};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
-use ui::key_hints::HintClick;
-use ui::{self, Icon, radius, text, theme};
+use kit::Tone;
+use kit::basis::{Icon, column, heading, row, small, tiny};
+use kit::controls::{button, dot, icon_button, segmented, tag, tip};
+use kit::tokens::{space, width};
 
 use super::super::mr::{bare_title, is_gitlab};
-use super::super::{color, glyph, labeled, labelled, mr_council, name, now};
+use super::super::{mr_council, name, now};
 use super::{MrPage, TABS, Tab};
 use crate::util::{ago, when};
+
+fn tone(status: &PipelineStatus) -> Tone {
+    match status {
+        PipelineStatus::Success => Tone::Good,
+        PipelineStatus::Failed => Tone::Bad,
+        PipelineStatus::Running => Tone::Runs,
+        PipelineStatus::Pending => Tone::Waits,
+        _ => Tone::Dim,
+    }
+}
 
 impl MrPage {
     pub(super) fn header(
@@ -22,229 +34,163 @@ impl MrPage {
     ) -> impl IntoElement + use<> {
         let scope = self.scope.clone();
         let chip_id = SharedString::from(format!("mr.page.jira.{}.{}", self.repo, self.number));
-        let jira_chip = self
-            .mr
-            .clone()
-            .and_then(|m| {
-                self.jira
-                    .key_for(&scope, [m.source_branch.as_str(), m.title.as_str()], cx)
-            })
+        let issue = self.mr.clone().and_then(|m| {
+            let names = [m.source_branch.as_str(), m.title.as_str()];
+            self.jira.key_for(&scope, names, cx)
+        });
+        let issue = issue
             .map(|(key, chip)| crate::jira::issue_chip(chip_id, &key, &chip, scope, window, cx));
-        let t = theme(cx);
         let m = self.mr.as_ref();
         let sign = if m.is_some_and(is_gitlab) { '!' } else { '#' };
-        let page = cx.weak_entity();
-        let pick = move |tab, window: &mut Window, cx: &mut App| {
-            page.update(cx, |p, cx| p.set_tab(tab, window, cx)).ok();
-        };
-        let left = div()
-            .flex()
+        let number = format!("{sign}{}", self.number);
+        let names = row()
             .flex_1()
             .min_w_0()
             .overflow_hidden()
-            .items_center()
-            .gap(ui::space::MD)
             .child(
-                labeled("mr.number", format!("{sign}{}", self.number))
+                div()
+                    .id("mr.number")
+                    .test_support()
+                    .aria_label(number.clone())
                     .flex_none()
-                    .font_weight(FontWeight::SEMIBOLD),
+                    .child(small(number).dim()),
             )
             .when_some(m, |d, m| {
-                let (title, tip) = (bare_title(m).to_string(), m.title.clone());
-                let (state, shown, ink) = match m.state {
-                    MrState::Open => ("open", "Open", t.success),
-                    MrState::Merged => ("merged", "Merged", t.accent),
-                    MrState::Closed => ("closed", "Closed", t.muted),
-                };
-                d.child(
-                    labeled("mr.title", title)
-                        .min_w_0()
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .tooltip(ui::tooltip::for_text(tip)),
-                )
-                .when(m.draft, |d| {
-                    d.child(pill("mr.draft_pill", "Draft", "Draft", t.muted, t.line))
-                })
-                .child(pill("mr.state", state, shown, ink, ink.opacity(0.5)))
-                .children(jira_chip)
-                .when_some(m.pipeline.clone(), |d, s| {
-                    let page = cx.weak_entity();
-                    d.child(
-                        ui::pressable("mr.pipeline")
-                            .test_support()
-                            .aria_label(format!("Pipeline {}", name(&s)))
-                            .gap(ui::space::XS)
-                            .h(theme::scale(px(24.)))
-                            .px(ui::space::SM)
-                            .rounded(radius::ICON_BUTTON)
-                            .text_size(text::small())
-                            .hover(|d| d.bg(t.hover))
-                            .tooltip(ui::tooltip::for_text("Pipelines"))
-                            .on_hint_click(move |_, window, cx| {
-                                page.update(cx, |p, cx| p.set_tab(Tab::Pipelines, window, cx))
-                                    .ok();
-                            })
-                            .child(div().text_color(color(&s, cx)).child(glyph(&s)))
-                            .child(name(&s)),
-                    )
-                })
+                d.child(title(m))
+                    .children(m.draft.then(draft))
+                    .child(state(&m.state))
+                    .children(issue)
+                    .children(m.pipeline.as_ref().map(|s| self.pipeline(s, cx)))
             });
-        let top = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap(ui::space::MD)
-            .min_w_0()
-            .text_size(text::title())
-            .child(left)
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .flex_none()
-                    .items_center()
-                    .gap(ui::space::MD)
-                    .child(ui::segmented("mr.tabs", &TABS, self.tab, pick, cx))
-                    .children(mr_council::button(self, cx))
-                    .child(
-                        ui::icon_button("mr.refresh", Icon::Refresh, cx)
-                            .test_support()
-                            .tooltip(ui::tooltip::for_text("Refresh"))
-                            .on_hint_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                    ),
-            );
-        ui::band(div(), cx)
+        let page = cx.weak_entity();
+        let at = TABS.iter().position(|(tab, _)| *tab == self.tab);
+        let tabs = segmented(
+            "mr.tabs",
+            "Parts of the merge request",
+            TABS.map(|(_, name)| name),
+        )
+        .picked(at.unwrap_or(0))
+        .on_pick(move |n, window, cx| {
+            page.update(cx, |p, cx| p.set_tab(TABS[n].0, window, cx))
+                .ok();
+        });
+        column()
             .id("mr.header")
             .test_support()
-            .flex()
-            .flex_col()
             .flex_none()
-            .justify_center()
-            .gap(ui::space::XXS)
-            .min_h(theme::forge::bar())
-            .pl(ui::space::XL)
-            .pr(ui::space::MD)
-            .py(ui::space::SM)
             .min_w_0()
-            .whitespace_nowrap()
-            .child(top)
-            .child(match m {
-                Some(m) => self.meta(m, cx).into_any_element(),
-                None => div().h(theme::forge::meta_row()).into_any_element(),
-            })
+            .gap(space::XS)
+            .px(space::SM)
+            .pb(space::SM)
+            .child(
+                row()
+                    .min_w_0()
+                    .child(names)
+                    .children(mr_council::button(self, cx))
+                    .children(m.map(|m| {
+                        let url = m.web_url.clone();
+                        icon_button("mr.open", Icon::External, "Open in browser")
+                            .on_click(move |_, _, cx| crate::util::open_link(&url, cx))
+                    }))
+                    .child(
+                        icon_button("mr.refresh", Icon::Refresh, "Refresh")
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    ),
+            )
+            .children(m.map(meta))
+            .child(row().pt(space::XS).child(tabs))
     }
 
-    fn meta(&self, m: &MergeRequest, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let t = theme(cx);
-        let source = match m.source_project.path.as_str() {
-            p if p == m.target_project.path => m.source_branch.clone(),
-            "" => format!("a deleted fork:{}", m.source_branch),
-            p => format!("{p}:{}", m.source_branch),
-        };
-        let updated = (m.updated > 0).then(|| {
-            (
-                ago(m.updated, now()),
-                format!("Updated {}", when(m.updated)),
-            )
-        });
-        let said = match &updated {
-            Some((u, _)) => format!("{} · {source} → {} · {u}", m.author, m.target_branch),
-            None => format!("{} · {source} → {}", m.author, m.target_branch),
-        };
-        let branch = |id: &'static str, b: String| {
-            let tip = b.clone();
-            div()
-                .id(id)
-                .min_w_0()
-                .truncate()
-                .px(ui::space::SM)
-                .rounded(radius::KBD)
-                .bg(t.selected_inactive)
-                .font_family(theme::mono(cx))
-                .tooltip(ui::tooltip::for_text(tip))
-                .child(b)
-        };
-        let author = m.author.clone();
-        let author_tip = author.clone();
-        let url = m.web_url.clone();
-        labelled("mr.meta", said)
-            .flex()
-            .items_center()
-            .gap(ui::space::SM)
-            .h(theme::forge::meta_row())
-            .min_w_0()
-            .overflow_hidden()
-            .text_size(text::small())
+    fn pipeline(&self, status: &PipelineStatus, cx: &Context<Self>) -> impl IntoElement + use<> {
+        row()
+            .flex_none()
+            .gap_0()
+            .pl(space::SM)
+            .child(dot(tone(status), name(status)))
             .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .items_center()
-                    .gap(ui::space::XS)
-                    .child(
-                        div()
-                            .id("mr.author")
-                            .min_w_0()
-                            .max_w(theme::forge::author_max())
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .tooltip(ui::tooltip::for_text(author_tip))
-                            .child(author),
-                    )
-                    .child(div().flex_none().text_color(t.muted).child("·"))
-                    .child(branch("mr.source", source))
-                    .child(div().flex_none().text_color(t.muted).child("→"))
-                    .child(branch("mr.target", m.target_branch.clone()))
-                    .when_some(updated, |d, (updated, updated_tip)| {
-                        d.child(div().flex_none().text_color(t.muted).child("·"))
-                            .child(
-                                div()
-                                    .id("mr.updated")
-                                    .flex_none()
-                                    .text_color(t.muted)
-                                    .tooltip(ui::tooltip::for_text(updated_tip))
-                                    .child(updated),
-                            )
-                    }),
-            )
-            .child(
-                ui::titled(
-                    ui::icon_button(
-                        "mr.open",
-                        Icon::External.size(theme::control::SMALL_ICON),
-                        cx,
-                    ),
-                    "Open in browser",
-                )
-                .h(theme::forge::meta_row())
-                .min_w(theme::forge::meta_row())
-                .test_support()
-                .on_hint_click(move |_, _, cx| crate::util::open_link(&url, cx)),
+                button("mr.pipeline", format!("Pipeline {}", name(status)))
+                    .quiet()
+                    .tip("Show its pipelines")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.set_tab(Tab::Pipelines, window, cx);
+                    })),
             )
     }
 }
 
-/// The Draft and state pills, labelled `label`.
-/// A state in `color`, outlined in `edge`.
-fn pill(
-    id: &'static str,
-    label: &'static str,
-    shown: &'static str,
-    color: Hsla,
-    edge: Hsla,
-) -> impl IntoElement {
-    labelled(id, label)
+fn title(m: &MergeRequest) -> impl IntoElement + use<> {
+    let title = bare_title(m).to_owned();
+    div()
+        .id("mr.title")
+        .test_support()
+        .aria_label(title.clone())
+        .min_w_0()
+        .tooltip(tip(m.title.clone()))
+        .child(heading(title))
+}
+
+fn draft() -> impl IntoElement {
+    div()
+        .id("mr.draft_pill")
+        .test_support()
+        .aria_label("Draft")
         .flex_none()
-        .px(ui::space::MD)
-        .border_1()
-        .border_color(edge)
-        .rounded(radius::PILL)
-        .text_size(text::label())
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(color)
-        .child(shown)
+        .child(tag("Draft"))
+}
+
+fn state(state: &MrState) -> impl IntoElement + use<> {
+    let (label, word, tone) = match state {
+        MrState::Open => ("open", "Open", Tone::Good),
+        MrState::Merged => ("merged", "Merged", Tone::Runs),
+        MrState::Closed => ("closed", "Closed", Tone::Dim),
+    };
+    div()
+        .id("mr.state")
+        .test_support()
+        .aria_label(label)
+        .flex_none()
+        .child(dot(tone, word).worded())
+}
+
+/// Who asks, from which branch into which, and when it last changed.
+fn meta(m: &MergeRequest) -> impl IntoElement + use<> {
+    let source = match m.source_project.path.as_str() {
+        p if p == m.target_project.path => m.source_branch.clone(),
+        "" => format!("a deleted fork:{}", m.source_branch),
+        p => format!("{p}:{}", m.source_branch),
+    };
+    let updated = (m.updated > 0).then(|| ago(m.updated, now()));
+    let after = updated
+        .as_ref()
+        .map_or(String::new(), |u| format!(" · {u}"));
+    let said = format!("{} · {source} → {}{after}", m.author, m.target_branch);
+    let part = |id: &'static str, words: String| {
+        div()
+            .id(id)
+            .min_w_0()
+            .max_w(width::letters(40))
+            .tooltip(tip(words.clone()))
+            .child(tiny(words).dim())
+    };
+    row()
+        .id("mr.meta")
+        .test_support()
+        .aria_label(said)
+        .min_w_0()
+        .overflow_hidden()
+        .gap(space::XS)
+        .child(part("mr.author", m.author.clone()))
+        .child(tiny("·").faint())
+        .child(part("mr.source", source))
+        .child(tiny("→").faint())
+        .child(part("mr.target", m.target_branch.clone()))
+        .when_some(updated, |d, updated| {
+            d.child(tiny("·").faint()).child(
+                div()
+                    .id("mr.updated")
+                    .flex_none()
+                    .tooltip(tip(format!("Updated {}", when(m.updated))))
+                    .child(tiny(updated).faint()),
+            )
+        })
 }

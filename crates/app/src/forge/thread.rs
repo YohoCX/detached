@@ -1,20 +1,21 @@
 use detached_core::types::{self, MrAction};
-use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::input::{Enter, InputEvent, Textarea, TextareaState};
+use gpui_kit::base::{TestSupportExt, input::Enter};
 use gpui_kit::{
-    AppContext, ClickEvent, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription,
-    WeakEntity, Window, div, prelude::FluentBuilder,
+    AppContext, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    Render, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div,
+    prelude::FluentBuilder,
 };
+use kit::Tone;
+use kit::basis::{column, row, small, tiny};
+use kit::controls::{AreaState, FieldEvent, button, field, tip};
+use kit::markdown::Markdown;
+use kit::theme::colors;
+use kit::tokens::{radius, space};
 
 use super::mr_page::MrPage;
 use super::now;
 use crate::files::{Links, markdown_options};
 use crate::util::ago;
-use kit::markdown::Markdown;
-use ui::key_hints::HintClick;
-use ui::page::button;
-use ui::{self, radius, space, text, theme};
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum DraftKey {
@@ -33,7 +34,7 @@ pub struct Thread {
     thread: Option<types::Thread>,
     notes: Vec<Entity<Markdown>>,
     /// The open reply or comment box.
-    text: Option<(Entity<TextareaState>, Subscription)>,
+    text: Option<(Entity<AreaState>, Subscription)>,
     busy: bool,
     /// Under a diff line, where the line needs no `path:line` header.
     zone: bool,
@@ -154,15 +155,15 @@ impl Thread {
             "Write a comment"
         };
         let text = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .rows(3)
+            AreaState::new(window, cx)
+                .auto_grow(3, 12)
                 .placeholder(hint)
                 .default_value(saved.unwrap_or_default())
         });
         if focus {
             text.update(cx, |s, cx| s.focus(window, cx));
         }
-        let typed = cx.subscribe(&text, |_, _, _: &InputEvent, cx| cx.notify());
+        let typed = cx.subscribe(&text, |_, _, _: &FieldEvent, cx| cx.notify());
         self.text = Some((text, typed));
         cx.notify();
     }
@@ -272,201 +273,138 @@ impl Thread {
         .detach();
     }
 
-    fn note(&self, k: usize, n: &types::Note, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let t = theme(cx);
-        div()
+    fn note(&self, k: usize, n: &types::Note) -> impl IntoElement + use<> {
+        let time = (n.time > 0).then(|| tiny(ago(n.time, now())).faint());
+        column()
             .id(("note", k))
             .test_support()
             .aria_label(n.body.clone())
-            .flex()
-            .flex_col()
-            .gap(space::XXS)
-            .when(k > 0, |d| d.pt(space::MD).border_t_1().border_color(t.line))
-            .child(
-                div()
-                    .flex()
-                    .gap(space::MD)
-                    .text_size(text::small())
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(n.author.clone()),
-                    )
-                    .when(n.time > 0, |d| {
-                        d.child(div().text_color(t.muted).child(ago(n.time, now())))
-                    }),
-            )
+            .gap(space::XS)
+            .child(row().child(small(n.author.clone()).strong()).children(time))
             .child(self.notes[k].clone())
     }
 
-    fn input(&self, text: &Entity<TextareaState>, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let (reply, closes) = (self.thread.is_some(), self.closes());
+    fn input(&self, text: &Entity<AreaState>, cx: &Context<Self>) -> impl IntoElement + use<> {
         let blank = text.read(cx).value().trim().is_empty();
-        div()
-            .flex()
-            .flex_col()
-            .gap(space::MD)
-            .child(
-                div()
-                    .id("thread.text")
-                    .test_support()
-                    .child(Textarea::new(text).disabled(self.busy)),
+        let send = if self.thread.is_some() {
+            "Reply"
+        } else {
+            "Comment"
+        };
+        let cancel = self.closes().then(|| {
+            button(
+                "thread.cancel",
+                if blank { "Cancel" } else { "Discard draft" },
             )
+            .quiet()
+            .disabled(self.busy)
+            .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx)))
+        });
+        let queue = self.queueable.then(|| {
+            button("thread.queue", "Add to review")
+                .disabled(self.busy || blank)
+                .on_click(cx.listener(|this, _, window, cx| this.queue(window, cx)))
+        });
+        column()
+            .gap(space::SM)
+            .child(field("thread.text", text, "The comment").disabled(self.busy))
             .child(
-                div()
-                    .flex()
+                row()
                     .justify_end()
-                    .gap(space::SM)
-                    .when(closes, |d| {
-                        let label = if blank { "Cancel" } else { "Discard draft" };
-                        let cancel = ui::button("thread.cancel", label, cx)
-                            .min_w(theme::forge::cancel_min())
-                            .justify_center()
-                            .role(Role::Button)
-                            .aria_label(label)
-                            .map(|b| match !self.busy {
-                                true => b.on_hint_click(cx.listener(
-                                    |this, _: &ClickEvent, window, cx| this.cancel(window, cx),
-                                )),
-                                false => b.opacity(0.5),
-                            });
-                        d.child(ui::disabled(cancel, self.busy).test_support())
-                    })
-                    .when(self.queueable, |d| {
-                        d.child(button(
-                            "thread.queue",
-                            "Add to review",
-                            !self.busy && !blank,
-                            cx,
-                            |this, window, cx| this.queue(window, cx),
-                        ))
-                    })
-                    .child({
-                        let label = if reply { "Reply" } else { "Comment" };
-                        ui::page::primary(
-                            "thread.send",
-                            label,
-                            !self.busy && !blank,
-                            cx,
-                            |this, window, cx| this.send(window, cx),
-                        )
-                    }),
+                    .gap(space::XS)
+                    .children(cancel)
+                    .children(queue)
+                    .child(
+                        button("thread.send", send)
+                            .disabled(self.busy || blank)
+                            .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                    ),
             )
     }
 
     fn buttons(&self, th: &types::Thread, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let t = theme(cx);
         let resolve = MrAction::Resolve {
             thread_id: th.id.clone(),
             resolved: !th.resolved,
         };
-        div()
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap(space::SM)
-            .when(th.resolved, |d| {
-                d.child(
-                    div()
-                        .id("thread.resolved")
-                        .test_support()
-                        .aria_label("Resolved")
-                        .mr_auto()
-                        .text_size(text::small())
-                        .text_color(t.muted)
-                        .child("Resolved"),
-                )
-            })
-            .when(th.replyable, |d| {
-                d.child(button(
-                    "thread.reply",
-                    if self.saved_draft(cx).is_some() {
-                        "Resume reply"
-                    } else {
-                        "Reply"
-                    },
-                    true,
-                    cx,
-                    |this, window, cx| this.open(true, window, cx),
-                ))
-            })
-            .when(th.resolvable, |d| {
-                d.child(button(
-                    "thread.resolve",
-                    if th.resolved { "Unresolve" } else { "Resolve" },
-                    !self.busy,
-                    cx,
-                    move |this, window, cx| this.act(resolve.clone(), false, window, cx),
-                ))
-            })
+        let reply = th.replyable.then(|| {
+            let words = match self.saved_draft(cx) {
+                Some(_) => "Resume reply",
+                None => "Reply",
+            };
+            button("thread.reply", words)
+                .quiet()
+                .on_click(cx.listener(|this, _, window, cx| this.open(true, window, cx)))
+        });
+        let resolve = th.resolvable.then(|| {
+            button(
+                "thread.resolve",
+                if th.resolved { "Unresolve" } else { "Resolve" },
+            )
+            .quiet()
+            .disabled(self.busy)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.act(resolve.clone(), false, window, cx);
+            }))
+        });
+        let resolved = th.resolved.then(|| {
+            div()
+                .id("thread.resolved")
+                .test_support()
+                .aria_label("Resolved")
+                .child(tiny("Resolved").tone(Tone::Good))
+        });
+        row()
+            .gap(space::XS)
+            .children(reply)
+            .children(resolve)
+            .children(resolved)
     }
+}
+
+/// The file and the line a thread is on.
+fn place(p: &types::Position) -> impl IntoElement + use<> {
+    let at = format!("{}:{}", p.path, p.line);
+    let outdated = p.outdated.then(|| {
+        div()
+            .id("thread.outdated")
+            .test_support()
+            .flex_none()
+            .child(tiny("outdated").tone(Tone::Waits))
+    });
+    row()
+        .id("thread.where")
+        .test_support()
+        .aria_label(at.clone())
+        .min_w_0()
+        .tooltip(tip(at.clone()))
+        .child(tiny(at).dim())
+        .children(outdated)
 }
 
 impl Render for Thread {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
         let th = self.thread.as_ref();
         let at = th.and_then(|x| x.position.as_ref()).filter(|_| !self.zone);
-        let at = at.map(|p| {
-            let at = format!("{}:{}", p.path, p.line);
-            div()
-                .id("thread.where")
-                .test_support()
-                .aria_label(at.clone())
-                .flex()
-                .items_center()
-                .gap(space::SM)
-                .min_w_0()
-                .text_color(t.muted)
-                .child(
-                    div()
-                        .min_w_0()
-                        .font_family(theme::mono(cx))
-                        .truncate()
-                        .child(at),
-                )
-                .when(p.outdated, |d| {
-                    d.child(
-                        div()
-                            .id("thread.outdated")
-                            .test_support()
-                            .flex_none()
-                            .px(space::SM)
-                            .border_1()
-                            .border_color(t.warning)
-                            .rounded(radius::PILL)
-                            .text_size(text::label())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.warning)
-                            .child("outdated"),
-                    )
-                })
-        });
-        let notes = th.into_iter().flat_map(|x| &x.notes);
-        let notes: Vec<_> = notes
-            .enumerate()
-            .map(|(k, n)| self.note(k, n, cx))
-            .collect();
+        let notes = th.into_iter().flat_map(|x| &x.notes).enumerate();
+        let notes: Vec<_> = notes.map(|(k, n)| self.note(k, n)).collect();
         let can_write = self.page.upgrade().is_some_and(|p| !p.read(cx).read_only);
-        let footer = match (&self.text, th.filter(|_| can_write)) {
+        let foot = match (&self.text, th.filter(|_| can_write)) {
             (Some((text, _)), _) => Some(self.input(text, cx).into_any_element()),
             (None, Some(x)) if x.replyable || x.resolvable => {
                 Some(self.buttons(x, cx).into_any_element())
             }
             _ => None,
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap(space::MD)
-            .px(space::LG)
-            .py(space::MD)
-            .border_1()
-            .border_color(t.line)
-            .rounded(radius::FIELD)
-            .bg(t.header_bg)
-            .when(th.is_some_and(|x| x.resolved), |d| d.opacity(0.75))
-            // Taken before the textarea, which would add a line for Cmd+Enter first.
+        column()
+            .gap(space::SM)
+            .when(self.zone, |d| {
+                d.m(space::XS)
+                    .p(space::SM)
+                    .rounded(radius::ROW)
+                    .bg(colors(cx).pane)
+            })
+            // Taken before the field, which would add a line for Cmd+Enter first.
             .capture_action(cx.listener(|this, e: &Enter, window, cx| {
                 if e.secondary {
                     cx.stop_propagation();
@@ -479,8 +417,8 @@ impl Render for Thread {
                     this.hide(window, cx);
                 }
             }))
-            .children(at)
+            .children(at.map(place))
             .children(notes)
-            .children(footer)
+            .children(foot)
     }
 }

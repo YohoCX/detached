@@ -1,20 +1,24 @@
+//! How an open merge request is merged: whether it can be, and the sheet with the choices.
+
 use detached_core::types::{MergeMethod, MergeRequest, MrAction};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, PromptLevel,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, div,
 };
-
-use super::mr::is_gitlab;
-use super::mr_page::MrPage;
 use kernel::forge::active;
-use ui::key_hints::HintChange;
-use ui::{self, radius, space, text, theme};
+use kit::Tone;
+use kit::basis::{row, small, tiny};
+use kit::controls::{Button, button, checkbox, dot, segmented};
+use kit::patterns::{Sheet, sheet};
 
-/// The merge status and controls of an open MR; its choices last while its Overview shows.
+use super::mr::{is_gitlab, number};
+use super::mr_page::MrPage;
+
+/// The sheet and its choices, which go with it.
 #[derive(Default)]
 pub struct MergeWidget {
+    open: bool,
     picked: Option<MergeMethod>,
     delete: bool,
     auto: bool,
@@ -50,209 +54,153 @@ impl MergeWidget {
         mr.can_delete_source_branch && (is_gitlab(mr) || !self.auto(mr))
     }
 
+    fn deletes(&self, mr: &MergeRequest) -> bool {
+        self.can_delete(mr) && self.delete
+    }
+
     fn action(&self, mr: &MergeRequest) -> MrAction {
         MrAction::Merge {
             method: self.method(mr),
-            delete_source_branch: self.can_delete(mr) && self.delete,
+            delete_source_branch: self.deletes(mr),
             auto_merge: self.auto(mr),
             head_sha: mr.head_sha.clone(),
         }
     }
 
-    fn plan_fate(&self, mr: &MergeRequest) -> (&'static str, &'static str) {
-        let plan = if self.auto(mr) {
-            "When CI succeeds"
-        } else {
-            "Merge now"
-        };
-        let fate = if self.can_delete(mr) && self.delete {
-            "Delete source branch"
-        } else {
-            "Keep source branch"
-        };
-        (plan, fate)
+    /// Opens the sheet; none once the merge is set to follow the pipeline.
+    pub fn button(&self, mr: &MergeRequest, busy: bool, cx: &Context<MrPage>) -> Option<Button> {
+        let held = mr.blocking.is_some() && !running(mr);
+        (!mr.auto_merge).then(|| {
+            button("merge.open", "Merge…")
+                .main()
+                .disabled(busy || held)
+                .on_click(cx.listener(|p, _, _, cx| {
+                    p.merge.open = true;
+                    cx.notify();
+                }))
+        })
     }
 
-    fn details(&self, mr: &MergeRequest) -> String {
-        let (plan, fate) = self.plan_fate(mr);
-        format!(
-            "{plan} · {} → {} · {fate}",
-            mr.source_branch, mr.target_branch
-        )
+    /// Whether it can be merged now, and why not.
+    pub fn status(&self, mr: &MergeRequest) -> AnyElement {
+        let (tone, status) = match (mr.auto_merge, &mr.blocking) {
+            (true, _) => (Tone::Runs, "Set to merge when the pipeline succeeds".into()),
+            (_, Some(why)) => (Tone::Waits, format!("Cannot merge: {why}")),
+            _ => (Tone::Good, "Ready to merge".to_string()),
+        };
+        row()
+            .id("merge.status")
+            .test_support()
+            .aria_label(status.clone())
+            .min_w_0()
+            .child(dot(tone, status).worded())
+            .into_any_element()
     }
 
-    pub fn submit(
-        &self,
-        mr: &MergeRequest,
-        busy: bool,
-        cx: &Context<MrPage>,
-    ) -> Option<AnyElement> {
-        if mr.auto_merge {
+    pub fn sheet(&self, mr: &MergeRequest, busy: bool, cx: &Context<MrPage>) -> Option<Sheet> {
+        if !self.open {
             return None;
         }
-        let auto = self.auto(mr);
-        let delete = self.can_delete(mr) && self.delete;
-        let action = self.action(mr);
-        let source = mr.source_branch.clone();
-        let summary = self.details(mr);
-        let label = match (auto, delete) {
-            (true, true) => "Schedule merge and delete…",
-            (true, false) => "Schedule merge",
-            (false, true) => "Merge and delete…",
-            (false, false) => "Merge",
-        };
-        Some(
-            ui::page::primary(
-                "merge.submit",
-                label,
-                !busy && (mr.blocking.is_none() || auto),
-                cx,
-                move |p, window, cx| {
-                    if !delete {
-                        p.act(action.clone(), cx).detach();
-                        return;
-                    }
-                    let action = action.clone();
-                    let title = if auto {
-                        format!("Schedule merge and delete {source} after CI succeeds?")
-                    } else {
-                        format!("Merge and delete {source}?")
-                    };
-                    let prompt = window.prompt(
-                        PromptLevel::Warning,
-                        &title,
-                        Some(&summary),
-                        &[
-                            if auto {
-                                "Schedule merge and delete"
-                            } else {
-                                "Merge and delete"
-                            },
-                            "Cancel",
-                        ],
-                        cx,
-                    );
-                    let page = cx.weak_entity();
-                    crate::spawn_window(window, cx, async move |cx| {
-                        if matches!(prompt.await, Ok(0)) {
-                            let _ = cx.update(|_, cx| {
-                                let _ = page.update(cx, |p, cx| p.act(action, cx).detach());
-                            });
-                        }
-                    })
-                    .detach();
-                },
-            )
-            .into_any_element(),
-        )
-    }
-
-    pub fn render(&self, mr: &MergeRequest, busy: bool, cx: &Context<MrPage>) -> impl IntoElement {
-        let t = theme(cx);
-        let (dot, status) = match (mr.auto_merge, &mr.blocking) {
-            (true, _) => (t.accent, "Set to merge when the pipeline succeeds".into()),
-            (_, Some(b)) => (t.warning, format!("Cannot merge: {b}")),
-            _ => (t.success, "Ready to merge".to_string()),
-        };
-        let methods = mr.merge_methods.clone();
-        let options: Vec<_> = methods
-            .iter()
-            .enumerate()
-            .map(|(i, m)| (i, label(m)))
-            .collect();
-        let at = methods.iter().position(|m| *m == self.method(mr));
-        let at = at.unwrap_or(0);
         let page = cx.weak_entity();
-        let pick = move |i: usize, _: &mut _, cx: &mut _| {
-            page.update(cx, |p: &mut MrPage, cx| {
-                p.merge.picked = methods.get(i).cloned();
+        let close = move |cx: &mut gpui_kit::App| {
+            page.update(cx, |p, cx| {
+                p.merge = MergeWidget::default();
                 cx.notify();
             })
             .ok();
         };
-        let check = |id: &'static str, text: &'static str, on: bool, set: fn(&mut Self, bool)| {
-            Checkbox::new(id).label(text).checked(on).on_hint_change(
-                !busy,
-                cx.listener(move |p, on: &bool, _, cx| {
-                    set(&mut p.merge, *on);
-                    cx.notify();
-                }),
-            )
+        let cancel = close.clone();
+        let (auto, delete) = (self.auto(mr), self.deletes(mr));
+        let submit = match (auto, delete) {
+            (true, true) => "Schedule merge and delete",
+            (true, false) => "Schedule merge",
+            (false, true) => "Merge and delete",
+            (false, false) => "Merge",
         };
-        let (plan, fate) = self.plan_fate(mr);
-        let plan_fate = format!("{plan} · {fate}");
-        let has_options = options.len() > 1 || self.can_delete(mr) || running(mr);
-        let options_row = has_options.then(|| {
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(space::LG)
-                .when(options.len() > 1, |d| {
-                    d.child(ui::segmented("merge.method", &options, at, pick, cx))
-                })
-                .when(self.can_delete(mr), |d| {
-                    d.child(check(
-                        "merge.delete",
-                        "Delete source branch",
-                        self.delete,
-                        |m, on| m.delete = on,
-                    ))
-                })
-                .when(running(mr), |d| {
-                    d.child(check(
-                        "merge.auto",
-                        "When the pipeline succeeds",
-                        self.auto,
-                        |m, on| m.auto = on,
-                    ))
-                })
-        });
-        div()
-            .flex()
-            .flex_col()
-            .gap(space::SM)
-            .px(space::LG)
-            .py(space::MD)
-            .border_1()
-            .border_color(t.line)
-            .rounded(radius::FIELD)
-            .bg(t.header_bg)
+        let action = self.action(mr);
+        let title = format!("Merge {}", number(mr));
+        let plan = match auto {
+            true => "When CI succeeds",
+            false => "Merge now",
+        };
+        let fate = match delete {
+            true => "Delete source branch",
+            false => "Keep source branch",
+        };
+        let target = format!("{plan} · {fate}");
+        let branches = format!("{} → {}", mr.source_branch, mr.target_branch);
+        let sheet = sheet("merge.sheet", title, move |_, cx| close(cx))
+            .child(small(branches).wraps())
+            .children(self.choices(mr, busy, cx))
             .child(
                 div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(space::MD)
-                    .min_w_0()
-                    .child(
-                        div()
-                            .id("merge.status")
-                            .test_support()
-                            .aria_label(status.clone())
-                            .flex()
-                            .items_center()
-                            .min_w_0()
-                            .gap(space::MD)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(ui::dot(dot))
-                            .child(div().min_w_0().child(status)),
-                    )
-                    .when(!mr.auto_merge, |d| {
-                        d.child(
-                            div()
-                                .id("merge.target")
-                                .test_support()
-                                .aria_label(plan_fate.clone())
-                                .min_w_0()
-                                .truncate()
-                                .text_size(text::small())
-                                .text_color(t.muted)
-                                .child(plan_fate),
-                        )
-                    }),
+                    .id("merge.target")
+                    .test_support()
+                    .aria_label(target.clone())
+                    .child(tiny(target).dim()),
+            );
+        Some(
+            sheet
+                .act(button("merge.cancel", "Cancel").on_click(move |_, _, cx| cancel(cx)))
+                .act(
+                    button("merge.submit", submit)
+                        .main()
+                        .disabled(busy || (mr.blocking.is_some() && !auto))
+                        .on_click(cx.listener(move |p, _, _, cx| {
+                            p.merge = MergeWidget::default();
+                            p.act(action.clone(), cx).detach();
+                        })),
+                ),
+        )
+    }
+
+    fn choices(&self, mr: &MergeRequest, busy: bool, cx: &Context<MrPage>) -> Vec<AnyElement> {
+        let methods = mr.merge_methods.clone();
+        let names: Vec<_> = methods.iter().map(label).collect();
+        let at = methods.iter().position(|m| *m == self.method(mr));
+        let page = cx.weak_entity();
+        let method = (names.len() > 1).then(|| {
+            segmented("merge.method", "How to merge", names)
+                .picked(at.unwrap_or(0))
+                .on_pick(move |n, _, cx| {
+                    page.update(cx, |p, cx| {
+                        p.merge.picked = methods.get(n).cloned();
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .into_any_element()
+        });
+        let check = |id: &'static str, text: &'static str, on: bool, set: fn(&mut Self, bool)| {
+            let page = cx.weak_entity();
+            checkbox(id, text)
+                .checked(on)
+                .disabled(busy)
+                .on_change(move |on, _, cx| {
+                    page.update(cx, |p, cx| {
+                        set(&mut p.merge, on);
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .into_any_element()
+        };
+        let delete = self.can_delete(mr).then(|| {
+            check(
+                "merge.delete",
+                "Delete source branch",
+                self.delete,
+                |m, on| m.delete = on,
             )
-            .when(!mr.auto_merge, |d| d.children(options_row))
+        });
+        let auto = running(mr).then(|| {
+            check(
+                "merge.auto",
+                "When the pipeline succeeds",
+                self.auto,
+                |m, on| m.auto = on,
+            )
+        });
+        method.into_iter().chain(delete).chain(auto).collect()
     }
 }

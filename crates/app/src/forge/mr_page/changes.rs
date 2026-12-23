@@ -6,19 +6,19 @@ use std::rc::Rc;
 use detached_core::types::{self, FileChange, Hunk, MrAction, MrState, Side};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder, px, relative,
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Task, Window, div,
 };
 use kernel::calls::{ForgeRead, ForgeView, MrComparison};
-use ui::key_hints::HintClick;
-use ui::{self, Edge, radius, text, theme};
+use kit::basis::{Icon, column, row as line, small, tiny};
+use kit::controls::{button, tip};
+use kit::diff::{Line, Side as Half};
+use kit::tokens::{ICON_SMALL, height, space};
 
 use super::super::mr::{is_gitlab, links};
 use super::super::thread::{DraftKey, Thread};
-use super::super::{labelled, note};
-use super::{MrPage, Refs, Tab, muted, views};
-use crate::files::{Annotation, DiffDoc, DiffOptions, DiffSide, DiffView};
-use crate::util::{base_name, dir_name, status_of};
+use super::{MrPage, Refs, Tab, views, words};
+use crate::files::{self, Annotation, DiffDoc, DiffOptions, DiffView};
 
 impl MrPage {
     /// Shows `f`'s diff; on GitHub its hunks load meanwhile.
@@ -85,16 +85,14 @@ impl MrPage {
         };
         let page = cx.weak_entity();
         let on_add = (!self.read_only && !r.moved && m.state == MrState::Open).then(|| {
-            Rc::new(
-                move |side, line, other, window: &mut Window, cx: &mut App| {
-                    page.update(cx, |p, cx| p.add_draft(side, line, other, window, cx))
-                        .ok();
-                },
-            ) as _
+            Rc::new(move |line, other, window: &mut Window, cx: &mut App| {
+                page.update(cx, |p, cx| p.add_draft(line, other, window, cx))
+                    .ok();
+            }) as _
         });
         let hunks = self.hunks.clone();
-        let commentable = (!is_gitlab(m))
-            .then(|| Rc::new(move |side, line| in_hunks(&hunks.borrow(), side, line)) as _);
+        let commentable =
+            (!is_gitlab(m)).then(|| Rc::new(move |line| in_hunks(&hunks.borrow(), line)) as _);
         let options = DiffOptions {
             on_add,
             commentable,
@@ -107,23 +105,15 @@ impl MrPage {
 
     fn add_draft(
         &mut self,
-        side: DiffSide,
-        line: u32,
-        other: Option<u32>,
+        line: Line,
+        other: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (Some(m), Refs::Ready(r), Some(f)) = (&self.mr, &self.refs, &self.file) else {
             return;
         };
-        let start = line_comment(
-            is_gitlab(m),
-            f,
-            [&r.base, &r.start, &r.head],
-            side,
-            line,
-            other,
-        );
+        let start = line_comment(is_gitlab(m), f, [&r.base, &r.start, &r.head], line, other);
         let queueable = !is_gitlab(m)
             && self
                 .pending_review
@@ -133,12 +123,12 @@ impl MrPage {
         let key = DraftKey::Line {
             path: f.path.clone(),
             head: r.head.clone(),
-            original: side == DiffSide::Original,
-            line,
+            original: line.side == Half::Old,
+            line: line.number as u32,
         };
         let saved = self.discussion_drafts.get(&key).cloned();
         let view = cx.new(|cx| Thread::draft(page, start, queueable, key, saved, window, cx));
-        self.draft = Some((side, line, view));
+        self.draft = Some((line, view));
         self.annotate(cx);
     }
 
@@ -165,17 +155,18 @@ impl MrPage {
         self.zones = views(mem::take(&mut self.zones), on, true, &links, cx);
         let mut notes: Vec<_> = (at.into_iter().zip(&self.zones))
             .map(|(p, v)| Annotation {
-                side: match p.side {
-                    types::DiffSide::Old => DiffSide::Original,
-                    types::DiffSide::New => DiffSide::Modified,
-                },
-                line: p.line,
+                line: Line::new(
+                    match p.side {
+                        types::DiffSide::Old => Half::Old,
+                        types::DiffSide::New => Half::New,
+                    },
+                    p.line as usize,
+                ),
                 view: v.clone().into(),
             })
             .collect();
         if !moved {
-            notes.extend(self.draft.as_ref().map(|(side, line, v)| Annotation {
-                side: *side,
+            notes.extend(self.draft.as_ref().map(|(line, v)| Annotation {
                 line: *line,
                 view: v.clone().into(),
             }));
@@ -184,125 +175,66 @@ impl MrPage {
         cx.notify();
     }
 
-    pub(super) fn changes(
-        &self,
-        r: &MrComparison,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let t = theme(cx);
+    pub(super) fn changes(&self, r: &MrComparison, cx: &mut Context<Self>) -> AnyElement {
         let count = |f: &FileChange| {
-            if r.moved {
-                return 0;
-            }
-            let on = |v: &Entity<Thread>| v.read(cx).thread().is_some_and(|t| on_file(t, f));
-            self.threads.iter().filter(|v| on(v)).count()
+            let on = |v: &&Entity<Thread>| v.read(cx).thread().is_some_and(|t| on_file(t, f));
+            let threads = self.threads.iter().filter(|_| !r.moved);
+            threads.filter(on).count()
         };
-        let rows: Vec<_> = r
-            .files
-            .iter()
-            .enumerate()
-            .map(|(i, f)| {
-                let on = self.file.as_ref().is_some_and(|x| x.path == f.path);
-                let tip = match &f.orig_path {
-                    Some(o) => format!("{o} → {}", f.path),
-                    None => f.path.clone(),
-                };
-                let n = count(f);
-                let picked = f.clone();
-                ui::row(("file", i), on, cx)
+        let rows = r.files.iter().enumerate().map(|(i, f)| {
+            let (n, picked) = (count(f), f.clone());
+            let row = files::changed_row(("file", i), &f.path, f)
+                .picked(self.file.as_ref().is_some_and(|x| x.path == f.path))
+                .on_click(cx.listener(move |this, _, _, cx| this.pick(picked.clone(), cx)));
+            let row = match &f.orig_path {
+                Some(from) => row.tip(format!("{from} → {}", f.path)),
+                None => row,
+            };
+            if n == 0 {
+                return row;
+            }
+            let threads = ui::fmt::count(n, "comment thread", "comment threads");
+            row.trailing(
+                line()
+                    .id("count")
                     .test_support()
-                    .aria_label(f.path.clone())
-                    .aria_selected(on)
-                    .h(ui::theme::control::height())
-                    .mx(ui::space::SM)
-                    .whitespace_nowrap()
-                    .tooltip(ui::tooltip::for_text(tip))
-                    .on_hint_click(cx.listener(move |this, _, _, cx| this.pick(picked.clone(), cx)))
-                    .child(ui::status(status_of(f), cx))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .max_w(relative(0.7))
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(base_name(&f.path).to_string()),
-                    )
-                    .child(
-                        muted(dir_name(&f.path).to_string(), cx)
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
-                    )
-                    .when(n > 0, |d| {
-                        let tip = format!("{n} comment threads");
-                        d.child(
-                            labelled("count", n.to_string())
-                                .flex()
-                                .flex_none()
-                                .justify_center()
-                                .min_w(px(18.))
-                                .px(ui::space::SM)
-                                .rounded(radius::PILL)
-                                .bg(t.selected)
-                                .text_color(t.accent)
-                                .text_size(text::label())
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .tooltip(ui::tooltip::for_text(tip))
-                                .child(n.to_string()),
-                        )
-                    })
-            })
-            .collect();
-        let n = r.files.len();
-        let head = format!("{n} {}", if n == 1 { "file" } else { "files" });
-        let files = div()
-            .id("mr.files")
-            .size_full()
-            .pb(ui::space::SM)
-            .overflow_y_scroll()
-            .child(
-                labelled("mr.files_head", head.clone())
-                    .px(ui::space::XL)
-                    .pt(ui::space::MD)
-                    .pb(ui::space::SM)
-                    .text_size(text::label())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.muted)
-                    .child(head.to_uppercase()),
+                    .aria_label(n.to_string())
+                    .gap(space::XS)
+                    .tooltip(tip(threads))
+                    .child(Icon::Chat.size(ICON_SMALL))
+                    .child(tiny(n.to_string())),
             )
-            .when_some(self.pending_review.as_ref(), |d, pending| {
-                d.child(
-                    div().px(ui::space::SM).child(
-                        ui::button(
-                            "mr.review.open",
-                            format!("Review ({})", pending.comments.len()),
-                            cx,
-                        )
-                        .test_support()
-                        .on_hint_click(cx.listener(
-                            |this, _, window, cx| {
-                                this.set_tab(Tab::Overview, window, cx);
-                            },
-                        )),
-                    ),
-                )
-            })
+        });
+        let head = ui::fmt::count(r.files.len(), "file", "files");
+        let review = self.pending_review.as_ref().map(|pending| {
+            button(
+                "mr.review.open",
+                format!("Review ({})", pending.comments.len()),
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.set_tab(Tab::Overview, window, cx);
+            }))
+        });
+        let list = column()
+            .gap_0()
+            .child(
+                line()
+                    .id("mr.files_head")
+                    .test_support()
+                    .aria_label(head.clone())
+                    .min_h(height::control())
+                    .px(space::SM)
+                    .justify_between()
+                    .child(small(head).dim())
+                    .children(review),
+            )
             .children(rows);
         let diff = match &self.diff {
             Some(d) => d.clone().into_any_element(),
-            None => note("mr.no_file", "Select a file", t.muted),
+            None => words("mr.no_file", "Pick a file to see what changed in it."),
         };
-        div()
-            .flex()
-            .size_full()
-            .child(
-                ui::pane("mr.files", Edge::Right, 280., 180., 700.)
-                    .named("Merge request files divider")
-                    .border_r_1()
-                    .border_color(t.line)
-                    .child(files),
-            )
-            .child(div().id("mr.diff").flex_1().min_w_0().h_full().child(diff))
+        let diff = div().id("mr.diff").size_full().min_w_0().child(diff);
+        self.beside("mr.files", (list, r.files.len() + 1), diff, cx)
     }
 }
 
@@ -315,13 +247,13 @@ fn on_file(t: &types::Thread, f: &FileChange) -> bool {
 }
 
 /// GitHub takes line comments only inside the PR diff's hunks.
-fn in_hunks(hunks: &[Hunk], side: DiffSide, line: u32) -> bool {
+fn in_hunks(hunks: &[Hunk], line: Line) -> bool {
     hunks.iter().any(|h| {
-        let (start, n) = match side {
-            DiffSide::Original => (h.old_start, h.old_lines),
-            DiffSide::Modified => (h.new_start, h.new_lines),
+        let (start, n) = match line.side {
+            Half::Old => (h.old_start, h.old_lines),
+            Half::New => (h.new_start, h.new_lines),
         };
-        (start..start + n).contains(&line)
+        (start..start + n).contains(&(line.number as u32))
     })
 }
 
@@ -331,14 +263,14 @@ fn line_comment(
     gitlab: bool,
     f: &FileChange,
     revision: [&str; 3],
-    side: DiffSide,
-    line: u32,
-    other: Option<u32>,
+    line: Line,
+    other: Option<usize>,
 ) -> impl Fn(String) -> MrAction + 'static {
-    let other = other.filter(|_| gitlab);
-    let (old_line, new_line) = match side {
-        DiffSide::Original => (Some(line), other),
-        DiffSide::Modified => (other, Some(line)),
+    let other = other.filter(|_| gitlab).map(|n| n as u32);
+    let number = Some(line.number as u32);
+    let (old_line, new_line) = match line.side {
+        Half::Old => (number, other),
+        Half::New => (other, number),
     };
     let path = f.path.clone();
     let old_path = f.orig_path.clone().unwrap_or_else(|| path.clone());
@@ -400,15 +332,15 @@ mod tests {
         let head = sb.commit(&repo, "README.md", &readme, "feature work");
         let r = repo.display().to_string();
         let hunks = |path, orig| api::hunk_ranges(&sb.state, &r, &base, &head, path, orig).unwrap();
-        let (left, right) = (DiffSide::Original, DiffSide::Modified);
+        let (left, right) = (Half::Old, Half::New);
 
         let readme = hunks("README.md", None);
-        let got = [20, 6, 7].map(|l| in_hunks(&readme, right, l));
+        let got = [20, 6, 7].map(|n| in_hunks(&readme, Line::new(right, n)));
         assert_eq!(got, [false, true, false]);
         let renamed = hunks("src/new.ts", Some("src/old.ts"));
         let got = [(right, 2), (left, 2), (left, 8), (right, 9)];
         assert_eq!(
-            got.map(|(s, l)| in_hunks(&renamed, s, l)),
+            got.map(|(side, n)| in_hunks(&renamed, Line::new(side, n))),
             [false, false, true, true]
         );
     }
@@ -420,7 +352,13 @@ mod tests {
             change("src/new.ts", Some("src/old.ts")),
         );
         let sent = |gitlab, f, side, line, other| {
-            line_comment(gitlab, f, ["base", "start", "head"], side, line, other)("Hi".into())
+            line_comment(
+                gitlab,
+                f,
+                ["base", "start", "head"],
+                Line::new(side, line),
+                other,
+            )("Hi".into())
         };
         let lc = |path: &str, old_path: &str, old_line, new_line| MrAction::LineComment {
             body: "Hi".into(),
@@ -432,7 +370,7 @@ mod tests {
             start_sha: "start".into(),
             head_sha: "head".into(),
         };
-        let (left, right) = (DiffSide::Original, DiffSide::Modified);
+        let (left, right) = (Half::Old, Half::New);
         let changed = sent(true, &readme, right, 3, None);
         assert_eq!(changed, lc("README.md", "README.md", None, Some(3)));
         let unchanged = sent(true, &readme, left, 5, Some(5));

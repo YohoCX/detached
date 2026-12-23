@@ -1005,14 +1005,14 @@ fn disk_conflict_compare_shows_disk_vs_draft_diff_and_toggles_back(cx: &mut Test
     assert_eq!(label(cx, "code.compare").as_deref(), Some("Compare"));
 
     cx.click("code.compare");
-    wait_until(cx, |cx| compared(cx, "old", 1).is_some());
+    wait_until(cx, |cx| text(cx, "old", 1).is_some());
     assert_eq!(label(cx, "code.diff").as_deref(), Some("On disk and yours"));
     assert_eq!(
         label(cx, "code.compare").as_deref(),
         Some("Back to my text")
     );
-    assert_eq!(compared(cx, "old", 1).as_deref(), Some("disk line"));
-    assert_eq!(compared(cx, "new", 1).as_deref(), Some("draft base line"));
+    assert_eq!(text(cx, "old", 1).as_deref(), Some("disk line"));
+    assert_eq!(text(cx, "new", 1).as_deref(), Some("draft base line"));
 
     // Switching tabs and returning while Compare is active keeps focus on the diff and shortcuts working.
     open(cx, &root, None, "other.txt", Some(1));
