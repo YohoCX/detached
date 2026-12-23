@@ -2,7 +2,7 @@
 
 pub(crate) use super::menu::{chat_items, restart};
 pub(crate) use super::open::history::{
-    SessionChat, chats_of, history_menu, history_places, rename, session_history, worker_reports,
+    SessionChat, chats_of, history_menu, history_places, session_history, worker_reports,
 };
 pub(crate) use super::open::{
     answer, begin, command, connected, foreground_worker, go_on, new_mission_here,
@@ -13,8 +13,7 @@ pub(crate) use super::session::continue_in_terminal;
 #[cfg(target_os = "macos")]
 pub(crate) use super::tabs::unseen_count;
 pub(crate) use super::tabs::{
-    Tab, alert_waiting, attach_external_doc, chat_place, ensure_session_chat, observe_open, tabs,
-    visibility, with_untabbed,
+    alert_waiting, attach_external_doc, chat_place, ensure_session_chat, observe_open, visibility,
 };
 pub use super::tabs::{find, forget, label, live, name_of, open};
 pub(crate) use super::view::{

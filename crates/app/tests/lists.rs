@@ -1,6 +1,4 @@
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
 
 use crate::common::*;
 use detached_core::processes::{self, Definition};
@@ -54,41 +52,6 @@ fn click_in(cx: &mut VisualTestContext, scope: impl Into<ElementId>, id: impl In
         w.within(scope).click(id, cx)
     });
     settle(cx);
-}
-
-fn project(sb: &Sandbox, cwd: &Path) -> PathBuf {
-    let cwd = fs::canonicalize(cwd).unwrap().display().to_string();
-    let cwd = cwd.trim_start_matches(r"\\?\");
-    let name: String = cwd
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    sb.path("claude/projects").join(name)
-}
-
-fn past(sb: &Sandbox, cwd: &Path, id: &str, title: &str, age: u64) -> PathBuf {
-    detached_core::chat_index::created(&sb.state, id, "claude").unwrap();
-    let dir = project(sb, cwd);
-    fs::create_dir_all(&dir).unwrap();
-    let lines = [
-        json!({"type": "user", "uuid": format!("{id}-1"), "parentUuid": null, "sessionId": id,
-            "message": {"role": "user", "content": "fix it"}}),
-        json!({"type": "assistant", "uuid": format!("{id}-2"), "parentUuid": format!("{id}-1"),
-            "sessionId": id, "message": {"role": "assistant",
-                "content": [{"type": "text", "text": "fixed"}]}}),
-        json!({"type": "custom-title", "customTitle": title, "sessionId": id}),
-    ];
-    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
-    let file = dir.join(format!("{id}.jsonl"));
-    fs::write(&file, text).unwrap();
-    let at = SystemTime::now() - Duration::from_secs(age);
-    fs::File::options()
-        .write(true)
-        .open(&file)
-        .unwrap()
-        .set_modified(at)
-        .unwrap();
-    file
 }
 
 #[gpui_kit::test]
@@ -251,51 +214,6 @@ fn pipelines_list_virtualizes_and_expands_scrolled_row(cx: &mut TestAppContext) 
 
     cx.click(("pipeline", 100u64));
     wait_until(cx, |cx| cx.find(("job", 101u64)).is_some());
-}
-
-#[gpui_kit::test]
-fn chat_list_virtualizes_scrolls_to_selected_and_confirms_delete(cx: &mut TestAppContext) {
-    let cx = &mut open_app_with(cx, |sb| {
-        let main = repo(sb, "main");
-        claude(sb, &detached_core::testutil::claude::fake());
-        for i in 0..60u64 {
-            past(
-                sb,
-                &main,
-                &format!("c{i}"),
-                &format!("Chat {i}"),
-                60 * (i + 1),
-            );
-        }
-    });
-    cx.simulate_resize(size(px(1000.), px(420.)));
-    open_tab(cx, "tab.chats");
-    wait_until(cx, |cx| cx.find(("chats.more", 0usize)).is_some());
-    cx.click(("chats.more", 0usize));
-    wait_until(cx, |cx| cx.find(("chats.past", 5usize)).is_some());
-    assert!(
-        cx.find(("chats.past", 59usize)).is_none(),
-        "off-screen past chat should stay unmounted"
-    );
-
-    // Clicking `chats.more` selects the first newly revealed row (`chats.past` #5).
-    for _ in 0..35 {
-        cx.press("down");
-    }
-    assert!(
-        cx.find(("chats.past", 40usize)).is_some(),
-        "Down arrow must scroll off-screen chat into view"
-    );
-    assert!(cx.find(("chats.past", 0usize)).is_none());
-
-    cx.press("backspace");
-    assert!(
-        cx.find(("chats.confirm", 40usize)).is_some(),
-        "delete confirm card must render on scrolled virtualized row"
-    );
-    cx.press("escape");
-    assert!(cx.find(("chats.confirm", 40usize)).is_none());
-    assert!(cx.find(("chats.past", 40usize)).is_some());
 }
 
 #[gpui_kit::test]

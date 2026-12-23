@@ -131,28 +131,6 @@ pub(crate) fn session_tabs(cx: &App) -> Vec<Tab> {
     tabs_in(Some(Workspace::get(cx).session_id()), cx)
 }
 
-/// `tabs` and the registered chats `keep` takes that have none.
-pub(crate) fn with_untabbed(
-    mut tabs: Vec<Tab>,
-    keep: impl Fn(&Chat) -> bool,
-    cx: &App,
-) -> Vec<Tab> {
-    for (repo, n, chat) in registered(cx) {
-        let s = chat.read(cx);
-        let tabbed = |t: &Tab| t.repo == *repo && t.n == n && t.owner == s.owner;
-        if keep(s) && !tabs.iter().any(tabbed) {
-            tabs.push(Tab {
-                owner: s.owner.clone(),
-                place: chat_place(s, cx),
-                repo: repo.clone(),
-                n,
-                chat: Some(chat.clone()),
-            });
-        }
-    }
-    tabs
-}
-
 pub(super) fn next_owned_number(scope: &ScopeId, session: &str, repo: &str, cx: &App) -> u32 {
     dock::session_chats(&scope.workspace, session, cx)
         .into_iter()
