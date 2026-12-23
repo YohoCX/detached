@@ -1002,11 +1002,11 @@ fn reveal_in_chat_covers_tool_rows_file_links_attachments_and_chord(cx: &mut Tes
 
     // File links in agent message: repo link and external link.
     right_click_agent_link(cx, "Open readme");
-    assert!(cx.update(|w, cx| menu::pick(detached_app::files::REVEAL_LABEL, w, cx)));
+    cx.click("link.reveal");
     assert_eq!(take(cx, &recorded), readme);
 
     right_click_agent_link(cx, "Open outside");
-    assert!(cx.update(|w, cx| menu::pick(detached_app::files::REVEAL_LABEL, w, cx)));
+    cx.click("link.reveal");
     assert_eq!(
         take(cx, &recorded).canonicalize().unwrap(),
         outside.canonicalize().unwrap()
@@ -1149,8 +1149,8 @@ fn reveal_is_absent_in_a_remote_chat(cx: &mut TestAppContext) {
 
     // File link menu opens with Open, without Reveal.
     right_click_agent_link(app, "Open host readme");
-    assert!(!app.update(|w, cx| menu::pick(detached_app::files::REVEAL_LABEL, w, cx)));
-    assert!(app.update(|w, cx| menu::pick("Open", w, cx)));
+    assert!(app.find("link.reveal").is_none());
+    app.click("link.open");
 
     // Sent attachment menu opens with Copy Path, without Reveal.
     app.update(|w, cx| w.right_click("chat.attachment.File 1 · host.txt", cx));

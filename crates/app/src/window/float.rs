@@ -23,6 +23,7 @@ impl Global for Floats {}
 
 pub(crate) fn register(cx: &mut App) {
     crate::dock::register_focus_blocker(cx, "window.float", any_afloat);
+    super::overlay(cx, kit::controls::menu_layer);
     super::overlay(cx, |window, cx| {
         let sheets = ui::overlay::of(window, cx);
         let float = cx.new(|cx| Float {

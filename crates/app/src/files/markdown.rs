@@ -15,6 +15,7 @@ use detached_core::links::{self, is_network_path as network_path};
 use detached_core::os;
 use detached_core::state::AppState;
 use gpui_kit::{App, Image, Pixels, Point, Task, WeakEntity, Window};
+use kit::controls::{Menu, item, menu, show_menu};
 use kit::markdown::{
     ImageLoader, ImagePolicy, LinkHandler, LinkMenuHandler, Markdown, Options, UrlResolver,
     data_image, has_scheme, is_safe_image, percent_decode,
@@ -216,7 +217,7 @@ pub(crate) fn agent_link_menu(
     chat: bool,
     url: String,
     cx: &App,
-) -> Option<ui::Menu> {
+) -> Option<Menu> {
     if Workspace::get(cx).scope().id() != scope.id()
         || policy::agent_uses_policy(&url)
         || agent_path(&url).is_none()
@@ -229,15 +230,15 @@ pub(crate) fn agent_link_menu(
         rev,
     };
     let (s, u) = (scope, url.clone());
-    let mut menu = ui::Menu::default().item("Open", move |w, cx| {
-        open_link(&s, &links, chat, &u, w, cx);
-    });
-    if reveal {
-        menu = menu.item(super::REVEAL_LABEL, move |_, cx| {
-            reveal_agent_link(&url, &folder, cx).detach();
-        });
+    let open =
+        item("link.open", "Open").on_click(move |w, cx| open_link(&s, &links, chat, &u, w, cx));
+    let all = menu().item(open);
+    if !reveal {
+        return Some(all);
     }
-    Some(menu)
+    let reveal = item("link.reveal", super::REVEAL_LABEL)
+        .on_click(move |_, cx| reveal_agent_link(&url, &folder, cx).detach());
+    Some(all.item(reveal))
 }
 
 fn link_menu(
@@ -249,9 +250,8 @@ fn link_menu(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let mut menu = ui::Menu::default();
     let local = scope.id().is_local();
-    match links {
+    let file = match links {
         Links::Agent { folder, rev } => {
             if let Some(menu) = agent_link_menu(
                 scope.clone(),
@@ -261,7 +261,7 @@ fn link_menu(
                 url.to_owned(),
                 cx,
             ) {
-                menu.show(pos, window, cx);
+                show_menu(menu, pos, window, cx);
             }
             return;
         }
@@ -269,11 +269,7 @@ fn link_menu(
             let Some(file) = loose_path(url, path) else {
                 return;
             };
-            let (s, l, u) = (scope.clone(), links.clone(), url.to_owned());
-            menu = menu.item("Open", move |w, cx| open_link(&s, &l, chat, &u, w, cx));
-            if local {
-                menu = menu.item(super::REVEAL_LABEL, super::reveal_menu_item(file));
-            }
+            Some(file)
         }
         Links::Repo { repo, rev, path } => {
             if Workspace::get(cx).scope().id() != scope.id() || url.is_empty() || has_scheme(url) {
@@ -282,16 +278,19 @@ fn link_menu(
             let Some(rel) = repo_path(url, path) else {
                 return;
             };
-            let (s, l, u) = (scope.clone(), links.clone(), url.to_owned());
-            menu = menu.item("Open", move |w, cx| open_link(&s, &l, chat, &u, w, cx));
-            if local && rev.is_none() {
-                let abs = PathBuf::from(ui::menu::checkout_path(repo, &rel));
-                menu = menu.item(super::REVEAL_LABEL, super::reveal_menu_item(abs));
-            }
+            rev.is_none()
+                .then(|| PathBuf::from(ui::menu::checkout_path(repo, &rel)))
         }
         Links::Forge { .. } => return,
+    };
+    let (s, l, u) = (scope.clone(), links.clone(), url.to_owned());
+    let open = item("link.open", "Open").on_click(move |w, cx| open_link(&s, &l, chat, &u, w, cx));
+    let mut all = menu().item(open);
+    if let Some(file) = file.filter(|_| local) {
+        let reveal = item("link.reveal", super::REVEAL_LABEL);
+        all = all.item(reveal.on_click(super::reveal_menu_item(file)));
     }
-    menu.show(pos, window, cx);
+    show_menu(all, pos, window, cx);
 }
 
 /// First non-web, non-anchor file link URL in `links`, in document order.

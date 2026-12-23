@@ -34,7 +34,6 @@ use kernel::doc::Doc;
 use kernel::repo::Repo;
 use kernel::session::{Answer, Item, State as Run};
 use serde_json::json;
-use ui::menu;
 
 /// A turn that runs until it is stopped.
 const HANG: &str = "say Working; wait never";

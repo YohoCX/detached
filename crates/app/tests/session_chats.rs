@@ -9,7 +9,6 @@ use gpui_kit::{Axis, Entity, SharedString, TestAppContext, VisualTestContext, px
 use kernel::doc::{Doc, Location};
 use kernel::session::Item;
 use serde_json::json;
-use ui::menu;
 
 fn switcher(cx: &mut VisualTestContext) {
     cx.update(|w, cx| actions::dispatch(w, cx, "session.switch"));
@@ -103,26 +102,26 @@ fn a_working_chat_is_ended_from_the_switcher_but_neither_archived_nor_deleted(
     enter_room(app, &session);
     let repo = app.workspace(|w, _| w.session_current().unwrap().to_owned());
     let chat = answered(app, &repo, "history target");
-    let pick = |app: &mut VisualTestContext, act: &str| {
+    let pick = |app: &mut VisualTestContext, act: &'static str| {
         chat_menu(app, "history target");
-        let picked = app.update(|w, cx| menu::pick(act, w, cx));
-        settle(app);
-        picked
+        let can = app.find(act).unwrap().disabled() != Some(true);
+        app.click(act);
+        can
     };
     app.update(|_, cx| chat.update(cx, |c, cx| c.send("wait history-test", cx)));
     wait_until(app, |app| app.update(|_, cx| chat.read(cx).busy(cx)));
-    assert!(!pick(app, "Archive conversation"));
+    assert!(!pick(app, "chat.archive"));
     app.press("escape");
-    assert!(!pick(app, "Delete conversation…"));
+    assert!(!pick(app, "chat.delete"));
     app.press("escape");
     std::fs::write(app.sb.path("claude/history-test"), "").unwrap();
     wait_until(app, |app| app.update(|_, cx| !chat.read(cx).busy(cx)));
     let id = app.update(|_, cx| chat.read(cx).conversation(cx).unwrap().to_owned());
-    assert!(pick(app, "Delete conversation…"));
+    assert!(pick(app, "chat.delete"));
     app.simulate_prompt_answer("Cancel");
     settle(app);
     assert!(detached_core::chat_index::index(&app.sb.state).contains_key(&id));
-    assert!(pick(app, "End chat"));
+    assert!(pick(app, "chat.end"));
     wait_until(app, |app| {
         app.update(|_, cx| chat::find(&repo, 0, cx).is_none())
     });
@@ -154,8 +153,7 @@ fn the_owner_and_the_agent_retitle_a_chat(cx: &mut TestAppContext) {
     act(app, "Agent title");
 
     chat_menu(app, "Agent title");
-    app.update(|w, cx| assert!(menu::pick("Rename conversation…", w, cx)));
-    settle(app);
+    app.click("chat.rename");
     let field = text_in(app, "chat.rename.title").unwrap();
     assert_eq!(field.value(), Some("Agent title"));
     app.input("Owner title");
