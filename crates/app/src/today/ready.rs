@@ -1,4 +1,4 @@
-//! Missions whose work can be merged.
+//! Missions whose work is done, each with its next step.
 
 use detached_core::processes::gate::Status;
 use detached_core::sessions::Workset;
@@ -10,14 +10,14 @@ use gpui_kit::{
 use kernel::workset::acceptance;
 use kernel::workspace::Workspace;
 use kit::basis::row;
-use kit::controls::{State, button, mark};
+use kit::controls::{Button, State, button, mark};
 use kit::patterns::{ListRow, list_row, section};
 use kit::tokens::space;
 
 use super::page::Today;
 use super::readiness::{can_merge, next_steps};
 use super::work::is_ready;
-use crate::sessions;
+use crate::sessions::{self, Step};
 
 fn repos(set: &Workset, cx: &App) -> String {
     let w = Workspace::get(cx);
@@ -54,6 +54,29 @@ impl Today {
     }
 
     fn ready_row(&self, set: &Workset, cx: &mut Context<Self>) -> ListRow {
+        let step = self.steps.get(&set.id).and_then(|step| step.get(cx));
+        let (under, end) = match step {
+            Some(step) if step.local => self.merge(set, cx),
+            step => next(set, step, cx),
+        };
+        let end = row()
+            .gap(space::XS)
+            // A press on a button is not one on the row.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(end);
+        let id = set.id.clone();
+        list_row(
+            SharedString::from(format!("today.ready.{id}")),
+            set.name.clone(),
+        )
+        .under(under)
+        .leading(mark(State::Ready))
+        .trailing(div().child(end))
+        .on_click(move |_, window, cx| sessions::resume(&id, window, cx))
+    }
+
+    /// The words and the buttons of a mission that goes into the local main.
+    fn merge(&self, set: &Workset, cx: &mut Context<Self>) -> (String, Vec<Button>) {
         let scope = Workspace::get(cx).scope().clone();
         let run = acceptance::run(cx, scope.id(), &set.id);
         let running = run.read(cx).running;
@@ -61,8 +84,8 @@ impl Today {
             .read(cx)
             .results
             .iter()
-            .find_map(|(at, _, out)| match out {
-                Outcome::Failed(why) => Some((at.repo.clone(), why.clone())),
+            .find_map(|(_, _, out)| match out {
+                Outcome::Failed(why) => Some(why.clone()),
                 _ => None,
             });
         let rows = acceptance::loaded_preview(cx, set);
@@ -73,9 +96,9 @@ impl Today {
             .filter_map(Row::selection)
             .collect();
         let asked = self.confirm.as_ref() == Some(&set.id) && !go.is_empty();
-        let under = match (&failed, asked) {
+        let under = match (failed, asked) {
             (_, true) => format!("Merge into the main branch of {}?", repos(set, cx)),
-            (Some((_, why)), _) => why.clone(),
+            (Some(why), _) => why,
             _ => format!("{} · {}", repos(set, cx), how(rows)),
         };
         let id = set.id.clone();
@@ -91,30 +114,33 @@ impl Today {
                 }
                 cx.notify();
             }));
-        let back = asked.then(|| {
-            button("today.merge.back", "Not now")
-                .quiet()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.confirm = None;
-                    cx.notify();
-                }))
-        });
-        let end = row()
-            .gap(space::XS)
-            // A press on a button is not one on the row.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(if asked { merge.main() } else { merge })
-            .children(back);
-        let id = set.id.clone();
-        list_row(
-            SharedString::from(format!("today.ready.{id}")),
-            set.name.clone(),
-        )
-        .under(under)
-        .leading(mark(State::Ready))
-        .trailing(div().child(end))
-        .on_click(move |_, window, cx| sessions::resume(&id, window, cx))
+        if !asked {
+            return (under, vec![merge]);
+        }
+        let back = button("today.merge.back", "Not now").quiet();
+        let back = back.on_click(cx.listener(|this, _, _, cx| {
+            this.confirm = None;
+            cx.notify();
+        }));
+        (under, vec![merge.main(), back])
     }
+}
+
+/// The next step in the words of the mission's panel, which the button opens to take it there.
+fn next(set: &Workset, step: Option<Step>, cx: &App) -> (String, Vec<Button>) {
+    let Some(step) = step else {
+        return (repos(set, cx), vec![]);
+    };
+    let id = set.id.clone();
+    let open = |name| {
+        let open = button(SharedString::from(format!("today.next.{id}")), name);
+        open.on_click(move |_, window, cx| {
+            sessions::resume(&id, window, cx);
+            sessions::open_mission(window, cx);
+        })
+    };
+    let under = format!("{} · {}", repos(set, cx), step.words);
+    (under, step.button.map(open).into_iter().collect())
 }
 
 fn ship(id: &str, rows: Vec<Selection>, cx: &App) {

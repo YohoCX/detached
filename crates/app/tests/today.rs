@@ -7,7 +7,9 @@ use detached_app::{chat, pages};
 use detached_core::adapters::{BLOCK, CLAUDE, Config, PROVIDERS};
 use detached_core::chat_settings::Preset;
 use detached_core::sessions;
+use detached_core::sessions::tasks::Goes;
 use detached_core::testutil::claude::fake;
+use detached_forge_fake::Status;
 use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext, px, size};
@@ -18,7 +20,7 @@ use kernel::ui_state;
 use kernel::waiting::Waiting;
 use kernel::workspace::Workspace;
 
-use crate::common::mission::topic;
+use crate::common::mission::{Topic, topic};
 use crate::common::*;
 
 fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
@@ -366,22 +368,35 @@ fn news_open_their_chat_when_main_has_the_same_tab_number(cx: &mut TestAppContex
     });
 }
 
-#[gpui_kit::test]
-fn finished_work_is_merged_from_its_row(cx: &mut TestAppContext) {
+fn shown(app: &mut VisualTestContext, words: &str) -> bool {
+    app.update(|w, cx| {
+        w.render_frame(cx);
+        texts(w).iter().any(|text| text.text().contains(words))
+    })
+}
+
+/// Finished work over api and web; that of the repositories in `main` goes to the local main.
+fn finished(cx: &mut TestAppContext, main: &[usize]) -> (TestApp, Topic) {
     let mut made = None;
-    let app = &mut open_app_with(cx, |sb| {
+    let app = open_app_with(cx, |sb| {
         let topic = topic(sb, &["api", "web"]);
-        for repo in &topic.repos {
-            let head = "refs/remotes/origin/HEAD";
-            sb.git(repo, &["symbolic-ref", head, "refs/remotes/origin/main"]);
+        for &at in main {
+            let repo = topic.repos[at].display().to_string();
+            Goes::Main.set(&sb.state, repo).unwrap();
         }
         made = Some(topic);
         claude(sb, &fake());
     });
-    let topic = made.unwrap();
+    app.simulate_resize(size(px(1600.), px(1000.)));
+    (app, made.unwrap())
+}
+
+#[gpui_kit::test]
+fn finished_work_for_the_local_main_is_merged_from_its_row(cx: &mut TestAppContext) {
+    let (mut app, topic) = finished(cx, &[0, 1]);
+    let app = &mut app;
     let id = topic.set.id.clone();
     let merge = || SharedString::from(format!("today.merge.{id}"));
-    app.simulate_resize(size(px(1400.), px(900.)));
     wait_until(app, |app| {
         let button = app.find(merge());
         button.is_some_and(|b| b.disabled().is_none())
@@ -397,6 +412,56 @@ fn finished_work_is_merged_from_its_row(cx: &mut TestAppContext) {
         let log = app.sb.git(repo, &["log", "--format=%s", "main"]);
         assert!(log.contains("Back off twice as long"), "{log}");
     }
+}
+
+/// The row says what the panel says, and its button opens the panel without moving a main.
+#[track_caller]
+fn follows_the_panel(cx: &mut TestAppContext, main: &[usize], words: &str) {
+    let (mut app, topic) = finished(cx, main);
+    let app = &mut app;
+    let id = topic.set.id.clone();
+    let next = SharedString::from(format!("today.next.{id}"));
+    wait_until(app, |app| {
+        label(app, next.clone()).as_deref() == Some("Open merge request")
+    });
+    let merge = SharedString::from(format!("today.merge.{id}"));
+    assert!(app.find(merge).is_none());
+    assert!(shown(app, &format!("api, web · {words}")));
+    app.click(next);
+    wait_until(app, |app| {
+        label(app, "mission.next").as_deref() == Some(words) && app.find("mission.open").is_some()
+    });
+    settle(app);
+    for repo in &topic.repos {
+        let log = app.sb.git(repo, &["log", "--format=%s", "main"]);
+        assert!(!log.contains("Back off twice as long"), "{log}");
+    }
+}
+
+#[gpui_kit::test]
+fn finished_work_for_merge_requests_offers_to_open_them(cx: &mut TestAppContext) {
+    follows_the_panel(cx, &[], "2 files in api, web");
+}
+
+#[gpui_kit::test]
+fn finished_work_of_both_kinds_follows_the_panel(cx: &mut TestAppContext) {
+    follows_the_panel(cx, &[0], "1 file in web");
+}
+
+#[gpui_kit::test]
+fn finished_work_in_a_merge_request_says_how_it_stands(cx: &mut TestAppContext) {
+    let mut made = None;
+    let app = &mut open_app_with(cx, |sb| {
+        let mut topic = topic(sb, &["api"]);
+        topic.open_mr(sb, 0, 142, &[("lint", Status::Success)]);
+        made = Some(topic);
+        claude(sb, &fake());
+    });
+    let topic = made.unwrap();
+    app.simulate_resize(size(px(1600.), px(1000.)));
+    wait_until(app, |app| shown(app, "api · Checks passed"));
+    let next = SharedString::from(format!("today.next.{}", topic.set.id));
+    assert_eq!(label(app, next).as_deref(), Some("Merge"));
 }
 
 #[gpui_kit::test]

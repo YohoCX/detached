@@ -25,7 +25,7 @@ use super::{How, Mission};
 use crate::forge;
 
 impl Act {
-    fn button(self) -> Option<(&'static str, &'static str, Icon)> {
+    pub(in crate::sessions) fn button(self) -> Option<(&'static str, &'static str, Icon)> {
         Some(match self {
             Act::Resolve => ("mission.resolve", "Resolve", Icon::Agent),
             Act::Fix => ("mission.fix", "Fix it", Icon::Agent),
