@@ -1,12 +1,9 @@
 //! What other verticals and tests call on `jira`.
 
-use detached_core::tracker::{
-    Issue, StatusCategory, TrackerSource, Transition, branch_name, issue_brief,
-};
-use gpui_kit::{App, Hsla, Window};
+use detached_core::tracker::{Issue, TrackerSource, Transition, branch_name, issue_brief};
+use gpui_kit::{App, Window};
 use kernel::activity::{Level, Notice};
 use kernel::calls::{JiraEdit, Scope};
-use ui::theme;
 
 use crate::pages::{self, Work};
 
@@ -31,24 +28,6 @@ pub fn open_issue(key: String, source: Option<TrackerSource>, window: &mut Windo
     });
     super::show_page(window, cx);
     window.refresh();
-}
-
-pub fn status_color(cat: StatusCategory, cx: &App) -> Hsla {
-    let t = theme(cx);
-    match cat {
-        StatusCategory::Done => t.success,
-        StatusCategory::InProgress => t.accent,
-        StatusCategory::Todo | StatusCategory::Unknown => t.muted,
-    }
-}
-
-pub fn status_bg(cat: StatusCategory, cx: &App) -> Hsla {
-    let t = theme(cx);
-    match cat {
-        StatusCategory::Done => t.ready_bg,
-        StatusCategory::InProgress => t.accent.opacity(0.14),
-        StatusCategory::Todo | StatusCategory::Unknown => t.card,
-    }
 }
 
 pub(crate) fn transition_target(source: Option<&TrackerSource>, tr: &Transition) -> String {

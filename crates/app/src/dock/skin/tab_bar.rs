@@ -8,15 +8,14 @@ use crate::panel::{self, Shelf};
 use gpui_kit::base::dock::{NodeId, PanelId, TabGroupContext};
 use gpui_kit::base::{ElementExt, ObservedElement, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, AppContext, Div, Entity, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    AnyElement, App, AppContext, Div, Entity, FocusHandle, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Window, div, prelude::FluentBuilder,
 };
-use kit::basis::small;
-use kit::controls::dot;
-use ui::key_hints::HintClick;
-use ui::menu::ContextMenu;
-use ui::{self, DrawnMenu, Icon, TAB_TITLE, radius, space, text, theme, theme::control::CHEVRON};
+use kit::basis::{Icon, ring_inside, row, small, target};
+use kit::colors;
+use kit::controls::{Menu, context_menu, cross, dot, icon_button, item, menu, menu_button, tip};
+use kit::tokens::{DOT, ICON_SMALL, height, space, width};
 
 type TabAction = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -90,7 +89,9 @@ impl Group {
         (0..labels.len())
             .map(|ix| {
                 if super::rename::active_input(labels[ix].doc.as_ref(), cx).is_some() {
-                    return TAB_TITLE.as_f32() + 60.;
+                    return (width::tag() + space::TAB * 2. + ICON_SMALL + space::ICON * 2.)
+                        .as_f32()
+                        + height::letter().as_f32();
                 }
                 let inline_close = meta.can_close[ix] && (active == ix || labels[ix].unsaved);
                 let key = (
@@ -122,15 +123,14 @@ impl Group {
         (badge, says): (Option<AnyElement>, Option<Badge>),
         window: &mut Window,
         cx: &mut App,
-    ) -> ObservedElement<Stateful<Div>> {
-        let t = theme(cx);
+    ) -> impl IntoElement + use<> {
         let l = &strip.labels[ix];
         let (on, id, closable) = (strip.active == ix, strip.ids[ix], strip.can_close[ix]);
         let node = strip.group.node();
         let preview = l.doc.as_ref().is_some_and(|d| !d.read(cx).keep);
         let (select, closed) = tab_actions(ix, strip);
         let inline_close = closable && (on || l.unsaved);
-        let trailing = closable.then(|| tab_trailing(l.unsaved, inline_close, closed.clone(), cx));
+        let trailing = closable.then(|| tab_trailing(l, inline_close, closed.clone(), cx));
         let targets = close_targets(ix, strip.ids, strip.can_close);
         let copy_path = tab_copy_path(l.doc.as_ref(), cx);
         let tab_focus = tab_focus_handle(id, copy_path.as_deref(), window, cx);
@@ -150,7 +150,7 @@ impl Group {
             .doc
             .as_ref()
             .and_then(|tab| addable(&tab.read(cx).doc, cx));
-        let ring = t.selected_ring;
+        let ring = colors(cx).run;
         // A busy chat's state stands in its icon's place.
         let icon = l
             .doc
@@ -159,13 +159,13 @@ impl Group {
             .filter(|doc| badge.is_none() || !matches!(doc, kernel::doc::Doc::Chat { .. }))
             .and_then(doc_icon);
 
-        tab_shell(l, strip, on, inline_close, preview, cx)
+        let face = tab_shell(l, strip, on, inline_close, preview, cx)
             .track_focus(&tab_focus)
             .when(!is_renaming, |d| {
                 d
                     // On press: a click that slips past GPUI's 2px drag threshold is never a click.
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| pressed(window, cx))
-                    .on_hint_click(move |e, window, cx| {
+                    .on_click(move |e, window, cx| {
                         // A tab click may not move focus, so it ends a rename on another tab here.
                         super::rename::commit(window, cx);
                         select(window, cx);
@@ -182,17 +182,6 @@ impl Group {
                         cx.new(|_| Preview(drag_title.clone()))
                     })
             })
-            .on_context_menu(move |cx| {
-                tab_context_menu(
-                    &targets,
-                    copy_path.as_deref(),
-                    rename_doc.clone(),
-                    tool,
-                    &menu_select,
-                    &menu_closed,
-                    cx,
-                )
-            })
             .when(closable, |d| {
                 d.on_mouse_down(MouseButton::Middle, move |_, window, cx| closed(window, cx))
             })
@@ -201,16 +190,13 @@ impl Group {
                 panes::drop_tab(drag, node, Some(ix), None, w, cx)
             })
             .children(badge)
-            .when_some(icon, |d, icon| {
-                d.child(ui::icon_slot(icon.size(theme::control::ICON)))
-            })
+            .children(icon.map(|icon| div().flex_none().child(icon.size(ICON_SMALL))))
             .child(match renaming {
-                Some(input) => super::rename::render_input(input, cx),
+                Some(input) => super::rename::render_input(&input),
                 None => div()
                     .min_w_0()
-                    .max_w(TAB_TITLE)
-                    .truncate()
-                    .child(l.title.clone())
+                    .max_w(width::tag())
+                    .child(small(l.title.clone()).strong())
                     .into_any_element(),
             })
             .children(says.map(|says| {
@@ -225,30 +211,40 @@ impl Group {
                         .into_any_element(),
                 }
             }))
-            .when(!closable && l.unsaved, |d| {
-                d.child(div().id("tab.dirty").test_support().flex_none().child("•"))
-            })
+            .when(!closable && l.unsaved, |d| d.child(dirty(cx)))
             .children(trailing)
             .when(!strip.sole && !is_renaming, |d| {
                 d.on_prepaint(move |b, window, _| {
                     measured(&fit.tabs, cache_key.clone(), b.size.width, window);
                 })
-            })
+            });
+        let make = move |cx: &mut App| {
+            tab_context_menu(
+                &targets,
+                copy_path.as_deref(),
+                rename_doc.clone(),
+                tool,
+                &menu_select,
+                &menu_closed,
+                cx,
+            )
+        };
+        context_menu(l.id.clone(), face, make).map(|d| match strip.sole {
+            true => d.flex_shrink(1.),
+            false => d.flex_none(),
+        })
     }
 
     pub(super) fn tab_strip(
         &self,
         node: NodeId,
         count: usize,
-        tabs: Vec<ObservedElement<Stateful<Div>>>,
+        tabs: Vec<impl IntoElement>,
         more: Option<AnyElement>,
     ) -> Div {
         let fit = self.1.clone();
-        let area = div()
-            .flex()
+        let area = row()
             .flex_1()
-            .min_w_0()
-            .items_center()
             .gap(space::XS)
             .overflow_hidden()
             .children(tabs)
@@ -257,16 +253,13 @@ impl Group {
                     .id("tabs.end")
                     .flex_1()
                     .min_w_0()
-                    .h(ui::theme::segment::height())
+                    .h(height::control())
                     .on_drop(move |drag: &panes::Drag, w, cx| {
                         panes::drop_tab(drag, node, Some(count), None, w, cx)
                     }),
             );
-        div()
-            .flex()
+        row()
             .flex_1()
-            .min_w_0()
-            .items_center()
             .gap(space::XS)
             .child(area)
             .children(more)
@@ -300,110 +293,81 @@ fn tab_shell(
     preview: bool,
     cx: &App,
 ) -> ObservedElement<Stateful<Div>> {
-    let t = theme(cx);
-    div()
+    let c = colors(cx);
+    row()
         .id(l.id.clone())
         .test_support()
         .role(Role::Tab)
         .aria_toggled(on.into())
         .aria_selected(on && strip.focused)
         .aria_label(l.marked())
-        .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
+        .focus_visible(|s| ring_inside(s, c))
         .group("tab")
-        .flex()
-        .map(|d| match strip.sole {
-            true => d
-                .flex_shrink(1.)
-                .min_w(ui::theme::control::tab_min())
-                .overflow_hidden(),
-            false => d.flex_none(),
-        })
-        .items_center()
-        .gap(space::XS)
-        .pl(ui::theme::segment::PAD)
-        .pr(if inline_close {
-            space::XS
-        } else {
-            ui::theme::segment::PAD
-        })
-        .h(ui::theme::segment::height())
-        .rounded(radius::PILL)
-        .text_size(text::small())
-        .when(preview, |d| d.italic())
-        .when_some(l.tip.clone(), |d, tip| {
-            d.aria_description(tip.clone())
-                .tooltip(ui::tooltip::for_text(tip))
-        })
+        .when(strip.sole, |d| d.overflow_hidden())
         .relative()
-        .font_weight(FontWeight::MEDIUM)
-        .map(|d| match (on, strip.focused) {
-            (true, true) => d.bg(t.active_bg).text_color(t.fg),
-            (true, false) => d
-                .bg(t.tab_unfocused)
-                .text_color(t.muted)
-                .hover(|s| s.text_color(t.fg)),
-            (false, _) => d
-                .text_color(t.muted)
-                .hover(|s| s.bg(t.tab_unfocused).text_color(t.fg))
-                .active(|s| s.bg(t.tab_active).text_color(t.fg)),
+        .gap(space::ICON)
+        .pl(space::TAB)
+        .pr(if inline_close { space::XS } else { space::TAB })
+        .h(height::control())
+        .rounded_full()
+        .when(preview, |d| d.italic())
+        .when_some(l.tip.clone(), |d, words| {
+            d.aria_description(words.clone()).tooltip(tip(words))
         })
+        .map(|d| match (on, strip.focused) {
+            (true, true) => d.bg(c.sel).text_color(c.t1),
+            (true, false) => d.bg(c.hov).text_color(c.t2).hover(|s| s.text_color(c.t1)),
+            (false, _) => d.text_color(c.t2).hover(|s| s.bg(c.hov).text_color(c.t1)),
+        })
+        .child(target(None, Some(l.title.clone().into())))
 }
 
-fn tab_trailing(unsaved: bool, inline_close: bool, closed: TabAction, cx: &App) -> AnyElement {
-    let t = theme(cx);
-    let icon = div()
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(unsaved, |d| {
-            d.invisible().group_hover("tab", |s| s.visible())
-        })
-        .child(Icon::Close.size(CHEVRON));
-    let btn = ui::icon_button("tab.close", icon, cx)
+/// The mark of what is not saved.
+fn dirty(cx: &App) -> impl IntoElement + use<> {
+    div()
+        .id("tab.dirty")
         .test_support()
-        .relative()
-        .size(space::XL)
-        .min_w(space::XL)
-        .px_0()
-        .when(!inline_close, |b| b.tab_stop(false))
-        .when(unsaved, |b| {
-            b.child(
-                div()
-                    .id("tab.dirty")
-                    .test_support()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .group_hover("tab", |s| s.invisible())
-                    .child("•"),
-            )
-        })
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_hint_click(move |_, window, cx| {
-            cx.stop_propagation();
-            closed(window, cx)
-        });
-    if inline_close {
-        btn.into_any_element()
-    } else {
-        // Overlay on hover so inactive clean tabs do not reserve empty close width.
-        div()
+        .flex_none()
+        .size(DOT)
+        .rounded_full()
+        .bg(colors(cx).t2)
+}
+
+fn tab_trailing(l: &Label, inline: bool, closed: TabAction, cx: &App) -> AnyElement {
+    let name = format!("Close {}", l.title);
+    let cross = cross("tab.close", name, move |window, cx| closed(window, cx), cx)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    if !inline {
+        // Over the end of the tab under the pointer, so that the others keep no room for it.
+        let c = colors(cx);
+        return row()
             .absolute()
             .top_0()
             .bottom_0()
             .right(space::XS)
-            .flex()
-            .items_center()
-            .pl(space::XXS)
-            .bg(t.on_panel(t.tab_unfocused))
-            .rounded(radius::PILL)
+            .pl(space::XS)
+            .bg(c.pane.blend(c.hov))
+            .rounded_full()
             .invisible()
             .group_hover("tab", |s| s.visible())
-            .child(btn)
-            .into_any_element()
+            .child(cross)
+            .into_any_element();
     }
+    let mark = l.unsaved.then(|| {
+        row()
+            .absolute()
+            .inset_0()
+            .justify_center()
+            .group_hover("tab", |s| s.invisible())
+            .child(dirty(cx))
+    });
+    let cross = cross.when(l.unsaved, |b| {
+        b.invisible().group_hover("tab", |s| s.visible())
+    });
+    (div().relative().flex_none())
+        .children(mark)
+        .child(cross)
+        .into_any_element()
 }
 
 fn close_targets(ix: usize, ids: &[PanelId], can_close: &[bool]) -> CloseTargets {
@@ -488,66 +452,51 @@ fn tab_context_menu(
     select: &TabAction,
     closed: &TabAction,
     cx: &App,
-) -> ui::Menu {
-    let mut menu = ui::Menu::default();
+) -> Menu {
+    let mut all = menu();
     if let Some(tab) = rename_doc {
         let select = select.clone();
-        menu = menu
-            .item("Rename Tab", move |w, cx| {
-                select(w, cx);
-                super::rename::start(tab.clone(), w, cx);
-            })
-            .separator();
-    }
-    menu = menu
-        .item_if(targets.closable, "Close", {
-            let closed = closed.clone();
-            move |w, cx| closed(w, cx)
-        })
-        .item_if(!targets.others.is_empty(), "Close Others", {
-            let others = targets.others.clone();
-            move |w, cx| panes::close_panels(others.clone(), w, cx)
-        })
-        .item_if(!targets.to_right.is_empty(), "Close Tabs to the Right", {
-            let to_right = targets.to_right.clone();
-            move |w, cx| panes::close_panels(to_right.clone(), w, cx)
-        })
-        .item_if(!targets.all.is_empty(), "Close All", {
-            let all = targets.all.clone();
-            move |w, cx| panes::close_panels(all.clone(), w, cx)
-        })
-        .separator()
-        .item("Second tool under this one", {
-            let select = select.clone();
-            move |w, cx| {
-                select(w, cx);
-                actions::dispatch(w, cx, "pane.splitDown");
-            }
+        let rename = item("tab.rename", "Rename").on_click(move |w, cx| {
+            select(w, cx);
+            super::rename::start(tab.clone(), w, cx);
         });
+        all = all.item(rename).line();
+    }
+    let closed = closed.clone();
+    let close = item("tab.close", "Close").disabled(!targets.closable);
+    let many = |id, label, ids: &[PanelId]| {
+        let own = ids.to_vec();
+        let close = move |w: &mut Window, cx: &mut App| panes::close_panels(own.clone(), w, cx);
+        item(id, label).disabled(ids.is_empty()).on_click(close)
+    };
+    let select = select.clone();
+    let below = item("tab.below", "Second tool under this one").on_click(move |w, cx| {
+        select(w, cx);
+        actions::dispatch(w, cx, "pane.splitDown");
+    });
+    all = all
+        .item(close.on_click(move |w, cx| closed(w, cx)))
+        .item(many("tab.closeOthers", "Close the others", &targets.others))
+        .item(many(
+            "tab.closeRight",
+            "Close those to the right",
+            &targets.to_right,
+        ))
+        .item(many("tab.closeAll", "Close all", &targets.all))
+        .line()
+        .item(below);
     if let Some(tool) = tool {
         let kept = panel::is_kept(tool, cx);
-        let label = match kept {
-            true => "Only in this mission",
-            false => "Keep in every mission",
-        };
-        menu = menu.item(label, move |w, cx| {
+        let keep = item("tab.keep", "Keep in every mission").checked(kept);
+        all = all.item(keep.on_click(move |w, cx| {
             panel::keep(tool, !kept, cx);
             w.refresh();
-        });
+        }));
     }
-    if let Some(path) = copy_path {
-        menu = menu
-            .separator()
-            .item("Copy Path", crate::util::copy_path(path));
-        if kernel::workspace::Workspace::get(cx)
-            .scope()
-            .id()
-            .is_local()
-        {
-            menu = hooks::add_reveal_item(menu, std::path::PathBuf::from(path), cx);
-        }
+    match copy_path {
+        Some(path) => hooks::path_items(all.line(), path, cx),
+        None => all,
     }
-    menu
 }
 
 fn doc_icon(doc: &kernel::doc::Doc) -> Option<Icon> {
@@ -568,45 +517,32 @@ pub(super) fn overflow_menu(
     labels: &[Label],
     ids: &[PanelId],
     node: NodeId,
-    window: &mut Window,
-    cx: &mut App,
+    cx: &App,
 ) -> AnyElement {
-    let menu = hidden.iter().fold(DrawnMenu::default(), |menu, &ix| {
-        let id = ids[ix];
-        let menu = menu.item(labels[ix].marked(), move |window, cx| {
-            if let Some(a) = super::super::current_area(cx) {
-                a.update(cx, |a, cx| super::super::reveal(a, id, window, cx));
-            }
-        });
-        match labels[ix]
-            .doc
-            .clone()
-            .filter(|d| gpui_kit::base::dock::Panel::closable(d.read(cx), cx))
-        {
-            Some(d) => menu.hint(
-                ui::icon_button(("tabs.more.close", ix), Icon::Close.size(CHEVRON), cx)
-                    .test_support()
-                    .size(space::XL)
-                    .min_w(space::XL)
-                    .px_0()
-                    .on_hint_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        super::super::close_doc(d.clone(), window, cx)
-                    }),
-            ),
-            None => menu,
-        }
-    });
+    let rows: Vec<_> = hidden
+        .iter()
+        .map(|&ix| {
+            let doc = labels[ix].doc.clone();
+            let closable = doc.filter(|d| gpui_kit::base::dock::Panel::closable(d.read(cx), cx));
+            (ids[ix], labels[ix].marked(), closable)
+        })
+        .collect();
     let n = hidden.len();
-    let trigger = ui::titled(
-        ui::icon_button("tabs.more", Icon::More, cx)
-            .h(ui::theme::segment::height())
-            .min_w(ui::theme::segment::height())
-            .px(space::XS),
-        format!("{n} more tab{}", if n == 1 { "" } else { "s" }),
-    )
-    .test_support();
-    menu.button(("tabs.more", node.as_u64() as usize), trigger, window, cx)
-        .flex_none()
-        .into_any_element()
+    let name = format!("{n} more tab{}", if n == 1 { "" } else { "s" });
+    let button = icon_button(("tabs.more", node.as_u64() as usize), Icon::More, name);
+    let list = menu_button(button, move |_| {
+        let rows = rows.iter().cloned().enumerate();
+        rows.fold(menu(), |all, (ix, (id, title, closable))| {
+            let row = item(("tabs.hidden", ix), title).on_click(move |window, cx| {
+                if let Some(a) = super::super::current_area(cx) {
+                    a.update(cx, |a, cx| super::super::reveal(a, id, window, cx));
+                }
+            });
+            all.item(match closable {
+                Some(d) => row.on_close(move |w, cx| super::super::close_doc(d.clone(), w, cx)),
+                None => row,
+            })
+        })
+    });
+    div().flex_none().child(list).into_any_element()
 }

@@ -1,21 +1,20 @@
 //! Inline rename for terminal tabs (double-click, context menu, or `terminal.rename` action).
 
-use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::Sizable;
-use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
+use gpui_kit::base::input::Escape;
 use gpui_kit::{
     AnyElement, App, AppContext, Entity, Focusable, Global, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Styled, Subscription, Window, div,
 };
 use kernel::doc::{Doc, TERMINAL_TITLE_MAX};
-use ui::{TAB_TITLE, radius, theme};
+use kit::controls::{FieldEvent, FieldState, field};
+use kit::tokens::width;
 
 use super::super::{DocTab, panes};
 use crate::actions::{self, Group, Registration};
 
 struct RenameState {
     tab: Entity<DocTab>,
-    input: Entity<InputState>,
+    input: Entity<FieldState>,
     _sub: Subscription,
 }
 
@@ -65,9 +64,9 @@ pub(super) fn start(tab: Entity<DocTab>, window: &mut Window, cx: &mut App) {
         } if !custom.is_empty() => custom.clone(),
         _ => tab.read(cx).title(cx).to_string(),
     };
-    let input = cx.new(|cx| InputState::new(window, cx).default_value(initial));
-    let sub = window.subscribe(&input, cx, |input, e: &InputEvent, window, cx| match e {
-        InputEvent::Change => {
+    let input = cx.new(|cx| FieldState::new(window, cx).default_value(initial));
+    let sub = window.subscribe(&input, cx, |input, e: &FieldEvent, window, cx| match e {
+        FieldEvent::Change => {
             let capped = {
                 let value = input.read(cx).value();
                 (value.chars().count() > TERMINAL_TITLE_MAX)
@@ -77,12 +76,12 @@ pub(super) fn start(tab: Entity<DocTab>, window: &mut Window, cx: &mut App) {
                 input.update(cx, |s, cx| s.set_value(capped, window, cx));
             }
         }
-        InputEvent::PressEnter { .. } => {
+        FieldEvent::PressEnter { .. } => {
             if let Some(tab) = commit(window, cx) {
                 restore_focus(&tab, window, cx);
             }
         }
-        InputEvent::Blur => {
+        FieldEvent::Blur => {
             commit(window, cx);
         }
         _ => {}
@@ -133,24 +132,21 @@ fn restore_focus(tab: &Entity<DocTab>, window: &mut Window, cx: &mut App) {
     tab.update(cx, |t, cx| t.take_focus(window, cx));
 }
 
-pub(super) fn active_input(doc: Option<&Entity<DocTab>>, cx: &App) -> Option<Entity<InputState>> {
+pub(super) fn active_input(doc: Option<&Entity<DocTab>>, cx: &App) -> Option<Entity<FieldState>> {
     let doc = doc?;
     let state = cx.try_global::<ActiveRename>()?.0.as_ref()?;
     (state.tab == *doc).then(|| state.input.clone())
 }
 
-pub(super) fn render_input(input: Entity<InputState>, cx: &App) -> AnyElement {
-    let t = theme(cx);
+pub(super) fn render_input(input: &Entity<FieldState>) -> AnyElement {
     div()
-        .id("tab.rename")
-        .test_support()
-        .w(TAB_TITLE)
+        .w(width::tag())
         .capture_action(|_: &Escape, window, cx| {
             cancel(window, cx);
             cx.stop_propagation();
         })
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(Input::new(&input).small().bg(t.input).rounded(radius::ITEM))
+        .child(field("tab.rename", input, "Tab title").bare())
         .into_any_element()
 }

@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 use kernel::calls::{Machine, ScopeId};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
+use kit::basis::small;
+use kit::tokens::space;
 
 use crate::pages::Badge;
 
@@ -374,12 +376,7 @@ impl Render for DocTab {
             .size_full()
             .min_h_0()
             .when_some(archive, |d, message| {
-                d.child(
-                    div()
-                        .p(ui::GAP)
-                        .text_color(ui::theme(cx).muted)
-                        .child(message),
-                )
+                d.child(div().p(space::MD).child(small(message).dim().wraps()))
             })
             .children(self.view.clone())
     }

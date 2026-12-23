@@ -24,8 +24,7 @@ use gpui_kit::{
 use kit::basis::{column, panel, small};
 use kit::colors;
 use kit::patterns::list_row;
-use kit::tokens::{height, radius, space, text, width};
-use ui::{self, TAB_TITLE};
+use kit::tokens::{DOT, ICON_SMALL, height, radius, space, text, width};
 
 pub struct Skin {
     area: WeakEntity<DockArea>,
@@ -112,11 +111,18 @@ fn estimate(
     let text = window
         .text_system()
         .shape_line(title, text::small(), &[run], None);
-    text.width.min(TAB_TITLE).as_f32()
-        + if inline_close { 37. } else { 22. }
-        + if !inline_close && unsaved { 10. } else { 0. }
-        + if has_icon { 18. } else { 0. }
-        + if has_badge { 16. } else { 0. }
+    let more = |on: bool, wide: Pixels| if on { wide + space::ICON } else { Pixels::ZERO };
+    let end = match inline_close {
+        true => space::ICON + height::letter() + space::XS,
+        false => space::TAB,
+    };
+    (space::TAB
+        + text.width.min(width::tag())
+        + end
+        + more(!inline_close && unsaved, DOT)
+        + more(has_icon, ICON_SMALL)
+        + more(has_badge, DOT))
+    .as_f32()
 }
 
 impl DockAreaRenderer for Skin {
@@ -279,7 +285,7 @@ impl TabGroupRenderer for Group {
         let widths = self.tab_widths(&labels, &meta, active, window, cx);
         let at = (active < count).then_some(active);
         let room = self.1.room.borrow().get(&node).copied();
-        let more_w = (ui::theme::segment::height() + space::XS).as_f32();
+        let more_w = (height::control() + space::XS).as_f32();
         let kept: Vec<usize> = match room {
             Some(room) => fit(&widths, at, room.as_f32(), more_w),
             None => (0..count).collect(),
@@ -302,7 +308,7 @@ impl TabGroupRenderer for Group {
             })
             .collect();
         let more = (!hidden.is_empty())
-            .then(|| tab_bar::overflow_menu(&hidden, &labels, &meta.ids, node, window, cx));
+            .then(|| tab_bar::overflow_menu(&hidden, &labels, &meta.ids, node, cx));
         let strip = self.tab_strip(node, count, tabs, more);
         let (sole_pane, first_pane) = self.0.upgrade().map_or((true, true), |a| {
             let area = a.read(cx);
@@ -433,11 +439,13 @@ struct Preview(SharedString);
 
 impl Render for Preview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        panel(cx)
-            .px(space::TAB)
-            .py(space::XS)
-            .child(small(self.0.clone()))
+        dragged(self.0.clone(), cx)
     }
+}
+
+/// What follows the pointer while a tab or a document is dragged.
+pub(super) fn dragged(title: SharedString, cx: &App) -> Div {
+    panel(cx).px(space::TAB).py(space::XS).child(small(title))
 }
 
 /// Rows that run their action, each with its chord.

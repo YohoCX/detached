@@ -440,7 +440,7 @@ impl DiffView {
         let ready = self.patch.read(cx).of.is_some();
         if (ready && (self.is_diff(cx) || self.conflicted(cx).is_some()))
             && let Some(viewer) = self.focus_viewer.take()
-            && crate::dock::can_focus_doc_view(viewer, window, cx)
+            && crate::dock::can_focus_doc_view(viewer, cx)
         {
             self.focus_body(window, cx);
         }

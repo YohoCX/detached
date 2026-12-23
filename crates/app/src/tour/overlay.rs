@@ -530,7 +530,7 @@ impl Render for TourOverlay {
             .child(highlight)
             .child(card);
         let trapped = div().child(overlay).focus_trap("tour.trap", &self.focus);
-        // Above `ui::Overlay` (`POPUP_PRIORITY + 1`) so that a tour can speak of what is open.
+        // Above a sheet, so that a tour can speak of what is open.
         deferred(anchored().position(point(px(0.), px(0.))).child(trapped))
             .with_priority(POPUP_PRIORITY + 2)
             .into_any_element()
