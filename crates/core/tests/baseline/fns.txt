@@ -4,10 +4,6 @@ crates/app/src/chat/view/transcript.rs transcript 124
 crates/app/src/council/flow.rs layout 171
 crates/app/src/council/timeline.rs layout 138
 crates/app/src/forge/job_log.rs fetch 127
-crates/app/src/jira/board.rs render_board 130
-crates/app/src/jira/board.rs render_card 218
-crates/app/src/jira/board.rs render_filter_row 166
-crates/app/src/jira/view.rs render_list 218
 crates/app/src/main.rs main 202
 crates/app/src/remote.rs install_inner 143
 crates/app/src/remote/ports.rs start_inner 198

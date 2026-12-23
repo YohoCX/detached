@@ -49,7 +49,7 @@ path_base crates/app/src/forge/chip.rs 1
 path_base crates/app/src/forge/chip/form.rs 2
 path_base crates/app/src/forge/job_log.rs 1
 path_base crates/app/src/forge/merge.rs 1
-path_base crates/app/src/forge/mr_list.rs 2
+path_base crates/app/src/forge/mr_list.rs 1
 path_base crates/app/src/forge/mr_page.rs 1
 path_base crates/app/src/forge/mr_page/changes.rs 1
 path_base crates/app/src/forge/mr_page/head.rs 1
@@ -58,7 +58,6 @@ path_base crates/app/src/forge/pipelines.rs 1
 path_base crates/app/src/forge/pipelines/item.rs 1
 path_base crates/app/src/forge/pipelines/keys.rs 1
 path_base crates/app/src/forge/pipelines/rows.rs 1
-path_base crates/app/src/forge/pipelines/run.rs 1
 path_base crates/app/src/forge/pipelines/toolbar.rs 1
 path_base crates/app/src/forge/thread.rs 1
 path_base crates/app/src/history/details.rs 1
@@ -66,7 +65,7 @@ path_base crates/app/src/history/log/acts.rs 1
 path_base crates/app/src/history/log/rows.rs 1
 path_base crates/app/src/history/log/view.rs 1
 path_base crates/app/src/history/mod.rs 1
-path_base crates/app/src/jira/board.rs 1
+path_base crates/app/src/jira/board/cards.rs 1
 path_base crates/app/src/jira/chip.rs 1
 path_base crates/app/src/jira/view.rs 1
 path_base crates/app/src/jira/view/detail.rs 1
@@ -119,7 +118,7 @@ path_base crates/app/src/shell/popups/quick_look/sections.rs 1
 path_base crates/app/src/shell/remote_state.rs 1
 path_base crates/app/src/shell/view.rs 1
 path_base crates/app/src/terminal/console.rs 1
-path_base crates/app/src/terminal/find.rs 2
+path_base crates/app/src/terminal/find.rs 1
 path_base crates/app/src/terminal/links.rs 1
 path_base crates/app/src/terminal/mod.rs 1
 path_base crates/app/src/terminal/view.rs 1
@@ -142,8 +141,6 @@ path_component crates/app/src/council/round/actions.rs 1
 path_component crates/app/src/council/timeline.rs 1
 path_component crates/app/src/dock/skin/rename.rs 2
 path_component crates/app/src/history/log/acts.rs 1
-path_component crates/app/src/jira/board.rs 1
-path_component crates/app/src/jira/view.rs 1
 path_component crates/app/src/remote/pair/connect.rs 1
 path_component crates/app/src/repos/branches/sheets.rs 1
 path_component crates/app/src/repos/places/sheets.rs 1
