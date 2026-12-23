@@ -124,6 +124,31 @@ fn seed(sb: &Sandbox, history: bool) -> String {
     r.display().to_string()
 }
 
+fn seed_docs(sb: &Sandbox, repo: &str) {
+    let r = Path::new(repo);
+    let src = "---\ncovers:\n  - src\n---\n# Watcher\n\n## Purpose\nSees changes.\n\n## Flow\n\
+               Debounced in `src/w.rs:3`.\n";
+    let index = "- docs/watcher.md — watcher — read when the watcher misses events.\n";
+    for (path, text) in [
+        ("docs/INDEX.md", index),
+        ("docs/watcher.md", src),
+        ("src/w.rs", "1\n2\n3\n"),
+        ("docs/plans/0.4.0.md", "# Release 0.4.0\n\n## Steps\nOne.\n"),
+        (
+            "docs/decisions/2026-01-14-store.md",
+            "# One store for a repository\n",
+        ),
+        (
+            "docs/decisions/2026-02-01-remote.md",
+            "# The host keeps the chats\n",
+        ),
+        ("docs/KEYMAP.md", "# Keymap\n\n## Pages\n"),
+        ("src/w.rs", "1\n2\n3\n4\n"),
+    ] {
+        sb.commit(r, path, text, &format!("Write {path}"));
+    }
+}
+
 /// Runs the app until `done` holds; panics after 30 s.
 #[track_caller]
 pub fn wait_until(
@@ -212,6 +237,9 @@ pub fn main() {
     let repo = seed(&sb, wanted("history"));
     if wanted("plugin") {
         plugins::seed(&sb);
+    }
+    if wanted("docs") {
+        seed_docs(&sb, &repo);
     }
     let (mut cx, window) = common::headless(&sb, |cx| {
         if let Ok(mode) = std::env::var("MODE") {
@@ -317,11 +345,16 @@ pub fn main() {
         ("machines", pages::MACHINES, "machine.row"),
         ("first", pages::FIRST, "first.start"),
         ("ports", pages::PORTS, "ports.detail"),
+        ("docs", pages::DOCS, "docs.doc.docs/watcher.md"),
     ] {
         if wanted(name) {
             cx.update_window(window, |_, w, cx| pages::open(page, w, cx))
                 .unwrap();
             wait_until(&mut cx, |cx| shows(cx, window, ready.into(), ""));
+            if name == "docs" {
+                cx.update_window(window, |_, w, cx| w.click(ready, cx))
+                    .unwrap();
+            }
             for width in [800., 1400.] {
                 widen(&mut cx, window, width);
                 save(&mut cx, window, &out, &format!("{name}-{width}"));
